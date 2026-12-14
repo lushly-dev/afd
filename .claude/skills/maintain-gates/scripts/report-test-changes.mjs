@@ -37,7 +37,7 @@
  * still counts.
  *
  * Needs only Node and git. Usage:
- *   node report-test-changes.mjs [--root <dir>] [--base <ref>] [--head <ref>] [--register <path>] [--discovery-register <path>] [--ratchets <path>] [--target <id>] [--measures-out <file>] [--prove-added] [--with <path,path>] [--json]
+ *   node report-test-changes.mjs [--root <dir>] [--base <ref>] [--head <ref>] [--register <path>] [--discovery-register <path>] [--ratchets <path>] [--target <id>] [--measures-out <file>] [--prove-added] [--with <path,path>] [--timeout <seconds>] [--json]
  * The base defaults to origin/main and is compared from its merge base with the head. With
  * no head, the working tree is compared, so uncommitted edits are included. With `--prove-added`,
  * every test case added between base and head is run against the base's source through the repo's
@@ -67,6 +67,7 @@ import {
 	collectAddedTestCasesWith,
 	extractTestCases,
 	formatAddedProofSection,
+	MAX_STEP_TIMEOUT,
 	matchAddedCaseToFailures,
 	matchAllAddedCaseFailures,
 	proveAddedTestsWith,
@@ -873,12 +874,24 @@ function parseArguments(argv) {
 				.map((part) => part.trim())
 				.filter(Boolean))
 				withPaths.push(entry);
+		} else if (arg === '--timeout') {
+			const raw = requireValue(argv, i++, arg).trim();
+			const seconds = /^\d{1,7}$/.test(raw) ? Number(raw) : 0;
+			if (seconds < 1 || seconds > MAX_STEP_TIMEOUT) {
+				throw new Error(
+					`--timeout takes a whole number of seconds, from 1 to ${MAX_STEP_TIMEOUT}.`
+				);
+			}
+			options.timeoutSeconds = seconds;
 		} else if (arg === '--json') options.json = true;
 		else throw new Error(`Unknown argument ${arg}.`);
 	}
 	if (withPaths.length > 0) {
 		if (!options.proveAdded) throw new Error('--with requires --prove-added.');
 		options.withPaths = withPaths;
+	}
+	if (options.timeoutSeconds !== undefined && !options.proveAdded) {
+		throw new Error('--timeout requires --prove-added.');
 	}
 	return options;
 }
@@ -899,6 +912,7 @@ if (
 				head: options.head,
 				mergeBase: report.mergeBase,
 				withPaths: options.withPaths,
+				timeoutSeconds: options.timeoutSeconds,
 				err: (line) => console.error(line),
 			});
 			if (report.addedProof.interrupted) {

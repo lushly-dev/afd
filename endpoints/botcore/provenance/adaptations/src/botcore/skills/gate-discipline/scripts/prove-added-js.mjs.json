@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "4d13797d33f4b00aa710a1ff49154745effac942c44ea46362a7d8fbca839739",
+  "current_import_sha256": "137889f22cfe30db67ab0260542123e43e3d4ee67921118eaebcf02c9c26f68a",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add built-in portable JS/TS proof engine (prove-added-js.mjs) for report-test-changes --prove-added and document Vitest/adapter usage (#4801)"
+  "import_reason": "Add built-in portable JS/TS proof engine (prove-added-js.mjs) for report-test-changes --prove-added and document Vitest/adapter usage (#4801); Accept --timeout on report-test-changes --prove-added and forward timeoutSeconds to proof engines (#5211)"
 }

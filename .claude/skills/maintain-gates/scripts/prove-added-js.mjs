@@ -433,7 +433,7 @@ export function interpretVitestJson({
 		return {
 			check,
 			result: 'timed-out',
-			why: `vitest did not finish within ${timeoutSeconds}s`,
+			why: `vitest did not finish within ${timeoutSeconds}s (raise it with --timeout)`,
 			cases: [],
 			failedCases: [],
 			addedCases: [],
@@ -599,7 +599,7 @@ export function interpretNodeTestEvents({
 		return {
 			check,
 			result: 'timed-out',
-			why: `node --test did not finish within ${timeoutSeconds}s`,
+			why: `node --test did not finish within ${timeoutSeconds}s (raise it with --timeout)`,
 			cases: [],
 			failedCases: [],
 			addedCases: [],
@@ -905,7 +905,7 @@ export async function proveAddedJsFiles({
 				};
 			}
 			if (ran.timedOut) {
-				installError = `${pm} install timed out after ${timeoutSeconds}s`;
+				installError = `${pm} install timed out after ${timeoutSeconds}s (raise it with --timeout)`;
 			} else if (ran.code !== 0) {
 				installError = `${pm} install failed: ${failureTail(ran)}`;
 			}

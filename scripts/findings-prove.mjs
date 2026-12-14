@@ -39,6 +39,7 @@ import {
 import {
 	checkFor,
 	commandRunsIn,
+	narrowJsSteps,
 	pythonSetupSteps,
 	suitesOf,
 	touchesPythonEnv,
@@ -79,6 +80,7 @@ import {
 	MAX_STEP_TIMEOUT,
 	runStep,
 	state,
+	stepEnvironment,
 	stepSpawnSpec,
 	stopChild,
 	stopProcessTree,
@@ -119,6 +121,7 @@ export {
 	runsPythonTool,
 	rustOwn,
 	slashed,
+	stepEnvironment,
 	stepSpawnSpec,
 	stopProcessTree,
 	taskkillCommand,
@@ -194,19 +197,6 @@ export function readProofs(file) {
 
 // ---------------------------------------------------------------------------------------------
 // Running things.
-
-/** Variables that would point a step at the session's checkout or environments. */
-const SESSION_ONLY = new Set(['NODE_TEST_CONTEXT', 'UV_PROJECT_ENVIRONMENT', 'VIRTUAL_ENV']);
-
-/**
- * The environment a proof's steps run in: none of a hook's GIT_ variables, which could name the
- * session's index or repository, no test context and no Python environment of the session's.
- */
-export function stepEnvironment(env = process.env) {
-	return Object.fromEntries(
-		Object.entries(env).filter(([name]) => !name.startsWith('GIT_') && !SESSION_ONLY.has(name))
-	);
-}
 
 /**
  * Stamps `paths` past `since` with #3410's ensureNewerMtimes, which waits for the next second
@@ -870,7 +860,7 @@ async function runGroup(
 		const pending = new Set(jobs);
 		const seen = new Set(); // cargo cases that ran
 		const shown = new Set(); // jobs whose test file the output names
-		for (const [n, step] of rest.entries()) {
+		for (const [n, step] of narrowJsSteps(worktree, rest, group.js, jobs).entries()) {
 			if (pending.size === 0) break;
 			if (group.command && step.kind === 'setup' && step.cwd) {
 				const envChanged = touchesPythonEnv(written, step.cwd);

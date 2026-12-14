@@ -5387,3 +5387,101 @@ test('prove-added built-in engine: path safety guards, --head ref proving and sp
 	assert.equal(sym.cases[0].result, 'could-not-replay');
 	assert.match(sym.cases[0].why ?? '', /link or not a file/);
 });
+
+test('prove-added CLI: validates --timeout, stops hung checks with hint, and forwards timeoutSeconds to adapter (#5211)', async () => {
+	const root = fixture({
+		'src/hang.test.mjs': "import { it } from 'node:test';\nit('fast', () => {});\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'work');
+	writeFileSync(
+		join(root, 'src/hang.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"it('fast', () => {});\n" +
+			"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
+	);
+
+	// --timeout without --prove-added is rejected with exit 2.
+	const withoutProve = run('report-test-changes.mjs', root, '--base', 'main', '--timeout', '60');
+	assert.equal(withoutProve.status, 2);
+	assert.match(withoutProve.stderr, /--timeout requires --prove-added/);
+
+	// Invalid --timeout values are rejected with exit 2.
+	for (const value of ['0', '-5', '1.5', 'soon', '1e3', '2147484']) {
+		const bad = run(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--timeout',
+			value
+		);
+		assert.equal(bad.status, 2, `expected exit 2 for --timeout ${value}`);
+		assert.match(bad.stderr, /--timeout takes a whole number of seconds/);
+	}
+
+	// Programmatic validation rejects invalid timeoutSeconds as well.
+	await assert.rejects(
+		() => proveAddedTests({ root, base: 'main', timeoutSeconds: 0 }),
+		/--timeout takes a whole number of seconds/
+	);
+
+	// Built-in engine honors CLI --timeout and prints the working --timeout hint.
+	const timedOut = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--prove-added',
+		'--timeout',
+		'1',
+		'--json'
+	);
+	assert.equal(timedOut.status, 0, timedOut.stderr);
+	const timedOutJson = JSON.parse(timedOut.stdout);
+	assert.equal(timedOutJson.addedProof.summary['timed-out'], 1);
+	assert.equal(timedOutJson.addedProof.cases[0].result, 'timed-out');
+	assert.match(timedOutJson.addedProof.cases[0].why ?? '', /1s.*--timeout/);
+
+	// Custom adapter receives timeoutSeconds when --timeout is passed, and undefined otherwise.
+	mkdirSync(join(root, 'scripts'), { recursive: true });
+	writeFileSync(
+		join(root, 'scripts/findings-prove-added.mjs'),
+		'export async function proveAddedFiles({ files, timeoutSeconds }) {\n' +
+			'  const byFile = new Map();\n' +
+			'  for (const f of files) byFile.set(f, { check: `timeout=${String(timeoutSeconds)}`, result: "failed-as-expected", cases: [`${f}:3:1: hangs forever`], failedCases: [`${f}:3:1: hangs forever`], addedCases: [`${f}:3:1: hangs forever`], rels: [f] });\n' +
+			'  return { byFile, logs: [], notes: [] };\n' +
+			'}\n'
+	);
+	const forwarded = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--prove-added',
+		'--timeout',
+		'42',
+		'--json'
+	);
+	assert.equal(forwarded.status, 0, forwarded.stderr);
+	assert.equal(JSON.parse(forwarded.stdout).addedProof.cases[0].check, 'timeout=42');
+
+	const omitted = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
+	assert.equal(omitted.status, 0, omitted.stderr);
+	assert.equal(JSON.parse(omitted.stdout).addedProof.cases[0].check, 'timeout=undefined');
+});

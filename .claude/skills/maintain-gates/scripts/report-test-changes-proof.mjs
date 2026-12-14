@@ -36,6 +36,8 @@ function closingParen(code, open) {
 	return code.length;
 }
 
+export const MAX_STEP_TIMEOUT = Math.floor((2 ** 31 - 1) / 1000);
+
 export const PROOF_VERDICTS = [
 	'failed-as-expected',
 	'passed-without-the-change',
@@ -1105,12 +1107,19 @@ export async function proveAddedTestsWith({
 	head,
 	mergeBase,
 	withPaths = [],
+	timeoutSeconds,
 	prover,
 	err = () => {},
 	languages,
 	gitRunner,
 	changedFiles,
 }) {
+	if (
+		timeoutSeconds !== undefined &&
+		(!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > MAX_STEP_TIMEOUT)
+	) {
+		throw new Error(`--timeout takes a whole number of seconds, from 1 to ${MAX_STEP_TIMEOUT}.`);
+	}
 	const {
 		mergeBase: resolvedBase,
 		cases,
@@ -1195,6 +1204,7 @@ export async function proveAddedTestsWith({
 					head,
 					files: runnableFiles,
 					withPaths,
+					...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
 					beforeByFile,
 					err,
 				});

@@ -16,6 +16,18 @@ export const DEFAULT_STEP_TIMEOUT = 1800;
 export const MAX_STEP_TIMEOUT = Math.floor((2 ** 31 - 1) / 1000);
 /** How long a stopped step's tree has before it is killed outright. */
 const STOP_GRACE_MS = 5000;
+/** Variables that would point a step at the session's checkout or environments. */
+const SESSION_ONLY = new Set(['NODE_TEST_CONTEXT', 'UV_PROJECT_ENVIRONMENT', 'VIRTUAL_ENV']);
+
+/**
+ * The environment a proof's steps run in: none of a hook's GIT_ variables, which could name the
+ * session's index or repository, no test context and no Python environment of the session's.
+ */
+export function stepEnvironment(env = process.env) {
+	return Object.fromEntries(
+		Object.entries(env).filter(([name]) => !name.startsWith('GIT_') && !SESSION_ONLY.has(name))
+	);
+}
 
 /**
  * How `runStep` starts a step on `platform`: `{ command, args, shell }`.

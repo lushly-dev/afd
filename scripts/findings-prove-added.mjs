@@ -91,6 +91,7 @@ export async function proveAddedFiles({
 	head,
 	files,
 	withPaths = [],
+	timeoutSeconds,
 	botcore,
 	proofRoot,
 	env,
@@ -188,6 +189,7 @@ export async function proveAddedFiles({
 			now,
 			sleep,
 			clock,
+			...(timeoutSeconds !== undefined ? { stepTimeout: timeoutSeconds } : {}),
 			...(tooling !== undefined ? { tooling } : {}),
 		});
 	} catch (error) {

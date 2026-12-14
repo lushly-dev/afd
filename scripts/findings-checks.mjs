@@ -361,6 +361,33 @@ function configGlobs(file, depth = 2) {
 }
 
 /**
+ * Whether one parsed vitest run collects `rel` (the file's path in the package): true when its
+ * config's include (and not its exclude), its own filters, and its `--exclude` globs accept it,
+ * false when one leaves it out, null when its config cannot be read or it carries an unknown flag.
+ */
+function vitestRunCollects(worktree, dir, run, rel) {
+	const matches = (globs) => globs.some((glob) => globPattern(glob).test(rel));
+	const config =
+		run.config ??
+		['ts', 'mts', 'js', 'mjs']
+			.map((ext) => `vitest.config.${ext}`)
+			.find((file) => existsSync(join(worktree, dir, file)));
+	let globs = { include: null, exclude: null };
+	try {
+		if (config && existsSync(join(worktree, dir, config))) {
+			globs = configGlobs(join(worktree, dir, config));
+		}
+	} catch {}
+	// A flag not read here may take a value that reads as a file filter, so the run is unknown.
+	if (!globs.include || !globs.exclude || run.unknown) return null;
+	if (!matches(globs.include) || matches(globs.exclude)) return false;
+	// A file filter is matched as vitest matches it: a part of the file's path.
+	if (run.filters.length && !run.filters.some((filter) => rel.includes(filter))) return false;
+	if (matches(run.exclude)) return false;
+	return true;
+}
+
+/**
  * Whether a package script runs `rel` (the file's path in the package): true when one of its
  * vitest runs collects it (its config's include and not its exclude, then the run's own filters
  * and `--exclude`), false when none does, null when a config cannot be read or the script runs no
@@ -380,30 +407,379 @@ export function scriptCollects(worktree, dir, script, rel) {
 		return true;
 	const runs = vitestRuns(script);
 	if (runs.length === 0) return null;
-	const matches = (globs) => globs.some((glob) => globPattern(glob).test(rel));
 	let known = true;
 	for (const run of runs) {
-		const config =
-			run.config ??
-			['ts', 'mts', 'js', 'mjs']
-				.map((ext) => `vitest.config.${ext}`)
-				.find((file) => existsSync(join(worktree, dir, file)));
-		let globs = { include: null, exclude: null };
-		try {
-			if (config) globs = configGlobs(join(worktree, dir, config));
-		} catch {}
-		// A flag not read here may take a value that reads as a file filter, so the run is unknown.
-		if (!globs.include || !globs.exclude || run.unknown) {
-			known = false;
-			continue;
-		}
-		if (!matches(globs.include) || matches(globs.exclude)) continue;
-		// A file filter is matched as vitest matches it: a part of the file's path.
-		if (run.filters.length && !run.filters.some((filter) => rel.includes(filter))) continue;
-		if (matches(run.exclude)) continue;
-		return true;
+		const verdict = vitestRunCollects(worktree, dir, run, rel);
+		if (verdict === null) known = false;
+		else if (verdict) return true;
 	}
 	return known ? false : null;
+}
+
+/**
+ * Splits a command string on unquoted `&&` only. Returns null when the string holds any other
+ * shell operator (`||`, `;`, `|`, single `&`, redirection, subshell, backtick, newline, or unquoted
+ * `$` expansion) or unclosed quotes.
+ */
+function splitAndChain(text) {
+	if (typeof text !== 'string' || !text.trim()) return null;
+	const segments = [];
+	let current = '';
+	let quote = null;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === '\n' || ch === '\r') return null;
+		if (quote === "'") {
+			current += ch;
+			if (ch === "'") quote = null;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '$' || ch === '`') return null;
+			if (ch === '\\') {
+				if (i + 1 >= text.length) return null;
+				current += ch + text[++i];
+				continue;
+			}
+			current += ch;
+			if (ch === '"') quote = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			current += ch;
+			continue;
+		}
+		if (ch === '&' && text[i + 1] === '&') {
+			if (!current.trim()) return null;
+			segments.push(current.trim());
+			current = '';
+			i += 1;
+			continue;
+		}
+		if (/[;|&><()`$]/.test(ch)) return null;
+		current += ch;
+	}
+	if (quote !== null || !current.trim()) return null;
+	segments.push(current.trim());
+	return segments;
+}
+
+/** Tokenizes one simple shell command into unquoted argv tokens, or null on unsupported syntax. */
+function tokenizeSimpleCommand(segment) {
+	if (typeof segment !== 'string' || !segment.trim()) return null;
+	const tokens = [];
+	let current = '';
+	let inToken = false;
+	let quote = null;
+	for (let i = 0; i < segment.length; i++) {
+		const ch = segment[i];
+		if (ch === '\n' || ch === '\r') return null;
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			else current += ch;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '$' || ch === '`') return null;
+			if (ch === '\\') {
+				if (i + 1 >= segment.length) return null;
+				const next = segment[++i];
+				current += next === '"' || next === '\\' ? next : `\\${next}`;
+				continue;
+			}
+			if (ch === '"') quote = null;
+			else current += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			inToken = true;
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			if (inToken) {
+				tokens.push(current);
+				current = '';
+				inToken = false;
+			}
+			continue;
+		}
+		if (/[;|&><()`$\\]/.test(ch)) return null;
+		current += ch;
+		inToken = true;
+	}
+	if (quote !== null) return null;
+	if (inToken) tokens.push(current);
+	return tokens.length > 0 ? tokens : null;
+}
+
+const PNPM_BOOL_FLAGS = new Set([
+	'-r',
+	'--recursive',
+	'--no-bail',
+	'--if-present',
+	'--silent',
+	'-s',
+	'--stream',
+	'--aggregate-output',
+	'--parallel',
+]);
+const PNPM_VALUED_FLAGS = new Set(['-F', '--filter', '-C', '--dir', '--workspace-concurrency']);
+
+/** Reads `{ scriptName, extraArgs }` from a pnpm test step for `pkgName`/`pkgDir`, or null. */
+function parsePnpmScriptStep(step, pkgName, pkgDir, scripts) {
+	let tokens;
+	if (step.file && Array.isArray(step.args)) {
+		tokens = [step.file, ...step.args];
+	} else if (step.shell) {
+		const chain = splitAndChain(step.shell);
+		if (chain?.length !== 1) return null;
+		tokens = tokenizeSimpleCommand(chain[0]);
+	} else {
+		return null;
+	}
+	if (!tokens || !/(?:^|\/)pnpm(?:\.cmd)?$/i.test(tokens[0])) return null;
+	let matchedPkg = false;
+	let sawFilterOrDir = false;
+	let sawRun = false;
+	let scriptIndex = -1;
+	for (let i = 1; i < tokens.length; i++) {
+		const tok = tokens[i];
+		const [flag, inline] = tok.startsWith('--') ? tok.split(/=(.*)/s) : [tok];
+		if (!sawRun && PNPM_VALUED_FLAGS.has(flag)) {
+			const val = inline ?? tokens[++i];
+			if (val === undefined || val === '') return null;
+			if (flag === '-F' || flag === '--filter') {
+				sawFilterOrDir = true;
+				const plain = val.replace(/^\{(.*)\}$/, '$1');
+				if (plain.includes('...') || plain.includes('*')) return null;
+				const norm = plain.replace(/^\.\//, '').replace(/\/+$/, '');
+				if (plain === pkgName || (pkgDir && norm === pkgDir)) matchedPkg = true;
+			} else if (flag === '-C' || flag === '--dir') {
+				sawFilterOrDir = true;
+				const norm = val.replace(/^\.\//, '').replace(/\/+$/, '');
+				if (pkgDir && norm === pkgDir) matchedPkg = true;
+			}
+			continue;
+		}
+		if (
+			PNPM_BOOL_FLAGS.has(flag) &&
+			inline === undefined &&
+			(!sawRun || flag === '--if-present' || flag === '--silent' || flag === '-s')
+		) {
+			continue;
+		}
+		if (!sawRun && tok === 'run') {
+			sawRun = true;
+			continue;
+		}
+		if (tok.startsWith('-')) return null;
+		if (Object.hasOwn(scripts, tok)) {
+			scriptIndex = i;
+			break;
+		}
+		return null;
+	}
+	if (scriptIndex === -1) return null;
+	if (!matchedPkg && (sawFilterOrDir || (step.cwd ?? '') !== pkgDir)) return null;
+	const extraArgs = tokens.slice(scriptIndex + 1);
+	if (extraArgs[0] === '--') extraArgs.shift();
+	return { scriptName: tokens[scriptIndex], extraArgs };
+}
+
+const VITEST_FORWARDED_VALUED = new Set([
+	'--project',
+	'--reporter',
+	'--mode',
+	'-t',
+	'--testNamePattern',
+]);
+const VITEST_FORWARDED_BOOL = new Set(['--silent', '--globals', '--no-file-parallelism']);
+
+/**
+ * Classifies one `&&` segment of a package script as `{ kind: 'vitest', ... }`,
+ * `{ kind: 'other', segment }`, or `{ kind: 'unsupported' }`.
+ */
+function parseVitestSegment(segment, extraArgs = []) {
+	const tokens = tokenizeSimpleCommand(segment);
+	if (!tokens) return { kind: 'unsupported' };
+	let start = -1;
+	if (/(?:^|\/)vitest$/.test(tokens[0])) start = 1;
+	else if (
+		/(?:^|\/)pnpm$/.test(tokens[0]) &&
+		tokens[1] === 'exec' &&
+		/(?:^|\/)vitest$/.test(tokens[2] ?? '')
+	)
+		start = 3;
+	if (start === -1) {
+		return extraArgs.length > 0 ? { kind: 'unsupported' } : { kind: 'other', segment, tokens };
+	}
+	const rest = [...tokens.slice(start), ...extraArgs];
+	let once = false;
+	let config = null;
+	const exclude = [];
+	const filters = [];
+	const forwardedArgs = [];
+	for (let i = 0; i < rest.length; i++) {
+		const tok = rest[i];
+		if (i === 0 && tok === 'run') {
+			once = true;
+			continue;
+		}
+		const [flag, inline] = tok.startsWith('--') ? tok.split(/=(.*)/s) : [tok];
+		const takeVal = () => (inline !== undefined ? inline : rest[++i]);
+		if (flag === '--run' && inline === undefined) {
+			once = true;
+			continue;
+		}
+		if (flag === '--coverage') continue;
+		if (flag === '--coverage.enabled') {
+			if (inline === undefined && (rest[i + 1] === 'true' || rest[i + 1] === 'false')) i += 1;
+			continue;
+		}
+		if (flag === '--config' || tok === '-c') {
+			const val = takeVal();
+			if (!val) return { kind: 'unsupported' };
+			config = val;
+			forwardedArgs.push('--config', val);
+		} else if (flag === '--exclude') {
+			const val = takeVal();
+			if (!val) return { kind: 'unsupported' };
+			exclude.push(val);
+			forwardedArgs.push('--exclude', val);
+		} else if (VITEST_FORWARDED_VALUED.has(flag)) {
+			const val = takeVal();
+			if (val === undefined || val === '') return { kind: 'unsupported' };
+			forwardedArgs.push(flag, val);
+		} else if (VITEST_FORWARDED_BOOL.has(flag) && inline === undefined) {
+			forwardedArgs.push(flag);
+		} else if (tok.startsWith('-')) {
+			// Includes --watch, --passWithNoTests, --root, --dir, --shard and any unknown flag.
+			return { kind: 'unsupported' };
+		} else {
+			filters.push(tok.replace(/^\.\//, ''));
+		}
+	}
+	if (!once) return { kind: 'unsupported' };
+	return { kind: 'vitest', config, exclude, filters, forwardedArgs };
+}
+
+/**
+ * Narrows a workspace JS/TS Vitest test step to the package-relative `targetFiles` when its
+ * package script is a supported Vitest invocation (including leading `&&` prerequisites such as
+ * `build:host` and chained multi-config Vitest scripts such as Loam web's `test:browser`).
+ * Returns an array of replacement steps, or null when the runner or script is unsupported so the
+ * caller keeps the original unnarrowed step.
+ */
+export function narrowVitestStep(worktree, step, { pkgName, pkgDir, targetFiles }) {
+	if (step?.kind !== 'test' || !pkgName || !targetFiles?.length) return null;
+	if (targetFiles.some((rel) => !rel || rel.startsWith('..') || posix.isAbsolute(rel))) return null;
+	const scripts = packageScripts(worktree, pkgDir);
+	const parsedStep = parsePnpmScriptStep(step, pkgName, pkgDir, scripts);
+	if (!parsedStep) return null;
+	if (
+		Object.hasOwn(scripts, `pre${parsedStep.scriptName}`) ||
+		Object.hasOwn(scripts, `post${parsedStep.scriptName}`)
+	)
+		return null;
+	const segments = splitAndChain(scripts[parsedStep.scriptName]);
+	if (!segments) return null;
+
+	const parsed = segments.map((segment, index) =>
+		parseVitestSegment(segment, index === segments.length - 1 ? parsedStep.extraArgs : [])
+	);
+	if (parsed.some((entry) => entry.kind === 'unsupported')) return null;
+
+	let sawVitest = false;
+	const leading = [];
+	const vitests = [];
+	for (const entry of parsed) {
+		if (entry.kind === 'vitest') {
+			sawVitest = true;
+			vitests.push(entry);
+		} else {
+			// A non-vitest command after a vitest run may be another runner or post-check: do not drop it.
+			if (sawVitest) return null;
+			leading.push(entry);
+		}
+	}
+	if (vitests.length === 0) return null;
+	if (vitests.length > 1 && parsedStep.extraArgs.length > 0) return null;
+
+	const kept = [];
+	if (vitests.length === 1) {
+		const run = vitests[0];
+		const verdicts = targetFiles.map((rel) => vitestRunCollects(worktree, pkgDir, run, rel));
+		if (verdicts.some((verdict) => verdict === false)) return null;
+		if (
+			verdicts.some((verdict) => verdict === null) &&
+			run.filters.length > 0 &&
+			!targetFiles.every((rel) => run.filters.some((filter) => rel.includes(filter)))
+		)
+			return null;
+		kept.push({ run, files: targetFiles });
+	} else {
+		const covered = new Set();
+		for (const run of vitests) {
+			const matched = [];
+			for (const rel of targetFiles) {
+				const verdict = vitestRunCollects(worktree, pkgDir, run, rel);
+				if (verdict === null) return null;
+				if (verdict) {
+					matched.push(rel);
+					covered.add(rel);
+				}
+			}
+			if (matched.length > 0) kept.push({ run, files: matched });
+		}
+		if (covered.size !== targetFiles.length || kept.length === 0) return null;
+	}
+
+	const steps = leading.map((entry) => {
+		const isPnpm = /(?:^|\/)pnpm(?:\.cmd)?$/i.test(entry.tokens[0]);
+		const args = isPnpm ? entry.tokens.slice(1) : ['exec', ...entry.tokens];
+		return {
+			label: ['pnpm', ...args].join(' '),
+			kind: 'setup',
+			file: 'pnpm',
+			args,
+			cwd: pkgDir,
+		};
+	});
+	for (const { run, files } of kept) {
+		const fileArgs = files.map((rel) => (rel.startsWith('-') ? `./${rel}` : rel));
+		const args = [
+			'exec',
+			'vitest',
+			'run',
+			...run.forwardedArgs,
+			'--coverage.enabled=false',
+			...fileArgs,
+		];
+		steps.push({
+			label: ['pnpm', ...args].join(' '),
+			kind: 'test',
+			file: 'pnpm',
+			args,
+			cwd: pkgDir,
+		});
+	}
+	return steps;
+}
+
+/** Narrows supported Vitest test steps in `steps` for a workspace JS/TS check group. */
+export function narrowJsSteps(worktree, steps, js, jobs) {
+	if (!js || !jobs?.length) return steps;
+	const targetFiles = [
+		...new Set(jobs.flatMap((job) => job.tests.map((path) => posix.relative(js.dir, path)))),
+	];
+	return steps.flatMap((step) => {
+		if (step.kind !== 'test') return [step];
+		return (
+			narrowVitestStep(worktree, step, { pkgName: js.name, pkgDir: js.dir, targetFiles }) ?? [step]
+		);
+	});
 }
 
 /** The package scripts that run once (not watch) and run `rel`, for a refusal to name. */
@@ -575,7 +951,12 @@ export function checkFor(
 					.map((step) => scriptIn(step.label, scripts) ?? 'test')
 			),
 		];
-		return { ...check, id: `${check.id} (${owner.name}: ${names.join(', ')})`, cwd: owner.dir };
+		return {
+			...check,
+			id: `${check.id} (${owner.name}: ${names.join(', ')})`,
+			cwd: owner.dir,
+			js: { name: owner.name, dir: owner.dir },
+		};
 	};
 	if (!lane && (scripts.test === undefined || collects('test') === false)) {
 		const check = fromSuite(plan(), stepRuns(true));
@@ -595,6 +976,7 @@ export function checkFor(
 		return {
 			id: `ci.yml (${owner.name})`,
 			cwd: owner.dir,
+			js: { name: owner.name, dir: owner.dir },
 			steps: [
 				...(build
 					? [
