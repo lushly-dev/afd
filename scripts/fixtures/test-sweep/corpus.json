@@ -1,0 +1,555 @@
+{
+	"$comment": "test-sweep.mjs output over a multi-language corpus, captured from the unsplit script before its lexical masking, case extraction and counting moved to test-sweep-parsers.mjs (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"files": [
+		{
+			"path": "web/src/widget.test.ts",
+			"contents": "import { describe, expect, it, vi } from 'vitest';\nvi.mock('./api', () => ({ fetchAll: vi.fn() }));\nconst spy = vi.spyOn(console, 'warn');\n// it(\"commented out\", () => {});\nconst re = /it\\('not a test'\\)/g; const ratio = total / count / 2;\nconst tpl = `describe ${\"it(\" + `nested ${1}`} test`;\ndescribe('widget', () => {\n\tit('builds three', () => {\n\t\tconst value = build({ size: 3 });\n\t\texpect(value.size).toBe(3);\n\t\texpect(value.items).toHaveLength(3);\n\t});\n\tit.each([[1], [2]])('row %i', (n) => {\n\t\texpect(n).toBeGreaterThan(0);\n\t});\n\ttest.skip('skipped case', async () => {\n\t\texpect(spy).toHaveBeenCalledTimes(1);\n\t\texpect(spy).toHaveBeenCalledWith(\"x\");\n\t\texpect(fetchAll.mock.calls).toEqual([]);\n\t\tawait expect(load()).resolves.toBe(1);\n\t});\n\tit.todo('later');\n\tit.concurrent.only('raises branch coverage', function () {\n\t\tassert.equal(1, 1);\n\t\tassert.ok(true);\n\t});\n\tdescribe.skipIf(process.env.CI)(`templated ${\"name\"}`, () => {\n\t\ttest('short', () => expect(1).toBe(1));\n\t});\n});\nobj.it(\"method call is not a test\", () => {});\n"
+		},
+		{
+			"path": "web/src/other.spec.tsx",
+			"contents": "import { render } from '@testing-library/react';\njest.mock('../store');\nconst fn = jest.fn(); sinon.stub(api, \"get\"); mock.method(obj, \"m\");\ndescribe('other', () => {\n\tit('builds three again', () => {\n\t\tconst value = build({ size: 3 });\n\t\texpect(value.size).toBe(3);\n\t\texpect(value.items).toHaveLength(3);\n\t});\n\ttest('short', () => expect(1).toBe(1));\n\tit('renders <Tag /> with jsx', () => {\n\t\tconst view = render(<Tag label=\"it('x')\">{`a ${b}`}</Tag>);\n\t\texpect(fn).toBeCalled();\n\t\texpect(fn).nthCalledWith(1, \"a\");\n\t\texpect(view.container).toMatchSnapshot();\n\t});\n});\n"
+		},
+		{
+			"path": "scripts/__tests__/tool.mjs",
+			"contents": "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('node runner', (t) => {\n\tconst m = t.mock.fn(); mock.fn(); mock.module('x');\n\tassert.deepEqual(m.mock.callCount(), 0);\n\tassert.strictEqual(mock.callCount(m), 0);\n\tassert.throws(() => { throw new Error(\"}\") });\n});\n"
+		},
+		{
+			"path": "py/tests/test_service.py",
+			"contents": "from unittest import mock\nfrom unittest.mock import MagicMock, patch\nimport pytest\n\n\"\"\"def test_in_docstring():\n    assert False\n\"\"\"\n\nclass TestService:\n    @patch(\"svc.client\")\n    def test_calls_client(self, client: MagicMock) -> None:\n        svc = Service(client)\n        svc.run()\n        client.get.assert_called_once_with(\"x\")\n        assert client.get.call_count == 1\n        assert svc.done\n\n    async def test_async(self, monkeypatch):\n        monkeypatch.setattr(\"svc.TIMEOUT\", 1)\n        m = mock.AsyncMock()\n        await m()\n        m.assert_awaited_once()\n\ndef test_inline(): assert 1 == 1\n\ndef test_multiline_signature(\n    a: int = 1,\n    b: str = \"):\",\n) -> None:\n    s = r'raw \\' # not comment'\n    with pytest.raises(ValueError):\n        int(s)\n    assert a and b\n\ndef test_coverage_of_branches():\n    self.assertEqual(1, 1)\n    self.assertTrue(PropertyMock())\n\ndef helper():\n    assert True\n"
+		},
+		{
+			"path": "py/tests/test_service_copy.py",
+			"contents": "def test_inline(): assert 1 == 1\n\ndef test_calls_client_copy(client):\n        svc = Service(client)\n        svc.run()\n        client.get.assert_called_once_with(\"x\")\n        assert client.get.call_count == 1\n        assert svc.done\n"
+		},
+		{
+			"path": "crate/tests/integration.rs",
+			"contents": "use mockall::predicate::*;\n// #[test] fn commented() {}\n/* #[test]\n   fn block_commented() {} */\nconst RAW: &str = r#\"#[test] fn in_raw() { assert!(false); }\"#;\nconst CH: char = '{';\n#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n    assert!(true, \"brace {{ in string\");\n}\n\n#[tokio::test]\n#[ignore]\npub async fn async_case<T>() {\n    let mut mock = MockStore::new();\n    mock.expect_get().returning(|| 1);\n    debug_assert_ne!(mock.get(), 0);\n    assert!(mock.called);\n    assert_matches!(x, Some(_));\n}\n\nfn lifetime<'a>(s: &'a str) -> &'a str { s }\n"
+		},
+		{
+			"path": "cpp/tests/math_test.cpp",
+			"contents": "#include <gtest/gtest.h>\n#include <gmock/gmock.h>\n// TEST(Commented, Out) {}\nconst char* raw = R\"(TEST(InRaw, X) { EXPECT_TRUE(false); })\";\nclass MockDb : public Db {\n public:\n  MOCK_METHOD(int, Get, (), (override));\n};\nTEST(Math, Adds) {\n  EXPECT_EQ(add(1, 2), 3);\n  ASSERT_TRUE(true);\n}\nTEST_F(DbFixture, Reads) {\n  MockDb db;\n  ON_CALL(db, Get()).WillByDefault(Return(1));\n  EXPECT_CALL(db, Get()).Times(1);\n  EXPECT_EQ(db.Get(), 1);\n}\nTEST_CASE(\"catch \\\"quoted\\\" name\", \"[tag]\") {\n  REQUIRE(1 == 1);\n  CHECK_FALSE(false);\n}\nSCENARIO(\"coverage scenario\") {\n  REQUIRE(true);\n}\n"
+		},
+		{
+			"path": "cpp/tests/coverage_report_test.cc",
+			"contents": "TEST(Report, Empty) {\n  EXPECT_TRUE(report().empty());\n}\n"
+		},
+		{
+			"path": "misc/notes.test.txt",
+			"contents": "it(\"ignored\", () => {});\n"
+		}
+	],
+	"expected": {
+		"analyzed": [
+			{
+				"path": "web/src/widget.test.ts",
+				"area": "web",
+				"lang": "js",
+				"lines": 31,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 10,
+				"mockAssertions": 3,
+				"mockAssertionShare": 0.3,
+				"mockDeclarations": 3,
+				"caseCount": 5,
+				"cases": [
+					{
+						"name": "builds three",
+						"line": 8,
+						"body": "\n\t\tconst value = build({ size: 3 });\n\t\texpect(value.size).toBe(3);\n\t\texpect(value.items).toHaveLength(3);\n\t"
+					},
+					{
+						"name": "row %i",
+						"line": 13,
+						"body": "\n\t\texpect(n).toBeGreaterThan(0);\n\t"
+					},
+					{
+						"name": "skipped case",
+						"line": 16,
+						"body": "\n\t\texpect(spy).toHaveBeenCalledTimes(1);\n\t\texpect(spy).toHaveBeenCalledWith(\"x\");\n\t\texpect(fetchAll.mock.calls).toEqual([]);\n\t\tawait expect(load()).resolves.toBe(1);\n\t"
+					},
+					{
+						"name": "raises branch coverage",
+						"line": 23,
+						"body": "\n\t\tassert.equal(1, 1);\n\t\tassert.ok(true);\n\t"
+					},
+					{
+						"name": "short",
+						"line": 28,
+						"body": "expect(1).toBe(1)"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 1,
+				"duplicatedCases": 2,
+				"masked": "import { describe, expect, it, vi } from '      ';\nvi.mock('     ', () => ({ fetchAll: vi.fn() }));\nconst spy = vi.spyOn(console, '    ');\n                                 \nconst re = /                  /g; const ratio = total / count / 2;\nconst tpl = `         ${\"   \" + `       ${1}`}     `;\ndescribe('      ', () => {\n\tit('            ', () => {\n\t\tconst value = build({ size: 3 });\n\t\texpect(value.size).toBe(3);\n\t\texpect(value.items).toHaveLength(3);\n\t});\n\tit.each([[1], [2]])('      ', (n) => {\n\t\texpect(n).toBeGreaterThan(0);\n\t});\n\ttest.skip('            ', async () => {\n\t\texpect(spy).toHaveBeenCalledTimes(1);\n\t\texpect(spy).toHaveBeenCalledWith(\" \");\n\t\texpect(fetchAll.mock.calls).toEqual([]);\n\t\tawait expect(load()).resolves.toBe(1);\n\t});\n\tit.todo('     ');\n\tit.concurrent.only('                      ', function () {\n\t\tassert.equal(1, 1);\n\t\tassert.ok(true);\n\t});\n\tdescribe.skipIf(process.env.CI)(`          ${\"    \"}`, () => {\n\t\ttest('     ', () => expect(1).toBe(1));\n\t});\n});\nobj.it(\"                         \", () => {});\n"
+			},
+			{
+				"path": "web/src/other.spec.tsx",
+				"area": "web",
+				"lang": "js",
+				"lines": 17,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 6,
+				"mockAssertions": 2,
+				"mockAssertionShare": 0.333,
+				"mockDeclarations": 4,
+				"caseCount": 3,
+				"cases": [
+					{
+						"name": "builds three again",
+						"line": 5,
+						"body": "\n\t\tconst value = build({ size: 3 });\n\t\texpect(value.size).toBe(3);\n\t\texpect(value.items).toHaveLength(3);\n\t"
+					},
+					{
+						"name": "short",
+						"line": 10,
+						"body": "expect(1).toBe(1)"
+					},
+					{
+						"name": "renders <Tag /> with jsx",
+						"line": 11,
+						"body": "\n\t\tconst view = render(<Tag label=\"it('x')\">{`a ${b}`}</Tag>);\n\t\texpect(fn).toBeCalled();\n\t\texpect(fn).nthCalledWith(1, \"a\");\n\t\texpect(view.container).toMatchSnapshot();\n\t"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 2,
+				"masked": "import { render } from '                      ';\njest.mock('        ');\nconst fn = jest.fn(); sinon.stub(api, \"   \"); mock.method(obj, \" \");\ndescribe('     ', () => {\n\tit('                  ', () => {\n\t\tconst value = build({ size: 3 });\n\t\texpect(value.size).toBe(3);\n\t\texpect(value.items).toHaveLength(3);\n\t});\n\ttest('     ', () => expect(1).toBe(1));\n\tit('                        ', () => {\n\t\tconst view = render(<Tag label=\"       \">{`  ${b}`}</Tag>);\n\t\texpect(fn).toBeCalled();\n\t\texpect(fn).nthCalledWith(1, \" \");\n\t\texpect(view.container).toMatchSnapshot();\n\t});\n});\n"
+			},
+			{
+				"path": "scripts/__tests__/tool.mjs",
+				"area": "scripts",
+				"lang": "js",
+				"lines": 8,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 3,
+				"mockAssertions": 2,
+				"mockAssertionShare": 0.667,
+				"mockDeclarations": 3,
+				"caseCount": 1,
+				"cases": [
+					{
+						"name": "node runner",
+						"line": 3,
+						"body": "\n\tconst m = t.mock.fn(); mock.fn(); mock.module('x');\n\tassert.deepEqual(m.mock.callCount(), 0);\n\tassert.strictEqual(mock.callCount(m), 0);\n\tassert.throws(() => { throw new Error(\"}\") });\n"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"masked": "import test from '         ';\nimport assert from '                  ';\ntest('           ', (t) => {\n\tconst m = t.mock.fn(); mock.fn(); mock.module(' ');\n\tassert.deepEqual(m.mock.callCount(), 0);\n\tassert.strictEqual(mock.callCount(m), 0);\n\tassert.throws(() => { throw new Error(\" \") });\n});\n"
+			},
+			{
+				"path": "py/tests/test_service.py",
+				"area": "py",
+				"lang": "python",
+				"lines": 40,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 9,
+				"mockAssertions": 3,
+				"mockAssertionShare": 0.333,
+				"mockDeclarations": 4,
+				"caseCount": 5,
+				"cases": [
+					{
+						"name": "test_calls_client",
+						"line": 11,
+						"body": "        svc = Service(client)\n        svc.run()\n        client.get.assert_called_once_with(\"x\")\n        assert client.get.call_count == 1\n        assert svc.done\n"
+					},
+					{
+						"name": "test_async",
+						"line": 18,
+						"body": "        monkeypatch.setattr(\"svc.TIMEOUT\", 1)\n        m = mock.AsyncMock()\n        await m()\n        m.assert_awaited_once()\n"
+					},
+					{
+						"name": "test_inline",
+						"line": 24,
+						"body": "assert 1 == 1"
+					},
+					{
+						"name": "test_multiline_signature",
+						"line": 26,
+						"body": "    s = r'raw \\' # not comment'\n    with pytest.raises(ValueError):\n        int(s)\n    assert a and b\n"
+					},
+					{
+						"name": "test_coverage_of_branches",
+						"line": 35,
+						"body": "    self.assertEqual(1, 1)\n    self.assertTrue(PropertyMock())\n"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 1,
+				"duplicatedCases": 2,
+				"masked": "from unittest import mock\nfrom unittest.mock import MagicMock, patch\nimport pytest\n\n\"\"\"                        \n                \n   \n\nclass TestService:\n    @patch(\"          \")\n    def test_calls_client(self, client: MagicMock) -> None:\n        svc = Service(client)\n        svc.run()\n        client.get.assert_called_once_with(\" \")\n        assert client.get.call_count == 1\n        assert svc.done\n\n    async def test_async(self, monkeypatch):\n        monkeypatch.setattr(\"           \", 1)\n        m = mock.AsyncMock()\n        await m()\n        m.assert_awaited_once()\n\ndef test_inline(): assert 1 == 1\n\ndef test_multiline_signature(\n    a: int = 1,\n    b: str = \"  \",\n) -> None:\n    s = r'                    '\n    with pytest.raises(ValueError):\n        int(s)\n    assert a and b\n\ndef test_coverage_of_branches():\n    self.assertEqual(1, 1)\n    self.assertTrue(PropertyMock())\n\ndef helper():\n    assert True\n"
+			},
+			{
+				"path": "py/tests/test_service_copy.py",
+				"area": "py",
+				"lang": "python",
+				"lines": 8,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 3,
+				"mockAssertions": 2,
+				"mockAssertionShare": 0.667,
+				"mockDeclarations": 0,
+				"caseCount": 2,
+				"cases": [
+					{
+						"name": "test_inline",
+						"line": 1,
+						"body": "assert 1 == 1"
+					},
+					{
+						"name": "test_calls_client_copy",
+						"line": 3,
+						"body": "        svc = Service(client)\n        svc.run()\n        client.get.assert_called_once_with(\"x\")\n        assert client.get.call_count == 1\n        assert svc.done\n"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 2,
+				"masked": "def test_inline(): assert 1 == 1\n\ndef test_calls_client_copy(client):\n        svc = Service(client)\n        svc.run()\n        client.get.assert_called_once_with(\" \")\n        assert client.get.call_count == 1\n        assert svc.done\n"
+			},
+			{
+				"path": "crate/tests/integration.rs",
+				"area": "crate",
+				"lang": "rust",
+				"lines": 23,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 5,
+				"mockAssertions": 1,
+				"mockAssertionShare": 0.2,
+				"mockDeclarations": 1,
+				"caseCount": 2,
+				"cases": [
+					{
+						"name": "adds",
+						"line": 7,
+						"body": "\n    assert_eq!(add(1, 2), 3);\n    assert!(true, \"brace {{ in string\");\n"
+					},
+					{
+						"name": "async_case",
+						"line": 13,
+						"body": "\n    let mut mock = MockStore::new();\n    mock.expect_get().returning(|| 1);\n    debug_assert_ne!(mock.get(), 0);\n    assert!(mock.called);\n    assert_matches!(x, Some(_));\n"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"masked": "use mockall::predicate::*;\n                            \n          \n                             \nconst RAW: &str = r#\"                                       \"#;\nconst CH: char = ' ';\n#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n    assert!(true, \"                  \");\n}\n\n#[tokio::test]\n#[ignore]\npub async fn async_case<T>() {\n    let mut mock = MockStore::new();\n    mock.expect_get().returning(|| 1);\n    debug_assert_ne!(mock.get(), 0);\n    assert!(mock.called);\n    assert_matches!(x, Some(_));\n}\n\nfn lifetime<'a>(s: &'a str) -> &'a str { s }\n"
+			},
+			{
+				"path": "cpp/tests/math_test.cpp",
+				"area": "cpp",
+				"lang": "cpp",
+				"lines": 25,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 7,
+				"mockAssertions": 1,
+				"mockAssertionShare": 0.143,
+				"mockDeclarations": 2,
+				"caseCount": 4,
+				"cases": [
+					{
+						"name": "Math, Adds",
+						"line": 9,
+						"body": "\n  EXPECT_EQ(add(1, 2), 3);\n  ASSERT_TRUE(true);\n"
+					},
+					{
+						"name": "DbFixture, Reads",
+						"line": 13,
+						"body": "\n  MockDb db;\n  ON_CALL(db, Get()).WillByDefault(Return(1));\n  EXPECT_CALL(db, Get()).Times(1);\n  EXPECT_EQ(db.Get(), 1);\n"
+					},
+					{
+						"name": "catch \\\"quoted\\\" name",
+						"line": 19,
+						"body": "\n  REQUIRE(1 == 1);\n  CHECK_FALSE(false);\n"
+					},
+					{
+						"name": "coverage scenario",
+						"line": 23,
+						"body": "\n  REQUIRE(true);\n"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 1,
+				"duplicatedCases": 0,
+				"masked": "#include <gtest/gtest.h>\n#include <gmock/gmock.h>\n                          \nconst char* raw = R\"                                        \";\nclass MockDb : public Db {\n public:\n  MOCK_METHOD(int, Get, (), (override));\n};\nTEST(Math, Adds) {\n  EXPECT_EQ(add(1, 2), 3);\n  ASSERT_TRUE(true);\n}\nTEST_F(DbFixture, Reads) {\n  MockDb db;\n  ON_CALL(db, Get()).WillByDefault(Return(1));\n  EXPECT_CALL(db, Get()).Times(1);\n  EXPECT_EQ(db.Get(), 1);\n}\nTEST_CASE(\"                     \", \"     \") {\n  REQUIRE(1 == 1);\n  CHECK_FALSE(false);\n}\nSCENARIO(\"                 \") {\n  REQUIRE(true);\n}\n"
+			},
+			{
+				"path": "cpp/tests/coverage_report_test.cc",
+				"area": "cpp",
+				"lang": "cpp",
+				"lines": 3,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 1,
+				"mockAssertions": 0,
+				"mockAssertionShare": 0,
+				"mockDeclarations": 0,
+				"caseCount": 1,
+				"cases": [
+					{
+						"name": "Report, Empty",
+						"line": 1,
+						"body": "\n  EXPECT_TRUE(report().empty());\n"
+					}
+				],
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"masked": "TEST(Report, Empty) {\n  EXPECT_TRUE(report().empty());\n}\n"
+			},
+			{
+				"path": "misc/notes.test.txt",
+				"area": "misc",
+				"lang": "other",
+				"lines": 1,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 0,
+				"mockAssertions": 0,
+				"mockAssertionShare": 0,
+				"mockDeclarations": 0,
+				"caseCount": 0,
+				"cases": [],
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"masked": "it(\"ignored\", () => {});\n"
+			}
+		],
+		"duplicateGroups": [
+			{
+				"files": ["py/tests/test_service.py", "py/tests/test_service_copy.py"],
+				"lines": 5,
+				"sampleName": "test_calls_client_copy",
+				"places": [
+					{
+						"path": "py/tests/test_service_copy.py",
+						"line": 3,
+						"name": "test_calls_client_copy"
+					},
+					{
+						"path": "py/tests/test_service.py",
+						"line": 11,
+						"name": "test_calls_client"
+					}
+				]
+			},
+			{
+				"files": ["web/src/other.spec.tsx", "web/src/widget.test.ts"],
+				"lines": 3,
+				"sampleName": "builds three again",
+				"places": [
+					{
+						"path": "web/src/other.spec.tsx",
+						"line": 5,
+						"name": "builds three again"
+					},
+					{
+						"path": "web/src/widget.test.ts",
+						"line": 8,
+						"name": "builds three"
+					}
+				]
+			},
+			{
+				"files": ["py/tests/test_service.py", "py/tests/test_service_copy.py"],
+				"lines": 1,
+				"sampleName": "test_inline",
+				"places": [
+					{
+						"path": "py/tests/test_service_copy.py",
+						"line": 1,
+						"name": "test_inline"
+					},
+					{
+						"path": "py/tests/test_service.py",
+						"line": 24,
+						"name": "test_inline"
+					}
+				]
+			},
+			{
+				"files": ["web/src/other.spec.tsx", "web/src/widget.test.ts"],
+				"lines": 1,
+				"sampleName": "short",
+				"places": [
+					{
+						"path": "web/src/other.spec.tsx",
+						"line": 10,
+						"name": "short"
+					},
+					{
+						"path": "web/src/widget.test.ts",
+						"line": 28,
+						"name": "short"
+					}
+				]
+			}
+		],
+		"ranked": [
+			{
+				"path": "py/tests/test_service.py",
+				"area": "py",
+				"lang": "python",
+				"lines": 40,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 9,
+				"mockAssertions": 3,
+				"mockAssertionShare": 0.333,
+				"mockDeclarations": 4,
+				"caseCount": 5,
+				"coverageFileName": false,
+				"coverageTitles": 1,
+				"duplicatedCases": 2,
+				"score": 16.9
+			},
+			{
+				"path": "web/src/widget.test.ts",
+				"area": "web",
+				"lang": "js",
+				"lines": 31,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 10,
+				"mockAssertions": 3,
+				"mockAssertionShare": 0.3,
+				"mockDeclarations": 3,
+				"caseCount": 5,
+				"coverageFileName": false,
+				"coverageTitles": 1,
+				"duplicatedCases": 2,
+				"score": 15.1
+			},
+			{
+				"path": "web/src/other.spec.tsx",
+				"area": "web",
+				"lang": "js",
+				"lines": 17,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 6,
+				"mockAssertions": 2,
+				"mockAssertionShare": 0.333,
+				"mockDeclarations": 4,
+				"caseCount": 3,
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 2,
+				"score": 10.4
+			},
+			{
+				"path": "py/tests/test_service_copy.py",
+				"area": "py",
+				"lang": "python",
+				"lines": 8,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 3,
+				"mockAssertions": 2,
+				"mockAssertionShare": 0.667,
+				"mockDeclarations": 0,
+				"caseCount": 2,
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 2,
+				"score": 8.1
+			},
+			{
+				"path": "cpp/tests/math_test.cpp",
+				"area": "cpp",
+				"lang": "cpp",
+				"lines": 25,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 7,
+				"mockAssertions": 1,
+				"mockAssertionShare": 0.143,
+				"mockDeclarations": 2,
+				"caseCount": 4,
+				"coverageFileName": false,
+				"coverageTitles": 1,
+				"duplicatedCases": 0,
+				"score": 5.2
+			},
+			{
+				"path": "scripts/__tests__/tool.mjs",
+				"area": "scripts",
+				"lang": "js",
+				"lines": 8,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 3,
+				"mockAssertions": 2,
+				"mockAssertionShare": 0.667,
+				"mockDeclarations": 3,
+				"caseCount": 1,
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"score": 3.6
+			},
+			{
+				"path": "crate/tests/integration.rs",
+				"area": "crate",
+				"lang": "rust",
+				"lines": 23,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 5,
+				"mockAssertions": 1,
+				"mockAssertionShare": 0.2,
+				"mockDeclarations": 1,
+				"caseCount": 2,
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"score": 3
+			},
+			{
+				"path": "cpp/tests/coverage_report_test.cc",
+				"area": "cpp",
+				"lang": "cpp",
+				"lines": 3,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 1,
+				"mockAssertions": 0,
+				"mockAssertionShare": 0,
+				"mockDeclarations": 0,
+				"caseCount": 1,
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"score": 0.3
+			},
+			{
+				"path": "misc/notes.test.txt",
+				"area": "misc",
+				"lang": "other",
+				"lines": 1,
+				"churn": 0,
+				"openPullRequests": [],
+				"totalAssertions": 0,
+				"mockAssertions": 0,
+				"mockAssertionShare": 0,
+				"mockDeclarations": 0,
+				"caseCount": 0,
+				"coverageFileName": false,
+				"coverageTitles": 0,
+				"duplicatedCases": 0,
+				"score": 0.1
+			}
+		]
+	}
+}

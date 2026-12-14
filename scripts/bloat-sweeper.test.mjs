@@ -1,10 +1,11 @@
 /** The bloat-sweeper skill's script, which Botcore ships to every repository that seeds the skill. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
 	areaResolver,
 	countLines,
@@ -30,6 +31,7 @@ import {
 	analyzeTestFile,
 	countAssertions,
 	countMockDeclarations,
+	detectTestLanguage,
 	extractTestCases,
 	findDuplicatedCases,
 	formatTestSweep,
@@ -653,4 +655,28 @@ test('tests mode detects coverage-citing names and titles and ranks multi-signal
 		}),
 	]);
 	assert.equal(ranked[0].path, 'branch-coverage.test.ts');
+});
+
+test('test sweep: reproduces the output pinned before its parsers moved out (#4911)', () => {
+	const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures/test-sweep/corpus.json');
+	const { files, expected } = JSON.parse(readFileSync(fixture, 'utf8'));
+	const analyzed = files.map(({ path, contents }) => ({
+		...analyzeTestFile({
+			path,
+			contents,
+			area: path.split('/')[0],
+			isCoverageModule: path.includes('coverage_report'),
+		}),
+		masked: maskCode(contents, detectTestLanguage(path)),
+	}));
+	const duplicates = findDuplicatedCases(analyzed);
+	for (const file of analyzed) file.duplicatedCases = duplicates.perFileCounts.get(file.path) ?? 0;
+	assert.deepEqual(
+		{
+			analyzed,
+			duplicateGroups: duplicates.groups,
+			ranked: rankTestFiles(analyzed, 20).map(({ masked: _masked, ...rest }) => rest),
+		},
+		expected
+	);
 });

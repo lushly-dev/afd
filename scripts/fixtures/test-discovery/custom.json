@@ -1,0 +1,91 @@
+{
+	"$comment": "custom discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "custom",
+	"scenarios": [
+		{
+			"name": "policy runners: glob, list and Vitest-driver runners, invoked or not, missing scripts and configs",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"runners\": [\n\t\t{\n\t\t\t\"script\": \"scripts/driver.py\",\n\t\t\t\"include\": [\n\t\t\t\t\"py/**\"\n\t\t\t],\n\t\t\t\"exclude\": [\n\t\t\t\t\"py/skip/**\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/listed.mjs\",\n\t\t\t\"list\": [\n\t\t\t\t\"node\",\n\t\t\t\t\"scripts/listed.mjs\",\n\t\t\t\t\"--list\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/vdrive.mjs\",\n\t\t\t\"vitest\": \"web/vitest.config.ts\"\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/idle.py\",\n\t\t\t\"include\": [\n\t\t\t\t\"idle/**\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/missing.py\",\n\t\t\t\"include\": [\n\t\t\t\t\"py/**\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/vmissing.mjs\",\n\t\t\t\"vitest\": \"nowhere/vitest.config.ts\"\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/vcwd.mjs\",\n\t\t\t\"vitest\": \"web/vitest.config.ts\",\n\t\t\t\"cwd\": \"void\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - run: python scripts/driver.py\n      - run: node scripts/listed.mjs\n      - run: node scripts/vdrive.mjs\n      - run: node scripts/vmissing.mjs\n      - run: node scripts/vcwd.mjs\n      - run: echo scripts/idle.py",
+				"scripts/driver.py": "print(\"drive\")\n",
+				"py/test_a.py": "def test_a():\n    assert True\n",
+				"py/skip/test_b.py": "def test_b():\n    assert True\n",
+				"scripts/listed.mjs": "if (process.argv.includes('--list')) console.log(['listed/a.test.mjs', 'listed/helper.mjs', 'listed/gone.test.mjs'].join('\\n'));\n",
+				"listed/a.test.mjs": "test('a', () => {});\n",
+				"listed/helper.mjs": "export {};\n",
+				"scripts/vdrive.mjs": "spawn('vitest', args);\n",
+				"scripts/vmissing.mjs": "spawn('vitest', args);\n",
+				"scripts/vcwd.mjs": "spawn('vitest', args);\n",
+				"web/vitest.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['**/*.test.ts'],\n\t},\n});\n",
+				"web/w.test.ts": "it('w', () => {});\n",
+				"scripts/idle.py": "print(\"idle\")\n",
+				"idle/test_idle.py": "def test_idle():\n    assert True\n"
+			},
+			"expected": {
+				"files": 5,
+				"claimed": 3,
+				"runners": 3,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 2,
+					"Python": 3,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"scripts/policy/test-discovery.json: runner script scripts/vmissing.mjs references Vitest config nowhere/vitest.config.ts, which is not listed by git.",
+					"scripts/policy/test-discovery.json: runner script scripts/vcwd.mjs has cwd \"void\", where git lists no file.",
+					"scripts/listed.mjs: its list command prints listed/gone.test.mjs, which does not exist; fix the list it prints.",
+					"scripts/policy/test-discovery.json: runner script scripts/idle.py is not invoked by any workflow or hook.",
+					"scripts/policy/test-discovery.json: runner script scripts/missing.py is not listed by git.",
+					"idle/test_idle.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"py/skip/test_b.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"py/test_a.py\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"listed/a.test.mjs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"web/w.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t],\n\t\"runners\": [\n\t\t{\n\t\t\t\"script\": \"scripts/driver.py\",\n\t\t\t\"include\": [\n\t\t\t\t\"py/**\"\n\t\t\t],\n\t\t\t\"exclude\": [\n\t\t\t\t\"py/skip/**\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/listed.mjs\",\n\t\t\t\"list\": [\n\t\t\t\t\"node\",\n\t\t\t\t\"scripts/listed.mjs\",\n\t\t\t\t\"--list\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/vdrive.mjs\",\n\t\t\t\"vitest\": \"web/vitest.config.ts\"\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/idle.py\",\n\t\t\t\"include\": [\n\t\t\t\t\"idle/**\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/missing.py\",\n\t\t\t\"include\": [\n\t\t\t\t\"py/**\"\n\t\t\t]\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/vmissing.mjs\",\n\t\t\t\"vitest\": \"nowhere/vitest.config.ts\"\n\t\t},\n\t\t{\n\t\t\t\"script\": \"scripts/vcwd.mjs\",\n\t\t\t\"vitest\": \"web/vitest.config.ts\",\n\t\t\t\"cwd\": \"void\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - run: python scripts/driver.py\n      - run: node scripts/listed.mjs\n      - run: node scripts/vdrive.mjs\n      - run: node scripts/vmissing.mjs\n      - run: node scripts/vcwd.mjs\n      - run: echo scripts/idle.py",
+				"scripts/driver.py": "print(\"drive\")\n",
+				"py/test_a.py": "def test_a():\n    assert True\n",
+				"py/skip/test_b.py": "def test_b():\n    assert True\n",
+				"scripts/listed.mjs": "if (process.argv.includes('--list')) console.log(['listed/a.test.mjs', 'listed/helper.mjs', 'listed/gone.test.mjs'].join('\\n'));\n",
+				"listed/a.test.mjs": "test('a', () => {});\n",
+				"listed/helper.mjs": "export {};\n",
+				"scripts/vdrive.mjs": "spawn('vitest', args);\n",
+				"scripts/vmissing.mjs": "spawn('vitest', args);\n",
+				"scripts/vcwd.mjs": "spawn('vitest', args);\n",
+				"web/vitest.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['**/*.test.ts'],\n\t},\n});\n",
+				"web/w.test.ts": "it('w', () => {});\n",
+				"scripts/idle.py": "print(\"idle\")\n",
+				"idle/test_idle.py": "def test_idle():\n    assert True\n"
+			},
+			"expected": {
+				"files": 5,
+				"claimed": 3,
+				"runners": 3,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 2,
+					"Python": 3,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"scripts/policy/test-discovery.json: runner script scripts/vmissing.mjs references Vitest config nowhere/vitest.config.ts, which is not listed by git.",
+					"scripts/policy/test-discovery.json: runner script scripts/vcwd.mjs has cwd \"void\", where git lists no file.",
+					"scripts/listed.mjs: its list command prints listed/gone.test.mjs, which does not exist; fix the list it prints.",
+					"scripts/policy/test-discovery.json: runner script scripts/idle.py is not invoked by any workflow or hook.",
+					"scripts/policy/test-discovery.json: runner script scripts/missing.py is not listed by git.",
+					"idle/test_idle.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"py/skip/test_b.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"py/test_a.py\" matches 1 test file(s) already claimed by scripts/driver.py (e.g. py/test_a.py); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"listed/a.test.mjs\" matches 1 test file(s) already claimed by scripts/listed.mjs (e.g. listed/a.test.mjs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"web/w.test.ts\" matches 1 test file(s) already claimed by web/vitest.config.ts (e.g. web/w.test.ts); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

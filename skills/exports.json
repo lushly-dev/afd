@@ -38,6 +38,16 @@
 			]
 		},
 		{
+			"source": "scripts/discovery-js.mjs",
+			"targets": ["endpoints/botcore/src/botcore/skills/gate-discipline/scripts/discovery-js.mjs"]
+		},
+		{
+			"source": "scripts/discovery-native.mjs",
+			"targets": [
+				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/discovery-native.mjs"
+			]
+		},
+		{
 			"source": "scripts/shell-commands.mjs",
 			"targets": ["endpoints/botcore/src/botcore/skills/gate-discipline/scripts/shell-commands.mjs"]
 		},

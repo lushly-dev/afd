@@ -931,6 +931,8 @@ def test_a_branch_that_rewrites_report_test_changes_still_gets_base_s_findings(
         "check-test-discovery.mjs",
         "check-test-quarantine.mjs",
         "discovery-parsers.mjs",
+        "discovery-js.mjs",
+        "discovery-native.mjs",
         "shell-commands.mjs",
         "report-coverage-measures.mjs",
     ):

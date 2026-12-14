@@ -1,0 +1,87 @@
+{
+	"$comment": "playwright discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "playwright",
+	"scenarios": [
+		{
+			"name": "workflow-started Playwright runs: testDir, testMatch as glob, regex and list, testIgnore, default config, explicit --config",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"exclusive\": true\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: e2e\n        run: npx playwright test\n      - run: pnpm exec playwright test -c e2e/playwright.smoke.config.ts\n      - working-directory: nocfg\n        run: playwright test --project chromium\n      - run: playwright install --with-deps\n      - working-directory: rx\n        run: playwright test --config=playwright.config.ts",
+				"e2e/playwright.config.ts": "export default defineConfig({ testDir: './specs', testMatch: '**/*.pw.spec.ts', testIgnore: ['**/flaky/**'] });\n",
+				"e2e/specs/a.pw.ts": "test('a', () => {});\n",
+				"e2e/specs/a.pw.spec.ts": "test('a2', () => {});\n",
+				"e2e/specs/flaky/b.pw.spec.ts": "test('b', () => {});\n",
+				"e2e/playwright.smoke.config.ts": "export default defineConfig({ testDir: 'smoke', testMatch: ['**/*.smoke.spec.ts', '**/*.quick.test.ts'] });\n",
+				"e2e/smoke/s.smoke.spec.ts": "test('s', () => {});\n",
+				"e2e/smoke/q.quick.test.ts": "test('q', () => {});\n",
+				"e2e/smoke/z.spec.ts": "test('z', () => {});\n",
+				"nocfg/n.spec.ts": "test('n', () => {});\n",
+				"rx/playwright.config.ts": "export default defineConfig({ testMatch: /.*\\.e2e\\.test\\.ts/, testIgnore: /skip/ });\n",
+				"rx/a.e2e.test.ts": "test('a', () => {});\n",
+				"rx/skip.e2e.test.ts": "test('s', () => {});\n",
+				"rx/plain.test.ts": "test('p', () => {});\n"
+			},
+			"expected": {
+				"files": 9,
+				"claimed": 5,
+				"runners": 4,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 9,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"e2e/smoke/z.spec.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"e2e/specs/flaky/b.pw.spec.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"rx/plain.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"rx/skip.e2e.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"e2e/smoke/s.smoke.spec.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"nocfg/n.spec.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"rx/a.e2e.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"trail/t.spec.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: e2e\n        run: npx playwright test\n      - run: pnpm exec playwright test -c e2e/playwright.smoke.config.ts\n      - working-directory: nocfg\n        run: playwright test --project chromium\n      - run: playwright install --with-deps\n      - working-directory: rx\n        run: playwright test --config=playwright.config.ts\n      - working-directory: trail\n        run: playwright test -c",
+				"e2e/playwright.config.ts": "export default defineConfig({ testDir: './specs', testMatch: '**/*.pw.spec.ts', testIgnore: ['**/flaky/**'] });\n",
+				"e2e/specs/a.pw.ts": "test('a', () => {});\n",
+				"e2e/specs/a.pw.spec.ts": "test('a2', () => {});\n",
+				"e2e/specs/flaky/b.pw.spec.ts": "test('b', () => {});\n",
+				"e2e/playwright.smoke.config.ts": "export default defineConfig({ testDir: 'smoke', testMatch: ['**/*.smoke.spec.ts', '**/*.quick.test.ts'] });\n",
+				"e2e/smoke/s.smoke.spec.ts": "test('s', () => {});\n",
+				"e2e/smoke/q.quick.test.ts": "test('q', () => {});\n",
+				"e2e/smoke/z.spec.ts": "test('z', () => {});\n",
+				"nocfg/n.spec.ts": "test('n', () => {});\n",
+				"rx/playwright.config.ts": "export default defineConfig({ testMatch: /.*\\.e2e\\.test\\.ts/, testIgnore: /skip/ });\n",
+				"rx/a.e2e.test.ts": "test('a', () => {});\n",
+				"rx/skip.e2e.test.ts": "test('s', () => {});\n",
+				"rx/plain.test.ts": "test('p', () => {});\n",
+				"trail/t.spec.ts": "test('t', () => {});\n"
+			},
+			"expected": {
+				"files": 10,
+				"claimed": 6,
+				"runners": 5,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 10,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"e2e/smoke/z.spec.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"e2e/specs/flaky/b.pw.spec.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"rx/plain.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"rx/skip.e2e.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"e2e/smoke/s.smoke.spec.ts\" matches 1 test file(s) already claimed by e2e/playwright.smoke.config.ts (e.g. e2e/smoke/s.smoke.spec.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"nocfg/n.spec.ts\" matches 1 test file(s) already claimed by nocfg (playwright default) (e.g. nocfg/n.spec.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"rx/a.e2e.test.ts\" matches 1 test file(s) already claimed by rx/playwright.config.ts (e.g. rx/a.e2e.test.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"trail/t.spec.ts\" matches 1 test file(s) already claimed by trail (playwright default) (e.g. trail/t.spec.ts); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

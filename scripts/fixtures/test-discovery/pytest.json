@@ -1,0 +1,164 @@
+{
+	"$comment": "Pytest discovery output from check-test-discovery.mjs before its pytest analyzer moved out (lushly-dev/afd#4911). Captured from the unsplit script; a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "pytest",
+	"scenarios": [
+		{
+			"name": "workflow-started pytest runs: config files, uv and python -m, paths, ignores, exclusive",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"exempt/\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture exemption kept to pin the exempted count\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t],\n\t\"exclusive\": true\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: toml\n        run: uv run pytest -q\n      - working-directory: ini\n        run: pytest\n      - working-directory: tox\n        run: python -m pytest -x\n      - run: uv run --directory explicit pytest tests --ignore=tests/slow --ignore-glob=tests/*_skip_test.py -p no:cacheprovider\n      - run: pytest explicit/tests/test_dup.py\n      - working-directory: dead\n        run: pytest gone\n      - run: python3 -m pytest cfg -k smoke --ignore cfg/legacy",
+				"toml/pyproject.toml": "[project]\nname = \"toml\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\nnorecursedirs = [\"fixtures\"]\n",
+				"toml/tests/test_a.py": "def test_a():\n    assert True\n",
+				"toml/tests/sub/b_test.py": "def test_b():\n    assert True\n",
+				"toml/tests/fixtures/test_data.py": "def test_data():\n    assert True\n",
+				"toml/other/test_outside.py": "def test_outside():\n    assert True\n",
+				"ini/pytest.ini": "[pytest]\ntestpaths = tests unit\nnorecursedirs = data\n",
+				"ini/tests/test_one.py": "def test_one():\n    assert True\n",
+				"ini/unit/test_two.py": "def test_two():\n    assert True\n",
+				"ini/tests/data/test_skipped.py": "def test_skipped():\n    assert True\n",
+				"tox/tox.ini": "[tox]\nenvlist = py\n\n[pytest]\ntestpaths = checks\n",
+				"tox/checks/test_tox.py": "def test_tox():\n    assert True\n",
+				"tox/tests/test_not_in_testpaths.py": "def test_not():\n    assert True\n",
+				"explicit/tests/test_dup.py": "def test_dup():\n    assert True\n",
+				"explicit/tests/test_kept.py": "def test_kept():\n    assert True\n",
+				"explicit/tests/slow/test_slow.py": "def test_slow():\n    assert True\n",
+				"explicit/tests/a_skip_test.py": "def test_skip():\n    assert True\n",
+				"dead/pyproject.toml": "[tool.pytest.ini_options]\n",
+				"cfg/test_cfg.py": "def test_cfg():\n    assert True\n",
+				"cfg/legacy/test_legacy.py": "def test_legacy():\n    assert True\n",
+				"exempt/test_exempt.py": "def test_exempt():\n    assert True\n",
+				"orphan/test_orphan.py": "def test_orphan():\n    assert True\n"
+			},
+			"expected": {
+				"files": 17,
+				"claimed": 8,
+				"runners": 7,
+				"exempted": 1,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 17,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"pytest (dead gone): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
+					"cfg/legacy/test_legacy.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"explicit/tests/a_skip_test.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"explicit/tests/slow/test_slow.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ini/tests/data/test_skipped.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"orphan/test_orphan.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"toml/other/test_outside.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"toml/tests/fixtures/test_data.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"tox/tests/test_not_in_testpaths.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"explicit/tests/test_dup.py (Python): claimed by multiple active test runners (pytest (.), pytest (explicit)); change one runner (its include/exclude, targets or paths) so each test file has one runner."
+				]
+			}
+		},
+		{
+			"name": "no workflow or hook: a configured pyproject, an unconfigured one over tests, one over none",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				"a/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+				"a/tests/test_a.py": "def test_a():\n    assert True\n",
+				"a/scripts/test_tool.py": "def test_tool():\n    assert True\n",
+				"b/pyproject.toml": "[project]\nname = \"b\"\n",
+				"b/test_b.py": "def test_b():\n    assert True\n",
+				"c/pyproject.toml": "[project]\nname = \"c\"\n",
+				"c/src/c.py": "VALUE = 1\n",
+				"d/setup.cfg": "[tool:pytest]\ntestpaths = t\n",
+				"d/t/test_d.py": "def test_d():\n    assert True\n"
+			},
+			"expected": {
+				"files": 4,
+				"claimed": 2,
+				"runners": 2,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 4,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"a/scripts/test_tool.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"d/t/test_d.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "a scoped run names only the pytest runners near its paths",
+			"paths": ["ini"],
+			"filesFrom": 0,
+			"expected": {
+				"files": 3,
+				"claimed": 2,
+				"runners": 1,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 3,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"ini/tests/data/test_skipped.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"toml/tests/test_a.py\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"explicit/tests/test_kept.py\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"cfg/test_cfg.py\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: toml\n        run: uv run pytest -q\n      - working-directory: ini\n        run: pytest\n      - working-directory: tox\n        run: python -m pytest -x\n      - run: uv run --directory explicit pytest tests --ignore=tests/slow --ignore-glob=tests/*_skip_test.py -p no:cacheprovider\n      - run: pytest explicit/tests/test_dup.py\n      - working-directory: dead\n        run: pytest gone\n      - run: python3 -m pytest cfg -k smoke --ignore cfg/legacy",
+				"toml/pyproject.toml": "[project]\nname = \"toml\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\nnorecursedirs = [\"fixtures\"]\n",
+				"toml/tests/test_a.py": "def test_a():\n    assert True\n",
+				"toml/tests/sub/b_test.py": "def test_b():\n    assert True\n",
+				"toml/tests/fixtures/test_data.py": "def test_data():\n    assert True\n",
+				"toml/other/test_outside.py": "def test_outside():\n    assert True\n",
+				"ini/pytest.ini": "[pytest]\ntestpaths = tests unit\nnorecursedirs = data\n",
+				"ini/tests/test_one.py": "def test_one():\n    assert True\n",
+				"ini/unit/test_two.py": "def test_two():\n    assert True\n",
+				"ini/tests/data/test_skipped.py": "def test_skipped():\n    assert True\n",
+				"tox/tox.ini": "[tox]\nenvlist = py\n\n[pytest]\ntestpaths = checks\n",
+				"tox/checks/test_tox.py": "def test_tox():\n    assert True\n",
+				"tox/tests/test_not_in_testpaths.py": "def test_not():\n    assert True\n",
+				"explicit/tests/test_dup.py": "def test_dup():\n    assert True\n",
+				"explicit/tests/test_kept.py": "def test_kept():\n    assert True\n",
+				"explicit/tests/slow/test_slow.py": "def test_slow():\n    assert True\n",
+				"explicit/tests/a_skip_test.py": "def test_skip():\n    assert True\n",
+				"dead/pyproject.toml": "[tool.pytest.ini_options]\n",
+				"cfg/test_cfg.py": "def test_cfg():\n    assert True\n",
+				"cfg/legacy/test_legacy.py": "def test_legacy():\n    assert True\n",
+				"exempt/test_exempt.py": "def test_exempt():\n    assert True\n",
+				"orphan/test_orphan.py": "def test_orphan():\n    assert True\n"
+			},
+			"expected": {
+				"files": 17,
+				"claimed": 8,
+				"runners": 7,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 17,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"pytest (dead gone): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
+					"cfg/legacy/test_legacy.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"exempt/test_exempt.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"explicit/tests/a_skip_test.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"explicit/tests/slow/test_slow.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ini/tests/data/test_skipped.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"orphan/test_orphan.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"toml/other/test_outside.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"toml/tests/fixtures/test_data.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"tox/tests/test_not_in_testpaths.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"toml/tests/test_a.py\" matches 1 test file(s) already claimed by pytest (toml) (e.g. toml/tests/test_a.py); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"explicit/tests/test_kept.py\" matches 1 test file(s) already claimed by pytest (explicit tests) (e.g. explicit/tests/test_kept.py); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"cfg/test_cfg.py\" matches 1 test file(s) already claimed by pytest (. cfg) (e.g. cfg/test_cfg.py); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

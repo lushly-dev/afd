@@ -43,6 +43,7 @@ export const testFiles = [
 	'scripts/check-site.test.mjs',
 	'scripts/check-site-width.test.mjs',
 	'scripts/gate-discipline.test.mjs',
+	'scripts/discovery-runners.test.mjs',
 	'scripts/check-coverage-ratchets.test.mjs',
 	'scripts/health-history.test.mjs',
 	'scripts/measures-producers.test.mjs',

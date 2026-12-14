@@ -7,7 +7,7 @@ description: >
 argument-hint: "[check] [defects | tests] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.4.1
+  version: 1.4.2
   portable: true
 ---
 

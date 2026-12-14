@@ -1,0 +1,146 @@
+{
+	"$comment": "vitest discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "vitest",
+	"scenarios": [
+		{
+			"name": "workflow-started lexical Vitest runs: include, exclude, root, inline and path projects, explicit files, defaults, storybook, a missing --config, exclusive",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"exclusive\": true\n}\n",
+				"pnpm-workspace.yaml": "packages:\n  - \"packages/*\"\n",
+				"package.json": "{\"name\":\"root\",\"scripts\":{\"test\":\"pnpm -r test\"}}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - run: pnpm test\n      - working-directory: packages/a\n        run: pnpm vitest run src/one.test.ts --reporter dot\n      - run: pnpm exec vitest --config=typo.config.ts\n      - working-directory: bare\n        run: npx vitest run\n      - run: pnpm --filter ./packages/proj test",
+				"packages/a/package.json": "{\"name\":\"a\",\"scripts\":{\"test\":\"vitest run\"}}\n",
+				"packages/a/vitest.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['src/**/*.test.ts'],\n\t\texclude: ['src/skip/**'],\n\t},\n});\n",
+				"packages/a/src/one.test.ts": "it('one', () => {});\n",
+				"packages/a/src/two.test.ts": "it('two', () => {});\n",
+				"packages/a/src/skip/three.test.ts": "it('three', () => {});\n",
+				"packages/a/other/four.test.ts": "it('four', () => {});\n",
+				"packages/rooted/package.json": "{\"name\":\"rooted\",\"scripts\":{\"test\":\"vitest --run\"}}\n",
+				"packages/rooted/vite.config.ts": "export default defineConfig({\n\troot: 'web',\n\ttest: { include: ['**/*.spec.ts'] },\n});\n",
+				"packages/rooted/web/r.spec.ts": "it('r', () => {});\n",
+				"packages/rooted/r2.spec.ts": "it('r2', () => {});\n",
+				"packages/proj/package.json": "{\"name\":\"proj\",\"scripts\":{\"test\":\"vitest run -c vitest.workspace.config.ts\"}}\n",
+				"packages/proj/vitest.workspace.config.ts": "export default defineConfig({\n\ttest: {\n\t\texclude: ['**/legacy/**'],\n\t\tprojects: [\n\t\t\t{ test: { root: 'unit', include: ['**/*.test.ts'] } },\n\t\t\t'libs/*/vitest.config.ts',\n\t\t],\n\t},\n});\n",
+				"packages/proj/unit/u.test.ts": "it('u', () => {});\n",
+				"packages/proj/unit/legacy/l.test.ts": "it('l', () => {});\n",
+				"packages/proj/libs/x/vitest.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['t/**/*.test.ts'],\n\t},\n});\n",
+				"packages/proj/libs/x/t/x.test.ts": "it('x', () => {});\n",
+				"packages/proj/libs/x/y.test.ts": "it('y', () => {});\n",
+				"packages/story/package.json": "{\"name\":\"story\",\"scripts\":{\"test\":\"vitest run\"}}\n",
+				"packages/story/vitest.config.ts": "import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';\nexport default defineConfig({ plugins: [storybookTest()], test: { include: ['**/*.test.ts'] } });\n",
+				"packages/story/s.test.ts": "it('s', () => {});\n",
+				"bare/src/b.test.ts": "it('b', () => {});\n",
+				"bare/b.spec.tsx": "it('bx', () => {});\n"
+			},
+			"expected": {
+				"files": 13,
+				"claimed": 7,
+				"runners": 5,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 13,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"typo.config.ts: explicit vitest --config file is not listed by git.",
+					"packages/a/other/four.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/a/src/skip/three.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/proj/libs/x/y.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/proj/unit/legacy/l.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/rooted/r2.spec.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/story/s.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "no workflow or hook: Vitest and Vite configs with a test block run, a Vite config without one does not",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				"a/vitest.config.mts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['**/*.test.ts'],\n\t},\n});\n",
+				"a/a.test.ts": "it('a', () => {});\n",
+				"b/vite.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['**/*.test.js'],\n\t},\n});\n",
+				"b/b.test.js": "it('b', () => {});\n",
+				"c/vite.config.js": "export default defineConfig({ plugins: [] });\n",
+				"c/c.test.ts": "it('c', () => {});\n"
+			},
+			"expected": {
+				"files": 3,
+				"claimed": 2,
+				"runners": 2,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 3,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"c/c.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"packages/a/src/one.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"packages/a/src/two.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"packages/proj/libs/x/t/x.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"bare/src/b.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"ex/src/e.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				"pnpm-workspace.yaml": "packages:\n  - \"packages/*\"\n",
+				"package.json": "{\"name\":\"root\",\"scripts\":{\"test\":\"pnpm -r test\"}}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - run: pnpm test\n      - working-directory: packages/a\n        run: pnpm vitest run src/one.test.ts --reporter dot\n      - run: pnpm exec vitest --config=typo.config.ts\n      - working-directory: bare\n        run: npx vitest run\n      - run: pnpm --filter ./packages/proj test\n      - working-directory: ex\n        run: vitest run src/e.test.ts",
+				"packages/a/package.json": "{\"name\":\"a\",\"scripts\":{\"test\":\"vitest run\"}}\n",
+				"packages/a/vitest.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['src/**/*.test.ts'],\n\t\texclude: ['src/skip/**'],\n\t},\n});\n",
+				"packages/a/src/one.test.ts": "it('one', () => {});\n",
+				"packages/a/src/two.test.ts": "it('two', () => {});\n",
+				"packages/a/src/skip/three.test.ts": "it('three', () => {});\n",
+				"packages/a/other/four.test.ts": "it('four', () => {});\n",
+				"packages/rooted/package.json": "{\"name\":\"rooted\",\"scripts\":{\"test\":\"vitest --run\"}}\n",
+				"packages/rooted/vite.config.ts": "export default defineConfig({\n\troot: 'web',\n\ttest: { include: ['**/*.spec.ts'] },\n});\n",
+				"packages/rooted/web/r.spec.ts": "it('r', () => {});\n",
+				"packages/rooted/r2.spec.ts": "it('r2', () => {});\n",
+				"packages/proj/package.json": "{\"name\":\"proj\",\"scripts\":{\"test\":\"vitest run -c vitest.workspace.config.ts\"}}\n",
+				"packages/proj/vitest.workspace.config.ts": "export default defineConfig({\n\ttest: {\n\t\texclude: ['**/legacy/**'],\n\t\tprojects: [\n\t\t\t{ test: { root: 'unit', include: ['**/*.test.ts'] } },\n\t\t\t'libs/*/vitest.config.ts',\n\t\t],\n\t},\n});\n",
+				"packages/proj/unit/u.test.ts": "it('u', () => {});\n",
+				"packages/proj/unit/legacy/l.test.ts": "it('l', () => {});\n",
+				"packages/proj/libs/x/vitest.config.ts": "export default defineConfig({\n\ttest: {\n\t\tinclude: ['t/**/*.test.ts'],\n\t},\n});\n",
+				"packages/proj/libs/x/t/x.test.ts": "it('x', () => {});\n",
+				"packages/proj/libs/x/y.test.ts": "it('y', () => {});\n",
+				"packages/story/package.json": "{\"name\":\"story\",\"scripts\":{\"test\":\"vitest run\"}}\n",
+				"packages/story/vitest.config.ts": "import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';\nexport default defineConfig({ plugins: [storybookTest()], test: { include: ['**/*.test.ts'] } });\n",
+				"packages/story/s.test.ts": "it('s', () => {});\n",
+				"bare/src/b.test.ts": "it('b', () => {});\n",
+				"bare/b.spec.tsx": "it('bx', () => {});\n",
+				"ex/vitest.config.ts": "export default defineConfig({ test: { include: ['**/*.test.ts'] } });\n",
+				"ex/src/e.test.ts": "it('e', () => {});\n",
+				"ex/src/f.test.ts": "it('f', () => {});\n"
+			},
+			"expected": {
+				"files": 15,
+				"claimed": 8,
+				"runners": 6,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 15,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"typo.config.ts: explicit vitest --config file is not listed by git.",
+					"ex/src/f.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/a/other/four.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/a/src/skip/three.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/proj/libs/x/y.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/proj/unit/legacy/l.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/rooted/r2.spec.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"packages/story/s.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"packages/a/src/one.test.ts\" matches 1 test file(s) already claimed by packages/a/vitest.config.ts (e.g. packages/a/src/one.test.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"packages/a/src/two.test.ts\" matches 1 test file(s) already claimed by packages/a/vitest.config.ts (e.g. packages/a/src/two.test.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"packages/proj/libs/x/t/x.test.ts\" matches 1 test file(s) already claimed by packages/proj/vitest.workspace.config.ts (e.g. packages/proj/libs/x/t/x.test.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"bare/src/b.test.ts\" matches 1 test file(s) already claimed by bare (vitest default) (e.g. bare/src/b.test.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"ex/src/e.test.ts\" matches 1 test file(s) already claimed by ex/vitest.config.ts (e.g. ex/src/e.test.ts); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

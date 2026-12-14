@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/bloat-sweeper/scripts/test-sweep-parsers.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6153a32cacd07ea60147cbf2eefcd66b05c52529870d7fcf7933dbf5f24ddf7f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Split test-sweep.mjs's lexical masking, per-language case extraction and assertion, mock and coverage counting into test-sweep-parsers.mjs, pinned by a corpus output fixture, with no change in what it reports (lushly-dev/afd#4911)"
+}
