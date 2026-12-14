@@ -361,6 +361,49 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+### 2026-12-14 · [#4365](https://github.com/lushly-dev/afd/issues/4365) step 3 local checks (PR [#5189](https://github.com/lushly-dev/afd/pull/5189))
+
+Steps 3–5 remain open. From `endpoints/botcore/plugins/botcore-factory`,
+`uv run --frozen --extra dev pytest -q tests/test_{writer_wiring,gateway_reviews,gateway_writers}.py`
+passed 144 tests. The wiring tests cover writer selection, renewal and hand-off. The review
+tests cover initial admission. The audit example counts one shared review and zero queue
+pushes, leaving a successful writerless queue push untested in that example.
+
+Twenty-seven additional cases passed in temporary fixtures, outside the committed suite.
+
+- One writerless session queue push incremented `withoutWriter.queuePushes` to one
+  and left the review count at zero in the fake gateway.
+- With `writers.required` off and matching cell and session records, a clean AFD-style rebase and a clean Lushly-style
+  merge selected the original head, branch and full writer record for `factory/review`.
+  The fixtures seeded the record and pushed the result through the fake gateway's Git mirror.
+  With writers required in the fixture, both paths published success for a matching cell
+  record, failure for a missing writer and no check for a mismatched record or writer branch.
+- In Botcore's `running` lane fixture with `review_writer = "bound"`, move main once to
+  force a rerun, then change the review and move main again. For each entry kind, the lane
+  kept the queued branch, head and session flag with an unchanged writer or a new writer ID
+  of the same branch and kind. It ejected a mismatched record branch, writer branch, wrong
+  kind or missing writer. The check runs at admission to a slot. In two separate cases,
+  changing the writer branch during the rerun with main held steady still let the fixture
+  open a PR for either entry kind.
+
+Lushly's own retry logic and the full path from issuance through a retry in each deployed
+adapter remain unverified locally. Factory Manager still needs evidence for the
+[rollout](factory-gateway.proposal.md#g2-review-as-a-record).
+
+1. **Step 3.** Confirm every foreman identifies its machine as `foreman@<host>`. For AFD
+   and Lushly, show cell and session activity with scoped writers on the queued branch,
+   including reviews and queue pushes across retries.
+2. **Before step 4.** Give the dates and fleet activity for three days with no writes by
+   shared `cell@<host>` actors across both repositories. Check all writes because
+   `withoutWriter` counts only successful reviews and queue pushes. Revoking shared tokens
+   and removing host files require prior owner approval.
+3. **Before step 5.** Show both repositories' audit coverage and zero writerless reviews
+   and queue pushes by any actor. Check session inbox hand-offs separately because
+   `withoutWriter` excludes `ref-publish` to `refs/factory/inbox/*`. Confirm each used a
+   writer and that `writer-list` shows no active session writer without an instance.
+   After enforcement, verify the #4829 `WRITER_REQUIRED`
+   refusal. No live audit or rollout action was part of these checks.
+
 ### 2026-12-13 · #5085 private recovery checkpoint (merged in #5102)
 
 The offline fixture restores the retained commit and tree in an empty repository
