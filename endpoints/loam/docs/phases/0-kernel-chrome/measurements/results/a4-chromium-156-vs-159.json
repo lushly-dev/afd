@@ -1,0 +1,789 @@
+{
+	"recordedAt": "2026-12-14T10:48:48.250Z",
+	"trials": 3,
+	"environment": {
+		"platform": "linux",
+		"release": "7.0.0-44-generic",
+		"cpuModel": "Intel(R) Core(TM) i7-4930K CPU @ 3.40GHz",
+		"cpuCount": 12,
+		"loadavgAtEnd": [18.01, 26.61, 26.94]
+	},
+	"browsers": {
+		"chromium-156": "156.0.8078.4",
+		"chromium-159": "159.0.8154.6"
+	},
+	"part1IncognitoA4Breakdown": {
+		"a4MemoryMs": {
+			"chromium-156": {
+				"medianMs": 178.8,
+				"samplesMs": [119.5, 202.2, 178.8]
+			},
+			"chromium-159": {
+				"medianMs": 97.3,
+				"samplesMs": [55.6, 97.3, 106.1]
+			},
+			"ratio": 0.54
+		},
+		"idbSeedMs": {
+			"chromium-156": {
+				"medianMs": 17942.9,
+				"samplesMs": [16991.6, 17942.9, 19958.8]
+			},
+			"chromium-159": {
+				"medianMs": 20020.9,
+				"samplesMs": [20020.9, 17840.5, 21035.2]
+			},
+			"ratio": 1.12
+		},
+		"a4IdbMs": {
+			"chromium-156": {
+				"medianMs": 587.7,
+				"samplesMs": [497.5, 587.7, 658.4]
+			},
+			"chromium-159": {
+				"medianMs": 2224.5,
+				"samplesMs": [2181.8, 2224.5, 2235.3]
+			},
+			"ratio": 3.79
+		},
+		"a4IdbSecondMs": {
+			"chromium-156": {
+				"medianMs": 622.2,
+				"samplesMs": [544.4, 624.6, 622.2]
+			},
+			"chromium-159": {
+				"medianMs": 2221.5,
+				"samplesMs": [2183.9, 2347.4, 2221.5]
+			},
+			"ratio": 3.57
+		},
+		"reopenMs": {
+			"chromium-156": {
+				"medianMs": 2,
+				"samplesMs": [2, 1.8, 21.5]
+			},
+			"chromium-159": {
+				"medianMs": 1.4,
+				"samplesMs": [1.4, 0.7, 1.4]
+			},
+			"ratio": 0.7
+		},
+		"txOverheadMedianMs": {
+			"chromium-156": {
+				"medianMs": 0.6,
+				"samplesMs": [0.6, 0.95, 0.6]
+			},
+			"chromium-159": {
+				"medianMs": 0.6,
+				"samplesMs": [1.25, 0.6, 0.6]
+			},
+			"ratio": 1
+		},
+		"idxReqMs": {
+			"chromium-156": {
+				"medianMs": 528.6,
+				"samplesMs": [500, 545, 528.6]
+			},
+			"chromium-159": {
+				"medianMs": 2243.7,
+				"samplesMs": [2108, 2283.8, 2243.7]
+			},
+			"ratio": 4.24
+		},
+		"idxTxTailMs": {
+			"chromium-156": {
+				"medianMs": 0.8,
+				"samplesMs": [0.3, 51.2, 0.8]
+			},
+			"chromium-159": {
+				"medianMs": 0.4,
+				"samplesMs": [0.3, 0.4, 0.5]
+			},
+			"ratio": 0.5
+		},
+		"idxTotalMs": {
+			"chromium-156": {
+				"medianMs": 533.6,
+				"samplesMs": [502.2, 598.9, 533.6]
+			},
+			"chromium-159": {
+				"medianMs": 2245.4,
+				"samplesMs": [2110.7, 2285.4, 2245.4]
+			},
+			"ratio": 4.21
+		},
+		"unwrapMs": {
+			"chromium-156": {
+				"medianMs": 2.5,
+				"samplesMs": [1.7, 2.5, 4.1]
+			},
+			"chromium-159": {
+				"medianMs": 1.1,
+				"samplesMs": [2.3, 1, 1.1]
+			},
+			"ratio": 0.44
+		},
+		"jsMapBuildMs": {
+			"chromium-156": {
+				"medianMs": 45.4,
+				"samplesMs": [45.4, 45.7, 41.7]
+			},
+			"chromium-159": {
+				"medianMs": 34.6,
+				"samplesMs": [34.6, 30.9, 38.5]
+			},
+			"ratio": 0.76
+		},
+		"pkTotalMs": {
+			"chromium-156": {
+				"medianMs": 515.8,
+				"samplesMs": [469.2, 515.8, 584.7]
+			},
+			"chromium-159": {
+				"medianMs": 2189.6,
+				"samplesMs": [2160.2, 2206.8, 2189.6]
+			},
+			"ratio": 4.25
+		},
+		"idxGetAllKeysMs": {
+			"chromium-156": {
+				"medianMs": 197.9,
+				"samplesMs": [195, 197.9, 210.3]
+			},
+			"chromium-159": {
+				"medianMs": 205.3,
+				"samplesMs": [203.3, 218.3, 205.3]
+			},
+			"ratio": 1.04
+		},
+		"pkGetAllKeysMs": {
+			"chromium-156": {
+				"medianMs": 165.9,
+				"samplesMs": [161.1, 167.8, 165.9]
+			},
+			"chromium-159": {
+				"medianMs": 179,
+				"samplesMs": [188, 167.6, 179]
+			},
+			"ratio": 1.08
+		},
+		"idxCountMs": {
+			"chromium-156": {
+				"medianMs": 3.8,
+				"samplesMs": [3.8, 3.8, 4.3]
+			},
+			"chromium-159": {
+				"medianMs": 4,
+				"samplesMs": [6.1, 4, 3.3]
+			},
+			"ratio": 1.05
+		},
+		"pkCountMs": {
+			"chromium-156": {
+				"medianMs": 3.6,
+				"samplesMs": [3.1, 3.6, 4]
+			},
+			"chromium-159": {
+				"medianMs": 2.9,
+				"samplesMs": [2.5, 2.9, 3.3]
+			},
+			"ratio": 0.81
+		},
+		"idxCursorMs": {
+			"chromium-156": {
+				"medianMs": 1333.4,
+				"samplesMs": [1333.4, 1128, 1463.3]
+			},
+			"chromium-159": {
+				"medianMs": 2874.8,
+				"samplesMs": [2962.9, 2866.5, 2874.8]
+			},
+			"ratio": 2.16
+		},
+		"pkCursorMs": {
+			"chromium-156": {
+				"medianMs": 1174.6,
+				"samplesMs": [935.1, 1443.2, 1174.6]
+			},
+			"chromium-159": {
+				"medianMs": 2893.4,
+				"samplesMs": [2809, 2893.4, 2906.5]
+			},
+			"ratio": 2.46
+		},
+		"dedGetAllMs": {
+			"chromium-156": {
+				"medianMs": 479.8,
+				"samplesMs": [321.2, 479.8, 489.8]
+			},
+			"chromium-159": {
+				"medianMs": 2101.8,
+				"samplesMs": [2045.1, 2134.8, 2101.8]
+			},
+			"ratio": 4.38
+		}
+	},
+	"part2BackendAndFlagIsolation": {
+		"156-ondisk-default": {
+			"version": "156.0.8078.4",
+			"backend": "leveldb",
+			"mediansMs": {
+				"a4MemoryMs": 116.6,
+				"a4IdbMs": 886,
+				"a4IdbSecondMs": 809.5,
+				"idxGetAllMs": 755.9,
+				"pkGetAllMs": 490
+			},
+			"samples": [
+				{
+					"trial": 1,
+					"backend": "leveldb",
+					"fileCount": 8,
+					"sqliteFiles": [],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000022.log",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000024.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000025.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000026.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/CURRENT",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOCK",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOG",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/MANIFEST-000001"
+					],
+					"timings": {
+						"a4MemoryMs": 305.1,
+						"a4IdbMs": 1054.4,
+						"a4IdbSecondMs": 961,
+						"idxGetAllMs": 801.4,
+						"pkGetAllMs": 490
+					}
+				},
+				{
+					"trial": 2,
+					"backend": "leveldb",
+					"fileCount": 8,
+					"sqliteFiles": [],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000022.log",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000024.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000025.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000026.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/CURRENT",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOCK",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOG",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/MANIFEST-000001"
+					],
+					"timings": {
+						"a4MemoryMs": 106.1,
+						"a4IdbMs": 837,
+						"a4IdbSecondMs": 809.5,
+						"idxGetAllMs": 717.7,
+						"pkGetAllMs": 400.5
+					}
+				},
+				{
+					"trial": 3,
+					"backend": "leveldb",
+					"fileCount": 12,
+					"sqliteFiles": [],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000019.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000020.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000021.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000022.log",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000023.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000024.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000025.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000026.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/CURRENT",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOCK",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOG",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/MANIFEST-000001"
+					],
+					"timings": {
+						"a4MemoryMs": 116.6,
+						"a4IdbMs": 886,
+						"a4IdbSecondMs": 808.7,
+						"idxGetAllMs": 755.9,
+						"pkGetAllMs": 490
+					}
+				}
+			]
+		},
+		"156-ondisk-sqlite": {
+			"version": "156.0.8078.4",
+			"backend": "sqlite",
+			"mediansMs": {
+				"a4MemoryMs": 96.6,
+				"a4IdbMs": 625.2,
+				"a4IdbSecondMs": 604.8,
+				"idxGetAllMs": 627.7,
+				"pkGetAllMs": 609.6
+			},
+			"samples": [
+				{
+					"trial": 1,
+					"backend": "sqlite",
+					"fileCount": 1,
+					"sqliteFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/3RA4PDUN77M3SNSCTT556DBT6TDMOEMOG5EOKXCNXQYNZ3D2XRHQ"
+					],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/3RA4PDUN77M3SNSCTT556DBT6TDMOEMOG5EOKXCNXQYNZ3D2XRHQ"
+					],
+					"timings": {
+						"a4MemoryMs": 188.6,
+						"a4IdbMs": 634.9,
+						"a4IdbSecondMs": 630.7,
+						"idxGetAllMs": 703.1,
+						"pkGetAllMs": 712.4
+					}
+				},
+				{
+					"trial": 2,
+					"backend": "sqlite",
+					"fileCount": 1,
+					"sqliteFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/CS7XFL7TYGMGKJIB2XDCCKTO6PWA7QDEKTD3FDBY6BNBY3XT2ZYQ"
+					],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/CS7XFL7TYGMGKJIB2XDCCKTO6PWA7QDEKTD3FDBY6BNBY3XT2ZYQ"
+					],
+					"timings": {
+						"a4MemoryMs": 96.6,
+						"a4IdbMs": 625.2,
+						"a4IdbSecondMs": 604.8,
+						"idxGetAllMs": 627.7,
+						"pkGetAllMs": 609.6
+					}
+				},
+				{
+					"trial": 3,
+					"backend": "sqlite",
+					"fileCount": 1,
+					"sqliteFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/IKWIU5FXPFKE6F7QTZZ7D3LSTGEQXYCQK7NMHPN3HIECNHJDQBSQ"
+					],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/IKWIU5FXPFKE6F7QTZZ7D3LSTGEQXYCQK7NMHPN3HIECNHJDQBSQ"
+					],
+					"timings": {
+						"a4MemoryMs": 79.1,
+						"a4IdbMs": 507,
+						"a4IdbSecondMs": 474.3,
+						"idxGetAllMs": 373.5,
+						"pkGetAllMs": 334.2
+					}
+				}
+			]
+		},
+		"159-ondisk-default": {
+			"version": "159.0.8154.6",
+			"backend": "leveldb",
+			"mediansMs": {
+				"a4MemoryMs": 93,
+				"a4IdbMs": 735.1,
+				"a4IdbSecondMs": 798.2,
+				"idxGetAllMs": 734.7,
+				"pkGetAllMs": 455.1
+			},
+			"samples": [
+				{
+					"trial": 1,
+					"backend": "leveldb",
+					"fileCount": 8,
+					"sqliteFiles": [],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000022.log",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000024.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000025.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000026.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/CURRENT",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOCK",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOG",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/MANIFEST-000001"
+					],
+					"timings": {
+						"a4MemoryMs": 93,
+						"a4IdbMs": 735.1,
+						"a4IdbSecondMs": 803.1,
+						"idxGetAllMs": 734.7,
+						"pkGetAllMs": 455.1
+					}
+				},
+				{
+					"trial": 2,
+					"backend": "leveldb",
+					"fileCount": 12,
+					"sqliteFiles": [],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000019.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000020.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000021.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000022.log",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000023.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000024.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000025.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000026.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/CURRENT",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOCK",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOG",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/MANIFEST-000001"
+					],
+					"timings": {
+						"a4MemoryMs": 70.5,
+						"a4IdbMs": 701.6,
+						"a4IdbSecondMs": 774.9,
+						"idxGetAllMs": 573.7,
+						"pkGetAllMs": 364.3
+					}
+				},
+				{
+					"trial": 3,
+					"backend": "leveldb",
+					"fileCount": 8,
+					"sqliteFiles": [],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000022.log",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000024.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000025.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/000026.ldb",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/CURRENT",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOCK",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/LOG",
+						"Default/IndexedDB/http_127.0.0.1_33271.indexeddb.leveldb/MANIFEST-000001"
+					],
+					"timings": {
+						"a4MemoryMs": 93.9,
+						"a4IdbMs": 821.7,
+						"a4IdbSecondMs": 798.2,
+						"idxGetAllMs": 782.2,
+						"pkGetAllMs": 462.2
+					}
+				}
+			]
+		},
+		"159-ondisk-sqlite": {
+			"version": "159.0.8154.6",
+			"backend": "sqlite",
+			"mediansMs": {
+				"a4MemoryMs": 71.2,
+				"a4IdbMs": 2258.7,
+				"a4IdbSecondMs": 2258.2,
+				"idxGetAllMs": 2279.9,
+				"pkGetAllMs": 2231.1
+			},
+			"samples": [
+				{
+					"trial": 1,
+					"backend": "sqlite",
+					"fileCount": 1,
+					"sqliteFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/TVZ2VHISWTMNHHW6YZAEOC6NXQFTG6QTRWUPHENFKNU4GGNSTL7Q"
+					],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/TVZ2VHISWTMNHHW6YZAEOC6NXQFTG6QTRWUPHENFKNU4GGNSTL7Q"
+					],
+					"timings": {
+						"a4MemoryMs": 71.2,
+						"a4IdbMs": 2081.1,
+						"a4IdbSecondMs": 2058.9,
+						"idxGetAllMs": 2271,
+						"pkGetAllMs": 2231.1
+					}
+				},
+				{
+					"trial": 2,
+					"backend": "sqlite",
+					"fileCount": 1,
+					"sqliteFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/YQMNZBSEM6WDQGEEKLYRDMITN4R6PRFLWSTF5JC6FPMJNBJAUNFQ"
+					],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/YQMNZBSEM6WDQGEEKLYRDMITN4R6PRFLWSTF5JC6FPMJNBJAUNFQ"
+					],
+					"timings": {
+						"a4MemoryMs": 56.5,
+						"a4IdbMs": 2258.7,
+						"a4IdbSecondMs": 2258.2,
+						"idxGetAllMs": 2279.9,
+						"pkGetAllMs": 2307.5
+					}
+				},
+				{
+					"trial": 3,
+					"backend": "sqlite",
+					"fileCount": 1,
+					"sqliteFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/MVUGATSYSKRMHW3MFVXOITJL5V27GYZXOXRPS3AD4UGZLRVLOTBQ"
+					],
+					"idbFiles": [
+						"Default/IndexedDB/http_127.0.0.1_33271/MVUGATSYSKRMHW3MFVXOITJL5V27GYZXOXRPS3AD4UGZLRVLOTBQ"
+					],
+					"timings": {
+						"a4MemoryMs": 86.3,
+						"a4IdbMs": 2323.4,
+						"a4IdbSecondMs": 2310.6,
+						"idxGetAllMs": 2328.9,
+						"pkGetAllMs": 2204.5
+					}
+				}
+			]
+		},
+		"159-incognito-disable-sqlite": {
+			"version": "159.0.8154.6",
+			"backend": "in-memory",
+			"mediansMs": {
+				"a4MemoryMs": 92.8,
+				"a4IdbMs": 2070.1,
+				"a4IdbSecondMs": 2169.6,
+				"idxGetAllMs": 2065.6,
+				"pkGetAllMs": 1978.3
+			},
+			"samples": [
+				{
+					"trial": 1,
+					"backend": "in-memory",
+					"fileCount": 0,
+					"sqliteFiles": [],
+					"idbFiles": [],
+					"timings": {
+						"a4MemoryMs": 92.8,
+						"a4IdbMs": 2070.1,
+						"a4IdbSecondMs": 2169.6,
+						"idxGetAllMs": 1910.6,
+						"pkGetAllMs": 1813
+					}
+				},
+				{
+					"trial": 2,
+					"backend": "in-memory",
+					"fileCount": 0,
+					"sqliteFiles": [],
+					"idbFiles": [],
+					"timings": {
+						"a4MemoryMs": 99.9,
+						"a4IdbMs": 1364.7,
+						"a4IdbSecondMs": 1692.9,
+						"idxGetAllMs": 2065.6,
+						"pkGetAllMs": 1978.3
+					}
+				},
+				{
+					"trial": 3,
+					"backend": "in-memory",
+					"fileCount": 0,
+					"sqliteFiles": [],
+					"idbFiles": [],
+					"timings": {
+						"a4MemoryMs": 81.1,
+						"a4IdbMs": 2177.2,
+						"a4IdbSecondMs": 2201.5,
+						"idxGetAllMs": 2197.6,
+						"pkGetAllMs": 2132.9
+					}
+				}
+			]
+		}
+	},
+	"part3ValueScalingAndCandidates": {
+		"jsStructuredClone20kCallsMs": {
+			"chromium-156": {
+				"medianMs": 166.1,
+				"samplesMs": [173.8, 136.2, 166.1]
+			},
+			"chromium-159": {
+				"medianMs": 180,
+				"samplesMs": [136.9, 192.9, 180]
+			},
+			"ratio": 1.08
+		},
+		"jsStructuredClone1ArrayMs": {
+			"chromium-156": {
+				"medianMs": 54.1,
+				"samplesMs": [64, 50.2, 54.1]
+			},
+			"chromium-159": {
+				"medianMs": 59.6,
+				"samplesMs": [48, 79.7, 59.6]
+			},
+			"ratio": 1.1
+		},
+		"tiny20kGetAllMs": {
+			"chromium-156": {
+				"medianMs": 252.5,
+				"samplesMs": [252.5, 181.6, 310.3]
+			},
+			"chromium-159": {
+				"medianMs": 1730.5,
+				"samplesMs": [1229.8, 1747.3, 1730.5]
+			},
+			"ratio": 6.85
+		},
+		"tiny20kKeysMs": {
+			"chromium-156": {
+				"medianMs": 30.5,
+				"samplesMs": [29.4, 30.5, 51.4]
+			},
+			"chromium-159": {
+				"medianMs": 42.3,
+				"samplesMs": [32.6, 59.7, 42.3]
+			},
+			"ratio": 1.39
+		},
+		"obj20kGetAllMs": {
+			"chromium-156": {
+				"medianMs": 333.3,
+				"samplesMs": [333.3, 281.9, 347.6]
+			},
+			"chromium-159": {
+				"medianMs": 1888.2,
+				"samplesMs": [1552.3, 2011.1, 1888.2]
+			},
+			"ratio": 5.67
+		},
+		"obj20kKeysMs": {
+			"chromium-156": {
+				"medianMs": 74,
+				"samplesMs": [77.5, 49.7, 74]
+			},
+			"chromium-159": {
+				"medianMs": 98.4,
+				"samplesMs": [95.6, 107.3, 98.4]
+			},
+			"ratio": 1.33
+		},
+		"wrapped20kGetAllMs": {
+			"chromium-156": {
+				"medianMs": 361.8,
+				"samplesMs": [332, 409.7, 361.8]
+			},
+			"chromium-159": {
+				"medianMs": 1831.3,
+				"samplesMs": [1909.4, 1831.3, 1676.5]
+			},
+			"ratio": 5.06
+		},
+		"wrapped20kKeysMs": {
+			"chromium-156": {
+				"medianMs": 94.2,
+				"samplesMs": [77.1, 94.2, 154]
+			},
+			"chromium-159": {
+				"medianMs": 159.5,
+				"samplesMs": [159.5, 115.5, 187.1]
+			},
+			"ratio": 1.69
+		},
+		"chunk200GetAllMs": {
+			"chromium-156": {
+				"medianMs": 59.7,
+				"samplesMs": [59.7, 68.4, 57.1]
+			},
+			"chromium-159": {
+				"medianMs": 103.4,
+				"samplesMs": [103.4, 88.3, 114.5]
+			},
+			"ratio": 1.73
+		},
+		"single1GetAllMs": {
+			"chromium-156": {
+				"medianMs": 41.3,
+				"samplesMs": [41.3, 39.4, 41.7]
+			},
+			"chromium-159": {
+				"medianMs": 36.3,
+				"samplesMs": [43.3, 36.3, 36.1]
+			},
+			"ratio": 0.88
+		},
+		"candIdxGetAllMs": {
+			"chromium-156": {
+				"medianMs": 363.6,
+				"samplesMs": [355.7, 363.6, 425.6]
+			},
+			"chromium-159": {
+				"medianMs": 1947.8,
+				"samplesMs": [1947.8, 2054.9, 1761.8]
+			},
+			"ratio": 5.36
+		},
+		"candPkRangeGetAllMs": {
+			"chromium-156": {
+				"medianMs": 327.2,
+				"samplesMs": [327.2, 432, 318.2]
+			},
+			"chromium-159": {
+				"medianMs": 1762.8,
+				"samplesMs": [2155.1, 1762.8, 1737.9]
+			},
+			"ratio": 5.39
+		},
+		"candRelaxedGetAllMs": {
+			"chromium-156": {
+				"medianMs": 297.8,
+				"samplesMs": [287.2, 297.8, 399.9]
+			},
+			"chromium-159": {
+				"medianMs": 1726.3,
+				"samplesMs": [2188.6, 1531.8, 1726.3]
+			},
+			"ratio": 5.8
+		},
+		"candPkGetAllRecordsMs": {
+			"chromium-156": {
+				"medianMs": 312.4,
+				"samplesMs": [295.7, 312.4, 411.8]
+			},
+			"chromium-159": {
+				"medianMs": 1727.2,
+				"samplesMs": [2258.3, 1452.6, 1727.2]
+			},
+			"ratio": 5.53
+		},
+		"candIdxGetAllRecordsMs": {
+			"chromium-156": {
+				"medianMs": 374.9,
+				"samplesMs": [327.6, 374.9, 474.8]
+			},
+			"chromium-159": {
+				"medianMs": 1862.7,
+				"samplesMs": [2292.7, 1543.4, 1862.7]
+			},
+			"ratio": 4.97
+		},
+		"candChunked2000GetAllMs": {
+			"chromium-156": {
+				"medianMs": 451.5,
+				"samplesMs": [451.5, 313.3, 696.8]
+			},
+			"chromium-159": {
+				"medianMs": 1486.6,
+				"samplesMs": [2239.1, 1430.5, 1486.6]
+			},
+			"ratio": 3.29
+		},
+		"candParallel4TxMs": {
+			"chromium-156": {
+				"medianMs": 295.2,
+				"samplesMs": [295.2, 265, 334.7]
+			},
+			"chromium-159": {
+				"medianMs": 1874.9,
+				"samplesMs": [2112.9, 1874.9, 1493.3]
+			},
+			"ratio": 6.35
+		},
+		"candSingleTx4RangesMs": {
+			"chromium-156": {
+				"medianMs": 361.9,
+				"samplesMs": [289.3, 361.9, 404.1]
+			},
+			"chromium-159": {
+				"medianMs": 1783.7,
+				"samplesMs": [2151.3, 1783.7, 1475.9]
+			},
+			"ratio": 4.93
+		}
+	}
+}
