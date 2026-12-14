@@ -98,9 +98,9 @@
 	},
 	"sideEffects": false,
 	"devDependencies": {
-		"@types/node": "^26.6.11",
+		"@types/node": "^26.6.12",
 		"@vitest/coverage-v8": "^5.1.2",
-		"fake-indexeddb": "^6.2.8",
+		"fake-indexeddb": "^6.2.9",
 		"rimraf": "^6.1.4",
 		"typescript": "^7.0.2",
 		"vitest": "^5.1.2"
