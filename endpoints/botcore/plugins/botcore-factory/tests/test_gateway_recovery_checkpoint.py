@@ -446,3 +446,50 @@ def test_independent_checkpoints_share_one_lane(evidence, tmp_path):
     assert cp.cleanup(state, lambda _: end, pin)
     assert cp._path(state, other).read_bytes() == saved
     assert cp.ready(GatewayState(state.directory), current, other)
+
+
+def test_sync_preserves_posix_directory_fsync_and_windows_noop(tmp_path, monkeypatch):
+    events: list[tuple[str, object]] = []
+
+    def run_sync(*, os_name: str, o_directory: int | None, fsync_error: OSError | None = None):
+        events.clear()
+
+        def fake_open(path, flags):
+            events.append(("open", (path, flags)))
+            return 42
+
+        def fake_fsync(fd):
+            events.append(("fsync", fd))
+            if fsync_error is not None:
+                raise fsync_error
+
+        def fake_close(fd):
+            events.append(("close", fd))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cp.os, "name", os_name)
+            if o_directory is None:
+                patch.delattr(cp.os, "O_DIRECTORY", raising=False)
+            else:
+                patch.setattr(cp.os, "O_DIRECTORY", o_directory, raising=False)
+            patch.setattr(cp.os, "open", fake_open)
+            patch.setattr(cp.os, "fsync", fake_fsync)
+            patch.setattr(cp.os, "close", fake_close)
+            cp._sync(tmp_path)
+
+    # Windows skips directory fsync without attempting os.open.
+    run_sync(os_name="nt", o_directory=None)
+    assert events == []
+
+    # POSIX opens with O_RDONLY | O_DIRECTORY, fsyncs, and closes the descriptor.
+    run_sync(os_name="posix", o_directory=0x10000)
+    assert events == [("open", (tmp_path, os.O_RDONLY | 0x10000)), ("fsync", 42), ("close", 42)]
+
+    # When O_DIRECTORY is absent on os, fall back to O_RDONLY instead of raising AttributeError.
+    run_sync(os_name="posix", o_directory=None)
+    assert events == [("open", (tmp_path, os.O_RDONLY)), ("fsync", 42), ("close", 42)]
+
+    # A failing fsync still closes the descriptor and propagates OSError.
+    with pytest.raises(OSError, match="fsync failed"):
+        run_sync(os_name="posix", o_directory=0x10000, fsync_error=OSError("fsync failed"))
+    assert events == [("open", (tmp_path, os.O_RDONLY | 0x10000)), ("fsync", 42), ("close", 42)]

@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "261c7b7d7168a8daa6a69390ef94b641bf80a69e7e8af4952034cd6f86935e3b",
+  "current_import_sha256": "ff1df8fd456aa87e6047c3752b93dae2e8fc016fba5abfbd3debf37c2960194b",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Verify private recovery of a retained assignment after restart (#5085)"
+  "import_reason": "Verify private recovery of a retained assignment after restart (#5085); Use getattr(os, 'O_DIRECTORY', 0) in recovery_checkpoint._sync so mypy passes on Windows (#5219)"
 }
