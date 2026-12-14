@@ -57,7 +57,7 @@ async function apps(): Promise<string[]> {
 	await writeFile(tokenFile, BEARER, { mode: 0o600 });
 	const hello = await packApp(join(LOAM, 'apps/hello'), 'manifests/mounted.toml');
 	const fixture = await packApp(fileURLToPath(new URL('./fixtures/apps/fixture', import.meta.url)));
-	const umbel = await packApp(join(LOAM, 'packages/web/test/mounted/apps/umbel'));
+	const umbel = await packApp(join(LOAM, 'apps/umbel'));
 	return [
 		'[apps.hello]',
 		'app = "hello"',

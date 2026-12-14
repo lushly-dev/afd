@@ -1431,9 +1431,9 @@ D57 asks for a real instance, shown in the console. The suite's `web/test/mounte
   the port from the stderr line, matching `umbel listening on http://127\.0\.0\.1:(\d+)/mcp` (the line goes on
   to name the token file), waits at most 30 seconds, and then writes the deployment, with `bearer_file =
   <dir>/state/keys/http.token`. It stops the process with SIGTERM.
-- **Manifests.** The harness packs both with `loam app pack`. `web/test/mounted/apps/umbel/loam-app.toml` is
-  the proposal's headless `umbel` manifest, verbatim. It is a test fixture: the first-party `umbel` app stays after
-  Umbel's phase 2 and Loam's phase 5 (D57). `apps/hello/manifests/mounted.toml` is hello's,
+- **Manifests.** The harness packs both with `loam app pack`. The headless
+  [first-party Umbel app](../../../apps/umbel/) supplies the same manifest for every instance
+  ([#1208](https://github.com/lushly-dev/afd/issues/1208)). `apps/hello/manifests/mounted.toml` is hello's,
   with `prefix = "hello"` and `only = ["hello-greet"]`.
 - **Expected names.** Under the `umbel` manifest with prefix `work`:
   `work-hello-greet`, `work-workspace-show`, `work-event-ack`, and the rest. Under
@@ -2768,7 +2768,7 @@ The manifest is untrusted input, and trust comes from the kind (the proposal's S
 | Desktop and stdio instances | Phase 6 | `MountTransportV1`; the `stdio` keys; D56's rule |
 | A shell-side `app-check`, drafts, the sandbox policy, kit delivery into a sandbox, promotion, export | Phase 7 | `checkApp(files)`; `styles.variables`; the frame's CSP in one place |
 | Signing | W29 | `signature` stays reserved |
-| The first-party `umbel` app | After Umbel's phase 2 and Loam's phase 5 | The fixture manifest moves |
+| The first-party `umbel` app | [#1208](https://github.com/lushly-dev/afd/issues/1208) | The harness packs `apps/umbel` |
 | Import maps | When a measurement asks | A self-contained module may later import a mapped specifier without a contract change |
 
 ## 14. Exit criterion and tests

@@ -158,15 +158,11 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
     [MCP resources and skills](../../../docs/features/complete/mcp-resources-skills/STATUS.md),
     [#615](https://github.com/lushly-dev/afd/pull/615), merged 2026-11-01
     as `c80a9b4d`).
+- **Shared plugin manifest** ([proposal](../../../docs/features/complete/plugin-manifest/plugin-manifest.proposal.md),
+  [status](../../../docs/features/complete/plugin-manifest/STATUS.md)). Step 8
+  ([#1208](https://github.com/lushly-dev/afd/issues/1208)) promotes the D64 fixture to
+  [Loam's headless Umbel app](../apps/umbel/). The mounted loader discovers commands per instance.
 - **Not done:**
-  - Phase 1: the shared plugin manifest is approved
-    ([proposal](../../../docs/features/complete/plugin-manifest/plugin-manifest.proposal.md),
-    [status](../../../docs/features/complete/plugin-manifest/STATUS.md)), and its step 1, the core
-    schema and cases in `spec/` ([`spec/plugin-manifest.md`](../../../spec/plugin-manifest.md)),
-    landed in [#677](https://github.com/lushly-dev/afd/pull/677). Its step 2, Loam's profile, reader, `app check` and the mounted
-    loader's instances, is phase 1 work, proven against a real Umbel instance (D57). It also
-    covers Umbel instances as headless apps (step 8, after Umbel's phase 2 and Loam's phase 5).
-    The owner decided its questions on 2026-11-01 (D54 to D58).
   - Phase 3: the TypeScript token-verification layer, `scopes` and
     `credentials` (MCP Authorization proposal).
   - Phase 5: agent, delegation, run and session records proposed to the

@@ -1,0 +1,22 @@
+manifest_version = 1
+protocol = 1
+afd_contract = "1.0"
+
+[plugin]
+id = "umbel"
+title = "Umbel"
+version = "0.1.0"
+description = "An Umbel host: knowledge, memory and context tools from its enabled plugins."
+kind = "mounted"
+domains = ["umbel"]
+homepage = "https://afd.dev/umbel"
+
+[mount]
+prefix = "umbel"
+transport = "http"
+
+[app]
+scope_levels = ["workspace", "project"]
+
+# No [[commands]] here. Loam discovers each instance's enabled commands at mount time.
+# No [ui] is needed. The Loam console provides the interface.

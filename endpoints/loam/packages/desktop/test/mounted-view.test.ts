@@ -61,7 +61,7 @@ beforeAll(async () => {
 	const origin = await startFront();
 	fixture = await startViewServer('probe', { formAction: `${origin}/collect` });
 	relay = createMountRelay([{ instance: 'probe', url: fixture.url }]);
-	const umbel = await packApp(join(LOAM, 'packages/web/test/mounted/apps/umbel'));
+	const umbel = await packApp(join(LOAM, 'apps/umbel'));
 	desktop = await openDesktop({
 		deployment: desktopDeployment([
 			'[apps.probe]',
