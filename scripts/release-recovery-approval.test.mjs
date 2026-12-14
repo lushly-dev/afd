@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	restoreRecoveryArtifacts,
 	validateOriginalAttempt,
@@ -214,6 +214,40 @@ test('recovery checks the intent source at the frozen revision, not on a main th
 	assert.match(script, /validatePlan\(frozen, plan, plan\.core\.registryEvidence\)/);
 });
 
+/**
+ * Write a fake `gh` CommonJS script and an ESM preload that redirects only non-shell
+ * `child_process.execFileSync('gh', ...)` calls to `node <gh.cjs> ...args`. This keeps tests from
+ * reaching a real GitHub CLI on Windows, where `execFileSync` ignores `.cmd` shims.
+ */
+function writeGhPreload(directory, body) {
+	const ghScript = join(directory, 'gh.cjs');
+	const preload = join(directory, 'gh-preload.mjs');
+	writeFileSync(ghScript, body);
+	writeFileSync(
+		preload,
+		`import { createRequire, syncBuiltinESMExports } from 'node:module';
+const childProcess = createRequire(import.meta.url)('node:child_process');
+const originalExecFileSync = childProcess.execFileSync;
+const ghScript = ${JSON.stringify(ghScript)};
+childProcess.execFileSync = function execFileSync(file, args, options) {
+	const hasArgs = Array.isArray(args);
+	const resolvedOptions = hasArgs ? options : args;
+	if (file === 'gh' && !resolvedOptions?.shell) {
+		return originalExecFileSync.call(
+			this,
+			process.execPath,
+			[ghScript, ...(hasArgs ? args : [])],
+			resolvedOptions
+		);
+	}
+	return originalExecFileSync.apply(this, arguments);
+};
+syncBuiltinESMExports();
+`
+	);
+	return pathToFileURL(preload).href;
+}
+
 test('manual recovery rejects malformed intent supersedes before querying GitHub', (t) => {
 	const root = mkdtempSync(join(tmpdir(), 'afd-recover-supersedes-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -233,22 +267,15 @@ test('manual recovery rejects malformed intent supersedes before querying GitHub
 	const marker = join(root, 'gh-called');
 	mkdirSync(bin);
 	const record = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'called'); process.exit(99);\n`;
-	if (process.platform === 'win32') {
-		writeFileSync(join(bin, 'gh.js'), record);
-		writeFileSync(join(bin, 'gh.cmd'), `@"${process.execPath}" "${join(bin, 'gh.js')}" %*\r\n`);
-	} else {
-		writeFileSync(join(bin, 'gh'), `#!${process.execPath}\n${record}`);
-		chmodSync(join(bin, 'gh'), 0o755);
-	}
+	const ghPreload = writeGhPreload(bin, record);
 	const result = spawnSync(
 		process.execPath,
-		[fileURLToPath(new URL('./release-recover.mjs', import.meta.url))],
+		['--import', ghPreload, fileURLToPath(new URL('./release-recover.mjs', import.meta.url))],
 		{
 			cwd: root,
 			encoding: 'utf8',
 			env: {
 				...process.env,
-				PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
 				GITHUB_EVENT_NAME: 'workflow_dispatch',
 				GITHUB_REF: 'refs/heads/main',
 				RECOVERY_APPROVAL: hash(approvalBytes),
@@ -527,30 +554,36 @@ function entryFixture(t, { nvmrc = process.versions.node.split('.')[0], approval
 	mkdirSync(bin);
 	const log = join(base, 'calls.jsonl');
 	const responses = join(base, 'responses.json');
-	const tool = (name) => {
-		const body = `const fs = require('node:fs');
+	const logCall = (name) =>
+		`fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ tool: ${JSON.stringify(name)}, args, cwd: process.cwd(), token: Boolean(process.env.GH_TOKEN || process.env.TAG_TOKEN || process.env.GIT_CONFIG_COUNT) }) + '\\n');`;
+	const ghPreload = writeGhPreload(
+		bin,
+		`const fs = require('node:fs');
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ tool: ${JSON.stringify(name)}, args, cwd: process.cwd(), token: Boolean(process.env.GH_TOKEN || process.env.TAG_TOKEN || process.env.GIT_CONFIG_COUNT) }) + '\\n');
-if (${JSON.stringify(name)} === 'pnpm') { if (args[0] === '--version') console.log('12.22.0'); process.exit(0); }
+${logCall('gh')}
 const table = JSON.parse(fs.readFileSync(${JSON.stringify(responses)}, 'utf8'));
 const endpoint = args[0] === 'api' ? args[1].replace('repos/lushly-dev/afd/', '') : args.join(' ');
 const answer = Object.entries(table).find(([prefix]) => endpoint.startsWith(prefix));
 if (!answer) { console.error('unexpected gh ' + endpoint); process.exit(97); }
 console.log(JSON.stringify(answer[1]));
+`
+	);
+	const pnpmBody = `const fs = require('node:fs');
+const args = process.argv.slice(2);
+${logCall('pnpm')}
+if (args[0] === '--version') console.log('12.22.0');
+process.exit(0);
 `;
-		if (process.platform === 'win32') {
-			writeFileSync(join(bin, `${name}.js`), body);
-			writeFileSync(
-				join(bin, `${name}.cmd`),
-				`@"${process.execPath}" "${join(bin, `${name}.js`)}" %*\r\n`
-			);
-		} else {
-			writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`);
-			chmodSync(join(bin, name), 0o755);
-		}
-	};
-	tool('gh');
-	tool('pnpm');
+	if (process.platform === 'win32') {
+		writeFileSync(join(bin, 'pnpm.cjs'), pnpmBody);
+		writeFileSync(
+			join(bin, 'pnpm.cmd'),
+			`@"${process.execPath}" "${join(bin, 'pnpm.cjs')}" %*\r\n`
+		);
+	} else {
+		writeFileSync(join(bin, 'pnpm'), `#!${process.execPath}\n${pnpmBody}`);
+		chmodSync(join(bin, 'pnpm'), 0o755);
+	}
 	const temporary = join(base, 'runner');
 	mkdirSync(temporary);
 	const attempt = {
@@ -567,7 +600,12 @@ console.log(JSON.stringify(answer[1]));
 	const invoke = (args = [], environment = {}) =>
 		spawnSync(
 			process.execPath,
-			[fileURLToPath(new URL('./release-recover.mjs', import.meta.url)), ...args],
+			[
+				'--import',
+				ghPreload,
+				fileURLToPath(new URL('./release-recover.mjs', import.meta.url)),
+				...args,
+			],
 			{
 				cwd: root,
 				encoding: 'utf8',
@@ -595,11 +633,7 @@ console.log(JSON.stringify(answer[1]));
 	const worktrees = () => git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length;
 	return { root, temporary, record, attempt, respond, invoke, calls, worktrees, head };
 }
-// The entry point starts `gh` with execFileSync, which on Windows finds only an executable such
-// as `.exe`, so the fixture's `gh.cmd` is passed over for a real GitHub CLI. The entry point
-// runs only on a GitHub-hosted Linux runner, so these cases run where it does.
-const ghFake = { skip: process.platform === 'win32' && "Windows starts no .cmd fake for 'gh'" };
-test('the stranded entry point refuses in order before it creates any worktree', ghFake, (t) => {
+test('the stranded entry point refuses in order before it creates any worktree', (t) => {
 	const f = entryFixture(t);
 	const attemptPath = `actions/runs/${f.record.runId}/attempts/${f.record.attempt}`;
 	const artifactsPath = `actions/runs/${f.record.runId}/artifacts`;
@@ -660,21 +694,17 @@ test('the stranded entry point refuses in order before it creates any worktree',
 	result = f.invoke(['unknown']);
 	assert.match(result.stderr, /Usage/);
 });
-test(
-	'the stranded entry point refuses another toolchain before it installs anything',
-	ghFake,
-	(t) => {
-		const f = entryFixture(t, { nvmrc: '1' });
-		const result = f.invoke(['prepare']);
-		assert.notEqual(result.status, 0);
-		assert.match(result.stderr, /toolchain differs/);
-		assert.equal(f.worktrees(), 2, 'the frozen worktree exists');
-		assert.deepEqual(
-			f.calls().filter((call) => call.tool === 'pnpm'),
-			[]
-		);
-	}
-);
+test('the stranded entry point refuses another toolchain before it installs anything', (t) => {
+	const f = entryFixture(t, { nvmrc: '1' });
+	const result = f.invoke(['prepare']);
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /toolchain differs/);
+	assert.equal(f.worktrees(), 2, 'the frozen worktree exists');
+	assert.deepEqual(
+		f.calls().filter((call) => call.tool === 'pnpm'),
+		[]
+	);
+});
 test('an evidence approval has nothing to prepare', (t) => {
 	const f = entryFixture(t, {
 		approvalRecord: (head, intentDigest) => ({ ...approval, sourceRevision: head, intentDigest }),
