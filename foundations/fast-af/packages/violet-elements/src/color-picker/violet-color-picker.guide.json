@@ -15,6 +15,13 @@
       "errorProperty": "displayErrorText",
       "disabledProperty": "effectiveDisabled",
       "requiredProperty": "required"
+    },
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "light-dismiss"]
     }
   ],
   "usage": [
@@ -34,7 +41,8 @@
     },
     {
       "id": "color-picker.open",
-      "text": "There is no open attribute: toggleOpen() opens or closes the popover and close() closes it. Escape or an outside click also closes it, and no open-change event fires."
+      "text": "No open attribute: set open, or call toggleOpen() or close(). Escape or an outside click closes it. open-change fires { open }, with reason trigger or light-dismiss for a person's change and no reason for a script's.",
+      "members": ["open", "open-change"]
     },
     {
       "id": "color-picker.reset",

@@ -589,7 +589,7 @@
 				"supporting-text": "text",
 				"value": "text"
 			},
-			"events": ["change", "click", "input"],
+			"events": ["change", "click", "input", "open-change"],
 			"properties": ["value"]
 		},
 		"violet-slider": {

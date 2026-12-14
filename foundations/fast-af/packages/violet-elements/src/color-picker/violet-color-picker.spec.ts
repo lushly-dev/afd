@@ -364,6 +364,119 @@ describe("violet-color-picker", () => {
     });
   });
 
+  describe("popup open lifecycle (#4978)", () => {
+    async function afterOpenChange(
+      picker: HTMLElement,
+      act: () => void | Promise<void>,
+    ): Promise<void> {
+      const done = new Promise<void>((resolve) => {
+        picker.addEventListener("open-change", () => resolve(), { once: true });
+      });
+      await act();
+      await done;
+      // Let handleToggle's post-open requestAnimationFrame settle before subsequent focus changes.
+      await nextFrame();
+      await nextFrame();
+    }
+
+    it("opens and closes via the open property and echoes open-change without a reason", async () => {
+      const picker = await renderPicker();
+      const panel = picker.shadowRoot?.querySelector(".panel") as HTMLElement;
+      const events: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      picker.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        events.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+
+      await afterOpenChange(picker, () => {
+        picker.open = true;
+      });
+      expect(picker.open).toBe(true);
+      expect(panel.matches(":popover-open")).toBe(true);
+
+      // Re-assigning the current state emits nothing.
+      picker.open = true;
+      await nextFrame();
+      await nextFrame();
+
+      await afterOpenChange(picker, () => {
+        picker.open = false;
+      });
+      expect(picker.open).toBe(false);
+      expect(panel.matches(":popover-open")).toBe(false);
+
+      // Script methods echo without a reason too.
+      await afterOpenChange(picker, () => {
+        picker.toggleOpen();
+      });
+      await afterOpenChange(picker, () => {
+        picker.close();
+      });
+
+      expect(events).toEqual([
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+      ]);
+    });
+
+    it("includes reason trigger on trigger activation and light-dismiss on Escape", async () => {
+      const picker = await renderPicker();
+      const trigger = picker.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+      const events: Array<{ open: boolean; reason?: string }> = [];
+      picker.addEventListener("open-change", (event) => {
+        events.push((event as CustomEvent<{ open: boolean; reason?: string }>).detail);
+      });
+
+      await afterOpenChange(picker, () => userEvent.click(trigger));
+      expect(picker.open).toBe(true);
+
+      await afterOpenChange(picker, () => userEvent.keyboard("{Escape}"));
+      expect(picker.open).toBe(false);
+
+      // Pointer re-click on the open trigger closes with reason trigger instead of reopening.
+      await afterOpenChange(picker, () => userEvent.click(trigger));
+      expect(picker.open).toBe(true);
+      await afterOpenChange(picker, () => userEvent.click(trigger));
+      expect(picker.open).toBe(false);
+
+      // Keyboard toggle close from trigger carries reason trigger.
+      await afterOpenChange(picker, () => {
+        picker.open = true;
+      });
+      trigger.focus();
+      expect(picker.shadowRoot?.activeElement).toBe(trigger);
+      await afterOpenChange(picker, () => userEvent.keyboard("{Enter}"));
+      expect(picker.open).toBe(false);
+
+      expect(events).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "light-dismiss" },
+        { open: true, reason: "trigger" },
+        { open: false, reason: "trigger" },
+        { open: true },
+        { open: false, reason: "trigger" },
+      ]);
+    });
+
+    it("emits nothing when open and close merge in one task", async () => {
+      const picker = await renderPicker();
+      const events: Array<{ open: boolean; reason?: string }> = [];
+      picker.addEventListener("open-change", (event) => {
+        events.push((event as CustomEvent<{ open: boolean; reason?: string }>).detail);
+      });
+
+      picker.open = true;
+      picker.open = false;
+      await nextFrame();
+      await nextFrame();
+
+      expect(picker.open).toBe(false);
+      expect(events).toEqual([]);
+    });
+  });
+
   it.each(["light", "dark", "high-contrast"])(
     "keeps the hex input resting and focus borders at >= 3:1 in %s (#657)",
     async (preset) => {

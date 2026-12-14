@@ -374,7 +374,7 @@ describe("violet-date-range-picker", () => {
       await nextFrame();
 
       expect(picker.open).toBe(false);
-      expect(eventDetails(handler)).toEqual([{ open: true }, { open: false }]);
+      expect(eventDetails(handler)).toEqual([{ open: true }, { open: false, reason: "keyboard" }]);
     });
 
     it("does not open when disabled", async () => {
@@ -848,6 +848,51 @@ describe("violet-date-range-picker", () => {
         start: "2026-03-05",
         end: "",
       });
+    });
+
+    it("announces open-change with a reason for person actions and echoes without one for script writes (#4978)", async () => {
+      const picker = await renderDateRangePicker();
+      const heard: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      picker.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        heard.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+
+      getTrigger(picker).click();
+      await nextFrame();
+      triggerKeydown(picker, "Escape");
+      await nextFrame();
+
+      triggerKeydown(picker, "ArrowDown");
+      await nextFrame();
+      calendarDay(picker, "2026-03-10").click();
+      calendarDay(picker, "2026-03-12").click();
+      await nextFrame();
+
+      getTrigger(picker).click();
+      await nextFrame();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      await nextFrame();
+
+      picker.open = true;
+      picker.open = true;
+      picker.open = false;
+      picker.toggleOpen();
+      picker.hide();
+      await nextFrame();
+
+      expect(heard).toEqual([
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "keyboard", hasReason: true },
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "selection", hasReason: true },
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "light-dismiss", hasReason: true },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+      ]);
     });
   });
 });

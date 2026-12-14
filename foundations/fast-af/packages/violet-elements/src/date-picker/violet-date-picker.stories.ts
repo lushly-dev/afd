@@ -141,18 +141,34 @@ export const State: Story = {
   play: async ({ canvasElement }) => {
     const picker = canvasElement.querySelector("violet-date-picker") as VioletDatePicker;
     const toggle = picker.shadowRoot?.querySelector(".toggle") as HTMLButtonElement;
+    const panel = picker.shadowRoot?.querySelector(".panel") as HTMLElement;
     const pick = async (iso: string) => {
-      await userEvent.click(toggle);
+      await person(picker, "open", () => userEvent.click(toggle));
       await waitFor(() => expect(picker.open).toBe(true));
       const calendar = picker.shadowRoot?.querySelector("violet-calendar") as HTMLElement;
-      await userEvent.click(
-        calendar.shadowRoot?.querySelector(`[data-date="${iso}"]`) as HTMLButtonElement,
+      await person(picker, "value", () =>
+        userEvent.click(
+          calendar.shadowRoot?.querySelector(`[data-date="${iso}"]`) as HTMLButtonElement,
+        ),
       );
       await waitFor(() => expect(picker.open).toBe(false));
     };
-    await person(picker, "value", () => pick("2026-03-25"));
+    await pick("2026-03-25");
     // Picking the chosen day again only closes the calendar.
-    await person(picker, "value", () => pick("2026-03-25"));
+    await pick("2026-03-25");
+    await person(picker, "open", () => userEvent.click(toggle));
+    await person(picker, "open", () => userEvent.keyboard("{Escape}"));
+    await script(picker, "open", true);
+    await claim(picker, "state:open", "shows-the-calendar", () => {
+      expect(panel.hidden).toBe(false);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    });
+    await script(picker, "open", true);
+    await script(picker, "open", false);
+    await claim(picker, "state:open", "hides-the-calendar", () => {
+      expect(panel.hidden).toBe(true);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+    });
     await script(picker, "value", "2026-04-02");
     const input = picker.shadowRoot?.querySelector<HTMLInputElement>('input[type="date"]');
     await claim(picker, "state:value", "shows-the-date", () =>

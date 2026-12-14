@@ -1532,5 +1532,50 @@ describe("violet-combobox", () => {
 
       expect(handler).not.toHaveBeenCalled();
     });
+
+    it("announces open-change with a reason for person actions and echoes without one for script writes (#4978)", async () => {
+      const combobox = await renderCombobox();
+      const heard: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      combobox.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        heard.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+
+      await userEvent.click(getInput(combobox));
+      await nextFrame();
+      pressKey(combobox, "Escape");
+      await nextFrame();
+
+      await typeText(combobox, "coop");
+      getOption(combobox, "coop")
+        .shadowRoot?.querySelector<HTMLElement>('[part="control"]')
+        ?.click();
+      await nextFrame();
+
+      await userEvent.click(getInput(combobox));
+      await nextFrame();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      await nextFrame();
+
+      combobox.open = true;
+      combobox.open = true;
+      combobox.open = false;
+      combobox.show();
+      combobox.hide(false);
+      await nextFrame();
+
+      expect(heard).toEqual([
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "keyboard", hasReason: true },
+        { open: true, reason: "input", hasReason: true },
+        { open: false, reason: "selection", hasReason: true },
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "light-dismiss", hasReason: true },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+      ]);
+    });
   });
 });

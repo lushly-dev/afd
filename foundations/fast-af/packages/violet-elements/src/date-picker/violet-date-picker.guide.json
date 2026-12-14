@@ -14,6 +14,13 @@
       "errorProperty": "displayErrorText",
       "disabledProperty": "effectiveDisabled",
       "requiredProperty": "required"
+    },
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "keyboard", "selection", "light-dismiss"]
     }
   ],
   "usage": [
@@ -29,7 +36,7 @@
     },
     {
       "id": "date-picker.open",
-      "text": "Open the calendar with show(), toggleOpen() or the open attribute; close it with hide(). open-change fires with detail.open on each change, and not when the element connects.",
+      "text": "Open with show(), toggleOpen() or open; close with hide(). open-change fires { open }, with reason trigger, keyboard, selection or light-dismiss for a person and none for script; nothing fires on connect.",
       "members": ["open", "open-change"]
     },
     {

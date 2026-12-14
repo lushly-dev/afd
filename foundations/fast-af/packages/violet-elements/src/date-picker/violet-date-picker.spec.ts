@@ -1208,4 +1208,63 @@ describe("violet-date-picker", () => {
       expect(picker.open).toBe(true);
     });
   });
+
+  describe("popup open lifecycle (#4978)", () => {
+    it("announces open-change with a reason for person actions and echoes without one for script writes", async () => {
+      const picker = await renderDatePicker();
+      const heard: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      picker.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        heard.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+
+      getToggle(picker).click();
+      await nextFrame();
+      inputKeydown(picker, "Escape");
+      await nextFrame();
+
+      picker.show();
+      await nextFrame();
+      calendarDay(picker, "2026-03-25").click();
+      await nextFrame();
+
+      getToggle(picker).click();
+      await nextFrame();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      await nextFrame();
+
+      picker.open = true;
+      picker.open = true;
+      picker.open = false;
+      picker.toggleOpen();
+      picker.hide();
+      await nextFrame();
+
+      expect(heard).toEqual([
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "keyboard", hasReason: true },
+        { open: true, hasReason: false },
+        { open: false, reason: "selection", hasReason: true },
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "light-dismiss", hasReason: true },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+      ]);
+    });
+
+    it("opens with Alt+ArrowDown using reason trigger (#4978)", async () => {
+      const picker = await renderDatePicker();
+      const heard: Array<{ open: boolean; reason?: string }> = [];
+      picker.addEventListener("open-change", (event) => {
+        heard.push((event as CustomEvent<{ open: boolean; reason?: string }>).detail);
+      });
+
+      inputKeydown(picker, "ArrowDown", { altKey: true });
+      await nextFrame();
+
+      expect(heard).toEqual([{ open: true, reason: "trigger" }]);
+    });
+  });
 });

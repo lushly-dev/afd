@@ -4223,6 +4223,16 @@
             },
             {
               "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | null | undefined"
+              },
+              "default": "undefined",
+              "description": "Why `open` is about to change: a person's reason, `null` for a script's write, or\n`undefined` when nothing is pending. Set just before a call that changes it; the `toggle`\nthat follows carries it out."
+            },
+            {
+              "kind": "field",
               "name": "#committedColor",
               "privacy": "private",
               "type": {
@@ -4257,6 +4267,17 @@
             },
             {
               "kind": "method",
+              "name": "#scriptCause",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A script's write, unless a person's reason is already pending."
+            },
+            {
+              "kind": "method",
               "name": "#syncFormState",
               "privacy": "private",
               "return": {
@@ -4264,6 +4285,12 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "#triggerPress",
+              "privacy": "private",
+              "default": "new TriggerPress()"
             },
             {
               "kind": "method",
@@ -4807,6 +4834,36 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "handleTriggerClick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "optional": true,
+                  "type": {
+                    "text": "MouseEvent"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "handleTriggerPointerDown",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "description": "Returns `true` so the template's binding keeps the press's default: focus and mouse events."
+            },
+            {
               "kind": "field",
               "name": "hexDraft",
               "type": {
@@ -4980,6 +5037,16 @@
               },
               "privacy": "public",
               "default": "false"
+            },
+            {
+              "kind": "method",
+              "name": "openChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -5350,6 +5417,10 @@
             {
               "description": "Emitted when a committed color differs, ignoring case, from the last committed or author-set value.",
               "name": "change"
+            },
+            {
+              "description": "Emitted when the editor popover opens or closes. Detail: `{ open }`, with `reason` `\"trigger\"` or `\"light-dismiss\"` for a person's change. A script's change has none.",
+              "name": "open-change"
             }
           ],
           "attributes": [
@@ -6079,6 +6150,33 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "#applyOpenState",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "changed",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
+              },
+              "default": "undefined"
+            },
+            {
               "kind": "field",
               "name": "#commitOnFocusOut",
               "privacy": "private",
@@ -6183,6 +6281,14 @@
                   "text": "boolean"
                 }
               },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ],
               "description": "A person's close: Escape, Tab, Alt+ArrowUp, focus leaving or a press outside. It puts back\nthe chosen option's label, or clears text no option matched, which is a person's edit of\n`value`, so a text it changes is announced and committed."
             },
             {
@@ -6196,6 +6302,31 @@
               "name": "#handleViewportChange",
               "privacy": "private",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "#hide",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "commitSelection",
+                  "type": {
+                    "text": "boolean"
+                  }
+                },
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
@@ -6339,6 +6470,25 @@
                   "name": "option",
                   "type": {
                     "text": "VioletOption | null"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#show",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
                   }
                 }
               ]
@@ -7012,6 +7162,10 @@
             {
               "description": "Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing.",
               "name": "change"
+            },
+            {
+              "description": "Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"input\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
+              "name": "open-change"
             }
           ],
           "superclass": {
@@ -25809,6 +25963,15 @@
             },
             {
               "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
+              },
+              "default": "undefined"
+            },
+            {
+              "kind": "field",
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
@@ -25833,6 +25996,25 @@
               "name": "#handleViewportChange",
               "privacy": "private",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "#hide",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
@@ -25862,6 +26044,25 @@
               },
               "default": "false",
               "description": "A pointer press began inside the picker and its click has not arrived yet. Pressing a\nnon-focusable part of the panel (the month heading, a weekday, a disabled day) moves focus\nto the nearest focusable ancestor, such as a scrolling dialog body, which reads as focus\nleaving the picker; the focus-out close ignores that until the press ends. A touch tap\nmoves focus on its compatibility mousedown, after pointerup, so the press ends at the\nclick (or pointercancel), not at pointerup. A keydown also ends it, so a keyboard exit always\ncloses even when no click follows, and the next pointerdown resets it."
+            },
+            {
+              "kind": "method",
+              "name": "#show",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
@@ -26225,6 +26426,16 @@
             },
             {
               "kind": "method",
+              "name": "handleToggleClick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "hide",
               "privacy": "public",
               "return": {
@@ -26549,7 +26760,7 @@
               "name": "change"
             },
             {
-              "description": "Emitted when the calendar popup opens or closes.",
+              "description": "Emitted when the calendar popup opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
               "name": "open-change"
             }
           ],
@@ -26763,6 +26974,15 @@
             },
             {
               "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
+              },
+              "default": "undefined"
+            },
+            {
+              "kind": "field",
               "name": "#handleDocumentPointerDown",
               "privacy": "private",
               "readonly": true
@@ -26775,6 +26995,25 @@
             },
             {
               "kind": "method",
+              "name": "#hide",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
               "name": "#positionPanel",
               "privacy": "private",
               "return": {
@@ -26782,6 +27021,25 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "#show",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
@@ -26948,6 +27206,16 @@
                 }
               ],
               "description": "Dismisses the popup when Escape is pressed from anywhere inside the calendar and returns\nfocus to the trigger. A handled Escape is stopped so it does not also close an ancestor\ndialog; Escape while closed and every other key are left alone."
+            },
+            {
+              "kind": "method",
+              "name": "handleTriggerClick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",
@@ -27206,7 +27474,7 @@
               "name": "change"
             },
             {
-              "description": "Emitted when the calendar popup opens or closes.",
+              "description": "Emitted when the calendar popup opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
               "name": "open-change"
             }
           ],
@@ -40693,6 +40961,33 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "#applyOpenState",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "changed",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
+              },
+              "default": "undefined"
+            },
+            {
               "kind": "field",
               "name": "#controlShell",
               "privacy": "private",
@@ -40746,6 +41041,25 @@
               "name": "#handleViewportChange",
               "privacy": "private",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "#hide",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
@@ -40929,6 +41243,25 @@
                   "name": "reflect",
                   "type": {
                     "text": "boolean"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#show",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
                   }
                 }
               ]
@@ -41548,6 +41881,10 @@
             {
               "description": "Emitted when the chosen option changes.",
               "name": "change"
+            },
+            {
+              "description": "Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
+              "name": "open-change"
             }
           ],
           "attributes": [

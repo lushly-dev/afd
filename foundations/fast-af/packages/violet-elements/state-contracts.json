@@ -94,6 +94,16 @@
         "errorProperty": "displayErrorText",
         "disabledProperty": "effectiveDisabled",
         "requiredProperty": "required"
+      },
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "light-dismiss"
+        ]
       }
     ],
     "violet-combobox": [
@@ -126,6 +136,22 @@
         "event": "input",
         "also": [
           "change"
+        ]
+      },
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "input",
+          "keyboard",
+          "selection",
+          "light-dismiss"
+        ],
+        "personMethods": [
+          "selectValue"
         ]
       }
     ],
@@ -160,6 +186,18 @@
         "errorProperty": "displayErrorText",
         "disabledProperty": "effectiveDisabled",
         "requiredProperty": "required"
+      },
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "keyboard",
+          "selection",
+          "light-dismiss"
+        ]
       }
     ],
     "violet-date-range-picker": [
@@ -177,6 +215,18 @@
         "event": "change",
         "also": [
           "input"
+        ]
+      },
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "keyboard",
+          "selection",
+          "light-dismiss"
         ]
       }
     ],
@@ -364,6 +414,21 @@
         "errorProperty": "displayErrorText",
         "disabledProperty": "effectiveDisabled",
         "requiredProperty": "required"
+      },
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "keyboard",
+          "selection",
+          "light-dismiss"
+        ],
+        "personMethods": [
+          "selectValue"
+        ]
       }
     ],
     "violet-slider": [

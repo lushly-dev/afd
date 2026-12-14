@@ -295,6 +295,7 @@ const template = html<VioletCombobox>`
  * @slot - The options: violet-option and violet-option-group elements.
  * @fires input - Emitted when a person types or chooses. Detail: `{ value }`, the text, for a keystroke that leaves the choice as it was; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen.
  * @fires change - Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing.
+ * @fires open-change - Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `"trigger"`, `"input"`, `"keyboard"`, `"selection"` or `"light-dismiss"`. A script's change has none.
  * @csspart field - Field wrapper.
  * @csspart label - Label text element.
  * @csspart control-shell - Wrapper around the input frame and the popup panel.
@@ -326,6 +327,7 @@ export class VioletCombobox extends FASTElement {
   #commitOnFocusOut = false;
   /** The input has focus, from its `focus` to its `focusout`, so its losing focus can be seen. */
   #inputFocused = false;
+  #cause: string | undefined = undefined;
 
   readonly #handleViewportChange = () => {
     if (this.open) {
@@ -342,7 +344,7 @@ export class VioletCombobox extends FASTElement {
       return;
     }
 
-    this.#dismiss();
+    this.#dismiss("light-dismiss");
   };
 
   // The slot's slotchange misses options nested in groups and edits to an
@@ -440,7 +442,7 @@ export class VioletCombobox extends FASTElement {
     this.#defaultSelectedOptionValue = this.#selectedOption ? this.#selectedOption.value : null;
     this.#lastCommitted = this.#committedKey();
     this.#syncFormState();
-    this.openChanged();
+    this.#applyOpenState(false);
   }
 
   public disconnectedCallback(): void {
@@ -451,6 +453,7 @@ export class VioletCombobox extends FASTElement {
     // Firefox and WebKit fire no focusout for a focused element that is removed.
     this.#inputFocused = false;
     this.#commitOnFocusOut = false;
+    this.#cause = undefined;
     super.disconnectedCallback();
   }
 
@@ -644,14 +647,14 @@ export class VioletCombobox extends FASTElement {
     this.#inputFocused = true;
     this.#commitOnFocusOut = false;
     if (!this.effectiveDisabled && this.openOnFocus) {
-      this.show();
+      this.#show("trigger");
     }
   }
 
   public handleControlClick(): boolean {
     if (!this.effectiveDisabled) {
       this.#input?.focus();
-      this.show();
+      this.#show("trigger");
     }
     return true;
   }
@@ -663,7 +666,7 @@ export class VioletCombobox extends FASTElement {
     this.#inputFocused = false;
     const dismissed =
       this.open && next && !this.contains(next) && !this.shadowRoot?.contains(next)
-        ? this.#dismiss()
+        ? this.#dismiss("light-dismiss")
         : false;
     // A close that puts the text back announces it; one that leaves the text as it was leaves
     // the person's edit for this commit.
@@ -679,7 +682,11 @@ export class VioletCombobox extends FASTElement {
     const control = event.currentTarget as HTMLInputElement | null;
     this.#pendingInitialEmptyValue = false;
     this.value = control?.value ?? "";
-    this.open = true;
+    if (!this.open) {
+      this.#cause = "input";
+      this.open = true;
+      this.#cause = undefined;
+    }
 
     const chosenBefore = this.selectedOptionValue;
     const selectedLabel = this.#selectedOption?.labelText ?? "";
@@ -733,9 +740,9 @@ export class VioletCombobox extends FASTElement {
       case "ArrowDown":
         event.preventDefault();
         if (event.altKey) {
-          this.show();
+          this.#show("trigger");
         } else {
-          this.show();
+          this.#show("trigger");
           this.#moveActive(1);
         }
         return false;
@@ -743,10 +750,10 @@ export class VioletCombobox extends FASTElement {
         event.preventDefault();
         if (event.altKey) {
           if (this.open) {
-            this.#dismiss();
+            this.#dismiss("keyboard");
           }
         } else {
-          this.show();
+          this.#show("trigger");
           this.#moveActive(-1);
         }
         return false;
@@ -765,13 +772,13 @@ export class VioletCombobox extends FASTElement {
       case "Tab":
         // Focus is leaving: close without blocking the native focus move.
         if (this.open) {
-          this.#dismiss();
+          this.#dismiss("keyboard");
         }
         break;
       case "Escape":
         if (this.open) {
           event.preventDefault();
-          this.#dismiss();
+          this.#dismiss("keyboard");
           return false;
         }
         break;
@@ -862,6 +869,14 @@ export class VioletCombobox extends FASTElement {
   }
 
   public openChanged(): void {
+    this.#applyOpenState(true);
+  }
+
+  #applyOpenState(changed: boolean): void {
+    if (!this.$fastController.isConnected) {
+      return;
+    }
+
     const shell = this.#controlShell;
     const panel = this.#panel;
     const input = this.#input;
@@ -879,18 +894,38 @@ export class VioletCombobox extends FASTElement {
 
     if (this.open) {
       requestAnimationFrame(() => {
-        this.#positionPanel();
+        if (this.open) {
+          this.#positionPanel();
+        }
       });
+    }
+
+    if (changed) {
+      const reason = this.#cause;
+      this.#cause = undefined;
+      this.$emit("open-change", reason ? { open: this.open, reason } : { open: this.open });
     }
   }
 
   public show(): void {
+    this.#show();
+  }
+
+  public hide(commitSelection: boolean): void {
+    this.#hide(commitSelection);
+  }
+
+  #show(reason?: string): void {
     if (this.effectiveDisabled) {
       return;
     }
 
     const wasOpen = this.open;
-    this.open = true;
+    if (!wasOpen) {
+      this.#cause = reason;
+      this.open = true;
+      this.#cause = undefined;
+    }
     const visible = this.visibleOptions;
     // Keep the keyboard-driven active option when the panel is already open (repeated ArrowUp/Down).
     const activeStillVisible = this.#activeOption !== null && visible.includes(this.#activeOption);
@@ -905,8 +940,12 @@ export class VioletCombobox extends FASTElement {
     }
   }
 
-  public hide(commitSelection: boolean): void {
-    this.open = false;
+  #hide(commitSelection: boolean, reason?: string): void {
+    if (this.open) {
+      this.#cause = reason;
+      this.open = false;
+      this.#cause = undefined;
+    }
 
     if (commitSelection) {
       this.value = this.#selectedOption?.labelText ?? "";
@@ -928,9 +967,9 @@ export class VioletCombobox extends FASTElement {
    * the chosen option's label, or clears text no option matched, which is a person's edit of
    * `value`, so a text it changes is announced and committed.
    */
-  #dismiss(): boolean {
+  #dismiss(reason: string): boolean {
     const before = this.value;
-    this.hide(true);
+    this.#hide(true, reason);
     if (this.value === before) {
       return false;
     }
@@ -958,7 +997,7 @@ export class VioletCombobox extends FASTElement {
     this.#setSelectedOption(option);
     this.value = option.labelText;
     this.#applyActiveOption(option);
-    this.hide(false);
+    this.#hide(false, "selection");
     this.#syncVisibleState();
     this.#syncFormState();
     if (unchanged) {

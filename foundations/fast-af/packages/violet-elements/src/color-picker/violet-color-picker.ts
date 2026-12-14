@@ -19,6 +19,7 @@ import {
   violetControlDensityStyles,
 } from "../shared/control-density";
 import { resolveFieldErrorText } from "../shared/field-error";
+import { TriggerPress } from "../shared/trigger-press";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
   clamp,
@@ -432,7 +433,8 @@ const template = html<VioletColorPicker>`
                 aria-haspopup="dialog"
                 aria-invalid="${(x) => x.ariaInvalidText}"
                 aria-labelledby="${(x) => x.labelledBy}"
-                @click="${(x) => x.toggleOpen()}"
+                @pointerdown="${(x) => x.handleTriggerPointerDown()}"
+                @click="${(x, c) => x.handleTriggerClick(c.event as MouseEvent)}"
             >
                 <violet-color-swatch
                     class="swatch"
@@ -583,6 +585,7 @@ const template = html<VioletColorPicker>`
  * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when the selected color changes.
  * @fires change - Emitted when a committed color differs, ignoring case, from the last committed or author-set value.
+ * @fires open-change - Emitted when the editor popover opens or closes. Detail: `{ open }`, with `reason` `"trigger"` or `"light-dismiss"` for a person's change. A script's change has none.
  * @slot presets - Optional additional preset content rendered under the built-in swatches.
  * @csspart error-message - Error message element shown while invalid.
  */
@@ -595,6 +598,13 @@ export class VioletColorPicker extends FASTElement {
   /** The value when the picker was connected, which a form reset restores. */
   #defaultValue = "";
   #applyingColor = false;
+  /**
+   * Why `open` is about to change: a person's reason, `null` for a script's write, or
+   * `undefined` when nothing is pending. Set just before a call that changes it; the `toggle`
+   * that follows carries it out.
+   */
+  #cause: string | null | undefined = undefined;
+  #triggerPress = new TriggerPress();
   readonly #handleViewportChange = () => {
     if (this.open) {
       this.positionPanel();
@@ -688,6 +698,10 @@ export class VioletColorPicker extends FASTElement {
     this.syncFromColor(this.value);
     this.#syncFormState();
     this.syncOpenState();
+    if (this.open && this.panelElement && !this.panelElement.matches(":popover-open")) {
+      this.#scriptCause();
+      this.panelElement.showPopover();
+    }
     window.addEventListener("resize", this.#handleViewportChange);
     window.addEventListener("scroll", this.#handleViewportChange, true);
   }
@@ -695,6 +709,8 @@ export class VioletColorPicker extends FASTElement {
   public disconnectedCallback(): void {
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
+    this.#cause = undefined;
+    this.#triggerPress.reset();
     super.disconnectedCallback();
   }
 
@@ -736,6 +752,26 @@ export class VioletColorPicker extends FASTElement {
   public errorTextChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncFormState();
+    }
+  }
+
+  public openChanged(): void {
+    if (!this.$fastController.isConnected) {
+      return;
+    }
+
+    const panel = this.panelElement;
+    if (!panel) {
+      return;
+    }
+
+    const isCurrentlyOpen = panel.matches(":popover-open");
+    if (this.open && !isCurrentlyOpen) {
+      this.#scriptCause();
+      panel.showPopover();
+    } else if (!this.open && isCurrentlyOpen) {
+      this.#scriptCause();
+      panel.hidePopover();
     }
   }
 
@@ -855,6 +891,39 @@ export class VioletColorPicker extends FASTElement {
     return `--_channel-track: ${lightnessGradient(this.hue, this.saturation)};`;
   }
 
+  /** Returns `true` so the template's binding keeps the press's default: focus and mouse events. */
+  public handleTriggerPointerDown(): boolean {
+    this.#triggerPress.down(this.panelElement);
+    return true;
+  }
+
+  public handleTriggerClick(event?: MouseEvent): void {
+    if (this.effectiveDisabled) {
+      this.#triggerPress.reset();
+      return;
+    }
+
+    const panel = this.panelElement;
+    if (!panel) {
+      this.#triggerPress.reset();
+      return;
+    }
+
+    if (this.#triggerPress.closedBy(event, panel)) {
+      if (this.open) {
+        this.#cause = "trigger";
+      }
+      return;
+    }
+
+    this.#cause = "trigger";
+    if (panel.matches(":popover-open")) {
+      panel.hidePopover();
+    } else {
+      panel.showPopover();
+    }
+  }
+
   public toggleOpen(): void {
     if (this.effectiveDisabled) {
       return;
@@ -866,6 +935,7 @@ export class VioletColorPicker extends FASTElement {
       return;
     }
 
+    this.#scriptCause();
     if (panel.matches(":popover-open")) {
       panel.hidePopover();
     } else {
@@ -875,17 +945,31 @@ export class VioletColorPicker extends FASTElement {
 
   public close(): void {
     if (this.panelElement?.matches(":popover-open")) {
+      this.#scriptCause();
       this.panelElement.hidePopover();
     }
   }
 
   public handleToggle(event: ToggleEvent): void {
-    this.open = event.newState === "open";
+    if (event.oldState === event.newState) {
+      this.open = event.newState === "open";
+      this.syncOpenState();
+      this.#cause = undefined;
+      return;
+    }
+    const isOpen = event.newState === "open";
+    if (this.#cause === undefined) {
+      this.#cause = isOpen ? null : "light-dismiss";
+    }
+    this.open = isOpen;
     this.syncOpenState();
 
     if (this.open) {
       this.positionPanel();
       requestAnimationFrame(() => {
+        if (!this.open) {
+          return;
+        }
         this.positionPanel();
         this.hexInputElement?.focus();
         this.hexInputElement?.select();
@@ -893,6 +977,17 @@ export class VioletColorPicker extends FASTElement {
     } else {
       this.hexDraft = this.currentSelectedColor;
       this.syncHexInputValue();
+    }
+
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open: isOpen, reason } : { open: isOpen });
+  }
+
+  /** A script's write, unless a person's reason is already pending. */
+  #scriptCause(): void {
+    if (this.#cause === undefined) {
+      this.#cause = null;
     }
   }
 

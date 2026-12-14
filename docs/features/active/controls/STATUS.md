@@ -119,9 +119,8 @@ is not, so an agent never has to scan the code to learn what is current.
 ## What is not done
 
 - **Controls [#3741](https://github.com/lushly-dev/afd/issues/3741)** tracks
-  [#4623](https://github.com/lushly-dev/afd/issues/4623) (popover trigger close),
-  [#4978](https://github.com/lushly-dev/afd/issues/4978) (field popup lifecycle) and
   [#5084](https://github.com/lushly-dev/afd/issues/5084) (forward `aria-describedby` to the select trigger).
+  ([#4623](https://github.com/lushly-dev/afd/issues/4623) merged in #5114; [#4978](https://github.com/lushly-dev/afd/issues/4978) merged in #5227.)
 - **Violet Elements 1.0.0 [#5130](https://github.com/lushly-dev/afd/issues/5130)** holds
   [#4977](https://github.com/lushly-dev/afd/issues/4977) (composite widget state and the tree expansion event detail),
   [#4979](https://github.com/lushly-dev/afd/issues/4979) (overlay `open-change` to `toggle`) and
@@ -676,3 +675,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-07 | Phase C5 (#4226) | Declared the seven overlays' `open` as lifecycle entries, gave each a pending cause so every open and close is announced once with a `reason` for a person's change and none for a script's, added confirm-dialog's `open-change`, gave each a `State` story and held all seven at `"error"` |
 | 2026-12-12 | Phase C6 (#4227) | Cleared stale `blocked` on #4227, filed follow-up issues #4977–#4980 under #3741, added `stateless` guides for the remaining 12 tags, shipped `state-contracts.json` with drift and export checks, raised `contract.state.default` to `"error"`, rebuilt pack and `site/js/vendor/fast-af.js`, and added the Chromium `bindControl` test covering all 14 `control` entries |
 | 2026-12-13 | Phase D (#2490) | Lifted deferral on #2490 and claimed it. Added `parseControlContracts` and `BindControlsOptions.stateContracts` (plus `also` events, `multiple` choice mode, and custom-element secret/format detection) in `@lushly-dev/afd-view-state/controls`, wired tag-based binding + agent-fill marks + person take-back (`control-restore`) into Todo Copilot (`@afd/example-todo-ui` + `todo-directclient`), and ran the live Claude Sonnet measure across `afd-controls`, `afd-workaround`, and `browser` on UI SDK's Project Settings task and a guardrails task ([measure.md](measure.md)) |
+| 2026-12-14 | Field popup lifecycle (#4978) | Declared `open` as a `view` `lifecycle: true` state entry on `violet-select`, `violet-combobox`, `violet-color-picker`, `violet-date-picker` and `violet-date-range-picker`; made `violet-color-picker`'s `open` settable from script (with `TriggerPress` re-click close); echoed `open-change` without a `reason` for script writes and with a `reason` for person changes; extended `State` stories and unit specs; regenerated `custom-elements.json`, `state-contracts.json`, the committed pack, and Loam's generated allow-list and kit reference |
