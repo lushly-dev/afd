@@ -254,7 +254,7 @@ def test_cli_validate_surface_against_live_python_server_with_oversized_skill() 
         # 2. --json mode: includes skills findings and exits 0 without --strict
         res_json = runner.invoke(cli, ["--json", "validate", "--surface", "-s", url])
         assert res_json.exit_code == 0, res_json.output
-        data = json.loads(res_json.output)
+        data = json.loads(res_json.output)["data"]
         assert data["valid"] is True
         assert data["skills"]["skillCount"] == 2
         assert len(data["skills"]["findings"]) == 1
@@ -284,7 +284,7 @@ def test_cli_validate_surface_against_live_python_server_with_oversized_skill() 
             ],
         )
         assert res_suppressed.exit_code == 0, res_suppressed.output
-        suppressed_data = json.loads(res_suppressed.output)
+        suppressed_data = json.loads(res_suppressed.output)["data"]
         assert suppressed_data["valid"] is True
         assert suppressed_data["skills"]["findings"][0]["suppressed"] is True
         assert suppressed_data["summary"]["suppressedCount"] >= 1
@@ -411,6 +411,6 @@ def test_json_validate_surface_exits_1_on_invalid_command_only_surface() -> None
         res = runner.invoke(cli, ["--json", "validate", "--surface", "-s", "mock"])
 
     assert res.exit_code == 1, res.output
-    data = json.loads(res.output)
+    data = json.loads(res.output)["error"]["details"]
     assert data["valid"] is False
     assert "skills" not in data

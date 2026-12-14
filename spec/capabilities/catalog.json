@@ -512,7 +512,7 @@
 		},
 		{
 			"id": "tooling.cli-agent-contract",
-			"label": "CLI agent contract ([#1751](https://github.com/lushly-dev/afd/issues/1751)): `AFD_FORMAT=json` or `text` sets the default format and the exit codes 0 success, 1 failure, 2 usage, 3 not connected, 4 `OUTCOME_UNKNOWN` (130 a stopped stream); each failure the CLI raises is a `CommandResult` with a `code` and `suggestion` (`validate` prints its own report); `call`, `batch` and `stream` skip `tools/list` on connect"
+			"label": "CLI agent contract ([#1751](https://github.com/lushly-dev/afd/issues/1751)): `AFD_FORMAT=json` or `text` sets the default format and the exit codes 0 success, 1 failure, 2 usage, 3 not connected, 4 `OUTCOME_UNKNOWN` (130 a stopped stream); each failure the CLI raises is a `CommandResult` with a `code` and `suggestion`, and `connect`, `disconnect`, `status` and `validate` print a `CommandResult` on success too ([#4204](https://github.com/lushly-dev/afd/issues/4204)); `call`, `batch` and `stream` skip `tools/list` on connect"
 		},
 		{
 			"id": "tooling.auth-adapter",
