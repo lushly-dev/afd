@@ -44,7 +44,7 @@ describe('Mail F8d ID 16: atomic commit and in-flight slot release prevents spur
 
 	it('never double-counts the 7th committed row alongside its in-flight slot when the 8th create arrives concurrently', async () => {
 		const store = new MemoryAdapter();
-		const origBatch = store.batch.bind(store);
+		const origBatch = store.batchTyped.bind(store);
 		let writeCount = 0;
 		let seventhWritten!: () => void;
 		const seventhWrittenP = new Promise<void>((resolve) => {
@@ -56,9 +56,9 @@ describe('Mail F8d ID 16: atomic commit and in-flight slot release prevents spur
 		});
 
 		// Pause task #7 right AFTER its row is persisted to storage, before commit/recordCreated returns.
-		store.batch = async (ops) => {
+		store.batchTyped = async (ops) => {
 			const res = await origBatch(ops);
-			if (ops.some((op) => op.method === 'PUT' && op.path.startsWith(`/${RELAY_TASK_TABLE}/`))) {
+			if (ops.some((op) => op.op === 'put' && op.table === RELAY_TASK_TABLE)) {
 				writeCount++;
 				if (writeCount === 7) {
 					seventhWritten();

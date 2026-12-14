@@ -14,6 +14,7 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import { runBatch } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { MountedTaskHostV1 } from '../apps-runtime.js';
 import { INTERNAL_COMMANDS, SHELL_EXPOSE } from '../commands.js';
@@ -338,10 +339,14 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 	const replaying = () => deps.internals?.replaying === true;
 
 	const putTask = async (row: StoredTaskV1): Promise<void> => {
-		const path = `/${TASK_TABLE}/${encodeURIComponent(row.id)}`;
-		const { summary } = await store.batch([
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: row },
+		const { summary } = await runBatch(store, [
+			{ op: 'remove', table: TASK_TABLE, id: row.id },
+			{
+				op: 'put',
+				table: TASK_TABLE,
+				id: row.id,
+				data: row as unknown as Record<string, unknown>,
+			},
 		]);
 		if (summary.failed > 0) throw new Error(`Could not persist task '${row.id}'`);
 	};

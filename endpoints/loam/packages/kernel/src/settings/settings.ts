@@ -13,7 +13,7 @@ import {
 	type SettingLevelV1,
 	type SettingSectionV1,
 } from '@lushly-dev/loam-manifest';
-import type { BatchOperation } from '@lushly-dev/local-db';
+import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { AppearanceStateV0 } from '../appearance.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -490,7 +490,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 		context: CommandContext
 	): Promise<StoredSettingV1 | undefined> {
 		const at = kit.callNow(context);
-		const commit = async (operations: BatchOperation[]) => {
+		const commit = async (operations: TypedBatchOperation[]) => {
 			// `loam.documents.trashDays` and the workspace row's, in one batch (A-P2-2; the second review's C).
 			if (known.fullId === 'loam.documents' && key === 'trashDays') {
 				const declared = known.section.schema.properties[key] as SettingKeyV1;
@@ -498,10 +498,9 @@ export function createSettings(deps: SettingsDeps): Settings {
 				return;
 			}
 			if (operations.length === 0) return;
-			const { summary } = await store.batch(operations);
+			const { summary } = await runBatch(store, operations);
 			if (summary.failed > 0) throw new Error(`The store could not write '${known.fullId}'`);
 		};
-		const path = (id: string) => `/${SETTING_TABLE}/${encodeURIComponent(id)}`;
 		if (level === 'person') {
 			const id = deps.recordId(personKeyOf(context));
 			const record = await readRecord(id);
@@ -524,7 +523,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 		if (entry) values[key] = entry;
 		else delete values[key];
 		if (Object.keys(values).length === 0) {
-			await commit(row ? [{ method: 'DELETE', path: path(id) }] : []);
+			await commit(row ? [{ op: 'remove', table: SETTING_TABLE, id }] : []);
 			return previous;
 		}
 		const next: SettingRowV1 = {
@@ -537,7 +536,9 @@ export function createSettings(deps: SettingsDeps): Settings {
 			updatedAt: at,
 			updatedBy: writerOf(context.actor, personKeyOf(context) ?? 'local'),
 		};
-		await commit([{ method: 'PUT', path: path(id), body: next }]);
+		await commit([
+			{ op: 'put', table: SETTING_TABLE, id, data: next as unknown as Record<string, unknown> },
+		]);
 		return previous;
 	}
 

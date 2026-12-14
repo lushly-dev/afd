@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto';
 import { hasDeclaredPreview, type ScopeV1 } from '@lushly-dev/loam-kernel/mounted';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import type { RpcResponse } from './answer.js';
 import { isRecord, isValidTaskId, TASK_ID_PATTERN } from './message.js';
 
@@ -162,12 +162,16 @@ export function createRelayTasks(store: DataAdapter, clock: () => number): Relay
 		}
 	}
 
-	/** Atomically replaces a row via `[DELETE, PUT]` so omitted optional fields never survive taskId reuse. */
+	/** Atomically replaces a row via `[remove, put]` so omitted optional fields never survive taskId reuse. */
 	async function writeRow(row: RelayTaskRow): Promise<void> {
-		const path = `/${RELAY_TASK_TABLE}/${encodeURIComponent(row.id)}`;
-		const { summary } = await store.batch([
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: row },
+		const { summary } = await runBatch(store, [
+			{ op: 'remove', table: RELAY_TASK_TABLE, id: row.id },
+			{
+				op: 'put',
+				table: RELAY_TASK_TABLE,
+				id: row.id,
+				data: row as unknown as Record<string, unknown>,
+			},
 		]);
 		if (summary.failed > 0) {
 			throw new Error('Failed to write relay task row');
@@ -177,10 +181,12 @@ export function createRelayTasks(store: DataAdapter, clock: () => number): Relay
 	/** Best-effort batch deletion of expired or ended rows. */
 	async function deleteRows(ids: readonly string[]): Promise<void> {
 		if (ids.length === 0) return;
-		await store.batch(
+		await runBatch(
+			store,
 			ids.map((id) => ({
-				method: 'DELETE' as const,
-				path: `/${RELAY_TASK_TABLE}/${encodeURIComponent(id)}`,
+				op: 'remove' as const,
+				table: RELAY_TASK_TABLE,
+				id,
 			}))
 		);
 	}

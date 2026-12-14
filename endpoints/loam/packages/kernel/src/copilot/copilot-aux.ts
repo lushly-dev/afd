@@ -6,6 +6,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { ScopeV1 } from '../scope/records.js';
 import type { DirectTurnOps } from './delegate-command.js';
 import {
@@ -472,17 +473,17 @@ export async function cleanupFailedStartupRows(params: {
 			store.get<{ state?: string } & Record<string, unknown>>(backingTable, backingId),
 			store.get<{ state?: string } & Record<string, unknown>>(runTable, runId),
 		]);
-		const ops: Array<{ method: 'DELETE'; path: string }> = [];
+		const ops: TypedBatchOperation[] = [];
 		if (backing?.state === 'running') {
-			ops.push({ method: 'DELETE', path: `/${backingTable}/${encodeURIComponent(backingId)}` });
+			ops.push({ op: 'remove', table: backingTable, id: backingId });
 		}
 		if (run?.state === 'running') {
-			ops.push({ method: 'DELETE', path: `/${runTable}/${encodeURIComponent(runId)}` });
+			ops.push({ op: 'remove', table: runTable, id: runId });
 		}
 		if (ops.length > 0) {
 			let batchFailed = false;
 			try {
-				const { summary } = await store.batch(ops);
+				const { summary } = await runBatch(store, ops);
 				if (summary.failed === 0) return;
 				batchFailed = true;
 			} catch {

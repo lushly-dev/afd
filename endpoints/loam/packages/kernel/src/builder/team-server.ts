@@ -11,7 +11,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1, MemberRoleV1 } from '../scope/access.js';
@@ -114,7 +114,6 @@ const codeOf = (error: unknown): unknown => {
 	return held?.code ?? held?.body?.code;
 };
 const utf8 = (text: string): number => new TextEncoder().encode(text).length;
-const pathOf = (table: string, id: string) => `/${table}/${encodeURIComponent(id)}`;
 /** The longest ISO timestamp a record holds, for 10.2's bound at its largest. */
 const LONGEST_AT = '+275760-09-13T00:00:00.000Z';
 
@@ -161,21 +160,22 @@ export const settleRemovedMember = (
 				row.approval.state === 'pending'
 		);
 		if (pending.length === 0) return 0;
-		const operations = pending.flatMap((row) => {
-			const path = pathOf(TEAM_VERSION_TABLE, teamVersionKey(workspace, row.artifact, row.version));
+		const operations: TypedBatchOperation[] = pending.flatMap((row) => {
+			const id = teamVersionKey(workspace, row.artifact, row.version);
 			return [
-				{ method: 'DELETE' as const, path },
+				{ op: 'remove' as const, table: TEAM_VERSION_TABLE, id },
 				{
-					method: 'PUT' as const,
-					path,
-					body: {
+					op: 'put' as const,
+					table: TEAM_VERSION_TABLE,
+					id,
+					data: {
 						...row,
 						approval: { state: 'withdrawn', by: person, at, reason: 'Member removed' },
 					},
 				},
 			];
 		});
-		const { summary } = await store.batch(operations);
+		const { summary } = await runBatch(store, operations);
 		if (summary.failed > 0)
 			throw new Error('The store could not withdraw the removed member’s offers');
 		return pending.length;
@@ -284,15 +284,17 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 	/** Write `record` in place of what its key holds, with whatever else the batch carries. */
 	const write = async (
 		record: TeamVersionV1,
-		more: Array<{ method: 'PUT' | 'DELETE'; path: string; body?: unknown }> = []
+		more: readonly TypedBatchOperation[] = []
 	): Promise<void> => {
-		const path = pathOf(
-			TEAM_VERSION_TABLE,
-			teamVersionKey(workspace, record.artifact, record.version)
-		);
-		const { summary } = await store.batch([
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: record },
+		const id = teamVersionKey(workspace, record.artifact, record.version);
+		const { summary } = await runBatch(store, [
+			{ op: 'remove', table: TEAM_VERSION_TABLE, id },
+			{
+				op: 'put',
+				table: TEAM_VERSION_TABLE,
+				id,
+				data: record as unknown as Record<string, unknown>,
+			},
 			...more,
 		]);
 		if (summary.failed > 0)
@@ -576,17 +578,22 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 					person,
 					at,
 				};
-				const filesPath = pathOf(TEAM_FILES_TABLE, key);
 				await write(record, [
-					{ method: 'DELETE', path: filesPath },
-					{ method: 'PUT', path: filesPath, body: filesRow },
+					{ op: 'remove', table: TEAM_FILES_TABLE, id: key },
+					{
+						op: 'put',
+						table: TEAM_FILES_TABLE,
+						id: key,
+						data: filesRow as unknown as Record<string, unknown>,
+					},
 					...(claim
 						? []
 						: [
 								{
-									method: 'PUT' as const,
-									path: pathOf(TEAM_CLAIM_TABLE, claimRow.id),
-									body: claimRow,
+									op: 'put' as const,
+									table: TEAM_CLAIM_TABLE,
+									id: claimRow.id,
+									data: claimRow as unknown as Record<string, unknown>,
 								},
 							]),
 				]);
@@ -805,13 +812,15 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 				await write(
 					first,
 					rest.flatMap((row) => {
-						const path = pathOf(
-							TEAM_VERSION_TABLE,
-							teamVersionKey(workspace, row.artifact, row.version)
-						);
+						const id = teamVersionKey(workspace, row.artifact, row.version);
 						return [
-							{ method: 'DELETE' as const, path },
-							{ method: 'PUT' as const, path, body: row },
+							{ op: 'remove' as const, table: TEAM_VERSION_TABLE, id },
+							{
+								op: 'put' as const,
+								table: TEAM_VERSION_TABLE,
+								id,
+								data: row as unknown as Record<string, unknown>,
+							},
 						];
 					})
 				);

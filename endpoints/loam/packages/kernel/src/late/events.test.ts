@@ -246,13 +246,13 @@ describe('P5-B2: the bus’s projection, cursors and retention', () => {
 		let fail = true;
 		const store = new Proxy(memory, {
 			get(target, key) {
-				if (key === 'batch')
-					return async (operations: Parameters<DataAdapter['batch']>[0]) => {
+				if (key === 'batchTyped')
+					return async (operations: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 						if (fail) {
 							fail = false;
 							throw new Error('disk full');
 						}
-						return target.batch(operations);
+						return target.batchTyped(operations);
 					};
 				const value = Reflect.get(target, key);
 				return typeof value === 'function' ? value.bind(target) : value;
@@ -322,10 +322,10 @@ describe('P5-B2: the bus’s projection, cursors and retention', () => {
 		let batches = 0;
 		const store = new Proxy(memory, {
 			get(target, key) {
-				if (key === 'batch')
-					return async (operations: Parameters<DataAdapter['batch']>[0]) => {
-						if (operations.some((op) => op.method !== 'GET')) batches++;
-						return target.batch(operations);
+				if (key === 'batchTyped')
+					return async (operations: Parameters<MemoryAdapter['batchTyped']>[0]) => {
+						if (operations.some((op) => op.op !== 'get' && op.op !== 'list')) batches++;
+						return target.batchTyped(operations);
 					};
 				const value = Reflect.get(target, key);
 				return typeof value === 'function' ? value.bind(target) : value;
@@ -378,10 +378,10 @@ describe('P5-B2: the bus’s projection, cursors and retention', () => {
 		let appendAfterFirst: (() => Promise<void>) | undefined;
 		const store = new Proxy(memory, {
 			get(target, key) {
-				if (key === 'batch')
-					return async (operations: Parameters<DataAdapter['batch']>[0]) => {
-						const done = await target.batch(operations);
-						if (operations.some((op) => op.method !== 'GET') && ++batches === 1)
+				if (key === 'batchTyped')
+					return async (operations: Parameters<MemoryAdapter['batchTyped']>[0]) => {
+						const done = await target.batchTyped(operations);
+						if (operations.some((op) => op.op !== 'get' && op.op !== 'list') && ++batches === 1)
 							await appendAfterFirst?.();
 						return done;
 					};
@@ -420,14 +420,14 @@ describe('P5-B2: the bus’s projection, cursors and retention', () => {
 		let appendDuringRead: (() => Promise<void>) | undefined;
 		const store = new Proxy(memory, {
 			get(target, key) {
-				if (key === 'batch')
-					return async (operations: Parameters<DataAdapter['batch']>[0]) => {
+				if (key === 'batchTyped')
+					return async (operations: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 						// The last of three batches is not written.
-						if (operations.some((op) => op.method !== 'GET') && ++batches === 3) {
+						if (operations.some((op) => op.op !== 'get' && op.op !== 'list') && ++batches === 3) {
 							failed = true;
 							throw new Error('disk full');
 						}
-						return target.batch(operations);
+						return target.batchTyped(operations);
 					};
 				if (key === 'get')
 					return async (table: string, id: string) => {
@@ -469,13 +469,13 @@ describe('P5-B2: the bus’s projection, cursors and retention', () => {
 		let fail = true;
 		const store = new Proxy(memory, {
 			get(target, key) {
-				if (key === 'batch')
-					return async (operations: Parameters<DataAdapter['batch']>[0]) => {
-						if (fail && operations.some((op) => op.method !== 'GET')) {
+				if (key === 'batchTyped')
+					return async (operations: Parameters<MemoryAdapter['batchTyped']>[0]) => {
+						if (fail && operations.some((op) => op.op !== 'get' && op.op !== 'list')) {
 							fail = false;
 							throw new Error('disk full');
 						}
-						return target.batch(operations);
+						return target.batchTyped(operations);
 					};
 				const value = Reflect.get(target, key);
 				return typeof value === 'function' ? value.bind(target) : value;

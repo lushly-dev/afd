@@ -9,7 +9,7 @@
 import type { AuthAdapter } from '@lushly-dev/afd-auth';
 import type { CommandResult, JournalEntry, JournalSink } from '@lushly-dev/afd-core';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { redactJournalRecord } from '../journal-redact.js';
 import type { AgentMemberV1, PersonaV1, ProjectV1 } from '../scope/records.js';
@@ -190,10 +190,13 @@ async function listTable<T extends { id: string }>(
 }
 
 /** Run batch operations in bounded chunks. */
-async function commitBatched(store: DataAdapter, ops: BatchOperation[]): Promise<void> {
+async function commitBatched(
+	store: DataAdapter,
+	ops: readonly TypedBatchOperation[]
+): Promise<void> {
 	for (let i = 0; i < ops.length; i += BATCH_CHUNK) {
 		const slice = ops.slice(i, i + BATCH_CHUNK);
-		const res = await store.batch(slice);
+		const res = await runBatch(store, slice);
 		if (res.summary.failed > 0) {
 			throw new Error(`Store purge batch failed (${res.summary.failed} operation(s))`);
 		}
@@ -261,9 +264,8 @@ export async function purgePersonStore(
 		teamLock?: <T>(work: () => Promise<T>) => Promise<T>;
 	}
 ): Promise<{ deletedRecords: number; updatedProjects: number }> {
-	const ops: BatchOperation[] = [];
-	const del = (table: string, id: string) =>
-		ops.push({ method: 'DELETE', path: `/${table}/${encodeURIComponent(id)}` });
+	const ops: TypedBatchOperation[] = [];
+	const del = (table: string, id: string) => ops.push({ op: 'remove', table, id });
 
 	const personas = await listTable<PersonaV1>(store, PERSONA_TABLE);
 	for (const row of personas) {
@@ -418,12 +420,9 @@ export async function purgePersonStore(
 			}>(store, APP_ARTIFACT_INSTALL_TABLE))
 				if (row.audience === 'team' && row.workspace !== undefined)
 					named.add(`${encodeURIComponent(row.workspace)}/${row.artifact}/${row.version}`);
-			const copyOps: BatchOperation[] = unnamed
+			const copyOps: TypedBatchOperation[] = unnamed
 				.filter((key) => !named.has(key))
-				.map((key) => ({
-					method: 'DELETE',
-					path: `/${APP_TEAM_COPY_TABLE}/${encodeURIComponent(key)}`,
-				}));
+				.map((key) => ({ op: 'remove', table: APP_TEAM_COPY_TABLE, id: key }));
 			if (copyOps.length > 0) await commitBatched(store, copyOps);
 			return copyOps.length;
 		};
@@ -433,7 +432,7 @@ export async function purgePersonStore(
 	let updatedProjects = 0;
 	if (options.stripProjectAccess) {
 		updatedProjects = await serializeStore(store, async () => {
-			const projectOps: BatchOperation[] = [];
+			const projectOps: TypedBatchOperation[] = [];
 			const projects = await listTable<ProjectV1>(store, PROJECT_TABLE);
 			for (const project of projects) {
 				if (options.workspace && project.workspace !== options.workspace) continue;
@@ -448,8 +447,12 @@ export async function purgePersonStore(
 					},
 					memberEpoch: (project.memberEpoch ?? 0) + 1,
 				};
-				const path = `/${PROJECT_TABLE}/${encodeURIComponent(project.id)}`;
-				projectOps.push({ method: 'PUT', path, body: next });
+				projectOps.push({
+					op: 'put',
+					table: PROJECT_TABLE,
+					id: project.id,
+					data: next as unknown as Record<string, unknown>,
+				});
 			}
 			if (projectOps.length > 0) await commitBatched(store, projectOps);
 			await options.afterStrip?.();

@@ -713,7 +713,7 @@ describe('Hosted relay MCP Tasks (F8d §7.3, R-T1..R-T8)', () => {
 		script = undefined;
 		const sseTaskId = 'sse-upstream-task-id-9876543210';
 		const gatedStore = new MemoryAdapter();
-		const gatedOrigBatch = gatedStore.batch.bind(gatedStore);
+		const gatedOrigBatch = gatedStore.batchTyped.bind(gatedStore);
 		let releaseBatch!: () => void;
 		let batchStarted!: () => void;
 		const batchStartedP = new Promise<void>((resolve) => {
@@ -722,8 +722,8 @@ describe('Hosted relay MCP Tasks (F8d §7.3, R-T1..R-T8)', () => {
 		const batchGateP = new Promise<void>((resolve) => {
 			releaseBatch = resolve;
 		});
-		gatedStore.batch = async (ops) => {
-			if (ops.some((op) => op.path.startsWith(`/${RELAY_TASK_TABLE}/`))) {
+		gatedStore.batchTyped = async (ops) => {
+			if (ops.some((op) => op.table === RELAY_TASK_TABLE)) {
 				batchStarted();
 				await batchGateP;
 			}
@@ -799,9 +799,9 @@ describe('Hosted relay MCP Tasks (F8d §7.3, R-T1..R-T8)', () => {
 		// 2b. SSE store write failure -> ONE upstream tasks/cancel, then 502 MOUNT_RESULT_INVALID (never 200).
 		script = undefined;
 		const failingSseStore = new MemoryAdapter();
-		const failingSseOrigBatch = failingSseStore.batch.bind(failingSseStore);
-		failingSseStore.batch = async (ops) => {
-			if (ops.some((op) => op.path.startsWith(`/${RELAY_TASK_TABLE}/`))) {
+		const failingSseOrigBatch = failingSseStore.batchTyped.bind(failingSseStore);
+		failingSseStore.batchTyped = async (ops) => {
+			if (ops.some((op) => op.table === RELAY_TASK_TABLE)) {
 				throw new Error('disk full on sse');
 			}
 			return failingSseOrigBatch(ops);
@@ -893,9 +893,9 @@ describe('Hosted relay MCP Tasks (F8d §7.3, R-T1..R-T8)', () => {
 		// 5. Store write failure -> ONE upstream tasks/cancel, then 502 MOUNT_RESULT_INVALID.
 		script = undefined;
 		const failingStore = new MemoryAdapter();
-		const origBatch = failingStore.batch.bind(failingStore);
-		failingStore.batch = async (ops) => {
-			if (ops.some((op) => op.path.startsWith(`/${RELAY_TASK_TABLE}/`))) {
+		const origBatch = failingStore.batchTyped.bind(failingStore);
+		failingStore.batchTyped = async (ops) => {
+			if (ops.some((op) => op.table === RELAY_TASK_TABLE)) {
 				throw new Error('disk full');
 			}
 			return origBatch(ops);

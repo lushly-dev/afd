@@ -174,6 +174,33 @@ describe('SqliteStore', () => {
 		expect(await mine.get(todo.id)).toBeUndefined();
 	});
 
+	it('rolls back update and delete when another process removes the todo mid-flight, and handles special-character ids', async () => {
+		const mine = store();
+		const theirs = store();
+		const stamp = { now: '2026-11-15T09:00:00.000Z', newId: () => 'todo/a%20#1' };
+		const todo = await mine.create({ title: 'Special' }, stamp);
+		expect(todo.id).toBe('todo/a%20#1');
+		expect((await mine.update(todo.id, { title: 'Edited' }))?.title).toBe('Edited');
+		expect((await mine.get(todo.id))?.title).toBe('Edited');
+
+		// Race: another process removes the todo between read and guarded write.
+		const realRun = (mine as unknown as { run: (ops: unknown[]) => Promise<string> }).run.bind(
+			mine
+		);
+		let raced = false;
+		(mine as unknown as { run: (ops: unknown[]) => Promise<string> }).run = async (ops) => {
+			if (!raced) {
+				raced = true;
+				await theirs.delete(todo.id);
+			}
+			return realRun(ops);
+		};
+		expect(await mine.update(todo.id, { title: 'Stale' })).toBeUndefined();
+		expect(await mine.get(todo.id)).toBeUndefined();
+		expect((await mine.getDeleted(todo.id))?.title).toBe('Edited');
+		expect((await mine.restore(todo.id))?.title).toBe('Edited');
+	});
+
 	it("shows the counts in a held clear's summary", async () => {
 		const db = store();
 		setStore(db);

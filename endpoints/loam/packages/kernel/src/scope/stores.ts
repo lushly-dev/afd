@@ -4,7 +4,7 @@
  * them is refused (architecture section 7). Each writes through to the first-paint cache.
  */
 
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { LoamKernelError } from '../errors.js';
 import { createRecordCache, type RecordCache } from './cache.js';
 import {
@@ -50,7 +50,7 @@ export interface ShellStores {
 	/** The workspace row, read once from the store: only late commands use it, so first paint holds none. */
 	workspace(): Promise<WorkspaceV1 | undefined>;
 	/** With `also`, those operations in the same batch, so both are written or neither (phase 4's A-P2-2). */
-	putWorkspace(record: WorkspaceV1, also?: BatchOperation[]): Promise<void>;
+	putWorkspace(record: WorkspaceV1, also?: TypedBatchOperation[]): Promise<void>;
 	putWorkspaceApp(record: WorkspaceAppV1): Promise<void>;
 	/** `onPublish` runs synchronously right before the cache publishes the written record, after the store commits (#2117). */
 	putProject(record: ProjectV1, onPublish?: () => void): Promise<void>;
@@ -63,14 +63,14 @@ export function createShellStores(store: DataAdapter, scope: ScopeRuntime): Shel
 		table: string,
 		record: T,
 		cache: RecordCache<T>,
-		also: BatchOperation[] = [],
+		also: readonly TypedBatchOperation[] = [],
 		onPublish?: () => void
 	): Promise<void> {
 		checkStamped(table, record);
-		// A batch's PUT upserts; `update` does so only in the adapter's named tables.
-		const { summary } = await store.batch([
+		// A batch's put upserts; `update` does so only in the adapter's named tables.
+		const { summary } = await runBatch(store, [
 			...also,
-			{ method: 'PUT', path: `/${table}/${encodeURIComponent(record.id)}`, body: record },
+			{ op: 'put', table, id: record.id, data: record as unknown as Record<string, unknown> },
 		]);
 		if (summary.failed > 0) throw new Error(`The store could not write '${record.id}'`);
 		onPublish?.();

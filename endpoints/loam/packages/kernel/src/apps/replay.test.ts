@@ -448,6 +448,18 @@ describe('P2-E13: E9 (kernel unit): replay with apps', () => {
 			}
 			return super.batch(operations);
 		}
+		override async batchTyped(operations: Parameters<MemoryAdapter['batchTyped']>[0]) {
+			for (const operation of operations) {
+				const id =
+					'id' in operation
+						? operation.id
+						: operation.op === 'create'
+							? (operation.data.id as string | undefined)
+							: undefined;
+				await this.gate(operation.table, id);
+			}
+			return super.batchTyped(operations);
+		}
 	}
 
 	it('#861: a call that sees a change still being written is journaled after the call that made it', async () => {
@@ -663,7 +675,7 @@ describe('P2-E13: E9 (kernel unit): replay with apps', () => {
 		const baseStore = new MemoryAdapter();
 		const racingStore = new Proxy(baseStore, {
 			get(target, prop, receiver) {
-				if (prop === 'get' || prop === 'batch') {
+				if (prop === 'get' || prop === 'batch' || prop === 'batchTyped') {
 					return async (...args: unknown[]) => {
 						await new Promise((resolve) => setTimeout(resolve, 3));
 						return (target[prop] as (...a: unknown[]) => Promise<unknown>)(...args);

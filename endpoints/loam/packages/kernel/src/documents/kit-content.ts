@@ -10,7 +10,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1, KitContentV1, KitRowSchemaV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import type { DataAdapter, TypedBatchOperation } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
@@ -227,7 +227,7 @@ export interface KitContentHooks {
 		record: DocumentRecordV1,
 		type: RegisteredTypeV1,
 		context: CommandContext
-	): BatchOperation;
+	): TypedBatchOperation;
 	/** The stored content, for `document-export`'s envelope, or undefined for a document with none. */
 	exported(record: DocumentRecordV1, context: CommandContext): Promise<KitContentV1 | undefined>;
 	/** The row `document-import` writes with a kit type's record, or the refusal of its content. */
@@ -236,9 +236,9 @@ export interface KitContentHooks {
 		type: RegisteredTypeV1,
 		content: unknown,
 		context: CommandContext
-	): BatchOperation | CommandResult<never>;
-	/** The DELETEs of a document's content and its claims, in the batch that deletes its record. */
-	purge(document: string): Promise<BatchOperation[]>;
+	): TypedBatchOperation | CommandResult<never>;
+	/** The removals of a document's content and its claims, in the batch that deletes its record. */
+	purge(document: string): Promise<TypedBatchOperation[]>;
 }
 
 export interface KitContentParts extends KitContentHooks {
@@ -260,12 +260,11 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 		string,
 		unknown,
 	} = z;
-	const pathOf = (document: string) => `/${KIT_CONTENT_TABLE}/${encodeURIComponent(document)}`;
 	const claimId = (document: string, revision: number) => `${document}\u0000${revision}`;
-	const claim = (record: DocumentRecordV1, revision: number): BatchOperation => ({
-		method: 'POST',
-		path: `/${KIT_CLAIM_TABLE}`,
-		body: {
+	const claim = (record: DocumentRecordV1, revision: number): TypedBatchOperation => ({
+		op: 'create',
+		table: KIT_CLAIM_TABLE,
+		data: {
 			id: claimId(record.id, revision),
 			workspace: record.workspace,
 			document: record.id,
@@ -273,9 +272,10 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 		},
 		createOnly: true,
 	});
-	const unclaim = (document: string, revision: number): BatchOperation => ({
-		method: 'DELETE',
-		path: `/${KIT_CLAIM_TABLE}/${encodeURIComponent(claimId(document, revision))}`,
+	const unclaim = (document: string, revision: number): TypedBatchOperation => ({
+		op: 'remove',
+		table: KIT_CLAIM_TABLE,
+		id: claimId(document, revision),
 	});
 	const callOf = (context: CommandContext) => context as CommandContext & KernelFieldContext;
 	const isRefusal = (found: unknown): found is CommandResult<never> =>
@@ -312,10 +312,11 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 		kit: type.kit as 'text' | 'table',
 		...(type.rowSchema ? { rowSchema: type.rowSchema } : {}),
 	});
-	const put = (row: KitContentRowV1): BatchOperation => ({
-		method: 'PUT',
-		path: pathOf(row.id),
-		body: row,
+	const put = (row: KitContentRowV1): TypedBatchOperation => ({
+		op: 'put',
+		table: KIT_CONTENT_TABLE,
+		id: row.id,
+		data: row as unknown as Record<string, unknown>,
 	});
 	const read = (document: string, context: CommandContext) => {
 		check.order(context, `kit:${document}`)?.read();
@@ -577,7 +578,7 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 				if (page.data.length < PAGE) break;
 			}
 			return [
-				{ method: 'DELETE', path: pathOf(document) },
+				{ op: 'remove', table: KIT_CONTENT_TABLE, id: document },
 				...claims.map((each) => unclaim(document, each.revision)),
 			];
 		},

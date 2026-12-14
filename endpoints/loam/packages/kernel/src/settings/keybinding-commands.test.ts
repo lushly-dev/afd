@@ -842,6 +842,10 @@ describe("step 7's fifth round", () => {
 			this.calls++;
 			return super.batch(...args);
 		}
+		override async batchTyped(...args: Parameters<MemoryAdapter['batchTyped']>) {
+			this.calls++;
+			return super.batchTyped(...args);
+		}
 		override async health() {
 			this.calls++;
 			return super.health();

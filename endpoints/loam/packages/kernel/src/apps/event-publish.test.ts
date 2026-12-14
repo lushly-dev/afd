@@ -8,7 +8,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { failure, success } from '@lushly-dev/afd-core';
 import type { ManifestV1, ManifestV5 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp } from '@lushly-dev/loam-sdk';
-import { MemoryAdapter } from '@lushly-dev/local-db';
+import { MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LoamKernelError } from '../errors.js';
 import {
@@ -316,13 +316,14 @@ describe('P7-C2: ctx.events.publish (13.2, D230)', () => {
 			update: backing.update.bind(backing),
 			remove: backing.remove.bind(backing),
 			health: backing.health.bind(backing),
-			async batch(ops: Parameters<typeof backing.batch>[0]) {
+			batch: backing.batch.bind(backing),
+			async batchTyped(ops: Parameters<typeof backing.batchTyped>[0]) {
 				if (!delayedOnce) {
 					delayedOnce = true;
 					pausedB();
 					await bGate;
 				}
-				return backing.batch(ops);
+				return backing.batchTyped(ops);
 			},
 		});
 		const ratesB = createAppEventRates(delayedStore);
@@ -356,9 +357,10 @@ describe('P7-C2: ctx.events.publish (13.2, D230)', () => {
 			update: backing.update.bind(backing),
 			remove: backing.remove.bind(backing),
 			health: backing.health.bind(backing),
-			async batch(ops: Parameters<typeof backing.batch>[0]) {
-				if (ops.some((op) => op.path.startsWith(`/${APP_EVENT_RATE_TABLE}`))) await gate;
-				return backing.batch(ops);
+			batch: backing.batch.bind(backing),
+			async batchTyped(ops: Parameters<typeof backing.batchTyped>[0]) {
+				if (ops.some((op) => op.table === APP_EVENT_RATE_TABLE)) await gate;
+				return backing.batchTyped(ops);
 			},
 		});
 		const appended: AppEventAppendV1[] = [];
@@ -389,7 +391,8 @@ describe('P7-C2: ctx.events.publish (13.2, D230)', () => {
 			update: backing.update.bind(backing),
 			remove: backing.remove.bind(backing),
 			health: backing.health.bind(backing),
-			async batch() {
+			batch: backing.batch.bind(backing),
+			async batchTyped() {
 				return {
 					results: [{ status: 409, error: 'conflict' }],
 					summary: { total: 1, success: 0, failed: 1 },
@@ -617,11 +620,12 @@ describe('P7-C2: app-event-append (13.2)', () => {
 		expect(await store.get(APP_EVENT_KEY_TABLE, firstKey)).not.toBeNull();
 		// As if 9,999 more had been written since: the next event is the 10,001st.
 		const head = 'personal\u0000ada';
-		await store.batch([
+		await runBatch(store, [
 			{
-				method: 'PUT',
-				path: `/${APP_EVENT_HEAD_TABLE}/${encodeURIComponent(head)}`,
-				body: {
+				op: 'put',
+				table: APP_EVENT_HEAD_TABLE,
+				id: head,
+				data: {
 					id: head,
 					workspace: 'personal',
 					person: 'ada',
@@ -650,11 +654,12 @@ describe('P7-C2: app-event-append (13.2)', () => {
 		});
 		await appendAppEvents(store, atEvent('t0', 'first', 100));
 		const head = 'personal\u0000ada';
-		await store.batch([
+		await runBatch(store, [
 			{
-				method: 'PUT',
-				path: `/${APP_EVENT_HEAD_TABLE}/${encodeURIComponent(head)}`,
-				body: {
+				op: 'put',
+				table: APP_EVENT_HEAD_TABLE,
+				id: head,
+				data: {
 					id: head,
 					workspace: 'personal',
 					person: 'ada',

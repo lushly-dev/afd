@@ -14,7 +14,7 @@ import {
 	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
 import type { DocumentLinkV1, DocumentRecordV1, LinkRowV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import {
 	enum as choice,
 	maxLength,
@@ -137,19 +137,23 @@ export function createDocumentIndex(store: DataAdapter): DocumentIndex {
 	};
 }
 
-/** The DELETE of each link, by path, for a batch. */
-export const linkDeletes = (links: readonly DocumentLinkV1[]): BatchOperation[] =>
+/** The removal of each link for a batch. */
+export const linkDeletes = (links: readonly DocumentLinkV1[]): TypedBatchOperation[] =>
 	links.map((link) => ({
-		method: 'DELETE',
-		path: `/${LINK_TABLE}/${encodeURIComponent(link.id)}`,
+		op: 'remove',
+		table: LINK_TABLE,
+		id: link.id,
 	}));
 
 /**
- * Expiry's part (documents specification, 4.1): `run` gets the DELETE of every link from or to `documents`,
+ * Expiry's part (documents specification, 4.1): `run` gets the removal of every link from or to `documents`,
  * to put in its batch, after every earlier change to the table; once it returns, they leave the index.
  */
 export function expireLinks(index: DocumentIndex) {
-	return <T>(documents: readonly string[], run: (operations: BatchOperation[]) => Promise<T>) =>
+	return <T>(
+		documents: readonly string[],
+		run: (operations: TypedBatchOperation[]) => Promise<T>
+	) =>
 		index.serial(async () => {
 			const links = await index.touching(documents);
 			const result = await run(linkDeletes(links));
@@ -296,8 +300,13 @@ export function createLinkCommands(deps: LinkDeps): ZodCommandDefinition[] {
 					if (input.id !== undefined || tries === 3) return documentNotFound();
 					link.id = linkId(context);
 				}
-				const { summary } = await store.batch([
-					{ method: 'PUT', path: `/${LINK_TABLE}/${encodeURIComponent(link.id)}`, body: link },
+				const { summary } = await runBatch(store, [
+					{
+						op: 'put',
+						table: LINK_TABLE,
+						id: link.id,
+						data: link as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0) throw new Error('The store could not write the link');
 				check.order(context, 'record:document-link')?.wrote();
@@ -330,7 +339,7 @@ export function createLinkCommands(deps: LinkDeps): ZodCommandDefinition[] {
 				if (isRefusal(target)) return target;
 				const source = await check.find(link.from, 'document-link-remove', context);
 				if (isRefusal(source)) return source;
-				const { summary } = await store.batch(linkDeletes([link]));
+				const { summary } = await runBatch(store, linkDeletes([link]));
 				if (summary.failed > 0) throw new Error('The store could not remove the link');
 				check.order(context, 'record:document-link')?.wrote();
 				index.removed(link);

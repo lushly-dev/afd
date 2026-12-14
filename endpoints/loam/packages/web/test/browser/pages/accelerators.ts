@@ -12,7 +12,7 @@ import {
 	recordSession,
 	replayKernel,
 } from '@lushly-dev/loam-kernel/testing';
-import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 
 const percentile = (values: number[], p: number) => {
@@ -52,16 +52,18 @@ async function measure() {
 	});
 	// Over IndexedDB, as the host keeps its store, the bound's reading; and over memory, a second reading.
 	const timed = async (store: DataAdapter) => {
-		await store.batch([
+		await runBatch(store, [
 			...linked.documents.map((record) => ({
-				method: 'PUT' as const,
-				path: `/document/${record.id}`,
-				body: record,
+				op: 'put' as const,
+				table: 'document',
+				id: record.id,
+				data: record as unknown as Record<string, unknown>,
 			})),
 			...linked.links.map((link) => ({
-				method: 'PUT' as const,
-				path: `/${LINK_TABLE}/${link.id}`,
-				body: link,
+				op: 'put' as const,
+				table: LINK_TABLE,
+				id: link.id,
+				data: link as unknown as Record<string, unknown>,
 			})),
 		]);
 		const began = performance.now();

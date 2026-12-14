@@ -11,7 +11,7 @@
  */
 
 import type { ScopeV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import {
 	AUTOMATION_DELETED_TABLE,
 	AUTOMATION_LIMITS,
@@ -62,8 +62,6 @@ interface EventRowV1 {
 	cause?: string;
 }
 
-const enc = encodeURIComponent;
-const path = (table: string, id: string) => `/${table}/${enc(id)}`;
 const keyOf = (automation: string, seq: number) => `${automation}\u0000${seq}`;
 const slotId = (workspace: string, person: string, slot: number) =>
 	`${streamId(workspace, person)}\u0000${slot}`;
@@ -71,13 +69,13 @@ const stateVerId = (automation: string, version: number) => `${automation}\u0000
 const isConflict = (cause: unknown): boolean => (cause as { status?: number })?.status === 409;
 
 /** Versioned `automation_state` write via `createOnly` on `automation_state_ver` (#4711). */
-function stateOps(state: AutomationStateV1, expectedVersion: number): BatchOperation[] {
+function stateOps(state: AutomationStateV1, expectedVersion: number): TypedBatchOperation[] {
 	const nextVersion = expectedVersion + 1;
-	const ops: BatchOperation[] = [
+	const ops: TypedBatchOperation[] = [
 		{
-			method: 'POST',
-			path: `/${AUTOMATION_STATE_VER_TABLE}`,
-			body: {
+			op: 'create',
+			table: AUTOMATION_STATE_VER_TABLE,
+			data: {
 				id: stateVerId(state.id, nextVersion),
 				workspace: state.workspace,
 				owner: state.owner,
@@ -85,23 +83,25 @@ function stateOps(state: AutomationStateV1, expectedVersion: number): BatchOpera
 			createOnly: true,
 		},
 		{
-			method: 'PUT',
-			path: path(AUTOMATION_STATE_TABLE, state.id),
-			body: { ...state, version: nextVersion },
+			op: 'put',
+			table: AUTOMATION_STATE_TABLE,
+			id: state.id,
+			data: { ...state, version: nextVersion },
 		},
 	];
 	if (expectedVersion >= 32)
 		ops.push({
-			method: 'DELETE',
-			path: path(AUTOMATION_STATE_VER_TABLE, stateVerId(state.id, expectedVersion - 32)),
+			op: 'remove',
+			table: AUTOMATION_STATE_VER_TABLE,
+			id: stateVerId(state.id, expectedVersion - 32),
 		});
 	return ops;
 }
 
 /** Write `ops` in one batch: true when written, false when a `createOnly` row conflicted, which changed nothing. */
-async function written(store: DataAdapter, ops: BatchOperation[]): Promise<boolean> {
+async function written(store: DataAdapter, ops: readonly TypedBatchOperation[]): Promise<boolean> {
 	try {
-		const result = await store.batch(ops);
+		const result = await runBatch(store, ops);
 		if (result.summary.failed === 0) return true;
 		if (result.results.some((each) => each.status === 409)) return false;
 		throw new Error(
@@ -274,25 +274,36 @@ export function createAutomationStore(
 			};
 			if (
 				await written(store, [
-					{ method: 'POST', path: `/${AUTOMATION_TABLE}`, body: row, createOnly: true },
 					{
-						method: 'POST',
-						path: `/${AUTOMATION_SLOT_TABLE}`,
-						body: { id: slotId(workspace, person, slot), workspace, owner: person, automation: id },
+						op: 'create',
+						table: AUTOMATION_TABLE,
+						data: row as unknown as Record<string, unknown>,
 						createOnly: true,
 					},
-					{ method: 'PUT', path: path(AUTOMATION_STATE_TABLE, id), body: state },
+					{
+						op: 'create',
+						table: AUTOMATION_SLOT_TABLE,
+						data: { id: slotId(workspace, person, slot), workspace, owner: person, automation: id },
+						createOnly: true,
+					},
+					{
+						op: 'put',
+						table: AUTOMATION_STATE_TABLE,
+						id,
+						data: state as unknown as Record<string, unknown>,
+					},
 					...(write.restore !== undefined
 						? [
 								{
-									method: 'DELETE' as const,
-									path: path(AUTOMATION_DELETED_TABLE, write.restore),
+									op: 'remove' as const,
+									table: AUTOMATION_DELETED_TABLE,
+									id: write.restore,
 								},
 								// Taken once: a second tab's restore of the same record conflicts here, and its batch rolls back.
 								{
-									method: 'POST' as const,
-									path: `/${AUTOMATION_DELETED_TABLE}`,
-									body: {
+									op: 'create' as const,
+									table: AUTOMATION_DELETED_TABLE,
+									data: {
 										id: `${write.restore}/restored`,
 										workspace,
 										owner: person,
@@ -346,15 +357,15 @@ export function createAutomationStore(
 			.filter((each) => own(each, person))
 			.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
 		const stateVer = state?.version ?? 0;
-		const deleteOps: BatchOperation[] = [
-			{ method: 'DELETE', path: path(AUTOMATION_TABLE, automation) },
-			{ method: 'DELETE', path: path(AUTOMATION_STATE_TABLE, automation) },
+		const deleteOps: TypedBatchOperation[] = [
+			{ op: 'remove', table: AUTOMATION_TABLE, id: automation },
+			{ op: 'remove', table: AUTOMATION_STATE_TABLE, id: automation },
 			...(state
 				? [
 						{
-							method: 'POST' as const,
-							path: `/${AUTOMATION_STATE_VER_TABLE}`,
-							body: { id: stateVerId(automation, stateVer + 1), workspace, owner: person },
+							op: 'create' as const,
+							table: AUTOMATION_STATE_VER_TABLE,
+							data: { id: stateVerId(automation, stateVer + 1), workspace, owner: person },
 							createOnly: true,
 						},
 					]
@@ -362,17 +373,19 @@ export function createAutomationStore(
 			...(record.slot !== undefined
 				? [
 						{
-							method: 'DELETE' as const,
-							path: path(AUTOMATION_SLOT_TABLE, slotId(workspace, person, record.slot)),
+							op: 'remove' as const,
+							table: AUTOMATION_SLOT_TABLE,
+							id: slotId(workspace, person, record.slot),
 						},
 					]
 				: []),
 			...(record.taintSources.length > 0
 				? [
 						{
-							method: 'PUT' as const,
-							path: path(AUTOMATION_DELETED_TABLE, automation),
-							body: {
+							op: 'put' as const,
+							table: AUTOMATION_DELETED_TABLE,
+							id: automation,
+							data: {
 								id: automation,
 								workspace,
 								owner: person,
@@ -381,8 +394,9 @@ export function createAutomationStore(
 							},
 						},
 						...deleted.slice(AUTOMATION_LIMITS.perPerson - 1).map((each) => ({
-							method: 'DELETE' as const,
-							path: path(AUTOMATION_DELETED_TABLE, each.id),
+							op: 'remove' as const,
+							table: AUTOMATION_DELETED_TABLE,
+							id: each.id,
 						})),
 					]
 				: []),
@@ -407,10 +421,10 @@ export function createAutomationStore(
 	 * The head's operations for runs `added`: the person's newest {@link AUTOMATION_LIMITS}' `runs`, the older ended
 	 * ones dropped with their end rows; a claim not yet ended is kept past the limit until it ends.
 	 */
-	async function retain(person: string, added: string[]): Promise<BatchOperation[]> {
+	async function retain(person: string, added: string[]): Promise<TypedBatchOperation[]> {
 		const head = await runsHead(person);
 		const runs = [...head.runs, ...added];
-		const ops: BatchOperation[] = [];
+		const ops: TypedBatchOperation[] = [];
 		const kept: string[] = [];
 		let over = runs.length - AUTOMATION_LIMITS.runs;
 		for (const run of runs) {
@@ -419,8 +433,8 @@ export function createAutomationStore(
 				if (row?.state !== 'claimed') {
 					over--;
 					ops.push(
-						{ method: 'DELETE', path: path(AUTOMATION_RUN_TABLE, run) },
-						{ method: 'DELETE', path: path(AUTOMATION_RUN_END_TABLE, run) }
+						{ op: 'remove', table: AUTOMATION_RUN_TABLE, id: run },
+						{ op: 'remove', table: AUTOMATION_RUN_END_TABLE, id: run }
 					);
 					continue;
 				}
@@ -428,9 +442,10 @@ export function createAutomationStore(
 			kept.push(run);
 		}
 		ops.push({
-			method: 'PUT',
-			path: path(AUTOMATION_RUNS_HEAD_TABLE, head.id),
-			body: { ...head, runs: kept } satisfies RunsHeadV1,
+			op: 'put',
+			table: AUTOMATION_RUNS_HEAD_TABLE,
+			id: head.id,
+			data: { ...head, runs: kept } satisfies RunsHeadV1,
 		});
 		return ops;
 	}
@@ -452,14 +467,14 @@ export function createAutomationStore(
 		ended: Omit<AutomationRunRowV1, 'id'>,
 		state: AutomationStateV1 | undefined,
 		expectedVersion: number
-	): BatchOperation[] => [
+	): TypedBatchOperation[] => [
 		{
-			method: 'POST',
-			path: `/${AUTOMATION_RUN_END_TABLE}`,
-			body: { id: row.id, person: row.person, state: ended.state },
+			op: 'create',
+			table: AUTOMATION_RUN_END_TABLE,
+			data: { id: row.id, person: row.person, state: ended.state },
 			createOnly: true,
 		},
-		{ method: 'PUT', path: path(AUTOMATION_RUN_TABLE, row.id), body: { ...ended, id: row.id } },
+		{ op: 'put', table: AUTOMATION_RUN_TABLE, id: row.id, data: { ...ended, id: row.id } },
 		...(state ? stateOps(state, expectedVersion) : []),
 	];
 
@@ -561,7 +576,7 @@ export function createAutomationStore(
 				}
 			}
 			const { head, oldest } = await headOf(person);
-			const ops: BatchOperation[] = [];
+			const ops: TypedBatchOperation[] = [];
 			const added: string[] = [];
 			// Events pruned unseen: one run `missed` says how many, and the cursor moves to `oldest - 1`.
 			if (state.cursor + 1 < oldest) {
@@ -588,16 +603,21 @@ export function createAutomationStore(
 				};
 				ops.push(
 					{
-						method: 'POST',
-						path: `/${AUTOMATION_RUN_KEY_TABLE}`,
-						body: { id: `${keyOf(automation, oldest - 1)}\u0000missed`, person, run },
+						op: 'create',
+						table: AUTOMATION_RUN_KEY_TABLE,
+						data: { id: `${keyOf(automation, oldest - 1)}\u0000missed`, person, run },
 						createOnly: true,
 					},
-					{ method: 'POST', path: `/${AUTOMATION_RUN_TABLE}`, body: miss, createOnly: true },
 					{
-						method: 'POST',
-						path: `/${AUTOMATION_RUN_END_TABLE}`,
-						body: { id: run, person, state: 'missed' },
+						op: 'create',
+						table: AUTOMATION_RUN_TABLE,
+						data: miss as unknown as Record<string, unknown>,
+						createOnly: true,
+					},
+					{
+						op: 'create',
+						table: AUTOMATION_RUN_END_TABLE,
+						data: { id: run, person, state: 'missed' },
 						createOnly: true,
 					}
 				);
@@ -658,12 +678,17 @@ export function createAutomationStore(
 				};
 				ops.push(
 					{
-						method: 'POST',
-						path: `/${AUTOMATION_RUN_KEY_TABLE}`,
-						body: { id: keyOf(automation, found.seq), person, run },
+						op: 'create',
+						table: AUTOMATION_RUN_KEY_TABLE,
+						data: { id: keyOf(automation, found.seq), person, run },
 						createOnly: true,
 					},
-					{ method: 'POST', path: `/${AUTOMATION_RUN_TABLE}`, body: claimRow, createOnly: true }
+					{
+						op: 'create',
+						table: AUTOMATION_RUN_TABLE,
+						data: claimRow as unknown as Record<string, unknown>,
+						createOnly: true,
+					}
 				);
 				added.push(run);
 				state = {

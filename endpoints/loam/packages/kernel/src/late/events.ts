@@ -19,7 +19,7 @@ import {
 } from '@lushly-dev/afd-core';
 import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { EventHintV1, EventKindV1, EventV1, ResourceLinkV2 } from '@lushly-dev/loam-sdk';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { z } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { type CallsV1, grantedInstances } from '../call-grant.js';
@@ -934,7 +934,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		const meta = await metaOf(EVENT_META_TABLE, metaId());
 		const fresh = batch.filter((each) => each.entry.seq > (meta.lastProjectedJournalSeq ?? 0));
 		if (fresh.length === 0) return;
-		const ops: Array<{ method: 'PUT' | 'DELETE'; path: string; body?: unknown }> = [];
+		const ops: TypedBatchOperation[] = [];
 		const written: StoredEventV1[] = [];
 		const streams = new Map<string, Meta>();
 		const streamMeta = async (key: string) => {
@@ -960,16 +960,18 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 					const id = appId(key, app.headSeq);
 					indexed.push(id);
 					ops.push({
-						method: 'PUT',
-						path: `/${EVENT_APP_TABLE}/${encodeURIComponent(id)}`,
-						body: { id, stream: key, eventSeq: event.seq, callerSeq: app.headSeq },
+						op: 'put',
+						table: EVENT_APP_TABLE,
+						id,
+						data: { id, stream: key, eventSeq: event.seq, callerSeq: app.headSeq },
 					});
 				}
 				if (indexed.length > 0) event.indexed = indexed;
 				ops.push({
-					method: 'PUT',
-					path: `/${EVENT_TABLE}/${encodeURIComponent(event.id)}`,
-					body: event,
+					op: 'put',
+					table: EVENT_TABLE,
+					id: event.id,
+					data: event as unknown as Record<string, unknown>,
 				});
 				written.push(event);
 			}
@@ -989,9 +991,9 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 			for (const old of [...fromStore, ...inBatch].filter(
 				(event) => event.seq > meta.floorSeq && event.seq <= meta.floorSeq + over
 			)) {
-				ops.push({ method: 'DELETE', path: `/${EVENT_TABLE}/${encodeURIComponent(old.id)}` });
+				ops.push({ op: 'remove', table: EVENT_TABLE, id: old.id });
 				for (const id of old.indexed ?? []) {
-					ops.push({ method: 'DELETE', path: `/${EVENT_APP_TABLE}/${encodeURIComponent(id)}` });
+					ops.push({ op: 'remove', table: EVENT_APP_TABLE, id });
 					const key = id.slice(3, id.lastIndexOf(':'));
 					const app = await streamMeta(key);
 					app.floorSeq = Math.max(app.floorSeq, Number(id.slice(id.lastIndexOf(':') + 1)));
@@ -1001,17 +1003,19 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		}
 		for (const app of streams.values())
 			ops.push({
-				method: 'PUT',
-				path: `/${EVENT_APP_META_TABLE}/${encodeURIComponent(app.id)}`,
-				body: app,
+				op: 'put',
+				table: EVENT_APP_META_TABLE,
+				id: app.id,
+				data: app as unknown as Record<string, unknown>,
 			});
 		meta.lastProjectedJournalSeq = (fresh.at(-1) as Decided).entry.seq;
 		ops.push({
-			method: 'PUT',
-			path: `/${EVENT_META_TABLE}/${encodeURIComponent(meta.id)}`,
-			body: meta,
+			op: 'put',
+			table: EVENT_META_TABLE,
+			id: meta.id,
+			data: meta as unknown as Record<string, unknown>,
 		});
-		const { summary } = await store.batch(ops);
+		const { summary } = await runBatch(store, ops);
 		// Nothing of the batch was written: the catch-up's handler decides it again from the durable journal.
 		if (summary.failed > 0) throw new Error('The event projection was not written');
 		for (const event of written) heard(event);
@@ -1124,10 +1128,12 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 			})
 		).data;
 		if (rows.length === 0) return [];
-		const { results } = await store.batch(
+		const { results } = await runBatch(
+			store,
 			rows.map((row) => ({
-				method: 'GET' as const,
-				path: `/${EVENT_TABLE}/${encodeURIComponent(eventId(row.eventSeq))}`,
+				op: 'get' as const,
+				table: EVENT_TABLE,
+				id: eventId(row.eventSeq),
 			}))
 		);
 		return rows.map((row, index) => ({
@@ -1300,8 +1306,13 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 				cursor: cursorOf(seq),
 				at: Date.now(),
 			};
-			const { summary } = await store.batch([
-				{ method: 'PUT', path: `/${EVENT_CURSOR_TABLE}/${encodeURIComponent(id)}`, body: row },
+			const { summary } = await runBatch(store, [
+				{
+					op: 'put',
+					table: EVENT_CURSOR_TABLE,
+					id,
+					data: row as unknown as Record<string, unknown>,
+				},
 			]);
 			if (summary.failed > 0) throw new Error('The cursor was not stored');
 			return success({ consumer, acknowledged: row.cursor, previous: previous?.cursor ?? null });

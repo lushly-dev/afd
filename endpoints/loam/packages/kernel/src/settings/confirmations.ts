@@ -7,6 +7,7 @@
 import type { Actor, CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ConfirmationRecordV1, NotificationV1, OverlayRefV1 } from '@lushly-dev/loam-sdk';
+import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { Opener } from '../overlays/commands.js';
@@ -125,23 +126,21 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		if (ctx.traceId !== undefined) deps.recordOrder?.(ctx.traceId, 'record:confirmation')?.wrote();
 	};
 
-	const rowPath = (id: string) => `/${TABLE}/${encodeURIComponent(id)}`;
-	async function batchConfirm(ops: Parameters<typeof store.batch>[0], id: string): Promise<void> {
-		const { summary } = await store.batch(ops);
+	const putRow = (row: { id: string }): TypedBatchOperation => ({
+		op: 'put',
+		table: TABLE,
+		id: row.id,
+		data: row as unknown as Record<string, unknown>,
+	});
+	async function batchConfirm(ops: readonly TypedBatchOperation[], id: string): Promise<void> {
+		const { summary } = await runBatch(store, ops);
 		if (summary.failed > 0) throw new Error(`The store could not write the confirmation '${id}'`);
 	}
 
-	/** A row put back whole, in one batch: a `PUT` merges, so a field the write drops (`claim`) would survive it. */
+	/** A row put back whole, in one batch: a `put` merges, so a field the write drops (`claim`) would survive it. */
 	async function putBack(row: StoredConfirmation, ctx?: CommandContext): Promise<void> {
 		if (ctx) wroteOrder(ctx);
-		const path = rowPath(row.id);
-		await batchConfirm(
-			[
-				{ method: 'DELETE', path },
-				{ method: 'PUT', path, body: row },
-			],
-			row.id
-		);
+		await batchConfirm([{ op: 'remove', table: TABLE, id: row.id }, putRow(row)], row.id);
 	}
 
 	/** Each person's raising, one at a time (step 5's lesson): the limit's count and the insert never interleave. */
@@ -589,8 +588,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			wroteOrder(context);
 			await batchConfirm(
 				[
-					...ended.map((each) => ({ method: 'DELETE' as const, path: rowPath(each.id) })),
-					{ method: 'PUT', path: rowPath(row.id), body: row },
+					...ended.map((each) => ({ op: 'remove' as const, table: TABLE, id: each.id })),
+					putRow(row),
 				],
 				row.id
 			);
@@ -730,8 +729,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			wroteOrder(call);
 			await batchConfirm(
 				[
-					...ended.map((row) => ({ method: 'DELETE' as const, path: rowPath(row.id) })),
-					{ method: 'PUT', path: rowPath(record.id), body: record },
+					...ended.map((row) => ({ op: 'remove' as const, table: TABLE, id: row.id })),
+					putRow(record),
 				],
 				record.id
 			);
@@ -765,13 +764,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	): Promise<void> {
 		const { withdrawnRow, freshRow } = reshowRows(stored, fresh, preview, at);
 		wroteOrder(context);
-		const oldPath = rowPath(withdrawnRow.id);
 		await batchConfirm(
-			[
-				{ method: 'DELETE', path: oldPath },
-				{ method: 'PUT', path: oldPath, body: withdrawnRow },
-				{ method: 'PUT', path: rowPath(freshRow.id), body: freshRow },
-			],
+			[{ op: 'remove', table: TABLE, id: withdrawnRow.id }, putRow(withdrawnRow), putRow(freshRow)],
 			freshRow.id
 		);
 		await observed(context, 'withdrawn', stored, freshRow);

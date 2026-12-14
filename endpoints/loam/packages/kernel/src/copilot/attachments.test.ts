@@ -719,12 +719,12 @@ describe('copilot-message-send attachments (#1508; 3.5, 5.1, 5.2, 5.3)', () => {
 		expect(got.session.taint).toEqual([]);
 		expect(got.turns).toEqual([]);
 
-		// Atomic batch failure: if `store.batch` rejects on turn commit, zero taint and zero turns persist.
+		// Atomic batch failure: if `runBatch` fails on turn commit, zero taint and zero turns persist.
 		const failingStore = new MemoryAdapter();
-		const originalBatch = failingStore.batch.bind(failingStore);
+		const originalBatch = failingStore.batchTyped.bind(failingStore);
 		let failNextTurnBatch = false;
-		failingStore.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
-			if (failNextTurnBatch && ops.some((op) => op.path.startsWith(`/${COPILOT_TURN_TABLE}/`))) {
+		failingStore.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
+			if (failNextTurnBatch && ops.some((op) => op.table === COPILOT_TURN_TABLE)) {
 				failNextTurnBatch = false;
 				return {
 					results: [],
@@ -732,7 +732,7 @@ describe('copilot-message-send attachments (#1508; 3.5, 5.1, 5.2, 5.3)', () => {
 				};
 			}
 			return originalBatch(ops);
-		}) as MemoryAdapter['batch'];
+		}) as MemoryAdapter['batchTyped'];
 		const setup2 = await setupDocuments({ hi: [{ text: 'Ok.' }] }, { store: failingStore });
 		const doc2 = data<DocumentRecordV1>(
 			await setup2.kernel.call('document-create', { type: 'probe', title: 'Atomic doc' })

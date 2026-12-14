@@ -4,7 +4,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import type { DataAdapter, TypedBatchOperation } from '@lushly-dev/local-db';
 import type { AppearanceStateV0 } from '../appearance.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KeybindingRegistry } from '../keybindings.js';
@@ -69,7 +69,7 @@ export interface SettingsDeps {
 	 * Write `WorkspaceV1.trashDays` through (A-P2-2), in one store batch with `also`, the `setting` row's own write, so
 	 * the value shown and the retention applied never diverge.
 	 */
-	trashDays(days: number, context: CommandContext, also: BatchOperation[]): Promise<void>;
+	trashDays(days: number, context: CommandContext, also: TypedBatchOperation[]): Promise<void>;
 	/** The palette's index, given by `late/` so this chunk imports no module first paint may hold (13). */
 	paletteIndex: typeof createPaletteIndex;
 	/** The limits the kernel enforces, which `loam.limits` sets once read (section 11); absent, nothing is set. */

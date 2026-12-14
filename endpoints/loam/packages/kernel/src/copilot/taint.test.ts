@@ -1227,8 +1227,8 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 			return ok();
 		});
 		expect(during).toEqual(['memo~work']);
-		store.batch = async () =>
-			({ results: [], summary: { total: 1, succeeded: 0, failed: 1 } }) as never;
+		store.batchTyped = async () =>
+			({ results: [], summary: { total: 1, success: 0, failed: 1 } }) as never;
 		let ran = false;
 		await expect(
 			taint.record('home-send', {}, context, async () => {
@@ -1413,7 +1413,7 @@ describe('P5-A4: an app that received a mount’s content gives it whole ever af
 
 	it('fails an app’s read whose mark cannot be kept, rather than give it the content', async () => {
 		const { store } = await start('cps_0000000000000e04');
-		store.batch = async () =>
+		store.batchTyped = async () =>
 			({ results: [], summary: { total: 1, succeeded: 0, failed: 1 } }) as never;
 		await expect(answer(over(store), 'work-read', { caller: 'memo' })).rejects.toThrow(/memo/);
 	});

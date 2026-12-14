@@ -158,10 +158,10 @@ class SlowBookkeeping extends MemoryAdapter {
 		await this.wait(table);
 		return super.update(table, id, patch);
 	}
-	override async batch(operations: Parameters<MemoryAdapter['batch']>[0]) {
-		const table = operations[0]?.path.split('/')[1] ?? '';
+	override async batchTyped(operations: Parameters<MemoryAdapter['batchTyped']>[0]) {
+		const table = operations[0]?.table ?? '';
 		await this.wait(table);
-		return super.batch(operations);
+		return super.batchTyped(operations);
 	}
 }
 
@@ -690,16 +690,16 @@ describe('#2117: kernel records, WAR ordering, kernel-run reads, and hosted MCP 
 		let onConfirmedWrite: (() => void) | undefined;
 		let readPromise: Promise<unknown> | undefined;
 		const store = new MemoryAdapter();
-		const origBatch = store.batch.bind(store);
-		store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
+		const origBatch = store.batchTyped.bind(store);
+		store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 			const res = await origBatch(ops);
 			if (
 				onConfirmedWrite &&
 				ops.some(
 					(op) =>
-						op.method === 'PUT' &&
-						op.path.startsWith(`/${NOTIFICATION_TABLE}/`) &&
-						(op.body as { confirmation?: { state?: string } } | undefined)?.confirmation?.state ===
+						op.op === 'put' &&
+						op.table === NOTIFICATION_TABLE &&
+						(op.data as { confirmation?: { state?: string } } | undefined)?.confirmation?.state ===
 							'confirmed'
 				)
 			) {
@@ -708,7 +708,7 @@ describe('#2117: kernel records, WAR ordering, kernel-run reads, and hosted MCP 
 				fire();
 			}
 			return res;
-		}) as typeof store.batch;
+		}) as typeof store.batchTyped;
 		const delayedJournal = new DelayedJournal('book-sign');
 		const workspace = await createScopedWorkspace({
 			store,
@@ -744,22 +744,22 @@ describe('#2117: kernel records, WAR ordering, kernel-run reads, and hosted MCP 
 	it('orders document-get after document-create whose record write it saw, and replays identically', async () => {
 		const delayedJournal = new DelayedJournal('document-create');
 		const store = new MemoryAdapter();
-		const origBatch = store.batch.bind(store);
+		const origBatch = store.batchTyped.bind(store);
 		let createdDocId: string | undefined;
 		let readPromise: Promise<unknown> | undefined;
 		let kernelRef: LoamKernel | undefined;
-		store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
+		store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 			const res = await origBatch(ops);
 			if (!createdDocId && kernelRef) {
-				const put = ops.find((op) => op.method === 'PUT' && op.path.startsWith('/document/'));
-				const id = (put?.body as { id?: string } | undefined)?.id;
+				const put = ops.find((op) => op.op === 'put' && op.table === 'document');
+				const id = put?.op === 'put' ? (put.data as { id?: string } | undefined)?.id : undefined;
 				if (id) {
 					createdDocId = id;
 					readPromise = kernelRef.call('document-get', { document: id });
 				}
 			}
 			return res;
-		}) as typeof store.batch;
+		}) as typeof store.batchTyped;
 		const docDeployment = () => ({
 			...deployment(),
 			apps: [...deployment().apps, { instance: 'probe', app: 'probe', package: 'fixtures/probe/' }],
@@ -947,21 +947,21 @@ describe('#2117: kernel records, WAR ordering, kernel-run reads, and hosted MCP 
 	it('orders project reads before an in-flight project write until cache publication, and replays identically', async () => {
 		const delayedJournal = new DelayedJournal('project-list');
 		const store = new MemoryAdapter();
-		const origBatch = store.batch.bind(store);
+		const origBatch = store.batchTyped.bind(store);
 		let kernelRef: LoamKernel | undefined;
 		let readWhileWriting: Promise<unknown> | undefined;
 		let docListWhileWriting: Promise<unknown> | undefined;
 		let trigger = false;
-		store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
-			if (trigger && kernelRef && ops.some((op) => op.path.startsWith('/project/'))) {
+		store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
+			if (trigger && kernelRef && ops.some((op) => op.table === 'project')) {
 				trigger = false;
-				// Reads issued while store.batch is still pending see the pre-write cache, so WAR must journal them first.
+				// Reads issued while runBatch is still pending see the pre-write cache, so WAR must journal them first.
 				readWhileWriting = kernelRef.call('project-list', {});
 				docListWhileWriting = kernelRef.call('document-list', { project: 'alpha' });
 				await new Promise<void>((resolve) => setTimeout(resolve, 10));
 			}
 			return origBatch(ops);
-		}) as typeof store.batch;
+		}) as typeof store.batchTyped;
 		const workspace = await createScopedWorkspace({
 			store,
 			journal: delayedJournal,
@@ -1107,12 +1107,12 @@ async function probeNote() {
 	});
 	const document = created.data?.id as string;
 	const get = store.get.bind(store);
-	const batch = store.batch.bind(store);
+	const batch = store.batchTyped.bind(store);
 	/** Whether `ops` is a write of the note's content, or of its record (the stamp). */
-	const content = (ops: Parameters<MemoryAdapter['batch']>[0]) =>
-		ops.some((op) => op.method === 'PUT' && op.path.startsWith('/app-probe/'));
-	const stamp = (ops: Parameters<MemoryAdapter['batch']>[0]) =>
-		ops.some((op) => op.method === 'PUT' && op.path === `/document/${document}`);
+	const content = (ops: Parameters<MemoryAdapter['batchTyped']>[0]) =>
+		ops.some((op) => op.op === 'put' && op.table === 'app-probe');
+	const stamp = (ops: Parameters<MemoryAdapter['batchTyped']>[0]) =>
+		ops.some((op) => op.op === 'put' && op.table === 'document' && op.id === document);
 	/** The journal's commands, in order, and what a replay of it changed. */
 	const replayed = async () => {
 		const entries = await journal.read();
@@ -1150,7 +1150,7 @@ describe('#2705: an instance query beside an instance mutation of the same docum
 		const found = held();
 		const stamped = held();
 		let holdFind = false;
-		note.store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
+		note.store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 			if (note.stamp(ops)) stamped.release();
 			const result = await note.batch(ops);
 			if (!query && note.content(ops)) {
@@ -1161,7 +1161,7 @@ describe('#2705: an instance query beside an instance mutation of the same docum
 				await found.promise;
 			}
 			return result;
-		}) as typeof note.store.batch;
+		}) as typeof note.store.batchTyped;
 		note.store.get = (async <T>(table: string, id: string) => {
 			const result = await note.get<T>(table, id);
 			if (holdFind && table === 'document' && id === note.document) {
@@ -1191,10 +1191,10 @@ describe('#2705: an instance query beside an instance mutation of the same docum
 		let set: Promise<CommandResult> | undefined;
 		const stamped = held();
 		let holdFind = true;
-		note.store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
+		note.store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 			if (note.stamp(ops)) stamped.release();
 			return note.batch(ops);
-		}) as typeof note.store.batch;
+		}) as typeof note.store.batchTyped;
 		note.store.get = (async <T>(table: string, id: string) => {
 			const result = await note.get<T>(table, id);
 			if (holdFind && table === 'document' && id === note.document) {
@@ -1260,7 +1260,7 @@ describe('#2705: an instance query beside an instance mutation of the same docum
 			let read: Promise<CommandResult> | undefined;
 			const seen = held();
 			let holdRead = false;
-			note.store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
+			note.store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 				if (!read && note.content(ops)) {
 					holdRead = true;
 					read = note.kernel.call(
@@ -1271,7 +1271,7 @@ describe('#2705: an instance query beside an instance mutation of the same docum
 					await seen.promise;
 				}
 				return note.batch(ops);
-			}) as typeof note.store.batch;
+			}) as typeof note.store.batchTyped;
 			const record = (table: string) => {
 				if (holdRead && table === 'document') {
 					holdRead = false;
@@ -1322,7 +1322,7 @@ describe('#2727: a document-export beside an instance mutation of the same docum
 		const found = held();
 		const stamped = held();
 		let holdFind = false;
-		note.store.batch = (async (ops: Parameters<MemoryAdapter['batch']>[0]) => {
+		note.store.batchTyped = (async (ops: Parameters<MemoryAdapter['batchTyped']>[0]) => {
 			if (note.stamp(ops)) stamped.release();
 			const result = await note.batch(ops);
 			if (!exported && note.content(ops)) {
@@ -1333,7 +1333,7 @@ describe('#2727: a document-export beside an instance mutation of the same docum
 				await found.promise;
 			}
 			return result;
-		}) as typeof note.store.batch;
+		}) as typeof note.store.batchTyped;
 		note.store.get = (async <T>(table: string, id: string) => {
 			const result = await note.get<T>(table, id);
 			if (holdFind && table === 'document' && id === note.document) {

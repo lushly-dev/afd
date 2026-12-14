@@ -9,7 +9,7 @@ import { type CommandResult, type JournalEntry, MemoryJournalSink } from '@lushl
 import { defineCommandWithSchema } from '@lushly-dev/afd-server/define';
 import type { ManifestV3 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp, success } from '@lushly-dev/loam-sdk';
-import { MemoryAdapter } from '@lushly-dev/local-db';
+import { MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod/mini';
 import { createKernelParts } from '../kernel.js';
@@ -284,11 +284,12 @@ describe("P2-E7: the scope middleware's lines, reached from a surface", () => {
 
 	it('5. lets a key that is only where the actor may not go reach the handler as missing', async () => {
 		const workspace = await scoped();
-		await workspace.store.batch([
+		await runBatch(workspace.store, [
 			{
-				method: 'PUT',
-				path: `/app-tasks/p~${CITADEL.project}~t-9`,
-				body: { id: `p~${CITADEL.project}~t-9`, key: 't-9', value: { title: 'Secret' } },
+				op: 'put',
+				table: 'app-tasks',
+				id: `p~${CITADEL.project}~t-9`,
+				data: { id: `p~${CITADEL.project}~t-9`, key: 't-9', value: { title: 'Secret' } },
 			},
 		]);
 		await workspace.kernel.call('scope-set', { project: 'atlas' });
@@ -341,11 +342,12 @@ describe("P2-E7: the scope middleware's lines, reached from a surface", () => {
 		const workspace = await scoped();
 		const { kernel } = workspace;
 		await kernel.call('dual-put', { key: 'w-1', value: 'here' });
-		await workspace.store.batch([
+		await runBatch(workspace.store, [
 			{
-				method: 'PUT',
-				path: '/app-dual/p~prj_ghost~g-1',
-				body: { id: 'p~prj_ghost~g-1', key: 'g-1', value: 'ghost' },
+				op: 'put',
+				table: 'app-dual',
+				id: 'p~prj_ghost~g-1',
+				data: { id: 'p~prj_ghost~g-1', key: 'g-1', value: 'ghost' },
 			},
 		]);
 		await kernel.call('scope-set', { project: 'atlas' });
@@ -748,21 +750,24 @@ describe('P2-E7: what the port and the store hold of themselves', () => {
 		const leaky = Object.assign(Object.create(store), {
 			list: (table: string) => store.list(table),
 		}) as MemoryAdapter;
-		await store.batch([
+		await runBatch(store, [
 			{
-				method: 'PUT',
-				path: '/app-dual/a',
-				body: { id: 'a', key: 'a', value: 'w', scopeKey: 'w' },
+				op: 'put',
+				table: 'app-dual',
+				id: 'a',
+				data: { id: 'a', key: 'a', value: 'w', scopeKey: 'w' },
 			},
 			{
-				method: 'PUT',
-				path: '/app-dual/p~prj_beacon~b',
-				body: { id: 'p~prj_beacon~b', key: 'b', value: 'beacon', scopeKey: 'p:prj_atlas' },
+				op: 'put',
+				table: 'app-dual',
+				id: 'p~prj_beacon~b',
+				data: { id: 'p~prj_beacon~b', key: 'b', value: 'beacon', scopeKey: 'p:prj_atlas' },
 			},
 			{
-				method: 'PUT',
-				path: '/app-dual/p~prj_atlas~c',
-				body: { id: 'p~prj_atlas~c', key: 'c', value: 'atlas', scopeKey: 'p:prj_atlas' },
+				op: 'put',
+				table: 'app-dual',
+				id: 'p~prj_atlas~c',
+				data: { id: 'p~prj_atlas~c', key: 'c', value: 'atlas', scopeKey: 'p:prj_atlas' },
 			},
 		]);
 		const atlas = createAppStore({

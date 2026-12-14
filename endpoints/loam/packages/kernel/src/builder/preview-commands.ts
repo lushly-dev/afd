@@ -8,7 +8,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import { appCallable } from '../apps/port-callable.js';
 import type { AppsRuntime } from '../apps-runtime.js';
@@ -273,17 +273,19 @@ export function createPreviewCommands(deps: PreviewCommandDeps) {
 						digest: facts.digest,
 						at: kit.callNow(context),
 					};
-					const path = `/${ARTIFACT_BASELINE_TABLE}/${encodeURIComponent(id)}`;
 					// A preview whose baseline was not kept is ended, whether the store refused the write or threw.
-					const written = await deps.store
-						.batch([
-							{ method: 'DELETE', path },
-							{ method: 'PUT', path, body: baseline },
-						])
-						.then(
-							({ summary }) => summary.failed === 0,
-							() => false
-						);
+					const written = await runBatch(deps.store, [
+						{ op: 'remove', table: ARTIFACT_BASELINE_TABLE, id },
+						{
+							op: 'put',
+							table: ARTIFACT_BASELINE_TABLE,
+							id,
+							data: baseline as unknown as Record<string, unknown>,
+						},
+					]).then(
+						({ summary }) => summary.failed === 0,
+						() => false
+					);
 					if (!written) {
 						open.end(row.id);
 						throw new Error(`The store could not record the baseline of '${row.id}'`);

@@ -16,7 +16,7 @@ import {
 import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
-import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 import { IDBFactory, IDBObjectStore, IDBTransaction } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -652,14 +652,16 @@ describe("a person's pending write (the step 1 review's I1)", () => {
 		const quiet = personalWrites(personal, store, registry, () => BEA);
 		for (const id of ['loam.scope', 'loam.persona'])
 			registry.register(id, { get: () => ({}), set: () => {} });
-		const batch = vi.spyOn(store, 'batch');
+		const batch = vi.spyOn(store, 'batchTyped');
 		const update = vi.spyOn(store, 'update');
 		registry.set('loam.scope', { project: 'prj_bea' });
 		quiet(() => registry.set('loam.persona', { name: 'dropped' }));
 		expect(await registry.flush()).toEqual({ failed: [] });
 		expect(batch).toHaveBeenCalledTimes(1);
 		expect(
-			batch.mock.calls[0]?.[0].map((operation) => (operation.body as { id: string }).id)
+			batch.mock.calls[0]?.[0].map((operation) =>
+				operation.op === 'create' ? (operation.data as { id: string }).id : undefined
+			)
 		).toEqual([personalRecordId('loam.scope', BEA)]);
 		expect(update).not.toHaveBeenCalled();
 		expect((await store.list<{ id: string }>('settings')).data.map((row) => row.id)).toEqual([
@@ -685,6 +687,39 @@ describe("a person's pending write (the step 1 review's I1)", () => {
 		// Each rolled-back result names the failed operation by its index in this batch, not the store's.
 		expect(result.results[0]?.error).toMatch(/operation 2 failed/);
 		expect(result.results[1]?.error).toMatch(/operation 2 failed/);
+	});
+
+	it('handles typed runBatch calls with the same per-person keying, quiet drops and rollback indices', async () => {
+		const store = new MemoryAdapter();
+		const personal = personalStore(store, () => BEA);
+		const registry = new ViewStateRegistry({ adapter: personal });
+		const quiet = personalWrites(personal, store, registry, () => BEA);
+		for (const id of ['loam.scope', 'loam.persona', 'loam.apps'])
+			registry.register(id, { get: () => ({}), set: () => {} });
+		quiet(() => registry.set('loam.persona', { name: 'dropped' }));
+
+		const written = await runBatch(personal, [
+			{ op: 'create', table: 'settings', data: { id: 'loam.persona', value: { name: 'dropped' } } },
+			{
+				op: 'create',
+				table: 'settings',
+				data: { id: 'loam.scope', value: { project: 'prj_bea' } },
+			},
+		]);
+		expect(written.summary).toEqual({ total: 2, success: 2, failed: 0 });
+		expect((await store.list<{ id: string }>('settings')).data.map((row) => row.id)).toEqual([
+			personalRecordId('loam.scope', BEA),
+		]);
+
+		const failed = await runBatch(personal, [
+			{ op: 'create', table: 'settings', data: { id: 'loam.persona' } },
+			{ op: 'create', table: 'settings', data: { id: 'loam.apps' } },
+			{ op: 'create', table: '', data: { id: 'loam.scope' } },
+		]);
+		expect(failed.summary).toEqual({ total: 3, success: 0, failed: 3 });
+		expect(failed.results.map((entry) => entry.status)).toEqual([424, 424, 400]);
+		expect(failed.results[0]?.error).toMatch(/operation 2 failed/);
+		expect(failed.results[1]?.error).toMatch(/operation 2 failed/);
 	});
 
 	it('requests and commits a pagehide flush over IndexedDB before any IndexedDB event (#660)', async () => {

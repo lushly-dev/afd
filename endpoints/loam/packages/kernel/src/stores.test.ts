@@ -444,6 +444,12 @@ describe('P2-E10: the workspace store across boots', () => {
 				}
 				return inner.batch(operations as never);
 			},
+			batchTyped: (operations: Parameters<MemoryAdapter['batchTyped']>[0]) => {
+				if (!during && kernel && operations[0]?.table === 'workspace-app') {
+					during = kernel.call('workspace-app-set', { instance: 'solo', title: 'Alone' });
+				}
+				return inner.batchTyped(operations);
+			},
 		}) as MemoryAdapter;
 		const journal = new MemoryJournalSink();
 		kernel = await createKernel({
