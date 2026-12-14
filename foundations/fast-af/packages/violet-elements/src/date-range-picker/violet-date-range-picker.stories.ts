@@ -34,11 +34,11 @@ const meta: Meta<VioletDateRangePicker> = {
     required: false,
     invalid: false,
     disabled: false,
-    size: "natural",
+    density: "natural",
     errorText: "",
   },
   argTypes: {
-    size: { control: "radio", options: ["compact", "natural", "comfortable"] },
+    density: { control: "radio", options: ["compact", "natural", "comfortable"] },
   },
   render: (args) => {
     const label = args.label ? `label="${args.label}"` : "";
@@ -49,14 +49,14 @@ const meta: Meta<VioletDateRangePicker> = {
     const min = args.min ? `min="${args.min}"` : "";
     const max = args.max ? `max="${args.max}"` : "";
     const locale = args.locale ? `locale="${args.locale}"` : "";
-    const size = args.size ? `size="${args.size}"` : "";
+    const density = args.density ? `density="${args.density}"` : "";
     const required = args.required ? "required" : "";
     const invalid = args.invalid ? "invalid" : "";
     const disabled = args.disabled ? "disabled" : "";
 
     return `
             <div style="min-block-size: 22rem; max-inline-size: 24rem;">
-                <violet-date-range-picker ${label} ${supporting} ${error} ${start} ${end} ${min} ${max} ${locale} ${size} ${required} ${invalid} ${disabled}></violet-date-range-picker>
+                <violet-date-range-picker ${label} ${supporting} ${error} ${start} ${end} ${min} ${max} ${locale} ${density} ${required} ${invalid} ${disabled}></violet-date-range-picker>
             </div>
         `;
   },
@@ -83,19 +83,19 @@ export const Empty: Story = {
 
 export const Compact: Story = {
   args: {
-    size: "compact",
+    density: "compact",
   },
 };
 
 export const Natural: Story = {
   args: {
-    size: "natural",
+    density: "natural",
   },
 };
 
 export const Comfortable: Story = {
   args: {
-    size: "comfortable",
+    density: "comfortable",
   },
 };
 

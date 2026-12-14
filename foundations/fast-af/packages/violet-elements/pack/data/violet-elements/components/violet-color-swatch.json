@@ -58,25 +58,22 @@
 			},
 			{
 				"basis": "observed",
-				"default": "natural",
+				"default": "md",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
-				"type": "\"compact\" | \"natural\" | \"comfortable\"",
+				"type": "\"sm\" | \"md\" | \"lg\"",
 				"values": [
 					{
 						"basis": "declared",
-						"value": "compact"
+						"value": "sm"
 					},
 					{
 						"basis": "observed",
-						"value": "natural"
+						"value": "md"
 					},
 					{
 						"basis": "observed",
-						"value": "comfortable"
+						"value": "lg"
 					}
 				]
 			},
@@ -106,12 +103,12 @@
 		{
 			"basis": "observed",
 			"from": "components-color-swatch--overview",
-			"html": "<div style=\"display:flex;align-items:center;gap:12px;\">\n                <violet-color-swatch label=\"Selected color #146ba0\" shape=\"square\" size=\"natural\" value=\"#146ba0\"></violet-color-swatch>\n                <span style=\"font: 500 14px/20px var(--violet-font-family-body);\">#146ba0</span>\n            </div>"
+			"html": "<div style=\"display:flex;align-items:center;gap:12px;\">\n                <violet-color-swatch label=\"Selected color #146ba0\" shape=\"square\" size=\"md\" value=\"#146ba0\"></violet-color-swatch>\n                <span style=\"font: 500 14px/20px var(--violet-font-family-body);\">#146ba0</span>\n            </div>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-color-swatch--shapes",
-			"html": "<div style=\"display:flex;gap:16px;align-items:center;\">\n            <violet-color-swatch label=\"Mint ink swatch\" shape=\"square\" size=\"comfortable\" value=\"#2c5e4b\"></violet-color-swatch>\n            <violet-color-swatch label=\"Red ink swatch\" shape=\"circle\" size=\"comfortable\" value=\"#c42a1a\"></violet-color-swatch>\n            <violet-color-swatch label=\"Blue ink swatch\" shape=\"circle\" size=\"comfortable\" value=\"#146ba0\"></violet-color-swatch>\n        </div>"
+			"html": "<div style=\"display:flex;gap:16px;align-items:center;\">\n            <violet-color-swatch label=\"Mint ink swatch\" shape=\"square\" size=\"lg\" value=\"#2c5e4b\"></violet-color-swatch>\n            <violet-color-swatch label=\"Red ink swatch\" shape=\"circle\" size=\"lg\" value=\"#c42a1a\"></violet-color-swatch>\n            <violet-color-swatch label=\"Blue ink swatch\" shape=\"circle\" size=\"lg\" value=\"#146ba0\"></violet-color-swatch>\n        </div>"
 		}
 	],
 	"format": 2,
@@ -130,7 +127,7 @@
 		"taxonomy.decorative",
 		"taxonomy.label",
 		"taxonomy.shape",
-		"taxonomy.size",
+		"taxonomy.size.violet-badge",
 		"taxonomy.value",
 		"theme.install"
 	],

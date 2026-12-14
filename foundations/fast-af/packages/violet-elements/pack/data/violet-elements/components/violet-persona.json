@@ -51,9 +51,6 @@
 				"default": "sm",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"xs\" | \"sm\" | \"md\" | \"lg\" | \"xl\"",
 				"values": [
 					{
@@ -148,7 +145,7 @@
 		"taxonomy.decorative",
 		"taxonomy.initials",
 		"taxonomy.label",
-		"taxonomy.size",
+		"taxonomy.size.violet-badge",
 		"taxonomy.src.violet-message-media",
 		"theme.install"
 	],

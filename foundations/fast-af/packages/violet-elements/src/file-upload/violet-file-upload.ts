@@ -2,6 +2,7 @@ import {
   attr,
   css,
   FASTElement,
+  type FASTElementExtension,
   html,
   Observable,
   observable,
@@ -14,11 +15,19 @@ import { installFormDisabled } from "../foundations/violet-form-disabled";
 import { registerSystemAttachIcon } from "../icon/generated/icons/system-attach";
 import { registerSystemDismissIcon } from "../icon/generated/icons/system-dismiss";
 import { registerSystemDocumentIcon } from "../icon/generated/icons/system-document";
+import {
+  controlDensityExtensions,
+  installControlDensity,
+  type VioletControlDensity,
+  violetControlDensityStyles,
+} from "../shared/control-density";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletFileUploadAppearance = "button" | "dropzone";
-export type VioletFileUploadSize = "compact" | "natural" | "comfortable";
+export type VioletFileUploadDensity = VioletControlDensity;
+/** @deprecated Use `VioletFileUploadDensity` instead. */
+export type VioletFileUploadSize = VioletControlDensity;
 
 type VioletFileListItem = {
   readonly file: File;
@@ -29,13 +38,10 @@ type VioletFileListItem = {
 
 const styles = css`
     ${violetFieldTokenDefaults}
+    ${violetControlDensityStyles}
 
     :host {
         display: grid;
-        --violet-target-size: var(--_target-size-natural);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
         --_upload-surface: var(--_field-background);
         --_upload-surface-hover: color-mix(in srgb, var(--_field-background) 76%, var(--_surface-subtle));
         --_upload-surface-active: color-mix(in srgb, var(--_focus-ring) 10%, var(--_field-background));
@@ -53,21 +59,6 @@ const styles = css`
         --_upload-summary-size: var(--_control-caption-size);
         --_upload-icon-size: max(1rem, calc(var(--_target-size) * 0.4));
         color: var(--violet-color-text-primary, #181b1a);
-    }
-
-    :host([size="compact"]) {
-        --violet-target-size: var(--_target-size-compact);
-        --violet-control-label-size: var(--_type-label-size-compact);
-        --violet-control-body-size: var(--_type-body-size-compact);
-        --violet-control-caption-size: var(--_type-caption-size-compact);
-    }
-
-    :host([size="natural"]) {
-        --violet-target-size: var(--_target-size-natural);
-    }
-
-    :host([size="comfortable"]) {
-        --violet-target-size: var(--_target-size-comfortable);
     }
 
     .field {
@@ -536,6 +527,8 @@ let violetFileUploadCount = 0;
  * Native-first file selection control with optional dropzone presentation.
  *
  * @summary Form-associated file upload primitive that keeps the native file input as the source of truth while adding Violet trigger, drag-and-drop, selection list, and validation UI.
+ * @attr {"compact" | "natural" | "comfortable"} [density="natural"] - Presentation density for the file upload control.
+ * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when the selected files change. Detail: `{ files }`.
  * @fires change - Emitted when the selected files are committed. Detail: `{ files }`.
  * @fires remove - Emitted when a selected file is removed, before `input` and `change`. Detail: `{ file, index }`.
@@ -569,6 +562,15 @@ export class VioletFileUpload extends FASTElement {
   declare public supportingText: string;
   declare public errorText: string;
   declare public appearance: VioletFileUploadAppearance;
+  /**
+   * Presentation density for the file upload control.
+   * @default "natural"
+   */
+  declare public density: VioletFileUploadDensity;
+  /**
+   * Deprecated alias for `density`.
+   * @deprecated Use `density` instead.
+   */
   declare public size: VioletFileUploadSize;
   declare public accept: string;
   declare public name: string;
@@ -613,7 +615,6 @@ export class VioletFileUpload extends FASTElement {
     this.files = [];
     this.customValidationMessage = "";
     this.appearance = "button";
-    this.size = "natural";
     this.accept = "";
     this.name = "";
     this.disabled = false;
@@ -1224,7 +1225,7 @@ attr(VioletFileUpload.prototype, "label");
 attr({ attribute: "supporting-text" })(VioletFileUpload.prototype, "supportingText");
 attr({ attribute: "error-text" })(VioletFileUpload.prototype, "errorText");
 attr(VioletFileUpload.prototype, "appearance");
-attr(VioletFileUpload.prototype, "size");
+installControlDensity(VioletFileUpload.prototype);
 attr(VioletFileUpload.prototype, "accept");
 attr(VioletFileUpload.prototype, "name");
 attr({ mode: "boolean" })(VioletFileUpload.prototype, "disabled");
@@ -1244,3 +1245,6 @@ export const violetFileUploadDefinition = {
   template,
   styles,
 } satisfies PartialFASTElementDefinition;
+
+/** The FAST extensions `<violet-file-upload>` is defined with. */
+export const violetFileUploadExtensions: FASTElementExtension[] = controlDensityExtensions;

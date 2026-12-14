@@ -410,4 +410,21 @@ describe("violet-file-upload", () => {
       expect(events).not.toHaveBeenCalled();
     });
   });
+
+  it("inherits ambient --violet-target-size from an ancestor until density or legacy size is set", async () => {
+    const upload = await renderUpload();
+    const wrapper = document.createElement("div");
+    wrapper.style.setProperty("--violet-target-size", "28px");
+    upload.parentElement?.replaceChild(wrapper, upload);
+    wrapper.append(upload);
+    await nextFrame();
+
+    const field = upload.shadowRoot?.querySelector<HTMLElement>(".field");
+    expect(field).not.toBeNull();
+    expect(getComputedStyle(field!).getPropertyValue("--_target-size").trim()).toBe("28px");
+
+    upload.density = "compact";
+    await nextFrame();
+    expect(getComputedStyle(field!).getPropertyValue("--_target-size").trim()).toBe("24px");
+  });
 });

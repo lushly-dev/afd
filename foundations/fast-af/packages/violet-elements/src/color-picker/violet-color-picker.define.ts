@@ -2,7 +2,11 @@ import { defineVioletColorSwatch } from "../color-swatch/violet-color-swatch.def
 import { registerSystemChevronRightIcon } from "../icon/generated/icons/system-chevron-right";
 import { defineVioletIcon } from "../icon/violet-icon.define";
 import { defineVioletElement } from "../shared/define-element";
-import { VioletColorPicker, violetColorPickerDefinition } from "./violet-color-picker";
+import {
+  VioletColorPicker,
+  violetColorPickerDefinition,
+  violetColorPickerExtensions,
+} from "./violet-color-picker";
 
 /**
  * Defines `<violet-color-picker>` in `registry`, after the elements it uses.
@@ -16,7 +20,12 @@ export async function defineVioletColorPicker(
   await defineVioletColorSwatch(registry);
   await defineVioletIcon(registry);
   registerSystemChevronRightIcon();
-  await defineVioletElement(VioletColorPicker, violetColorPickerDefinition, registry);
+  await defineVioletElement(
+    VioletColorPicker,
+    violetColorPickerDefinition,
+    registry,
+    violetColorPickerExtensions,
+  );
 }
 
 await defineVioletColorPicker();

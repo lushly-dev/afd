@@ -2,7 +2,11 @@ import { defineVioletButton } from "../button/violet-button.define";
 import { defineVioletIcon } from "../icon/violet-icon.define";
 import { defineVioletIconButton } from "../icon-button/violet-icon-button.define";
 import { defineVioletElement } from "../shared/define-element";
-import { VioletFileUpload, violetFileUploadDefinition } from "./violet-file-upload";
+import {
+  VioletFileUpload,
+  violetFileUploadDefinition,
+  violetFileUploadExtensions,
+} from "./violet-file-upload";
 
 /**
  * Defines `<violet-file-upload>` in `registry`, after the elements it uses.
@@ -16,7 +20,12 @@ export async function defineVioletFileUpload(
   await defineVioletButton(registry);
   await defineVioletIconButton(registry);
   await defineVioletIcon(registry);
-  await defineVioletElement(VioletFileUpload, violetFileUploadDefinition, registry);
+  await defineVioletElement(
+    VioletFileUpload,
+    violetFileUploadDefinition,
+    registry,
+    violetFileUploadExtensions,
+  );
 }
 
 await defineVioletFileUpload();

@@ -7,7 +7,7 @@ import type { VioletFileUpload } from "./violet-file-upload";
 
 type VioletFileUploadStoryArgs = {
   appearance: "button" | "dropzone";
-  size: "compact" | "natural" | "comfortable";
+  density: "compact" | "natural" | "comfortable";
   multiple: boolean;
   disabled: boolean;
   required: boolean;
@@ -29,7 +29,7 @@ function renderUpload(args: VioletFileUploadStoryArgs, presetFiles: File[] = [])
   upload.name = "field-maps";
   upload.accept = ".pdf,.jpg,.jpeg,.png";
   upload.appearance = args.appearance;
-  upload.size = args.size;
+  upload.density = args.density;
   upload.multiple = args.multiple;
   upload.disabled = args.disabled;
   upload.required = args.required;
@@ -61,7 +61,7 @@ const meta = {
       control: "radio",
       options: ["button", "dropzone"],
     },
-    size: {
+    density: {
       control: "radio",
       options: ["compact", "natural", "comfortable"],
     },
@@ -79,7 +79,7 @@ type Story = StoryObj<VioletFileUploadStoryArgs>;
 export const Overview: Story = {
   args: {
     appearance: "button",
-    size: "natural",
+    density: "natural",
     multiple: false,
     disabled: false,
     required: false,
@@ -112,7 +112,7 @@ export const Overview: Story = {
 export const Dropzone: Story = {
   args: {
     appearance: "dropzone",
-    size: "natural",
+    density: "natural",
     multiple: true,
     disabled: false,
     required: false,
@@ -122,7 +122,7 @@ export const Dropzone: Story = {
 export const WithFiles: Story = {
   args: {
     appearance: "button",
-    size: "natural",
+    density: "natural",
     multiple: true,
     disabled: false,
     required: false,
@@ -137,7 +137,7 @@ export const WithFiles: Story = {
 export const Validation: Story = {
   args: {
     appearance: "dropzone",
-    size: "natural",
+    density: "natural",
     multiple: true,
     disabled: false,
     required: false,
@@ -170,7 +170,7 @@ export const Validation: Story = {
 export const Invalid: Story = {
   args: {
     appearance: "dropzone",
-    size: "natural",
+    density: "natural",
     multiple: true,
     disabled: false,
     required: false,
@@ -191,7 +191,7 @@ export const Invalid: Story = {
 export const Disabled: Story = {
   args: {
     appearance: "button",
-    size: "natural",
+    density: "natural",
     multiple: false,
     disabled: true,
     required: false,
@@ -201,7 +201,7 @@ export const Disabled: Story = {
 export const RemoveInteraction: Story = {
   args: {
     appearance: "button",
-    size: "natural",
+    density: "natural",
     multiple: true,
     disabled: false,
     required: false,
@@ -232,7 +232,13 @@ export const RemoveInteraction: Story = {
 };
 
 export const State: Story = {
-  args: { appearance: "button", size: "natural", multiple: true, disabled: false, required: false },
+  args: {
+    appearance: "button",
+    density: "natural",
+    multiple: true,
+    disabled: false,
+    required: false,
+  },
   render: (args) =>
     renderUpload(args, [
       createFile("field-map.pdf", "application/pdf", "field-map", 800),

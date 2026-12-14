@@ -17,6 +17,31 @@
 	"api": {
 		"attributes": [
 			{
+				"basis": "declared",
+				"default": "natural",
+				"description": "Presentation density for the time field.",
+				"name": "density",
+				"property": "density",
+				"rules": [
+					"taxonomy.density"
+				],
+				"type": "\"compact\" | \"natural\" | \"comfortable\"",
+				"values": [
+					{
+						"basis": "declared",
+						"value": "compact"
+					},
+					{
+						"basis": "observed",
+						"value": "natural"
+					},
+					{
+						"basis": "declared",
+						"value": "comfortable"
+					}
+				]
+			},
+			{
 				"basis": "observed",
 				"default": false,
 				"name": "disabled",
@@ -98,13 +123,10 @@
 				"type": "boolean"
 			},
 			{
-				"basis": "declared",
-				"default": "natural",
+				"basis": "observed",
+				"description": "Deprecated alias for `density`.",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"compact\" | \"natural\" | \"comfortable\"",
 				"values": [
 					{
@@ -156,28 +178,8 @@
 		"cssProperties": [
 			{
 				"basis": "declared",
-				"default": "var(--_type-body-size-compact)",
-				"name": "--violet-control-body-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_type-caption-size-compact)",
-				"name": "--violet-control-caption-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_type-label-size-compact)",
-				"name": "--violet-control-label-size"
-			},
-			{
-				"basis": "declared",
 				"default": "max(0.9rem, calc(var(--_target-size) * 0.33))",
 				"name": "--violet-icon-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_target-size-compact)",
-				"name": "--violet-target-size"
 			}
 		],
 		"events": [
@@ -202,17 +204,17 @@
 		{
 			"basis": "observed",
 			"from": "components-time-picker--disabled",
-			"html": "<form style=\"max-inline-size: 20rem;\">\n                <violet-time-picker disabled error-text label=\"Start time\" max=\"21:00\" min=\"06:00\" name=\"start-time\" size=\"natural\" step=\"60\" supporting-text=\"This schedule is inherited from the greenhouse template.\" value=\"09:30\"></violet-time-picker>\n            </form>"
+			"html": "<form style=\"max-inline-size: 20rem;\">\n                <violet-time-picker density=\"natural\" disabled error-text label=\"Start time\" max=\"21:00\" min=\"06:00\" name=\"start-time\" step=\"60\" supporting-text=\"This schedule is inherited from the greenhouse template.\" value=\"09:30\"></violet-time-picker>\n            </form>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-time-picker--invalid",
-			"html": "<form style=\"max-inline-size: 20rem;\">\n                <violet-time-picker error-text=\"Please choose a time.\" invalid label=\"Start time\" max=\"21:00\" min=\"06:00\" name=\"start-time\" required size=\"natural\" step=\"60\" supporting-text=\"Choose when this automation should begin each day.\" value></violet-time-picker>\n            </form>"
+			"html": "<form style=\"max-inline-size: 20rem;\">\n                <violet-time-picker density=\"natural\" error-text=\"Please choose a time.\" invalid label=\"Start time\" max=\"21:00\" min=\"06:00\" name=\"start-time\" required step=\"60\" supporting-text=\"Choose when this automation should begin each day.\" value></violet-time-picker>\n            </form>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-time-picker--overview",
-			"html": "<form style=\"max-inline-size: 20rem;\">\n                <violet-time-picker error-text label=\"Start time\" max=\"21:00\" min=\"06:00\" name=\"start-time\" size=\"natural\" step=\"60\" supporting-text=\"Choose when this automation should begin each day.\" value=\"09:30\"></violet-time-picker>\n            </form>"
+			"html": "<form style=\"max-inline-size: 20rem;\">\n                <violet-time-picker density=\"natural\" error-text label=\"Start time\" max=\"21:00\" min=\"06:00\" name=\"start-time\" step=\"60\" supporting-text=\"Choose when this automation should begin each day.\" value=\"09:30\"></violet-time-picker>\n            </form>"
 		}
 	],
 	"format": 2,
@@ -222,7 +224,7 @@
 		},
 		{
 			"kind": "unobserved",
-			"name": "size",
+			"name": "density",
 			"section": "attributes"
 		}
 	],
@@ -237,6 +239,7 @@
 		"form.invalid",
 		"form.participation",
 		"import.root",
+		"taxonomy.density",
 		"taxonomy.disabled",
 		"taxonomy.error-text",
 		"taxonomy.error-text.not-for",
@@ -246,7 +249,7 @@
 		"taxonomy.min",
 		"taxonomy.name",
 		"taxonomy.required",
-		"taxonomy.size",
+		"taxonomy.size.violet-color-picker",
 		"taxonomy.step",
 		"taxonomy.supporting-text",
 		"taxonomy.value",

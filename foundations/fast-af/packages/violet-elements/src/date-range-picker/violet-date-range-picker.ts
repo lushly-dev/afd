@@ -2,6 +2,7 @@ import {
   attr,
   css,
   FASTElement,
+  type FASTElementExtension,
   html,
   observable,
   type PartialFASTElementDefinition,
@@ -17,40 +18,28 @@ import {
   observeEnclosingDialog,
   showManualPopover,
 } from "../foundations/violet-popover-layer";
+import {
+  controlDensityExtensions,
+  installControlDensity,
+  type VioletControlDensity,
+  violetControlDensityStyles,
+} from "../shared/control-density";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
-export type VioletDateRangePickerSize = "compact" | "natural" | "comfortable";
+export type VioletDateRangePickerDensity = VioletControlDensity;
+/** @deprecated Use `VioletDateRangePickerDensity` instead. */
+export type VioletDateRangePickerSize = VioletControlDensity;
 
 let violetDateRangePickerCount = 0;
 
 const styles = css`
     ${violetFieldTokenDefaults}
+    ${violetControlDensityStyles}
 
     :host {
         position: relative;
         display: grid;
-    }
-
-    :host([size="compact"]) {
-        --violet-target-size: var(--_target-size-compact);
-        --violet-control-label-size: var(--_type-label-size-compact);
-        --violet-control-body-size: var(--_type-body-size-compact);
-        --violet-control-caption-size: var(--_type-caption-size-compact);
-    }
-
-    :host([size="natural"]) {
-        --violet-target-size: var(--_target-size-natural);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
-    }
-
-    :host([size="comfortable"]) {
-        --violet-target-size: var(--_target-size-comfortable);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
     }
 
     .field {
@@ -271,6 +260,8 @@ const template = html<VioletDateRangePicker>`
  * Shared-calendar date range picker.
  *
  * @summary Violet range picker for selecting a start and end date from one calendar surface.
+ * @attr {"compact" | "natural" | "comfortable"} [density="natural"] - Presentation density for the date range field.
+ * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when a person's pick changes the partial or complete range. Detail: `{ start, end }`, an empty date as `""`.
  * @fires change - Emitted with `input`, with the same detail.
  * @fires open-change - Emitted when the calendar popup opens or closes.
@@ -291,6 +282,15 @@ export class VioletDateRangePicker extends FASTElement {
   declare public required: boolean;
   declare public disabled: boolean;
   declare public invalid: boolean;
+  /**
+   * Presentation density for the date range field.
+   * @default "natural"
+   */
+  declare public density: VioletDateRangePickerDensity;
+  /**
+   * Deprecated alias for `density`.
+   * @deprecated Use `density` instead.
+   */
   declare public size: VioletDateRangePickerSize;
 
   #stopDialogObserver: (() => void) | null = null;
@@ -333,7 +333,6 @@ export class VioletDateRangePicker extends FASTElement {
     this.required = false;
     this.disabled = false;
     this.invalid = false;
-    this.size = "natural";
 
     violetDateRangePickerCount += 1;
     this.triggerId = `violet-date-range-picker-trigger-${violetDateRangePickerCount}`;
@@ -590,7 +589,7 @@ attr(VioletDateRangePicker.prototype, "locale");
 attr({ mode: "boolean" })(VioletDateRangePicker.prototype, "required");
 attr({ mode: "boolean" })(VioletDateRangePicker.prototype, "disabled");
 attr({ mode: "boolean" })(VioletDateRangePicker.prototype, "invalid");
-attr(VioletDateRangePicker.prototype, "size");
+installControlDensity(VioletDateRangePicker.prototype);
 
 /** The FAST definition of `<violet-date-range-picker>`; `defineVioletDateRangePicker` in `./violet-date-range-picker.define` registers it. */
 export const violetDateRangePickerDefinition = {
@@ -601,3 +600,6 @@ export const violetDateRangePickerDefinition = {
     delegatesFocus: true,
   },
 } satisfies PartialFASTElementDefinition;
+
+/** The FAST extensions `<violet-date-range-picker>` is defined with. */
+export const violetDateRangePickerExtensions: FASTElementExtension[] = controlDensityExtensions;

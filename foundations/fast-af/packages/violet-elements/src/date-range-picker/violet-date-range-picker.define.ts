@@ -2,7 +2,11 @@ import { defineVioletCalendar } from "../calendar/violet-calendar.define";
 import { registerSystemCalendarIcon } from "../icon/generated/icons/system-calendar";
 import { defineVioletIcon } from "../icon/violet-icon.define";
 import { defineVioletElement } from "../shared/define-element";
-import { VioletDateRangePicker, violetDateRangePickerDefinition } from "./violet-date-range-picker";
+import {
+  VioletDateRangePicker,
+  violetDateRangePickerDefinition,
+  violetDateRangePickerExtensions,
+} from "./violet-date-range-picker";
 
 /**
  * Defines `<violet-date-range-picker>` in `registry`, after the elements it uses.
@@ -16,7 +20,12 @@ export async function defineVioletDateRangePicker(
   await defineVioletCalendar(registry);
   await defineVioletIcon(registry);
   registerSystemCalendarIcon();
-  await defineVioletElement(VioletDateRangePicker, violetDateRangePickerDefinition, registry);
+  await defineVioletElement(
+    VioletDateRangePicker,
+    violetDateRangePickerDefinition,
+    registry,
+    violetDateRangePickerExtensions,
+  );
 }
 
 await defineVioletDateRangePicker();

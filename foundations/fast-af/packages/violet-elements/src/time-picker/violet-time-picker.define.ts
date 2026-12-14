@@ -1,7 +1,11 @@
 import { registerSystemClockIcon } from "../icon/generated/icons/system-clock";
 import { defineVioletIcon } from "../icon/violet-icon.define";
 import { defineVioletElement } from "../shared/define-element";
-import { VioletTimePicker, violetTimePickerDefinition } from "./violet-time-picker";
+import {
+  VioletTimePicker,
+  violetTimePickerDefinition,
+  violetTimePickerExtensions,
+} from "./violet-time-picker";
 
 /**
  * Defines `<violet-time-picker>` in `registry`, after the elements it uses.
@@ -14,7 +18,12 @@ export async function defineVioletTimePicker(
 ): Promise<void> {
   await defineVioletIcon(registry);
   registerSystemClockIcon();
-  await defineVioletElement(VioletTimePicker, violetTimePickerDefinition, registry);
+  await defineVioletElement(
+    VioletTimePicker,
+    violetTimePickerDefinition,
+    registry,
+    violetTimePickerExtensions,
+  );
 }
 
 await defineVioletTimePicker();

@@ -2,6 +2,7 @@ import {
   attr,
   css,
   FASTElement,
+  type FASTElementExtension,
   html,
   observable,
   type PartialFASTElementDefinition,
@@ -9,7 +10,14 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 
+import type { VioletColorSwatchSize } from "../color-swatch/violet-color-swatch";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import {
+  controlDensityExtensions,
+  installControlDensity,
+  type VioletControlDensity,
+  violetControlDensityStyles,
+} from "../shared/control-density";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
@@ -21,7 +29,9 @@ import {
   saturationGradient,
 } from "./violet-color-utils";
 
-export type VioletColorPickerSize = "compact" | "natural" | "comfortable";
+export type VioletColorPickerDensity = VioletControlDensity;
+/** @deprecated Use `VioletColorPickerDensity` instead. */
+export type VioletColorPickerSize = VioletControlDensity;
 
 // AFD Refined palette defaults (D159): fixed component defaults, not theme tokens.
 const DEFAULT_COLOR = "#146ba0";
@@ -40,31 +50,11 @@ let violetColorPickerCount = 0;
 
 const styles = css`
     ${violetFieldTokenDefaults}
+    ${violetControlDensityStyles}
 
     :host {
         position: relative;
         display: grid;
-    }
-
-    :host([size="compact"]) {
-        --violet-target-size: var(--_target-size-compact);
-        --violet-control-label-size: var(--_type-label-size-compact);
-        --violet-control-body-size: var(--_type-body-size-compact);
-        --violet-control-caption-size: var(--_type-caption-size-compact);
-    }
-
-    :host([size="natural"]) {
-        --violet-target-size: var(--_target-size-natural);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
-    }
-
-    :host([size="comfortable"]) {
-        --violet-target-size: var(--_target-size-comfortable);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
     }
 
     .field {
@@ -469,7 +459,7 @@ const template = html<VioletColorPicker>`
                 @toggle="${(x, c) => x.handleToggle(c.event as ToggleEvent)}"
             >
                 <div class="panel-header" part="panel-header">
-                    <violet-color-swatch value="${(x) => x.currentSelectedColor}" size="comfortable" decorative></violet-color-swatch>
+                    <violet-color-swatch value="${(x) => x.currentSelectedColor}" size="lg" decorative></violet-color-swatch>
                     <div class="preview-copy">
                         <div class="panel-title">${(x) => x.panelTitleText}</div>
                     </div>
@@ -589,6 +579,8 @@ const template = html<VioletColorPicker>`
  * Violet color picker built from a swatch trigger, textual value, and standard channel controls.
  *
  * @summary Token-driven color picker with a popover editor, hex value entry, and HSL channel sliders.
+ * @attr {"compact" | "natural" | "comfortable"} [density="natural"] - Presentation density for the color picker control.
+ * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when the selected color changes.
  * @fires change - Emitted when a committed color differs, ignoring case, from the last committed or author-set value.
  * @slot presets - Optional additional preset content rendered under the built-in swatches.
@@ -637,6 +629,15 @@ export class VioletColorPicker extends FASTElement {
   declare public disabled: boolean;
   declare public required: boolean;
   declare public invalid: boolean;
+  /**
+   * Presentation density for the color picker control.
+   * @default "natural"
+   */
+  declare public density: VioletColorPickerDensity;
+  /**
+   * Deprecated alias for `density`.
+   * @deprecated Use `density` instead.
+   */
   declare public size: VioletColorPickerSize;
 
   /**
@@ -676,7 +677,6 @@ export class VioletColorPicker extends FASTElement {
     this.disabled = false;
     this.required = false;
     this.invalid = false;
-    this.size = "natural";
 
     this.syncFromColor(this.value);
   }
@@ -825,8 +825,14 @@ export class VioletColorPicker extends FASTElement {
     return !this.effectiveDisabled && this.invalid;
   }
 
-  public get swatchSize(): "compact" | "natural" | "comfortable" {
-    return this.size;
+  public get swatchSize(): VioletColorSwatchSize {
+    if (this.density === "compact") {
+      return "sm";
+    }
+    if (this.density === "comfortable") {
+      return "lg";
+    }
+    return "md";
   }
 
   public get triggerValueClass(): string {
@@ -1179,7 +1185,7 @@ attr({ mode: "boolean" })(VioletColorPicker.prototype, "disabled");
 installFormDisabled(VioletColorPicker.prototype);
 attr({ mode: "boolean" })(VioletColorPicker.prototype, "required");
 attr({ mode: "boolean" })(VioletColorPicker.prototype, "invalid");
-attr(VioletColorPicker.prototype, "size");
+installControlDensity(VioletColorPicker.prototype);
 observable(VioletColorPicker.prototype, "open");
 observable(VioletColorPicker.prototype, "hue");
 observable(VioletColorPicker.prototype, "saturation");
@@ -1196,3 +1202,6 @@ export const violetColorPickerDefinition = {
     delegatesFocus: true,
   },
 } satisfies PartialFASTElementDefinition;
+
+/** The FAST extensions `<violet-color-picker>` is defined with. */
+export const violetColorPickerExtensions: FASTElementExtension[] = controlDensityExtensions;

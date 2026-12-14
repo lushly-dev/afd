@@ -30,6 +30,31 @@
 		"attributes": [
 			{
 				"basis": "observed",
+				"default": "natural",
+				"description": "Presentation density for the date field.",
+				"name": "density",
+				"property": "density",
+				"rules": [
+					"taxonomy.density"
+				],
+				"type": "\"compact\" | \"natural\" | \"comfortable\"",
+				"values": [
+					{
+						"basis": "observed",
+						"value": "compact"
+					},
+					{
+						"basis": "observed",
+						"value": "natural"
+					},
+					{
+						"basis": "observed",
+						"value": "comfortable"
+					}
+				]
+			},
+			{
+				"basis": "observed",
 				"default": false,
 				"name": "disabled",
 				"property": "disabled",
@@ -131,12 +156,9 @@
 			},
 			{
 				"basis": "observed",
-				"default": "natural",
+				"description": "Deprecated alias for `density`.",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"compact\" | \"natural\" | \"comfortable\"",
 				"values": [
 					{
@@ -188,28 +210,8 @@
 			},
 			{
 				"basis": "declared",
-				"default": "var(--_type-body-size-compact)",
-				"name": "--violet-control-body-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_type-caption-size-compact)",
-				"name": "--violet-control-caption-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_type-label-size-compact)",
-				"name": "--violet-control-label-size"
-			},
-			{
-				"basis": "declared",
 				"default": "max(0.9rem, calc(var(--_target-size) * 0.33))",
 				"name": "--violet-icon-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_target-size-compact)",
-				"name": "--violet-target-size"
 			}
 		],
 		"events": [
@@ -239,17 +241,17 @@
 		{
 			"basis": "observed",
 			"from": "components-date-picker--comfortable",
-			"html": "<form style=\"min-block-size: 20rem; max-inline-size: 20rem;\">\n                <violet-date-picker error-text label=\"Planting date\" locale=\"en-US\" max=\"2026-04-15\" min=\"2026-03-01\" name=\"planting-date\" size=\"comfortable\" supporting-text=\"Choose when this plan should begin.\" value=\"2026-03-23\"></violet-date-picker>\n            </form>"
+			"html": "<form style=\"min-block-size: 20rem; max-inline-size: 20rem;\">\n                <violet-date-picker density=\"comfortable\" error-text label=\"Planting date\" locale=\"en-US\" max=\"2026-04-15\" min=\"2026-03-01\" name=\"planting-date\" supporting-text=\"Choose when this plan should begin.\" value=\"2026-03-23\"></violet-date-picker>\n            </form>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-date-picker--compact",
-			"html": "<form style=\"min-block-size: 20rem; max-inline-size: 20rem;\">\n                <violet-date-picker error-text label=\"Planting date\" locale=\"en-US\" max=\"2026-04-15\" min=\"2026-03-01\" name=\"planting-date\" size=\"compact\" supporting-text=\"Choose when this plan should begin.\" value=\"2026-03-23\"></violet-date-picker>\n            </form>"
+			"html": "<form style=\"min-block-size: 20rem; max-inline-size: 20rem;\">\n                <violet-date-picker density=\"compact\" error-text label=\"Planting date\" locale=\"en-US\" max=\"2026-04-15\" min=\"2026-03-01\" name=\"planting-date\" supporting-text=\"Choose when this plan should begin.\" value=\"2026-03-23\"></violet-date-picker>\n            </form>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-date-picker--disabled",
-			"html": "<form style=\"min-block-size: 20rem; max-inline-size: 20rem;\">\n                <violet-date-picker disabled error-text label=\"Planting date\" locale=\"en-US\" max=\"2026-04-15\" min=\"2026-03-01\" name=\"planting-date\" size=\"natural\" supporting-text=\"Date editing is inherited from the parent plan.\" value=\"2026-03-23\"></violet-date-picker>\n            </form>"
+			"html": "<form style=\"min-block-size: 20rem; max-inline-size: 20rem;\">\n                <violet-date-picker density=\"natural\" disabled error-text label=\"Planting date\" locale=\"en-US\" max=\"2026-04-15\" min=\"2026-03-01\" name=\"planting-date\" supporting-text=\"Date editing is inherited from the parent plan.\" value=\"2026-03-23\"></violet-date-picker>\n            </form>"
 		}
 	],
 	"format": 2,
@@ -272,6 +274,7 @@
 		"form.participation",
 		"import.root",
 		"overlay.open-change",
+		"taxonomy.density",
 		"taxonomy.disabled",
 		"taxonomy.error-text",
 		"taxonomy.error-text.not-for",
@@ -283,7 +286,7 @@
 		"taxonomy.name",
 		"taxonomy.open",
 		"taxonomy.required",
-		"taxonomy.size",
+		"taxonomy.size.violet-color-picker",
 		"taxonomy.supporting-text",
 		"taxonomy.value",
 		"theme.install"

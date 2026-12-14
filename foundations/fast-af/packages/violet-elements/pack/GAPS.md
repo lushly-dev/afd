@@ -35,7 +35,7 @@ fails when it is not the report the records give.
 | `violet-chat-suggestions` | summary, usage, a11y-statement | - | - |
 | `violet-checkbox` | role | - | - |
 | `violet-collection-state` | role | - | - |
-| `violet-color-picker` | - | `size` | - |
+| `violet-color-picker` | - | `density` | - |
 | `violet-color-swatch` | usage, a11y-statement | - | - |
 | `violet-combobox` | - | `open-on-focus`, `value` | - |
 | `violet-conversation-thread` | summary, usage, a11y-statement, role | - | - |
@@ -52,7 +52,7 @@ fails when it is not the report the records give.
 | `violet-empty-state` | role | - | - |
 | `violet-error-notice` | role | - | - |
 | `violet-file-explorer` | usage, a11y-statement, role, example | `load-error` | - |
-| `violet-file-upload` | - | `required`, `size` | - |
+| `violet-file-upload` | - | `density`, `required` | - |
 | `violet-gantt` | usage, a11y-statement, role | `aria-label`, `locale` | - |
 | `violet-icon-button` | - | `type` | - |
 | `violet-icon` | role | - | - |
@@ -82,7 +82,7 @@ fails when it is not the report the records give.
 | `violet-text-field` | role | `autocomplete`, `inputmode`, `max`, `maxlength`, `min`, `minlength`, `pattern`, `step` | - |
 | `violet-text` | summary, usage, a11y-statement, role | - | - |
 | `violet-theme` | role | - | - |
-| `violet-time-picker` | role | `size` | - |
+| `violet-time-picker` | role | `density` | - |
 | `violet-toast` | role | `announcement`, `dismissible` | - |
 | `violet-tool-call-card` | role | `tool-call-id` | - |
 | `violet-tool-result-card` | role | - | - |

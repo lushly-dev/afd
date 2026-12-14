@@ -34,7 +34,7 @@ const meta: Meta<VioletDatePicker> = {
     required: false,
     invalid: false,
     disabled: false,
-    size: "natural",
+    density: "natural",
     errorText: "",
   },
   argTypes: {
@@ -46,7 +46,7 @@ const meta: Meta<VioletDatePicker> = {
     max: { control: "text" },
     locale: { control: "text" },
     name: { control: "text" },
-    size: { control: "radio", options: ["compact", "natural", "comfortable"] },
+    density: { control: "radio", options: ["compact", "natural", "comfortable"] },
     required: { control: "boolean" },
     invalid: { control: "boolean" },
     disabled: { control: "boolean" },
@@ -60,14 +60,14 @@ const meta: Meta<VioletDatePicker> = {
     const max = args.max ? `max="${args.max}"` : "";
     const locale = args.locale ? `locale="${args.locale}"` : "";
     const name = args.name ? `name="${args.name}"` : "";
-    const size = args.size ? `size="${args.size}"` : "";
+    const density = args.density ? `density="${args.density}"` : "";
     const required = args.required ? "required" : "";
     const invalid = args.invalid ? "invalid" : "";
     const disabled = args.disabled ? "disabled" : "";
 
     return `
             <form style="min-block-size: 20rem; max-inline-size: 20rem;">
-                <violet-date-picker ${label} ${supporting} ${error} ${value} ${min} ${max} ${locale} ${name} ${size} ${required} ${invalid} ${disabled}></violet-date-picker>
+                <violet-date-picker ${label} ${supporting} ${error} ${value} ${min} ${max} ${locale} ${name} ${density} ${required} ${invalid} ${disabled}></violet-date-picker>
             </form>
         `;
   },
@@ -100,19 +100,19 @@ export const Empty: Story = {
 
 export const Compact: Story = {
   args: {
-    size: "compact",
+    density: "compact",
   },
 };
 
 export const Natural: Story = {
   args: {
-    size: "natural",
+    density: "natural",
   },
 };
 
 export const Comfortable: Story = {
   args: {
-    size: "comfortable",
+    density: "comfortable",
   },
 };
 

@@ -10,7 +10,7 @@ import { normalizeHexColor } from "../color-picker/violet-color-utils";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletColorSwatchShape = "square" | "circle";
-export type VioletColorSwatchSize = "compact" | "natural" | "comfortable";
+export type VioletColorSwatchSize = "sm" | "md" | "lg";
 
 const styles = css`
     ${violetSurfaceTokenDefaults}
@@ -20,14 +20,17 @@ const styles = css`
         color: inherit;
     }
 
+    :host([size="sm"]),
     :host([size="compact"]) {
         --_swatch-size: 1rem;
     }
 
+    :host([size="md"]),
     :host([size="natural"]) {
         --_swatch-size: 1.25rem;
     }
 
+    :host([size="lg"]),
     :host([size="comfortable"]) {
         --_swatch-size: 1.5rem;
     }
@@ -88,7 +91,7 @@ export class VioletColorSwatch extends FASTElement {
     this.label = "";
     this.decorative = false;
     this.shape = "square";
-    this.size = "natural";
+    this.size = "md";
   }
 
   public get normalizedValue(): string {

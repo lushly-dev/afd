@@ -112,9 +112,6 @@
 				"default": "md",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"sm\" | \"md\" | \"lg\"",
 				"values": [
 					{
@@ -211,7 +208,7 @@
 		"taxonomy.decorative",
 		"taxonomy.icon",
 		"taxonomy.label",
-		"taxonomy.size"
+		"taxonomy.size.violet-badge"
 	],
 	"status": "stable",
 	"summary": "Compact, non-interactive inline label for a status, category or count.",

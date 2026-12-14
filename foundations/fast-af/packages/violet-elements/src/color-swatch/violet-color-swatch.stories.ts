@@ -6,7 +6,7 @@ import "./violet-color-swatch.define";
 type VioletColorSwatchStoryArgs = {
   value: string;
   shape: "square" | "circle";
-  size: "compact" | "natural" | "comfortable";
+  size: "sm" | "md" | "lg";
 };
 
 const meta = {
@@ -29,7 +29,7 @@ const meta = {
     },
     size: {
       control: "radio",
-      options: ["compact", "natural", "comfortable"],
+      options: ["sm", "md", "lg"],
     },
   },
   render: (args: VioletColorSwatchStoryArgs) => {
@@ -55,7 +55,7 @@ export const Overview: Story = {
   args: {
     value: "#146ba0",
     shape: "square",
-    size: "natural",
+    size: "md",
   },
   play: async ({ canvasElement }) => {
     const host = canvasElement.querySelector("violet-color-swatch");
@@ -69,9 +69,9 @@ export const Overview: Story = {
 export const Shapes: Story = {
   render: () => `
         <div style="display:flex;gap:16px;align-items:center;">
-            <violet-color-swatch value="#2c5e4b" size="comfortable" label="Mint ink swatch"></violet-color-swatch>
-            <violet-color-swatch value="#c42a1a" shape="circle" size="comfortable" label="Red ink swatch"></violet-color-swatch>
-            <violet-color-swatch value="#146ba0" shape="circle" size="comfortable" label="Blue ink swatch"></violet-color-swatch>
+            <violet-color-swatch value="#2c5e4b" size="lg" label="Mint ink swatch"></violet-color-swatch>
+            <violet-color-swatch value="#c42a1a" shape="circle" size="lg" label="Red ink swatch"></violet-color-swatch>
+            <violet-color-swatch value="#146ba0" shape="circle" size="lg" label="Blue ink swatch"></violet-color-swatch>
         </div>
     `,
 };
