@@ -73,24 +73,27 @@ def _is_blank_or_comment(line: str) -> bool:
     return not rest or rest.startswith("#")
 
 
-def _strip_outer_byte_order_marks(yaml_text: str) -> str:
+def _strip_outer_byte_order_marks(yaml_text: str) -> tuple[str, list[int]]:
     """``yaml_text`` without a byte order mark that starts a line outside the document.
 
     YAML 1.2 (section 5.2) allows one at the start of the stream and before a document or a comment
     outside it: before the first content (or a ``---`` or ``%`` directive line), or after a ``...``
     line. One mark per line at most is dropped, here alone: the scanner drops none. A mark that
     starts a line inside the document before its first content (after a ``---`` line or a
-    directive) is refused, as YAML 1.2 forbids it there (#4082). One after the first content is
-    kept as text.
+    directive) is refused, as YAML 1.2 forbids it there (#4082). The offsets of the other marks
+    come back too: YAML 1.2 lets only a quoted scalar hold one (#4118), which the parser's events
+    show.
 
     Raises:
         FrontmatterError: When a mark starts a line between a ``---`` line or directive and the
             document's first content.
     """
     if "\ufeff" not in yaml_text:
-        return yaml_text
+        return yaml_text, []
     started = ended = directive_seen = content_seen = False
     out: list[str] = []
+    inner: list[int] = []
+    offset = 0
     # Lines end where the scanner's do: at LF, CRLF or a bare CR.
     for raw in re.split(r"(?<=\n)|(?<=\r)(?!\n)", yaml_text):
         if raw.startswith("\ufeff") and ((not started and not directive_seen) or ended):
@@ -108,8 +111,30 @@ def _strip_outer_byte_order_marks(yaml_text: str) -> str:
             ended = True
         elif not _is_blank_or_comment(line):
             started = content_seen = True
+        at = raw.find(_BOM)
+        while at != -1:
+            inner.append(offset + at)
+            at = raw.find(_BOM, at + 1)
         out.append(raw)
-    return "".join(out)
+        offset += len(raw)
+    return "".join(out), inner
+
+
+def _refuse_unquoted_byte_order_marks(marks: list[int], quoted: list[tuple[int, int]]) -> None:
+    """Refuse a mark outside every quoted scalar, as YAML 1.2 does (#4118).
+
+    ``marks`` are offsets and ``quoted`` the spans of the quoted scalars, each in document order.
+    """
+    spans = iter(quoted)
+    span = next(spans, None)
+    for mark in marks:
+        while span is not None and span[1] <= mark:
+            span = next(spans, None)
+        if span is None or mark < span[0]:
+            raise FrontmatterError(
+                "a byte order mark is not allowed in YAML except inside a quoted scalar or at the"
+                " start of a line outside the document"
+            )
 
 
 def _parse_finite_int(raw: str, base: int) -> int:
@@ -503,7 +528,10 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
             "Install with: pip install afd[server]"
         ) from exc
 
-    yaml_text, hidden = _hide_yaml11_breaks(_strip_outer_byte_order_marks(_extract_yaml(text)))
+    unmarked, marks = _strip_outer_byte_order_marks(_extract_yaml(text))
+    # Each hidden character stands in for one, so the marks' offsets hold.
+    yaml_text, hidden = _hide_yaml11_breaks(unmarked)
+    quoted: list[tuple[int, int]] = []
 
     # Explicit frame stack so deeply nested input can never hit Python's recursion limit.
     # Each frame is either ("seq", list) or ("map", dict, pending_key_or_sentinel).
@@ -580,6 +608,8 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
                 push_value(frame[1])
             elif isinstance(event, yaml.ScalarEvent):
                 value = event.value.translate(hidden) if hidden else event.value
+                if marks and event.style in ("'", '"'):
+                    quoted.append((event.start_mark.index, event.end_mark.index))
                 resolved = _resolve_core_scalar(value, event.style)
                 # The line in SKILL.md: the YAML starts on line 2, after the opening ---.
                 push_value(resolved, event.start_mark.line + 2)
@@ -592,4 +622,5 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
 
     if root_value is no_key or not isinstance(root_value, dict):
         raise FrontmatterError("the frontmatter must be one YAML mapping")
+    _refuse_unquoted_byte_order_marks(marks, quoted)
     return root_value

@@ -65,7 +65,7 @@
 				"files": [
 					{
 						"path": "SKILL.md",
-						"text": "---\n# A byte order mark may start a line outside the document.\n\uFEFFname: unmarked\ndescription: Notes whose frontmatter has byte order marks. Use to check a reader.\n...\n\uFEFF# end\n---\n\nNotes.\n"
+						"text": "---\n# A byte order mark may start a line outside the document.\n\uFEFFname: unmarked\ndescription: Notes whose frontmatter has byte order marks. Use to check a reader.\nquoted: \"x\uFEFFy\"\n...\n\uFEFF# end\n---\n\nNotes.\n"
 					}
 				]
 			}
@@ -125,13 +125,14 @@
 					"uri": "skill://unmarked/SKILL.md",
 					"frontmatter": {
 						"name": "unmarked",
-						"description": "Notes whose frontmatter has byte order marks. Use to check a reader."
+						"description": "Notes whose frontmatter has byte order marks. Use to check a reader.",
+						"quoted": "x\uFEFFy"
 					},
 					"resources": [
 						{
 							"uri": "skill://unmarked/SKILL.md",
-							"digest": "sha256:0c8b10d275dd05775d84db1ab32bf6d1fbb1e4fac7d14ba33a5e9a3c4e29291a",
-							"size": 188
+							"digest": "sha256:06b25209dd14b40ecd96b90ebe5ab53e2b074e6a93efcfa193f7caccd936b0ad",
+							"size": 204
 						}
 					]
 				}
@@ -182,9 +183,9 @@
 					"name": "unmarked",
 					"description": "Notes whose frontmatter has byte order marks. Use to check a reader.",
 					"mimeType": "text/markdown",
-					"size": 188,
+					"size": 204,
 					"_meta": {
-						"dev.afd/digest": "sha256:0c8b10d275dd05775d84db1ab32bf6d1fbb1e4fac7d14ba33a5e9a3c4e29291a"
+						"dev.afd/digest": "sha256:06b25209dd14b40ecd96b90ebe5ab53e2b074e6a93efcfa193f7caccd936b0ad"
 					}
 				}
 			]
@@ -414,6 +415,51 @@
 						{
 							"path": "SKILL.md",
 							"text": "---\n%YAML 1.2\n\uFEFF--- \nname: hello\ndescription: Greets.\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a byte order mark that starts a line after the first content in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\nname: hello\ndescription: Greets.\n\uFEFFnote: x\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a byte order mark inside a plain scalar in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\nname: hello\ndescription: Greets.\nnote: x\uFEFFy\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a byte order mark inside a block scalar in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\nname: hello\ndescription: Greets.\nnote: |\n  \uFEFFd\n---\n"
 						}
 					]
 				}

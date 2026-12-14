@@ -178,6 +178,9 @@ fn forbidden(what: impl Into<String>, line: usize) -> FrontmatterError {
 
 /// `yaml` is the text between the fences, which starts on line 2 of the whole text.
 fn read_mapping(yaml: &str) -> Result<Map<String, Value>, FrontmatterError> {
+    let marks = inner_byte_order_marks(yaml);
+    // Where each quoted scalar runs, in characters, when the document holds a mark (#4118).
+    let mut quoted: Vec<(usize, usize)> = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut root: Option<Value> = None;
     let mut documents = 0usize;
@@ -185,7 +188,12 @@ fn read_mapping(yaml: &str) -> Result<Map<String, Value>, FrontmatterError> {
         let (event, span) = event.map_err(|error| FrontmatterError::Syntax {
             line: error.marker().line() + 1,
             column: error.marker().col() + 1,
-            message: error.info().to_owned(),
+            // A mark the library refuses gives the reason this reader's own check gives.
+            message: if error.info() == SAPHYR_BOM_MESSAGE {
+                BOM_MESSAGE.to_owned()
+            } else {
+                error.info().to_owned()
+            },
         })?;
         let line = span.start.line() + 1;
         let value = match event {
@@ -200,6 +208,11 @@ fn read_mapping(yaml: &str) -> Result<Map<String, Value>, FrontmatterError> {
             Event::Alias(_) => return Err(forbidden("a YAML alias", line)),
             Event::Scalar(text, style, anchor, tag) => {
                 refuse_decoration(anchor, tag.is_some(), line)?;
+                if !marks.is_empty()
+                    && matches!(style, ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted)
+                {
+                    quoted.push((span.start.index(), span.end.index()));
+                }
                 if matches!(style, ScalarStyle::Plain) {
                     resolve_plain(&text).map_err(|what| forbidden(what, line))?
                 } else {
@@ -245,10 +258,108 @@ fn read_mapping(yaml: &str) -> Result<Map<String, Value>, FrontmatterError> {
             },
         }
     }
-    match root {
-        Some(Value::Object(entries)) => Ok(entries),
-        _ => Err(FrontmatterError::NotAMapping),
+    let entries = match root {
+        Some(Value::Object(entries)) => entries,
+        _ => return Err(FrontmatterError::NotAMapping),
+    };
+    refuse_unquoted_marks(&marks, &quoted)?;
+    Ok(entries)
+}
+
+/// Why a byte order mark is refused, in the words of the other three languages' readers.
+const BOM_MESSAGE: &str = "a byte order mark is not allowed in YAML except inside a quoted \
+    scalar or at the start of a line outside the document";
+
+/// `saphyr-parser`'s reason for a byte order mark it refuses.
+const SAPHYR_BOM_MESSAGE: &str = "a byte order mark must not appear inside a document";
+
+/// A byte order mark, as a character index, line and column (both 1-based
+/// in `yaml`).
+struct Mark {
+    index: usize,
+    line: usize,
+    column: usize,
+}
+
+/// The byte order marks of `yaml` that YAML 1.2 lets only a quoted scalar hold: all but one that
+/// starts a line before the document or after a `...` line, which the parser drops (#4046).
+/// `saphyr-parser` refuses most of them, but inside the document it drops one that starts a line
+/// before a comment or nothing, and every one that starts the first content's line (#4118).
+fn inner_byte_order_marks(yaml: &str) -> Vec<Mark> {
+    const BOM: char = '\u{feff}';
+    let mut marks = Vec::new();
+    if !yaml.contains(BOM) {
+        return marks;
     }
+    let is_marker = |line: &str, marker: &str| {
+        line.strip_prefix(marker)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+    };
+    let is_blank_or_comment = |line: &str| {
+        let rest = line.trim_start_matches([' ', '\t']);
+        rest.is_empty() || rest.starts_with('#')
+    };
+    let (mut started, mut ended, mut directive_seen) = (false, false, false);
+    let (mut index, mut number, mut after_cr) = (0, 0, false);
+    // Lines end where the parser's do: at LF, CRLF or a bare CR.
+    for raw in yaml.split_inclusive(['\n', '\r']) {
+        let chars = raw.chars().count();
+        // A CRLF's LF ends the line its CR did.
+        let crlf_tail = after_cr && raw == "\n";
+        after_cr = raw.ends_with('\r');
+        if crlf_tail {
+            index += 1;
+            continue;
+        }
+        number += 1;
+        let mut line = raw.trim_end_matches(['\r', '\n']);
+        let mut skipped = 0;
+        if (!started && !directive_seen) || ended {
+            if let Some(rest) = line.strip_prefix(BOM) {
+                line = rest;
+                skipped = 1;
+            }
+        }
+        if !started && !ended && line.starts_with('%') {
+            directive_seen = true;
+        } else if is_marker(line, "---") {
+            started = true;
+        } else if is_marker(line, "...") {
+            ended = true;
+        } else if !is_blank_or_comment(line) {
+            started = true;
+        }
+        for (column, ch) in line.chars().enumerate() {
+            if ch == BOM {
+                marks.push(Mark {
+                    index: index + skipped + column,
+                    line: number,
+                    column: skipped + column + 1,
+                });
+            }
+        }
+        index += chars;
+    }
+    marks
+}
+
+/// Refuse a mark outside every quoted scalar. `marks` and `quoted` are each in document order.
+fn refuse_unquoted_marks(
+    marks: &[Mark],
+    quoted: &[(usize, usize)],
+) -> Result<(), FrontmatterError> {
+    let mut spans = quoted.iter().peekable();
+    for mark in marks {
+        while spans.next_if(|(_, end)| *end <= mark.index).is_some() {}
+        if !spans.peek().is_some_and(|(start, _)| *start <= mark.index) {
+            return Err(FrontmatterError::Syntax {
+                line: mark.line + 1,
+                column: mark.column,
+                message: BOM_MESSAGE.to_owned(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Open a collection inside the frame on top of `stack`.
@@ -603,6 +714,74 @@ mod tests {
             let text = error.to_string();
             assert!(text.starts_with("the frontmatter"), "{text}");
             assert!(!text.contains("SKILL"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_kept_only_in_a_quoted_scalar_or_dropped_outside_the_document() {
+        // YAML 1.2 refuses one anywhere else, including where saphyr-parser drops it (#4118).
+        let b = '\u{feff}';
+        for (yaml, expected) in [
+            (format!("a: 'x{b}y'\n"), json!({"a": format!("x{b}y")})),
+            (
+                format!("a: \"x\n  {b}y\"\n"),
+                json!({"a": format!("x {b}y")}),
+            ),
+            (format!("\"x{b}y\": b\n"), json!({format!("x{b}y"): "b"})),
+            (
+                format!("a: [\"x{b}y\"]\n"),
+                json!({"a": [format!("x{b}y")]}),
+            ),
+            (format!("{b}a: b\n...\n{b}# end\n"), json!({"a": "b"})),
+            (
+                format!("a: \"\u{1f600}{b}y\"\n"),
+                json!({"a": format!("\u{1f600}{b}y")}),
+            ),
+            (
+                format!("--- {{a: \"x{b}y\"}}\n"),
+                json!({"a": format!("x{b}y")}),
+            ),
+        ] {
+            assert_eq!(
+                Value::Object(frontmatter(&yaml).unwrap()),
+                expected,
+                "{yaml:?}"
+            );
+        }
+        for yaml in [
+            format!("a: b\n{b}c: d\n"),
+            format!("a: x{b}y\n"),
+            format!("a: |\n  {b}d\n"),
+            format!("a: b\n{b}# c\n"),
+            format!("a: b\n{b}\n"),
+            format!("{b}{b}a: b\n"),
+            format!("# x{b}\na: b\n"),
+            format!("a: b\n...\n# x{b}\n"),
+        ] {
+            assert!(
+                matches!(frontmatter(&yaml), Err(FrontmatterError::Syntax { .. })),
+                "{yaml:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_byte_order_mark_names_its_line_when_lines_end_at_crlf() {
+        for yaml in [
+            "a: b\nc: d\n\u{feff}# e\n",
+            "a: b\r\nc: d\r\n\u{feff}# e\r\n",
+        ] {
+            assert!(
+                matches!(
+                    frontmatter(yaml),
+                    Err(FrontmatterError::Syntax {
+                        line: 4,
+                        column: 1,
+                        ..
+                    })
+                ),
+                "{yaml:?}"
+            );
         }
     }
 }

@@ -8,7 +8,7 @@
  * walked here so those rules are ours and not the library's defaults.
  */
 
-import { isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
+import { isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseDocument, visit } from 'yaml';
 
 /** Nesting deeper than this is refused: the frontmatter is metadata. */
 const MAX_DEPTH = 64;
@@ -20,8 +20,7 @@ const MAX_DEPTH = 64;
  */
 export function parseFrontmatter(text: string): Record<string, unknown> {
 	const yaml = extract(text);
-	refuseInnerByteOrderMark(yaml);
-	return readMapping(yaml);
+	return readMapping(yaml, byteOrderMarks(yaml));
 }
 
 const BOM = String.fromCharCode(0xfeff);
@@ -36,26 +35,36 @@ function isBlankOrComment(line: string): boolean {
 	return rest === '' || rest.startsWith('#');
 }
 
+const BOM_MESSAGE =
+	'a byte order mark is not allowed in YAML except inside a quoted scalar or at the start of a line outside the document';
+
 /**
- * Refuse a byte order mark that starts a line inside the document before its first content:
- * after a `--- ` line or a directive (YAML 1.2, section 5.2; #4082), as the Rust, C++ and
- * Python readers do. One before the document or after a `...` line is the library's to drop,
- * and one after the first content is kept as text.
+ * The offsets of the byte order marks in `yaml` that only a quoted scalar may hold (#4118): all
+ * but one that starts a line before the document or after a `...` line, which the library drops
+ * (YAML 1.2, section 5.2; #4046). One that starts a line inside the document before its first
+ * content, after a `--- ` line or a directive, is refused here (#4082), as the Rust, C++ and
+ * Python readers do.
  */
-function refuseInnerByteOrderMark(yaml: string): void {
-	if (!yaml.includes(BOM)) return;
+function byteOrderMarks(yaml: string): number[] {
+	const marks: number[] = [];
+	if (!yaml.includes(BOM)) return marks;
 	let started = false;
 	let ended = false;
 	let directiveSeen = false;
 	let contentSeen = false;
+	let offset = 0;
 	// Lines end at LF or CRLF, where the `yaml` library's do: a bare CR ends none.
-	for (const raw of yaml.split(/\r?\n/)) {
-		let line = raw;
+	for (const raw of yaml.split(/(?<=\n)/)) {
+		let line = raw.replace(/\r?\n$/, '');
+		let skipped = 0;
 		if (line.startsWith(BOM)) {
 			if ((started || directiveSeen) && !ended && !contentSeen) {
 				throw new Error('a byte order mark is not allowed inside a YAML document');
 			}
-			line = line.slice(1);
+			if ((!started && !directiveSeen) || ended) {
+				line = line.slice(1);
+				skipped = 1;
+			}
 		}
 		if (!started && !ended && line.startsWith('%')) {
 			directiveSeen = true;
@@ -69,6 +78,30 @@ function refuseInnerByteOrderMark(yaml: string): void {
 			started = true;
 			contentSeen = true;
 		}
+		for (let at = line.indexOf(BOM); at !== -1; at = line.indexOf(BOM, at + 1)) {
+			marks.push(offset + skipped + at);
+		}
+		offset += raw.length;
+	}
+	return marks;
+}
+
+/** Refuse a mark outside every quoted scalar of `document`, as YAML 1.2 does (#4118). */
+function refuseUnquotedByteOrderMarks(document: ReturnType<typeof parseDocument>, marks: number[]) {
+	const quoted: [number, number][] = [];
+	visit(document, {
+		Scalar(_, node) {
+			if ((node.type === 'QUOTE_DOUBLE' || node.type === 'QUOTE_SINGLE') && node.range) {
+				quoted.push([node.range[0], node.range[1]]);
+			}
+		},
+	});
+	quoted.sort((a, b) => a[0] - b[0]);
+	let span = 0;
+	for (const mark of marks) {
+		while (span < quoted.length && (quoted[span] as [number, number])[1] <= mark) span++;
+		const current = quoted[span];
+		if (!current || mark < current[0]) throw new Error(BOM_MESSAGE);
 	}
 }
 
@@ -87,7 +120,7 @@ function extract(text: string): string {
 
 type Node = unknown;
 
-function readMapping(yaml: string): Record<string, unknown> {
+function readMapping(yaml: string, marks: number[]): Record<string, unknown> {
 	let value: unknown;
 	try {
 		const lineCounter = new LineCounter();
@@ -107,6 +140,8 @@ function readMapping(yaml: string): Record<string, unknown> {
 			);
 		}
 		value = read(document.contents, 1, lineCounter);
+		// After `read`, so the depth cap comes before the library's walk, which copies its path.
+		if (marks.length > 0) refuseUnquotedByteOrderMarks(document, marks);
 	} catch (error) {
 		if (error instanceof RangeError) {
 			throw new Error(`the frontmatter is nested more than ${MAX_DEPTH} levels`);
