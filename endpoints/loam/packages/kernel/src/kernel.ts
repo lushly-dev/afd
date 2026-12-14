@@ -677,13 +677,35 @@ export async function createKernelParts(
 	});
 
 	let performShellKey: ((action: ShellKeyAction) => boolean) | undefined;
+	const disposeAbort = new AbortController();
+
+	/** Retry a dynamic chunk import a few times with short backoff for transient load failures, stopping on dispose (#5210). */
+	async function loadChunk<T>(load: () => Promise<T>): Promise<T> {
+		for (let attempt = 1; ; attempt++) {
+			try {
+				return await load();
+			} catch (cause) {
+				if (attempt >= 3 || disposed) throw cause;
+				await new Promise<void>((resolve) => {
+					const done = () => {
+						clearTimeout(timer);
+						disposeAbort.signal.removeEventListener('abort', done);
+						resolve();
+					};
+					const timer = setTimeout(done, attempt * 100);
+					disposeAbort.signal.addEventListener('abort', done, { once: true });
+				});
+				if (disposed) throw cause;
+			}
+		}
+	}
 
 	/** The late commands join `fixed`. A chunk that fails is `lateFailure`; a name they repeat rejects. */
 	async function loadLate(): Promise<void> {
 		let parts: LateParts;
 		let shell: ZodCommandDefinition[];
 		try {
-			const late = await import('./late/index.js');
+			const late = await loadChunk(() => import('./late/index.js'));
 			const { createOverlayStore, createLateParts } = late;
 			addBootActions = late.withBootActions;
 			overlays = createOverlayStore();
@@ -756,6 +778,7 @@ export async function createKernelParts(
 					return (await reg.execute(name, {})) as CommandResult<never>;
 				},
 				disposed: () => disposed,
+				loadChunk,
 				// An app's gate opened or closed: its commands registered again, or not (phase 4's 5.3).
 				regate: () => setAppCommands(appCommandsGiven),
 				// The server's kernel (9.5): no session logic, and the kernel's own calls marked under `KERNEL_OWN`.
@@ -889,7 +912,7 @@ export async function createKernelParts(
 		const { deployment } = loaded;
 		applying = deployment;
 		try {
-			const { loadApps } = await import('./apps/index.js');
+			const { loadApps } = await loadChunk(() => import('./apps/index.js'));
 			if (disposed) return;
 			const loadedApps = await loadApps({
 				deployment,
@@ -1376,6 +1399,7 @@ export async function createKernelParts(
 		async dispose() {
 			if (disposed) return;
 			disposed = true;
+			disposeAbort.abort();
 			// Stage B will not run now, so nothing waiting on it is left waiting.
 			stageB ??= appsReady;
 			endStageB();

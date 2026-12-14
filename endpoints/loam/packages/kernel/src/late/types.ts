@@ -125,6 +125,8 @@ export type LateCommandDeps = ShellCommandDeps &
 		 * once (step 7's fifth round, 1).
 		 */
 		disposed?(): boolean;
+		/** Bounded retry wrapper for stage B dynamic chunk imports under transient load failures (#5210). */
+		loadChunk?<T>(load: () => Promise<T>): Promise<T>;
 		/** An app's experiment gate opened or closed: the kernel registers the apps' commands again (phase 4's 5.3). */
 		regate?(): void;
 		/** The server's kernel (9.5): principalGate, no adapter session, no page-event middleware. */

@@ -14,7 +14,14 @@ const EMPTY_BOOT = {
 
 import type { KernelOptions } from './types.js';
 
+const mockState = vi.hoisted(() => ({
+	attempts: 0,
+	onFirstFail: undefined as (() => void) | undefined,
+}));
+
 vi.mock('./late/index.js', () => {
+	mockState.attempts += 1;
+	if (mockState.attempts === 1) mockState.onFirstFail?.();
 	throw new Error('The chunk did not load');
 });
 
@@ -32,7 +39,13 @@ function options(overrides: Partial<KernelOptions> = {}): KernelOptions {
 }
 
 describe('the late chunk failing to load', () => {
-	beforeEach(() => vi.stubGlobal('reportError', vi.fn()));
+	const reported = vi.fn();
+	beforeEach(() => {
+		mockState.attempts = 0;
+		mockState.onFirstFail = undefined;
+		reported.mockReset();
+		vi.stubGlobal('reportError', reported);
+	});
 	afterEach(() => vi.unstubAllGlobals());
 
 	it('leaves the boot commands running, and answers every other name retryably', async () => {
@@ -43,6 +56,8 @@ describe('the late chunk failing to load', () => {
 			error: { code: 'LATE_COMMANDS_UNAVAILABLE', retryable: true },
 		});
 		expect(kernel.lateFailure).toMatchObject({ code: 'LATE_COMMANDS_UNAVAILABLE' });
+		expect(reported).toHaveBeenCalledOnce();
+		expect(mockState.attempts).toBe(3);
 		expect(await kernel.call('nothing-here')).toMatchObject({
 			error: { code: 'LATE_COMMANDS_UNAVAILABLE' },
 		});
@@ -50,6 +65,31 @@ describe('the late chunk failing to load', () => {
 		expect(await kernel.call('app-list')).toMatchObject({ success: true });
 		await kernel.appsReady;
 		await kernel.dispose();
+	});
+
+	it('cancels retry backoff immediately when disposed (#5210)', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const kernel = await createKernel(options());
+			let markFailed!: () => void;
+			const firstFailed = new Promise<void>((resolve) => {
+				markFailed = resolve;
+			});
+			mockState.onFirstFail = () => markFailed();
+			const stageB = kernel.startApps();
+			await firstFailed;
+			for (let tick = 0; tick < 10 && vi.getTimerCount() === 0; tick++) await Promise.resolve();
+			expect(mockState.attempts).toBe(1);
+			expect(vi.getTimerCount()).toBe(1);
+			await kernel.dispose();
+			expect(vi.getTimerCount()).toBe(0);
+			await stageB;
+			await kernel.appsReady;
+			expect(mockState.attempts).toBe(1);
+			expect(reported).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('refuses the agent interface, whose actor `late/` names, rather than run it unnamed (phase 3, 3.1)', async () => {

@@ -79,4 +79,39 @@ describe('DeferredAuthAdapter (4.2, N2)', () => {
 		expect(started).toMatchObject({ status: 'authenticated', user: { id: 'bea' } });
 		expect(adapter.getSession()).toMatchObject({ user: { id: 'bea' } });
 	});
+
+	it('clears a failed load so a subsequent load retries and succeeds (#5210)', async () => {
+		const signedOut = readWhoami(null).state;
+		let attempts = 0;
+		const adapter = new DeferredAuthAdapter(signedOut, async () => {
+			attempts += 1;
+			if (attempts === 1) throw new Error('transient auth chunk failure');
+			return {
+				getSession: () => signedOut,
+				onAuthStateChange: () => ({ unsubscribe() {} }),
+			} as unknown as AuthAdapter;
+		});
+		await expect(adapter.load()).rejects.toThrow('transient auth chunk failure');
+		await expect(adapter.load()).resolves.toBeDefined();
+		expect(attempts).toBe(2);
+	});
+
+	it('does not reload or double-subscribe when a listener throws after the adapter loaded (#5210)', async () => {
+		const signedOut = readWhoami(null).state;
+		const bea = readWhoami(whoamiOf('bea', 'member', 'd')).state;
+		let attempts = 0;
+		const adapter = new DeferredAuthAdapter(signedOut, async () => {
+			attempts += 1;
+			return {
+				getSession: () => bea,
+				onAuthStateChange: () => ({ unsubscribe() {} }),
+			} as unknown as AuthAdapter;
+		});
+		adapter.onAuthStateChange(() => {
+			throw new Error('listener failure');
+		});
+		await expect(adapter.load()).rejects.toThrow('listener failure');
+		await expect(adapter.load()).rejects.toThrow('listener failure');
+		expect(attempts).toBe(1);
+	});
 });

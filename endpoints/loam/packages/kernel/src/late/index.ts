@@ -125,6 +125,7 @@ export async function createLateParts(
 		deps.scope,
 		(type) => documents.types().types.get(type)?.title
 	);
+	const loadChunk = deps.loadChunk ?? (<T>(load: () => Promise<T>) => load());
 	// The late load's chunks, awaited together in `loadLate` (stage B); one failing fails it whole (documents spec, Status, 9
 	// and 14). The third, `late-identity`: the adapter's hearing, with `session-settle` (phase 3 specification, 4.4, 13).
 	const [
@@ -164,17 +165,17 @@ export async function createLateParts(
 		// Phase 7's step 15: a kit document's content and its two commands (13.1), a chunk of their own.
 		{ createKitContent },
 	] = await Promise.all([
-		import('../documents/documents.js'),
-		import('../documents/editor-commands.js'),
-		import('../identity/session-settle.js'),
-		import('../settings/settings.js'),
-		import('../builder/artifacts.js'),
-		import('./automation-wiring.js'),
-		deps.localWorkspace ? import('./local-workspace-commands.js') : undefined,
-		import('../documents/kit-content.js'),
+		loadChunk(() => import('../documents/documents.js')),
+		loadChunk(() => import('../documents/editor-commands.js')),
+		loadChunk(() => import('../identity/session-settle.js')),
+		loadChunk(() => import('../settings/settings.js')),
+		loadChunk(() => import('../builder/artifacts.js')),
+		loadChunk(() => import('./automation-wiring.js')),
+		deps.localWorkspace ? loadChunk(() => import('./local-workspace-commands.js')) : undefined,
+		loadChunk(() => import('../documents/kit-content.js')),
 	]);
 	// The copilot's records and commands, `late-copilot`, beside them (phase 5 specification, 2 and 3.5).
-	const { createCopilotParts } = await import('../copilot/commands.js');
+	const { createCopilotParts } = await loadChunk(() => import('../copilot/commands.js'));
 	/**
 	 * The kernel disposed while the load awaited: it ends there, reading and writing nothing more, and the kernel's
 	 * `loadLate`, which knows it is disposed, says nothing of it (step 7's fifth and sixth rounds, 1 and 2).
