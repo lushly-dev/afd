@@ -43,7 +43,7 @@ export interface DirectClientOptions {
 	/**
 	 * Middleware to run before command execution.
 	 * Executes in onion pattern (same as server middleware).
-	 * When empty or omitted, the zero-overhead path is preserved.
+	 * When empty or omitted, the middleware-free path is preserved.
 	 */
 	middleware?: CommandMiddleware[];
 

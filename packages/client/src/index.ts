@@ -6,7 +6,7 @@
  * - **McpClient**: Client for AFD MCP servers (`createMcpServer()`), with connection management
  * - **Transports**: MCP Streamable HTTP (default; MCP 2026-07-28 and 2025), the deprecated SSE
  *   and HTTP transports of AFD's `/sse` lane, and direct for an in-process registry
- * - **DirectClient**: Zero-overhead in-process command execution
+ * - **DirectClient**: In-process command execution
  * - **Type-safe**: Full TypeScript support with CommandResult integration
  * - **Handoff Support**: Protocol handlers for streaming connections
  *

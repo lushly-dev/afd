@@ -307,7 +307,7 @@ claim requires the matching write/read/cleanup receipts and external restart
 evidence over the same backing store. Missing required configuration fails
 preflight. Concurrent writers, browser storage and production authentication
 remain outside this fixture's promises. See [#362](https://github.com/lushly-dev/afd/issues/362)
-and the [verification handoff](../../docs/operations/hosted-verification.md).
+and the [verification handoff](https://github.com/lushly-dev/afd/blob/main/docs/operations/hosted-verification.md).
 
 ## License
 

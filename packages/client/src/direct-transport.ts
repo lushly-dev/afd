@@ -50,7 +50,7 @@ function isToolCallParams(value: unknown): value is ToolCallParams {
  * This transport calls the command registry directly, bypassing
  * all MCP protocol overhead. It provides:
  *
- * - **Zero latency**: ~0.01-0.1ms per call (vs 10-100ms for MCP)
+ * - **In process**: calls the registry directly without a network round trip
  * - **No network**: Results are serialized into MCP tool content, but never leave the process
  * - **Same API**: Compatible with Transport interface for drop-in use
  *

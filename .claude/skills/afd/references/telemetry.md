@@ -1,8 +1,8 @@
 # Telemetry and default middleware (TypeScript)
 
-All from `@lushly-dev/afd-server`. Python's equivalents are described in [`python/README.md`](../../../../python/README.md); which
+All from `@lushly-dev/afd-server`. Python's equivalents are described in [`python/README.md`](https://github.com/lushly-dev/afd/blob/main/python/README.md); which
 languages have what is in the "Handoff, telemetry and similarity" rows of
-[`docs/language-parity.md`](../../../../docs/language-parity.md).
+[`docs/language-parity.md`](https://github.com/lushly-dev/afd/blob/main/docs/language-parity.md).
 
 ## Order
 

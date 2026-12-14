@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import BaseModel, Field
 
-import afd.server.factory as factory_module
+import afd.server.handshake as handshake
 from afd import ExposeOptions, success
 from afd.server import ContextConfig, create_server
 from afd.server.decorators import _advertised_schema, _validation_schema, validate_command_input
@@ -100,7 +100,7 @@ class TestInputSchemaCache:
 class CountingToolsList:
     def __init__(self) -> None:
         self.calls = 0
-        self._original = factory_module.get_tools_list
+        self._original = handshake.get_tools_list
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         self.calls += 1
@@ -111,7 +111,7 @@ class TestToolListCache:
     def test_repeated_lists_build_once(self):
         server = _server()
         counter = CountingToolsList()
-        with patch.object(factory_module, "get_tools_list", counter):
+        with patch.object(handshake, "get_tools_list", counter):
             first = server.get_tool_definitions()
             for _ in range(5):
                 assert server.get_tool_definitions() == first
@@ -164,11 +164,11 @@ class TestToolListCache:
     def test_the_cache_is_bounded(self):
         server = _server()
         server.get_tool_definitions()
-        for index in range(factory_module._MAX_TOOL_LISTS + 5):
+        for index in range(handshake._MAX_TOOL_LISTS + 5):
             server._tool_lists[("filler", index)] = server._tool_lists[
                 next(iter(server._tool_lists))
             ]
-            if len(server._tool_lists) >= factory_module._MAX_TOOL_LISTS:
+            if len(server._tool_lists) >= handshake._MAX_TOOL_LISTS:
                 break
         server.config.tool_strategy = "lazy"
         server.get_tool_definitions()
@@ -179,7 +179,7 @@ class TestToolListCache:
         server = _server()
         sdk = server._create_mcp_server()
         counter = CountingToolsList()
-        with patch.object(factory_module, "get_tools_list", counter):
+        with patch.object(handshake, "get_tools_list", counter):
             first = await sdk.list_tools()
             second = await sdk.list_tools()
         assert [tool.name for tool in first] == [tool.name for tool in second]

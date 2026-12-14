@@ -1,6 +1,6 @@
 # Trust metadata: destructive, confirmations, approvals, exposure, undo
 
-Exact fields, defaults and surfaces are in [`spec/command-metadata.md`](../../../../spec/command-metadata.md)
+Exact fields, defaults and surfaces are in [`spec/command-metadata.md`](https://github.com/lushly-dev/afd/blob/main/spec/command-metadata.md)
 ("Confirmations" and "Approvals"); the TypeScript options are in `packages/server/README.md`. This
 page is for choosing between them and avoiding the mistakes.
 
@@ -78,7 +78,7 @@ bound to command, input and actor, expire (5 minutes by default) and work once b
 `registry.listByExposure('mcp')` lists one surface's commands.
 
 A refused call depends on the caller
-([`spec/error-codes.md`, D4](../../../../spec/error-codes.md#unknown-and-unexposed-commands-d4)): over MCP an
+([`spec/error-codes.md`, D4](https://github.com/lushly-dev/afd/blob/main/spec/error-codes.md#unknown-and-unexposed-commands-d4)): over MCP an
 unexposed command is `COMMAND_NOT_FOUND`, identical to an unknown one; an in-process registry
 called with an interface gets `COMMAND_NOT_EXPOSED`; with no interface it runs. Exposure is not
 authorization: application identity and permissions belong in middleware.

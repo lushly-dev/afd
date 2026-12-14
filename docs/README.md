@@ -2,7 +2,7 @@
 
 > Agent-First Development — where commands are the application and UI is just one surface.
 
-Start with the [root README](../README.md): it tells the story, walks through a five-minute quickstart and introduces [the rest of the AFD family](../README.md#the-rest-of-the-repository). This folder holds what sits behind it.
+[Start a project](quickstart.md) with the published packages, [set up the repository](../SETUP.md) to contribute, or [explore the AFD family](../README.md#the-rest-of-the-repository).
 
 ## Where to look
 
@@ -23,7 +23,7 @@ Each project keeps its documentation next to its code. A status file says exactl
 
 | Project | Start here | Status |
 |---------|-----------|--------|
-| Specimen, a component observation bench | [README](../foundations/specimen/README.md) | [Specimens status](./features/complete/specimens/STATUS.md) |
+| Specimen, a component observation bench | [README](../foundations/specimen/README.md) | [Specimens status](../foundations/specimen/docs/STATUS.md) |
 | FAST-AF, a web component runtime and components | [README](../foundations/fast-af/README.md) | In its README |
 | Violet, a design token engine | [README](../foundations/violet/README.md) | [Transition notes](./features/complete/platform-monorepo/violet-transition.md) |
 | Umbel, a host for capability plugins | [README](../endpoints/umbel/README.md), [architecture](../endpoints/umbel/docs/architecture.md) | [Umbel status](../endpoints/umbel/docs/STATUS.md) |

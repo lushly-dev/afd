@@ -9,11 +9,11 @@ description: >
 # AFD C++ Implementation
 
 Patterns for implementing AFD commands in C++ with `afd-cpp` (`packages/cpp`). The design is in
-[proposal.md](../../../docs/features/complete/cpp-support/proposal.md).
+[proposal.md](https://github.com/lushly-dev/afd/blob/main/docs/features/complete/cpp-support/proposal.md).
 
 ## Parity
 
-The behavioral reference is the TypeScript server engine; gaps and intended differences are in [docs/language-parity.md](../../../docs/language-parity.md).
+The behavioral reference is the TypeScript server engine; gaps and intended differences are in [docs/language-parity.md](https://github.com/lushly-dev/afd/blob/main/docs/language-parity.md).
 
 - **Wire shapes** must round-trip every `spec/wire` fixture (`tests/wire_fixtures_test.cpp`).
 - **Behavior vectors** in `spec/vectors`, generated from TypeScript, must pass: pipeline references and conditions (`tests/vectors_test.cpp`), and batch and pipeline controls on a `ManualClock` (`tests/batch_vectors_test.cpp`).
@@ -270,7 +270,7 @@ TEST_CASE("todo-create validates and stamps metadata") {
 
 ## What C++ Does Not Have
 
-The full list is in [docs/language-parity.md](../../../docs/language-parity.md); `alfred parity` budgets the missing names (`alfred/tests/test_parity.py`). What a caller trips over:
+The full list is in [docs/language-parity.md](https://github.com/lushly-dev/afd/blob/main/docs/language-parity.md); `alfred parity` budgets the missing names (`alfred/tests/test_parity.py`). What a caller trips over:
 - **No MCP client or JSON-RPC types.** The only MCP server is the opt-in `afd::mcp_stdio`: stdio, the individual (default), grouped, lazy and hybrid strategies (hybrid needs `first_class_tools`, checked by `create`), the meta-tools, the context tools and the bootstrap commands. Other transports live in hosts.
 - **No tracing middleware,** connectors, `CommandParameter` builders or streamable-command metadata.
 - **`output_schema` is stored but never emitted, and `prerequisites` only as `requires` in tool `_meta` and `afd-help`.**

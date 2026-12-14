@@ -116,7 +116,7 @@ lets the agent see, as it registers a view state. The registry gives each
 control a `rev`, a token that changes whenever anything about the control
 changes, and a write must send it back. So an agent never replaces what the
 person typed without having read it. See the
-[specification](../../docs/features/active/controls/spec.md).
+[specification](https://github.com/lushly-dev/afd/blob/main/docs/features/active/controls/spec.md).
 
 | Entry | Exports |
 | --- | --- |

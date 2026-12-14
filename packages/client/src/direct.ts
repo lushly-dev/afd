@@ -1,5 +1,5 @@
 /**
- * @fileoverview Direct Transport for zero-overhead in-process command execution
+ * @fileoverview Direct Transport for in-process command execution
  *
  * This transport enables co-located agents to execute commands directly
  * without any transport overhead (no JSON-RPC, no IPC, no network).
@@ -109,7 +109,7 @@ function generateTraceId(): string | undefined {
 }
 
 /**
- * DirectClient for zero-overhead in-process command execution.
+ * DirectClient for in-process command execution.
  *
  * Use this when you don't need the full McpClient features like
  * reconnection, events, etc. This provides the minimal API for
@@ -352,7 +352,7 @@ export class DirectClient {
 	}
 
 	/**
-	 * Run the registry through the client middleware (none: the zero-overhead path). A registry,
+	 * Run the registry through the client middleware (none: the middleware-free path). A registry,
 	 * handler or middleware that throws gives a `COMMAND_EXECUTION_ERROR` failure (without the
 	 * exception text), as `createDirectRegistry()` and the MCP server do, instead of a rejection.
 	 */
@@ -571,11 +571,9 @@ function isValidOutputBudgetAsk(value: unknown): value is OutputBudgetAsk {
 }
 
 /**
- * Create a new DirectClient for zero-overhead command execution.
+ * Create a new DirectClient for in-process command execution.
  *
- * This is the recommended way to create a DirectClient. It provides
- * the same API as McpClient.call() but with ~100x faster execution
- * for co-located modules.
+ * Calls run against a local registry without a network round trip.
  *
  * @param registry - The command registry to execute against
  * @param options - Optional configuration for validation, context, and debugging
@@ -592,7 +590,6 @@ function isValidOutputBudgetAsk(value: unknown): value is OutputBudgetAsk {
  *   allow: (name) => name.startsWith('plant-'),
  * });
  * const result = await client.call('plant-get', { id: 'tomato-123' });
- * // ~0.03-0.1ms latency vs ~2-10ms for MCP
  * ```
  */
 export function createDirectClient(
