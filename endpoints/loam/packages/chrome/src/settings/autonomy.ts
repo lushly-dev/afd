@@ -116,6 +116,13 @@ export class LoamAutonomySection extends SettingsElement {
 		asked: '',
 		asks: 0,
 	};
+	/** The explain form's section, built on the first draw and kept (#4569). */
+	#explainSection: HTMLElement | undefined;
+	/** The scope and project name drawn last, which the explain button asks in and words its chain with. */
+	#explainScope: { scope: PanelScope; projectName: string | undefined } = {
+		scope: { workspace: '' },
+		projectName: undefined,
+	};
 	/** Approval health for the scope shown (phase 5 specification, 6.3), read beside the rules. */
 	#health = el('div', { class: 'section', id: 'autonomy-health' });
 	/** Per-row health containers populated beside each autonomy row when `#readHealth` settles (6.3). */
@@ -239,9 +246,15 @@ export class LoamAutonomySection extends SettingsElement {
 		}
 		if (cursor) parts.push(button('Show more rules', () => this.#more(), { id: 'autonomy-more' }));
 		this.#health.replaceChildren();
-		parts.push(this.#cap(cap, writable.cap, scope), this.#explain(scope), this.#health);
+		parts.push(this.#cap(cap, writable.cap, scope));
+		const explain = this.#explain(scope);
 		void this.#readHealth();
-		this.#body.replaceChildren(
+		// The explain form and the health stay attached: a click whose press and release a redraw splits still lands
+		// on the same button (#4569). Everything before them is drawn anew.
+		for (const child of [...this.#body.children])
+			if (child !== explain && child !== this.#health) child.remove();
+		if (explain.parentNode !== this.#body) this.#body.append(explain, this.#health);
+		explain.before(
 			...(problem ? [el('p', { class: 'error', id: 'autonomy-read-error' }, problem)] : []),
 			...parts
 		);
@@ -535,45 +548,29 @@ export class LoamAutonomySection extends SettingsElement {
 	}
 
 	/**
-	 * Why a command gets its mode here: `autonomy-get`'s chain, in words (4.2). A redraw keeps what was typed and asks
-	 * again for the command asked last, since the write that caused it may have changed its chain; a move to another
-	 * scope or project starts the form empty (#4569).
+	 * Why a command gets its mode here: `autonomy-get`'s chain, in words (4.2). The form is built once and kept across
+	 * redraws, so what was typed and a click in progress survive them; a redraw asks again for the command asked last,
+	 * since the write that caused it may have changed its chain; a move to another scope or project starts the form
+	 * empty (#4569).
 	 */
 	#explain(scope: PanelScope): HTMLElement {
 		// `read` sets `#listedFor` to the scope and project before every draw; `#more` keeps it.
 		const key = this.#listedFor;
 		const explaining = this.#explaining;
-		const command = this.#command;
+		this.#explainScope = { scope, projectName: this.project?.name };
 		if (explaining.key !== key) {
 			explaining.key = key;
-			explaining.asked = command.value = '';
+			explaining.asked = this.#command.value = '';
 		}
-		const projectName = this.project?.name;
-		const show = async (name: string) => {
-			const ask = ++explaining.asks;
-			explaining.asked = name;
-			if (!name) return this.#explained.replaceChildren();
-			const got = await this.#call<{
-				mode: Mode;
-				chain: Array<{ id: string; mode: Mode; as: 'mode' | 'ceiling' | 'cap' }>;
-			}>('autonomy-get', { command: name }, scope);
-			if (ask !== explaining.asks) return;
-			this.#explained.replaceChildren(
-				...(got.success && got.data
-					? [
-							el('p', {}, `${name}: ${MODE_WORDS[got.data.mode]}`),
-							el(
-								'ol',
-								{ class: 'list' },
-								...got.data.chain.map((step) =>
-									el('li', {}, chainWords(step, this.#title, projectName))
-								)
-							),
-						]
-					: [el('p', { class: 'error' }, failed(got))])
-			);
-		};
-		const typed = () => show(command.value.trim());
+		void this.#show(explaining.asked, this.#explainScope);
+		this.#explainSection ??= this.#explainForm();
+		return this.#explainSection;
+	}
+
+	/** The explain form, once: its button asks for what is typed in the scope drawn last. */
+	#explainForm(): HTMLElement {
+		const command = this.#command;
+		const typed = () => this.#show(command.value.trim(), this.#explainScope);
 		const form = el(
 			'form',
 			{ 'aria-label': EXPLAIN },
@@ -584,13 +581,42 @@ export class LoamAutonomySection extends SettingsElement {
 			event.preventDefault();
 			void typed();
 		});
-		void show(explaining.asked);
 		return el(
 			'section',
 			{ class: 'section', 'aria-label': EXPLAIN },
 			el('h3', {}, EXPLAIN),
 			form,
 			this.#explained
+		);
+	}
+
+	/** Ask for one command's chain and draw it, unless a later ask or another scope overtook it. */
+	async #show(
+		name: string,
+		{ scope, projectName }: { scope: PanelScope; projectName: string | undefined }
+	): Promise<void> {
+		const explaining = this.#explaining;
+		const ask = ++explaining.asks;
+		explaining.asked = name;
+		if (!name) return void this.#explained.replaceChildren();
+		const got = await this.#call<{
+			mode: Mode;
+			chain: Array<{ id: string; mode: Mode; as: 'mode' | 'ceiling' | 'cap' }>;
+		}>('autonomy-get', { command: name }, scope);
+		if (ask !== explaining.asks) return;
+		this.#explained.replaceChildren(
+			...(got.success && got.data
+				? [
+						el('p', {}, `${name}: ${MODE_WORDS[got.data.mode]}`),
+						el(
+							'ol',
+							{ class: 'list' },
+							...got.data.chain.map((step) =>
+								el('li', {}, chainWords(step, this.#title, projectName))
+							)
+						),
+					]
+				: [el('p', { class: 'error' }, failed(got))])
 		);
 	}
 }

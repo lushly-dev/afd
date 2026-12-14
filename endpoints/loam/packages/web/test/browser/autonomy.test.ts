@@ -292,6 +292,35 @@ describe('P4-E4: the autonomy section', () => {
 		await page.close();
 	});
 
+	it('explains the command typed when a redraw lands between pressing and releasing Explain (#4569)', async () => {
+		const { page } = await inAtlas();
+		const panel = autonomy(page);
+		const input = panel.locator('#explain-command');
+		await input.fill('tally-add');
+		await panel.getByRole('button', { name: 'Explain' }).click();
+		await expect
+			.poll(() => panel.locator('#autonomy-explained p').first().textContent(), POLL)
+			.toMatch(/^tally-add:/);
+		// P4-E13 under load: the cap's write draws the section anew while the click on Explain is half done.
+		await input.fill('tally-get');
+		const box = await panel.getByRole('button', { name: 'Explain' }).boundingBox();
+		if (!box) throw new Error('The Explain button is not shown.');
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		await page.mouse.down();
+		await panel.locator('#autonomy-cap').evaluate((element) => {
+			element.dataset.before = '';
+		});
+		expect(
+			await kernelCall(page, 'autonomy-set', { level: 'person', cap: 'suggest' })
+		).toMatchObject({ success: true });
+		await expect.poll(() => panel.locator('#autonomy-cap[data-before]').count(), POLL).toBe(0);
+		await page.mouse.up();
+		await expect
+			.poll(() => panel.locator('#autonomy-explained p').first().textContent(), POLL)
+			.toBe('tally-get: Suggest only');
+		await page.close();
+	});
+
 	it('keeps the chosen command across two reads again while its list is still coming, and nothing into another project (#2843)', async () => {
 		const { page } = await inAtlas();
 		const panel = autonomy(page);
