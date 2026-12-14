@@ -23,7 +23,9 @@
 		"vitest.browser.config.ts",
 		"vitest.engines.config.ts",
 		"vitest.mounted.config.ts",
-		"vitest.conformance.config.ts"
+		"vitest.conformance.config.ts",
+		"vitest.walk.config.ts",
+		"vitest.walk-long.config.ts"
 	],
 	"exclude": ["node_modules", "dist", "test/hosted"]
 }

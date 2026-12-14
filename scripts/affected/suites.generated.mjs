@@ -282,6 +282,7 @@ export const SUITES = [
 			"cargo",
 			"openssl"
 		],
+		"remote": "the daily/manual long editor walk (run locally with pnpm -F @lushly-dev/loam-web test:walk:long)",
 		"steps": [
 			{
 				"gate": "run",

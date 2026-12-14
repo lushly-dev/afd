@@ -313,6 +313,45 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # #875: a longer seeded walk of the editor area, daily and on manual runs only (never pull requests or merge groups).
+  # Ten additional 400 to 500 step seeds across three shards (~25 to 35 runner-minutes total).
+  walk-long:
+    name: Editor walk (long), shard ${{ matrix.shard }} of 3
+    needs: scope
+    if: needs.scope.outputs.run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Build the web host and its dependencies
+        run: pnpm -F "@lushly-dev/loam-web..." -F "!@lushly-dev/loam-host" build
+      - uses: ./.github/actions/playwright-install
+        with:
+          package: '@lushly-dev/loam-web'
+        timeout-minutes: 10
+      - name: The editor area's long seeded walk, one shard of the seeds, fifteen invariants after each step
+        env:
+          LOAM_WALK_SHARD: ${{ matrix.shard }}/3
+        run: pnpm -F @lushly-dev/loam-web test:walk:long
+      - name: The run leaves tracked files unchanged
+        run: test -z "$(git status --porcelain)"
+      - name: Upload test results
+        if: ${{ always() }}
+        # A diagnostic: an outage of the artifact service must not fail a job whose suites passed.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loam-walk-long-test-results-shard-${{ matrix.shard }}
+          path: endpoints/loam/packages/web/test-results/
+          # A passing run writes no results; that is not worth a warning.
+          if-no-files-found: ignore
+          retention-days: 7
+
   # #706: the mount and its scoped registry (E1), the sandboxed view (E2) and phase 4's I8 chord, in Firefox
   # (`vitest.engines.config.ts`), beside the Chromium suite that runs them with the rest. E1's floor case turns the
   # registries off, as a Firefox before 159 has them (D174).

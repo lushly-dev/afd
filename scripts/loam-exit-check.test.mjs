@@ -1126,11 +1126,34 @@ test('checkRun accepts reusable queue job names and skipped pull-request-only jo
 		[]
 	);
 	assert.deepEqual(checkRun(loamRun, WORKFLOWS.loam), [
-		...[LOCATIONS.chromium.also, [LOCATIONS.walk, ...LOCATIONS.walk.also]]
-			.flat()
-			.map((part) => `loam.yml run ${loamRun.databaseId}: job "${part.job}" is missing`),
+		...[
+			...LOCATIONS.chromium.also.map((part) => part.job),
+			LOCATIONS.walk.job,
+			...LOCATIONS.walk.also.map((part) => part.job),
+			'Editor walk (long), shard 1 of 3',
+			'Editor walk (long), shard 2 of 3',
+			'Editor walk (long), shard 3 of 3',
+		].map((name) => `loam.yml run ${loamRun.databaseId}: job "${name}" is missing`),
 		`loam.yml run ${loamRun.databaseId}: job "Editor walk" is not one the check knows`,
 	]);
+	// A run from between #902's shards and #875's long walk is accepted only as a historical list.
+	const preLongWalk = {
+		...loamRun,
+		jobs: WORKFLOWS.loam.beforeLongWalkJobs.map((name) => ({ name, conclusion: 'success' })),
+	};
+	assert.deepEqual(
+		checkRun(preLongWalk, WORKFLOWS.loam, {
+			historicalJobs: [WORKFLOWS.loam.beforeLongWalkJobs],
+		}),
+		[]
+	);
+	assert.deepEqual(
+		checkRun(preLongWalk, WORKFLOWS.loam),
+		[1, 2, 3].map(
+			(shard) =>
+				`loam.yml run ${loamRun.databaseId}: job "Editor walk (long), shard ${shard} of 3" is missing`
+		)
+	);
 
 	const ciRun = JSON.parse(fixture('ci-run.json'));
 	ciRun.jobs.push({ name: 'Pull request title', conclusion: 'skipped' });
@@ -1180,6 +1203,7 @@ test('P6-E8: M1 passes all green, with each of its rows where it ran and no othe
 // its shards, and each shard's job must be there, pass and print a result.
 const CHROMIUM = [LOCATIONS.chromium, ...LOCATIONS.chromium.also];
 const WALK = [LOCATIONS.walk, ...LOCATIONS.walk.also];
+const WALK_LONG = [1, 2, 3].map((shard) => `Editor walk (long), shard ${shard} of 3`);
 /** A recorded run as today's workflow would run it: every Chromium title in shard 2, every walk title in shard 3. */
 const sharded = (input) => {
 	const step = (part) => ({ name: part.step, number: 6, conclusion: 'success' });
@@ -1190,6 +1214,7 @@ const sharded = (input) => {
 			conclusion: 'success',
 			steps: [step(part)],
 		})),
+		...WALK_LONG.map((name) => ({ name, conclusion: 'success' })),
 	];
 	const move = (from, to) => (entry) =>
 		entry.startsWith(`${from.job}\t${from.step}\t`)
