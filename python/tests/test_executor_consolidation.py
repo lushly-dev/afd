@@ -261,12 +261,13 @@ async def test_mock_server_preserves_legacy_signatures_dict_coercion_and_dev_mod
     assert good.success and good.data == {"id": 9, "actor": "test"}
     assert seen_actors == [Actor(kind="test")]
 
-    with caplog.at_level(logging.ERROR, logger="afd.testing"):
+    # The server engine runs the mock's commands, so it logs the exception (#4427).
+    with caplog.at_level(logging.ERROR, logger="afd.server"):
         dev_err = await mock.execute("boom-dev", {})
     assert dev_err.error is not None
     assert dev_err.error.code == "COMMAND_EXECUTION_ERROR"
     assert dev_err.error.message == "visible in dev mode"
-    assert any(r.name == "afd.testing" and r.exc_info for r in caplog.records)
+    assert any(r.name == "afd.server" and r.exc_info for r in caplog.records)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

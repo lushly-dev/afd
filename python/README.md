@@ -246,9 +246,10 @@ argument returns a `VALIDATION_ERROR` result with `details.errors`,
 `details.missingFields` and a `suggestion`. Every command result carries
 `metadata.executionTimeMs` and a per-call `metadata.traceId`, as in TypeScript. An
 exception from a handler or a middleware becomes a `COMMAND_EXECUTION_ERROR` whose
-message is "An internal error occurred" unless `create_server(dev_mode=True)`. The core
-registry (`create_command_registry`), `execute_pipeline` and `SimpleRegistry` redact the
-same way and take the same `dev_mode` keyword.
+message is "An internal error occurred" unless `create_server(dev_mode=True)`.
+`execute_pipeline` and `SimpleRegistry` redact the same way and take the same `dev_mode`
+keyword, as does the core registry (`create_command_registry`), whose execution is
+deprecated (#4427).
 
 ### Batches and Pipelines
 

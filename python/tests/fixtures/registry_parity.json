@@ -1,0 +1,74 @@
+{
+	"description": "Calls whose result the server engine and the afd.testing registry must agree on (#4427). `expected` is the wire form without metadata; `expectedMetadata` lists the metadata fields stamped besides executionTimeMs, or is null when none is stamped. `coreRegistry` says whether core's deprecated create_command_registry().execute agrees (`agrees`) or skips the step (`skips`). TypeScript's createDirectTestRegistry (#1747) returns the same codes, recovery and details; its suggestions name TypeScript's functions.",
+	"cases": [
+		{
+			"id": "invalid-input-wrong-type",
+			"command": "item-create",
+			"inputSchema": {
+				"type": "object",
+				"properties": { "name": { "type": "string" } },
+				"required": ["name"],
+				"additionalProperties": false
+			},
+			"input": { "name": 42 },
+			"handlerCalled": false,
+			"coreRegistry": "agrees",
+			"expectedMetadata": null,
+			"expected": {
+				"success": false,
+				"error": {
+					"code": "VALIDATION_ERROR",
+					"message": "Input validation failed",
+					"suggestion": "name: Invalid input: expected string, received number. Expected fields: name",
+					"recovery": { "kind": "fix-input", "needs": ["name"] },
+					"details": {
+						"errors": [
+							{
+								"path": "name",
+								"code": "invalid_type",
+								"message": "Invalid input: expected string, received number",
+								"expected": "string"
+							}
+						],
+						"expectedFields": ["name"]
+					}
+				}
+			}
+		},
+		{
+			"id": "approval-required-without-approval-step",
+			"command": "item-delete",
+			"approval": "required",
+			"input": { "id": "a" },
+			"handlerCalled": false,
+			"coreRegistry": "skips",
+			"expectedMetadata": null,
+			"expected": {
+				"success": false,
+				"error": {
+					"code": "APPROVAL_UNAVAILABLE",
+					"message": "item-delete needs a person's approval, and this server cannot ask for it",
+					"suggestion": "Tell the user that item-delete needs their approval and this server has no approval step; do not retry. The operator adds the approval middleware (create_approval_middleware) or removes the command's approval policy.",
+					"retryable": false,
+					"recovery": { "kind": "external" },
+					"details": { "reason": "no-approval-step" }
+				}
+			}
+		},
+		{
+			"id": "success-stamps-metadata",
+			"command": "item-get",
+			"version": "2.1.0",
+			"input": { "id": "a" },
+			"context": { "traceId": "trace-1", "actor": "agent" },
+			"handlerCalled": true,
+			"coreRegistry": "skips",
+			"expectedMetadata": {
+				"commandVersion": "2.1.0",
+				"traceId": "trace-1",
+				"actorKind": "agent"
+			},
+			"expected": { "success": true, "data": { "echo": { "id": "a" } } }
+		}
+	]
+}

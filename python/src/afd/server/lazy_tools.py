@@ -276,6 +276,12 @@ def execute_detail(
     """Return detailed command metadata for one or more command names. With
     ``scope_qualifier``, ``scopes`` names them qualified (spec/authorization.md, M6)."""
 
+    if raw_input is not None and not isinstance(raw_input, Mapping):
+        return error(
+            "VALIDATION_ERROR",
+            "afd-detail input must be an object",
+            suggestion="Provide { command } with one command name or a list of up to 10.",
+        )
     payload = raw_input or {}
     requested = payload.get("command")
     raw_names = requested if isinstance(requested, list) else [requested]

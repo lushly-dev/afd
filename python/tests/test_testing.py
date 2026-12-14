@@ -6,6 +6,7 @@ import pytest
 
 from afd.core import (
     Alternative,
+    CommandContext,
     CommandResult,
     PlanStep,
     PlanStepStatus,
@@ -579,6 +580,60 @@ class TestMockServerFixture:
         result = await mock_server.execute("test-ping", {})
         assert result.success
         assert result.data == "pong"
+        # The server engine runs it, so the result carries execution metadata (#4427).
+        assert result.metadata is not None
+        assert result.metadata.actor_kind == "test"
+
+    @pytest.mark.asyncio
+    async def test_registering_a_name_again_replaces_it(self, mock_server):
+        """A refused registration leaves the mock as it was; a repeat name replaces (#4427)."""
+        with pytest.raises(ValueError):
+
+            @mock_server.command("item-bad", input_schema={"patternProperties": {}})
+            async def bad(input):
+                return success("never")
+
+        @mock_server.command("item-get")
+        async def first(input):
+            return success(1)
+
+        @mock_server.command("item-get")
+        async def second(input):
+            return success(input.get("missing", 2))
+
+        result = await mock_server.execute("item-get")
+        assert result.data == 2
+        assert not mock_server.has("item-bad")
+
+        # A replacement not exposed to MCP is no longer listed on the mock transport.
+        from afd.server import define_command
+
+        @mock_server.command("item-get")
+        @define_command(name="item-get", description="Private get")
+        async def private(input):
+            return success(3)
+
+        listed = [tool.name for tool in await mock_server.transport.list_tools()]
+        assert "item-get" not in listed
+        assert (await mock_server.execute("item-get")).data == 3
+
+    @pytest.mark.asyncio
+    async def test_omitted_input_reaches_handlers_as_empty_object(self, mock_server):
+        """A decorated handler gets {} for an omitted input, single or batched (#4427)."""
+        from afd.server import define_command
+
+        seen = []
+
+        @mock_server.command("prefs-read")
+        @define_command(name="prefs-read", description="Read preferences")
+        async def read(input):
+            seen.append(input)
+            return success(input.get("theme", "light"))
+
+        assert (await mock_server.execute("prefs-read")).data == "light"
+        batch = await mock_server.execute_batch({"commands": [{"command": "prefs-read"}]})
+        assert batch.results[0].result.data == "light"
+        assert seen == [{}, {}]
 
     @pytest.mark.asyncio
     async def test_execute_nonexistent_command(self, mock_server):
@@ -586,6 +641,47 @@ class TestMockServerFixture:
         result = await mock_server.execute("nonexistent", {})
         assert not result.success
         assert result.error.code == "COMMAND_NOT_FOUND"
+        # A router tool is not a command, so execute keeps returning a CommandResult (#4427).
+        routed = await mock_server.execute("afd-batch", {"commands": []})
+        assert isinstance(routed, CommandResult)
+        assert routed.error.code == "COMMAND_NOT_FOUND"
+        # An app's call is refused by its grant check first, as on a server (spec/app-calls.md).
+        app_call = await mock_server.execute(
+            "afd-batch", {"commands": []}, CommandContext(extra={"interface": "apps"})
+        )
+        assert app_call.error.code == "CALL_NOT_GRANTED"
+
+    @pytest.mark.asyncio
+    async def test_decorated_approval_policy_is_enforced(self, mock_server):
+        """A define_command function's approval policy holds through the mock (#4427)."""
+        from pydantic import BaseModel
+
+        from afd.server import define_command
+
+        class PurgeInput(BaseModel):
+            id: str
+
+        calls = []
+
+        @mock_server.command("item-purge")
+        @define_command(
+            name="item-purge",
+            description="Purge",
+            input_schema=PurgeInput,
+            approval="required",
+        )
+        async def purge(input):
+            calls.append(input)
+            return success("purged")
+
+        # The function's own schema is checked first, before admission, with no metadata.
+        invalid = await mock_server.execute("item-purge", {})
+        assert invalid.error.code == "VALIDATION_ERROR"
+        assert invalid.metadata is None
+
+        result = await mock_server.execute("item-purge", {"id": "a"})
+        assert result.error.code == "APPROVAL_UNAVAILABLE"
+        assert calls == []
 
     def test_has_command(self, mock_server):
         """Should check if command exists."""
