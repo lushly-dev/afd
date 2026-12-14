@@ -33,7 +33,6 @@ const mocks = vi.hoisted(() => {
 		reporter: {
 			reportScenarioStart: vi.fn(),
 			reportStepProgress: vi.fn(),
-			reportTestReport: vi.fn(),
 			reportAll: vi.fn(),
 		},
 		scenarioResult: {
@@ -66,41 +65,44 @@ vi.mock('../config.js', () => ({
 vi.mock('@lushly-dev/afd-client', () => ({ createClient: mocks.createClient }));
 vi.mock('ora', () => ({ default: () => mocks.spinner }));
 vi.mock('glob', () => ({ glob: mocks.glob }));
-vi.mock('@lushly-dev/afd-testing', () => ({
-	parseScenarioFile: mocks.parseScenarioFile,
-	calculateSummary: mocks.calculateSummary,
-	validateCommandSurface: mocks.validateCommandSurface,
-	validateResult: mocks.validateResult,
-	TerminalReporter: class {
-		reportScenarioStart = mocks.reporter.reportScenarioStart;
-		reportStepProgress = mocks.reporter.reportStepProgress;
-		reportTestReport = mocks.reporter.reportTestReport;
-		reportAll = mocks.reporter.reportAll;
-	},
-	InProcessExecutor: class {
-		constructor(
-			private readonly options: {
-				handler: (command: string, input: Record<string, unknown>) => Promise<unknown>;
-				onScenarioStart: (scenario: { job: string; description: string }) => void;
-				onStepComplete: (step: { command: string }, result: unknown) => void;
+vi.mock('@lushly-dev/afd-testing', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@lushly-dev/afd-testing')>();
+	return {
+		...actual,
+		parseScenarioFile: mocks.parseScenarioFile,
+		calculateSummary: mocks.calculateSummary,
+		validateCommandSurface: mocks.validateCommandSurface,
+		validateResult: mocks.validateResult,
+		TerminalReporter: class {
+			reportScenarioStart = mocks.reporter.reportScenarioStart;
+			reportStepProgress = mocks.reporter.reportStepProgress;
+			reportAll = mocks.reporter.reportAll;
+		},
+		InProcessExecutor: class {
+			constructor(
+				private readonly options: {
+					handler: (command: string, input: Record<string, unknown>) => Promise<unknown>;
+					onScenarioStart: (scenario: { job: string; description: string }) => void;
+					onStepComplete: (step: { command: string }, result: unknown) => void;
+				}
+			) {
+				mocks.executorOptions.push(options);
 			}
-		) {
-			mocks.executorOptions.push(options);
-		}
-		async execute(scenario: {
-			job: string;
-			description: string;
-			steps: Array<{ command: string }>;
-		}) {
-			this.options.onScenarioStart(scenario);
-			for (const step of scenario.steps) {
-				const result = await this.options.handler(step.command, {});
-				this.options.onStepComplete(step, result);
+			async execute(scenario: {
+				job: string;
+				description: string;
+				steps: Array<{ command: string }>;
+			}) {
+				this.options.onScenarioStart(scenario);
+				for (const step of scenario.steps) {
+					const result = await this.options.handler(step.command, {});
+					this.options.onStepComplete(step, result);
+				}
+				return { ...mocks.scenarioResult };
 			}
-			return { ...mocks.scenarioResult };
-		}
-	},
-}));
+		},
+	};
+});
 
 import { createCli } from '../cli.js';
 
@@ -325,7 +327,12 @@ describe('CLI command workflows', () => {
 			})
 			.mockImplementationOnce(async function* () {
 				yield { type: 'data', data: 1, index: 0 };
-			});
+			})
+			.mockImplementationOnce(() => ({
+				[Symbol.asyncIterator]: () => ({
+					next: () => Promise.reject(new Error('stream\x9b1m\x9d0;t\x9c\x7f')),
+				}),
+			}));
 		mocks.ensureConnected.mockResolvedValue(client({ stream }));
 
 		try {
@@ -334,6 +341,21 @@ describe('CLI command workflows', () => {
 
 			expect(process.exitCode).toBe(1);
 			expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"type":"data"'));
+
+			vi.mocked(console.log).mockClear();
+			await run('stream', 'export.run', '{}', '--format', 'json');
+			const rawFailed = String(vi.mocked(console.log).mock.calls.at(-1)?.[0]);
+			expect(rawFailed).not.toContain('\x9b');
+			expect(rawFailed).not.toContain('\x9d');
+			expect(rawFailed).not.toContain('\x9c');
+			expect(rawFailed).not.toContain('\x7f');
+			expect(rawFailed).toContain('\\u009b');
+			expect(rawFailed).toContain('\\u007f');
+			expect(JSON.parse(rawFailed)).toMatchObject({
+				type: 'error',
+				error: { code: 'STREAM_FAILED', message: 'stream\x9b1m\x9d0;t\x9c\x7f' },
+			});
+
 			expect(process.listeners('SIGINT')).toEqual(sigintListeners);
 			expect(process.listeners('SIGTERM')).toEqual(sigtermListeners);
 		} finally {
@@ -576,11 +598,48 @@ describe('CLI command workflows', () => {
 		mocks.createClient.mockReturnValue(scenarioClient);
 
 		await run('scenario', 'validate', 'scenarios');
-		await run('scenario', 'run', 'scenarios', '--server', 'http://test/mcp', '--json');
+		vi.mocked(console.log).mockClear();
+		await run('scenario', 'run', 'scenarios\x9b1m\x7f', '--server', 'http://test/mcp', '--json');
 
-		expect(mocks.reporter.reportTestReport).toHaveBeenCalled();
+		const rawReport = String(vi.mocked(console.log).mock.calls.at(-1)?.[0]);
+		expect(rawReport).not.toContain('\x9b');
+		expect(rawReport).not.toContain('\x7f');
+		expect(rawReport).toContain('\\u009b');
+		expect(rawReport).toContain('\\u007f');
+		expect(JSON.parse(rawReport)).toMatchObject({
+			title: 'Scenario Run: scenarios\x9b1m\x7f',
+			summary: { totalScenarios: 1, passedScenarios: 1 },
+		});
 		expect(scenarioClient.call).toHaveBeenCalledWith('todo.create', {});
 		expect(scenarioClient.disconnect).toHaveBeenCalled();
+
+		// scenario validate --json and scenario coverage --json also escape DEL/C1
+		mocks.parseScenarioFile.mockResolvedValueOnce({
+			success: false,
+			error: 'bad\x9d0;t\x9c\x7f',
+		});
+		vi.mocked(console.log).mockClear();
+		await run('scenario', 'validate', 'scenarios', '--json');
+		const rawValidate = String(vi.mocked(console.log).mock.calls.at(-1)?.[0]);
+		expect(rawValidate).not.toContain('\x9d');
+		expect(rawValidate).not.toContain('\x7f');
+		expect(rawValidate).toContain('\\u009d');
+		expect(rawValidate).toContain('\\u007f');
+		expect(JSON.parse(rawValidate).entries[0].errors[0]).toContain('bad\x9d0;t\x9c\x7f');
+
+		mocks.parseScenarioFile.mockResolvedValueOnce({
+			success: false,
+			error: 'cov\x9b2K\x7f',
+		});
+		vi.mocked(console.log).mockClear();
+		await run('scenario', 'coverage', 'scenarios', '--json');
+		const rawCoverage = String(vi.mocked(console.log).mock.calls.at(-1)?.[0]);
+		expect(rawCoverage).not.toContain('\x9b');
+		expect(rawCoverage).not.toContain('\x7f');
+		expect(rawCoverage).toContain('\\u009b');
+		expect(rawCoverage).toContain('\\u007f');
+		expect(JSON.parse(rawCoverage).parseErrors[0].error).toBe('cov\x9b2K\x7f');
+		process.exitCode = 0;
 	});
 
 	it('creates a usable sample scenario file', async () => {

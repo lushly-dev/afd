@@ -27,6 +27,7 @@ import {
 	printInfo,
 	printSuccess,
 	printWarning,
+	safeJson,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
 import {
@@ -222,14 +223,13 @@ export function registerAuthCommand(program: Command): void {
 
 				if (options.format === 'json') {
 					console.log(
-						JSON.stringify(
+						safeJson(
 							{
 								success: true,
 								registrationMode: result.registrationMode,
 								tokenStore: getTokenStorePath(),
 								...result.summary,
 							},
-							null,
 							2
 						)
 					);
@@ -269,7 +269,7 @@ export function registerAuthCommand(program: Command): void {
 				if (options.format === 'json') {
 					const now = Math.floor(Date.now() / 1000);
 					console.log(
-						JSON.stringify(
+						safeJson(
 							{
 								tokenStore: getTokenStorePath(),
 								sessions: entries.map((entry) => ({
@@ -277,7 +277,6 @@ export function registerAuthCommand(program: Command): void {
 									state: tokenState(entry.expiresAt, now),
 								})),
 							},
-							null,
 							2
 						)
 					);
@@ -352,7 +351,7 @@ export function registerAuthCommand(program: Command): void {
 					updatedAt: resolved.entry.updatedAt,
 				};
 				if (options.format === 'json') {
-					console.log(JSON.stringify({ success: true, ...summary }, null, 2));
+					console.log(safeJson({ success: true, ...summary }, 2));
 				} else {
 					console.log();
 					printSummaryText(summary);

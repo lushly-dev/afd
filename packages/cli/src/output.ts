@@ -3,8 +3,9 @@
  *
  * Text output passes every server-provided string through
  * `sanitizeForTerminal`, so a server cannot send escape sequences to the
- * user's terminal. JSON output is printed with `JSON.stringify`, which escapes
- * control characters.
+ * user's terminal. JSON output is printed with `safeJson`, which also escapes
+ * DEL (`0x7f`) and C1 (`0x80`–`0x9f`) control characters that `JSON.stringify`
+ * leaves raw.
  */
 
 import type { McpClient } from '@lushly-dev/afd-client';
@@ -111,7 +112,7 @@ export function exitCodeFor(
  * server-controlled text could emit raw 8-bit CSI (`0x9b`) or OSC (`0x9d`) to a terminal,
  * while `JSON.parse` still restores the exact original value.
  */
-function safeJson(value: unknown, space?: number): string {
+export function safeJson(value: unknown, space?: number): string {
 	const json = JSON.stringify(value, null, space);
 	let out = '';
 	let start = 0;

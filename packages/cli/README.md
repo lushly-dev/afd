@@ -522,7 +522,10 @@ Reasoning: Document created with default template
 ### JSON
 
 Machine-readable JSON output. Values are printed exactly as the server sent
-them; `JSON.stringify` escapes control characters.
+them, with control characters escaped: `JSON.stringify` escapes C0
+(`0x00`–`0x1f`), and the CLI also escapes DEL (`0x7f`) and C1 (`0x80`–`0x9f`) as
+`\u00xx`, which `JSON.stringify` leaves raw, so `JSON.parse` still returns the
+exact original value.
 
 ```json
 {

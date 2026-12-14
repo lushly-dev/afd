@@ -121,15 +121,22 @@ describe('afd auth commands', () => {
 
 		vi.mocked(console.log).mockClear();
 		vi.mocked(console.error).mockClear();
+		summary.scope = 'loam:read\x9b1m\x9d0;t\x9c\x7f';
 		expect(
 			await run('auth', 'login', 'https://loam.example.com/mcp', '--no-browser', '--format', 'json')
 		).toBeNull();
-		const jsonOut = JSON.parse(vi.mocked(console.log).mock.calls[0]?.[0] as string) as {
+		const rawLogin = vi.mocked(console.log).mock.calls[0]?.[0] as string;
+		for (const control of ['\x7f', '\x9b', '\x9c', '\x9d']) expect(rawLogin).not.toContain(control);
+		expect(rawLogin).toContain('\\u009b');
+		expect(rawLogin).toContain('\\u007f');
+		const jsonOut = JSON.parse(rawLogin) as {
 			success: boolean;
 			registrationMode: string;
+			scope: string;
 		};
 		expect(jsonOut.success).toBe(true);
 		expect(jsonOut.registrationMode).toBe('cimd');
+		expect(jsonOut.scope).toBe('loam:read\x9b1m\x9d0;t\x9c\x7f');
 
 		// Validation errors
 		expect(await run('auth', 'login', 'https://loam.example.com/mcp', '--timeout', '-1')).toBe(2);
@@ -159,7 +166,7 @@ describe('afd auth commands', () => {
 				issuer: 'https://auth.example.com',
 				clientId: 'c1',
 				clientAuthMethod: 'none',
-				scope: 'loam:read',
+				scope: 'loam:read\x9b1m\x7f',
 				expiresAt: now + 600,
 				hasRefreshToken: true,
 				updatedAt: '2026-11-24T00:00:00.000Z',
@@ -205,13 +212,19 @@ describe('afd auth commands', () => {
 		expect(
 			await run('auth', 'status', 'https://valid.example.com/mcp', '--format', 'json')
 		).toBeNull();
-		const parsed = JSON.parse(vi.mocked(console.log).mock.calls[0]?.[0] as string) as {
-			sessions: Array<{ resource: string; state: string }>;
+		const rawStatus = vi.mocked(console.log).mock.calls[0]?.[0] as string;
+		expect(rawStatus).not.toContain('\x9b');
+		expect(rawStatus).not.toContain('\x7f');
+		expect(rawStatus).toContain('\\u009b');
+		expect(rawStatus).toContain('\\u007f');
+		const parsed = JSON.parse(rawStatus) as {
+			sessions: Array<{ resource: string; state: string; scope: string }>;
 		};
 		expect(parsed.sessions).toHaveLength(1);
 		expect(parsed.sessions[0]).toMatchObject({
 			resource: 'https://valid.example.com/mcp',
 			state: 'valid',
+			scope: 'loam:read\x9b1m\x7f',
 		});
 	});
 
@@ -234,7 +247,7 @@ describe('afd auth commands', () => {
 				accessToken: 'secret-never-printed-token',
 				refreshToken: 'secret-refresh-never-printed',
 				expiresAt: Math.floor(Date.now() / 1000) + 600,
-				scope: 'loam:read',
+				scope: 'loam:read\x9b1m\x7f',
 				updatedAt: '2026-11-24T00:00:00.000Z',
 			},
 		});
@@ -247,7 +260,15 @@ describe('afd auth commands', () => {
 		vi.mocked(console.log).mockClear();
 		expect(await run('auth', 'refresh', '--format', 'json')).toBeNull();
 		const refreshedJson = vi.mocked(console.log).mock.calls[0]?.[0] as string;
-		expect(JSON.parse(refreshedJson)).toMatchObject({ success: true, hasRefreshToken: true });
+		expect(refreshedJson).not.toContain('\x9b');
+		expect(refreshedJson).not.toContain('\x7f');
+		expect(refreshedJson).toContain('\\u009b');
+		expect(refreshedJson).toContain('\\u007f');
+		expect(JSON.parse(refreshedJson)).toMatchObject({
+			success: true,
+			hasRefreshToken: true,
+			scope: 'loam:read\x9b1m\x7f',
+		});
 		expect(refreshedJson).not.toContain('secret-never-printed-token');
 
 		mocks.resolveOAuthBearerToken.mockRejectedValueOnce(new Error('network error'));
