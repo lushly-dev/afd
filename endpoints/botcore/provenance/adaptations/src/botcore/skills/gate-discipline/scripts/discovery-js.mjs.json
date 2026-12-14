@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/gate-discipline/scripts/discovery-js.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e0f8d633d8a6489064f268d1ae231cae85abe886da3bbfa9ea5630322a8be53e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Split check-test-discovery.mjs's per-runner analyzers into discovery-js.mjs and discovery-native.mjs, pinned by per-runner output fixtures, with no change in what it reports (lushly-dev/afd#4911); Review fixes (lushly-dev/afd#4911): an explicit-file Vitest run's claims keep the config's name, and a trailing playwright --config still records the default-config runner, as before the split"
+}

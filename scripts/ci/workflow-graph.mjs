@@ -91,7 +91,7 @@ export const GROUPS = {
 	// Shared gate scripts
 	gateScripts: [
 		'scripts/check-test-*.mjs',
-		'scripts/discovery-parsers.mjs',
+		'scripts/discovery-*.mjs',
 		'scripts/shell-commands.mjs',
 		'scripts/report-test-changes.mjs',
 		'scripts/report-test-changes-proof.mjs',

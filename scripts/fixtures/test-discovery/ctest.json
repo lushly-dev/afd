@@ -1,0 +1,103 @@
+{
+	"$comment": "ctest discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "ctest",
+	"scenarios": [
+		{
+			"name": "workflow-started ctest runs: presets, --test-dir into a project or a build dir, variables, discover macros",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"exclusive\": true\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: cpp\n        run: ctest --preset dev\n      - run: ctest --test-dir gtest\n      - working-directory: cpp\n        run: ctest --test-dir build --output-on-failure\n      - run: ctest --test-dir $BUILD\n      - working-directory: nosuite\n        run: ctest\n      - run: cd cpp && ctest -C Release",
+				"cpp/CMakeLists.txt": "add_subdirectory(lib)\nadd_executable(t tests/a_test.cpp tests/b_test.cpp)\nadd_test(NAME t COMMAND t)\n",
+				"cpp/lib/CMakeLists.txt": "add_library(lib src/lib.cpp)\n",
+				"cpp/tests/a_test.cpp": "TEST_CASE(\"a\") {}\n",
+				"cpp/tests/b_test.cpp": "TEST_CASE(\"b\") {}\n",
+				"cpp/tests/orphan_test.cpp": "TEST_CASE(\"o\") {}\n",
+				"gtest/CMakeLists.txt": "set(SRC tests/g_test.cc)\nadd_executable(g ${SRC} tests/h_test.cxx)\ngtest_discover_tests(g)\n",
+				"gtest/tests/g_test.cc": "TEST(G, a) {}\n",
+				"gtest/tests/h_test.cxx": "TEST(H, a) {}\n",
+				"nosuite/CMakeLists.txt": "add_executable(n tests/n_test.cpp)\n",
+				"nosuite/tests/n_test.cpp": "int main() {}\n"
+			},
+			"expected": {
+				"files": 6,
+				"claimed": 3,
+				"runners": 3,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 6,
+					"Rust": 0
+				},
+				"issues": [
+					"ctest (nosuite): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
+					"cpp/tests/orphan_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"gtest/tests/g_test.cc (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"nosuite/tests/n_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "no workflow or hook: a CMake project with a test macro runs, one without does not",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				"a/CMakeLists.txt": "add_executable(t tests/t_test.cpp)\ncatch_discover_tests(t)\n",
+				"a/tests/t_test.cpp": "TEST_CASE(\"t\") {}\n",
+				"b/CMakeLists.txt": "add_executable(u tests/u_test.cpp)\n",
+				"b/tests/u_test.cpp": "TEST_CASE(\"u\") {}\n"
+			},
+			"expected": {
+				"files": 2,
+				"claimed": 1,
+				"runners": 1,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 2,
+					"Rust": 0
+				},
+				"issues": [
+					"b/tests/u_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"cpp/tests/a_test.cpp\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"gtest/tests/h_test.cxx\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: cpp\n        run: ctest --preset dev\n      - run: ctest --test-dir gtest\n      - working-directory: cpp\n        run: ctest --test-dir build --output-on-failure\n      - run: ctest --test-dir $BUILD\n      - working-directory: nosuite\n        run: ctest\n      - run: cd cpp && ctest -C Release",
+				"cpp/CMakeLists.txt": "add_subdirectory(lib)\nadd_executable(t tests/a_test.cpp tests/b_test.cpp)\nadd_test(NAME t COMMAND t)\n",
+				"cpp/lib/CMakeLists.txt": "add_library(lib src/lib.cpp)\n",
+				"cpp/tests/a_test.cpp": "TEST_CASE(\"a\") {}\n",
+				"cpp/tests/b_test.cpp": "TEST_CASE(\"b\") {}\n",
+				"cpp/tests/orphan_test.cpp": "TEST_CASE(\"o\") {}\n",
+				"gtest/CMakeLists.txt": "set(SRC tests/g_test.cc)\nadd_executable(g ${SRC} tests/h_test.cxx)\ngtest_discover_tests(g)\n",
+				"gtest/tests/g_test.cc": "TEST(G, a) {}\n",
+				"gtest/tests/h_test.cxx": "TEST(H, a) {}\n",
+				"nosuite/CMakeLists.txt": "add_executable(n tests/n_test.cpp)\n",
+				"nosuite/tests/n_test.cpp": "int main() {}\n"
+			},
+			"expected": {
+				"files": 6,
+				"claimed": 3,
+				"runners": 3,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 6,
+					"Rust": 0
+				},
+				"issues": [
+					"ctest (nosuite): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
+					"cpp/tests/orphan_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"gtest/tests/g_test.cc (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"nosuite/tests/n_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"cpp/tests/a_test.cpp\" matches 1 test file(s) already claimed by ctest (cpp) (e.g. cpp/tests/a_test.cpp); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"gtest/tests/h_test.cxx\" matches 1 test file(s) already claimed by ctest (gtest) (e.g. gtest/tests/h_test.cxx); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

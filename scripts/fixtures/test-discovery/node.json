@@ -1,0 +1,91 @@
+{
+	"$comment": "node discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "node",
+	"scenarios": [
+		{
+			"name": "node --test runs and launchers: targets, globs, folders, bare runs, launcher scripts with joined paths, chained launchers, imports, exclusive",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"exclusive\": true\n}\n",
+				"package.json": "{\"name\":\"root\",\"scripts\":{\"test:tool\":\"node --test tools/a.test.mjs\",\"test:all\":\"node scripts/launch.mjs\"}}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - run: pnpm test:tool\n      - run: node --test --test-reporter spec \"glob/**/*.test.mjs\"\n      - run: node --test dir\n      - working-directory: bare\n        run: node --test\n      - run: pnpm test:all\n      - run: node scripts/not-a-launcher.mjs",
+				"tools/a.test.mjs": "import './b.test.mjs';\n",
+				"tools/b.test.mjs": "import { x } from '../shared/c.test.mjs';\n",
+				"shared/c.test.mjs": "export const x = 1;\n",
+				"glob/one.test.mjs": "test('one', () => {});\n",
+				"glob/deep/two.test.mjs": "test('two', () => {});\n",
+				"dir/d.test.js": "test('d', () => {});\n",
+				"bare/e.test.cjs": "test('e', () => {});\n",
+				"bare/sub/f.test.mjs": "test('f', () => {});\n",
+				"scripts/launch.mjs": "const files = [join('suite', 'l.test.mjs'), 'suite/m.test.mjs'];\nspawn('node', ['--test', ...files]);\nimport('./next.mjs');\nrun('scripts/next.mjs');\n",
+				"scripts/next.mjs": "spawn(process.execPath, ['--test', 'n.test.mjs']);\n",
+				"scripts/n.test.mjs": "test('n', () => {});\n",
+				"suite/l.test.mjs": "test('l', () => {});\n",
+				"suite/m.test.mjs": "test('m', () => {});\n",
+				"scripts/not-a-launcher.mjs": "console.log('suite/o.test.mjs');\n",
+				"suite/o.test.mjs": "test('o', () => {});\n",
+				"stray/p.test.mjs": "test('p', () => {});\n"
+			},
+			"expected": {
+				"files": 13,
+				"claimed": 11,
+				"runners": 6,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 13,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"stray/p.test.mjs (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"suite/o.test.mjs (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"tools/a.test.mjs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"shared/c.test.mjs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"glob/one.test.mjs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"suite/l.test.mjs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"scripts/n.test.mjs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				"package.json": "{\"name\":\"root\",\"scripts\":{\"test:tool\":\"node --test tools/a.test.mjs\",\"test:all\":\"node scripts/launch.mjs\"}}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - run: pnpm test:tool\n      - run: node --test --test-reporter spec \"glob/**/*.test.mjs\"\n      - run: node --test dir\n      - working-directory: bare\n        run: node --test\n      - run: pnpm test:all\n      - run: node scripts/not-a-launcher.mjs",
+				"tools/a.test.mjs": "import './b.test.mjs';\n",
+				"tools/b.test.mjs": "import { x } from '../shared/c.test.mjs';\n",
+				"shared/c.test.mjs": "export const x = 1;\n",
+				"glob/one.test.mjs": "test('one', () => {});\n",
+				"glob/deep/two.test.mjs": "test('two', () => {});\n",
+				"dir/d.test.js": "test('d', () => {});\n",
+				"bare/e.test.cjs": "test('e', () => {});\n",
+				"bare/sub/f.test.mjs": "test('f', () => {});\n",
+				"scripts/launch.mjs": "const files = [join('suite', 'l.test.mjs'), 'suite/m.test.mjs'];\nspawn('node', ['--test', ...files]);\nimport('./next.mjs');\nrun('scripts/next.mjs');\n",
+				"scripts/next.mjs": "spawn(process.execPath, ['--test', 'n.test.mjs']);\n",
+				"scripts/n.test.mjs": "test('n', () => {});\n",
+				"suite/l.test.mjs": "test('l', () => {});\n",
+				"suite/m.test.mjs": "test('m', () => {});\n",
+				"scripts/not-a-launcher.mjs": "console.log('suite/o.test.mjs');\n",
+				"suite/o.test.mjs": "test('o', () => {});\n",
+				"stray/p.test.mjs": "test('p', () => {});\n"
+			},
+			"expected": {
+				"files": 13,
+				"claimed": 11,
+				"runners": 6,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 13,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"stray/p.test.mjs (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"suite/o.test.mjs (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"tools/a.test.mjs\" matches 1 test file(s) already claimed by node --test (. tools/a.test.mjs) (e.g. tools/a.test.mjs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"shared/c.test.mjs\" matches 1 test file(s) already claimed by imported by tools/b.test.mjs (e.g. shared/c.test.mjs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"glob/one.test.mjs\" matches 1 test file(s) already claimed by node --test (. glob/**/*.test.mjs) (e.g. glob/one.test.mjs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"suite/l.test.mjs\" matches 1 test file(s) already claimed by js launcher (e.g. suite/l.test.mjs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"scripts/n.test.mjs\" matches 1 test file(s) already claimed by js launcher (e.g. scripts/n.test.mjs); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

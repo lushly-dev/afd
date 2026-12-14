@@ -1,0 +1,107 @@
+{
+	"$comment": "jest discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "jest",
+	"scenarios": [
+		{
+			"name": "workflow-started Jest runs: JS and JSON configs, package.json jest, roots, testMatch, testPathIgnorePatterns",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"exclusive\": true\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: web\n        run: npx jest --ci\n      - run: jest --config json/jest.config.json\n      - working-directory: pkg\n        run: yarn jest\n      - working-directory: none\n        run: jest -c=missing.config.js",
+				"web/jest.config.js": "module.exports = { roots: ['<rootDir>/src'], testMatch: ['**/__tests__/**/*.test.ts'], testPathIgnorePatterns: ['/old/'] };\n",
+				"web/src/__tests__/a.test.ts": "it('a', () => {});\n",
+				"web/src/__tests__/old/b.test.ts": "it('b', () => {});\n",
+				"web/src/c.test.ts": "it('c', () => {});\n",
+				"json/jest.config.json": "{\"roots\":[\"<rootDir>/t\"],\"testMatch\":[\"<rootDir>/t/**/*.spec.js\"]}\n",
+				"json/t/j.spec.js": "it('j', () => {});\n",
+				"json/t/k.test.js": "it('k', () => {});\n",
+				"pkg/package.json": "{\"name\":\"pkg\",\"jest\":{\"testPathIgnorePatterns\":[\"e2e\"]}}\n",
+				"pkg/p.test.js": "it('p', () => {});\n",
+				"pkg/e2e/q.test.js": "it('q', () => {});\n"
+			},
+			"expected": {
+				"files": 7,
+				"claimed": 3,
+				"runners": 4,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 7,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"none (jest default): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
+					"json/t/k.test.js (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"pkg/e2e/q.test.js (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"web/src/__tests__/old/b.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"web/src/c.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "no workflow or hook: a package.json jest block and a Jest config each run",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				"a/package.json": "{\"name\":\"a\",\"jest\":{\"roots\":[\"lib\"]}}\n",
+				"a/lib/a.test.js": "it('a', () => {});\n",
+				"a/other.test.js": "it('o', () => {});\n",
+				"b/jest.config.ts": "export default { testMatch: ['**/*.test.ts'] };\n",
+				"b/b.test.ts": "it('b', () => {});\n"
+			},
+			"expected": {
+				"files": 3,
+				"claimed": 2,
+				"runners": 2,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 3,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"a/other.test.js (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"web/src/__tests__/a.test.ts\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"json/t/j.spec.js\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"pkg/p.test.js\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: web\n        run: npx jest --ci\n      - run: jest --config json/jest.config.json\n      - working-directory: pkg\n        run: yarn jest\n      - working-directory: none\n        run: jest -c=missing.config.js",
+				"web/jest.config.js": "module.exports = { roots: ['<rootDir>/src'], testMatch: ['**/__tests__/**/*.test.ts'], testPathIgnorePatterns: ['/old/'] };\n",
+				"web/src/__tests__/a.test.ts": "it('a', () => {});\n",
+				"web/src/__tests__/old/b.test.ts": "it('b', () => {});\n",
+				"web/src/c.test.ts": "it('c', () => {});\n",
+				"json/jest.config.json": "{\"roots\":[\"<rootDir>/t\"],\"testMatch\":[\"<rootDir>/t/**/*.spec.js\"]}\n",
+				"json/t/j.spec.js": "it('j', () => {});\n",
+				"json/t/k.test.js": "it('k', () => {});\n",
+				"pkg/package.json": "{\"name\":\"pkg\",\"jest\":{\"testPathIgnorePatterns\":[\"e2e\"]}}\n",
+				"pkg/p.test.js": "it('p', () => {});\n",
+				"pkg/e2e/q.test.js": "it('q', () => {});\n"
+			},
+			"expected": {
+				"files": 7,
+				"claimed": 3,
+				"runners": 4,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 7,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 0
+				},
+				"issues": [
+					"none (jest default): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
+					"json/t/k.test.js (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"pkg/e2e/q.test.js (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"web/src/__tests__/old/b.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"web/src/c.test.ts (JavaScript): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"web/src/__tests__/a.test.ts\" matches 1 test file(s) already claimed by web/jest.config.js (e.g. web/src/__tests__/a.test.ts); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"json/t/j.spec.js\" matches 1 test file(s) already claimed by json/jest.config.json (e.g. json/t/j.spec.js); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"pkg/p.test.js\" matches 1 test file(s) already claimed by pkg (jest default) (e.g. pkg/p.test.js); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

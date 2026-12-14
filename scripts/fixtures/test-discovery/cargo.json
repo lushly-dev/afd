@@ -1,0 +1,167 @@
+{
+	"$comment": "cargo discovery output from check-test-discovery.mjs, captured from the unsplit script before its analyzers moved out (lushly-dev/afd#4911); a split must reproduce it exactly. Regenerate only for an intended behaviour change, never to make a refactor pass.",
+	"runner": "cargo",
+	"scenarios": [
+		{
+			"name": "workflow-started cargo runs: workspace, -p, --exclude, --lib, --test, --tests, --manifest-path, toolchain, doc-only, exclusive",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [],\n\t\"exclusive\": true\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: ws\n        run: cargo test --workspace --exclude skipped\n      - run: cargo +nightly test --manifest-path ws/crates/a/Cargo.toml --lib\n      - working-directory: ws\n        run: cargo test -p b --test only\n      - run: cargo test --manifest-path=solo/Cargo.toml --tests\n      - working-directory: solo\n        run: cargo test --doc\n      - working-directory: virt\n        run: cargo test\n      - working-directory: noauto\n        run: cargo test -- --nocapture",
+				"ws/Cargo.toml": "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/gone\"]\n\n[package]\nname = \"root\" # comment\n",
+				"ws/src/lib.rs": "#[test]\nfn root_unit() {}\n",
+				"ws/tests/root_int.rs": "#[test]\nfn root_int() {}\n",
+				"ws/crates/a/Cargo.toml": "[package]\nname = \"a\"\n",
+				"ws/crates/a/src/lib.rs": "#[test]\nfn a_unit() {}\n",
+				"ws/crates/a/src/plain.rs": "pub fn x() {}\n",
+				"ws/crates/a/tests/a_int.rs": "#[path = \"shared/p.rs\"]\nmod p;\nmod helper;\n#[test]\nfn a() {}\n",
+				"ws/crates/a/tests/shared/p.rs": "pub fn p() {}\n",
+				"ws/crates/a/tests/a_int/helper.rs": "pub fn h() {}\n",
+				"ws/crates/a/tests/unreached.rs.txt": "x\n",
+				"ws/crates/a/tests/deep/orphan.rs": "#[test]\nfn orphan() {}\n",
+				"ws/crates/b/Cargo.toml": "[package]\nname = \"b\"\n",
+				"ws/crates/b/tests/only.rs": "#[test]\nfn only() {}\n",
+				"ws/crates/b/tests/other.rs": "#[test]\nfn other() {}\n",
+				"ws/crates/b/tests/suite/main.rs": "// mod commented;\npub(crate) mod inner;\n",
+				"ws/crates/b/tests/suite/inner.rs": "#[test]\nfn inner() {}\n",
+				"ws/crates/skipped/Cargo.toml": "[package]\nname = \"skipped\"\n",
+				"ws/crates/skipped/tests/s.rs": "#[test]\nfn s() {}\n",
+				"ws/crates/gone/Cargo.toml": "[package]\nname = \"gone\"\n",
+				"ws/crates/gone/tests/g.rs": "#[test]\nfn g() {}\n",
+				"solo/Cargo.toml": "[package]\nname = \"solo\"\n",
+				"solo/src/lib.rs": "#[test]\nfn solo_unit() {}\n",
+				"solo/tests/solo_int.rs": "#[test]\nfn solo_int() {}\n",
+				"virt/Cargo.toml": "[workspace]\nmembers = [\"m\"]\n",
+				"virt/m/Cargo.toml": "[package]\nname = \"m\"\n",
+				"virt/m/tests/m.rs": "#[test]\nfn m() {}\n",
+				"noauto/Cargo.toml": "[package]\nname = \"noauto\"\nautotests = false\n\n[[test]]\nname = \"named\"\npath = \"tests/custom/named.rs\"\n",
+				"noauto/tests/auto.rs": "#[test]\nfn auto() {}\n",
+				"noauto/tests/custom/named.rs": "#[test]\nfn named() {}\n",
+				"outside/tests/free.rs": "#[test]\nfn free() {}\n"
+			},
+			"expected": {
+				"files": 18,
+				"claimed": 14,
+				"runners": 6,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 18
+				},
+				"issues": [
+					"noauto/tests/auto.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/a/tests/deep/orphan.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/gone/tests/g.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/skipped/tests/s.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/a/src/lib.rs (Rust): claimed by multiple active test runners (cargo test (ws), cargo test (ws/crates/a)); change one runner (its include/exclude, targets or paths) so each test file has one runner."
+				]
+			}
+		},
+		{
+			"name": "no workflow or hook: every crate and workspace runs, members once",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				"ws/Cargo.toml": "[workspace]\nmembers = [\"a\"]\n",
+				"ws/a/Cargo.toml": "[package]\nname = \"a\"\n",
+				"ws/a/tests/a.rs": "#[test]\nfn a() {}\n",
+				"ws/a/src/lib.rs": "#[test]\nfn u() {}\n",
+				"lone/Cargo.toml": "[package]\nname = \"lone\"\n",
+				"lone/tests/l.rs": "#[test]\nfn l() {}\n",
+				"empty/Cargo.toml": "[package]\nname = \"empty\"\n",
+				"empty/src/lib.rs": "pub fn e() {}\n"
+			},
+			"expected": {
+				"files": 3,
+				"claimed": 3,
+				"runners": 3,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 3
+				},
+				"issues": [
+					"cargo test (empty): active test runner matched no tracked test file; fix its include globs or remove the dead runner."
+				]
+			}
+		},
+		{
+			"name": "a scoped run names only the cargo runners near its paths",
+			"paths": ["solo"],
+			"filesFrom": 0,
+			"expected": {
+				"files": 2,
+				"claimed": 2,
+				"runners": 1,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 2
+				},
+				"issues": []
+			}
+		},
+		{
+			"name": "unrun entries over claimed files name the runner that claims each",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": [\n\t\t{\n\t\t\t\"path\": \"ws/crates/b/tests/only.rs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"solo/tests/solo_int.rs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t},\n\t\t{\n\t\t\t\"path\": \"ws/crates/a/src/lib.rs\",\n\t\t\t\"owner\": \"Falkicon\",\n\t\t\t\"reason\": \"Fixture entry over a claimed file, to pin the claiming runner\",\n\t\t\t\"issue\": \"#4911\"\n\t\t}\n\t]\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: ws\n        run: cargo test --workspace --exclude skipped\n      - run: cargo +nightly test --manifest-path ws/crates/a/Cargo.toml --lib\n      - working-directory: ws\n        run: cargo test -p b --test only\n      - run: cargo test --manifest-path=solo/Cargo.toml --tests\n      - working-directory: solo\n        run: cargo test --doc\n      - working-directory: virt\n        run: cargo test\n      - working-directory: noauto\n        run: cargo test -- --nocapture",
+				"ws/Cargo.toml": "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/gone\"]\n\n[package]\nname = \"root\" # comment\n",
+				"ws/src/lib.rs": "#[test]\nfn root_unit() {}\n",
+				"ws/tests/root_int.rs": "#[test]\nfn root_int() {}\n",
+				"ws/crates/a/Cargo.toml": "[package]\nname = \"a\"\n",
+				"ws/crates/a/src/lib.rs": "#[test]\nfn a_unit() {}\n",
+				"ws/crates/a/src/plain.rs": "pub fn x() {}\n",
+				"ws/crates/a/tests/a_int.rs": "#[path = \"shared/p.rs\"]\nmod p;\nmod helper;\n#[test]\nfn a() {}\n",
+				"ws/crates/a/tests/shared/p.rs": "pub fn p() {}\n",
+				"ws/crates/a/tests/a_int/helper.rs": "pub fn h() {}\n",
+				"ws/crates/a/tests/unreached.rs.txt": "x\n",
+				"ws/crates/a/tests/deep/orphan.rs": "#[test]\nfn orphan() {}\n",
+				"ws/crates/b/Cargo.toml": "[package]\nname = \"b\"\n",
+				"ws/crates/b/tests/only.rs": "#[test]\nfn only() {}\n",
+				"ws/crates/b/tests/other.rs": "#[test]\nfn other() {}\n",
+				"ws/crates/b/tests/suite/main.rs": "// mod commented;\npub(crate) mod inner;\n",
+				"ws/crates/b/tests/suite/inner.rs": "#[test]\nfn inner() {}\n",
+				"ws/crates/skipped/Cargo.toml": "[package]\nname = \"skipped\"\n",
+				"ws/crates/skipped/tests/s.rs": "#[test]\nfn s() {}\n",
+				"ws/crates/gone/Cargo.toml": "[package]\nname = \"gone\"\n",
+				"ws/crates/gone/tests/g.rs": "#[test]\nfn g() {}\n",
+				"solo/Cargo.toml": "[package]\nname = \"solo\"\n",
+				"solo/src/lib.rs": "#[test]\nfn solo_unit() {}\n",
+				"solo/tests/solo_int.rs": "#[test]\nfn solo_int() {}\n",
+				"virt/Cargo.toml": "[workspace]\nmembers = [\"m\"]\n",
+				"virt/m/Cargo.toml": "[package]\nname = \"m\"\n",
+				"virt/m/tests/m.rs": "#[test]\nfn m() {}\n",
+				"noauto/Cargo.toml": "[package]\nname = \"noauto\"\nautotests = false\n\n[[test]]\nname = \"named\"\npath = \"tests/custom/named.rs\"\n",
+				"noauto/tests/auto.rs": "#[test]\nfn auto() {}\n",
+				"noauto/tests/custom/named.rs": "#[test]\nfn named() {}\n",
+				"outside/tests/free.rs": "#[test]\nfn free() {}\n"
+			},
+			"expected": {
+				"files": 18,
+				"claimed": 14,
+				"runners": 6,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 0,
+					"Rust": 18
+				},
+				"issues": [
+					"noauto/tests/auto.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/a/tests/deep/orphan.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/gone/tests/g.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"ws/crates/skipped/tests/s.rs (Rust): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"scripts/policy/test-discovery.json: unrun entry \"ws/crates/b/tests/only.rs\" matches 1 test file(s) already claimed by cargo test (ws --workspace) (e.g. ws/crates/b/tests/only.rs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"solo/tests/solo_int.rs\" matches 1 test file(s) already claimed by cargo test (solo) (e.g. solo/tests/solo_int.rs); delete or narrow the exemption.",
+					"scripts/policy/test-discovery.json: unrun entry \"ws/crates/a/src/lib.rs\" matches 1 test file(s) already claimed by cargo test (ws --workspace) (e.g. ws/crates/a/src/lib.rs); delete or narrow the exemption."
+				]
+			}
+		}
+	]
+}

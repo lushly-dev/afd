@@ -43,6 +43,10 @@
  *   code. Without the install, or when Vitest cannot list, that config fails; it never falls back
  *   to the parse. An entry whose config no active runner uses fails as stale.
  *
+ * This file walks the commands and reconciles; each runner's argument reading and claims live in
+ * `discovery-js.mjs` (Vitest, Playwright, Jest, `node --test`) and `discovery-native.mjs` (pytest,
+ * Cargo, CTest).
+ *
  * Needs only Node and git (and the install, for a list-mode config). Usage:
  *   node check-test-discovery.mjs [--root <dir>] [--register <path>] [<path>...]
  */
@@ -50,15 +54,37 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { maskSource, TEST_FILE } from './check-test-quarantine.mjs';
+import { TEST_FILE } from './check-test-quarantine.mjs';
+import {
+	claimJest,
+	claimLexicalVitest,
+	claimNodeTest,
+	claimPlaywright,
+	followJsLaunchers,
+	nodeTestTargets,
+	parseJestArgs,
+	parsePlaywrightArgs,
+	parseVitestArgs,
+	testImports,
+} from './discovery-js.mjs';
+import {
+	cargoRunKey,
+	claimCargo,
+	claimCtest,
+	claimPytest,
+	indexCargo,
+	parseCargoCommand,
+	parseCtestCommand,
+	parsePytestCommand,
+	pytestRunKey,
+	resolveWorkspaceMembers,
+} from './discovery-native.mjs';
 import {
 	CONFIG_NAMES,
 	CPP_TEST_FILE,
 	dirOf,
 	extractLefthookCommands,
-	extractQuotedString,
 	extractWorkflowCommands,
-	findMatching,
 	gitPath,
 	globToRegExp,
 	INSTALL_COMMANDS,
@@ -67,7 +93,6 @@ import {
 	listVitestFiles,
 	loadPackages,
 	loadRegister,
-	PYTEST_VALUE_FLAGS,
 	parseCargoToml,
 	parseCmakeTestSources,
 	parseJestConfig,
@@ -75,15 +100,11 @@ import {
 	parsePytestConfig,
 	parseVitestConfig,
 	readText,
-	resolveRelativeJsFile,
-	splitTopLevel,
-	UV_VALUE_FLAGS,
 	under,
 } from './discovery-parsers.mjs';
 import {
 	expandShellBlock,
 	launchedScript,
-	NODE_VALUE_FLAGS,
 	PYTHON,
 	stripCommandPrefixes,
 	subshellGroups,
@@ -106,7 +127,6 @@ export const DEFAULT_REGISTER = 'scripts/policy/test-discovery.json';
 const PYTHON_TEST_FILE = /(^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 const CPP_TEST_PATH = /(^|\/)tests?\/|_test\.(?:cpp|cc|cxx)$/;
 const RUST_TEST_ATTR = /#\[(?:[\w:]+::)?test\b/;
-const DEFAULT_VITEST_INCLUDE = ['**/*.{test,spec}.?(c|m)[jt]s?(x)'];
 
 /**
  * The files git lists: `files` holds the index and the untracked, non-ignored files, so a new test
@@ -253,14 +273,8 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	}
 
 	// 1. Collect all tracked test files per language.
-	const cargoFiles = listed.filter((f) => posix.basename(f) === 'Cargo.toml');
-	const cargoDirs = cargoFiles.map(dirOf).sort((a, b) => b.length - a.length);
-	const cargoInfo = new Map();
-	for (const cf of cargoFiles) {
-		const text = readText(root, cf);
-		if (text) cargoInfo.set(dirOf(cf), { file: cf, ...parseCargoToml(text) });
-	}
-	const ownerCrate = (file) => cargoDirs.find((dir) => under(file, dir));
+	const cargo = indexCargo(root, listed);
+	const { cargoInfo, ownerCrate } = cargo;
 
 	const allTestFiles = [];
 	const testFilesByLang = { JavaScript: [], Python: [], 'C++': [], Rust: [] };
@@ -322,7 +336,6 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	const activePlaywright = new Map();
 	const activeJest = new Map();
 	const activeNodeTests = new Map();
-	const activeDirectJs = new Set();
 	const activeJsLaunchers = new Set();
 	const activePytest = new Map();
 	const activeCargo = new Map();
@@ -524,13 +537,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	function parseNode(args, cwd) {
 		const started = launchedScript(['node', ...args], isFileAt(cwd));
 		if (started?.test) {
-			const positionals = [];
-			for (let i = 0; i < args.length; i++) {
-				if (args[i] === '--test') continue;
-				if (NODE_VALUE_FLAGS.has(args[i])) i += 1;
-				else if (!args[i].startsWith('-')) positionals.push(args[i]);
-			}
-			const targets = positionals.map(gitPath);
+			const targets = nodeTestTargets(args);
 			const key = `${cwd}|${targets.join(',')}`;
 			if (!activeNodeTests.has(key)) activeNodeTests.set(key, { cwd, targets });
 			return;
@@ -550,176 +557,41 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	}
 
 	function parseVitest(args, cwd) {
-		let configRel = null;
-		const explicitFiles = [];
-		const projects = [];
-		for (let i = 0; i < args.length; i++) {
-			const a = args[i];
-			if (a === 'run' || a === '--run') continue;
-			if (a === '--config' || a === '-c') configRel = args[++i];
-			else if (a.startsWith('--config=')) configRel = a.slice('--config='.length);
-			else if (a === '--project' || a === '-p') {
-				if (args[i + 1] !== undefined) projects.push(args[++i]);
-			} else if (a.startsWith('--project=')) projects.push(a.slice('--project='.length));
-			else if (['--reporter', '--pool', '--maxWorkers'].includes(a)) i += 1;
-			else if (!a.startsWith('-') && TEST_FILE.test(a)) explicitFiles.push(joinPosix(cwd, a));
-		}
+		const { configRel, ...extra } = parseVitestArgs(args, cwd);
 		// Only list mode reads `projects`; the lexical path does not see a `--project` subset.
-		recordConfigRunner(activeVitest, 'vitest', cwd, configRel, { explicitFiles, projects });
+		recordConfigRunner(activeVitest, 'vitest', cwd, configRel, extra);
 	}
 
 	function parsePlaywright(args, cwd) {
-		if (args[0] !== 'test') return;
-		let configRel = null;
-		for (let i = 1; i < args.length; i++) {
-			if (args[i] === '--config' || args[i] === '-c') configRel = args[++i];
-			else if (args[i].startsWith('--config=')) configRel = args[i].slice('--config='.length);
-		}
-		recordConfigRunner(activePlaywright, 'playwright', cwd, configRel);
+		const run = parsePlaywrightArgs(args);
+		if (run) recordConfigRunner(activePlaywright, 'playwright', cwd, run.configRel);
 	}
 
 	function parseJest(args, cwd) {
-		let configRel = null;
-		for (let i = 0; i < args.length; i++) {
-			if (args[i] === '--config' || args[i] === '-c') configRel = args[++i];
-			else if (args[i].startsWith('--config=')) configRel = args[i].slice('--config='.length);
-		}
-		recordConfigRunner(activeJest, 'jest', cwd, configRel);
+		recordConfigRunner(activeJest, 'jest', cwd, parseJestArgs(args));
 	}
 
 	function parsePython(args, cwd) {
-		let runCwd = cwd;
-		let i = 0;
-		if (args[0] === 'uv') {
-			if (args[1] !== 'run') return;
-			i = 2;
-			while (i < args.length && args[i].startsWith('-')) {
-				const a = args[i];
-				if (a.startsWith('--project=') || a.startsWith('--directory=')) {
-					const val = a.slice(a.indexOf('=') + 1);
-					if (val && !val.includes('$')) runCwd = joinPosix(cwd, val);
-					i += 1;
-					continue;
-				}
-				if (UV_VALUE_FLAGS.has(a)) {
-					const val = args[++i];
-					if ((a === '--project' || a === '--directory') && val && !val.includes('$')) {
-						runCwd = joinPosix(cwd, val);
-					}
-				}
-				i += 1;
-			}
+		const parsed = parsePytestCommand(args, cwd);
+		if (parsed?.launch) creditRunner(parsed.launch, parsed.cwd);
+		else if (parsed?.dispatch) dispatchCommand(parsed.dispatch, parsed.cwd);
+		else if (parsed?.run) {
+			const key = pytestRunKey(parsed.run);
+			if (!activePytest.has(key)) activePytest.set(key, parsed.run);
 		}
-		if (PYTHON.test(args[i] ?? '')) {
-			if (args[i + 1] === '-m' && args[i + 2] === 'pytest') i += 3;
-			else {
-				const started = launchedScript(args.slice(i));
-				if (started) creditRunner(started.script, runCwd);
-				return;
-			}
-		} else if (args[i] === 'pytest') i += 1;
-		else {
-			// `uv run` starts its command (`uv run bash s.sh`, `uv run node s.mjs`) or a script itself.
-			if (args[0] === 'uv' && args[i]) dispatchCommand(args.slice(i), runCwd);
-			return;
-		}
-
-		const paths = [];
-		const ignores = [];
-		const ignoreGlobs = [];
-		for (; i < args.length; i++) {
-			const a = args[i];
-			if (a === '--ignore' && args[i + 1]) ignores.push(gitPath(args[++i]));
-			else if (a.startsWith('--ignore=')) ignores.push(gitPath(a.slice('--ignore='.length)));
-			else if (a === '--ignore-glob' && args[i + 1]) ignoreGlobs.push(gitPath(args[++i]));
-			else if (a.startsWith('--ignore-glob='))
-				ignoreGlobs.push(gitPath(a.slice('--ignore-glob='.length)));
-			else if (PYTEST_VALUE_FLAGS.has(a)) i += 1;
-			else if (!a.startsWith('-')) paths.push(gitPath(a));
-		}
-		const key = `${runCwd}|${paths.join(',')}|${ignores.join(',')}|${ignoreGlobs.join(',')}`;
-		if (!activePytest.has(key)) activePytest.set(key, { cwd: runCwd, paths, ignores, ignoreGlobs });
 	}
 
-	function parseCargo(rawArgs, cwd) {
-		const args = rawArgs[0]?.startsWith('+') ? rawArgs.slice(1) : rawArgs;
-		if (args[0] !== 'test') return;
-		let manifestCwd = cwd;
-		let workspace = false;
-		let libOnly = false;
-		let testsFlag = false;
-		let docOrNonTestTarget = false;
-		const pkgs = [];
-		const excludes = [];
-		const onlyTests = [];
-		for (let i = 1; i < args.length; i++) {
-			const a = args[i];
-			if (a === '--') break;
-			if (a === '--workspace' || a === '--all') workspace = true;
-			else if (a === '--lib') libOnly = true;
-			else if (a === '--tests') testsFlag = true;
-			else if (['--doc', '--bins', '--examples', '--benches'].includes(a))
-				docOrNonTestTarget = true;
-			else if (['--bin', '--example', '--bench'].includes(a)) {
-				docOrNonTestTarget = true;
-				i += 1;
-			} else if (/^--(?:bin|example|bench)=/.test(a)) docOrNonTestTarget = true;
-			else if (a === '--test' && args[i + 1]) onlyTests.push(args[++i]);
-			else if (a.startsWith('--test=')) onlyTests.push(a.slice('--test='.length));
-			else if ((a === '-p' || a === '--package') && args[i + 1]) pkgs.push(args[++i]);
-			else if (a.startsWith('--package=')) pkgs.push(a.slice('--package='.length));
-			else if (a === '--exclude' && args[i + 1]) excludes.push(args[++i]);
-			else if (a.startsWith('--exclude=')) excludes.push(a.slice('--exclude='.length));
-			else if (a === '--manifest-path' && args[i + 1] && !args[i + 1].includes('$'))
-				manifestCwd = dirOf(joinPosix(cwd, args[++i]));
-			else if (a.startsWith('--manifest-path=') && !a.includes('$'))
-				manifestCwd = dirOf(joinPosix(cwd, a.slice('--manifest-path='.length)));
-		}
-		if (docOrNonTestTarget && !libOnly && !testsFlag && onlyTests.length === 0) return;
-		const key = `${manifestCwd}|${workspace}|${libOnly}|${testsFlag}|${onlyTests.sort().join(',')}|${pkgs.sort().join(',')}|${excludes.sort().join(',')}`;
-		if (!activeCargo.has(key)) {
-			activeCargo.set(key, {
-				cwd: manifestCwd,
-				workspace,
-				libOnly,
-				testsFlag,
-				onlyTests,
-				packages: pkgs,
-				excludes,
-			});
-		}
+	function parseCargo(args, cwd) {
+		const run = parseCargoCommand(args, cwd);
+		if (!run) return;
+		const key = cargoRunKey(run);
+		if (!activeCargo.has(key)) activeCargo.set(key, run);
 	}
 
 	function parseCtest(args, cwd) {
-		let dir = cwd;
-		for (let i = 0; i < args.length; i++) {
-			if (args[i] === '--test-dir' && args[i + 1]) {
-				const target = args[++i];
-				if (target.includes('$')) return;
-				const candidate = joinPosix(cwd, target);
-				// Out-of-source build dirs (e.g. `--test-dir build`) hold no tracked CMakeLists.txt.
-				if (listedSet.has(joinPosix(candidate, 'CMakeLists.txt'))) dir = candidate;
-			}
-		}
-		if (!dir.includes('$')) activeCmake.add(dir);
+		const dir = parseCtestCommand(args, cwd, listedSet);
+		if (dir !== null) activeCmake.add(dir);
 	}
-
-	const resolveWorkspaceMembers = (wsDir) => {
-		const ws = cargoInfo.get(wsDir);
-		if (!ws || ws.members.length === 0) return [wsDir];
-		const memberRes = ws.members.map((m) => globToRegExp(joinPosix(wsDir, m)));
-		const excludeRes = ws.exclude.map((e) => globToRegExp(joinPosix(wsDir, e)));
-		const members = cargoDirs.filter(
-			(dir) =>
-				under(dir, wsDir) &&
-				memberRes.some((re) => re.test(dir)) &&
-				!excludeRes.some((re) => re.test(dir))
-		);
-		if (ws.name && !members.includes(wsDir) && !excludeRes.some((re) => re.test(wsDir))) {
-			members.push(wsDir);
-		}
-		return members;
-	};
 
 	if (hasCI) {
 		for (const wf of workflowFiles) {
@@ -738,7 +610,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		const coveredCargoMembers = new Set();
 		for (const [dir, info] of cargoInfo.entries()) {
 			if (info.members.length > 0) {
-				for (const member of resolveWorkspaceMembers(dir)) {
+				for (const member of resolveWorkspaceMembers(cargo, dir)) {
 					if (member !== dir) coveredCargoMembers.add(member);
 				}
 			}
@@ -806,74 +678,13 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 
 	// 3. Follow active JS test-launcher scripts (`--test` drivers).
 	// A listed runner's own output says what it runs, so its script is not read for paths.
-	const launcherQueue = [...activeJsLaunchers];
-	const scannedLaunchers = new Set(
+	const launched = followJsLaunchers(
+		{ root, listed, listedSet, allTestSet },
+		activeJsLaunchers,
 		policy.runners.filter((runner) => runner.kind === 'list').map((runner) => runner.script)
 	);
-	while (launcherQueue.length > 0) {
-		const scriptFile = launcherQueue.shift();
-		if (scannedLaunchers.has(scriptFile)) continue;
-		scannedLaunchers.add(scriptFile);
-		const text = readText(root, scriptFile);
-		if (!text) continue;
-		const scriptDir = dirOf(scriptFile);
-		const masked = maskSource(text);
-		let hasNodeTest = false;
-		const pathCandidates = new Set();
-		for (const match of masked.matchAll(/(['"`])[^'"`]*\1/g)) {
-			const rawLit = text.slice(match.index + 1, match.index + match[0].length - 1);
-			if (/(?:^|\s)--test(?=\s|$)/.test(rawLit)) hasNodeTest = true;
-			if (rawLit && !rawLit.includes('\n') && !rawLit.includes('${')) pathCandidates.add(rawLit);
-		}
-		if (!hasNodeTest) continue;
-		for (const call of masked.matchAll(/\b(?:join|resolve)\s*\(/g)) {
-			const open = call.index + call[0].length - 1;
-			const close = findMatching(masked, open, '(', ')');
-			if (close === -1) continue;
-			const segments = [];
-			let offset = 0;
-			for (const part of splitTopLevel(masked.slice(open + 1, close), ',')) {
-				const rawPart = text.slice(open + 1 + offset, open + 1 + offset + part.length);
-				offset += part.length + 1;
-				const str = extractQuotedString(rawPart, part);
-				if (str !== null) segments.push(str);
-			}
-			if (segments.length >= 2) pathCandidates.add(segments.join('/'));
-		}
-		const dirCandidates = new Set(['', scriptDir]);
-		for (const value of pathCandidates) {
-			const norm = gitPath(value);
-			if (norm && !norm.includes(' ') && listed.some((f) => f.startsWith(`${norm}/`)))
-				dirCandidates.add(norm);
-		}
-		const launcherClaimed = new Set();
-		for (const value of pathCandidates) {
-			const norm = gitPath(value);
-			if (!norm || norm.includes(' ')) continue;
-			if (TEST_FILE.test(norm)) {
-				for (const base of dirCandidates) {
-					const candidate = joinPosix(base, norm);
-					if (allTestSet.has(candidate)) {
-						launcherClaimed.add(candidate);
-						activeDirectJs.add(candidate);
-					}
-				}
-			} else if (/\.[cm]?js$/.test(norm)) {
-				for (const base of dirCandidates) {
-					const candidate = joinPosix(base, norm);
-					if (listedSet.has(candidate) && candidate !== scriptFile) launcherQueue.push(candidate);
-				}
-			}
-		}
-		if (launcherClaimed.size > 0) {
-			activeRunners.push({
-				id: scriptFile,
-				lang: 'JavaScript',
-				claimed: launcherClaimed,
-				dir: scriptDir,
-			});
-		}
-	}
+	activeRunners.push(...launched.runners);
+	const activeDirectJs = launched.direct;
 
 	// 4. Resolve claimed files for every active runner.
 	const claimedBy = new Map();
@@ -887,6 +698,12 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			logical.add(logicalId);
 			logicalClaimedBy.set(file, logical);
 		}
+	};
+	// A runner and its claims, under `claimId` when given; `logicalId` names the runner its
+	// repeated invocations count as (by default, the claim's).
+	const addRunner = ({ logicalId, claimId, ...runner }) => {
+		activeRunners.push(runner);
+		for (const f of runner.claimed) recordClaim(f, claimId ?? runner.id, logicalId);
 	};
 
 	// Activate Vitest configs driven by declared scripts before resolving Vitest runners.
@@ -943,7 +760,8 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 	const installHint =
 		INSTALL_COMMANDS.find(([lockfile]) => listedSet.has(lockfile))?.[1] ?? 'npm install';
 	const startedListConfigs = new Set();
-	for (const { invokeDir, configFile, explicitFiles, projects = [] } of activeVitest.values()) {
+	for (const run of activeVitest.values()) {
+		const { invokeDir, configFile, explicitFiles, projects = [] } = run;
 		const runnerId = configFile ?? `${invokeDir || '.'} (vitest default)`;
 		if (configFile && policy.vitestList.has(configFile)) {
 			startedListConfigs.add(configFile);
@@ -988,289 +806,36 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			}
 			continue;
 		}
-		if (explicitFiles.length > 0) {
-			const claimed = new Set(explicitFiles.filter((f) => allTestSet.has(f)));
-			activeRunners.push({
-				id: `${runnerId} [${explicitFiles.join(', ')}]`,
-				lang: 'JavaScript',
-				claimed,
-				dir: invokeDir,
-			});
-			for (const f of claimed) recordClaim(f, runnerId);
-			continue;
-		}
-		const parsed = configFile
-			? parseVitestConfig(readText(root, configFile) ?? '', configFile, root)
-			: null;
-		if (parsed?.isStorybook) continue;
-		const collectGlobs = (baseDir, includePatterns, excludePatterns) => {
-			const inc = (includePatterns ?? DEFAULT_VITEST_INCLUDE).map(globToRegExp);
-			const exc = (excludePatterns ?? []).map(globToRegExp);
-			const matches = new Set();
-			for (const file of jsTestFiles) {
-				if (!under(file, baseDir)) continue;
-				const rel = baseDir ? file.slice(baseDir.length + 1) : file;
-				if (inc.some((re) => re.test(rel)) && !exc.some((re) => re.test(rel))) matches.add(file);
-			}
-			return matches;
-		};
-		const baseDir = parsed?.root ? joinPosix(invokeDir, parsed.root) : invokeDir;
-		const claimed = new Set();
-		if (parsed?.projects?.length) {
-			for (const proj of parsed.projects) {
-				if (proj.kind === 'inline') {
-					const projDir = proj.root ? joinPosix(baseDir, proj.root) : baseDir;
-					for (const f of collectGlobs(projDir, proj.include ?? parsed.include, [
-						...parsed.exclude,
-						...proj.exclude,
-					]))
-						claimed.add(f);
-				} else if (proj.kind === 'path') {
-					const targetGlob = globToRegExp(joinPosix(baseDir, proj.value));
-					for (const file of listed) {
-						if (!targetGlob.test(file)) continue;
-						const pParsed = parseVitestConfig(readText(root, file) ?? '', file, root);
-						const pDir = pParsed.root ? joinPosix(dirOf(file), pParsed.root) : dirOf(file);
-						for (const f of collectGlobs(pDir, pParsed.include, pParsed.exclude)) claimed.add(f);
-					}
-				}
-			}
-		} else {
-			for (const f of collectGlobs(baseDir, parsed?.include ?? null, parsed?.exclude ?? []))
-				claimed.add(f);
-		}
-		activeRunners.push({ id: runnerId, lang: 'JavaScript', claimed, dir: baseDir });
-		for (const f of claimed) recordClaim(f, runnerId);
+		const lexical = claimLexicalVitest({ root, listed, jsTestFiles, allTestSet }, run);
+		if (lexical) addRunner(lexical);
 	}
 
 	// 4b. Playwright
-	for (const { invokeDir, configFile } of activePlaywright.values()) {
-		const runnerId = configFile ?? `${invokeDir || '.'} (playwright default)`;
-		const parsed = configFile
-			? parsePlaywrightConfig(readText(root, configFile) ?? '')
-			: { testDir: '.', testMatch: null, testIgnore: [] };
-		const testRoot = joinPosix(configFile ? dirOf(configFile) : invokeDir, parsed.testDir);
-		const matchesRule = (rule, rel) =>
-			rule.kind === 'regex' ? rule.value.test(rel) : globToRegExp(rule.value).test(rel);
-		const claimed = new Set();
-		for (const file of jsTestFiles) {
-			if (!under(file, testRoot)) continue;
-			const rel = testRoot ? file.slice(testRoot.length + 1) : file;
-			const inc = parsed.testMatch
-				? parsed.testMatch.some((r) => matchesRule(r, rel))
-				: TEST_FILE.test(rel);
-			if (inc && !parsed.testIgnore.some((r) => matchesRule(r, rel))) claimed.add(file);
-		}
-		activeRunners.push({ id: runnerId, lang: 'JavaScript', claimed, dir: testRoot });
-		for (const f of claimed) recordClaim(f, runnerId);
-	}
+	for (const run of activePlaywright.values())
+		addRunner(claimPlaywright({ root, jsTestFiles }, run));
 
 	// 4c. Jest
-	for (const { invokeDir, configFile } of activeJest.values()) {
-		const runnerId = configFile ?? `${invokeDir || '.'} (jest default)`;
-		let parsed = { roots: ['.'], testMatch: null, testPathIgnorePatterns: [] };
-		if (configFile?.endsWith('.json')) {
-			try {
-				const raw = JSON.parse(readText(root, configFile) ?? '{}');
-				parsed = {
-					roots: (raw.roots ?? ['.']).map((r) => r.replace(/^<rootDir>\/?/, '') || '.'),
-					testMatch: raw.testMatch?.map((g) => g.replace(/^<rootDir>\/?/, '')) ?? null,
-					testPathIgnorePatterns: raw.testPathIgnorePatterns ?? [],
-				};
-			} catch {}
-		} else if (configFile) {
-			parsed = parseJestConfig(readText(root, configFile) ?? '');
-		} else if (byDir.get(invokeDir)?.jest) {
-			const j = byDir.get(invokeDir).jest;
-			parsed = {
-				roots: (j.roots ?? ['.']).map((r) => r.replace(/^<rootDir>\/?/, '') || '.'),
-				testMatch: j.testMatch?.map((g) => g.replace(/^<rootDir>\/?/, '')) ?? null,
-				testPathIgnorePatterns: j.testPathIgnorePatterns ?? [],
-			};
-		}
-		const baseDir = configFile ? dirOf(configFile) : invokeDir;
-		const inc = parsed.testMatch?.map(globToRegExp);
-		const exc = parsed.testPathIgnorePatterns.map((p) => new RegExp(p));
-		const claimed = new Set();
-		for (const file of jsTestFiles) {
-			if (!parsed.roots.some((r) => under(file, joinPosix(baseDir, r)))) continue;
-			const rel = baseDir ? file.slice(baseDir.length + 1) : file;
-			if ((!inc || inc.some((re) => re.test(rel))) && !exc.some((re) => re.test(rel)))
-				claimed.add(file);
-		}
-		activeRunners.push({ id: runnerId, lang: 'JavaScript', claimed, dir: baseDir });
-		for (const f of claimed) recordClaim(f, runnerId);
-	}
+	for (const run of activeJest.values()) addRunner(claimJest({ root, jsTestFiles, byDir }, run));
 
 	// 4d. Direct `node --test` invocations + JS launchers + transitive static imports between JS test files
-	for (const { cwd, targets } of activeNodeTests.values()) {
-		const claimed = new Set();
-		if (targets.length === 0) {
-			for (const file of jsTestFiles) if (under(file, cwd)) claimed.add(file);
-		} else {
-			for (const target of targets) {
-				const resolved = joinPosix(cwd, target);
-				if (/[*?{[]/.test(target)) {
-					const re = globToRegExp(resolved);
-					for (const file of jsTestFiles) if (re.test(file)) claimed.add(file);
-				} else if (allTestSet.has(resolved)) {
-					claimed.add(resolved);
-				} else {
-					for (const file of jsTestFiles) if (under(file, resolved)) claimed.add(file);
-				}
-			}
-		}
-		const runnerId = `node --test (${cwd || '.'}${targets.length ? ` ${targets.join(' ')}` : ''})`;
-		activeRunners.push({ id: runnerId, lang: 'JavaScript', claimed, dir: cwd });
-		for (const f of claimed) recordClaim(f, runnerId, 'node --test');
-	}
+	for (const run of activeNodeTests.values())
+		addRunner(claimNodeTest({ jsTestFiles, allTestSet }, run));
 	for (const f of activeDirectJs) recordClaim(f, 'js launcher', 'node --test');
-	const importQueue = [...claimedBy.keys()].filter((f) => TEST_FILE.test(f));
-	const seenImports = new Set(importQueue);
-	while (importQueue.length > 0) {
-		const file = importQueue.shift();
-		const text = readText(root, file);
-		if (!text) continue;
-		const masked = maskSource(text);
-		for (const match of masked.matchAll(
-			/\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?(['"][^'"]+['"])/g
-		)) {
-			const q = /['"]([^'"]+)['"]\s*$/.exec(
-				text.slice(match.index, match.index + match[0].length)
-			)?.[1];
-			if (!q?.startsWith('.')) continue;
-			const target = resolveRelativeJsFile(root, file, q, listedSet);
-			if (target && allTestSet.has(target) && !seenImports.has(target)) {
-				seenImports.add(target);
-				recordClaim(target, `imported by ${file}`, null);
-				importQueue.push(target);
-			}
-		}
-	}
+	const seeds = [...claimedBy.keys()].filter((f) => TEST_FILE.test(f));
+	for (const { file, importer } of testImports({ root, listedSet, allTestSet }, seeds))
+		recordClaim(file, `imported by ${importer}`, null);
 
 	// 4e. Pytest
-	for (const { cwd, paths, ignores, ignoreGlobs } of activePytest.values()) {
-		let cfgTestpaths = null;
-		let norecursedirs = [];
-		for (const cfgName of ['pytest.ini', 'pyproject.toml', 'tox.ini']) {
-			const cfgPath = joinPosix(cwd, cfgName);
-			if (!listedSet.has(cfgPath)) continue;
-			const parsed = parsePytestConfig(readText(root, cfgPath) ?? '', cfgName);
-			if (!parsed.configured) continue;
-			if (parsed.norecursedirs) norecursedirs = parsed.norecursedirs;
-			if (parsed.testpaths?.length) cfgTestpaths = parsed.testpaths;
-			break;
-		}
-		const searchRoots = paths.length > 0 ? paths : (cfgTestpaths ?? ['']);
-		const resolvedRoots = searchRoots.map((p) => joinPosix(cwd, p));
-		const resolvedIgnores = ignores.map((p) => joinPosix(cwd, p));
-		const ignoreGlobRes = ignoreGlobs.map((g) => globToRegExp(joinPosix(cwd, g)));
-		const claimed = new Set();
-		for (const file of testFilesByLang.Python) {
-			if (!resolvedRoots.some((r) => under(file, r))) continue;
-			if (resolvedIgnores.some((ig) => under(file, ig))) continue;
-			if (ignoreGlobRes.some((re) => re.test(file))) continue;
-			const rel = cwd ? file.slice(cwd.length + 1) : file;
-			if (norecursedirs.some((nd) => rel.split('/').includes(nd))) continue;
-			claimed.add(file);
-		}
-		const runnerId = `pytest (${cwd || '.'}${paths.length ? ` ${paths.join(' ')}` : ''})`;
-		activeRunners.push({ id: runnerId, lang: 'Python', claimed, dir: cwd });
-		for (const f of claimed) recordClaim(f, runnerId, `pytest (${cwd || '.'})`);
-	}
+	for (const run of activePytest.values())
+		addRunner(claimPytest({ root, listedSet, pythonFiles: testFilesByLang.Python }, run));
 
 	// 4f. CMake / CTest
-	for (const projectDir of activeCmake) {
-		const { hasTest, sources } = parseCmakeTestSources(root, projectDir, listedSet);
-		const claimed = hasTest ? new Set([...sources].filter((f) => allTestSet.has(f))) : new Set();
-		const runnerId = `ctest (${projectDir || '.'})`;
-		activeRunners.push({ id: runnerId, lang: 'C++', claimed, dir: projectDir });
-		for (const f of claimed) recordClaim(f, runnerId);
-	}
+	for (const projectDir of activeCmake)
+		addRunner(claimCtest({ root, listedSet, allTestSet }, projectDir));
 
 	// 4g. Cargo
-	const collectRustCrateTests = (crateDir, { libOnly, testsFlag, onlyTests }) => {
-		const info = cargoInfo.get(crateDir);
-		const claimed = new Set();
-		const runAll = !libOnly && !testsFlag && onlyTests.length === 0;
-		if (runAll || libOnly || testsFlag) {
-			for (const f of rustUnitTestCrates.get(crateDir) ?? []) claimed.add(f);
-		}
-		if (libOnly && !testsFlag && onlyTests.length === 0) return claimed;
-
-		const crateTests = testFilesByLang.Rust.filter((f) => {
-			if (!under(f, crateDir) || ownerCrate(f) !== crateDir) return false;
-			return (crateDir ? f.slice(crateDir.length + 1) : f).startsWith('tests/');
-		});
-		const crateTestSet = new Set(crateTests);
-		const entries = [];
-		const targetNames = onlyTests.length > 0 ? new Set(onlyTests) : null;
-		if (info?.autotests !== false) {
-			for (const f of crateTests) {
-				const rel = crateDir ? f.slice(crateDir.length + 1) : f;
-				const top = /^tests\/([^/]+)\.rs$/.exec(rel);
-				const sub = /^tests\/([^/]+)\/main\.rs$/.exec(rel);
-				const targetName = top?.[1] ?? sub?.[1];
-				if (targetName && (!targetNames || targetNames.has(targetName))) entries.push(f);
-			}
-		}
-		for (const explicit of info?.explicitTests ?? []) {
-			const full = joinPosix(crateDir, explicit.path);
-			if (crateTestSet.has(full) && (!targetNames || targetNames.has(explicit.name)))
-				entries.push(full);
-		}
-		const queue = [...entries];
-		while (queue.length > 0) {
-			const file = queue.shift();
-			if (claimed.has(file)) continue;
-			claimed.add(file);
-			const text = readText(root, file);
-			if (!text) continue;
-			const fDir = dirOf(file);
-			const baseName = posix.basename(file, '.rs');
-			const searchDirs =
-				baseName === 'mod' || baseName === 'main' ? [fDir] : [fDir, joinPosix(fDir, baseName)];
-			for (const m of text.matchAll(/#\[path\s*=\s*"([^"]+)"\]/g)) {
-				const target = joinPosix(fDir, m[1]);
-				if (crateTestSet.has(target) && !claimed.has(target)) queue.push(target);
-			}
-			const stripped = text.replace(/\/\/[^\n]*/g, '');
-			for (const m of stripped.matchAll(/\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/g)) {
-				for (const sDir of searchDirs) {
-					for (const cand of [joinPosix(sDir, `${m[1]}.rs`), joinPosix(sDir, `${m[1]}/mod.rs`)]) {
-						if (crateTestSet.has(cand) && !claimed.has(cand)) queue.push(cand);
-					}
-				}
-			}
-		}
-		return claimed;
-	};
-
-	for (const run of activeCargo.values()) {
-		const excludeSet = new Set(run.excludes);
-		const wsInfo = cargoInfo.get(run.cwd);
-		const allMembers = resolveWorkspaceMembers(run.cwd);
-		let targetCrates = [];
-		if (run.packages.length > 0) {
-			const want = new Set(run.packages);
-			targetCrates = allMembers.filter(
-				(dir) => want.has(cargoInfo.get(dir)?.name) && !excludeSet.has(cargoInfo.get(dir)?.name)
-			);
-		} else if (run.workspace || (wsInfo && !wsInfo.name && wsInfo.members.length > 0)) {
-			targetCrates = allMembers.filter((dir) => !excludeSet.has(cargoInfo.get(dir)?.name));
-		} else if (wsInfo) {
-			targetCrates = [run.cwd];
-		}
-		const claimed = new Set();
-		for (const crateDir of targetCrates) {
-			for (const f of collectRustCrateTests(crateDir, run)) claimed.add(f);
-		}
-		const label = run.packages.length
-			? `cargo test (${run.cwd || '.'} -p ${run.packages.join(',')})`
-			: `cargo test (${run.cwd || '.'}${run.workspace ? ' --workspace' : ''})`;
-		activeRunners.push({ id: label, lang: 'Rust', claimed, dir: run.cwd });
-		for (const f of claimed) recordClaim(f, label, `cargo test (${run.cwd || '.'})`);
-	}
+	const crates = { ...cargo, root, rustFiles: testFilesByLang.Rust, rustUnitTestCrates };
+	for (const run of activeCargo.values()) addRunner(claimCargo(crates, run));
 
 	// 4h. Custom glob and listed runners declared in policy register
 	for (const runner of policy.runners) {

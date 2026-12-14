@@ -52,6 +52,8 @@ const GATE_SCRIPTS = [
 	'check-test-discovery.mjs',
 	'check-test-quarantine.mjs',
 	'discovery-parsers.mjs',
+	'discovery-js.mjs',
+	'discovery-native.mjs',
 	'shell-commands.mjs',
 	'report-coverage-measures.mjs',
 	'report-test-changes.mjs',
