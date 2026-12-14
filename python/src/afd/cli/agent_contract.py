@@ -11,7 +11,6 @@ same contract as the TypeScript CLI's (``packages/cli/src/output.ts``).
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
@@ -185,14 +184,14 @@ def print_failure(error: Mapping[str, Any], *, json_output: bool) -> None:
     (so a reader of ``afd stream``'s line-per-chunk output can parse it too), otherwise
     the message and suggestion on stderr with terminal escapes removed."""
     from afd.cli.credentials import redact_urls_in_text
-    from afd.cli.terminal import terminal_text
+    from afd.cli.terminal import safe_json, terminal_text
 
     if json_output:
         redacted = dict(error)
         for key in ("message", "suggestion"):
             if isinstance(redacted.get(key), str):
                 redacted[key] = redact_urls_in_text(redacted[key])
-        click.echo(json.dumps({"success": False, "error": redacted}, ensure_ascii=False))
+        click.echo(safe_json({"success": False, "error": redacted}, ensure_ascii=False))
         return
     message = terminal_text(redact_urls_in_text(str(error.get("message", ""))))
     click.echo(f"{click.style('✗ Error:', fg='red')} {message}", err=True)

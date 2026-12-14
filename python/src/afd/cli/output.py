@@ -13,7 +13,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
 
-from afd.cli.terminal import terminal_text
+from afd.cli.terminal import safe_json, terminal_text
 from afd.core import CommandResult
 from afd.transports import ToolInfo
 
@@ -36,14 +36,12 @@ def print_result(result: CommandResult[Any], *, json_output: bool = False) -> No
         result: The command result to display (can be CommandResult or dict)
         json_output: If True, output raw JSON instead of formatted
     """
-    import json
-
     if json_output:
         import click
 
         from afd.core.wire import to_wire
 
-        click.echo(json.dumps(to_wire(result), indent=2))
+        click.echo(safe_json(to_wire(result), indent=2))
         return
 
     # Handle both dict and CommandResult objects
@@ -67,8 +65,6 @@ def _get_attr(obj: Any, key: str, default: Any = None) -> Any:
 
 def _print_success_result(result: CommandResult[Any]) -> None:
     """Print a successful result with rich formatting."""
-    import json
-
     # Show confidence if present
     confidence = _get_attr(result, "confidence")
     if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
@@ -84,7 +80,7 @@ def _print_success_result(result: CommandResult[Any]) -> None:
     data = _get_attr(result, "data")
     if data is not None:
         if isinstance(data, (dict, list)):
-            json_str = json.dumps(data, indent=2, default=str)
+            json_str = safe_json(data, indent=2, default=str)
             syntax = Syntax(json_str, "json", theme="monokai", line_numbers=False)
             console.print(Panel(syntax, title="[green]✓ Success[/green]", border_style="green"))
         else:
@@ -240,8 +236,6 @@ def print_tool_detail(tool: ToolInfo) -> None:
     Args:
         tool: ToolInfo object to display
     """
-    import json
-
     console.print()
     console.print(plain(tool.name, "bold cyan"))
 
@@ -251,7 +245,7 @@ def print_tool_detail(tool: ToolInfo) -> None:
 
     if tool.input_schema:
         console.print("[bold]Input Schema:[/bold]")
-        schema_str = json.dumps(tool.input_schema, indent=2)
+        schema_str = safe_json(tool.input_schema, indent=2)
         syntax = Syntax(schema_str, "json", theme="monokai", line_numbers=False)
         console.print(syntax)
 

@@ -29,7 +29,7 @@ from afd.cli.batch_stream import (
     run_batch,
 )
 from afd.cli.main import cli
-from afd.cli.terminal import sanitize_for_terminal
+from afd.cli.terminal import safe_json, sanitize_for_terminal
 from afd.transports.base import (
     HttpStatusError,
     JsonRpcError,
@@ -78,6 +78,148 @@ def batch_result(success=True, failures=0, results=None):
 )
 def test_sanitize_for_terminal_removes_controls_and_keeps_text(raw, safe):
     assert sanitize_for_terminal(raw) == safe
+
+
+_ALL_DEL_AND_C1 = "".join(chr(code) for code in range(0x7F, 0xA0))
+_HOSTILE_JSON_TEXT = (
+    f"pre-{_ALL_DEL_AND_C1}-\\\x9b31m-\\u009b-\x1b]0;owned\x07-\x00\n\r-café ✓ 東京 🚀-post"
+)
+
+
+def _assert_no_raw_del_or_c1(text: str) -> None:
+    leaked = [f"0x{ord(ch):02x}" for ch in text if 0x7F <= ord(ch) <= 0x9F]
+    assert leaked == [], f"Raw DEL/C1 control characters reached output: {leaked[:8]}"
+
+
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_safe_json_escapes_del_and_all_c1_with_exact_round_trip(ensure_ascii):
+    payload = {
+        f"key-{_ALL_DEL_AND_C1}": _HOSTILE_JSON_TEXT,
+        "nested": [_HOSTILE_JSON_TEXT, {"csi": "\x9b31mred", "osc": "\x9d0;title\x9c"}],
+        "nel": "line1\x85line2",
+    }
+    rendered = safe_json(payload, ensure_ascii=ensure_ascii)
+    _assert_no_raw_del_or_c1(rendered)
+    for code in range(0x7F, 0xA0):
+        assert f"\\u{code:04x}" in rendered
+    if ensure_ascii:
+        assert rendered.isascii()
+    else:
+        assert "café ✓ 東京 🚀" in rendered
+    assert json.loads(rendered) == payload
+
+
+def test_batch_json_escapes_del_and_c1_and_round_trips(transport):
+    payload = batch_result(
+        results=[
+            {
+                "id": f"id-{_ALL_DEL_AND_C1}",
+                "index": 0,
+                "command": "echo",
+                "durationMs": 1,
+                "result": {"success": True, "data": {"msg": _HOSTILE_JSON_TEXT}},
+            }
+        ]
+    )
+    payload["reasoning"] = _HOSTILE_JSON_TEXT
+    transport.call_tool.return_value = payload
+
+    outcome = CliRunner().invoke(cli, ["batch", '[{"command":"echo"}]', "-f", "json"])
+    assert outcome.exit_code == 0, outcome.output
+    _assert_no_raw_del_or_c1(outcome.output)
+    assert "\n  " in outcome.output  # pretty-printed framing preserved
+    assert "café ✓ 東京 🚀" in outcome.output  # ensure_ascii=False preserved
+    assert json.loads(outcome.output) == payload
+
+
+def test_batch_and_stream_text_json_helpers_escape_c1_before_sanitizing():
+    payload = batch_result(
+        results=[
+            {
+                "id": "cmd-0",
+                "index": 0,
+                "command": "echo",
+                "durationMs": 1,
+                "result": {"success": True, "data": {"msg": "x\x9b", "del": "\x7f"}},
+            }
+        ]
+    )
+    text = click.unstyle("\n".join(batch_text(payload, verbose=True)))
+    _assert_no_raw_del_or_c1(text)
+    assert 'Data: {"msg":"x\\u009b","del":"\\u007f"}' in text
+
+    stream_text, _ = _printed({"type": "data", "data": {"msg": "x\x9b", "del": "\x7f"}})
+    _assert_no_raw_del_or_c1(stream_text)
+    assert '"msg": "x\\u009b"' in stream_text
+    assert '"del": "\\u007f"' in stream_text
+
+
+def test_stream_json_escapes_del_and_c1_preserving_ndjson_framing(monkeypatch):
+    chunks = [
+        {"type": "progress", "progress": 0.5, "message": _HOSTILE_JSON_TEXT},
+        {"type": "data", "data": {"msg": _HOSTILE_JSON_TEXT}, "index": 0, "isLast": True},
+        {
+            "type": "complete",
+            "totalChunks": 1,
+            "totalDurationMs": 5,
+            "reasoning": _HOSTILE_JSON_TEXT,
+            "data": {"summary": _HOSTILE_JSON_TEXT},
+        },
+    ]
+
+    async def fake_stream(*_args, **_kwargs):
+        for chunk in chunks:
+            yield chunk
+
+    fake_client = MagicMock()
+    fake_client.connect = AsyncMock()
+    fake_client.disconnect = AsyncMock()
+    fake_client.stream = fake_stream
+
+    monkeypatch.setattr(_cli_main, "resolve_connection_auth", AsyncMock(return_value={}))
+    monkeypatch.setattr(_cli_main, "_get_transport", lambda *_a, **_kw: MagicMock())
+    monkeypatch.setattr("afd.client.McpClient", lambda *_a, **_kw: fake_client)
+
+    outcome = CliRunner().invoke(
+        cli, ["stream", "export-run", "--server", "http://x/mcp", "-f", "json"]
+    )
+    assert outcome.exit_code == 0, outcome.output
+    _assert_no_raw_del_or_c1(outcome.output)
+    # Exact NDJSON framing: one compact JSON line per chunk (even with NEL 0x85 in payload).
+    lines = outcome.output.splitlines()
+    assert len(lines) == len(chunks)
+    assert "café ✓ 東京 🚀" in lines[1]
+    assert ',"data":{' in lines[1]  # compact separators preserved
+    assert [json.loads(line) for line in lines] == chunks
+
+
+@pytest.mark.parametrize("stage", ["auth", "connect"])
+def test_stream_json_failure_chunks_escape_del_and_c1(monkeypatch, stage):
+    if stage == "auth":
+        monkeypatch.setattr(
+            _cli_main,
+            "resolve_connection_auth",
+            AsyncMock(side_effect=RuntimeError(_HOSTILE_JSON_TEXT)),
+        )
+    else:
+        fake_client = MagicMock()
+        fake_client.connect = AsyncMock(side_effect=RuntimeError(_HOSTILE_JSON_TEXT))
+        fake_client.disconnect = AsyncMock()
+        monkeypatch.setattr(_cli_main, "resolve_connection_auth", AsyncMock(return_value={}))
+        monkeypatch.setattr(_cli_main, "_get_transport", lambda *_a, **_kw: MagicMock())
+        monkeypatch.setattr("afd.client.McpClient", lambda *_a, **_kw: fake_client)
+
+    outcome = CliRunner().invoke(
+        cli, ["stream", "export-run", "--server", "http://x/mcp", "-f", "json"]
+    )
+    assert outcome.exit_code == 1
+    _assert_no_raw_del_or_c1(outcome.output)
+    lines = outcome.output.splitlines()
+    assert len(lines) == 1
+    parsed = json.loads(lines[0])
+    assert parsed["type"] == "error"
+    assert parsed["error"]["code"] == "STREAM_FAILED"
+    assert parsed["error"]["message"] == _HOSTILE_JSON_TEXT
 
 
 # ── Batch arguments ───────────────────────────────────────────────────────────

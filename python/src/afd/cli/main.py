@@ -82,7 +82,7 @@ from afd.cli.surface_commands import (
     load_surface_commands as _load_surface_commands,
 )
 from afd.cli.surface_report import report_surface
-from afd.cli.terminal import configure_stdio, terminal_text
+from afd.cli.terminal import configure_stdio, safe_json, terminal_text
 from afd.cli.token_store import (
     TOKEN_DIR_MODE,
     TokenStoreError,
@@ -464,7 +464,7 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
                         err=True,
                     )
                 click.echo(
-                    json.dumps({"success": True, "data": {"server": redact_url(sanitized.url)}})
+                    safe_json({"success": True, "data": {"server": redact_url(sanitized.url)}})
                 )
             if request_headers:
                 click.echo(
@@ -561,10 +561,8 @@ def tools(
                     )
 
                 if json_output:
-                    import json as json_module
-
                     click.echo(
-                        json_module.dumps(
+                        safe_json(
                             {
                                 "name": matching[0].name,
                                 "description": matching[0].description,
@@ -579,10 +577,8 @@ def tools(
 
             # List all tools
             if json_output:
-                import json as json_module
-
                 click.echo(
-                    json_module.dumps(
+                    safe_json(
                         [{"name": t.name, "description": t.description} for t in tool_list],
                         indent=2,
                     )
@@ -723,7 +719,7 @@ def call(
             async def decide(request):
                 # JSON escaping keeps command-provided control characters out of the terminal.
                 def plain(value):
-                    return json.dumps(value, ensure_ascii=True)[1:-1]
+                    return safe_json(value, ensure_ascii=True)[1:-1]
 
                 click.echo(
                     f"{plain(request.command)} needs approval before it runs.\n"
@@ -935,7 +931,7 @@ def batch(
         )
 
     if json_output:
-        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+        click.echo(safe_json(result, indent=2, ensure_ascii=False))
     else:
         click.echo("\n".join(batch_text(result, verbose=verbose)))
     code = batch_exit_code(result)
@@ -1040,7 +1036,7 @@ def stream(
                 raise _connection_failure(e, url) from e
             if json_output:
                 click.echo(
-                    json.dumps(
+                    safe_json(
                         stream_error_chunk(
                             {
                                 "code": e.code
@@ -1067,7 +1063,7 @@ def stream(
     transport = _get_transport(url, headers=request_headers)
 
     def dump(chunk: dict[str, Any]) -> None:
-        click.echo(json.dumps(chunk, ensure_ascii=False, separators=(",", ":")))
+        click.echo(safe_json(chunk, ensure_ascii=False, separators=(",", ":")))
 
     printer = StreamPrinter(show_progress=progress, write=lambda text: click.echo(text, nl=False))
     failed = False
@@ -1184,7 +1180,7 @@ def status(ctx: click.Context) -> None:
 
     if json_output:
         click.echo(
-            json.dumps(
+            safe_json(
                 {
                     "connected": server is not None,
                     "server": shown_server,
@@ -1270,7 +1266,7 @@ def validate(
             failed = strict and bool(warnings)
 
             if json_output:
-                click.echo(json.dumps(results, indent=2))
+                click.echo(safe_json(results, indent=2))
             else:
                 print_success("Connection: OK")
                 print_success(f"Tools listed: {len(tools)}")
@@ -1290,7 +1286,7 @@ def validate(
 
             results["errors"].append(redact_urls_in_text(str(e)))
             if json_output:
-                click.echo(json.dumps(results, indent=2))
+                click.echo(safe_json(results, indent=2))
             else:
                 _fail_with_hint(e, url=target_url, prefix="Validation failed")
             sys.exit(1)
