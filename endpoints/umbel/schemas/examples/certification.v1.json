@@ -16,9 +16,9 @@
 	"role": "runtime",
 	"suite": {
 		"storeTraits": 5,
-		"suiteVersion": 4,
+		"suiteVersion": 5,
 		"groups": 30,
-		"cases": 212
+		"cases": 223
 	},
 	"outcome": "passed",
 	"failures": [],

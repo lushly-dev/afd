@@ -14,10 +14,14 @@
 //!
 //! Version 4 (phase 6 specification, section 3.3) adds sixteen groups: `memory_erase`,
 //! `exactness`, `memory_exactness`, `admin`, `archive`, `instances`, `crash`, `rotation` and the
-//! eight `state_*` groups. The stores carry the space's [`StoreAdmin`] and the backend's
-//! [`Hooks`]; the state groups run on a [`StateFactory`] passed through [`Suite`]. A backend is
-//! certified when [`run_suite`] reports every one of [`GROUP_NAMES`] with no failure and no skip
-//! ([`Report::assert_certified`]), which also builds section 2.4's report.
+//! eight `state_*` groups. Version 5 (#4543) joins the settled refusal tables (#4539), the task
+//! input cases (`TaskStore::keeps_input`), and behaviour cases for `StoreAdmin::memory_change_traces`,
+//! `SearchIndex::indexed_docs`, and `DocumentStore::unmark_document_own_by` into those 38 groups,
+//! while removing default trait bodies that meant "not supported" (D245, D249, D250). The stores
+//! carry the space's [`StoreAdmin`] and the backend's [`Hooks`]; the state groups run on a
+//! [`StateFactory`] passed through [`Suite`]. A backend is certified when [`run_suite`] reports
+//! every one of [`GROUP_NAMES`] with no failure and no skip ([`Report::assert_certified`]), which
+//! also builds section 2.4's report.
 
 mod access;
 mod certify;
@@ -40,6 +44,7 @@ mod quota;
 mod records;
 pub mod samples;
 mod standing;
+mod standing_by;
 mod v4;
 
 use std::fmt::{self, Debug};
@@ -57,8 +62,7 @@ pub use certify::{
     CertifiedBackend, CertifiedSuite,
 };
 pub use host_state::{
-    STATE_GROUPS, StateFactory, StateStores, is_state_child, run_settled, run_state_child,
-    suite_projection,
+    STATE_GROUPS, StateFactory, StateStores, is_state_child, run_state_child, suite_projection,
 };
 pub use v4::{
     BeginEpoch, CRASH_BEFORE_KEYS, CRASH_FORGET_KEYS, CRASH_LINE, CRASH_RETIRE_MARK, CarryKeys,
@@ -76,7 +80,7 @@ pub use memory::{
 };
 
 /// The conformance suite version (`certification.v1.json`'s `suite.suiteVersion`).
-pub const SUITE_VERSION: u32 = 4;
+pub const SUITE_VERSION: u32 = 5;
 
 /// The space every suite store serves.
 pub const SPACE: &str = "main";
@@ -394,7 +398,7 @@ const GROUPS: &[Group] = &[
     ("durability", durability::CASES),
 ];
 
-/// Every space-store group of suite version 4, in run order (the 30 non-state groups): the 13
+/// Every space-store group of suite version 5, in run order (the 30 non-state groups): the 13
 /// knowledge and records groups, the six v4 space groups, and the eleven memory groups.
 pub const SPACE_GROUP_NAMES: [&str; 30] = [
     "documents",
@@ -429,8 +433,9 @@ pub const SPACE_GROUP_NAMES: [&str; 30] = [
     "memory_exactness",
 ];
 
-/// Every group of suite version 4, in run order: the 13 knowledge and records groups, the six
-/// new space groups, the nine memory groups and the two new ones, and the eight state groups.
+/// Every group of suite version 5, in run order: the 13 knowledge and records groups, the six
+/// space groups added in v4, the nine memory groups and the two added in v4, and the eight state
+/// groups.
 pub const GROUP_NAMES: [&str; 38] = [
     "documents",
     "records",
@@ -472,7 +477,7 @@ pub const GROUP_NAMES: [&str; 38] = [
     "state_keys",
 ];
 
-/// Every space-store case of suite version 4, by group in run order: what a space-scope run must
+/// Every space-store case of suite version 5, by group in run order: what a space-scope run must
 /// report, each once, to certify a backend's space stores ([`Report::assert_space_certified`]).
 #[must_use]
 pub fn space_suite_cases() -> Vec<(&'static str, Vec<&'static str>)> {
@@ -489,7 +494,7 @@ pub fn space_suite_cases() -> Vec<(&'static str, Vec<&'static str>)> {
     all
 }
 
-/// Every case of suite version 4, by group in run order: what a run must report, each once, to
+/// Every case of suite version 5, by group in run order: what a run must report, each once, to
 /// certify a backend ([`Report::assert_certified`]).
 #[must_use]
 pub fn suite_cases() -> Vec<(&'static str, Vec<&'static str>)> {
@@ -498,7 +503,7 @@ pub fn suite_cases() -> Vec<(&'static str, Vec<&'static str>)> {
     all
 }
 
-/// Run every space-store group of suite version 4 ([`SPACE_GROUP_NAMES`], 30 groups) against a
+/// Run every space-store group of suite version 5 ([`SPACE_GROUP_NAMES`], 30 groups) against a
 /// backend, omitting the eight `state_*` groups so a space-only backend can certify at
 /// [`CertificationScope::Space`] via [`Report::assert_space_certified`].
 #[must_use]
@@ -534,13 +539,13 @@ pub fn run_groups(
     )
 }
 
-/// Run every group of suite version 4 ([`GROUP_NAMES`]) against a backend.
+/// Run every group of suite version 5 ([`GROUP_NAMES`]) against a backend.
 #[must_use]
 pub fn run_suite(suite: &Suite<'_>) -> Report {
     run_suite_groups(suite, &[])
 }
 
-/// Run the named groups of suite version 4 (all of them when `only` is empty), in the suite's
+/// Run the named groups of suite version 5 (all of them when `only` is empty), in the suite's
 /// order.
 #[must_use]
 pub fn run_suite_groups(suite: &Suite<'_>, only: &[&str]) -> Report {

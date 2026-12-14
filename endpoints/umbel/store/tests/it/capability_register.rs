@@ -173,6 +173,13 @@ fn read_register(register: &Value) -> (Vec<String>, BTreeMap<String, &'static st
             problems.push(format!("{id} has no `methods` list"));
             continue;
         };
+        if !methods.is_empty() {
+            problems.push(format!(
+                "{id} lists default-body methods {methods:?}: D245 forbids default trait bodies \
+                 that mean \"not supported\"; remove the default body so each backend writes its \
+                 answer explicitly"
+            ));
+        }
         for method in methods {
             match method.as_str() {
                 Some(method) => name(method, "capability", &mut problems),
@@ -305,13 +312,33 @@ fn the_register_check_finds_what_it_exists_to_find() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].starts_with("Lane::ready (store/src/deep/mod.rs:3)"));
 
-    // Named, with an answer for each backend: clean again.
-    let named = serde_json::json!({
+    // Naming a default-body method under `capabilities` is refused under D245 (#4543).
+    let named_with_default = serde_json::json!({
         "backends": ["a", "b"],
         "capabilities": [{
             "id": "lane.ready",
             "summary": "a lane says it is ready",
             "methods": ["Lane::ready"],
+            "answers": { "a": { "supports": true }, "b": { "supports": false, "issue": 1 } },
+        }],
+        "conveniences": [{ "method": "Store::tidy", "reason": "does nothing" }],
+    });
+    let problems = reconcile(&named_with_default, &src);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("D245 forbids default trait bodies"));
+
+    // Once the default body is removed and the capability carries no default method, it passes.
+    std::fs::write(
+        src.join("deep/mod.rs"),
+        "mod inner {\n    pub trait Lane {\n        fn ready(&self) -> bool;\n    }\n}\n",
+    )
+    .unwrap();
+    let named = serde_json::json!({
+        "backends": ["a", "b"],
+        "capabilities": [{
+            "id": "lane.ready",
+            "summary": "a lane says it is ready",
+            "methods": [],
             "answers": { "a": { "supports": true }, "b": { "supports": false, "issue": 1 } },
         }],
         "conveniences": [{ "method": "Store::tidy", "reason": "does nothing" }],
@@ -349,13 +376,13 @@ fn the_register_check_finds_what_it_exists_to_find() {
     assert_eq!(problems.len(), 4, "{problems:?}");
     std::fs::remove_file(src.join("deep/more.rs")).unwrap();
 
-    // The default removed: the entry is stale.
+    // A convenience whose default body was removed: the entry is stale.
     std::fs::write(
-        src.join("deep/mod.rs"),
-        "mod inner {\n    pub trait Lane {\n        fn ready(&self) -> bool;\n    }\n}\n",
+        src.join("lib.rs"),
+        "pub trait Store: Send {\n    fn get(&self) -> u8;\n\n    fn tidy(&self);\n}\n",
     )
     .unwrap();
     let problems = reconcile(&named, &src);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("Lane::ready, which has no default body any more"));
+    assert!(problems[0].contains("Store::tidy, which has no default body any more"));
 }

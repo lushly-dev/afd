@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::access::ReaderFilter;
 use crate::document::Rev;
-use crate::error::{Result, StoreError};
+use crate::error::Result;
 use crate::outbox::ErasureNotice;
 
 use super::{
@@ -193,10 +193,7 @@ pub trait MemoryStore: Send + Sync {
     ///
     /// # Errors
     /// `Invalid` for malformed owners or ids; `NotProvisioned`; `Retired`; `Io`.
-    fn erase_targets(&self, owners: &[String], ids: Option<&[String]>) -> Result<Vec<EraseTarget>> {
-        let _ = (owners, ids);
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    fn erase_targets(&self, owners: &[String], ids: Option<&[String]>) -> Result<Vec<EraseTarget>>;
 
     /// Erase what [`MemoryStore::erase_targets`] selects, on phase 3's forget path (keys first,
     /// D73, D82), only when its plan is `req.plan`, taking `req.request` (when named) in the same
@@ -206,10 +203,7 @@ pub trait MemoryStore: Send + Sync {
     /// # Errors
     /// `Invalid` for a malformed request; `Busy` before the erasure point; `Frozen`; `Retired`;
     /// `NotProvisioned`.
-    fn erase(&self, req: Erase) -> Result<EraseOutcome> {
-        let _ = req;
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    fn erase(&self, req: Erase) -> Result<EraseOutcome>;
 
     /// Record an erase request of the two-person rule (phase 5 section 8.4), first purging the
     /// expired ones (`secure_delete`). Holds no text and no record id.
@@ -217,30 +211,21 @@ pub trait MemoryStore: Send + Sync {
     /// # Errors
     /// `Invalid` for a malformed request or a used id; `NotProvisioned`; `Frozen`; `Retired`;
     /// `Busy`; `Io`.
-    fn erase_request_create(&self, req: EraseRequest, now: Millis) -> Result<()> {
-        let _ = (req, now);
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    fn erase_request_create(&self, req: EraseRequest, now: Millis) -> Result<()>;
 
     /// The pending erase request `id`, after purging the expired ones: `None` for one that ran,
     /// expired, was voided or never existed.
     ///
     /// # Errors
     /// `NotProvisioned`; `Retired`; `Busy`; `Io`.
-    fn erase_request(&self, id: &str, now: Millis) -> Result<Option<EraseRequest>> {
-        let _ = (id, now);
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    fn erase_request(&self, id: &str, now: Millis) -> Result<Option<EraseRequest>>;
 
     /// Record an eraser's dry run (phase 5 section 8.4), replacing an earlier one of the same
     /// eraser, target and plan, first purging the expired ones.
     ///
     /// # Errors
     /// `Invalid` for a malformed dry run; `NotProvisioned`; `Frozen`; `Retired`; `Busy`; `Io`.
-    fn erase_dry_run_record(&self, run: EraseDryRun) -> Result<()> {
-        let _ = run;
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    fn erase_dry_run_record(&self, run: EraseDryRun) -> Result<()>;
 
     /// Whether `eraser` ran a dry run of `target` giving `plan` that has not expired at `now`;
     /// with `take`, it is used up (`secure_delete`).
@@ -254,19 +239,13 @@ pub trait MemoryStore: Send + Sync {
         plan: &str,
         now: Millis,
         take: bool,
-    ) -> Result<bool> {
-        let _ = (eraser, target, plan, now, take);
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    ) -> Result<bool>;
 
     /// Void the erase request `id` (`secure_delete`); whether one was there.
     ///
     /// # Errors
     /// `NotProvisioned`; `Frozen`; `Retired`; `Busy`; `Io`.
-    fn erase_request_void(&self, id: &str) -> Result<bool> {
-        let _ = id;
-        Err(StoreError::invalid("this memory backend does not erase"))
-    }
+    fn erase_request_void(&self, id: &str) -> Result<bool>;
 
     /// Up to `limit` erasure-outbox entries `instance` has not swept, oldest first (phase 5
     /// section 8.5, folded into `MemoryStore` in traits version 4).
@@ -277,22 +256,12 @@ pub trait MemoryStore: Send + Sync {
     ///
     /// # Errors
     /// `Busy`; `Retired`; `Io`.
-    fn erasures_after(&self, instance: &str, limit: u32) -> Result<Vec<ErasureNotice>> {
-        let _ = (instance, limit);
-        Err(StoreError::invalid(
-            "this memory backend keeps no erasure outbox",
-        ))
-    }
+    fn erasures_after(&self, instance: &str, limit: u32) -> Result<Vec<ErasureNotice>>;
 
     /// Record that `instance` has swept the erasure outbox through `seq`, once its sweep has
     /// committed. Progress never moves back, so a late call from another process changes nothing.
     ///
     /// # Errors
     /// `Busy`; `Frozen`; `Retired`; `Io`.
-    fn erasure_swept(&self, instance: &str, seq: i64) -> Result<()> {
-        let _ = (instance, seq);
-        Err(StoreError::invalid(
-            "this memory backend keeps no erasure outbox",
-        ))
-    }
+    fn erasure_swept(&self, instance: &str, seq: i64) -> Result<()>;
 }

@@ -29,6 +29,10 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     ("a_commit_is_seen_whole_or_not_at_all", atomic),
     ("applied_never_lowers", applied),
     ("replace_and_clear", replace_and_clear),
+    (
+        "indexed_docs_lists_committed_readable_documents",
+        indexed_docs,
+    ),
 ];
 
 fn chunk(doc: &str, title: &str, body: &str) -> IndexChunk {
@@ -993,6 +997,79 @@ fn replace_and_clear(env: &Env<'_>) -> CaseResult {
         found(&*index, &space, "gamma OR delta")?,
         set(&["d/three"]),
         "a clear removes everything staged or committed before it, not what follows",
+    )?;
+    pass()
+}
+
+/// Suite v5 (#4543): `SearchIndex::indexed_docs` lists distinct document ids with a committed
+/// readable chunk, independent of the document table, filtering by reader and reflecting deletes.
+fn indexed_docs(env: &Env<'_>) -> CaseResult {
+    let fresh = env.fresh()?;
+    let Some(index) = fresh.stores.index.clone() else {
+        return skip("this backend has no search index");
+    };
+    let space = everyone();
+    let sec = reader(&["space", "group:sec"]);
+    let nobody = ReaderFilter::tokens(Vec::<String>::new()).ctx("nobody")?;
+    let derivation = ReaderFilter::derivation();
+
+    ensure(
+        index.indexed_docs(&derivation).ctx("empty")?.is_empty(),
+        "an empty index lists no documents",
+    )?;
+
+    // Multi-chunk document + restricted document, none written to the document table.
+    let mut multi1 = chunk("handbook/multi", "Multi", "second chunk");
+    multi1.ordinal = 1;
+    let secret = samples::chunk("secret/keys", 0, "Keys", "restricted", &["group:sec"]);
+    commit(
+        &*index,
+        vec![
+            chunk("handbook/one", "One", "shared body"),
+            chunk("handbook/multi", "Multi", "first chunk"),
+            multi1,
+            secret,
+        ],
+        1,
+    )?;
+
+    let to_set = |docs: Vec<String>| -> Result<BTreeSet<String>, String> {
+        let len = docs.len();
+        let unique: BTreeSet<String> = docs.into_iter().collect();
+        ensure_eq(unique.len(), len, "indexed_docs returns distinct ids")?;
+        Ok(unique)
+    };
+    ensure_eq(
+        to_set(index.indexed_docs(&space).ctx("space")?)?,
+        set(&["handbook/multi", "handbook/one"]),
+        "a space reader sees only its readable documents, once each",
+    )?;
+    ensure_eq(
+        to_set(index.indexed_docs(&sec).ctx("sec")?)?,
+        set(&["handbook/multi", "handbook/one", "secret/keys"]),
+        "a reader with group:sec sees the restricted document too",
+    )?;
+    ensure_eq(
+        to_set(index.indexed_docs(&derivation).ctx("derivation")?)?,
+        set(&["handbook/multi", "handbook/one", "secret/keys"]),
+        "a derivation read sees every indexed document",
+    )?;
+    ensure(
+        index.indexed_docs(&nobody).ctx("nobody")?.is_empty(),
+        "a reader with no tokens sees nothing",
+    )?;
+
+    // Removing a document's chunks removes it from indexed_docs once committed.
+    {
+        let mut w = index.writer().ctx("writer")?;
+        w.replace(&"handbook/one".to_owned(), Vec::new())
+            .ctx("remove")?;
+        w.commit(2).ctx("commit")?;
+    }
+    ensure_eq(
+        to_set(index.indexed_docs(&space).ctx("after remove")?)?,
+        set(&["handbook/multi"]),
+        "a removed document disappears",
     )?;
     pass()
 }

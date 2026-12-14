@@ -11,6 +11,10 @@ pub(super) const CASES: &[(&str, super::StateCaseFn)] = &[
     ("a_legacy_key_is_found_and_named", legacy),
     ("the_last_write_wins_on_every_handle", last_write),
     ("a_space_or_key_that_is_not_one_is_refused", refused),
+    (
+        "a_cursor_read_checks_every_legacy_key_first",
+        legacy_keys_checked_first,
+    ),
 ];
 
 /// A cursor key: 64 lowercase hex characters.
@@ -136,4 +140,20 @@ fn refused(env: &StateEnv<'_>) -> CaseResult {
         "a legacy key that is a path",
     )?;
     pass()
+}
+
+/// Review section 4 row 12 (#4539, D245): a cursor read validates its key and every legacy key
+/// before it reads any, so an invalid legacy key is refused even when the caller's own key holds a
+/// stored record.
+fn legacy_keys_checked_first(env: &StateEnv<'_>) -> CaseResult {
+    let (_dir, s) = env.fresh()?;
+    let c = &*s.cursors;
+    let own = "a".repeat(64);
+    c.write("main", &own, &record("v0:main:3")).sctx("write")?;
+    match c.read("main", &own, &["NOT-A-KEY".to_owned()]) {
+        Err(StateError::Invalid(_)) => pass(),
+        other => Err(format!(
+            "a read with a legacy key that is not one answered {other:?}, not Invalid"
+        )),
+    }
 }

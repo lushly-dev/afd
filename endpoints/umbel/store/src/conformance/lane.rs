@@ -111,6 +111,10 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
         "a_batch_puts_in_order_and_a_refused_put_leaves_the_rest",
         super::lane_batch::a_batch,
     ),
+    (
+        "a_derivation_writer_is_refused_with_one_error",
+        derivation_writer_refused,
+    ),
 ];
 
 pub(super) const NO_LANE: &str = "this backend has no record lane";
@@ -2111,6 +2115,39 @@ fn differential(env: &Env<'_>) -> CaseResult {
     ensure(
         other.contains("Soil, soil and mulch"),
         "the unreadable records are there for those who may read them",
+    )?;
+    pass()
+}
+
+/// Review section 4 row 15 (#4539, D245): a declared write with the derivation reader is refused
+/// with `umbel_store::lane::derivation_refused` on every backend.
+fn derivation_writer_refused(env: &Env<'_>) -> CaseResult {
+    let f = env.fresh()?;
+    if f.stores.lane.is_none() {
+        return skip(NO_LANE);
+    }
+    let decl = RecordDecl {
+        kind: "claim".to_owned(),
+        standing: true,
+        text: vec![pointer("/statement")?],
+        keys: Vec::new(),
+        matched: Some(0),
+    };
+    let answer = f.stores.documents.put_declared_record(
+        NS,
+        &decl,
+        "c1",
+        json!({ "statement": "Tea is better than coffee" }),
+        samples::envelope(&["space"], "settled", AT),
+        Expect::Absent,
+        LaneWrite::default(),
+        &ReaderFilter::derivation(),
+    );
+    let want = crate::lane::derivation_refused().to_string();
+    ensure_eq(
+        answer.map(|_| ()).map_err(|e| e.to_string()),
+        Err(want),
+        "derivation writer refusal",
     )?;
     pass()
 }

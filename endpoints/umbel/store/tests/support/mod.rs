@@ -440,6 +440,17 @@ impl DocumentStore for Fake {
         Err(no_lane())
     }
 
+    fn unmark_document_own_by(
+        &self,
+        _doc: &str,
+        _at: &str,
+        _trace_id: Option<&str>,
+        _by: Option<&str>,
+        _reader: &ReaderFilter,
+    ) -> Result<Rev, StoreError> {
+        Err(no_lane())
+    }
+
     fn document_own(
         &self,
         _doc: &str,
@@ -629,8 +640,8 @@ impl Fake {
         state: &State,
         reader: &ReaderFilter,
         keep: impl Fn(&str, &str, &str) -> bool,
-    ) -> Vec<Edge> {
-        let mut sums: BTreeMap<(String, String, String), (u64, bool)> = BTreeMap::new();
+    ) -> Result<Vec<Edge>, StoreError> {
+        let mut sums: BTreeMap<(String, String, String), (i64, bool)> = BTreeMap::new();
         for ((origin, from, to, kind), weight) in &state.edges {
             if !keep(from, to, kind) {
                 continue;
@@ -640,13 +651,18 @@ impl Fake {
             if !readable && !leak_weight {
                 continue;
             }
+            let w = i64::try_from(*weight).map_err(|_| umbel_store::summed_weight_overflows())?;
             let entry = sums
                 .entry((from.clone(), to.clone(), kind.clone()))
                 .or_insert((0, false));
-            entry.0 += weight;
+            entry.0 = entry
+                .0
+                .checked_add(w)
+                .ok_or_else(umbel_store::summed_weight_overflows)?;
             entry.1 |= readable;
         }
-        sums.into_iter()
+        Ok(sums
+            .into_iter()
             .filter(|((from, to, _), (_, any_readable))| {
                 (*any_readable || self.fault != Fault::UnfilteredCoCitation)
                     && self.node_readable(state, from, reader)
@@ -656,9 +672,9 @@ impl Fake {
                 from,
                 to,
                 kind,
-                weight,
+                weight: weight.cast_unsigned(),
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -759,7 +775,7 @@ impl GraphStore for Fake {
                     Direction::In => to == node,
                     Direction::Both => from == node || to == node,
                 }
-        });
+        })?;
         edges.truncate(limit as usize);
         Ok(edges)
     }
@@ -788,7 +804,7 @@ impl GraphStore for Fake {
             return Err(StoreError::invalid("limit"));
         }
         let state = self.lock();
-        let mut edges = self.aggregate(&state, reader, |_, _, k| k == kind);
+        let mut edges = self.aggregate(&state, reader, |_, _, k| k == kind)?;
         edges.retain(|e| {
             after
                 .is_none_or(|a| (e.from.as_str(), e.to.as_str()) > (a.from.as_str(), a.to.as_str()))
@@ -802,7 +818,7 @@ impl GraphStore for Fake {
         let state = self.lock();
         Ok(Subgraph {
             nodes: self.collect_nodes(&state, reader, |_| true, self.fault == Fault::SubgraphLeak),
-            edges: self.aggregate(&state, reader, |_, _, _| true),
+            edges: self.aggregate(&state, reader, |_, _, _| true)?,
         })
     }
 }

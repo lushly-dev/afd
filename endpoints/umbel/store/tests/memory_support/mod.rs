@@ -1325,6 +1325,75 @@ impl MemoryStore for FakeMemory {
         }
         Ok(out)
     }
+
+    fn erase_targets(
+        &self,
+        _owners: &[String],
+        _ids: Option<&[String]>,
+    ) -> Result<Vec<umbel_store::memory::EraseTarget>, StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erase(
+        &self,
+        _req: umbel_store::memory::Erase,
+    ) -> Result<umbel_store::memory::EraseOutcome, StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erase_request_create(
+        &self,
+        _req: umbel_store::memory::EraseRequest,
+        _now: Millis,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erase_request(
+        &self,
+        _id: &str,
+        _now: Millis,
+    ) -> Result<Option<umbel_store::memory::EraseRequest>, StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erase_dry_run_record(
+        &self,
+        _run: umbel_store::memory::EraseDryRun,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erase_dry_run(
+        &self,
+        _eraser: &str,
+        _target: &str,
+        _plan: &str,
+        _now: Millis,
+        _take: bool,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erase_request_void(&self, _id: &str) -> Result<bool, StoreError> {
+        Err(StoreError::invalid("the memory fake does not erase"))
+    }
+
+    fn erasures_after(
+        &self,
+        _instance: &str,
+        _limit: u32,
+    ) -> Result<Vec<umbel_store::ErasureNotice>, StoreError> {
+        Err(StoreError::invalid(
+            "the memory fake keeps no erasure outbox",
+        ))
+    }
+
+    fn erasure_swept(&self, _instance: &str, _seq: i64) -> Result<(), StoreError> {
+        Err(StoreError::invalid(
+            "the memory fake keeps no erasure outbox",
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

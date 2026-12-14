@@ -443,6 +443,14 @@ suite's own count, never typed by hand. `mac` is as in 2.3; a report whose `mac`
 > folds directly onto `MemoryStore`, `StoreError` adds `Unsupported(String)`, and the suite holds 38 groups
 > (adding step B1's four records-lane groups to the 34 counted below). The text below is kept as approved;
 > [amendments from step 2](#amendments-from-step-2) record what step 2 settled.
+>
+> **Amended 2026-12-14 ([#4543](https://github.com/lushly-dev/afd/issues/4543), D245, D249, D250).**
+> The conformance suite is now **version 5** (`SUITE_VERSION = 5`), keeping 38 groups (30 space groups /
+> 223 cases; 8 `state_*` groups / 45 cases; 268 cases total) and adding the #4539 refusal tables, the
+> `TaskStore::keeps_input` cases, and behaviour cases for `StoreAdmin::memory_change_traces`,
+> `SearchIndex::indexed_docs`, and `DocumentStore::unmark_document_own_by`, while removing trait default
+> bodies that meant "not supported" without raising `STORE_TRAITS_VERSION`. See
+> [amendments from #4543](#amendments-from-4543-conformance-suite-version-5).
 
 ### 3.1 The boundary
 
@@ -1894,3 +1902,16 @@ cannot open. `MemoryKeyCoverage` (`store/src/archive/coverage.rs`) is the one ru
 The pending-row code (PostgreSQL's staging, binding and counting of pending rows and `_pendingArchiveDigest`, the
 embedded `pending_wrapped_*` tables and their recording) is no longer reached from production; the `testkit` import
 `PgSpaceAdmin::import_allowing_pending` keeps its tests running until a follow-up removes it.
+
+## Amendments from #4543 (conformance suite version 5)
+
+Suite version 5 ([#4543](https://github.com/lushly-dev/afd/issues/4543), 2026-12-14, [D245](../../decisions.md),
+[D249](../../decisions.md), [D250](../../decisions.md)) gathers the #4539 refusal tables, the task-input contract,
+and behaviour coverage for optional/explicit store capabilities into one certification version, and removes trait
+default bodies that meant "not supported". Under D249 and D250 this does not raise `STORE_TRAITS_VERSION`
+(which stays at 5, raised independently by phase 7 step 1's envelope collapse under D259).
+
+| Section | Was | Now | Why |
+| --- | --- | --- | --- |
+| 2.4, 3.3, 3.4, 4.11 | Conformance suite version 4 (`SUITE_VERSION = 4`, 38 groups: 30 space / 216 cases, 8 state / 35 cases, 251 total); #4539 settled rows ran outside certification (`run_settled`, `settled_store.rs`, `differential_archive.rs`) | Conformance suite **version 5** (`SUITE_VERSION = 5`), 38 groups: **30 space groups / 223 cases** and **8 `state_*` groups / 45 cases** (**268 cases** total, `Full` scope). Certification reports (`certification.v1.json`) require `suiteVersion: 5` and the new registry counts (`suite_matches`). Added cases: `lane` (row 15 derivation refusal), `standing` (`unmark_document_own_by` explicit principal, #3406), `graph` (row 17 summed-weight overflow), `index` (`indexed_docs`), `admin` (row 23 mark timestamps; `memory_change_traces` contract or `Unsupported` check), `archive` (refusal table covering rows 18–22, 24, #4700, 26(a) and 26(b)), `state_cursors` (row 12 legacy key validation), `state_usage` (row 10 duplicate skip), and `state_tasks` (rows 6–8 plus 4 `keeps_input` cases: input fields across two handles, one of two concurrent answers, handler barrier against cancel, answer refused past deadline on the store's clock under the lock; on a backend whose `keeps_input()` is `false`, each of the four names runs the same `claims_no_input` check, so its report passes them without proving any input behaviour) | Every shared deployment recertifies once for all new suite contracts together; backends that report `false` or `Unsupported` for an optional capability still certify by proving they claim nothing they lack |
+| 3.1 | `TaskStore::keeps_input`, `StoreAdmin::memory_change_traces`, `MemoryStore`'s erase and erasure-outbox methods, `SearchIndex::indexed_docs`, and `DocumentStore::unmark_document_own_by` carried default bodies meaning "not supported" (or dropping `by`) | All of those default bodies are removed so every backend writes its answer explicitly (`PgTaskStore::keeps_input` returns `false` until #4544; `MemoryStore` erase/outbox, `SearchIndex::indexed_docs`, and `DocumentStore::unmark_document_own_by` are required on every backend). `store/capabilities.json` keeps the three optional capabilities (`tasks.keeps_input`, `admin.memory_change_traces`, `keys.epochs`) with `"methods": []` alongside the 12 conveniences. `STORE_TRAITS_VERSION` is unchanged (D249, D250) | Stops a new feature or backend from silently compiling and certifying on a "not supported" default (D245) |

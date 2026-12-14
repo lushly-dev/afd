@@ -1,5 +1,5 @@
-//! Conformance suite version 4 against the embedded backend, which it certifies (phase 6
-//! specification, sections 2.4, 3.3 and 3.4): SQLite for documents, records and the graph,
+//! Conformance suite version 5 against the embedded backend, which it certifies (phase 6
+//! specification, sections 2.4, 3.3 and 3.4; #4543): SQLite for documents, records and the graph,
 //! tantivy for the index, the memory store in its own SQLite database with its key file, the
 //! space's `StoreAdmin`, and the host-state stores over the host's files. Every group of the suite
 //! runs, with no failure and no skip, and the run's `certification.v1.json` report is built and
@@ -8,7 +8,7 @@
 use crate::support;
 use support::{open, open_state, spawn_writer};
 use umbel_store::Backend;
-use umbel_store::conformance::{GROUP_NAMES, Suite, run_settled, run_suite};
+use umbel_store::conformance::{GROUP_NAMES, Suite, run_suite};
 use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
 
 #[test]
@@ -33,30 +33,33 @@ fn the_suite_certifies_the_embedded_backend() {
     assert_eq!(report.groups.len(), GROUP_NAMES.len());
     assert_eq!(certification.suite.groups, 38);
     assert_eq!(certification.suite.store_traits, 5);
+    assert_eq!(certification.suite.suite_version, 5);
     assert!(certification.passed());
     assert!(certification.server.is_none(), "embedded has no server");
-    // Every group whole: the record lane's (the records host specification, section 15.1) and
-    // each of version 4's.
+    // Every group whole: the record lane's (the records host specification, section 15.1),
+    // version 4's, and version 5's additions (#4543).
     for (group, cases) in [
-        ("lane", 20),
-        ("standing", 17),
+        ("lane", 21),
+        ("standing", 18),
         ("matching", 18),
         ("quota", 7),
+        ("graph", 10),
+        ("index", 13),
         ("memory_erase", 8),
         ("exactness", 7),
         ("memory_exactness", 3),
-        ("admin", 7),
-        ("archive", 5),
+        ("admin", 9),
+        ("archive", 6),
         ("instances", 6),
         ("crash", 6),
         ("rotation", 5),
         ("state_events", 6),
-        ("state_cursors", 4),
+        ("state_cursors", 5),
         ("state_nonces", 3),
         ("state_limits", 4),
         ("state_person", 5),
-        ("state_tasks", 5),
-        ("state_usage", 4),
+        ("state_tasks", 13),
+        ("state_usage", 5),
         ("state_keys", 4),
     ] {
         let found = report.group(group).unwrap_or_else(|| panic!("{group} ran"));
@@ -69,18 +72,4 @@ fn the_suite_certifies_the_embedded_backend() {
         let text = serde_json::to_string_pretty(&signed).expect("the report as JSON");
         std::fs::write(&path, format!("{text}\n")).expect("writing the report");
     }
-}
-
-/// The host-state rows of the store backends review settled so far (#4539), outside the
-/// certified groups until suite version 5 (#4543).
-#[test]
-fn the_settled_backend_rows_hold_on_the_embedded_backend() {
-    let report = run_settled(&open_state);
-    println!("{report}");
-    report.assert_passed();
-    assert!(
-        report.skipped().is_empty(),
-        "skipped: {:?}",
-        report.skipped()
-    );
 }

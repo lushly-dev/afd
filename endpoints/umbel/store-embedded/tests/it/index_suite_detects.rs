@@ -67,6 +67,9 @@ impl SearchIndex for Faulty {
         };
         self.inner.chunks(doc, &reader)
     }
+    fn indexed_docs(&self, reader: &ReaderFilter) -> Result<Vec<DocId>, StoreError> {
+        self.inner.indexed_docs(reader)
+    }
 }
 
 impl IndexWriterSession for FaultySession {

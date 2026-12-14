@@ -2589,11 +2589,15 @@ async fn a_waiting_message_is_kept_only_for_its_own_change_and_its_own_command()
     );
 }
 
-/// A backend written before [`umbel_store::state::TaskStore::keeps_input`]: the embedded store's
-/// every method, its answer to that one left at the trait's default.
+/// A `tasks` 1.0 backend: the embedded store's every method, returning `false` from
+/// [`umbel_store::state::TaskStore::keeps_input`].
 struct OneZero(EmbeddedTasks);
 
 impl Backend for OneZero {
+    fn keeps_input(&self) -> bool {
+        false
+    }
+
     fn create(
         &self,
         record: &StoredTask,
