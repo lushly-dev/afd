@@ -238,6 +238,7 @@ const MOUNTED_KEYS = [
 	'cwd',
 	'projects',
 	'space',
+	'workspace_folder',
 	'tasks',
 	'expose',
 	'commands',

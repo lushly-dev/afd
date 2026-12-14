@@ -105,7 +105,15 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 			plain: () => plain,
 		});
 		const scope = { workspace: 'personal' };
-		expect(await call({ name: 'say' }, scope)).toEqual({
+		expect(
+			await call(
+				{
+					name: 'say',
+					_meta: { 'dev.loam/callerKind': 'agent', 'dev.loam/workspaceFolder': 'other' },
+				},
+				scope
+			)
+		).toEqual({
 			content: [{ type: 'text', text: 'hello' }],
 			isError: false,
 		});

@@ -459,7 +459,16 @@ export function createRelay(options: RelayOptions): Relay {
 		const { entry } = instance;
 		if (!previewReady(entry, catalogs.get(entry.instance)?.commands ?? [], command.name))
 			return undefined;
-		return { person, instance: entry.instance, command: command.tool, input, scope, claimedCaller };
+		return {
+			person,
+			instance: entry.instance,
+			command: command.tool,
+			input,
+			scope,
+			claimedCaller,
+			agentRequest: message.agentRequest,
+			workspaceFolder: command.workspaceFolder,
+		};
 	}
 
 	/**

@@ -167,6 +167,7 @@ describe('P2-E6: scope reaches a mounted instance, through a test-only relay', (
 		// What the relay sent on: the key, which a stock `umbel` declares no field for (the last case here
 		// shows it answers the same with it as without it).
 		expect(metaOf(calls[0]?.rpc)).toEqual({
+			'dev.loam/callerKind': 'person',
 			'dev.loam/scope': { workspace: WORKSPACE, project: ids.atlas },
 		});
 		await settle(page);
@@ -254,9 +255,12 @@ describe('P2-E6: scope reaches a mounted instance, through a test-only relay', (
 				.filter(({ rpc }) => rpc?.method === 'tools/call')
 				.map(({ rpc }) => [rpc?.name, metaOf(rpc)])
 		).toEqual([
-			['scope-echo', { 'dev.loam/scope': atlas }],
-			['afd-call', { 'dev.loam/scope': atlas }],
-			['scope-echo', { 'dev.loam/scope': { workspace: WORKSPACE } }],
+			['scope-echo', { 'dev.loam/callerKind': 'person', 'dev.loam/scope': atlas }],
+			['afd-call', { 'dev.loam/callerKind': 'agent', 'dev.loam/scope': atlas }],
+			[
+				'scope-echo',
+				{ 'dev.loam/callerKind': 'person', 'dev.loam/scope': { workspace: WORKSPACE } },
+			],
 		]);
 	});
 

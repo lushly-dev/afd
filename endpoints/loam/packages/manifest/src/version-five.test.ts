@@ -44,6 +44,18 @@ const groceries = (
 	...extra,
 });
 
+it('keeps workspace-write out of native and view commands', () => {
+	for (const kind of ['native', 'view']) {
+		const manifest = groceries();
+		Object.assign(manifest.plugin as object, { kind });
+		Object.assign((manifest.commands as object[])[0] as object, { effects: ['workspace-write'] });
+		expect(codes(readManifest(manifest))).toContainEqual([
+			'MANIFEST_EFFECT_REFUSED',
+			'commands[0].effects[0]',
+		]);
+	}
+});
+
 const withView = (path: string, view: Record<string, unknown>) =>
 	groceries(view, {
 		ui: {

@@ -411,7 +411,9 @@ export function readPluginManifest(json: unknown): PluginManifestRead {
 }
 
 /** What `pluginAppsRefusals` reads of a packed app's manifest. */
-type AppView = Pick<ManifestV2, 'plugin' | 'mount'>;
+type AppView = Pick<ManifestV2, 'plugin'> & {
+	mount?: Pick<NonNullable<ManifestV2['mount']>, 'prefix' | 'transport'> | undefined;
+};
 
 /**
  * The rules that need each app's packed manifest (4.4's rules 4 and 5): a native or view app's id is its manifest's

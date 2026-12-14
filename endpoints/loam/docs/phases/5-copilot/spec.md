@@ -604,6 +604,8 @@ Phase 6's 10.4 already mounts `http` and `stdio` instances through the Rust host
 - **Exposure.** A mounted instance's tools reach the agent interface by phase 1's 7.4 rules, unchanged: mutations and destructive commands stay hidden until the entry names them.
 - **Modes.** A mounted tool's default mode is `ask` (phase 4's 4.2). The exception is 6.1's `act` for reads of a `per-part` instance.
 
+**Mounted call metadata (D244).** On inline calls and task starts the shell supplies `dev.loam/callerKind` in `_meta`. An agent interface or agent actor means `agent`. Other calls, including app calls within their deployer grants, carry `person`. This identifies the session authority. It proves neither a human gesture nor consent. The hosted kernel sends only the restriction `dev.loam/agentRequest: true` for an agent and the relay derives the kind. For a declared `workspace-write` tool the shell also supplies `dev.loam/workspaceFolder` from that instance’s deployer-set `workspace_folder`. Without it discovery omits the writer. See [folder confinement and trust boundaries](mounted-workspace.approach.md).
+
 ### 7.2 A mounted command only a person may run (L7, A1, D146)
 
 Mail's send is a command only a person may run. Its engine issues its own approval tokens and accepts evidence only from its context (`spec/approvals.md`, rule 1). Today it does not list such commands over MCP at all (its M18).

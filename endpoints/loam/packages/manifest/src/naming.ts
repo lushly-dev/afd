@@ -46,3 +46,12 @@ export function mountCommandName(
 	}
 	return COMMAND_NAME.test(command) ? command : { unnameable: tool };
 }
+
+/** A portable relative directory below the mounted server's root, never a path supplied by a call. */
+export function isWorkspaceFolder(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		value.length <= 255 &&
+		/^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/.test(value)
+	);
+}

@@ -242,6 +242,12 @@
 				"approvals": {
 					"enum": ["none", "shell"]
 				},
+				"workspace_folder": {
+					"description": "A directory under the mounted server's workspace root, granted to this instance for tools declaring workspace-write.",
+					"type": "string",
+					"maxLength": 255,
+					"pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"
+				},
 				"views": {
 					"type": "boolean"
 				},

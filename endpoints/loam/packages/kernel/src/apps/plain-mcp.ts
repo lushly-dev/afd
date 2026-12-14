@@ -16,6 +16,7 @@ import type {
 	MountWarningV1,
 } from './mounted.js';
 import { withoutTokens } from './mounted-release.js';
+import { workspaceGrant } from './workspace-grant.js';
 
 /**
  * Stricter bounds for untrusted plain-MCP `tools/list` discovery (phase 5 specification, 9.7, T43),
@@ -130,6 +131,7 @@ function boundedPlainSchema(
  */
 export async function discoverPlainMcp(
 	entry: Pick<ProjectionAppV1, 'instance' | 'prefix' | 'expose' | 'commands'> & {
+		workspace_folder?: unknown;
 		labels?: unknown;
 		views?: unknown;
 	},
@@ -256,9 +258,12 @@ export async function discoverPlainMcp(
 			entry.commands && Object.hasOwn(entry.commands, named) ? entry.commands[named] : undefined;
 		// T43 / D65 / D156: never trust untrusted MCP `annotations.readOnlyHint`; pass `{}` as reported flags
 		// so `mutation` defaults to `true` unless the deployer explicitly overrides `effects` in `mount.tools`.
+		const grant = workspaceGrant(entry, override?.effects, listedOverride?.effects, warnings);
+		if (!grant) continue;
 		const flags = deps.flagsOf({}, override?.effects, entry, listedOverride);
 		const command: CatalogCommandV1 = {
 			...flags,
+			...grant,
 			name: named,
 			tool: toolName,
 			firstClass: true,

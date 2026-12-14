@@ -1950,6 +1950,46 @@ task_state = "work-status"
 		expect(hostedAnalysis.instanceRefusals).toEqual([]);
 	});
 
+	it('projects a folder only on the granted instance of a mounted package', async () => {
+		const file = `deployment_version = 5
+[apps.work]
+app = "mail"
+package = "mail"
+prefix = "work"
+audience = "person"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+workspace_folder = "project/exports"
+[apps.other]
+app = "mail"
+package = "mail"
+prefix = "other"
+audience = "person"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+`;
+		const manifest = {
+			...mountedPackage('mail'),
+			manifest_version: 5,
+			afd_contract: '1.0',
+			mount: {
+				prefix: 'mail',
+				transport: 'http',
+				tools: [{ tool: 'mail-export', effects: ['workspace-write'] }],
+			},
+		};
+		const paths = await layout(file, { mail: manifest });
+		const written = await write_(paths, join(paths.root, 'private/mounts.json'));
+		expect(written.ok, JSON.stringify(written)).toBe(true);
+		if (written.ok)
+			expect(written.projection.apps.map((app) => [app.instance, app.workspace_folder])).toEqual([
+				['work', 'project/exports'],
+				['other', undefined],
+			]);
+	});
+
 	it('projects tasks = true and task_state on an http person instance', async () => {
 		const personHttp = `deployment_version = 4
 

@@ -35,7 +35,10 @@ type AnyDeployment = DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 |
 
 /** An instance entry of any version: version 4 adds `labels`, `approvals`, `views` and `tasks` (phase 5, 5.1, 7.2, 9.3; Mail F8, 7.4). */
 type Instance = DeploymentV1['apps'][string] &
-	Pick<DeploymentV4['apps'][string], 'labels' | 'approvals' | 'views' | 'tasks'>;
+	Pick<
+		DeploymentV5['apps'][string],
+		'workspace_folder' | 'labels' | 'approvals' | 'views' | 'tasks'
+	>;
 
 /** What a version 1 file, or a version 2 file naming none, means (phase 2 specification, 4.2). */
 export const DEFAULT_WORKSPACE_V2: Readonly<DeploymentWorkspaceV2> = Object.freeze({
@@ -63,6 +66,7 @@ const MOUNTED_KEYS = [
 	'labels',
 	'approvals',
 	'views',
+	'workspace_folder',
 	'tasks',
 	'expose',
 	'commands',

@@ -38,6 +38,7 @@ export const MOUNTED_KEYS = [
 	'projects',
 	'space',
 	'tasks',
+	'workspace_folder',
 	'expose',
 	'commands',
 ] as const;

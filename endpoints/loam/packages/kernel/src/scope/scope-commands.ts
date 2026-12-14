@@ -213,6 +213,7 @@ const entry = z.strictObject({
 	views: z.optional(z.boolean()),
 	// Whether this instance's commands may run as MCP tasks (Mail F8, tasks/spec.md §7.4).
 	tasks: z.optional(z.boolean()),
+	workspace_folder: text,
 	expose: z.optional(z.record(z.string(), z.boolean())),
 	commands: z.optional(z.record(z.string(), z.unknown())),
 });
@@ -251,6 +252,7 @@ const ENTRY_JSON: JsonSchema = {
 		approvals: { type: 'string', enum: ['none', 'shell'] },
 		views: { type: 'boolean' },
 		tasks: { type: 'boolean' },
+		workspace_folder: STRING,
 		expose: RECORD_JSON({ type: 'boolean' }),
 		commands: RECORD_JSON({}),
 	},
@@ -273,6 +275,7 @@ const KEPT = [
 	'approvals',
 	'views',
 	'tasks',
+	'workspace_folder',
 	'expose',
 	'commands',
 	'order',

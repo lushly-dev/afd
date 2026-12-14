@@ -328,7 +328,8 @@ It has a refusal case for each closed object, in `manifest/src/profile-cases.jso
 - **A key is refused with `false`** (P2): a `$ref` admits every key of the core definition the profile does not
   mention, and `unevaluatedProperties` does not refuse those. So `pipelines` is `false` at the root, and
   `confirm_prompt`, `output_budget` and `first_class` in a command, and so on below. `workspace-write` is refused in
-  the places effects appear that the profile admits: a command and a mount tool.
+  commands and in mount tools through version 4. In version 5 only a mounted tool may declare it, under
+  [D244’s per-instance folder grant](../5-copilot/mounted-workspace.approach.md#wire-contract).
 - **Owned sections** are P3's: `app`, `native`, `view`, `ui` here, and `agent` from phase 5.
 
 | Key | Rule in Loam's profile |

@@ -263,6 +263,9 @@ export function projectionOf(
 			(entry.approvals === 'none' || entry.approvals === 'shell')
 				? { approvals: entry.approvals }
 				: {}),
+			...(mounted && 'workspace_folder' in entry && typeof entry.workspace_folder === 'string'
+				? { workspace_folder: entry.workspace_folder }
+				: {}),
 			// Whether `shell-open` may render its `ui://` views (phase 5 specification, 9.3; D169): the deployer's opt-in.
 			...(mounted && 'views' in entry && entry.views === true ? { views: true } : {}),
 			// Whether Loam may start and read MCP Tasks on this instance (Mail step F8, 7.4): the deployer's opt-in.
