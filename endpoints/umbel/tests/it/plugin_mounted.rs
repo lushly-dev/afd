@@ -824,7 +824,14 @@ async fn the_child_gets_path_and_the_configured_environment_and_nothing_else() {
 
 #[tokio::test]
 async fn a_mounted_node_server_that_uses_os_randomness_starts_under_the_cleared_environment() {
-    let dir = workspace(&config(&[("noderng", "source = \"plugins/noderng\"")], ""));
+    // Cold Node startup under parallel `cargo test` contention on Windows CI can exceed the
+    // default 10 s `connect_timeout_ms` (#5179, matching the #5122 fixture headroom pattern).
+    // Configure the maximum allowed `connect_timeout_ms` on this fixture's workspaces so
+    // production timeouts remain unchanged.
+    let connect_timeout_ms = umbel::workspace::caps::CONNECT_TIMEOUT_MS;
+    let instance_cfg =
+        format!("source = \"plugins/noderng\"\nconnect_timeout_ms = {connect_timeout_ms}");
+    let dir = workspace(&config(&[("noderng", &instance_cfg)], ""));
     let manifest = "\
 manifest_version = 9
 protocol = 1
@@ -910,13 +917,10 @@ rl.on("line", (line) => {
     // failure from #1397 and proves startup diagnostics surface the exit status and stderr.
     #[cfg(windows)]
     {
-        let broken = workspace(&config(
-            &[(
-                "noderng",
-                "source = \"plugins/noderng\"\n[plugins.noderng.env]\nSystemRoot = \"\"",
-            )],
-            "",
-        ));
+        let broken_cfg = format!(
+            "source = \"plugins/noderng\"\nconnect_timeout_ms = {connect_timeout_ms}\n[plugins.noderng.env]\nSystemRoot = \"\""
+        );
+        let broken = workspace(&config(&[("noderng", &broken_cfg)], ""));
         let broken_root = plugin_dir(broken.path(), "noderng", manifest);
         std::fs::write(broken_root.join("server.mjs"), script).unwrap();
         let error = error_of(open(broken.path()));
