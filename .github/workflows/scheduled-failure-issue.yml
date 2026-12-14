@@ -1,16 +1,19 @@
 name: Scheduled failure issue
 
 # Opens or updates one GitHub issue per scheduled workflow when a scheduled run fails, and
-# closes that issue when a later scheduled run succeeds (#1799). Running via `workflow_run`
-# keeps `issues: write` out of every CI workflow.
+# closes that issue when a later scheduled run succeeds (#1799). Release has no schedule but runs
+# on every push to main, where its failures went unseen (#470), so its push runs are tracked too:
+# the script's PUSH_WATCHED lists them, and the `if` below must name the same workflows. Running
+# via `workflow_run` keeps `issues: write` out of every CI workflow, release.yml included.
 #
 # GitHub reads each `workflows` entry as a filter pattern, so a name holding a pattern character
 # (`*`, `?`, `+`, `[`, `]`, `!`) is escaped with `\`: an unescaped `C++` stops this file from
 # loading and turns every watched run's completion into a startup failure. Keep entries plain or
 # single-quoted: the contract test's parser does not decode double-quoted escapes.
 #
-# `branches` filters on the branch of the run that completed. Scheduled runs are on main, so it
-# keeps pull request and merge queue completions from starting a run that would only be skipped.
+# `branches` filters on the branch of the run that completed. Scheduled runs and Release's push
+# runs are on main, so it keeps pull request and merge queue completions from starting a run that
+# would only be skipped.
 on:
   workflow_run:
     workflows:
@@ -33,6 +36,7 @@ on:
       - Maturity registry
       - Python
       - Python newest MCP SDK
+      - Release
       - Rust
       - Site
       - Specimen
@@ -50,11 +54,15 @@ jobs:
   report:
     name: Record scheduled workflow result
     if: >-
-      github.event.workflow_run.event == 'schedule' &&
+      (github.event.workflow_run.event == 'schedule' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.name == 'Release')) &&
       (github.event.workflow_run.conclusion == 'failure' ||
        github.event.workflow_run.conclusion == 'timed_out' ||
        github.event.workflow_run.conclusion == 'startup_failure' ||
        github.event.workflow_run.conclusion == 'success')
+    # One job per workflow at a time, so two never write the same issue. A group keeps one pending
+    # job, so in a burst of Release completions the middle ones are dropped: the issue's failure
+    # count is a lower bound, and a dropped pass leaves it open until the next push.
     concurrency:
       group: scheduled-failure-issue-${{ github.event.workflow_run.name }}
       cancel-in-progress: false
@@ -73,6 +81,8 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_DATE: ${{ github.event.workflow_run.updated_at }}
