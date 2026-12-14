@@ -7,7 +7,7 @@ import type { VioletColorPicker } from "./violet-color-picker";
 
 type VioletColorPickerStoryArgs = {
   value: string;
-  size: "compact" | "natural" | "comfortable";
+  density: "compact" | "natural" | "comfortable";
   disabled: boolean;
   required: boolean;
   invalid?: boolean;
@@ -25,7 +25,7 @@ function renderPicker(args: VioletColorPickerStoryArgs): HTMLElement {
   picker.errorText = "Select a color before continuing.";
   picker.name = "accent-color";
   picker.value = args.value;
-  picker.size = args.size;
+  picker.density = args.density;
   picker.disabled = args.disabled;
   picker.required = args.required;
   picker.invalid = Boolean(args.invalid);
@@ -53,7 +53,7 @@ const meta = {
   },
   argTypes: {
     value: { control: "text" },
-    size: {
+    density: {
       control: "radio",
       options: ["compact", "natural", "comfortable"],
     },
@@ -94,7 +94,7 @@ async function openPickerForReview(canvasElement: HTMLElement): Promise<VioletCo
 export const Overview: Story = {
   args: {
     value: "#146ba0",
-    size: "natural",
+    density: "natural",
     disabled: false,
     required: false,
   },
@@ -114,7 +114,7 @@ export const Overview: Story = {
 export const Disabled: Story = {
   args: {
     value: "#146ba0",
-    size: "natural",
+    density: "natural",
     disabled: true,
     required: false,
   },
@@ -130,7 +130,7 @@ export const Disabled: Story = {
 export const Empty: Story = {
   args: {
     value: "",
-    size: "natural",
+    density: "natural",
     disabled: false,
     required: false,
   },
@@ -142,7 +142,7 @@ export const Empty: Story = {
 export const Invalid: Story = {
   args: {
     value: "",
-    size: "natural",
+    density: "natural",
     disabled: false,
     required: true,
     invalid: true,
@@ -157,7 +157,7 @@ export const Invalid: Story = {
 export const HexInteraction: Story = {
   args: {
     value: "#146ba0",
-    size: "natural",
+    density: "natural",
     disabled: false,
     required: false,
   },
@@ -186,7 +186,7 @@ export const HexInteraction: Story = {
 export const HexBlurWithoutEdit: Story = {
   args: {
     value: "#1670CA",
-    size: "natural",
+    density: "natural",
     disabled: false,
     required: false,
   },
@@ -215,7 +215,7 @@ export const HexBlurWithoutEdit: Story = {
 };
 
 export const State: Story = {
-  args: { value: "#146ba0", size: "natural", disabled: false, required: false },
+  args: { value: "#146ba0", density: "natural", disabled: false, required: false },
   play: async ({ canvasElement }) => {
     const picker = await openPickerForReview(canvasElement);
     const preset = (color: string) =>

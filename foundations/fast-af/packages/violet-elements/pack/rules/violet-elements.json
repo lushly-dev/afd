@@ -1692,13 +1692,31 @@
 		},
 		{
 			"appliesTo": {
-				"attributes": [
-					"size"
+				"tags": [
+					"violet-badge",
+					"violet-color-swatch",
+					"violet-persona",
+					"violet-skeleton",
+					"violet-spinner"
 				]
 			},
 			"basis": "authored",
-			"id": "taxonomy.size",
-			"text": "Selects a component-owned size variant from a constrained set of supported visual sizes. Not for: arbitrary CSS sizing; data values; semantic state."
+			"id": "taxonomy.size.violet-badge",
+			"text": "Selects a discrete T-shirt size scale for a display primitive. Not for: control density (use density); container padding (use padding); arbitrary CSS sizing."
+		},
+		{
+			"appliesTo": {
+				"tags": [
+					"violet-color-picker",
+					"violet-date-picker",
+					"violet-date-range-picker",
+					"violet-file-upload",
+					"violet-time-picker"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.size.violet-color-picker",
+			"text": "Deprecated alias for density kept during migration so existing picker and upload markup keeps working; use density instead. Not for: new markup (use density); T-shirt size scales."
 		},
 		{
 			"appliesTo": {

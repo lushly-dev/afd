@@ -2,6 +2,7 @@ import {
   attr,
   css,
   FASTElement,
+  type FASTElementExtension,
   html,
   observable,
   type PartialFASTElementDefinition,
@@ -10,39 +11,27 @@ import {
 
 import { parseTimeValue } from "../date-time/violet-date-utils";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import {
+  controlDensityExtensions,
+  installControlDensity,
+  type VioletControlDensity,
+  violetControlDensityStyles,
+} from "../shared/control-density";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
-export type VioletTimePickerSize = "compact" | "natural" | "comfortable";
+export type VioletTimePickerDensity = VioletControlDensity;
+/** @deprecated Use `VioletTimePickerDensity` instead. */
+export type VioletTimePickerSize = VioletControlDensity;
 
 let violetTimePickerCount = 0;
 
 const styles = css`
     ${violetFieldTokenDefaults}
+    ${violetControlDensityStyles}
 
     :host {
         display: grid;
-    }
-
-    :host([size="compact"]) {
-        --violet-target-size: var(--_target-size-compact);
-        --violet-control-label-size: var(--_type-label-size-compact);
-        --violet-control-body-size: var(--_type-body-size-compact);
-        --violet-control-caption-size: var(--_type-caption-size-compact);
-    }
-
-    :host([size="natural"]) {
-        --violet-target-size: var(--_target-size-natural);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
-    }
-
-    :host([size="comfortable"]) {
-        --violet-target-size: var(--_target-size-comfortable);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
     }
 
     .field {
@@ -211,6 +200,8 @@ const template = html<VioletTimePicker>`
  * Native-backed time field with Violet shell styling.
  *
  * @summary Time picker wrapper around the native time input for form and keyboard parity.
+ * @attr {"compact" | "natural" | "comfortable"} [density="natural"] - Presentation density for the time field.
+ * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when the time value changes while editing.
  * @fires change - Emitted when the time value is committed.
  * @csspart error-message - Error message element shown while invalid.
@@ -245,6 +236,15 @@ export class VioletTimePicker extends FASTElement {
    */
   declare public readonly effectiveDisabled: boolean;
   declare public invalid: boolean;
+  /**
+   * Presentation density for the time field.
+   * @default "natural"
+   */
+  declare public density: VioletTimePickerDensity;
+  /**
+   * Deprecated alias for `density`.
+   * @deprecated Use `density` instead.
+   */
   declare public size: VioletTimePickerSize;
 
   public readonly inputId: string;
@@ -266,7 +266,6 @@ export class VioletTimePicker extends FASTElement {
     this.required = false;
     this.disabled = false;
     this.invalid = false;
-    this.size = "natural";
 
     violetTimePickerCount += 1;
     this.inputId = `violet-time-picker-input-${violetTimePickerCount}`;
@@ -489,7 +488,7 @@ attr({ mode: "boolean" })(VioletTimePicker.prototype, "required");
 attr({ mode: "boolean" })(VioletTimePicker.prototype, "disabled");
 installFormDisabled(VioletTimePicker.prototype);
 attr({ mode: "boolean" })(VioletTimePicker.prototype, "invalid");
-attr(VioletTimePicker.prototype, "size");
+installControlDensity(VioletTimePicker.prototype);
 
 /** The FAST definition of `<violet-time-picker>`; `defineVioletTimePicker` in `./violet-time-picker.define` registers it. */
 export const violetTimePickerDefinition = {
@@ -500,3 +499,6 @@ export const violetTimePickerDefinition = {
     delegatesFocus: true,
   },
 } satisfies PartialFASTElementDefinition;
+
+/** The FAST extensions `<violet-time-picker>` is defined with. */
+export const violetTimePickerExtensions: FASTElementExtension[] = controlDensityExtensions;

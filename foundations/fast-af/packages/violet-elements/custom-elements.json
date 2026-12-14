@@ -4404,6 +4404,18 @@
             },
             {
               "kind": "field",
+              "name": "density",
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "privacy": "public",
+              "description": "Presentation density for the color picker control.",
+              "default": "\"natural\"",
+              "attribute": "density",
+              "reflects": true
+            },
+            {
+              "kind": "field",
               "name": "describedBy",
               "type": {
                 "text": "string"
@@ -5118,7 +5130,8 @@
                 "text": "\"compact\" | \"natural\" | \"comfortable\""
               },
               "privacy": "public",
-              "default": "\"natural\"",
+              "description": "Deprecated alias for `density`.",
+              "deprecated": "Use `density` instead.",
               "attribute": "size",
               "reflects": true
             },
@@ -5147,7 +5160,7 @@
               "kind": "field",
               "name": "swatchSize",
               "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
+                "text": "\"sm\" | \"md\" | \"lg\""
               },
               "privacy": "public",
               "readonly": true
@@ -5339,12 +5352,24 @@
               "name": "change"
             }
           ],
-          "superclass": {
-            "name": "FASTElement",
-            "package": "@lushly-dev/fast-element"
-          },
-          "summary": "Token-driven color picker with a popover editor, hex value entry, and HSL channel sliders.",
           "attributes": [
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Presentation density for the color picker control.",
+              "name": "density",
+              "default": "\"natural\"",
+              "fieldName": "density"
+            },
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Deprecated alias for `density`.",
+              "name": "size",
+              "fieldName": "size"
+            },
             {
               "name": "label",
               "type": {
@@ -5408,16 +5433,13 @@
               },
               "default": "false",
               "fieldName": "invalid"
-            },
-            {
-              "name": "size",
-              "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
-              },
-              "default": "\"natural\"",
-              "fieldName": "size"
             }
           ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Token-driven color picker with a popover editor, hex value entry, and HSL channel sliders.",
           "customElement": true,
           "tagName": "violet-color-picker"
         },
@@ -5426,6 +5448,15 @@
           "name": "violetColorPickerDefinition",
           "default": "{ name: \"violet-color-picker\", template, styles, shadowOptions: { delegatesFocus: true, }, } satisfies PartialFASTElementDefinition",
           "description": "The FAST definition of `<violet-color-picker>`; `defineVioletColorPicker` in `./violet-color-picker.define` registers it."
+        },
+        {
+          "kind": "variable",
+          "name": "violetColorPickerExtensions",
+          "type": {
+            "text": "FASTElementExtension[]"
+          },
+          "default": "controlDensityExtensions",
+          "description": "The FAST extensions `<violet-color-picker>` is defined with."
         }
       ],
       "exports": [
@@ -5442,6 +5473,14 @@
           "name": "violetColorPickerDefinition",
           "declaration": {
             "name": "violetColorPickerDefinition",
+            "module": "src/color-picker/violet-color-picker.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetColorPickerExtensions",
+          "declaration": {
+            "name": "violetColorPickerExtensions",
             "module": "src/color-picker/violet-color-picker.ts"
           }
         }
@@ -5824,10 +5863,10 @@
               "kind": "field",
               "name": "size",
               "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
+                "text": "\"sm\" | \"md\" | \"lg\""
               },
               "privacy": "public",
-              "default": "\"natural\"",
+              "default": "\"md\"",
               "attribute": "size",
               "reflects": true
             },
@@ -5884,9 +5923,9 @@
             {
               "name": "size",
               "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
+                "text": "\"sm\" | \"md\" | \"lg\""
               },
-              "default": "\"natural\"",
+              "default": "\"md\"",
               "fieldName": "size"
             }
           ],
@@ -25880,6 +25919,18 @@
             },
             {
               "kind": "field",
+              "name": "density",
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "privacy": "public",
+              "description": "Presentation density for the date field.",
+              "default": "\"natural\"",
+              "attribute": "density",
+              "reflects": true
+            },
+            {
+              "kind": "field",
               "name": "describedBy",
               "type": {
                 "text": "string"
@@ -26394,7 +26445,8 @@
                 "text": "\"compact\" | \"natural\" | \"comfortable\""
               },
               "privacy": "public",
-              "default": "\"natural\"",
+              "description": "Deprecated alias for `density`.",
+              "deprecated": "Use `density` instead.",
               "attribute": "size",
               "reflects": true
             },
@@ -26501,12 +26553,24 @@
               "name": "open-change"
             }
           ],
-          "superclass": {
-            "name": "FASTElement",
-            "package": "@lushly-dev/fast-element"
-          },
-          "summary": "Violet date picker composed from the field shell and calendar primitive.",
           "attributes": [
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Presentation density for the date field.",
+              "name": "density",
+              "default": "\"natural\"",
+              "fieldName": "density"
+            },
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Deprecated alias for `density`.",
+              "name": "size",
+              "fieldName": "size"
+            },
             {
               "name": "open",
               "type": {
@@ -26602,16 +26666,13 @@
               },
               "default": "\"\"",
               "fieldName": "locale"
-            },
-            {
-              "name": "size",
-              "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
-              },
-              "default": "\"natural\"",
-              "fieldName": "size"
             }
           ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Violet date picker composed from the field shell and calendar primitive.",
           "customElement": true,
           "tagName": "violet-date-picker",
           "slots": []
@@ -26621,6 +26682,15 @@
           "name": "violetDatePickerDefinition",
           "default": "{ name: \"violet-date-picker\", template, styles, shadowOptions: { delegatesFocus: true, }, } satisfies PartialFASTElementDefinition",
           "description": "The FAST definition of `<violet-date-picker>`; `defineVioletDatePicker` in `./violet-date-picker.define` registers it."
+        },
+        {
+          "kind": "variable",
+          "name": "violetDatePickerExtensions",
+          "type": {
+            "text": "FASTElementExtension[]"
+          },
+          "default": "controlDensityExtensions",
+          "description": "The FAST extensions `<violet-date-picker>` is defined with."
         }
       ],
       "exports": [
@@ -26637,6 +26707,14 @@
           "name": "violetDatePickerDefinition",
           "declaration": {
             "name": "violetDatePickerDefinition",
+            "module": "src/date-picker/violet-date-picker.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetDatePickerExtensions",
+          "declaration": {
+            "name": "violetDatePickerExtensions",
             "module": "src/date-picker/violet-date-picker.ts"
           }
         }
@@ -26732,6 +26810,18 @@
                   "text": "boolean"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "density",
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "privacy": "public",
+              "description": "Presentation density for the date range field.",
+              "default": "\"natural\"",
+              "attribute": "density",
+              "reflects": true
             },
             {
               "kind": "field",
@@ -27030,7 +27120,8 @@
                 "text": "\"compact\" | \"natural\" | \"comfortable\""
               },
               "privacy": "public",
-              "default": "\"natural\"",
+              "description": "Deprecated alias for `density`.",
+              "deprecated": "Use `density` instead.",
               "attribute": "size",
               "reflects": true
             },
@@ -27119,12 +27210,24 @@
               "name": "open-change"
             }
           ],
-          "superclass": {
-            "name": "FASTElement",
-            "package": "@lushly-dev/fast-element"
-          },
-          "summary": "Violet range picker for selecting a start and end date from one calendar surface.",
           "attributes": [
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Presentation density for the date range field.",
+              "name": "density",
+              "default": "\"natural\"",
+              "fieldName": "density"
+            },
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Deprecated alias for `density`.",
+              "name": "size",
+              "fieldName": "size"
+            },
             {
               "name": "open",
               "type": {
@@ -27220,16 +27323,13 @@
               },
               "default": "false",
               "fieldName": "invalid"
-            },
-            {
-              "name": "size",
-              "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
-              },
-              "default": "\"natural\"",
-              "fieldName": "size"
             }
           ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Violet range picker for selecting a start and end date from one calendar surface.",
           "customElement": true,
           "tagName": "violet-date-range-picker",
           "slots": []
@@ -27239,6 +27339,15 @@
           "name": "violetDateRangePickerDefinition",
           "default": "{ name: \"violet-date-range-picker\", template, styles, shadowOptions: { delegatesFocus: true, }, } satisfies PartialFASTElementDefinition",
           "description": "The FAST definition of `<violet-date-range-picker>`; `defineVioletDateRangePicker` in `./violet-date-range-picker.define` registers it."
+        },
+        {
+          "kind": "variable",
+          "name": "violetDateRangePickerExtensions",
+          "type": {
+            "text": "FASTElementExtension[]"
+          },
+          "default": "controlDensityExtensions",
+          "description": "The FAST extensions `<violet-date-range-picker>` is defined with."
         }
       ],
       "exports": [
@@ -27255,6 +27364,14 @@
           "name": "violetDateRangePickerDefinition",
           "declaration": {
             "name": "violetDateRangePickerDefinition",
+            "module": "src/date-range-picker/violet-date-range-picker.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetDateRangePickerExtensions",
+          "declaration": {
+            "name": "violetDateRangePickerExtensions",
             "module": "src/date-range-picker/violet-date-range-picker.ts"
           }
         }
@@ -30600,6 +30717,18 @@
             },
             {
               "kind": "field",
+              "name": "density",
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "privacy": "public",
+              "description": "Presentation density for the file upload control.",
+              "default": "\"natural\"",
+              "attribute": "density",
+              "reflects": true
+            },
+            {
+              "kind": "field",
               "name": "describedBy",
               "type": {
                 "text": "string | null"
@@ -31223,7 +31352,8 @@
                 "text": "\"compact\" | \"natural\" | \"comfortable\""
               },
               "privacy": "public",
-              "default": "\"natural\"",
+              "description": "Deprecated alias for `density`.",
+              "deprecated": "Use `density` instead.",
               "attribute": "size",
               "reflects": true
             },
@@ -31325,12 +31455,24 @@
               "name": "remove"
             }
           ],
-          "superclass": {
-            "name": "FASTElement",
-            "package": "@lushly-dev/fast-element"
-          },
-          "summary": "Form-associated file upload primitive that keeps the native file input as the source of truth while adding Violet trigger, drag-and-drop, selection list, and validation UI.",
           "attributes": [
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Presentation density for the file upload control.",
+              "name": "density",
+              "default": "\"natural\"",
+              "fieldName": "density"
+            },
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Deprecated alias for `density`.",
+              "name": "size",
+              "fieldName": "size"
+            },
             {
               "name": "label",
               "type": {
@@ -31362,14 +31504,6 @@
               },
               "default": "\"button\"",
               "fieldName": "appearance"
-            },
-            {
-              "name": "size",
-              "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
-              },
-              "default": "\"natural\"",
-              "fieldName": "size"
             },
             {
               "name": "accept",
@@ -31436,6 +31570,11 @@
               "fieldName": "maxFileSize"
             }
           ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Form-associated file upload primitive that keeps the native file input as the source of truth while adding Violet trigger, drag-and-drop, selection list, and validation UI.",
           "customElement": true,
           "tagName": "violet-file-upload",
           "slots": []
@@ -31445,6 +31584,15 @@
           "name": "violetFileUploadDefinition",
           "default": "{ name: \"violet-file-upload\", template, styles, } satisfies PartialFASTElementDefinition",
           "description": "The FAST definition of `<violet-file-upload>`; `defineVioletFileUpload` in `./violet-file-upload.define` registers it."
+        },
+        {
+          "kind": "variable",
+          "name": "violetFileUploadExtensions",
+          "type": {
+            "text": "FASTElementExtension[]"
+          },
+          "default": "controlDensityExtensions",
+          "description": "The FAST extensions `<violet-file-upload>` is defined with."
         }
       ],
       "exports": [
@@ -31461,6 +31609,14 @@
           "name": "violetFileUploadDefinition",
           "declaration": {
             "name": "violetFileUploadDefinition",
+            "module": "src/file-upload/violet-file-upload.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetFileUploadExtensions",
+          "declaration": {
+            "name": "violetFileUploadExtensions",
             "module": "src/file-upload/violet-file-upload.ts"
           }
         }
@@ -41530,6 +41686,99 @@
     },
     {
       "kind": "javascript-module",
+      "path": "src/shared/control-density.ts",
+      "declarations": [
+        {
+          "kind": "variable",
+          "name": "controlDensityExtensions",
+          "type": {
+            "text": "FASTElementExtension[]"
+          },
+          "default": "[ observeAttribute(\"density\"), observeAttribute(\"size\"), ]",
+          "description": "FAST extensions that observe `density` and the deprecated `size` alias on controls using\n`installControlDensity`."
+        },
+        {
+          "kind": "function",
+          "name": "installControlDensity",
+          "return": {
+            "type": {
+              "text": "void"
+            }
+          },
+          "parameters": [
+            {
+              "name": "prototype",
+              "type": {
+                "text": "object"
+              }
+            }
+          ],
+          "description": "Installs `density` and deprecated `size` alias accessors plus `attributeChangedCallback`\nhandling on a FASTElement prototype.\n\nNeither attribute is reflected until explicitly written, so clean markup stays free of\nredundant attributes and legacy `size=\"...\"` markup is never overridden by a default\n`density=\"natural\"`. Reading either property tracks both observables and resolves in precedence\norder: valid `density` -> valid legacy `size` -> `\"natural\"`."
+        },
+        {
+          "kind": "function",
+          "name": "isControlDensity",
+          "return": {
+            "type": {
+              "text": "value is VioletControlDensity"
+            }
+          },
+          "parameters": [
+            {
+              "name": "value",
+              "type": {
+                "text": "unknown"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "variable",
+          "name": "violetControlDensityStyles",
+          "type": {
+            "text": "ElementStyles"
+          },
+          "default": "css` :host([size=\"compact\"]) { --violet-target-size: var(--violet-size-target-compact, 24px); --violet-control-label-size: calc(var(--violet-type-label-size, 13px) - 1px); --violet-control-body-size: calc(var(--violet-type-body-size, 14px) - 1px); --violet-control-caption-size: calc(var(--violet-type-caption-size, 12px) - 1px); } :host([size=\"natural\"]) { --violet-target-size: var(--violet-size-target-natural, 32px); --violet-control-label-size: var(--violet-type-label-size, 13px); --violet-control-body-size: var(--violet-type-body-size, 14px); --violet-control-caption-size: var(--violet-type-caption-size, 12px); } :host([size=\"comfortable\"]) { --violet-target-size: var(--violet-size-target-comfortable, 44px); --violet-control-label-size: var(--violet-type-label-size, 13px); --violet-control-body-size: var(--violet-type-body-size, 14px); --violet-control-caption-size: var(--violet-type-caption-size, 12px); } :host([density=\"compact\"]) { --violet-target-size: var(--violet-size-target-compact, 24px); --violet-control-label-size: calc(var(--violet-type-label-size, 13px) - 1px); --violet-control-body-size: calc(var(--violet-type-body-size, 14px) - 1px); --violet-control-caption-size: calc(var(--violet-type-caption-size, 12px) - 1px); } :host([density=\"natural\"]) { --violet-target-size: var(--violet-size-target-natural, 32px); --violet-control-label-size: var(--violet-type-label-size, 13px); --violet-control-body-size: var(--violet-type-body-size, 14px); --violet-control-caption-size: var(--violet-type-caption-size, 12px); } :host([density=\"comfortable\"]) { --violet-target-size: var(--violet-size-target-comfortable, 44px); --violet-control-label-size: var(--violet-type-label-size, 13px); --violet-control-body-size: var(--violet-type-body-size, 14px); --violet-control-caption-size: var(--violet-type-caption-size, 12px); } `",
+          "description": "Shared density token rules for field-based picker and upload controls.\n\nLegacy `size=\"compact|natural|comfortable\"` rules are declared first so an explicit\n`density` attribute always takes precedence when both attributes are present."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "controlDensityExtensions",
+          "declaration": {
+            "name": "controlDensityExtensions",
+            "module": "src/shared/control-density.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "installControlDensity",
+          "declaration": {
+            "name": "installControlDensity",
+            "module": "src/shared/control-density.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "isControlDensity",
+          "declaration": {
+            "name": "isControlDensity",
+            "module": "src/shared/control-density.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetControlDensityStyles",
+          "declaration": {
+            "name": "violetControlDensityStyles",
+            "module": "src/shared/control-density.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "src/shared/define-element.ts",
       "declarations": [
         {
@@ -50007,6 +50256,18 @@
             },
             {
               "kind": "field",
+              "name": "density",
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "privacy": "public",
+              "description": "Presentation density for the time field.",
+              "default": "\"natural\"",
+              "attribute": "density",
+              "reflects": true
+            },
+            {
+              "kind": "field",
               "name": "describedBy",
               "type": {
                 "text": "string"
@@ -50329,7 +50590,8 @@
                 "text": "\"compact\" | \"natural\" | \"comfortable\""
               },
               "privacy": "public",
-              "default": "\"natural\"",
+              "description": "Deprecated alias for `density`.",
+              "deprecated": "Use `density` instead.",
               "attribute": "size",
               "reflects": true
             },
@@ -50452,12 +50714,24 @@
               "name": "change"
             }
           ],
-          "superclass": {
-            "name": "FASTElement",
-            "package": "@lushly-dev/fast-element"
-          },
-          "summary": "Time picker wrapper around the native time input for form and keyboard parity.",
           "attributes": [
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Presentation density for the time field.",
+              "name": "density",
+              "default": "\"natural\"",
+              "fieldName": "density"
+            },
+            {
+              "type": {
+                "text": "\"compact\" | \"natural\" | \"comfortable\""
+              },
+              "description": "Deprecated alias for `density`.",
+              "name": "size",
+              "fieldName": "size"
+            },
             {
               "name": "label",
               "type": {
@@ -50545,16 +50819,13 @@
               },
               "default": "false",
               "fieldName": "invalid"
-            },
-            {
-              "name": "size",
-              "type": {
-                "text": "\"compact\" | \"natural\" | \"comfortable\""
-              },
-              "default": "\"natural\"",
-              "fieldName": "size"
             }
           ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Time picker wrapper around the native time input for form and keyboard parity.",
           "customElement": true,
           "tagName": "violet-time-picker",
           "slots": []
@@ -50564,6 +50835,15 @@
           "name": "violetTimePickerDefinition",
           "default": "{ name: \"violet-time-picker\", template, styles, shadowOptions: { delegatesFocus: true, }, } satisfies PartialFASTElementDefinition",
           "description": "The FAST definition of `<violet-time-picker>`; `defineVioletTimePicker` in `./violet-time-picker.define` registers it."
+        },
+        {
+          "kind": "variable",
+          "name": "violetTimePickerExtensions",
+          "type": {
+            "text": "FASTElementExtension[]"
+          },
+          "default": "controlDensityExtensions",
+          "description": "The FAST extensions `<violet-time-picker>` is defined with."
         }
       ],
       "exports": [
@@ -50580,6 +50860,14 @@
           "name": "violetTimePickerDefinition",
           "declaration": {
             "name": "violetTimePickerDefinition",
+            "module": "src/time-picker/violet-time-picker.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetTimePickerExtensions",
+          "declaration": {
+            "name": "violetTimePickerExtensions",
             "module": "src/time-picker/violet-time-picker.ts"
           }
         }

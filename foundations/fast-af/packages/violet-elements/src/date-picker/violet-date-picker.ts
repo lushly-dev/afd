@@ -2,6 +2,7 @@ import {
   attr,
   css,
   FASTElement,
+  type FASTElementExtension,
   html,
   observable,
   type PartialFASTElementDefinition,
@@ -18,40 +19,28 @@ import {
   observeEnclosingDialog,
   showManualPopover,
 } from "../foundations/violet-popover-layer";
+import {
+  controlDensityExtensions,
+  installControlDensity,
+  type VioletControlDensity,
+  violetControlDensityStyles,
+} from "../shared/control-density";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
-export type VioletDatePickerSize = "compact" | "natural" | "comfortable";
+export type VioletDatePickerDensity = VioletControlDensity;
+/** @deprecated Use `VioletDatePickerDensity` instead. */
+export type VioletDatePickerSize = VioletControlDensity;
 
 let violetDatePickerCount = 0;
 
 const styles = css`
     ${violetFieldTokenDefaults}
+    ${violetControlDensityStyles}
 
     :host {
         position: relative;
         display: grid;
-    }
-
-    :host([size="compact"]) {
-        --violet-target-size: var(--_target-size-compact);
-        --violet-control-label-size: var(--_type-label-size-compact);
-        --violet-control-body-size: var(--_type-body-size-compact);
-        --violet-control-caption-size: var(--_type-caption-size-compact);
-    }
-
-    :host([size="natural"]) {
-        --violet-target-size: var(--_target-size-natural);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
-    }
-
-    :host([size="comfortable"]) {
-        --violet-target-size: var(--_target-size-comfortable);
-        --violet-control-label-size: var(--_type-label-size);
-        --violet-control-body-size: var(--_type-body-size);
-        --violet-control-caption-size: var(--_type-caption-size);
     }
 
     .field {
@@ -312,6 +301,8 @@ const template = html<VioletDatePicker>`
  * Locale-aware date field with calendar popup selection.
  *
  * @summary Violet date picker composed from the field shell and calendar primitive.
+ * @attr {"compact" | "natural" | "comfortable"} [density="natural"] - Presentation density for the date field.
+ * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when the date value changes while editing or selecting.
  * @fires change - Emitted when the date value is committed.
  * @fires open-change - Emitted when the calendar popup opens or closes.
@@ -380,6 +371,15 @@ export class VioletDatePicker extends FASTElement {
   declare public min: string;
   declare public max: string;
   declare public locale: string;
+  /**
+   * Presentation density for the date field.
+   * @default "natural"
+   */
+  declare public density: VioletDatePickerDensity;
+  /**
+   * Deprecated alias for `density`.
+   * @deprecated Use `density` instead.
+   */
   declare public size: VioletDatePickerSize;
 
   public readonly inputId: string;
@@ -403,7 +403,6 @@ export class VioletDatePicker extends FASTElement {
     this.min = "";
     this.max = "";
     this.locale = "";
-    this.size = "natural";
 
     violetDatePickerCount += 1;
     this.inputId = `violet-date-picker-input-${violetDatePickerCount}`;
@@ -816,7 +815,7 @@ attr({ mode: "boolean" })(VioletDatePicker.prototype, "invalid");
 attr(VioletDatePicker.prototype, "min");
 attr(VioletDatePicker.prototype, "max");
 attr(VioletDatePicker.prototype, "locale");
-attr(VioletDatePicker.prototype, "size");
+installControlDensity(VioletDatePicker.prototype);
 
 /** The FAST definition of `<violet-date-picker>`; `defineVioletDatePicker` in `./violet-date-picker.define` registers it. */
 export const violetDatePickerDefinition = {
@@ -827,3 +826,6 @@ export const violetDatePickerDefinition = {
     delegatesFocus: true,
   },
 } satisfies PartialFASTElementDefinition;
+
+/** The FAST extensions `<violet-date-picker>` is defined with. */
+export const violetDatePickerExtensions: FASTElementExtension[] = controlDensityExtensions;

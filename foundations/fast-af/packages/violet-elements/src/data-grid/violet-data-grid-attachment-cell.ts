@@ -528,7 +528,7 @@ const template = html<VioletDataGridAttachmentCell>`
                                 class="add-upload"
                                 part="add-control"
                                 appearance="button"
-                                size="compact"
+                                density="compact"
                                 multiple
                                 ?disabled="${(x) => x.disabled}"
                                 @input="${(_x, c) => (c.event.stopPropagation(), true)}"

@@ -12,6 +12,31 @@
 		"attributes": [
 			{
 				"basis": "observed",
+				"default": "natural",
+				"description": "Presentation density for the date range field.",
+				"name": "density",
+				"property": "density",
+				"rules": [
+					"taxonomy.density"
+				],
+				"type": "\"compact\" | \"natural\" | \"comfortable\"",
+				"values": [
+					{
+						"basis": "observed",
+						"value": "compact"
+					},
+					{
+						"basis": "observed",
+						"value": "natural"
+					},
+					{
+						"basis": "observed",
+						"value": "comfortable"
+					}
+				]
+			},
+			{
+				"basis": "observed",
 				"default": false,
 				"name": "disabled",
 				"property": "disabled",
@@ -113,12 +138,9 @@
 			},
 			{
 				"basis": "observed",
-				"default": "natural",
+				"description": "Deprecated alias for `density`.",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"compact\" | \"natural\" | \"comfortable\"",
 				"values": [
 					{
@@ -170,28 +192,8 @@
 			},
 			{
 				"basis": "declared",
-				"default": "var(--_type-body-size-compact)",
-				"name": "--violet-control-body-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_type-caption-size-compact)",
-				"name": "--violet-control-caption-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_type-label-size-compact)",
-				"name": "--violet-control-label-size"
-			},
-			{
-				"basis": "declared",
 				"default": "max(0.9rem, calc(var(--_target-size) * 0.33))",
 				"name": "--violet-icon-size"
-			},
-			{
-				"basis": "declared",
-				"default": "var(--_target-size-compact)",
-				"name": "--violet-target-size"
 			}
 		],
 		"events": [
@@ -217,17 +219,17 @@
 		{
 			"basis": "observed",
 			"from": "components-date-range-picker--comfortable",
-			"html": "<div style=\"min-block-size: 22rem; max-inline-size: 24rem;\">\n                <violet-date-range-picker end=\"2026-03-27\" error-text label=\"Harvest window\" locale=\"en-US\" max=\"2026-04-30\" min=\"2026-03-01\" size=\"comfortable\" start=\"2026-03-20\" supporting-text=\"Choose the planned harvest period for this crop plan.\"></violet-date-range-picker>\n            </div>"
+			"html": "<div style=\"min-block-size: 22rem; max-inline-size: 24rem;\">\n                <violet-date-range-picker density=\"comfortable\" end=\"2026-03-27\" error-text label=\"Harvest window\" locale=\"en-US\" max=\"2026-04-30\" min=\"2026-03-01\" start=\"2026-03-20\" supporting-text=\"Choose the planned harvest period for this crop plan.\"></violet-date-range-picker>\n            </div>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-date-range-picker--compact",
-			"html": "<div style=\"min-block-size: 22rem; max-inline-size: 24rem;\">\n                <violet-date-range-picker end=\"2026-03-27\" error-text label=\"Harvest window\" locale=\"en-US\" max=\"2026-04-30\" min=\"2026-03-01\" size=\"compact\" start=\"2026-03-20\" supporting-text=\"Choose the planned harvest period for this crop plan.\"></violet-date-range-picker>\n            </div>"
+			"html": "<div style=\"min-block-size: 22rem; max-inline-size: 24rem;\">\n                <violet-date-range-picker density=\"compact\" end=\"2026-03-27\" error-text label=\"Harvest window\" locale=\"en-US\" max=\"2026-04-30\" min=\"2026-03-01\" start=\"2026-03-20\" supporting-text=\"Choose the planned harvest period for this crop plan.\"></violet-date-range-picker>\n            </div>"
 		},
 		{
 			"basis": "observed",
 			"from": "components-date-range-picker--disabled",
-			"html": "<div style=\"min-block-size: 22rem; max-inline-size: 24rem;\">\n                <violet-date-range-picker disabled end=\"2026-03-27\" error-text label=\"Harvest window\" locale=\"en-US\" max=\"2026-04-30\" min=\"2026-03-01\" size=\"natural\" start=\"2026-03-20\" supporting-text=\"This range is inherited from the parent greenhouse template.\"></violet-date-range-picker>\n            </div>"
+			"html": "<div style=\"min-block-size: 22rem; max-inline-size: 24rem;\">\n                <violet-date-range-picker density=\"natural\" disabled end=\"2026-03-27\" error-text label=\"Harvest window\" locale=\"en-US\" max=\"2026-04-30\" min=\"2026-03-01\" start=\"2026-03-20\" supporting-text=\"This range is inherited from the parent greenhouse template.\"></violet-date-range-picker>\n            </div>"
 		}
 	],
 	"format": 2,
@@ -255,6 +257,7 @@
 		"form.error-text",
 		"import.root",
 		"overlay.open-change",
+		"taxonomy.density",
 		"taxonomy.disabled",
 		"taxonomy.end",
 		"taxonomy.error-text",
@@ -266,7 +269,7 @@
 		"taxonomy.min",
 		"taxonomy.open",
 		"taxonomy.required",
-		"taxonomy.size",
+		"taxonomy.size.violet-color-picker",
 		"taxonomy.start",
 		"taxonomy.supporting-text",
 		"theme.install"

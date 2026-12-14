@@ -30,11 +30,11 @@ const meta: Meta<VioletTimePicker> = {
     required: false,
     invalid: false,
     disabled: false,
-    size: "natural",
+    density: "natural",
     errorText: "",
   },
   argTypes: {
-    size: { control: "radio", options: ["compact", "natural", "comfortable"] },
+    density: { control: "radio", options: ["compact", "natural", "comfortable"] },
   },
   render: (args) => {
     const label = args.label ? `label="${args.label}"` : "";
@@ -45,14 +45,14 @@ const meta: Meta<VioletTimePicker> = {
     const min = args.min ? `min="${args.min}"` : "";
     const max = args.max ? `max="${args.max}"` : "";
     const step = args.step ? `step="${args.step}"` : "";
-    const size = args.size ? `size="${args.size}"` : "";
+    const density = args.density ? `density="${args.density}"` : "";
     const required = args.required ? "required" : "";
     const invalid = args.invalid ? "invalid" : "";
     const disabled = args.disabled ? "disabled" : "";
 
     return `
             <form style="max-inline-size: 20rem;">
-                <violet-time-picker ${label} ${supporting} ${error} ${value} ${name} ${min} ${max} ${step} ${size} ${required} ${invalid} ${disabled}></violet-time-picker>
+                <violet-time-picker ${label} ${supporting} ${error} ${value} ${name} ${min} ${max} ${step} ${density} ${required} ${invalid} ${disabled}></violet-time-picker>
             </form>
         `;
   },

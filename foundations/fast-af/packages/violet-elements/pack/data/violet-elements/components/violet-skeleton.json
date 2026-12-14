@@ -70,9 +70,6 @@
 				"default": "md",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"sm\" | \"md\" | \"lg\"",
 				"values": [
 					{
@@ -150,7 +147,7 @@
 		"taxonomy.animated",
 		"taxonomy.lines",
 		"taxonomy.shape",
-		"taxonomy.size",
+		"taxonomy.size.violet-badge",
 		"theme.install"
 	],
 	"status": "stable",

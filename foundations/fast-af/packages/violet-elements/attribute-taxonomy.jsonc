@@ -506,18 +506,25 @@
         "violet-badge": ["sm", "md", "lg"],
         "violet-spinner": ["sm", "md", "lg"],
         "violet-skeleton": ["sm", "md", "lg"],
-        "violet-date-picker": ["compact", "natural", "comfortable"],
-        "violet-time-picker": ["compact", "natural", "comfortable"],
-        "violet-date-range-picker": ["compact", "natural", "comfortable"],
-        "violet-file-upload": ["compact", "natural", "comfortable"],
-        "violet-color-picker": ["compact", "natural", "comfortable"],
-        "violet-color-swatch": ["compact", "natural", "comfortable"]
+        "violet-color-swatch": ["sm", "md", "lg"]
       },
       "category": "variant",
-      "definition": "Selects a component-owned size variant from a constrained set of supported visual sizes.",
-      "useFor": ["compact display primitives", "avatars", "badges", "status indicators where discrete sizes are part of the contract"],
-      "doNotUseFor": ["arbitrary CSS sizing", "data values", "semantic state"],
-      "usedBy": ["violet-persona", "violet-badge", "violet-spinner", "violet-skeleton", "violet-date-picker", "violet-time-picker", "violet-date-range-picker", "violet-file-upload", "violet-color-picker", "violet-color-swatch"]
+      "definition": "Selects a discrete T-shirt size scale for a display primitive.",
+      "useFor": ["compact display primitives", "avatars", "badges", "spinners", "skeletons", "color swatches"],
+      "doNotUseFor": ["control density (use density)", "container padding (use padding)", "arbitrary CSS sizing"],
+      "usedBy": ["violet-persona", "violet-badge", "violet-spinner", "violet-skeleton", "violet-color-swatch"]
+    },
+    {
+      "name": "size",
+      "property": "size",
+      "valueType": "enum",
+      "allowedValues": ["compact", "natural", "comfortable"],
+      "category": "layout",
+      "definition": "Deprecated alias for density kept during migration so existing picker and upload markup keeps working; use density instead.",
+      "useFor": ["existing picker and upload markup migrating to density"],
+      "doNotUseFor": ["new markup (use density)", "T-shirt size scales"],
+      "usedBy": ["violet-date-picker", "violet-time-picker", "violet-date-range-picker", "violet-file-upload", "violet-color-picker"],
+      "notes": ["Deprecated alias for density (#2120). When both density and size are set, density takes precedence."]
     },
     {
       "name": "fit",
@@ -857,9 +864,9 @@
       "allowedValues": ["compact", "natural", "comfortable"],
       "category": "layout",
       "definition": "Selects a spacing and sizing rhythm variant for components that support multiple presentation densities.",
-      "useFor": ["data-heavy layouts", "components that intentionally support denser information display"],
+      "useFor": ["data-heavy layouts", "pickers and upload controls that support compact, natural and comfortable target sizing"],
       "doNotUseFor": ["size scales like sm/md/lg", "visual emphasis", "selection mode"],
-      "usedBy": ["violet-gantt", "violet-data-grid"]
+      "usedBy": ["violet-gantt", "violet-data-grid", "violet-date-picker", "violet-time-picker", "violet-date-range-picker", "violet-file-upload", "violet-color-picker"]
     },
     {
       "name": "selection-mode",

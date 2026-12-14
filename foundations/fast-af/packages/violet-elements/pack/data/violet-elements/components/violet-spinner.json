@@ -52,9 +52,6 @@
 				"default": "md",
 				"name": "size",
 				"property": "size",
-				"rules": [
-					"taxonomy.size"
-				],
 				"type": "\"sm\" | \"md\" | \"lg\"",
 				"values": [
 					{
@@ -108,7 +105,7 @@
 		"import.root",
 		"taxonomy.decorative",
 		"taxonomy.label",
-		"taxonomy.size",
+		"taxonomy.size.violet-badge",
 		"theme.install"
 	],
 	"status": "stable",
