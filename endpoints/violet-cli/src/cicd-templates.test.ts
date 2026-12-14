@@ -22,7 +22,7 @@ const options = { node: 'brand-dark', tokensDir: 'design/tokens' };
 const workflows = Object.fromEntries(
 	CICD_TEMPLATES.map((template) => [template, getWorkflowTemplate(template, options)]),
 );
-// Frozen copy of Violet's .github/workflows/ci.yml at the imported source revision
+// Adapted copy of Violet's .github/workflows/ci.yml with action pins kept in step (see foundations/violet/provenance/adaptations.json)
 const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../test-fixtures');
 
 describe('cicd setup workflow templates', () => {

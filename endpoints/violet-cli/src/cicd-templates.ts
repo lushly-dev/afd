@@ -56,7 +56,7 @@ export const RECORD_BRANCH = 'violet-record';
 /** Same pins as Violet's own .github/workflows */
 export const ACTION_PINS = {
 	checkout: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-	setupNode: 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0',
+	setupNode: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
 } as const;
 
 export const NODE_VERSION = '24';
