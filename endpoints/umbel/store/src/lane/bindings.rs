@@ -98,6 +98,25 @@ pub fn resolve_stale_bindings(
     };
 
     let affirmed_wording = lookup_affirmed_wording(standing);
+    Ok(resolve_bindings_from_parts(
+        decl,
+        body,
+        explicit_wording,
+        explicit_match,
+        affirmed_wording,
+    ))
+}
+
+/// Core binding resolution shared by [`resolve_stale_bindings`] and
+/// [`crate::archive::ArchivedStanding::resolve_bindings`].
+#[must_use]
+pub(crate) fn resolve_bindings_from_parts(
+    decl: &RecordDecl,
+    body: &Value,
+    explicit_wording: Option<Option<String>>,
+    explicit_match: Option<Option<[u8; 32]>>,
+    affirmed_wording: Option<&str>,
+) -> ResolvedStaleBindings {
     let (wording_bound, wording_hash) = match explicit_wording {
         Some(opt) => (true, opt),
         None => match affirmed_wording {
@@ -119,10 +138,10 @@ pub fn resolve_stale_bindings(
         }
     };
 
-    Ok(ResolvedStaleBindings {
+    ResolvedStaleBindings {
         wording_bound,
         wording_hash,
         match_bound,
         match_digest,
-    })
+    }
 }

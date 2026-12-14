@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio_postgres::GenericClient;
 use umbel_store::archive::{
     ArchiveDigestHasher, ArchiveItem, ContentDigestHasher, base64url_encode,
+    unindexed_standing_json,
 };
 use umbel_store::memory::format_instant;
 use umbel_store::{ContentHash, Document, Edge, Node, Record, Rev, StoreError};
@@ -32,7 +33,6 @@ use crate::graph::{
 };
 use crate::lane::archive::{
     fetch_lane_standings_batch, load_record_kinds, normalize_legacy_standing_for_export,
-    unindexed_standing_json,
 };
 use crate::memory::archive_stream::{
     MEMORY_AUX_BATCH, MEMORY_CURSOR_BATCH, MEMORY_RECORD_BATCH, chunk_memory_entries,
