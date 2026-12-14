@@ -46,6 +46,7 @@ import {
 	type DecideRefusal,
 	type Decision,
 	decideMessage,
+	decideSubscriptionAccess,
 	decideTaskAccess,
 	decideWorkspaceLevel,
 } from './decide.js';
@@ -69,6 +70,14 @@ import {
 import { type Rewrite, templateList, viewList, viewRead, withoutApprovals } from './rewrite.js';
 import { type Binding, createRelayState, type RelayState } from './sessions.js';
 import {
+	createRelaySubscriptions,
+	type RelayServerInfo,
+	type RelaySubscriptionLimits,
+	type StreamRevalidateResult,
+	type StreamRevokeFilter,
+	streamSubscription,
+} from './subscriptions.js';
+import {
 	checkCreateTaskResult,
 	createRelayTasks,
 	hasDeclaredPreview,
@@ -81,7 +90,14 @@ const ROUTE = /^mounts\/([a-z][a-z0-9]{0,31})\/mcp$/;
 
 /** The answer to a session the session read refused, or the person it is for. */
 export type SessionRead =
-	| { person: string; label?: string }
+	| {
+			person: string;
+			label?: string;
+			/** Opaque verified auth session identifier (hashed), for per-session stream caps and revocation. */
+			sessionId?: string;
+			/** Verified session or access-token expiry in epoch milliseconds (`<= clock()` fails closed). */
+			expiresAt?: number;
+	  }
 	| { refused: 'UNAUTHORIZED' | 'AGENT_CANNOT_SIGN_IN' | 'SERVER_UNAVAILABLE' };
 
 /** One mounted `http` instance of the deployment, with what only the server holds: its URL and bearer (section 13). */
@@ -102,7 +118,7 @@ export interface RelayOptions {
 	messageBytes?: () => number;
 	instances: readonly RelayInstance[];
 	/** The session's person, from the provider with no cookie cache (8.1 step 3). */
-	session(incoming: IncomingMessage): Promise<SessionRead>;
+	session(incoming: IncomingMessage, options?: { recheck?: boolean }): Promise<SessionRead>;
 	/** The person's membership, read on every request with no cache (phase 3's 7.6). */
 	membership(person: string): Promise<MembershipV1>;
 	/** The server's `workspace-app` record for an instance. */
@@ -130,6 +146,15 @@ export interface RelayOptions {
 	scheduleDiscovery?: boolean;
 	/** Called whenever a refusal before step 3 (no session/actor) increments its counter (8.4). */
 	onPreSessionRefusal?: (code: string, count: number) => void;
+	/** Optional relay-side per-URI authorizer for `subscriptions/listen` (Step 2b, #5068). */
+	canSubscribe?: (
+		uri: string,
+		caller: { person: string; instance: string; scope: ScopeV1; slug?: string }
+	) => boolean | Promise<boolean>;
+	/** Optional overrides for subscription stream limits (tests); defaults to `RELAY_SUBSCRIPTION_LIMITS`. */
+	subscriptionLimits?: Partial<RelaySubscriptionLimits>;
+	/** Server name/version included in relay-generated `SubscriptionsListenResult` completions (RS2). */
+	serverInfo?: RelayServerInfo;
 }
 
 export interface Relay {
@@ -139,6 +164,14 @@ export interface Relay {
 	readonly counts: ReadonlyMap<string, number>;
 	readonly catalogs: Catalogs;
 	readonly state: RelayState;
+	/** Count of currently active (pending or acknowledged) relayed `subscriptions/listen` streams. */
+	readonly activeSubscriptions: number;
+	/** Immediately closes active relayed subscription streams matching `filter` (or all when omitted). */
+	revokeStreams(filter?: StreamRevokeFilter): void;
+	/** Re-checks live session, membership, project, and instance authorization for matching (or all) active streams. */
+	revalidateStreams(filter?: StreamRevokeFilter): Promise<void>;
+	/** Stops accepting new subscription streams and sends graceful completion frames on active ones before listener drain. */
+	closeStreams(): void;
 	/** Waits for nothing in flight: every upstream request is aborted, and each binding `DELETE`d. */
 	close(): Promise<void>;
 }
@@ -359,6 +392,7 @@ export function createRelay(options: RelayOptions): Relay {
 	}
 	const approvals = createApprovals(clock);
 	const relayTasks = createRelayTasks(options.taskStore ?? new MemoryAdapter(), clock);
+	const subscriptions = createRelaySubscriptions(options.subscriptionLimits);
 	const state = createRelayState({
 		concurrency: limits.relay_concurrency_per_person,
 		idleMs: limits.relay_session_idle_ms,
@@ -922,6 +956,7 @@ export function createRelay(options: RelayOptions): Relay {
 				workspace,
 				views: (instance.entry as { views?: unknown }).views === true,
 				tasks: tasksEnabled,
+				maxSubscriptionUris: subscriptions.limits.maxUris,
 			});
 			if (isRefusal(message)) return refuse(message);
 			const taskMethod = message.method === 'tasks/get' || message.method === 'tasks/cancel';
@@ -931,7 +966,10 @@ export function createRelay(options: RelayOptions): Relay {
 					? (message.name as string).slice(0, RECORDED_NAME_MAX)
 					: message.method;
 			outcome.call =
-				message.method === 'tools/call' || message.method === 'resources/read' || taskMethod;
+				message.method === 'tools/call' ||
+				message.method === 'resources/read' ||
+				message.method === 'subscriptions/listen' ||
+				taskMethod;
 			if (message.scope) outcome.scope = message.scope;
 			// Mail F8 §7.3 step 5 (R-T3): `tasks/get` and `tasks/cancel` look up the hashed row and re-decide
 			// the row's command, scope and caller now; any missing/expired/foreign/refused case is `-32602`.
@@ -1004,6 +1042,150 @@ export function createRelay(options: RelayOptions): Relay {
 				decision = decideMessage(message, await contextNow(message.caller));
 			}
 			if (isRefusal(decision)) return refuse(decision);
+			if (decision.kind === 'subscribe') {
+				outcome.scope = decision.scope;
+				// Step 16: any supplied `Mcp-Session-Id` must name this person's own binding at this instance.
+				let subBinding: Binding | undefined;
+				if (sessionId) {
+					subBinding = state.binding(sessionId, person, name);
+					if (!subBinding) {
+						return refuse(refusal('MOUNT_SESSION_UNKNOWN', 'The relay does not know this session'));
+					}
+				}
+				if (read.expiresAt !== undefined && read.expiresAt <= clock()) {
+					return refuse(refusal('UNAUTHORIZED', 'Session expired'));
+				}
+				if (closed) return refuse(refusal('SERVER_UNAVAILABLE', 'The hosted server is stopping'));
+				let admittedUris = decision.uris;
+				if (options.canSubscribe) {
+					const allowed: string[] = [];
+					for (const uri of decision.uris) {
+						try {
+							const ok = await options.canSubscribe(uri, {
+								person,
+								instance: name,
+								scope: decision.scope,
+								...(decision.slug !== undefined ? { slug: decision.slug } : {}),
+							});
+							if (ok === true) allowed.push(uri);
+						} catch {
+							// Fail closed on authorizer error.
+						}
+					}
+					if (allowed.length === 0) {
+						return refuse(
+							refusal(
+								'MOUNT_COMMAND_NOT_EXPOSED',
+								'No requested resource URI is subscribable in this scope'
+							)
+						);
+					}
+					admittedUris = allowed;
+				}
+				const maxLifetimeDeadline = clock() + subscriptions.limits.maxStreamLifetimeMs;
+				const deadlineAt =
+					read.expiresAt !== undefined
+						? Math.min(maxLifetimeDeadline, read.expiresAt)
+						: maxLifetimeDeadline;
+				const rebuilt = rebuildMessage(message, { ...decision, uris: admittedUris });
+				const headers = requestHeaders({
+					rebuilt,
+					...(instance.bearer !== undefined ? { bearer: instance.bearer } : {}),
+					...(subBinding ? { session: subBinding } : {}),
+				});
+				const revalidate = async (uri?: string): Promise<StreamRevalidateResult> => {
+					let currentSession: SessionRead;
+					try {
+						currentSession = await options.session(incoming, { recheck: true });
+					} catch {
+						return {
+							ok: false,
+							refusal: refusal('SERVER_UNAVAILABLE', 'The sign-in provider did not answer'),
+						};
+					}
+					if ('refused' in currentSession) {
+						return {
+							ok: false,
+							refusal: refusal(currentSession.refused, 'Session is no longer valid'),
+						};
+					}
+					if (
+						currentSession.person !== person ||
+						(read.sessionId !== undefined && currentSession.sessionId !== read.sessionId) ||
+						(currentSession.expiresAt !== undefined && currentSession.expiresAt <= clock())
+					) {
+						return { ok: false, refusal: refusal('UNAUTHORIZED', 'Session is no longer valid') };
+					}
+					if (!(await enabled(name))) {
+						return { ok: false, refusal: refusal('INSTANCE_UNKNOWN', 'No such instance') };
+					}
+					const freshContext = await contextNow();
+					const redecided = decideSubscriptionAccess(decision.scope, freshContext);
+					if (isRefusal(redecided)) {
+						return { ok: false, refusal: redecided };
+					}
+					if (uri !== undefined && options.canSubscribe) {
+						try {
+							const ok = await options.canSubscribe(uri, {
+								person,
+								instance: name,
+								scope: redecided.scope,
+								...(redecided.slug !== undefined ? { slug: redecided.slug } : {}),
+							});
+							if (ok !== true) {
+								return {
+									ok: false,
+									refusal: refusal(
+										'MOUNT_COMMAND_NOT_EXPOSED',
+										'Resource subscription is no longer authorized'
+									),
+								};
+							}
+						} catch {
+							return {
+								ok: false,
+								refusal: refusal(
+									'MOUNT_COMMAND_NOT_EXPOSED',
+									'Resource subscription is no longer authorized'
+								),
+							};
+						}
+					}
+					return { ok: true };
+				};
+				const usingBinding = subBinding ? state.use(subBinding) : () => {};
+				let streamed: { status: number; code?: RelayCode };
+				try {
+					streamed = await streamSubscription({
+						outgoing,
+						instanceName: name,
+						instanceUrl: instance.url,
+						person,
+						sessionId: read.sessionId,
+						scope: decision.scope,
+						requestId: message.id as RpcId,
+						requestedUris: admittedUris,
+						rebuilt,
+						headers,
+						answerHeaders: ANSWER_HEADERS,
+						...(options.serverInfo ? { serverInfo: options.serverInfo } : {}),
+						fetcher,
+						clock,
+						deadlineAt,
+						ackTimeoutMs: Math.min(limits.relay_timeout_ms, subscriptions.limits.ackTimeoutMs),
+						subscriptions,
+						revalidate,
+						writeRefusal,
+						writeEmpty,
+						drained,
+					});
+				} finally {
+					usingBinding();
+				}
+				outcome.status = streamed.status;
+				if (streamed.code !== undefined) outcome.code = streamed.code;
+				return;
+			}
 			if (decision.kind === 'command') {
 				outcome.command = decision.command.tool;
 				if (decision.scope) outcome.scope = decision.scope;
@@ -1169,8 +1351,21 @@ export function createRelay(options: RelayOptions): Relay {
 		counts,
 		catalogs,
 		state,
+		get activeSubscriptions() {
+			return subscriptions.activeCount;
+		},
+		revokeStreams(filter) {
+			subscriptions.revoke(filter);
+		},
+		revalidateStreams(filter) {
+			return subscriptions.revalidate(filter);
+		},
+		closeStreams() {
+			subscriptions.close();
+		},
 		async close() {
 			closed = true;
+			subscriptions.close();
 			catalogs.close();
 			approvals.clear();
 			for (const controller of controllers) controller.abort(new Error('The relay closed'));

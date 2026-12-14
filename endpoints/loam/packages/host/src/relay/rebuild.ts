@@ -84,7 +84,8 @@ export function rebuildMessage(
 	approval?: string,
 	forwardTasks = false
 ): RebuiltMessage {
-	const scope = decision.kind === 'command' ? decision.scope : undefined;
+	const scope =
+		decision.kind === 'command' || decision.kind === 'subscribe' ? decision.scope : undefined;
 	const allowTasks =
 		forwardTasks &&
 		((message.method === 'tools/call' && decision.kind === 'command') ||
@@ -135,6 +136,17 @@ export function rebuildMessage(
 				method: message.method,
 				body: envelope({ uri, ...(meta ? { _meta: meta } : {}) }),
 				name: uri,
+				...shared,
+			};
+		}
+		case 'subscriptions/listen': {
+			const uris = (decision as Extract<Decision, { kind: 'subscribe' }>).uris;
+			return {
+				method: message.method,
+				body: envelope({
+					notifications: { resourceSubscriptions: [...uris] },
+					...(meta ? { _meta: meta } : {}),
+				}),
 				...shared,
 			};
 		}

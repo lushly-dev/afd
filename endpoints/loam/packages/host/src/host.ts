@@ -401,6 +401,27 @@ async function rootMetadataAnswer(
 	return new Response(answer.body, { status: answer.status, headers });
 }
 
+/** Provider paths that revoke only the caller's own current browser session (never other users). */
+const TARGETED_SIGN_OUT_AUTH_PATHS = new Set(['/sign-out', '/loam/recover/oidc/start']);
+
+/** Caller-scoped provider paths whose committed action revokes the signed-in caller's own session(s) or membership. */
+const CALLER_REVALIDATE_AUTH_PATHS = new Set([
+	'/loam/revoke-person',
+	'/loam/leave',
+	'/loam/account/delete',
+	'/oauth2/end-session',
+	'/oauth2/end-session/confirm',
+]);
+
+/** Provider paths that can revoke another person's membership or recover an account (deleting prior sessions). */
+const GLOBAL_REVALIDATE_AUTH_PATHS = new Set([
+	'/organization/remove-member',
+	'/organization/update-member-role',
+	'/loam/recover/password',
+	'/loam/recover/oidc/complete',
+	'/passkey/verify-registration',
+]);
+
 function shellApp(options: {
 	base: string;
 	site: string;
@@ -485,7 +506,42 @@ function shellApp(options: {
 			if (method !== 'GET' && method !== 'POST') return notFound('no-store');
 			if (client !== undefined && method === 'POST')
 				return clientAnswer(provider, c.req.raw, c.env.incoming, client);
-			return providerAnswer(provider, c.req.raw, c.env.incoming, logActive);
+			const authSubpath = path.slice(provider.path.length).replace(/\/+$/, '');
+			const isSignOut = TARGETED_SIGN_OUT_AUTH_PATHS.has(authSubpath);
+			const isCallerRevoke = CALLER_REVALIDATE_AUTH_PATHS.has(authSubpath);
+			const isGlobalRevoke = GLOBAL_REVALIDATE_AUTH_PATHS.has(authSubpath);
+			// Capture the caller's verified session before sign-out/caller-revocation runs so unauthenticated
+			// calls trigger zero revalidation work and sign-out closes only the exact session that ended.
+			let signedOutSession: { person: string; sessionId?: string } | undefined;
+			if (
+				mcp !== undefined &&
+				(isSignOut || isCallerRevoke) &&
+				c.env.incoming.headers.cookie !== undefined
+			) {
+				signedOutSession = await mcp.readRelaySession(c.env.incoming);
+			}
+			const answer = await providerAnswer(provider, c.req.raw, c.env.incoming, logActive);
+			if (
+				answer.status >= 200 &&
+				answer.status < 400 &&
+				mcp !== undefined &&
+				mcp.mountRelay.activeSubscriptions > 0
+			) {
+				if (isSignOut) {
+					if (signedOutSession !== undefined) {
+						mcp.mountRelay.revokeStreams(signedOutSession);
+					}
+				} else if (isCallerRevoke) {
+					if (signedOutSession !== undefined) {
+						await mcp.mountRelay
+							.revalidateStreams({ person: signedOutSession.person })
+							.catch(() => {});
+					}
+				} else if (isGlobalRevoke) {
+					await mcp.mountRelay.revalidateStreams().catch(() => {});
+				}
+			}
+			return answer;
 		}
 		const rest = path.slice(base.length);
 		if (rest === 'api/health') {
@@ -1142,6 +1198,9 @@ async function construct(
 			// Share one absolute shutdown deadline across listener drain, module cleanup, relay cleanup, and command drain.
 			const deadlineMs = drainMs > 0 ? Date.now() + drainMs : undefined;
 			const backupEnded = backups?.close();
+			// End active relayed subscription streams gracefully before listener drain so clients receive
+			// their `SubscriptionsListenResult` completion frame instead of a reset socket.
+			mcp?.mountRelay.closeStreams();
 			await stopAll(servers.splice(0), drainMs);
 			// Before the lock goes, so no later server meets this one's copy in progress. A volume that hangs holds up neither the lock nor this call.
 			await settledBy(backupEnded, deadlineMs);

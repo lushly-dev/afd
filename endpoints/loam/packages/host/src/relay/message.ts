@@ -26,13 +26,14 @@ export const ACCEPTED_METHODS = Object.freeze([
 ] as const);
 
 /**
- * The three more it accepts for an instance whose entry says `views = true` (phase 5 specification, 9.3; #3571), the
- * templates a view reads its images by among them (9.3's amendment for #4859).
+ * The four more it accepts for an instance whose entry says `views = true` (phase 5 specification, 9.3; #3571;
+ * Step 2b, #5068), including resource templates (#4859) and modern `2026-07-28` `subscriptions/listen` streaming.
  */
 export const VIEW_METHODS = Object.freeze([
 	'resources/list',
 	'resources/read',
 	'resources/templates/list',
+	'subscriptions/listen',
 ] as const);
 
 /** The two more it accepts for an instance whose entry says `tasks = true` (Mail tasks/spec.md §7.3, R-T1). */
@@ -57,6 +58,14 @@ export type RpcId = string | number;
 export const PROTOCOL_VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
 export const CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo';
 export const CLIENT_CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
+export const SUBSCRIPTION_ID_META_KEY = 'io.modelcontextprotocol/subscriptionId';
+
+/** Maximum distinct resource URIs accepted in one relayed `subscriptions/listen` request (matches `SLOT_MAX_WATCHED_URIS`). */
+export const MAX_SUBSCRIPTION_URIS = 16;
+const SUBSCRIPTION_URI_MAX = 1024;
+const URI_SCHEME_PREFIX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const SKILL_URI_SCHEME = /^skill:/i;
+const FORBIDDEN_URI_CHAR = /[\p{White_Space}\p{Cc}]/u;
 
 /** The kernel's context fields (phase 2 specification, 3.1; phase 5, 7.5; #3836). */
 export const SCOPE_KEY = 'dev.loam/scope';
@@ -91,6 +100,8 @@ export interface ParsedMessage {
 	arguments?: Readonly<Record<string, unknown>>;
 	/** `resources/read`'s `params.uri`, a `ui://` view's. */
 	uri?: string;
+	/** `subscriptions/listen`'s validated, deduplicated, non-`skill://` URIs (Step 2b, #5068). */
+	subscriptions?: readonly string[];
 	/**
 	 * Set for a `resources/read` of any other URI, which is a view's read of one of its instance's images (9.3's amendment
 	 * for #4859): decided as one this relay does not carry, and never forwarded.
@@ -174,10 +185,12 @@ export function parseMessage(
 	options: {
 		depth: number;
 		workspace: string;
-		/** The instance's entry says `views = true`: the relay takes its resources' two methods too. */
+		/** The instance's entry says `views = true`: the relay takes its resources' methods and `subscriptions/listen` too. */
 		views?: boolean;
 		/** The instance's entry says `tasks = true`: the relay takes `tasks/get`, `tasks/cancel` and the Tasks extension. */
 		tasks?: boolean;
+		/** Maximum raw URIs accepted in one `subscriptions/listen` request (defaults to `MAX_SUBSCRIPTION_URIS`). */
+		maxSubscriptionUris?: number;
 	}
 ): ParsedMessage | RelayRefusal {
 	let value: unknown;
@@ -272,6 +285,39 @@ export function parseMessage(
 			else return invalid('`params.uri` is not a `ui://` view');
 			break;
 		}
+		case 'subscriptions/listen': {
+			if (message.modern?.protocolVersion !== APPROVER_PROTOCOL)
+				return invalid('`subscriptions/listen` requires MCP 2026-07-28');
+			const notifications = params?.notifications;
+			if (!isRecord(notifications) || !Array.isArray(notifications.resourceSubscriptions))
+				return invalid('`params.notifications.resourceSubscriptions` must be an array of URIs');
+			const raw = notifications.resourceSubscriptions;
+			const maxUris = options.maxSubscriptionUris ?? MAX_SUBSCRIPTION_URIS;
+			if (raw.length === 0 || raw.length > maxUris)
+				return invalid(
+					`\`resourceSubscriptions\` must hold between 1 and ${maxUris} resource URIs`
+				);
+			const seen = new Set<string>();
+			const kept: string[] = [];
+			for (const entry of raw) {
+				if (
+					typeof entry !== 'string' ||
+					entry.length === 0 ||
+					entry.length > SUBSCRIPTION_URI_MAX ||
+					!URI_SCHEME_PREFIX.test(entry) ||
+					FORBIDDEN_URI_CHAR.test(entry)
+				) {
+					return invalid('`resourceSubscriptions` must contain valid absolute URIs');
+				}
+				if (SKILL_URI_SCHEME.test(entry) || seen.has(entry)) continue;
+				seen.add(entry);
+				kept.push(entry);
+			}
+			if (kept.length === 0)
+				return invalid('`resourceSubscriptions` holds no subscribable resource URIs');
+			message.subscriptions = kept;
+			break;
+		}
 		case 'tasks/get':
 		case 'tasks/cancel': {
 			const taskId = params?.taskId;
@@ -332,6 +378,9 @@ export function parseMessage(
 		return invalid('The caller in `_meta` and in `arguments.meta` differ');
 	const caller = callerFromMeta ?? callerFromArguments;
 	if (caller) message.caller = caller;
+	if (accepted === 'subscriptions/listen' && message.caller !== undefined) {
+		return invalid('`subscriptions/listen` carries no caller');
+	}
 	// Mail F8 §7.3 step 1–2: task methods take no scope/caller, and the Tasks extension is only
 	// admitted on `tasks = true` entries on MCP 2026-07-28 for `tools/call` (without approval),
 	// `tasks/get`, `tasks/cancel`, or the SDK's `server/discover` probe (stripped on rebuild).

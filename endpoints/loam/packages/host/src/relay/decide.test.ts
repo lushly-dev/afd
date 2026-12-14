@@ -870,3 +870,109 @@ describe('#3836: expose.apps-only mounted commands with server-verified caller g
 		}
 	});
 });
+
+describe('#5068 Step 2b: subscriptions/listen decision and rebuild', () => {
+	const listenMessage = (uris: string[], scope?: { workspace: string; project?: string }) =>
+		parseMessage(
+			JSON.stringify({
+				jsonrpc: '2.0',
+				id: 42,
+				method: 'subscriptions/listen',
+				params: {
+					notifications: { resourceSubscriptions: uris },
+					_meta: {
+						'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+						'io.modelcontextprotocol/clientInfo': { name: 'loam', version: '1' },
+						'dev.loam/untrusted': 'drop-me',
+						...(scope ? { 'dev.loam/scope': scope } : {}),
+					},
+				},
+			}),
+			{ depth: DISCOVERY_LIMITS.depth, workspace: WORKSPACE, views: true }
+		) as ParsedMessage;
+
+	it('decides workspace and project scopes, refuses non-members, restricted/unlisted projects, project-only workspace calls, and gated mounts', () => {
+		const wsDecision = decideMessage(listenMessage(['doc://acme/1']), context());
+		expect(wsDecision).toEqual({
+			kind: 'subscribe',
+			uris: ['doc://acme/1'],
+			scope: { workspace: WORKSPACE },
+		});
+
+		const projDecision = decideMessage(
+			listenMessage(['doc://atlas/1'], { workspace: WORKSPACE, project: ATLAS.id }),
+			context({ entry: entry({ projects: ['atlas'] }) })
+		);
+		expect(projDecision).toEqual({
+			kind: 'subscribe',
+			uris: ['doc://atlas/1'],
+			scope: { workspace: WORKSPACE, project: ATLAS.id },
+			slug: 'atlas',
+		});
+
+		// Rebuilt message carries only server-verified scope and omits Mcp-Name header.
+		const rebuilt = rebuildMessage(
+			listenMessage(['doc://atlas/1'], { workspace: WORKSPACE, project: ATLAS.id }),
+			projDecision as Decision
+		);
+		expect(rebuilt.name).toBeUndefined();
+		expect(JSON.parse(rebuilt.body)).toEqual({
+			jsonrpc: '2.0',
+			id: 42,
+			method: 'subscriptions/listen',
+			params: {
+				notifications: { resourceSubscriptions: ['doc://atlas/1'] },
+				_meta: {
+					'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+					'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+					'io.modelcontextprotocol/clientInfo': { name: 'loam', version: '1' },
+					'io.modelcontextprotocol/clientCapabilities': {},
+				},
+			},
+		});
+		const headers = requestHeaders({ rebuilt, bearer: 'tok' });
+		expect(headers['mcp-method']).toBe('subscriptions/listen');
+		expect(headers['mcp-name']).toBeUndefined();
+		expect(headers['mcp-protocol-version']).toBe('2026-07-28');
+
+		// Non-member -> WORKSPACE_NOT_MEMBER.
+		expect(
+			decideMessage(
+				listenMessage(['doc://acme/1']),
+				context({ membership: { mode: 'provider', members: new Map(), digest: 'd' } })
+			)
+		).toMatchObject({ code: 'WORKSPACE_NOT_MEMBER' });
+
+		// Restricted project person cannot enter -> PROJECT_NOT_FOUND.
+		expect(
+			decideMessage(
+				listenMessage(['doc://vault/1'], { workspace: WORKSPACE, project: VAULT.id }),
+				context()
+			)
+		).toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+
+		// Unlisted project or workspace scope on project-listed instance -> MOUNT_PROJECT_NOT_LISTED.
+		expect(
+			decideMessage(
+				listenMessage(['doc://beacon/1'], { workspace: WORKSPACE, project: BEACON.id }),
+				context({ entry: entry({ projects: ['atlas'] }) })
+			)
+		).toMatchObject({ code: 'MOUNT_PROJECT_NOT_LISTED' });
+		expect(
+			decideMessage(
+				listenMessage(['doc://acme/1']),
+				context({ entry: entry({ projects: ['atlas'] }) })
+			)
+		).toMatchObject({ code: 'MOUNT_PROJECT_NOT_LISTED' });
+
+		// Project-only mount (`calleeScopeLevels: ['project']`) refuses workspace-level subscription.
+		expect(
+			decideMessage(listenMessage(['doc://acme/1']), context({ calleeScopeLevels: ['project'] }))
+		).toMatchObject({ code: 'MOUNT_PROJECT_NOT_LISTED' });
+
+		// Experiment-gated mount fails closed.
+		expect(
+			decideMessage(listenMessage(['doc://acme/1']), context({ calleeGated: true }))
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+	});
+});

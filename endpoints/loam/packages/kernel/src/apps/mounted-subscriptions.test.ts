@@ -236,8 +236,8 @@ describe('mounted-subscriptions (#4861 Step 2a)', () => {
 		session.dispose();
 	});
 
-	it('refuses subscriptions on the hosted relay (Step 2b) or when subscribe is not advertised', async () => {
-		const { transport } = fakeTransport();
+	it('allows hosted relay subscriptions (Step 2b) and refuses when subscribe is not advertised', async () => {
+		const { transport, opens } = fakeTransport();
 		const relayed = createMountedSlotSubscriptions({
 			instance: 'canvas',
 			scope: { workspace: 'personal' },
@@ -248,10 +248,12 @@ describe('mounted-subscriptions (#4861 Step 2a)', () => {
 			getTransport: () => transport,
 			live: () => true,
 			onNotify: () => {},
+			timing: { debounceMs: 0 },
 		});
-		await expect(relayed.subscribe('doc://a/1')).rejects.toMatchObject({
-			code: 'VIEW_RESOURCE_UNAVAILABLE',
-		});
+		await expect(relayed.subscribe('doc://a/1')).resolves.toBeUndefined();
+		expect(opens).toHaveLength(1);
+		expect(opens[0]?.uris).toEqual(['doc://a/1']);
+		relayed.dispose();
 
 		const noSub = createMountedSlotSubscriptions({
 			instance: 'canvas',

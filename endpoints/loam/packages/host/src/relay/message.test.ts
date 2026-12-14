@@ -273,4 +273,111 @@ describe('P6-E5: the parse (8.1 steps 5 to 8)', () => {
 		])
 			expect(codeOf(call({ name: 'afd-call', arguments: args }))).toBe('REQUEST_INVALID');
 	});
+
+	it('#5068 Step 2b: `subscriptions/listen` requires `views = true` and MCP 2026-07-28, strips `skill://` and deduplicates, and refuses legacy `resources/subscribe`', () => {
+		const listen = (params: Record<string, unknown>, views = true) =>
+			parseMessage(
+				JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'subscriptions/listen', params }),
+				{ depth: DISCOVERY_LIMITS.depth, workspace: WORKSPACE, views }
+			);
+		const modernMeta = {
+			'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+			'io.modelcontextprotocol/clientInfo': { name: 'loam', version: '1' },
+		};
+		// Refused when `views = false` and legacy `resources/subscribe` / `resources/unsubscribe` refused even with `views = true`.
+		expect(
+			(
+				listen(
+					{ notifications: { resourceSubscriptions: ['doc://a/1'] }, _meta: modernMeta },
+					false
+				) as RelayRefusal
+			).code
+		).toBe('MOUNT_METHOD_REFUSED');
+		for (const method of ['resources/subscribe', 'resources/unsubscribe']) {
+			expect(
+				(
+					parseMessage(
+						JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { uri: 'doc://a/1' } }),
+						{
+							depth: DISCOVERY_LIMITS.depth,
+							workspace: WORKSPACE,
+							views: true,
+						}
+					) as RelayRefusal
+				).code
+			).toBe('MOUNT_METHOD_REFUSED');
+		}
+		// Valid request: deduplicates preserving order, strips case-insensitive skill://, reads scope.
+		expect(
+			listen({
+				notifications: {
+					resourceSubscriptions: [
+						'doc://a/1',
+						'SKILL://notes/SKILL.md',
+						'doc://a/2',
+						'doc://a/1',
+						'skill://other/x',
+					],
+				},
+				_meta: { ...modernMeta, 'dev.loam/scope': SCOPE_A },
+			})
+		).toMatchObject({
+			method: 'subscriptions/listen',
+			id: 7,
+			subscriptions: ['doc://a/1', 'doc://a/2'],
+			scope: SCOPE_A,
+		});
+		// Requires MCP 2026-07-28, non-empty bounded valid URI array, at least one non-skill URI, and no caller.
+		expect(
+			(listen({ notifications: { resourceSubscriptions: ['doc://a/1'] } }) as RelayRefusal).code
+		).toBe('REQUEST_INVALID');
+		expect(
+			(
+				listen({
+					notifications: { resourceSubscriptions: [] },
+					_meta: modernMeta,
+				}) as RelayRefusal
+			).code
+		).toBe('REQUEST_INVALID');
+		expect(
+			(
+				listen({
+					notifications: { resourceSubscriptions: ['skill://a/1', 'SKILL://b/2'] },
+					_meta: modernMeta,
+				}) as RelayRefusal
+			).code
+		).toBe('REQUEST_INVALID');
+		expect(
+			(
+				listen({
+					notifications: { resourceSubscriptions: Array.from({ length: 17 }, () => 'doc://a/1') },
+					_meta: modernMeta,
+				}) as RelayRefusal
+			).code
+		).toBe('REQUEST_INVALID');
+		for (const badUri of [
+			'',
+			'relative/path',
+			'doc://a b',
+			'doc://a\nb',
+			'doc://' + 'x'.repeat(1024),
+		]) {
+			expect(
+				(
+					listen({
+						notifications: { resourceSubscriptions: [badUri] },
+						_meta: modernMeta,
+					}) as RelayRefusal
+				).code
+			).toBe('REQUEST_INVALID');
+		}
+		expect(
+			(
+				listen({
+					notifications: { resourceSubscriptions: ['doc://a/1'] },
+					_meta: { ...modernMeta, 'dev.loam/caller': 'notes' },
+				}) as RelayRefusal
+			).code
+		).toBe('REQUEST_INVALID');
+	});
 });

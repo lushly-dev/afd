@@ -78,6 +78,15 @@ export type Decision =
 	| { kind: 'workspace' }
 	| { kind: 'cancel'; requestId: RpcId }
 	| { kind: 'task' }
+	| {
+			kind: 'subscribe';
+			/** Validated, deduplicated, non-`skill://` URIs requested on `subscriptions/listen`. */
+			uris: readonly string[];
+			/** Server-verified scope bound to this subscription stream (`{ workspace }` or `{ workspace, project }`). */
+			scope: ScopeV1;
+			/** The project's slug when `scope.project` is set. */
+			slug?: string;
+	  }
 	| ToolDecision;
 
 /** A refusal, marked when its cause is a command the catalog does not hold, so the route rediscovers once (8.2). */
@@ -489,6 +498,52 @@ export function decideTaskAccess(
 }
 
 /**
+ * Decides per-person and per-scope authorization for a relayed `subscriptions/listen` stream (Step 2b, #5068):
+ * workspace membership, experiment gate, `decideAccess` on the resolved scope (refusing unknown or restricted
+ * projects), callee scope levels, and the instance's `projects` listing. Pure: runs at admission and again on
+ * live-stream revalidation / delivery against freshly read server records.
+ */
+export function decideSubscriptionAccess(
+	scope: ScopeV1 | undefined,
+	context: DecideContext
+): { ok: true; scope: ScopeV1; slug?: string } | DecideRefusal {
+	const member = access(context, { workspace: context.workspace });
+	if (member) return member;
+	if (context.calleeGated === true)
+		return notExposed(false, 'This instance is not available under its current experiment gate');
+	const effectiveScope: ScopeV1 = scope ?? { workspace: context.workspace };
+	const refused = access(context, effectiveScope);
+	if (refused) return refused;
+	const project =
+		effectiveScope.project === undefined
+			? undefined
+			: context.projects.find((candidate) => candidate.id === effectiveScope.project);
+	const slug = project?.slug;
+	if (
+		context.calleeScopeLevels !== undefined &&
+		(context.calleeScopeLevels.length === 0 ||
+			(slug === undefined && !context.calleeScopeLevels.includes('workspace')))
+	)
+		return refusal(
+			'MOUNT_PROJECT_NOT_LISTED',
+			'This instance is available only inside a project',
+			'Run scope-set to open a project first'
+		);
+	const unlisted = unlistedProject(context.entry, slug, (listed) => visible(context, listed));
+	if (unlisted)
+		return refusal(
+			'MOUNT_PROJECT_NOT_LISTED',
+			unlisted.error?.message ?? 'This instance does not serve this project',
+			unlisted.error?.suggestion
+		);
+	return {
+		ok: true,
+		scope: effectiveScope,
+		...(slug !== undefined ? { slug } : {}),
+	};
+}
+
+/**
  * Steps 9 to 11 for one parsed `POST` message. Membership is decided before anything else, so a person outside the
  * workspace learns nothing of the instance's catalog.
  */
@@ -500,6 +555,16 @@ export function decideMessage(
 	if (member) return member;
 	if (message.method === 'tools/call') return decideToolCall(message, context);
 	if (message.method === 'tasks/get' || message.method === 'tasks/cancel') return { kind: 'task' };
+	if (message.method === 'subscriptions/listen') {
+		const checked = decideSubscriptionAccess(message.scope, context);
+		if (isRefusal(checked)) return checked;
+		return {
+			kind: 'subscribe',
+			uris: message.subscriptions ?? [],
+			scope: checked.scope,
+			...(checked.slug !== undefined ? { slug: checked.slug } : {}),
+		};
+	}
 	const refused = decideWorkspaceLevel(context, message.scope, message.caller);
 	if (refused) return refused;
 	if (message.method === 'notifications/cancelled')

@@ -118,20 +118,41 @@ export function requestOf(
  */
 export async function sessionOf(
 	provider: HostProvider,
-	incoming: IncomingMessage
-): Promise<{ user: { id: string; name?: string } } | 'none' | 'agent' | 'unavailable'> {
+	incoming: IncomingMessage,
+	options?: { disableRefresh?: boolean }
+): Promise<
+	| {
+			user: { id: string; name?: string };
+			session?: { id?: string; token?: string; expiresAt?: Date | string | number };
+	  }
+	| 'none'
+	| 'agent'
+	| 'unavailable'
+> {
 	const headers = new Headers();
 	for (const [name, value] of Object.entries(incoming.headers))
 		if (typeof value === 'string') headers.set(name, value);
 	const api = provider.auth.api as unknown as {
 		getSession(input: {
 			headers: Headers;
-			query: { disableCookieCache: boolean };
-		}): Promise<{ user: { id: string; name?: string } } | null>;
+			query: { disableCookieCache: boolean; disableRefresh?: boolean };
+		}): Promise<{
+			user: { id: string; name?: string };
+			session?: { id?: string; token?: string; expiresAt?: Date | string | number };
+		} | null>;
 	};
-	let found: { user: { id: string; name?: string } } | null;
+	let found: {
+		user: { id: string; name?: string };
+		session?: { id?: string; token?: string; expiresAt?: Date | string | number };
+	} | null;
 	try {
-		found = await api.getSession({ headers, query: { disableCookieCache: true } });
+		found = await api.getSession({
+			headers,
+			query: {
+				disableCookieCache: true,
+				...(options?.disableRefresh ? { disableRefresh: true } : {}),
+			},
+		});
 	} catch {
 		return 'unavailable';
 	}
@@ -280,6 +301,8 @@ export interface KernelCallOptions {
 	maxBodyBytes: number;
 	kernel: ServerKernel;
 	provider: HostProvider;
+	/** Called after a successful trust-record command so active relay streams re-check scope/app standing. */
+	onMutated?: (command: string) => Promise<void> | void;
 }
 
 /** `POST <base>api/kernel/call` (6.2), over the open server kernel and provider. */
@@ -344,6 +367,9 @@ export function createKernelCall(options: KernelCallOptions) {
 			request.input,
 			request.scope
 		);
+		if (answered.result.success && options.onMutated) {
+			void Promise.resolve(options.onMutated(request.command)).catch(() => {});
+		}
 		answer(outgoing, 200, { result: answered.result, generation: answered.generation ?? '' });
 	};
 }

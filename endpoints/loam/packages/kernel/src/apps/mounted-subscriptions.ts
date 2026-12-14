@@ -60,7 +60,7 @@ export function validWatchUri(uri: unknown): uri is string {
 export interface MountedSlotSubscriptionsOptions {
 	readonly instance: string;
 	readonly scope: ScopeV1;
-	readonly relayed: boolean;
+	readonly relayed?: boolean;
 	refusal(): CommandResult<never> | undefined;
 	isReady(): boolean;
 	supportsSubscribe(): boolean;
@@ -324,7 +324,6 @@ export function createMountedSlotSubscriptions(
 
 			const transport = options.getTransport();
 			if (
-				options.relayed ||
 				options.refusal() !== undefined ||
 				!options.isReady() ||
 				!options.supportsSubscribe() ||
@@ -332,7 +331,7 @@ export function createMountedSlotSubscriptions(
 			) {
 				const error = unavailableError(
 					`'${options.instance}' does not serve resource subscriptions on this lane`,
-					'Enable resourceSubscriptions on the mounted server over local HTTP or desktop'
+					'Enable resourceSubscriptions on the mounted server'
 				);
 				for (const uri of batchAdds.keys()) {
 					if (!confirmed.has(uri)) desired.delete(uri);
@@ -545,12 +544,6 @@ export function createMountedSlotSubscriptions(
 				throw unavailableError(
 					blocked.error?.message ?? 'This mounted view cannot subscribe to resources',
 					blocked.error?.suggestion ?? 'Enable views = true for this mounted instance'
-				);
-			}
-			if (options.relayed) {
-				throw unavailableError(
-					'Resource subscriptions are not yet available on the hosted relay',
-					'Use a local HTTP or desktop mount for live resource subscriptions'
 				);
 			}
 			if (
