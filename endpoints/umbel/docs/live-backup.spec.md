@@ -10,8 +10,8 @@
 
 ## Status
 
-- **State:** approved by the owner on 2026-12-12 ([D270](decisions.md)); scheduled for implementation ([#4251](https://github.com/lushly-dev/afd/issues/4251)).
-- **Last verified:** 2026-12-12 against `origin/main` at `819893c2e`.
+- **State:** merged in [#5204](https://github.com/lushly-dev/afd/pull/5204) ([D270](decisions.md), [#4251](https://github.com/lushly-dev/afd/issues/4251)); approved by the owner on 2026-12-12.
+- **Last verified:** 2026-12-14 against `origin/main` at `9f45e255f`.
 
 ## 1. What a backup copies today, and in what order
 

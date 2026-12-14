@@ -10,6 +10,8 @@
 //!   cleanup removes the exact verified file or empty directory handle rather than a pathname.
 //! - [`file_id`]: the volume serial number and 128-bit file id of an open file handle, analogous to
 //!   POSIX `(st_dev, st_ino)` for detecting a file replaced at its path, unique on NTFS and ReFS.
+//! - [`lock`]: non-blocking high-offset sentinel byte-range locks (`LockFileEx`/`UnlockFileEx`) for
+//!   0-byte server presence files so readers (`std::fs::read`) never hit `ERROR_LOCK_VIOLATION`.
 //! - [`security`]: a file's or directory's owner and discretionary ACL, read from an open handle
 //!   so that what is judged is the object that was opened, owner-only ACL creation and narrowing,
 //!   and the SID of the user the process runs as. Every SID is given in its string form
@@ -27,6 +29,8 @@ pub mod console;
 pub mod delete;
 #[cfg(windows)]
 pub mod file_id;
+#[cfg(windows)]
+pub mod lock;
 #[cfg(windows)]
 pub mod security;
 #[cfg(windows)]

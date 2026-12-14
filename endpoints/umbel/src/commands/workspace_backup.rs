@@ -1,22 +1,38 @@
-//! `workspace-backup` and `workspace-restore` (D214, [#1772](https://github.com/lushly-dev/afd/issues/1772)):
-//! a copy of everything the host keeps in `state/` but its keys, with a manifest
-//! (`schemas/workspace-backup.v1.json`) that says what each file is and how each key file is
-//! handled, and the restore of it into a workspace that holds none of it.
+//! `workspace-backup` and `workspace-restore` (D214, D270, [#1772](https://github.com/lushly-dev/afd/issues/1772),
+//! [#4251](https://github.com/lushly-dev/afd/issues/4251)): a physical copy of everything the host
+//! keeps in `state/` but its keys, with a manifest (`schemas/workspace-backup.v1.json`) that says
+//! what each file is and how each key file is handled, and the restore of it into a workspace that
+//! holds none of it.
 //!
-//! The journal, the projection marker and every space's events and cursors are copied under the
-//! workspace lock, which every append to the journal and the events takes, so they are one cut; a
-//! cursor is written by rename apart from that lock, and never points past the events it reads, so
-//! a cursor copied there is one the events copied hold. Each SQLite file is
-//! copied with `VACUUM INTO`, and each declared space's stores as `store-backup` copies them,
-//! after the lock is released: documents and memory are never one transaction with the events
-//! (phase 6 section 4.4), so each is consistent with itself, as in use. Derived files are left
-//! out and rebuilt: an event stream's index by its readers and `event-rebuild`, memory's index on
-//! its first open, a store's write-ahead log and shared memory by SQLite. Key files are never
-//! copied (D82): the manifest names each one, and what is lost when it is.
+//! Copy order (D270):
+//! 1. **The cut, C:** the journal, closed segments, the projection marker and every space's events
+//!    and cursors, copied under the workspace lock and each declared space's projection lock so
+//!    they are one cut; a cursor is written by rename apart from that lock and never points past
+//!    the events it reads.
+//! 2. **`shared/limits.sqlite3`, `usage/usage.sqlite3`** (and other state files other than the
+//!    post-store files and move markers), copied before the stores (`VACUUM INTO` for SQLite).
+//! 3. **Each declared space's stores**, copied physically through `copy_space` (`VACUUM INTO` for
+//!    documents, memory's stripped copy, and live Tantivy index files under the space's shared
+//!    `move.lock`, D240; `store-backup` itself writes a portable `space-archive.v1` archive).
+//! 4. **Records made before an effect:** `shared/person.sqlite3`, `shared/tasks.sqlite3`,
+//!    `shared/nonces.sqlite3`, and last `journal.ahead.jsonl` (copied up to its last newline, with
+//!    outcomes appended past its pre-store length `L` dropped so those calls restore unsettled).
+//!
+//! Derived files are left out and rebuilt: an event stream's index by its readers and
+//! `event-rebuild`, memory's index on its first open, a store's write-ahead log and shared memory
+//! by SQLite. Key files are never copied (D82): the manifest names each one, and what is lost when
+//! it is. Live server presence (`live.servers`) and copied changes above pre-cut head `H0` whose
+//! trace id is absent from the copied journal (`live.unjournaled`) are reported in the command
+//! result only, keeping `workspace-backup.v1` unchanged.
 
 use super::backup_files::{
     Planned, backup_source, damaged, digest, io_error, manifest_file, place, plain_relative,
     refusal, undo,
+};
+use super::backup_live::{
+    BackupHookPoint, PresenceSnapshot, copied_journal_traces, copy_journal_ahead,
+    is_post_store_state, is_regular_file_under_nofollow, live_warnings, run_backup_hook,
+    workspace_live_error,
 };
 use super::store_backup::{SpaceCopy, copy_space, destination};
 use super::store_restore::{
@@ -33,8 +49,8 @@ use afd::{
     Warning, failure, success_with,
 };
 use async_trait::async_trait;
-use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -86,7 +102,7 @@ fn key_effect(name: &str) -> &'static str {
 
 /// The kind of a file under `state/` other than a space's stores, or `None` for one a backup
 /// leaves out: the lock, a key file, a derived or temporary file, a copy before a migration, and
-/// a space's stores, which are copied as a store backup copies them.
+/// a space's stores, which are copied physically through `copy_space`.
 fn kind_of(relative: &Path) -> Option<&'static str> {
     // A component that is not UTF-8 makes the whole path one no backup holds.
     let parts: Vec<&str> = relative
@@ -241,6 +257,9 @@ pub(super) fn warnings(data: &Value) -> Vec<Warning> {
             ),
         ));
     }
+    if let Some(live) = data.get("live") {
+        warnings.extend(live_warnings(live));
+    }
     warnings
 }
 
@@ -249,13 +268,26 @@ pub(super) fn backup(
     stores: &Hub,
     path: &str,
     now: &str,
+    require_quiet: bool,
 ) -> Result<Value, CommandError> {
+    if workspace.is_shared_deployment() {
+        return Err(command_error(&umbel_store::StoreError::Unsupported(
+            "workspace-backup is not supported on shared deployments; back up each space with `store-backup` and back up PostgreSQL with your deployer's PostgreSQL backup".to_owned(),
+        ))
+        .with_suggestion(
+            "Run `umbel store backup` for each space and back up your PostgreSQL database separately.",
+        ));
+    }
     if !workspace.config().backends.space_backends.is_empty() {
         return Err(command_error(&umbel_store::StoreError::Unsupported(
             "workspace-backup copies embedded SQLite/Tantivy spaces only; PostgreSQL space archive backup arrives in phase 6 step 6".to_owned(),
         )));
     }
     let target = destination(workspace, path)?;
+    let at_start = PresenceSnapshot::probe(workspace);
+    if require_quiet && !at_start.is_none() {
+        return Err(workspace_live_error("start", &at_start, 0));
+    }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
     }
@@ -282,7 +314,15 @@ pub(super) fn backup(
             io_error(&target, e)
         }
     })?;
-    let outcome = write_backup(workspace, stores, &target, path, now);
+    let outcome = write_backup(
+        workspace,
+        stores,
+        &target,
+        path,
+        now,
+        at_start,
+        require_quiet,
+    );
     if outcome.is_err() {
         let _ = fs::remove_dir_all(&target);
     }
@@ -295,17 +335,44 @@ fn write_backup(
     target: &Path,
     path: &str,
     now: &str,
+    at_start: PresenceSnapshot,
+    require_quiet: bool,
 ) -> Result<Value, CommandError> {
     let layout = workspace.layout();
     let state = layout.state_dir();
+    let lock_timeout_ms = workspace.config().store.lock_timeout_ms;
+    run_backup_hook(&state, BackupHookPoint::AfterStartProbe);
+
+    // H0 (D270 section 3.3): before requesting the cut's locks, read every declared space's
+    // documents head and memory head through read-only opens. Absent stores read as 0.
+    let mut h0: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for space in &workspace.config().spaces {
+        let store_dir = layout.space_state_dir(&space.id).join("store");
+        let doc_head = umbel_store_embedded::read_changes_head_readonly(
+            &store_dir.join("store.sqlite3"),
+            lock_timeout_ms,
+        )
+        .map_err(|e| command_error(&e))?;
+        let mem_head = umbel_store_embedded::read_changes_head_readonly(
+            &store_dir.join(umbel_store_embedded::MEMORY_FILE),
+            lock_timeout_ms,
+        )
+        .map_err(|e| command_error(&e))?;
+        h0.insert(space.id.to_string(), (doc_head, mem_head));
+    }
+
     // (name in the backup, kind, file written)
     let mut files: Vec<(String, &'static str, PathBuf)> = Vec::new();
-    let mut copy = |relative: &Path, kind: &'static str| -> Result<(), CommandError> {
+    let copy_state = |relative: &Path,
+                      kind: &'static str,
+                      files: &mut Vec<(String, &'static str, PathBuf)>|
+     -> Result<(), CommandError> {
         let name = format!("state/{}", slash(relative));
         let to = target.join(&name);
         let from = state.join(relative);
-        if !from.is_file() {
-            // Removed since the walk listed it (a cursor replaced by rename, a store retired).
+        if !is_regular_file_under_nofollow(&state, relative) {
+            // Removed since the walk listed it (a cursor replaced by rename, a store retired), or
+            // not a regular file without symlinks.
             return Ok(());
         }
         copy_file(&from, &to)?;
@@ -330,13 +397,15 @@ fn write_backup(
         for space in &sorted_spaces {
             _space_locks.push(lock_space(&log, space, timeout_ms)?);
         }
+        run_backup_hook(&state, BackupHookPoint::BeforeCutCopy);
         walk(&state, &state, &mut everything)?;
         for relative in &everything {
             if let Some(kind @ ("journal" | "pending" | "events" | "cursors")) = kind_of(relative) {
-                copy(relative, kind)?;
+                copy_state(relative, kind, &mut files)?;
             }
         }
     }
+    run_backup_hook(&state, BackupHookPoint::AfterCut);
     // Collect any undeclared space directories that carry `move.json` or `frozen.json` (checked
     // via `symlink_metadata` independently of file type so even a lone symlinked marker reaches
     // `copy_marker_nofollow` and is refused with `STORE_CORRUPT`, D240) while keeping undeclared
@@ -354,9 +423,24 @@ fn write_backup(
             {
                 continue;
             }
-            copy(relative, kind)?;
+            // D270 section 3.1: records written before an effect (`shared/person`, `shared/tasks`,
+            // `shared/nonces`, and `journal.ahead.jsonl`) are copied AFTER each space's stores.
+            if is_post_store_state(relative) {
+                continue;
+            }
+            copy_state(relative, kind, &mut files)?;
         }
     }
+    // Record `L`, the byte length of `journal.ahead.jsonl` before the first store copy (D270
+    // section 3.1). Outcomes appended past `L` are dropped when copying the ahead file last.
+    let ahead_rel = Path::new("journal.ahead.jsonl");
+    let ahead_len_before_stores = if is_regular_file_under_nofollow(&state, ahead_rel) {
+        fs::symlink_metadata(state.join(ahead_rel))
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
     for entry in fs::read_dir(layout.space_states_dir())
         .into_iter()
         .flatten()
@@ -376,8 +460,9 @@ fn write_backup(
             undeclared_marker_spaces.insert(space_name);
         }
     }
-    // Each declared space's stores, as store-backup copies them, paired with its `move.json` /
-    // `frozen.json` markers under one uninterrupted shared `move.lock` per space (D240).
+    // Each declared space's stores, copied physically through `copy_space` (`store-backup` writes
+    // a `space-archive.v1` archive instead), paired with its `move.json` / `frozen.json` markers
+    // under one uninterrupted shared `move.lock` per space (D240).
     let mut memory_spaces = Vec::new();
     let mut spaces = Vec::new();
     let move_lock_timeout =
@@ -513,6 +598,80 @@ fn write_backup(
             }
         }
     }
+    run_backup_hook(&state, BackupHookPoint::AfterStores);
+
+    // D270 section 3.1: copy records written before an effect AFTER every space's stores so no
+    // effect can appear in the copy without its intent, spend or task row. Check live paths on
+    // disk directly so files created after the cut are still captured.
+    for rel in [
+        "shared/person.sqlite3",
+        "shared/tasks.sqlite3",
+        "shared/nonces.sqlite3",
+    ] {
+        copy_state(Path::new(rel), "shared", &mut files)?;
+    }
+    let ahead_from = state.join(ahead_rel);
+    if is_regular_file_under_nofollow(&state, ahead_rel) {
+        let name = format!("state/{}", slash(ahead_rel));
+        let to = target.join(&name);
+        copy_journal_ahead(
+            &ahead_from,
+            &to,
+            ahead_len_before_stores,
+            ensure_private_dir,
+        )?;
+        files.push((name, "state", to));
+    }
+
+    // D270 section 3.3: count copied changes above H0 whose trace id is absent from the copied
+    // journal (or that have no trace id).
+    let copied_traces = copied_journal_traces(&target.join("state"))?;
+    let mut unjournaled = Map::new();
+    let mut total_unjournaled = 0u64;
+    for space in &spaces {
+        let (doc_h0, mem_h0) = h0.get(space).copied().unwrap_or((0, 0));
+        let copied_dir = target.join("spaces").join(space);
+        let doc_traces = umbel_store_embedded::read_change_traces_above_readonly(
+            &copied_dir.join("store.sqlite3"),
+            doc_h0,
+            lock_timeout_ms,
+        )
+        .map_err(|e| command_error(&e))?;
+        let doc_unjournaled = doc_traces
+            .iter()
+            .filter(|trace| {
+                trace
+                    .as_deref()
+                    .is_none_or(|id| !copied_traces.contains(id))
+            })
+            .count() as u64;
+        let mem_traces = umbel_store_embedded::read_change_traces_above_readonly(
+            &copied_dir.join(umbel_store_embedded::MEMORY_FILE),
+            mem_h0,
+            lock_timeout_ms,
+        )
+        .map_err(|e| command_error(&e))?;
+        let mem_unjournaled = mem_traces
+            .iter()
+            .filter(|trace| {
+                trace
+                    .as_deref()
+                    .is_none_or(|id| !copied_traces.contains(id))
+            })
+            .count() as u64;
+        let mut space_counts = Map::new();
+        if doc_unjournaled > 0 {
+            space_counts.insert("documents".to_owned(), json!(doc_unjournaled));
+            total_unjournaled = total_unjournaled.saturating_add(doc_unjournaled);
+        }
+        if mem_unjournaled > 0 {
+            space_counts.insert("memory".to_owned(), json!(mem_unjournaled));
+            total_unjournaled = total_unjournaled.saturating_add(mem_unjournaled);
+        }
+        if !space_counts.is_empty() {
+            unjournaled.insert(space.clone(), Value::Object(space_counts));
+        }
+    }
     // A space directory the configuration no longer declares: its events and cursors are copied,
     // its stores are not (no host opens them), and the backup says so.
     let mut undeclared = Vec::new();
@@ -580,6 +739,10 @@ fn write_backup(
         serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
     )
     .map_err(|e| io_error(&manifest_path, e))?;
+    let at_end = PresenceSnapshot::probe(workspace);
+    if require_quiet && (!at_end.is_none() || total_unjournaled > 0) {
+        return Err(workspace_live_error("end", &at_end, total_unjournaled));
+    }
     Ok(json!({
         "path": path,
         "files": files.len(),
@@ -589,6 +752,13 @@ fn write_backup(
         "keysExcluded": manifest["keys"].as_array().map_or(0, Vec::len),
         "undeclared": undeclared,
         "manifest": "manifest.json",
+        "live": {
+            "servers": {
+                "atStart": at_start.to_json(),
+                "atEnd": at_end.to_json(),
+            },
+            "unjournaled": Value::Object(unjournaled),
+        },
     }))
 }
 
@@ -712,6 +882,14 @@ fn restore(
     now_ms: i64,
     loaded: Option<&LoadedPlugins>,
 ) -> Result<Value, CommandError> {
+    if workspace.is_shared_deployment() {
+        return Err(command_error(&umbel_store::StoreError::Unsupported(
+            "workspace-restore is not supported on shared deployments; restore each space with `store-restore` and restore PostgreSQL with your deployer's PostgreSQL backup".to_owned(),
+        ))
+        .with_suggestion(
+            "Run `umbel store restore` for each space and restore your PostgreSQL database separately.",
+        ));
+    }
     if !workspace.config().backends.space_backends.is_empty() {
         return Err(command_error(&umbel_store::StoreError::Unsupported(
             "workspace-restore restores embedded SQLite/Tantivy spaces only; PostgreSQL archive restore arrives in phase 6 step 6".to_owned(),
@@ -1087,10 +1265,14 @@ impl CommandHandler for Backup {
             Ok(path) => path,
             Err(error) => return failure(error),
         };
+        let require_quiet = input
+            .get("requireQuiet")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let workspace = Arc::clone(&self.workspace);
         let stores = Arc::clone(&self.stores);
         let now = now_text(&context);
-        match blocking(move || backup(&workspace, &stores, &path, &now)).await {
+        match blocking(move || backup(&workspace, &stores, &path, &now, require_quiet)).await {
             Ok(data) => {
                 let options = ResultOptions {
                     warnings: Some(warnings(&data)),
@@ -1161,7 +1343,7 @@ pub(crate) fn workspace_backup(workspace: Arc<Workspace>, stores: Hub) -> Builti
     )
     .with_category("workspace")
     .with_returns(returns_object(
-        "path, files, bytes, spaces, memory, keysExcluded, undeclared and manifest",
+        "path, files, bytes, spaces, memory, keysExcluded, undeclared, manifest and live",
     ))
     .as_mutation()
     .with_expose(super::cli_only());
@@ -1174,6 +1356,11 @@ pub(crate) fn workspace_backup(workspace: Arc<Workspace>, stores: Hub) -> Builti
                     "type": "string",
                     "minLength": 1,
                     "description": "A new directory inside the workspace, outside state/; it must not exist"
+                },
+                "requireQuiet": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Refuse with retryable WORKSPACE_LIVE unless server presence is none at both start and end and no copied change is unjournaled"
                 },
             },
             "required": ["path"],
@@ -1222,107 +1409,5 @@ pub(crate) fn workspace_restore(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_file_under_state_has_its_kind_or_is_left_out() {
-        for (path, kind) in [
-            ("journal.jsonl", Some("journal")),
-            ("projection.pending", Some("pending")),
-            ("spaces/main/events.jsonl", Some("events")),
-            ("spaces/main/cursors/abc.json", Some("cursors")),
-            ("shared/person.sqlite3", Some("shared")),
-            ("usage/usage.sqlite3", Some("usage")),
-            ("spaces/main/records/eval.json", Some("state")),
-            ("spaces/main/move.json", Some("state")),
-            ("spaces/main/frozen.json", Some("state")),
-            ("spaces/main/move.lock", None),
-            ("spaces/main/handle.lock", None),
-            ("lock", None),
-            ("keys/http.token", None),
-            ("spaces/main/events.idx", None),
-            ("spaces/main/events.vis.sqlite3", None),
-            ("spaces/main/store/store.sqlite3", None),
-            ("spaces/main/store/memory.keys", None),
-            ("spaces/main/index/v2/meta.json", None),
-            ("shared/person.sqlite3-wal", None),
-            ("shared/person.sqlite3.v1.pre-migration", None),
-            (".restore-staging/0", None),
-        ] {
-            assert_eq!(kind_of(Path::new(path)), kind, "{path}");
-        }
-    }
-
-    #[test]
-    fn workspace_backup_refuses_transitioning_move_json_with_retryable_space_moving() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(
-            dir.path().join("umbel.toml"),
-            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
-        )
-        .expect("write umbel.toml");
-        let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));
-        let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
-        let space_dir = ws
-            .layout()
-            .space_state_dir(&SpaceId::parse("main").unwrap());
-        fs::create_dir_all(&space_dir).expect("mkdir space");
-        fs::write(
-            space_dir.join("move.json"),
-            serde_json::to_vec(&json!({
-                "version": 1,
-                "state": "copying",
-                "moveId": "mv-bk-1",
-                "storeId": "mv:mv-bk-1:aaaa",
-                "moveRecord": "{}"
-            }))
-            .unwrap(),
-        )
-        .expect("write copying move.json");
-
-        let err = backup(&ws, &stores, "backups/b1", "2026-12-01T00:00:00.000Z")
-            .expect_err("workspace-backup must refuse transitioning move.json");
-        assert_eq!(err.code, codes::SPACE_MOVING);
-        assert_eq!(err.retryable, Some(true));
-        assert!(!dir.path().join("backups/b1").exists());
-    }
-
-    #[test]
-    fn workspace_backup_copies_retired_move_json_without_opening_store() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(
-            dir.path().join("umbel.toml"),
-            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
-        )
-        .expect("write umbel.toml");
-        let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));
-        let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
-        let space_dir = ws
-            .layout()
-            .space_state_dir(&SpaceId::parse("main").unwrap());
-        fs::create_dir_all(&space_dir).expect("mkdir space");
-        fs::write(
-            space_dir.join("move.json"),
-            serde_json::to_vec(&json!({
-                "version": 1,
-                "state": "retired",
-                "moveId": "mv-bk-2",
-                "targetBackend": "pg1",
-                "retiredAt": "2026-12-01T00:01:00.000Z",
-                "aborted": false
-            }))
-            .unwrap(),
-        )
-        .expect("write retired move.json");
-
-        let res = backup(&ws, &stores, "backups/b2", "2026-12-01T00:02:00.000Z")
-            .expect("workspace-backup must copy retired move.json cleanly");
-        assert!(
-            dir.path()
-                .join("backups/b2/state/spaces/main/move.json")
-                .is_file()
-        );
-        assert_eq!(res["spaces"], json!([]));
-    }
-}
+#[path = "workspace_backup_tests.rs"]
+mod tests;

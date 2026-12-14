@@ -378,6 +378,11 @@ impl Workspace {
         &self.config
     }
 
+    #[cfg(test)]
+    pub(crate) fn config_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+
     /// The compiled-plugin call limits and the SQLite cap (D204), each set or its default.
     pub fn call_limits(&self) -> CallLimits {
         self.calls

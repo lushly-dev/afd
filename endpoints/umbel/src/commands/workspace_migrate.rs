@@ -223,7 +223,9 @@ fn migrate(root: &Path, backup: &str, now: &str) -> Result<Outcome, CommandError
     let stores: crate::store::Hub = Arc::new(crate::store::Stores::new(Arc::clone(&workspace)));
     // Resolved before the backup creates it, which a second resolution would refuse.
     let target = super::store_backup::destination(&workspace, backup)?;
-    let taken = super::workspace_backup::backup(&workspace, &stores, backup, now)?;
+    // D270: pre-migration backups require a quiet workspace (`requireQuiet: true`), refusing with
+    // retryable `WORKSPACE_LIVE` if a live server is detected or unjournaled writes occur.
+    let taken = super::workspace_backup::backup(&workspace, &stores, backup, now, true)?;
     drop(stores);
     // The backup's manifest names umbel.toml by its digest alone; a downgrade needs the file
     // itself, so the old one goes beside the manifest (restore reads only what it lists). Should

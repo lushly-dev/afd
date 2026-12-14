@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
 
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+pub use crate::commands::backup_live::{BackupHook, BackupHookPoint, set_backup_hook};
 pub use mcp::{Client as McpDriver, Era};
 
 /// 2026-01-01T00:00:00Z, the default clock of every call.

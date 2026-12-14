@@ -12,8 +12,9 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_DISPOSITION_INFO, FileDispositionInfo, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW, SetFileInformationByHandle,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+    FILE_DISPOSITION_INFO_EX, FileDispositionInfo, FileDispositionInfoEx,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileInformationByHandle,
 };
 
 /// Atomically replace `dst` with `src` using `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING |
@@ -77,6 +78,48 @@ pub fn delete_by_handle(file: &File) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Mark the exact file referenced by `file` (opened with `DELETE` access and `FILE_SHARE_DELETE`)
+/// for immediate POSIX-semantics deletion via `SetFileInformationByHandle(FileDispositionInfoEx)`
+/// (`FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`), so the directory
+/// entry disappears as soon as `file` closes even while another handle is open. Falls back to
+/// [`delete_by_handle`] (`FileDispositionInfo`) when POSIX semantics are unavailable on the
+/// volume or OS version.
+///
+/// # Errors
+/// Returns the OS error if both `FileDispositionInfoEx` and fallback `FileDispositionInfo` fail.
+pub fn delete_by_handle_posix(file: &File) -> io::Result<()> {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    let size = u32::try_from(std::mem::size_of::<FILE_DISPOSITION_INFO_EX>())
+        .map_err(|_| io::Error::other("FILE_DISPOSITION_INFO_EX size overflow"))?;
+    // SAFETY: `file` owns a live OS handle for the duration of the call, and `&info` points to
+    // valid, properly aligned `FILE_DISPOSITION_INFO_EX` storage of `size` bytes.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&info).cast::<c_void>(),
+            size,
+        )
+    };
+    if ok != 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if matches!(
+        err.raw_os_error(),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+    ) {
+        return delete_by_handle(file);
+    }
+    Err(err)
 }
 
 #[cfg(test)]

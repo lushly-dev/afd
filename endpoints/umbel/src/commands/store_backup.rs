@@ -8,6 +8,7 @@
 #[cfg(feature = "store-embedded")]
 use super::backup_files::backup_destination;
 use super::backup_files::refusal;
+use super::backup_live::live_warnings;
 use super::store_common::{space_property, view};
 use super::{Builtin, blocking, returns_object};
 #[cfg(feature = "store-embedded")]
@@ -166,30 +167,41 @@ impl CommandHandler for Handler {
                 "Name a new directory inside the workspace.",
             ));
         };
+        let require_quiet = input
+            .get("requireQuiet")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let workspace = Arc::clone(&self.workspace);
         let stores = Arc::clone(&self.stores);
         let now = chrono::DateTime::from_timestamp_millis(context.clock().now())
             .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
             .unwrap_or_default();
         match blocking(move || {
-            crate::archive::backup::run(&workspace, &stores, &space, &path, &now)
+            crate::archive::backup::run(&workspace, &stores, &space, &path, &now, require_quiet)
         })
         .await
         {
-            Ok(data) if data["memory"] == json!(true) => {
-                let message = if data["backendKind"] == json!("postgres") {
-                    "The archive holds sealed memory without epoch keys, which no store-backup copies: keep the keyring backed up separately, or the memory in it cannot be read."
+            Ok(data) => {
+                let mut warnings = Vec::new();
+                if data["memory"] == json!(true) {
+                    let message = if data["backendKind"] == json!("postgres") {
+                        "The archive holds sealed memory without epoch keys, which no store-backup copies: keep the keyring backed up separately, or the memory in it cannot be read."
+                    } else {
+                        "The archive holds sealed memory without memory.keys, which no store-backup copies: back the key file up yourself, after this backup, or the memory in it cannot be read."
+                    };
+                    warnings.push(Warning::new(codes::MEMORY_KEYS_NOT_BACKED_UP, message));
+                }
+                warnings.extend(live_warnings(&data["live"]));
+                if warnings.is_empty() {
+                    success(data)
                 } else {
-                    "The archive holds sealed memory without memory.keys, which no store-backup copies: back the key file up yourself, after this backup, or the memory in it cannot be read."
-                };
-                let warning = Warning::new(codes::MEMORY_KEYS_NOT_BACKED_UP, message);
-                let options = ResultOptions {
-                    warnings: Some(vec![warning]),
-                    ..ResultOptions::default()
-                };
-                success_with(data, options)
+                    let options = ResultOptions {
+                        warnings: Some(warnings),
+                        ..ResultOptions::default()
+                    };
+                    success_with(data, options)
+                }
             }
-            Ok(data) => success(data),
             Err(error) => failure(error),
         }
     }
@@ -205,7 +217,7 @@ pub(crate) fn store_backup(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
     )
     .with_category("store")
     .with_returns(returns_object(
-        "space, path, format, backend, backendKind, files, items, bytes, manifest, digest, heads, memory, keys, plaintextKnowledge and disclosure",
+        "space, path, format, backend, backendKind, files, items, bytes, manifest, digest, heads, memory, keys, plaintextKnowledge, disclosure and live",
     ))
     .as_mutation()
     .with_expose(
@@ -225,6 +237,11 @@ pub(crate) fn store_backup(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
                     "type": "string",
                     "minLength": 1,
                     "description": "A new directory inside the workspace, outside state/; it must not exist"
+                },
+                "requireQuiet": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Refuse with retryable WORKSPACE_LIVE unless server presence is none at both start and end"
                 },
             },
             "required": ["path"],
