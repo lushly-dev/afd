@@ -31,6 +31,17 @@ pub async fn start(
     edits: &[(&str, &str)],
     files: &[(&str, String)],
 ) -> Deployment {
+    start_logged(plugins, tables, edits, files, None).await
+}
+
+/// [`start`] with each process's stderr filtered by `log` (its `--log`) when given.
+pub async fn start_logged(
+    plugins: &[&str],
+    tables: &str,
+    edits: &[(&str, &str)],
+    files: &[(&str, String)],
+    log: Option<&str>,
+) -> Deployment {
     let kit = umbel_testkit_idp::TestIdp::start().await.unwrap();
     hosted::register(&kit);
     let dir = tempfile::tempdir().unwrap();
@@ -57,7 +68,10 @@ pub async fn start(
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let servers = vec![Server::spawn(dir.path()), Server::spawn(dir.path())];
+    let servers = vec![
+        Server::spawn_logged(dir.path(), log),
+        Server::spawn_logged(dir.path(), log),
+    ];
     let balancer = Balancer::start(&[servers[0].address, servers[1].address]).await;
     Deployment {
         kit,

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::inputs::{PROBED, unexpected};
 use super::{
-    Ids, Probe, Writes, ask, before_reading, deployment, ok, probes, write, write_documents,
+    Ids, Probe, Writes, ask, before_reading, ok, probes, timed_deployment, write, write_documents,
 };
 use crate::support::leaks::{self, comparable, differences};
 use crate::support::net::Client;
@@ -149,7 +149,7 @@ fn masked(mut answer: Value, command: &str, masks: &Masks) -> Value {
 /// text bo's input does not. With `mask_known`, the signals [`known_signals`] names are masked
 /// (their cases hold them to their accepted form); without it, nothing is.
 async fn differential(writes: Writes, commands: &[&str], mask_known: bool) {
-    let deployment = deployment().await;
+    let deployment = timed_deployment().await;
     let client = deployment.client();
     let ada = deployment.login_token("ada").await;
     let bo = deployment.login_token("bo").await;
@@ -272,7 +272,7 @@ async fn bo_reads_alike_around_adas_hidden_documents() {
 // with this masked, nothing else bo reads moves and no hidden id or text appears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bo_is_shown_only_that_a_sync_ran_and_when() {
-    let deployment = deployment().await;
+    let deployment = timed_deployment().await;
     let client = deployment.client();
     let ada = deployment.login_token("ada").await;
     let bo = deployment.login_token("bo").await;

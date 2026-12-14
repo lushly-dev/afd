@@ -20,6 +20,7 @@ mod erasure_sweep;
 mod error;
 mod files;
 mod grants;
+mod host_call;
 mod ledger;
 #[cfg(all(test, feature = "store-embedded"))]
 mod ledger_gate_tests;

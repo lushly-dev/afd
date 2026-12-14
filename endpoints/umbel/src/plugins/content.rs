@@ -13,7 +13,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use umbel_sdk::{CollectionInfo, ContentEntry, HostError as ServiceError};
+use umbel_sdk::{
+    CollectionInfo, ContentEntry, ContentServices, ContentWriteServices, HostError as ServiceError,
+};
 use umbel_store::{ContentHash, Expect, Page, RelativePathProblem, check_relative_path};
 
 use super::grants::CallServices;
@@ -474,6 +476,47 @@ fn walk(
         }
     }
     Ok(())
+}
+
+impl ContentServices for CallServices {
+    fn content_list(
+        &self,
+        space: &str,
+        collection: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Page<ContentEntry>> {
+        self.timed("content_list", || {
+            self.svc_content_list(space, collection, after, limit)
+        })
+    }
+
+    fn content_collections(&self, space: &str) -> Result<Vec<CollectionInfo>> {
+        self.timed("content_collections", || {
+            self.svc_content_collections(space)
+        })
+    }
+
+    fn content_read(&self, space: &str, collection: &str, path: &str) -> Result<Vec<u8>> {
+        self.timed("content_read", || {
+            self.svc_content_read(space, collection, path)
+        })
+    }
+}
+
+impl ContentWriteServices for CallServices {
+    fn content_replace(
+        &self,
+        space: &str,
+        collection: &str,
+        path: &str,
+        bytes: &[u8],
+        expect: Expect,
+    ) -> Result<ContentHash> {
+        self.timed("content_replace", || {
+            self.svc_content_replace(space, collection, path, bytes, expect)
+        })
+    }
 }
 
 #[cfg(test)]

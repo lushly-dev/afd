@@ -231,9 +231,17 @@ impl Server {
     /// Start `umbel-first-party serve --http` on `dir`, bound to `127.0.0.1:0`, and wait for its
     /// listening line.
     pub fn spawn(dir: &Path) -> Self {
+        Self::spawn_logged(dir, None)
+    }
+
+    /// [`Self::spawn`] with `--log <filter>` when `log` is given.
+    pub fn spawn_logged(dir: &Path, log: Option<&str>) -> Self {
         let mut command = Command::new(BIN);
         for name in SCRUBBED {
             command.env_remove(name);
+        }
+        if let Some(filter) = log {
+            command.args(["--log", filter]);
         }
         command
             .args(["serve", "--http", "--bind", "127.0.0.1:0"])

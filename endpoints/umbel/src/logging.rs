@@ -79,13 +79,17 @@ pub(crate) fn request_id_from(traceparent: Option<&str>) -> String {
 /// call's context, or the metrics layer of an outer call), else the context's trace id, else a
 /// new one.
 pub(crate) fn request_id(context: &CommandContext) -> String {
+    request_id_if_set(context).map_or_else(crate::host::new_trace_id, str::to_owned)
+}
+
+/// [`request_id`] without its last fallback: the request id already set, else the context's
+/// trace id, else `None`.
+pub(crate) fn request_id_if_set(context: &CommandContext) -> Option<&str> {
     context
         .extra
         .get(REQUEST_ID_KEY)
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| context.trace_id.clone())
-        .unwrap_or_else(crate::host::new_trace_id)
+        .or(context.trace_id.as_deref())
 }
 
 /// What the call line says about one finished call.
