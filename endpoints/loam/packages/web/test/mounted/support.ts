@@ -9,9 +9,9 @@ import type { Page } from 'playwright';
 import { kernelCall } from '../browser/harness';
 import type { UmbelInstance } from './umbel-fixture';
 
-const UMBEL_APP = fileURLToPath(new URL('./apps/umbel', import.meta.url));
+const UMBEL_APP = fileURLToPath(new URL('../../../../apps/umbel', import.meta.url));
 
-/** `loam app pack` on the fixture's headless `umbel` manifest (7.2). */
+/** `loam app pack` on the first-party headless `umbel` manifest (7.2). */
 export async function packUmbel(): Promise<string> {
 	const out = join(await mkdtemp(join(tmpdir(), 'loam-pack-umbel-')), 'package');
 	const result = await appPack({ dir: UMBEL_APP, out });

@@ -30,9 +30,11 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `@lushly-dev/loam-manifest`, `app check` and `app pack` in `@lushly-dev/loam-cli`, the kernel's read, and the
     mounted loader's discovery and instances, proven against a real Umbel through a test-only relay (Loam D64).
     Step 4 is done (2026-11-18). Step 3 is done (2026-11-27), but a manifest version that `$ref`s the core and `ui`,
-    which wait as Umbel's [D220](../../../../endpoints/umbel/docs/decisions.md) says. Steps 5, 6 and 8 each wait on other work
+    which wait as Umbel's [D220](../../../../endpoints/umbel/docs/decisions.md) says. Steps 5 and 6 each wait on other work
     and are carried by an issue; step 7 is not scheduled ([Steps](#steps)).
-- **Last verified:** 2026-11-27 for step 3 (its [session row](#session-log)); otherwise 2026-11-01 against `main` at `d74f1299`, with the results under
+  - Step 8 promotes the test manifest to a first-party Loam app ([#1208](https://github.com/lushly-dev/afd/issues/1208)).
+- **Last verified:** 2026-12-14 for step 8 ([Loam session](../../../../endpoints/loam/docs/sessions/2026-12-14-t3-headless-manifest-loaders.md)),
+  2026-11-27 for step 3 (its [session row](#session-log)); otherwise 2026-11-01 against `main` at `d74f1299`, with the results under
   [Step 1 verification](#step-1-verification). The proposal's state was read earlier, at `355aa994`,
   from:
   - Umbel: `endpoints/umbel/schemas/plugin-manifest.v2.json` and the examples in
@@ -80,7 +82,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 - **Done:** step 3, in [#2849](https://github.com/lushly-dev/afd/pull/2849): Umbel's `tests/it/manifest_core.rs` runs the cases, the rule manifests and the
   renaming cases on `jsonschema` 0.61 and holds Umbel's manifests of every version to the core; D37 and
   "Room for Loam" are annotated ([D220](../../../../endpoints/umbel/docs/decisions.md)).
-- **Not done:** steps 5, 6 and 8 ([Implementation plan](plugin-manifest.proposal.md#implementation-plan)),
+- **Not done:** steps 5 and 6 ([Implementation plan](plugin-manifest.proposal.md#implementation-plan)),
   each deferred to its own issue, and step 3's later part: an Umbel manifest version that `$ref`s the core, which comes with
   the next manifest version cut for another reason, and `ui`, when Loam's Umbel app is specified ([D220](../../../../endpoints/umbel/docs/decisions.md)). Step 7 is not scheduled, because U1 was answered no. The
   owner's questions are decided, U1 to U4 on 2026-11-26, and L1 to L10 are answered by Loam's phase 1
@@ -98,7 +100,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 5. `grants[].targets` | Deferred until a grant needs it: [#1206](https://github.com/lushly-dev/afd/issues/1206) | The first grant that needs it | None |
 | 6. Plugin Discovery revised | Deferred until Plugin Discovery is taken up: [#1207](https://github.com/lushly-dev/afd/issues/1207) | None | None |
 | 7. CORS in the `afd` crate's HTTP service (only if U1 is yes) | Not scheduled: U1 answered no on 2026-11-26 ([#1204](https://github.com/lushly-dev/afd/issues/1204), [D220](../../../../endpoints/umbel/docs/decisions.md)) | None | None |
-| 8. The first-party `umbel` app in Loam | Deferred until Umbel's phase 2 and Loam's phase 5: [#1208](https://github.com/lushly-dev/afd/issues/1208) | Loam, after Umbel's phase 2 and Loam's phase 5 | None |
+| 8. The first-party `umbel` app in Loam | [Headless mounted app](../../../../endpoints/loam/apps/umbel/) in [#1208](https://github.com/lushly-dev/afd/issues/1208) | Loam | [Mount and discovery checks](../../../../endpoints/loam/docs/sessions/2026-12-14-t3-headless-manifest-loaders.md) |
 
 ## Step 1 verification
 
