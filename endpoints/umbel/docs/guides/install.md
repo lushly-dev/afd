@@ -11,13 +11,15 @@ Each GitHub release ships one archive per supported platform containing two bina
 | Linux x86_64 (glibc 2.39+) | `x86_64-unknown-linux-gnu` | `umbel-<version>-x86_64-unknown-linux-gnu.tar.gz` | Included |
 | Linux AArch64 (glibc 2.39+) | `aarch64-unknown-linux-gnu` | `umbel-<version>-aarch64-unknown-linux-gnu.tar.gz` | Included |
 | macOS (Apple Silicon + Intel universal) | `universal-apple-darwin` | `umbel-<version>-universal-apple-darwin.tar.gz` | Included |
-| Windows x86_64 (when enabled) | `x86_64-pc-windows-msvc` | `umbel-<version>-x86_64-pc-windows-msvc.zip` | Not included (embedded stores only) |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `umbel-<version>-x86_64-pc-windows-msvc.zip` | Not included (embedded stores only) |
+
+These examples target the forthcoming `0.1.0-preview.1` archives. Until they are published, use a version and platform listed on the [releases page](https://github.com/lushly-dev/afd/releases). Windows archives start with this preview.
 
 ## 1. Download, verify checksum, and unpack (Linux and macOS)
 
 <!-- guide-walk: install -->
 ```sh
-VERSION="${UMBEL_VERSION:-0.1.0-preview.0}"
+VERSION="${UMBEL_VERSION:-0.1.0-preview.1}"
 TAG="umbel-v${VERSION}"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)  TARGET="x86_64-unknown-linux-gnu" ;;
@@ -99,7 +101,7 @@ Unpack the `.zip` archive after verifying `SHA256SUMS` and add the directory con
 
 <!-- not-run: Windows PowerShell install flow -->
 ```powershell
-$Version = "0.1.0-preview.0"
+$Version = "0.1.0-preview.1"
 $Stem = "umbel-$Version-x86_64-pc-windows-msvc"
 $Archive = "$Stem.zip"
 Expand-Archive $Archive -DestinationPath "$env:LOCALAPPDATA\umbel" -Force
@@ -119,7 +121,7 @@ Linux deployments can also run the two-platform (`linux/amd64` and `linux/arm64`
 
 <!-- not-run: requires Docker/Podman daemon and GHCR network pull -->
 ```sh
-docker run --rm -i -v umbel-data:/data ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0 serve --stdio --init-if-empty
+docker run --rm -i -v umbel-data:/data ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.1 serve --stdio --init-if-empty
 ```
 
 This initializes `/data` on first start and serves MCP over stdio as unprivileged user `10001:10001`.
