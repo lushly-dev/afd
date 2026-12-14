@@ -35,6 +35,16 @@ export type MountFailureCode = Extract<
 	| 'AGENT_CANNOT_SIGN_IN'
 >;
 
+/**
+ * `MOUNT_TIMEOUT` for a mutating call the instance was sent (#4944): the server may still finish the work after the
+ * deadline, so running it again could do it twice. The caller reads the app's state first, and is not told to retry.
+ */
+export const MOUNT_TIMEOUT_UNSETTLED = Object.freeze({
+	message: 'The instance did not answer in time, and the work may still finish',
+	suggestion: "Read the app's state to see whether it finished before running it again",
+	retryable: false,
+});
+
 /** The kernel's own words for each failure: never a server's or a transport's. */
 export const MOUNT_FAILURES: Readonly<
 	Record<MountFailureCode, { message: string; suggestion: string; retryable: boolean }>

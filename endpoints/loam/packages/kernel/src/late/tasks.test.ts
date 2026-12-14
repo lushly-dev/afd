@@ -1263,6 +1263,16 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 		const startTimedOut = await startPending;
 		expect(startTimedOut.success).toBe(false);
 		expect(startTimedOut.error?.code).toBe('MOUNT_TIMEOUT');
+		// `mail-sync` changes state, and the instance may have started it: not offered again (#4944).
+		expect(startTimedOut.error).toMatchObject({
+			retryable: false,
+			message: expect.stringContaining('may still finish'),
+			suggestion: expect.stringContaining('before running it again'),
+		});
+		// A read changed nothing, so it may be started again.
+		const readPending = h.kernel.call('task-start', { command: 'mail-read-long', input: {} });
+		await vi.advanceTimersByTimeAsync(60_100);
+		expect((await readPending).error).toMatchObject({ code: 'MOUNT_TIMEOUT', retryable: true });
 		expect((await h.store.list(TASK_TABLE)).data).toHaveLength(0);
 
 		// Start a normal task, then stall getTask and cancelTask -> 10 s MOUNT_TIMEOUT leaves record unchanged.

@@ -17,6 +17,7 @@ import {
 	mountedMailfix,
 } from '../../scenarios/mailfix-mount.js';
 import { P4_PERSON, P4_PROJECTS, p5Base, type SeededKernel } from '../../scenarios/seeds.js';
+import { MOUNTED_CALL_DEADLINE_MS } from '../apps/mounted.js';
 import { replayKernel } from '../testing.js';
 import type {
 	KernelEvent,
@@ -82,6 +83,28 @@ function pictures(): Pictures {
 			handler: async () => {
 				await held;
 				return success({ secret: 'for the person who asked' });
+			},
+		}),
+		defineCommand({
+			name: 'mailfix-picture-render',
+			description: 'Render a picture, which can take longer than the deadline, and keep it',
+			mutation: true,
+			expose,
+			input: z.strictObject({}),
+			handler: async () => {
+				await held;
+				kept.set('pic_late', { data: '', mimeType: 'image/png', name: 'late.png', size: 0 });
+				return success({ id: 'pic_late' });
+			},
+		}),
+		defineCommand({
+			name: 'mailfix-picture-look',
+			description: 'Read the pictures, slowly',
+			expose,
+			input: z.strictObject({}),
+			handler: async () => {
+				await held;
+				return success({ count: kept.size });
 			},
 		}),
 		defineCommand({
@@ -158,6 +181,8 @@ async function opened(
 				...(mailfixEntry(900).commands as Record<string, unknown>),
 				'mailfix-picture-add': PALETTE,
 				'mailfix-picture-wait': PALETTE,
+				'mailfix-picture-render': PALETTE,
+				'mailfix-picture-look': PALETTE,
 				'mailfix-picture-publish': PALETTE,
 				'mailfix-draft-create': PALETTE,
 				'mailfix-draft-send': { ...PALETTE, preview: MAILFIX_SEND_PREVIEW },
@@ -458,6 +483,53 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 			message: 'This mounted view was closed',
 		});
 		expect(ran()).toHaveLength(SLOT_CALLS_IN_FLIGHT);
+	});
+
+	it('#4944: a mutating call past the deadline is not offered again, since its work may still finish', async () => {
+		// The call's deadline is the test's to end; every other timer keeps its own.
+		const deadlines: AbortController[] = [];
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			if (ms !== MOUNTED_CALL_DEADLINE_MS) return timeout(ms);
+			const controller = new AbortController();
+			deadlines.push(controller);
+			return controller.signal;
+		});
+		try {
+			const { app, call, ran } = await opened();
+			const passDeadline = () => {
+				for (const controller of deadlines.splice(0))
+					controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+			};
+			const rendering = call('mailfix-picture-render', {});
+			const looking = call('mailfix-picture-look', {});
+			await vi.waitFor(() =>
+				expect(ran()).toEqual(
+					expect.arrayContaining(['mailfix-picture-render', 'mailfix-picture-look'])
+				)
+			);
+			passDeadline();
+			const late = answered(await rendering);
+			expect(late.success).toBe(false);
+			expect(late.error).toMatchObject({
+				code: 'MOUNT_TIMEOUT',
+				retryable: false,
+				message: expect.stringContaining('may still finish'),
+				suggestion: expect.stringContaining('before running it again'),
+			});
+			expect(late.error?.suggestion).not.toMatch(/^Retry/);
+			// A read that passes the deadline changed nothing, so it may be run again.
+			expect(answered(await looking).error).toMatchObject({
+				code: 'MOUNT_TIMEOUT',
+				retryable: true,
+			});
+			// The server finishes anyway: the change the page was told had failed is there.
+			expect(app.kept.has('pic_late')).toBe(false);
+			app.answerHeld();
+			await vi.waitFor(() => expect(app.kept.has('pic_late')).toBe(true));
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	it('#4893: answers nothing once its person signs out, while the shell still settles that', async () => {

@@ -30,6 +30,7 @@ import type { KernelPorts, McpToolCallResult, MountTransport } from '../types.js
 import {
 	MOUNT_FAILURE_CODES,
 	MOUNT_FAILURES,
+	MOUNT_TIMEOUT_UNSETTLED,
 	type MountFailureCode,
 	mountError,
 } from './mounted-failures.js';
@@ -966,7 +967,10 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 						...(appCaller ? { 'dev.loam/caller': appCaller } : {}),
 					}
 				: undefined;
+		// Whether the transport was handed this call, so a mutation past the deadline may still run (#4944).
+		let dispatched = false;
 		const send = (extra?: Record<string, unknown>): Promise<McpToolCallResult> => {
+			dispatched = true;
 			const sent = extra ? { ...meta, ...extra } : meta;
 			return raced(
 				command.firstClass
@@ -994,7 +998,10 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 					}
 				);
 			}
-			const { message, suggestion, retryable } = MOUNT_FAILURES[code];
+			const { message, suggestion, retryable } =
+				code === 'MOUNT_TIMEOUT' && dispatched && command.mutation
+					? MOUNT_TIMEOUT_UNSETTLED
+					: MOUNT_FAILURES[code];
 			return kernelFailure(code, message, suggestion, { retryable });
 		};
 		let leave: () => void = () => {};
