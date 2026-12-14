@@ -567,6 +567,211 @@ fn a_stage_that_failed_part_way_is_finished_by_the_same_key() {
     assert_eq!(stub.body("proposal", &lost).unwrap()["state"], "staged");
 }
 
+#[test]
+fn staging_batches_writes_within_the_host_put_limit() {
+    let stub = support::stub::Stub::default();
+    let captured = stub.call(
+        "ideas-capture",
+        json!({ "ideas": BEDS[..3].iter().map(|s| json!({ "statement": s, "type": "principle" })).collect::<Vec<_>>() }),
+    );
+    let ids: Vec<String> = data(&captured)["ideas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    stub.state.lock().unwrap().writes.clear();
+    let staged = stub.call(
+        "ideas-review-stage",
+        json!({ "proposals": ids.iter().map(|id| affirm(id)).collect::<Vec<_>>() }),
+    );
+    assert_eq!(data(&staged)["added"], 3);
+    // One review plus three proposals in a single `record_put_many` call.
+    assert_eq!(stub.state.lock().unwrap().writes, vec![4]);
+    let shown = stub.call(
+        "ideas-review-show",
+        json!({ "review": data(&staged)["review"] }),
+    );
+    assert_eq!(data(&staged)["digest"], data(&shown)["digest"]);
+
+    // Replacing two proposals in the same review writes the two new proposals, then unstages the
+    // two old ones, each in one batch.
+    stub.state.lock().unwrap().writes.clear();
+    let replaced = stub.call(
+        "ideas-review-stage",
+        json!({
+            "review": data(&staged)["review"],
+            "proposals": [
+                { "decide": "decline", "idea": ids[0], "version": 1, "reason": "No." },
+                { "decide": "decline", "idea": ids[1], "version": 1, "reason": "No." },
+            ],
+        }),
+    );
+    assert_eq!(data(&replaced)["added"], 2);
+    assert_eq!(data(&replaced)["replaced"].as_array().unwrap().len(), 2);
+    assert_eq!(stub.state.lock().unwrap().writes, vec![2, 2]);
+
+    // More than 256 puts chunk at the host's `record_put_many` cap (256 + 45 = 301).
+    let bulk = support::stub::Stub::default();
+    let mut bulk_ids = Vec::new();
+    for chunk in 0..5 {
+        let size = if chunk == 4 { 44 } else { 64 };
+        let items: Vec<Value> = (0..size)
+            .map(|i| {
+                json!({
+                    "statement": format!("Bed {} wants {} barrows of leaf mould.", chunk * 64 + i, i),
+                    "type": "principle"
+                })
+            })
+            .collect();
+        let out = bulk.call("ideas-capture", json!({ "ideas": items }));
+        bulk_ids.extend(
+            data(&out)["ideas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap().to_owned()),
+        );
+    }
+    assert_eq!(bulk_ids.len(), 300);
+    bulk.state.lock().unwrap().writes.clear();
+    let proposals: Vec<Value> = bulk_ids.iter().map(|id| affirm(id)).collect();
+    let staged_bulk = bulk.call(
+        "ideas-review-stage",
+        json!({ "idempotencyKey": "bulk-300", "proposals": proposals }),
+    );
+    assert_eq!(data(&staged_bulk)["added"], 300);
+    assert_eq!(data(&staged_bulk)["staged"], 300);
+    assert_eq!(bulk.state.lock().unwrap().writes, vec![256, 45]);
+    let bulk_review = str_of(data(&staged_bulk), "/review").to_owned();
+    let shown_bulk = bulk.call("ideas-review-show", json!({ "review": bulk_review }));
+    assert_eq!(data(&staged_bulk)["digest"], data(&shown_bulk)["digest"]);
+
+    // Replaying a keyed batch above the prefetch threshold (>16) reads existing proposals in bulk,
+    // writes nothing, and produces the same digest.
+    bulk.state.lock().unwrap().writes.clear();
+    let replayed_bulk = bulk.call(
+        "ideas-review-stage",
+        json!({ "idempotencyKey": "bulk-300", "proposals": proposals }),
+    );
+    assert_eq!(data(&replayed_bulk)["replayed"], true);
+    assert_eq!(data(&replayed_bulk)["added"], 0);
+    assert_eq!(data(&replayed_bulk)["staged"], 300);
+    assert_eq!(data(&replayed_bulk)["digest"], data(&staged_bulk)["digest"]);
+    assert!(bulk.state.lock().unwrap().writes.is_empty());
+
+    // Reusing the same key with a changed draft is still refused at the changed index.
+    let mut mismatched = proposals.clone();
+    mismatched[100] = json!({
+        "decide": "decline",
+        "idea": bulk_ids[100],
+        "version": 1,
+        "reason": "Different decision under the same key."
+    });
+    let reused = bulk.call(
+        "ideas-review-stage",
+        json!({ "idempotencyKey": "bulk-300", "proposals": mismatched }),
+    );
+    assert_eq!(code(&reused), "CONFLICT", "{reused}");
+    assert_eq!(reused["error"]["details"]["field"], "idempotencyKey");
+    assert_eq!(reused["error"]["details"]["index"], 100);
+
+    // Unstage the first 70 proposals, then stage all 300 into a new review: `staged_on_many`
+    // must detect the conflict in the second key-filter chunk (past MAX_KEY_VALUES = 64).
+    let first_70: Vec<Value> = data(&staged_bulk)["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(70)
+        .cloned()
+        .collect();
+    let unstaged = bulk.call(
+        "ideas-review-unstage",
+        json!({ "review": bulk_review, "proposals": first_70 }),
+    );
+    assert_eq!(data(&unstaged)["unstaged"], 70);
+    let conflict = bulk.call(
+        "ideas-review-stage",
+        json!({ "review": "new", "proposals": proposals }),
+    );
+    assert_eq!(code(&conflict), "CONFLICT", "{conflict}");
+    assert_eq!(conflict["error"]["details"]["review"], bulk_review.as_str());
+    assert_eq!(conflict["error"]["details"]["index"], 70);
+
+    // The >16 live-idea and held-wording prefetch path still refuses an already-affirmed wording.
+    bulk.state
+        .lock()
+        .unwrap()
+        .affirmed
+        .insert(format!("{}.1", bulk_ids[20]));
+    let affirmed_refusal = bulk.call(
+        "ideas-review-stage",
+        json!({ "review": "new", "proposals": proposals[..25] }),
+    );
+    assert_eq!(
+        code(&affirmed_refusal),
+        "VALIDATION_ERROR",
+        "{affirmed_refusal}"
+    );
+    assert_eq!(
+        affirmed_refusal["error"]["details"]["field"],
+        "proposals[20].version"
+    );
+}
+
+#[test]
+fn a_refused_proposal_in_the_stage_batch_unstages_only_written_replacements() {
+    let stub = support::stub::Stub::default();
+    let captured = stub.call(
+        "ideas-capture",
+        json!({ "ideas": BEDS[..2].iter().map(|s| json!({ "statement": s, "type": "principle" })).collect::<Vec<_>>() }),
+    );
+    let ids: Vec<String> = data(&captured)["ideas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    let first = stub.call(
+        "ideas-review-stage",
+        json!({ "proposals": [affirm(&ids[0]), affirm(&ids[1])] }),
+    );
+    let review = str_of(data(&first), "/review").to_owned();
+    let old0 = str_of(data(&first), "/proposals/0").to_owned();
+    let old1 = str_of(data(&first), "/proposals/1").to_owned();
+
+    // Refuse the second replacement proposal in the batch: the first wrote its replacement so
+    // `old0` is unstaged immediately, while `old1` stays staged until replayed.
+    stub.state.lock().unwrap().refuse_in_batch = Some((
+        1,
+        umbel_sdk::HostError::Invalid(
+            "RECORD_QUOTA_EXCEEDED: the records quota limits.kind_records is reached".to_owned(),
+        ),
+    ));
+    let input = json!({
+        "review": review,
+        "idempotencyKey": "replace-both",
+        "proposals": [
+            { "decide": "decline", "idea": ids[0], "version": 1, "reason": "Changed." },
+            { "decide": "decline", "idea": ids[1], "version": 1, "reason": "Changed." },
+        ],
+    });
+    let failed = stub.call("ideas-review-stage", input.clone());
+    assert_eq!(code(&failed), "QUOTA_EXCEEDED", "{failed}");
+    assert_eq!(stub.body("proposal", &old0).unwrap()["state"], "unstaged");
+    assert_eq!(stub.body("proposal", &old1).unwrap()["state"], "staged");
+
+    // Replaying the same key writes the missing proposal and unstages its replaced one.
+    let finished = stub.call("ideas-review-stage", input);
+    let finished = data(&finished);
+    assert_eq!(finished["replayed"], true);
+    assert_eq!(finished["added"], 1);
+    assert_eq!(finished["staged"], 2);
+    assert_eq!(finished["replaced"], json!([old1]));
+    assert_eq!(stub.body("proposal", &old0).unwrap()["state"], "unstaged");
+    assert_eq!(stub.body("proposal", &old1).unwrap()["state"], "unstaged");
+}
+
 #[tokio::test]
 async fn a_flagged_reason_is_marked_and_warned() {
     let fx = Fx::new();
