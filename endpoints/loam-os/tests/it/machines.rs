@@ -953,53 +953,126 @@ async fn machines_are_kept_in_the_workspace_and_outlive_the_host() {
     );
 }
 
+/// Releases any held disk probes when dropped, so a failing test never leaves a probe thread hung.
+struct ReleaseDisk(Arc<FakeRuntime>);
+
+impl Drop for ReleaseDisk {
+    fn drop(&mut self) {
+        self.0.release_disk_usage();
+        self.0.release_disk();
+    }
+}
+
 #[tokio::test]
 async fn a_slow_disk_measure_never_holds_a_call_past_its_wait() {
+    let wait = Duration::from_millis(20);
+    // Strictly below Umbel's 25 s compiled-call deadline so a real wait on a held probe hits this
+    // timeout first instead of returning `OUTCOME_UNKNOWN`, while giving loaded runners headroom.
+    let bounded = Duration::from_secs(20);
     // A cold `system df` took 23.5 s on the Windows machine, and a compiled call's deadline is 25 s.
-    let seeded = fixture::seed_with(&host_fixture(), |plugin| {
-        plugin.with_disk_wait(Duration::from_millis(20))
-    });
-    seeded.runtime.set_disk_delay(Some(Duration::from_secs(2)));
+    let seeded = fixture::seed_with(&host_fixture(), |plugin| plugin.with_disk_wait(wait));
+    // Hold both parts of the probe rather than sleeping a fixed duration, so runner load cannot
+    // look like a wait on the probe while a real wait on the probe fails at `bounded` (#5181).
+    seeded.runtime.hold_disk_usage();
+    seeded.runtime.hold_disk();
+    let _release = ReleaseDisk(Arc::clone(&seeded.runtime));
     // 381 of the fixture's 400 GB, which leaves less than its 20 GB minimum.
     seeded
         .runtime
         .hold_volume("loam-os-m-old-build", "m-old", 381_000_000_000);
     let started = Instant::now();
-    let result = call(
-        &seeded.host,
-        "machine-create",
-        json!({ "repository": "example-repo", "for": "fix/a" }),
+    let result = tokio::time::timeout(
+        bounded,
+        call(
+            &seeded.host,
+            "machine-create",
+            json!({ "repository": "example-repo", "for": "fix/a" }),
+        ),
     )
-    .await;
+    .await
+    .expect("machine-create did not return within the bounded wait while the disk probe was held");
     assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "the create waited {:?} for the measure",
-        started.elapsed()
+        started.elapsed() >= wait,
+        "machine-create returned after {:?}, before its {:?} disk wait",
+        started.elapsed(),
+        wait
+    );
+    assert_eq!(
+        seeded.runtime.usage_completed(),
+        0,
+        "whole-disk probe finished before release"
+    );
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_held_disk_usage(bounded)
+        })
+        .await
+        .unwrap(),
+        "whole-disk probe never reached the hold barrier"
     );
     // Made without the disk check, and it says so.
     assert!(result.success, "{result:?}");
     let warnings = serde_json::to_value(&result.warnings).unwrap().to_string();
     assert!(warnings.contains("DISK_UNMEASURED"), "{warnings}");
 
-    // The measure went on, and the next call uses it, even while a newer one is in flight.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    // The measure went on, and once its whole-disk part publishes, the next call uses it even
+    // while the labelled part is still blocked in flight.
+    seeded.runtime.release_disk_usage();
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_held_disk(bounded)
+        })
+        .await
+        .unwrap(),
+        "labelled disk probe never reached the hold barrier"
+    );
     let started = Instant::now();
-    let error = refused(
-        &seeded.host,
-        "machine-create",
-        json!({ "repository": "example-repo", "for": "fix/b" }),
+    let error = tokio::time::timeout(
+        bounded,
+        refused(
+            &seeded.host,
+            "machine-create",
+            json!({ "repository": "example-repo", "for": "fix/b" }),
+        ),
     )
-    .await;
-    assert!(started.elapsed() < Duration::from_millis(1500));
+    .await
+    .expect("second machine-create did not return within the bounded wait while the labelled probe was held");
+    assert!(
+        started.elapsed() >= wait,
+        "second machine-create returned after {:?}, before its {:?} disk wait",
+        started.elapsed(),
+        wait
+    );
+    assert_eq!(
+        seeded.runtime.disk_completed(),
+        0,
+        "labelled disk probe finished before release"
+    );
     assert_eq!(error.code, "HOST_FULL");
     let details = details(&error);
     assert_eq!(details["reason"], "disk");
     assert_eq!(details["measureStale"], true, "{details}");
 
     // A repeat is answered without a measure, and a destroy never takes one: once the first
-    // measure has ended in full (its two parts take 2 s each), so the destroy could start one.
-    tokio::time::sleep(Duration::from_millis(2000)).await;
+    // measure has ended in full, so the destroy could start one if it asked.
+    seeded.runtime.release_disk();
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_disk_completed(1, bounded)
+        })
+        .await
+        .unwrap(),
+        "labelled disk probe did not finish after release"
+    );
+    // `FakeRuntime::disk` increments `disk_completed` just before returning, and `DiskGauge::start`
+    // clears `measuring` immediately afterward under an uncontended mutex (no I/O); allow a brief
+    // settle window without adding a test-only hook to `src/disk.rs`.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let calls = (seeded.runtime.disk_calls(), seeded.runtime.usage_calls());
+    assert_eq!(calls, (1, 1));
     let again = create(&seeded.host, "fix/a").await;
     assert_eq!(again["created"], false);
     let id = again["machine"]["id"].clone();

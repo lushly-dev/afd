@@ -165,9 +165,12 @@ struct RuntimeState {
     specs: Vec<ContainerSpec>,
     disk_delay: Option<Duration>,
     /// Whether each measure of what carries the host's label waits, after its delay, until
-    /// [`FakeRuntime::release_disk`].
+    /// [`FakeRuntime::release_disk`], how many are held now, how many were asked for, and how many
+    /// have finished.
     hold_disk: bool,
+    held_disk: usize,
     disk_calls: usize,
+    disk_completed: usize,
     removal_error: Option<String>,
     stop_error: Option<String>,
     /// Whether the next stop from outside finds the runtime gone: it stops answering then.
@@ -243,8 +246,13 @@ struct RuntimeState {
     texts: BTreeMap<(String, String), String>,
     /// How many trims have finished.
     trims: usize,
-    /// How many disk-usage measures were asked for.
+    /// Whether each whole-disk measure (`disk_usage`) waits, after its delay, until
+    /// [`FakeRuntime::release_disk_usage`], how many are held now, how many were asked for, and
+    /// how many have finished.
+    hold_disk_usage: bool,
+    held_disk_usage: usize,
     usage_calls: usize,
+    usage_completed: usize,
     /// Whether every disk-usage measure fails.
     usage_error: Option<String>,
     /// Whether trims wait until released, how many single-trim permits are queued, how many trims
@@ -974,6 +982,58 @@ impl FakeRuntime {
     pub(crate) fn release_disk(&self) {
         locked(&self.state).hold_disk = false;
         self.wake.notify_all();
+    }
+
+    /// Wait at most `within` until a labelled disk measure is held.
+    pub(crate) fn wait_for_held_disk(&self, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| state.held_disk == 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.held_disk > 0
+    }
+
+    /// Wait at most `within` until at least `count` labelled disk measures have finished.
+    pub(crate) fn wait_for_disk_completed(&self, count: usize, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| state.disk_completed < count)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.disk_completed >= count
+    }
+
+    /// How many labelled disk measures have finished.
+    pub(crate) fn disk_completed(&self) -> usize {
+        locked(&self.state).disk_completed
+    }
+
+    /// Hold every whole-disk measure (`disk_usage`) until [`Self::release_disk_usage`], so a test
+    /// can prove a call returns while the probe is still blocked regardless of runner load (#5181).
+    pub(crate) fn hold_disk_usage(&self) {
+        locked(&self.state).hold_disk_usage = true;
+    }
+
+    /// Let held whole-disk measures, and every later one, answer.
+    pub(crate) fn release_disk_usage(&self) {
+        locked(&self.state).hold_disk_usage = false;
+        self.wake.notify_all();
+    }
+
+    /// Wait at most `within` until a whole-disk measure is held.
+    pub(crate) fn wait_for_held_disk_usage(&self, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| state.held_disk_usage == 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.held_disk_usage > 0
+    }
+
+    /// How many whole-disk measures have finished.
+    pub(crate) fn usage_completed(&self) -> usize {
+        locked(&self.state).usage_completed
     }
 
     /// Hold every checkout command until [`Self::release_checkouts`] and optionally override its exit.
@@ -2030,7 +2090,19 @@ impl Runtime for FakeRuntime {
         if let Some(delay) = delay {
             std::thread::sleep(delay);
         }
-        let state = self.reach()?;
+        let mut state = self.reach()?;
+        if state.hold_disk_usage {
+            state.held_disk_usage += 1;
+            self.wake.notify_all();
+            while state.hold_disk_usage {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            state.held_disk_usage -= 1;
+            self.wake.notify_all();
+        }
         if let Some(message) = &state.usage_error {
             return Err(RuntimeError::new(message.clone()));
         }
@@ -2053,13 +2125,17 @@ impl Runtime for FakeRuntime {
             }
         };
         let machine_error = machine.and(state.machine_disk_error.clone());
-        Ok(DiskUsage {
+        let usage = DiskUsage {
             used_bytes: used,
             available_bytes: state.disk_size.map(|size| size.saturating_sub(used)),
             machine_bytes: machine_bytes.filter(|_| machine_error.is_none()),
             machine_error,
             unmeasured: state.unmeasured_disk.clone(),
-        })
+        };
+        state.usage_completed += 1;
+        drop(state);
+        self.wake.notify_all();
+        Ok(usage)
     }
 
     /// Holds while [`Self::hold_trims`] is set, then counts the trim as done.
@@ -2154,14 +2230,20 @@ impl Runtime for FakeRuntime {
             std::thread::sleep(delay);
         }
         let mut state = self.reach()?;
-        while state.hold_disk {
-            state = self
-                .wake
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.hold_disk {
+            state.held_disk += 1;
+            self.wake.notify_all();
+            while state.hold_disk {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            state.held_disk -= 1;
+            self.wake.notify_all();
         }
         let size = |name: &String| state.sizes.get(name).copied().unwrap_or(0);
-        Ok(Disk {
+        let disk = Disk {
             volumes: state
                 .volumes
                 .keys()
@@ -2172,7 +2254,11 @@ impl Runtime for FakeRuntime {
                 .keys()
                 .map(|name| (name.clone(), size(name)))
                 .collect(),
-        })
+        };
+        state.disk_completed += 1;
+        drop(state);
+        self.wake.notify_all();
+        Ok(disk)
     }
 
     fn supports_checkpoints(&self) -> bool {
