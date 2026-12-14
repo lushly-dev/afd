@@ -741,6 +741,12 @@ class _CommandRegistryImpl:
         *,
         output_budget: Any = None,
     ) -> CommandResult[Any]:
+        """Execute a command through the core executor alone.
+
+        .. deprecated::
+            Skips the server engine's steps; see :func:`create_command_registry`.
+            Use ``afd.direct.create_direct_registry`` or ``create_server``.
+        """
         result: CommandResult[Any] = await execute_command(
             name,
             input,
@@ -755,6 +761,12 @@ class _CommandRegistryImpl:
         request: Any,
         context: CommandContext | None = None,
     ) -> BatchResult[Any]:
+        """Execute a batch through this registry's ``execute``.
+
+        .. deprecated::
+            Skips the server engine's steps; see :func:`create_command_registry`.
+            Use ``create_server`` and its ``execute_batch``.
+        """
         return await _execute_core_batch(
             request,
             self.execute,
@@ -773,6 +785,12 @@ class _CommandRegistryImpl:
         options: StreamOptions | None = None,
         context: CommandContext | None = None,
     ) -> AsyncGenerator[StreamChunk, None]:
+        """Stream a command's result through this registry's ``execute``.
+
+        .. deprecated::
+            Skips the server engine's steps; see :func:`create_command_registry`.
+            Use ``create_server`` and its ``execute_stream``.
+        """
         timeout = options.timeout if options is not None else None
         return _execute_core_stream(
             name,
@@ -800,9 +818,18 @@ def create_command_registry(
 ) -> CommandRegistry:
     """Create a new command registry.
 
-    ``execute``, ``execute_batch`` and ``execute_stream`` share one execution
-    path through the core executors, matching TypeScript's
-    ``createCommandRegistry``.
+    .. deprecated::
+        Executing through this registry is deprecated: its ``execute``,
+        ``execute_batch`` and ``execute_stream`` skip the server engine's input
+        validation callbacks, approval admission, context fields, hidden-command
+        checks and result metadata, so a call can pass here and fail in
+        production. Run commands with ``afd.direct.create_direct_registry``
+        (``afd/direct_agent_registry.py``), or ``create_server`` and its
+        ``execute``; in tests, the ``afd.testing`` ``isolated_registry`` fixture
+        or ``create_server_test_registry``. Registering and looking up commands is not
+        deprecated. The options only these methods read (every option except
+        ``allow_task_input``) are deprecated with them. Behaviour is unchanged,
+        as with TypeScript's ``createCommandRegistry`` (#1747).
 
     Args:
         options: Optional :class:`CommandRegistryOptions`. Keyword arguments

@@ -127,6 +127,7 @@ from afd.testing.scenarios import (
     scenario_coverage,
     validate_scenario,
 )
+from afd.testing.server_test_registry import ServerTestRegistry, create_server_test_registry
 
 # Surface Validation
 from afd.testing.surface import (
@@ -169,6 +170,9 @@ __all__ = [
     "command_context",
     "mock_server",
     "isolated_registry",
+    # Server-engine test registry
+    "ServerTestRegistry",
+    "create_server_test_registry",
     # Scenarios
     "Scenario",
     "Step",

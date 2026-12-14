@@ -408,6 +408,9 @@ class TestBuiltInRoutedTools:
         )
         assert detail.data[0]["errors"] == ["NOT_FOUND"]
         assert not {"tags", "errors"} & detail.data[1].keys()
+        # Input that is not an object is refused, not raised (#4427).
+        refused = execute_detail([declared], {"todo-get"}, ["todo-get"])  # type: ignore[arg-type]
+        assert refused.error is not None and refused.error.code == "VALIDATION_ERROR"
 
 
 class TestContextScoping:

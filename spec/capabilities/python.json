@@ -128,9 +128,9 @@
 		},
 		"single.app-calls": {
 			"status": "yes",
-			"note": "(`ExposeOptions.apps`, `create_command_registry(call_grant=...)` and `create_server(..., call_grant=...)`)",
+			"note": "(`ExposeOptions.apps` and `create_server(..., call_grant=...)`; core's `create_command_registry(call_grant=...)` is deprecated)",
 			"views": {
-				"app-calls": "(`ExposeOptions.apps`, `create_command_registry(call_grant=...)` and `create_server(..., call_grant=...)`)"
+				"app-calls": "(`ExposeOptions.apps` and `create_server(..., call_grant=...)`; core's `create_command_registry(call_grant=...)` is deprecated)"
 			},
 			"evidence": [
 				"python/src/afd/core/commands.py",

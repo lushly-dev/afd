@@ -32,7 +32,7 @@ class DirectCommandRegistry:
         if interface == "apps":
             raise ValueError(
                 "create_direct_registry cannot use interface='apps'; pass call_grant to "
-                "create_command_registry or create_server instead"
+                "create_server instead"
             )
         self._server = server
         self._interface = interface

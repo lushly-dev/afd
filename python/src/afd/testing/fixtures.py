@@ -14,9 +14,9 @@ Example:
     ...     assert_success(result)
 """
 
+import dataclasses
 import inspect
-import logging
-from collections.abc import AsyncGenerator, Callable, Generator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, TypeVar
 
@@ -34,26 +34,19 @@ from afd.core import (
     CommandMiddleware,
     CommandRegistry,
     CommandResult,
-    ContextDefaults,
-    ExecutorOptions,
     ExposeOptions,
     RandomSource,
     StreamChunk,
-    StreamExecutorOptions,
     StreamOptions,
-    create_command_registry,
-    execute_batch,
-    execute_stream,
     system_clock,
     system_random,
 )
+from afd.core.batch import BatchRequest
 from afd.core.command_execution import resolve_batch_limit
 from afd.core.commands import declared_secret
 from afd.core.dispatch_id import ENGINE_ENTRY, owned_entry
-from afd.core.single_executor import CommandExecutionConfig, execute_command
+from afd.testing.server_test_registry import ServerTestRegistry, create_server_test_registry
 from afd.transports import MockTransport
-
-_testing_logger = logging.getLogger("afd.testing")
 
 T = TypeVar("T")
 
@@ -107,11 +100,13 @@ def mock_server():
 
 
 @pytest.fixture
-def isolated_registry():
+def isolated_registry() -> ServerTestRegistry:
     """Create an isolated command registry for testing.
 
-    This fixture creates a fresh registry that won't interfere
-    with other tests or the global registry.
+    This fixture creates a fresh registry that won't interfere with other
+    tests. Its ``execute``, ``execute_batch`` and ``execute_stream`` run the
+    server engine (``create_server``): input validation, middleware, approval
+    admission, context fields and result metadata, as in production (#4427).
 
     Example:
         >>> def test_registry(isolated_registry):
@@ -119,9 +114,37 @@ def isolated_registry():
         ...     assert isolated_registry.has("my-command")
 
     Returns:
-        A fresh CommandRegistry instance.
+        A fresh :class:`afd.testing.ServerTestRegistry`.
     """
-    return create_command_registry()
+    return create_server_test_registry()
+
+
+def _with_default_inputs(request: Any) -> Any:
+    """``request`` with ``{}`` for each batch item that omits its input, as a mock call sends."""
+    if isinstance(request, BatchRequest):
+        commands = [
+            item.model_copy(update={"input": {}}) if item.input is None else item
+            for item in request.commands
+        ]
+        return request.model_copy(update={"commands": commands})
+    if isinstance(request, Mapping) and isinstance(request.get("commands"), list):
+        items = [
+            {**item, "input": {}}
+            if isinstance(item, Mapping) and item.get("input") is None
+            else item
+            for item in request["commands"]
+        ]
+        return {**request, "commands": items}
+    return request
+
+
+def _decorated_definition(func: Callable[..., Any]) -> CommandDefinition | None:
+    """The definition a ``define_command`` function declares, or ``None`` for a plain function."""
+    if getattr(func, "__afd_command__", None) is None:
+        return None
+    from afd.server.decorators import command_to_definition
+
+    return command_to_definition(func)
 
 
 def _context_passing_mode(func: Callable[..., Any]) -> str:
@@ -160,12 +183,14 @@ def _context_passing_mode(func: Callable[..., Any]) -> str:
 
 
 class MockServer:
-    """Mock server for testing commands, backed by the shared core executor.
+    """Mock server for testing commands, backed by the server engine.
 
-    Registers handlers into an in-memory definition table and executes single
-    commands, batches and streams through the shared core executors so
-    exposure, allow, cancellation, deadlines, middleware and error redaction
-    match production registries.
+    Registers handlers on an in-process server (``create_server``) and executes
+    single commands, batches and streams through its engine, so validation,
+    exposure, allow, approval admission, context fields, cancellation,
+    deadlines, middleware, error redaction and result metadata match
+    production (#4427), as TypeScript's ``MockServer`` runs
+    ``createDirectRegistry``.
 
     Example:
         >>> server = MockServer()
@@ -193,20 +218,21 @@ class MockServer:
         self._commands: dict[str, Callable[..., Any]] = {}
         self._definitions: dict[str, CommandDefinition] = {}
         self._transport = MockTransport()
-        self._dev_mode = dev_mode
-        self._middleware: list[CommandMiddleware] = list(middleware or [])
-        self._context_defaults = ContextDefaults(
-            clock=clock,
-            random=random,
-            actor=Actor(kind="test"),
-        )
-        self._call_grant = call_grant
-        self._max_batch_size = resolve_batch_limit(
-            max_batch_size, DEFAULT_MAX_BATCH_SIZE, "max_batch_size"
-        )
-        self._max_batch_parallelism = resolve_batch_limit(
-            max_batch_parallelism, DEFAULT_MAX_BATCH_PARALLELISM, "max_batch_parallelism"
-        )
+        self._server_options: dict[str, Any] = {
+            "middleware": list(middleware or []),
+            "dev_mode": dev_mode,
+            "clock": clock,
+            "random": random,
+            "actor": Actor(kind="test"),
+            "call_grant": call_grant,
+            "max_batch_size": resolve_batch_limit(
+                max_batch_size, DEFAULT_MAX_BATCH_SIZE, "max_batch_size"
+            ),
+            "max_batch_parallelism": resolve_batch_limit(
+                max_batch_parallelism, DEFAULT_MAX_BATCH_PARALLELISM, "max_batch_parallelism"
+            ),
+        }
+        self._registry = create_server_test_registry(**self._server_options)
 
     def command(
         self,
@@ -223,8 +249,10 @@ class MockServer:
         Args:
             name: Command name (e.g., "user-create").
             description: Optional description for the mock command.
-            expose: Optional exposure options (defaults to MCP + agent + palette).
-            input_schema: Optional JSON Schema validated before middleware/handler.
+            expose: Optional exposure options. A plain function defaults to MCP + agent +
+                palette; a ``define_command`` function keeps the exposure it declares.
+            input_schema: Optional JSON Schema validated before middleware/handler, for a
+                plain function; a ``define_command`` function is validated by its own schema.
             contexts: Optional context names that scope this command.
             secret: Whether the command takes or returns a secret (also read from a
                 ``define_command`` decoration): a journal records it only with ``redact``.
@@ -242,7 +270,6 @@ class MockServer:
             from afd.core.commands import is_mcp_exposed
 
             declared = declared_secret(name, func, secret)
-            self._commands[name] = func
             ctx_mode = _context_passing_mode(func)
 
             async def adapted(
@@ -273,7 +300,31 @@ class MockServer:
                 contexts=list(contexts or []),
                 secret=declared,
             )
+            decorated = _decorated_definition(func)
+            if decorated is not None:
+                # A define_command function is registered as itself, as on a server: the engine
+                # validates its input with its own schema and enforces what it declares
+                # (approval, scopes, exposure, version, task, ...). The mock's arguments
+                # override the name, description, exposure and contexts when given.
+                definition = dataclasses.replace(
+                    decorated,
+                    name=name,
+                    description=description or decorated.description,
+                    expose=expose if expose is not None else decorated.expose,
+                    contexts=list(contexts) if contexts is not None else decorated.contexts,
+                    secret=declared,
+                )
+            if name in self._definitions:
+                # The engine refuses a second registration; a mock replaces the command. Build
+                # the new registry first, so a refused definition leaves the mock as it was.
+                definitions = {**self._definitions, name: definition}
+                self._registry = create_server_test_registry(
+                    definitions.values(), **self._server_options
+                )
+            else:
+                self._registry.register(definition)
             self._definitions[name] = definition
+            self._commands[name] = func
 
             # Register with the mock MCP transport only when exposed to MCP.
             if is_mcp_exposed(definition):
@@ -284,6 +335,9 @@ class MockServer:
                     )
 
                 self._transport.register_tool(name, wrapper, description=f"Mock: {name}")
+            else:
+                # A replacement that is not exposed to MCP takes the old listing away too.
+                self._transport._tools.pop(name, None)
 
             return func
 
@@ -297,23 +351,12 @@ class MockServer:
         *,
         output_budget: Any = None,
     ) -> CommandResult[Any]:
-        """Execute a registered command through the shared core executor."""
-        config = CommandExecutionConfig(
-            lookup=self._definitions.get,
-            list_commands=lambda: list(self._definitions.values()),
-            middleware=self._middleware,
-            dev_mode=self._dev_mode,
-            call_grant=self._call_grant,
-            context_defaults=self._context_defaults,
-            logger=_testing_logger,
-            suggest_tools=False,
-            stamp_metadata=False,
-        )
-        return await execute_command(
+        """Execute a registered command through the server engine."""
+        # An omitted input is {}, as a mock call has always sent its handler.
+        return await self._registry.execute(
             name,
-            input,
-            context,
-            config=config,
+            {} if input is None else input,
+            self._with_test_actor(context),
             output_budget=output_budget,
         )
 
@@ -322,16 +365,9 @@ class MockServer:
         request: Any,
         context: CommandContext | None = None,
     ) -> BatchResult[Any]:
-        """Execute a batch of commands through this mock server's ``execute``."""
-        return await execute_batch(
-            request,
-            self.execute,
-            context,
-            ExecutorOptions(
-                dev_mode=self._dev_mode,
-                max_batch_size=self._max_batch_size,
-                max_batch_parallelism=self._max_batch_parallelism,
-            ),
+        """Execute a batch of commands through the server engine."""
+        return await self._registry.execute_batch(
+            _with_default_inputs(request), self._with_test_actor(context)
         )
 
     def execute_stream(
@@ -341,15 +377,23 @@ class MockServer:
         options: StreamOptions | None = None,
         context: CommandContext | None = None,
     ) -> AsyncGenerator[StreamChunk, None]:
-        """Execute a command through this mock server's ``execute`` and stream its result."""
-        timeout = options.timeout if options is not None else None
-        return execute_stream(
-            name,
-            input,
-            self.execute,
-            context,
-            StreamExecutorOptions(dev_mode=self._dev_mode, timeout=timeout),
+        """Execute a command through the server engine and stream its result."""
+        return self._registry.execute_stream(
+            name, {} if input is None else input, options, self._with_test_actor(context)
         )
+
+    def _with_test_actor(self, context: CommandContext | None) -> CommandContext:
+        """``context`` with ``Actor(kind="test")`` when it names no actor.
+
+        The server engine leaves a trusted in-process call's actor unset; a mock call has always
+        run as the test actor. A context without an actor is copied (``dataclasses.replace``), so
+        the handler sees the copy, without attributes set on the original outside its fields.
+        """
+        if context is None:
+            return CommandContext(actor=Actor(kind="test"))
+        if context.actor is None:
+            return dataclasses.replace(context, actor=Actor(kind="test"))
+        return context
 
     @property
     def transport(self) -> MockTransport:
