@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use umbel_store::state::{Admission, LimitStore, StateError, StateResult};
 
-use super::{check_blocking, map_sql_state, state_failed};
+use super::{check_blocking, map_sql_state, open_patiently, state_failed};
 use crate::files::{ensure_dir_private, ensure_file_private};
 
 const STORE: &str = "limits";
@@ -35,6 +35,16 @@ impl SqliteLimits {
     pub fn open(path: &Path, lock_timeout_ms: u64) -> StateResult<Self> {
         check_blocking(STORE)?;
         let _move_guard = super::acquire_sqlite_write_guard(path, STORE)?;
+        let connection = open_patiently(STORE, lock_timeout_ms, || {
+            Self::open_connection(path, lock_timeout_ms)
+        })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            connection: Mutex::new(connection),
+        })
+    }
+
+    fn open_connection(path: &Path, lock_timeout_ms: u64) -> StateResult<Connection> {
         if let Some(dir) = path.parent() {
             ensure_dir_private(dir).map_err(|e| state_failed(STORE, e))?;
         }
@@ -102,10 +112,7 @@ impl SqliteLimits {
         connection
             .execute("DELETE FROM bytes WHERE expires_ms <= ?1", params![now])
             .map_err(|e| map_sql_state(STORE, &e))?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            connection: Mutex::new(connection),
-        })
+        Ok(connection)
     }
 
     fn decide(

@@ -85,13 +85,10 @@ impl LazyLimits {
         );
         let store: Arc<dyn LimitStore> = match &self.preset {
             Some(preset) => Arc::clone(preset),
-            None => Arc::new(
-                SqliteLimits::open(
-                    &self.workspace.layout().limits_store(),
-                    self.workspace.config().store.lock_timeout_ms,
-                )
-                .map_err(|error| failed(&error))?,
-            ),
+            None => Arc::new(SqliteLimits::open_shared(
+                &self.workspace.layout().limits_store(),
+                self.workspace.config().store.lock_timeout_ms,
+            )?),
         };
         *opened = Some((Arc::clone(&store), Arc::clone(&key)));
         Ok((store, key))

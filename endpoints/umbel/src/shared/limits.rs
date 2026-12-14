@@ -103,10 +103,22 @@ pub(crate) struct SqliteLimits {
 
 impl SqliteLimits {
     pub(crate) fn open(path: &Path, lock_timeout_ms: u64) -> Result<Self, WorkspaceError> {
+        Self::open_state(path, lock_timeout_ms)
+            .map_err(|error| WorkspaceError::unwritable(path, error))
+    }
+
+    pub(crate) fn open_shared(path: &Path, lock_timeout_ms: u64) -> Result<Self, SharedError> {
+        Self::open_state(path, lock_timeout_ms)
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+
+    fn open_state(
+        path: &Path,
+        lock_timeout_ms: u64,
+    ) -> Result<Self, umbel_store::state::StateError> {
         let inner = crate::store::run_off_runtime(|| {
             umbel_store_embedded::state::SqliteLimits::open(path, lock_timeout_ms)
-        })
-        .map_err(|error| WorkspaceError::unwritable(path, error))?;
+        })?;
         Ok(Self { inner })
     }
 }
@@ -452,7 +464,12 @@ mod tests {
             quick.hit("a", 1, MINUTE, 0).unwrap_err(),
             SharedError::Timeout { store: "limits" }
         );
+        assert_eq!(
+            SqliteLimits::open_shared(&path, 50).unwrap_err(),
+            SharedError::Timeout { store: "limits" }
+        );
         holder.execute_batch("ROLLBACK").unwrap();
+        assert!(SqliteLimits::open_shared(&path, 50).is_ok());
         assert_eq!(quick.hit("a", 1, MINUTE, 0).unwrap(), Admission::Allowed);
     }
 
