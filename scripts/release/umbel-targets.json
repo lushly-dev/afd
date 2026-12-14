@@ -64,7 +64,7 @@
 		},
 		{
 			"target": "x86_64-pc-windows-msvc",
-			"enabled": false,
+			"enabled": true,
 			"runner": "windows-2025",
 			"smokeRunners": ["windows-2025"],
 			"archiveFormat": "zip",
@@ -73,7 +73,7 @@
 			"cargoTargets": ["x86_64-pc-windows-msvc"],
 			"features": [],
 			"ociPlatform": null,
-			"notes": "Built without store-postgres (D263); enabled once phase 7 section 3.4 (#4918) holds"
+			"notes": "Windows ZIP without store-postgres (D263). Windows readiness is covered by #4918."
 		}
 	]
 }

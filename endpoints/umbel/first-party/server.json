@@ -3,7 +3,7 @@
 	"name": "io.github.lushly-dev/umbel",
 	"title": "AFD Umbel",
 	"description": "AFD Umbel first-party binary with the seven first-party plugins compiled in",
-	"version": "0.1.0-preview.0",
+	"version": "0.1.0-preview.1",
 	"repository": {
 		"url": "https://github.com/lushly-dev/afd",
 		"source": "github",
@@ -12,7 +12,7 @@
 	"packages": [
 		{
 			"registryType": "oci",
-			"identifier": "ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0",
+			"identifier": "ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.1",
 			"runtimeHint": "docker",
 			"transport": {
 				"type": "stdio"

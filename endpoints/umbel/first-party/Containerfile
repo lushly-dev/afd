@@ -13,14 +13,14 @@
 # Example build (from a context holding `umbel-first-party` and `LICENSE`):
 #   docker build --platform linux/amd64 \
 #     -f endpoints/umbel/first-party/Containerfile \
-#     --build-arg UMBEL_VERSION=0.1.0-preview.0 \
+#     --build-arg UMBEL_VERSION=0.1.0-preview.1 \
 #     --build-arg UMBEL_REVISION="$(git rev-parse HEAD)" \
-#     -t ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0 \
+#     -t ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.1 \
 #     "$STAGED_CONTEXT"
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
-ARG UMBEL_VERSION=0.1.0-preview.0
+ARG UMBEL_VERSION=0.1.0-preview.1
 ARG UMBEL_REVISION=unknown
 
 # Install system CA certificates for HTTPS calls to OIDC issuers and JWKS endpoints, and create a
