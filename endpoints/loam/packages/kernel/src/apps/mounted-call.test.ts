@@ -9,6 +9,7 @@ import { createKernelLimits } from '../limits.js';
 import { CALL_BURST } from './call-rate.js';
 import type { CatalogCommandV1 } from './mounted.js';
 import { createViewCaller, fileArgumentsOf, takeFiles } from './mounted-call.js';
+import { VIEW_TASK } from './mounted-view-task.js';
 
 const PNG = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0));
 const JPEG = btoa(String.fromCharCode(0xff, 0xd8, 0xff));
@@ -121,6 +122,7 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 			caller: 'plain',
 			surface: 'view',
 			scope,
+			[VIEW_TASK]: 'plain',
 		});
 		data = { ...data, structuredContent: { id: 'img_1' } };
 		expect(await call({ name: 'say' }, scope)).toEqual({ ...data, isError: false });

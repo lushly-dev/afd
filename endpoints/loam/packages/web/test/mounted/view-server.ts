@@ -98,6 +98,8 @@ export interface ViewServer {
 	pictures: Map<string, { title?: string | undefined; name: string; bytes: Uint8Array }>;
 	/** Add a picture outside Loam and announce `notifications/resources/updated` for `uri` (#4861 Step 2a). */
 	externalAddPicture(title: string, uri?: string): string;
+	/** How many times its render ran, which a second run of one call would show (#4944). */
+	renders(): number;
 	/** Count of active `subscriptions/listen` requests observed by the server. */
 	activeSubscriptions(): number;
 	close(): Promise<void>;
@@ -105,8 +107,13 @@ export interface ViewServer {
 
 export async function startViewServer(
 	prefix: string,
-	options: { formAction?: string } = {}
+	options: {
+		formAction?: string;
+		/** How long its render takes; past the 60 s a mounted call is given, a view gets it as a task (#4944). */
+		renderMs?: number;
+	} = {}
 ): Promise<ViewServer> {
+	let renders = 0;
 	const reads: string[] = [];
 	const pictures: ViewServer['pictures'] = new Map();
 	let openListenStreams = 0;
@@ -163,8 +170,32 @@ export async function startViewServer(
 					return success({ id, bytes: bytes.length });
 				},
 			}),
+			defineCommand({
+				name: `${prefix}-picture-render`,
+				description: 'Render a picture, which takes as long as a slow image model, and keep it',
+				mutation: true,
+				task: 'optional',
+				expose: { mcp: true, palette: true, agent: true },
+				input: z.object({ title: z.string().max(200) }),
+				async handler({ title }) {
+					renders += 1;
+					await new Promise((resolve) => setTimeout(resolve, options.renderMs ?? 0));
+					const id = `pic${pictures.size + 1}`;
+					pictures.set(id, { title, name: `${id}.png`, bytes: IMAGE });
+					images[`${prefix}://images/${id}`] = IMAGE;
+					return success({ id });
+				},
+			}),
 		] as never,
 		host: '127.0.0.1',
+		// MCP Tasks over plain HTTP need each caller named: the relay is this fixture's one caller.
+		createContext: () => ({ actor: { kind: 'service', id: 'loam-relay' } }),
+		taskOptions: {
+			maxRunMs: 600_000,
+			ttlMs: 600_000,
+			pollIntervalMs: 1_000,
+			callersIdentifiedByHook: true,
+		},
 		// An 8 MiB picture as base64, with room for its call: the default is 1 MiB.
 		maxBodyBytes: 12 * 1024 * 1024,
 		toolStrategy: 'hybrid',
@@ -250,6 +281,7 @@ export async function startViewServer(
 		url: `http://127.0.0.1:${port}/mcp`,
 		reads,
 		pictures,
+		renders: () => renders,
 		externalAddPicture(title: string, uri = `${prefix}://state/workspace`): string {
 			const id = `ext${pictures.size + 1}`;
 			pictures.set(id, { title, name: `${id}.png`, bytes: IMAGE });

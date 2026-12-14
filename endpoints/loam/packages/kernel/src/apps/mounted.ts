@@ -66,6 +66,7 @@ import {
 	MODERN_MCP_VERSION,
 	validTaskStateOf,
 } from './mounted-tasks.js';
+import * as viewTasks from './mounted-view-task.js';
 import type { AppRecord } from './operations.js';
 import {
 	discoverMountedViews,
@@ -853,6 +854,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 					unknown
 				>;
 				delete own[RELEASING];
+				delete own[viewTasks.VIEW_TASK];
 				const result = await call(read, narrowed, own as unknown as CommandContext, holder);
 				// Only a kernel code is quoted in the kernel's words (#2137): a code the server answered is its choice, so it
 				// is named only as the server's refusal.
@@ -941,6 +943,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		if (!pinned.ok) return pinned.result;
 		// A view's files, which the input, the gates and the journal hold no bytes of (9.3's amendment for #4860).
 		const sentInput = withFiles(pinned.input, context);
+		const viewTask =
+			viewTasks.isOwnViewCall(context, instance) && tasks.taskInfo(command.name).eligible;
 		const deadline = AbortSignal.timeout(MOUNTED_CALL_DEADLINE_MS);
 		// A confirmed run's hold ends every call of it at the hold's deadline (7.2).
 		const releasing = (context as unknown as Record<symbol, unknown>)[RELEASING] as
@@ -952,7 +956,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			...(releasing ? [releasing.signal] : []),
 		]);
 		const meta = mountedCallMeta(command, context, relayed, entry.transport);
-		// Whether the transport was handed this call, so a mutation past the deadline may still run (#4944).
+		// Whether the transport was handed this call; a view's own task is, once it is past the hold (#4944).
 		let dispatched = false;
 		const send = (extra?: Record<string, unknown>): Promise<McpToolCallResult> => {
 			dispatched = true;
@@ -994,12 +998,23 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		try {
 			let answer: McpToolCallResult;
 			try {
-				// Held by another confirmation (7.2): this call waits for its outcome, within its own deadline, and a hold
-				// claimed while it runs waits for it to end.
+				// Held by another confirmation (7.2): waits for its outcome, within its deadline; a later hold waits for it.
 				leave = await held.enter(context, signal, holder);
-				answer = await send();
+				dispatched = viewTask;
+				answer = viewTask
+					? await viewTasks.awaitViewTask(
+							() => (record.state === 'failed' || disposed ? undefined : transport),
+							command,
+							sentInput,
+							meta,
+							viewTasks.waitSignal(context.signal, releasing?.signal),
+							raced,
+							host.clock,
+							() => leave()
+						)
+					: await send();
 			} catch (cause) {
-				return failed(cause);
+				return cause instanceof viewTasks.ViewTaskEnded ? cause.result : failed(cause);
 			}
 			// The token, from the answer alone: the result below has none, and nothing keeps the answer.
 			const token = takeToken(resultBody(answer));
