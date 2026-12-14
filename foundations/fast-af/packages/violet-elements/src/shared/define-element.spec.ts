@@ -10,9 +10,19 @@ const { defineVioletButton } = await import("../button/violet-button.define");
 const { VioletOption } = await import("../option/violet-option");
 const { VioletSelect } = await import("../select/violet-select");
 const { defineVioletSelect } = await import("../select/violet-select.define");
+const { VioletRadio } = await import("../radio/violet-radio");
+const { defineVioletRadioGroup } = await import("../radio-group/violet-radio-group.define");
+const { defineVioletTabs } = await import("../tabs/violet-tabs.define");
 const { defineVioletElement } = await import("./define-element");
 
 type Observed = { observedAttributes: string[] };
+
+/** A connected shadow root given `registry`; remove its host when done. */
+function scopedRoot(registry: CustomElementRegistry): ShadowRoot {
+  const host = document.createElement("div");
+  document.body.append(host);
+  return host.attachShadow({ mode: "open", customElementRegistry: registry } as ShadowRootInit);
+}
 
 describe("define modules (#1785)", () => {
   it("register their element globally when imported, with the class itself", () => {
@@ -70,6 +80,70 @@ describe("define modules (#1785)", () => {
     };
     expect(shadow.customElementRegistry ?? shadow.registry).toBe(registry);
     host.remove();
+  });
+
+  it("upgrade a select's owned options from its scoped registry, not the global one (#4280)", async () => {
+    const registry = new CustomElementRegistry();
+    await defineVioletSelect(registry);
+    const root = scopedRoot(registry);
+    // Parsed markup upgrades in tree order, so the select connects and asks for its options while
+    // they are still undefined (#1172).
+    root.innerHTML =
+      '<violet-select><violet-option value="a">Alpha</violet-option>' +
+      '<violet-option value="b" selected>Beta</violet-option></violet-select>';
+
+    const scopedOption = registry.get("violet-option");
+    const select = root.querySelector("violet-select") as InstanceType<typeof VioletSelect>;
+    expect(select.constructor).toBe(registry.get("violet-select"));
+    for (const option of root.querySelectorAll("violet-option")) {
+      expect(option.constructor).toBe(scopedOption);
+    }
+    expect(select.value).toBe("b");
+    expect(select.options.map((option) => option.constructor)).toEqual([
+      scopedOption,
+      scopedOption,
+    ]);
+    root.host.remove();
+  });
+
+  it("upgrade a radio group's radios from its scoped registry (#4280)", async () => {
+    const registry = new CustomElementRegistry();
+    await defineVioletRadioGroup(registry);
+    const root = scopedRoot(registry);
+    root.innerHTML =
+      '<violet-radio-group disabled><violet-radio value="a">A</violet-radio></violet-radio-group>';
+
+    const radio = root.querySelector("violet-radio") as InstanceType<typeof VioletRadio>;
+    expect(radio.constructor).toBe(registry.get("violet-radio"));
+    expect(radio.effectiveDisabled).toBe(true);
+    root.host.remove();
+  });
+
+  it("upgrade a tab list's tabs and panels from its scoped registry (#4280)", async () => {
+    const registry = new CustomElementRegistry();
+    await defineVioletTabs(registry);
+    const root = scopedRoot(registry);
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    window.addEventListener("error", onError);
+    try {
+      root.innerHTML =
+        '<violet-tabs activeid="t2"><violet-tab id="t1">One</violet-tab>' +
+        '<violet-tab id="t2">Two</violet-tab><violet-tab-panel>1</violet-tab-panel>' +
+        "<violet-tab-panel>2</violet-tab-panel></violet-tabs>";
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+
+    expect(errors).toEqual([]);
+    const [first, second] = root.querySelectorAll("violet-tab");
+    expect(second.constructor).toBe(registry.get("violet-tab"));
+    expect(first.getAttribute("aria-selected")).toBe("false");
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    root.host.remove();
   });
 
   it("define an element's dependencies in the registry given, with its extensions", async () => {
