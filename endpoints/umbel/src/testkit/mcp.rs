@@ -181,6 +181,7 @@ pub struct Stdio {
     writer: DuplexStream,
     reader: BufReader<DuplexStream>,
     next_id: u64,
+    server: tokio::task::JoinHandle<()>,
 }
 
 impl Stdio {
@@ -195,7 +196,7 @@ impl Stdio {
         let server = host.mcp_server();
         let (client_writer, server_reader) = tokio::io::duplex(1 << 20);
         let (server_writer, client_reader) = tokio::io::duplex(1 << 20);
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             let Ok(running) = server.serve((server_reader, server_writer)).await else {
                 return;
             };
@@ -205,7 +206,16 @@ impl Stdio {
             writer: client_writer,
             reader: BufReader::new(client_reader),
             next_id: 0,
+            server,
         }
+    }
+
+    /// Close the client pipes and wait for the in-memory stdio server task to exit so its
+    /// `McpServer` (`Arc<CommandRegistry>`) is released deterministically.
+    pub async fn close(self) {
+        drop(self.writer);
+        drop(self.reader);
+        let _ = self.server.await;
     }
 
     /// A 2025 connection: `initialize`, then `notifications/initialized`.

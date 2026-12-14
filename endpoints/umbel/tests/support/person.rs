@@ -687,3 +687,68 @@ pub async fn decide_as_at(
     )
     .await
 }
+
+/// Relative paths under `dir` of open file descriptors held by the current process (Linux).
+#[cfg(target_os = "linux")]
+pub fn open_handles_under(dir: &std::path::Path) -> Vec<String> {
+    let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc/self/fd") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Ok(target) = std::fs::read_link(entry.path()) else {
+            continue;
+        };
+        let raw = target.to_string_lossy();
+        let cleaned = raw.strip_suffix(" (deleted)").unwrap_or(&raw);
+        let cleaned_path = std::path::Path::new(cleaned);
+        if let Ok(rel) = cleaned_path.strip_prefix(&root) {
+            found.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Assert that each SQLite store named in `stores` (relative to `dir`) was created, has no live
+/// WAL or SHM sidecars (removed when the last connection closes cleanly), has no open file
+/// descriptor on Linux, and can be unlinked cleanly (which fails on Windows while a handle is
+/// open).
+pub fn assert_stores_closed(dir: &std::path::Path, stores: &[&str]) {
+    #[cfg(target_os = "linux")]
+    {
+        let open = open_handles_under(dir);
+        for store in stores {
+            let open_for_store: Vec<&String> =
+                open.iter().filter(|path| path.starts_with(store)).collect();
+            assert!(
+                open_for_store.is_empty(),
+                "store {store} still has open file descriptors after Host dropped: {open_for_store:?} (all open under workspace: {open:?})"
+            );
+        }
+    }
+    for store in stores {
+        let path = dir.join(store);
+        assert!(
+            path.exists(),
+            "expected {store} to have been created at {}",
+            path.display()
+        );
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            assert!(
+                !sidecar.exists(),
+                "SQLite sidecar {} remained after Host dropped (connection still open)",
+                sidecar.display()
+            );
+        }
+        std::fs::remove_file(&path).unwrap_or_else(|error| {
+            panic!(
+                "removing {} failed after Host dropped (handle still open?): {error}",
+                path.display()
+            )
+        });
+    }
+}

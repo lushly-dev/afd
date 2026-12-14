@@ -639,9 +639,10 @@ async fn person_service_spend_enforces_decision_deadline_via_consume_before() {
         allow: true,
     });
     let projector = Arc::new(crate::events::Projector::new(Arc::clone(&workspace)));
+    let registry = Arc::new(afd::CommandRegistry::new());
     let service = PersonService {
         workspace: Arc::clone(&workspace),
-        registry: Arc::new(afd::CommandRegistry::new()),
+        registry: Arc::downgrade(&registry),
         store: Arc::new(crate::shared::person::SqlitePerson::new(
             &dir.path().join("state/shared/person.sqlite3"),
             1_000,

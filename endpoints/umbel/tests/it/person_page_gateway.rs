@@ -1197,9 +1197,9 @@ async fn the_page_never_shows_or_keeps_what_it_must_not() {
     )
     .await;
     assert_eq!(approve.status, 403);
-    // Stop both servers and drop the host before scanning (#5062): stopping joins the usage
-    // writer, and Windows refuses to read `usage.sqlite3-shm` while a write locks it (os error
-    // 33). The person service's stores stay open and idle: it and the registry hold each other.
+    // Stop both servers and drop the host before scanning (#5062, #5067): stopping joins the usage
+    // writer and dropping the host closes the person, limits, and nonce stores so Windows sees no
+    // locked WAL `-shm` files (os error 33).
     let Gateway {
         dir,
         host,
@@ -2225,4 +2225,64 @@ async fn umbel_serve_binds_the_pages_own_listener_beside_the_gateways() {
     process.interrupt();
     let (code, _, _) = process.finish();
     assert_eq!(code, Some(0));
+}
+
+#[tokio::test]
+async fn dropping_host_after_shutdown_closes_person_and_limits_stores() {
+    let gw = Gateway::start().await;
+    let prompt = gw.begin(approve_input()).await;
+    let registry = Arc::downgrade(&gw.host.registry());
+
+    // Drop `host` and stop the gateway listener while the standalone `[http.person]` listener is
+    // still running: `PersonPage` must keep `CommandRegistry` alive so previews still render until
+    // the person listener itself stops (#5067).
+    let Gateway {
+        dir,
+        kit,
+        host,
+        served,
+        person,
+        browser,
+        origin,
+        ..
+    } = gw;
+    served.stop().await;
+    drop(host);
+
+    kit.identity_provider()
+        .script_login(ScriptedLogin::user("ada"));
+    let logged = login_at(&kit, &browser, &prompt.path(), &origin).await;
+    assert_eq!(logged.page.status, 200, "{}", logged.page.text);
+    assert!(
+        logged.page.text.contains("value=\"approve\""),
+        "standalone person listener lost preview rendering after Host dropped: {}",
+        logged.page.text
+    );
+    let (login_id, csrf) = logged.form.unwrap();
+    let decided = decide_to(
+        &browser,
+        &prompt.path(),
+        &format!("login={login_id}&csrf={csrf}&decision=approve"),
+        Some(&logged.opened.cookie_header()),
+        Some(&origin),
+    )
+    .await;
+    assert_eq!(decided.status, 200, "{}", decided.text);
+
+    person.stop().await;
+
+    support::person::assert_stores_closed(
+        dir.path(),
+        &[
+            "state/usage/usage.sqlite3",
+            "state/shared/person.sqlite3",
+            "state/shared/limits.sqlite3",
+            "state/shared/nonces.sqlite3",
+        ],
+    );
+    assert_eq!(
+        registry.strong_count(),
+        0,
+        "CommandRegistry leaked after gateway Host and listeners stopped"
+    );
 }
