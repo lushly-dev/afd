@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { actionPinProblems } from './ci/check-workflow-yaml.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import './view-state-package.test.mjs';
 
@@ -553,30 +554,8 @@ test('the packed consumer check runs each prebuilt host on the image that releas
 	assert.deepEqual(hosts('.github/workflows/specimen.yml'), released);
 });
 
-test('workflow and composite actions are pinned to full commit SHAs', () => {
-	const checkFile = (relativePath) => {
-		for (const line of read(relativePath).split('\n')) {
-			const match = line.match(/^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/);
-			if (!match || match[1].startsWith('./')) continue;
-			assert.match(
-				`${match[1]}${match[2]}`,
-				/^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/,
-				`${relativePath}: pin "${match[1]}" to a commit SHA with a "# vX.Y.Z" comment`
-			);
-		}
-	};
-	for (const entry of readdirSync(new URL('../.github/workflows/', import.meta.url))) {
-		if (/\.ya?ml$/.test(entry)) checkFile(`.github/workflows/${entry}`);
-	}
-	for (const dir of readdirSync(new URL('../.github/actions/', import.meta.url), {
-		withFileTypes: true,
-	})) {
-		if (!dir.isDirectory()) continue;
-		for (const candidate of ['action.yml', 'action.yaml']) {
-			const rel = `.github/actions/${dir.name}/${candidate}`;
-			if (existsSync(join(repoRoot, rel))) checkFile(rel);
-		}
-	}
+test('workflow and composite actions are pinned to full commit SHAs and stay aligned', () => {
+	assert.deepEqual(actionPinProblems(repoRoot), []);
 });
 
 test('every non-reusable workflow job declares timeout-minutes, ci.yml disables fail-fast, and scheduled workflows are watched', async () => {

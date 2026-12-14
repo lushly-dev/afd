@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
- * Strict YAML validator for GitHub Actions workflow and composite action files
- * (`.github/workflows/**\/*.{yml,yaml}` and `.github/actions/**\/*.{yml,yaml}`).
+ * Strict YAML validator and external action-pin alignment checker for GitHub Actions workflow
+ * and composite action files (`.github/workflows/**\/*.{yml,yaml}` and
+ * `.github/actions/**\/*.{yml,yaml}`).
+ *
+ * Exports `workflowYamlProblems` (used by `scripts/sync-ci.mjs` and this script's CLI) and
+ * `actionPinProblems` (run from `scripts/repository-contract.test.mjs`, not the CLI).
  *
  * Uses the `yaml` package already installed for `@lushly-dev/afd-testing` (the same
  * pattern as `scripts/check-doc-scenarios.mjs`), so it runs straight after `pnpm install`
@@ -20,11 +24,13 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(new URL('../../packages/testing/package.json', import.meta.url));
-const { isAlias, isMap, isScalar, isSeq, parseDocument, YAMLError } = require('yaml');
+const { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, YAMLError } = require('yaml');
 
 export { isAlias, isMap, isScalar, isSeq };
 
 const YAML_FILE = /\.ya?ml$/i;
+const PINNED_ACTION_REF = /^([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?@([0-9a-f]{40})$/;
+const PIN_VERSION_COMMENT = /^ v\d+\.\d+\.\d+$/;
 
 /**
  * YAML 1.2.2 §5.1 excludes C0 controls except TAB/LF/CR, DEL, C1 controls except NEL (U+0085),
@@ -88,14 +94,19 @@ function formatYamlError(error, source) {
  * value is not a plain YAML mapping.
  *
  * @param {string} text
+ * @param {{ lineCounter?: import('yaml').LineCounter }} [options]
  * @returns {{ valid: true, value: Record<string, unknown>, doc: import('yaml').Document } | { valid: false, errors: string[] }}
  */
-export function validateWorkflowYaml(text) {
+export function validateWorkflowYaml(text, options = {}) {
 	const controlErrors = findForbiddenControlChars(text);
 	if (controlErrors.length > 0) {
 		return { valid: false, errors: controlErrors };
 	}
-	const doc = parseDocument(text, { strict: true, uniqueKeys: true });
+	const doc = parseDocument(text, {
+		strict: true,
+		uniqueKeys: true,
+		...(options.lineCounter ? { lineCounter: options.lineCounter } : {}),
+	});
 	if (doc.errors.length > 0) {
 		return {
 			valid: false,
@@ -209,22 +220,19 @@ export function discoverWorkflowYamlFiles(root) {
 	};
 }
 
-/**
- * Validate every workflow and composite action YAML file under `root`.
- * Fails if no workflow files exist under `.github/workflows/`.
- *
- * @param {string} root
- * @returns {string[]}
- */
-export function workflowYamlProblems(root) {
+function loadWorkflowYamlDocs(root, { withLineCounter = false } = {}) {
 	const { workflows, all, errors } = discoverWorkflowYamlFiles(root);
 	if (workflows.length === 0 && errors.length === 0) {
-		return ['no workflow YAML files found under .github/workflows/; nothing was checked'];
+		return {
+			docs: [],
+			problems: ['no workflow YAML files found under .github/workflows/; nothing was checked'],
+		};
 	}
 	const problems = [...errors];
 	if (workflows.length === 0) {
 		problems.push('no workflow YAML files found under .github/workflows/; nothing was checked');
 	}
+	const docs = [];
 	for (const relPath of all) {
 		let text;
 		try {
@@ -235,11 +243,133 @@ export function workflowYamlProblems(root) {
 			);
 			continue;
 		}
-		const result = validateWorkflowYaml(text);
+		const lineCounter = withLineCounter ? new LineCounter() : undefined;
+		const result = validateWorkflowYaml(text, lineCounter ? { lineCounter } : {});
 		if (!result.valid) {
 			for (const err of result.errors) problems.push(`${relPath}: invalid YAML (${err})`);
+			continue;
+		}
+		docs.push({ relPath, doc: result.doc, lineCounter });
+	}
+	return { docs, problems };
+}
+
+/**
+ * Validate every workflow and composite action YAML file under `root`.
+ * Fails if no workflow files exist under `.github/workflows/`.
+ *
+ * @param {string} root
+ * @returns {string[]}
+ */
+export function workflowYamlProblems(root) {
+	return loadWorkflowYamlDocs(root).problems;
+}
+
+function resolveNode(doc, node) {
+	const seen = new Set();
+	let current = node;
+	while (isAlias(current)) {
+		if (seen.has(current)) return null;
+		seen.add(current);
+		current = current.resolve(doc);
+	}
+	return current;
+}
+
+function collectStepUses(doc, mapNode, lineCounter, out) {
+	const resolvedMap = resolveNode(doc, mapNode);
+	if (!isMap(resolvedMap)) return;
+	for (const pair of resolvedMap.items) {
+		const key = resolveNode(doc, pair.key);
+		if (!isScalar(key) || key.value !== 'uses') continue;
+		const offset = pair.key.range?.[0] ?? pair.value?.range?.[0] ?? 0;
+		const line = lineCounter.linePos(offset).line;
+		out.push({ line, valueNode: resolveNode(doc, pair.value) });
+	}
+}
+
+/**
+ * Validate that every external `uses:` reference across `.github/workflows/**` and
+ * `.github/actions/**` is pinned to a full 40-character lowercase commit SHA with an inline
+ * `# vX.Y.Z` comment, and that every reference to the same action repository (`owner/repo`)
+ * uses the same SHA and version comment across workflows and composite actions.
+ *
+ * @param {string} root
+ * @returns {string[]}
+ */
+export function actionPinProblems(root) {
+	const { docs, problems } = loadWorkflowYamlDocs(root, { withLineCounter: true });
+
+	/** @type {Map<string, { displayName: string, pins: Map<string, string[]> }>} */
+	const pinsByRepo = new Map();
+	let checkedPins = 0;
+
+	for (const { relPath, doc, lineCounter } of docs) {
+		const usesEntries = [];
+		const jobs = resolveNode(doc, doc.get('jobs', true));
+		if (isMap(jobs)) {
+			for (const jobPair of jobs.items) {
+				const jobNode = resolveNode(doc, jobPair.value);
+				collectStepUses(doc, jobNode, lineCounter, usesEntries);
+				const steps = isMap(jobNode) ? resolveNode(doc, jobNode.get('steps', true)) : null;
+				if (isSeq(steps)) {
+					for (const step of steps.items) collectStepUses(doc, step, lineCounter, usesEntries);
+				}
+			}
+		}
+		const runs = resolveNode(doc, doc.get('runs', true));
+		if (isMap(runs)) {
+			const steps = resolveNode(doc, runs.get('steps', true));
+			if (isSeq(steps)) {
+				for (const step of steps.items) collectStepUses(doc, step, lineCounter, usesEntries);
+			}
+		}
+
+		for (const { line, valueNode } of usesEntries) {
+			if (!isScalar(valueNode) || typeof valueNode.value !== 'string') {
+				problems.push(`${relPath}:${line}: uses must be a string scalar`);
+				continue;
+			}
+			const rawUses = valueNode.value;
+			if (rawUses.startsWith('./')) continue;
+			const comment = typeof valueNode.comment === 'string' ? valueNode.comment : '';
+			const refMatch = PINNED_ACTION_REF.exec(rawUses);
+			if (!refMatch || !PIN_VERSION_COMMENT.test(comment)) {
+				problems.push(
+					`${relPath}:${line}: pin "${rawUses}" to a commit SHA with a "# vX.Y.Z" comment`
+				);
+				continue;
+			}
+			checkedPins++;
+			const repo = refMatch[1];
+			const repoKey = repo.toLowerCase();
+			const pin = `${refMatch[2]} #${comment}`;
+			let entry = pinsByRepo.get(repoKey);
+			if (!entry) {
+				entry = { displayName: repo, pins: new Map() };
+				pinsByRepo.set(repoKey, entry);
+			}
+			const locations = entry.pins.get(pin) ?? [];
+			locations.push(`${relPath}:${line}`);
+			entry.pins.set(pin, locations);
 		}
 	}
+
+	if (checkedPins === 0 && problems.length === 0) {
+		problems.push('no external GitHub Actions pins found; nothing was checked');
+	}
+
+	for (const repoKey of [...pinsByRepo.keys()].sort()) {
+		const { displayName, pins } = pinsByRepo.get(repoKey);
+		if (pins.size <= 1) continue;
+		const details = [...pins.entries()]
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([pin, locations]) => `${pin} (${locations.join(', ')})`);
+		problems.push(
+			`${displayName}: drifted pins across workflows and composite actions: ${details.join('; ')}`
+		);
+	}
+
 	return problems;
 }
 
