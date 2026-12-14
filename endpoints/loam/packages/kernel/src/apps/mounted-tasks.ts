@@ -12,6 +12,7 @@ import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { McpTaskState, McpTaskStatus, McpToolCallResult, MountTransport } from '../types.js';
 import type { CatalogCommandV1, MountedReading, MountFailureCode, PinnedInput } from './mounted.js';
+import { MOUNT_TIMEOUT_UNSETTLED } from './mounted-failures.js';
 import { previewSpecOf } from './mounted-release.js';
 import type { AppRecord } from './operations.js';
 import type { AppsHost } from './types.js';
@@ -286,6 +287,11 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 							{ retryable: true }
 						),
 					};
+				}
+				if (code === 'MOUNT_TIMEOUT' && command.mutation) {
+					// The instance may have started it, with no handle back: the same answer as a call's (#4944).
+					const { message, suggestion, retryable } = MOUNT_TIMEOUT_UNSETTLED;
+					return { ok: false, result: kernelFailure(code, message, suggestion, { retryable }) };
 				}
 				return { ok: false, result: mountFailure(code) };
 			} finally {
