@@ -25,6 +25,7 @@ import {
 	type LoamAccountAccessV1,
 	MEMBER_PROVIDER_COMMANDS,
 	OWNER_COMMANDS,
+	PROVIDER_RETRY,
 } from './member-commands.js';
 
 const BEA = 'mock-user-bea@example.com';
@@ -201,6 +202,53 @@ describe('P3-E7: the account (5.1, 5.3, 5.4)', () => {
 		});
 		// The agent interface reads its person's account (3.4's first row).
 		expect((await made.kernel.agent.call('account-get')).success).toBe(true);
+	});
+
+	it('P3-E7: account-update maps provider VALIDATION_ERROR without retrying (#5217)', async () => {
+		const made = await provider();
+		await signIn(made.kernel, 'bea@example.com');
+		vi.mocked(made.account.update).mockRejectedValueOnce(
+			Object.assign(new Error('Name must be a string of 1 to 80 characters'), {
+				code: 'VALIDATION_ERROR',
+				status: 400,
+			})
+		);
+		const mapped = await made.kernel.call('account-update', { name: 'Bea' });
+		expect(mapped.success).toBe(false);
+		expect(mapped.error).toMatchObject({
+			code: 'VALIDATION_ERROR',
+			message: 'Name must be a string of 1 to 80 characters',
+			retryable: false,
+		});
+		expect(mapped.error?.suggestion).toBeTruthy();
+		expect(mapped.error?.suggestion).not.toBe(PROVIDER_RETRY);
+	});
+
+	it('P3-E7: account-update enforces name (1 to 80) and image (up to 2,048 or null) bounds before calling the provider', async () => {
+		const made = await provider();
+		await signIn(made.kernel, 'bea@example.com');
+		// Accepted boundary values pass kernel validation and reach the provider.
+		expect(
+			(await made.kernel.call('account-update', { name: 'B', image: 'x'.repeat(2048) })).success
+		).toBe(true);
+		expect(
+			(await made.kernel.call('account-update', { name: 'a'.repeat(80), image: '' })).success
+		).toBe(true);
+		expect((await made.kernel.call('account-update', { image: null })).success).toBe(true);
+		// Out-of-bounds values fail kernel validation before reaching the provider.
+		const callsBefore = vi.mocked(made.account.update).mock.calls.length;
+		for (const bad of [
+			{ name: '' },
+			{ name: 'a'.repeat(81) },
+			{ name: null },
+			{ name: 42 },
+			{ image: 'x'.repeat(2049) },
+			{ image: 42 },
+		]) {
+			const refused = await made.kernel.call('account-update', bad);
+			expect(refused.error?.code, JSON.stringify(bad)).toBe('VALIDATION_ERROR');
+		}
+		expect(vi.mocked(made.account.update).mock.calls.length).toBe(callsBefore);
 	});
 
 	it('P3-E7: answers a local workspace with its one person, an owner, and no provider for invitations or members', async () => {

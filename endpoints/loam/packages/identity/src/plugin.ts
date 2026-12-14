@@ -225,6 +225,11 @@ async function withoutToken(returned: unknown): Promise<Record<string, unknown> 
 /** The paths whose caller Loam checks before the organization plugin runs (7.5). */
 const ROLE_PATHS = new Set(['/organization/update-member-role', '/organization/remove-member']);
 
+/** Profile bounds matching `account-update` (`kernel/src/identity/member-commands.ts`, 5.4, #5217). */
+const UPDATE_USER_NAME_MIN = 1;
+const UPDATE_USER_NAME_MAX = 80;
+const UPDATE_USER_IMAGE_MAX = 2048;
+
 /** The bound organization's name, for the mail Loam sends; the deployment's slug before a binding exists. */
 async function organizationName(state: LoamProviderState): Promise<string> {
 	const adapter = adapterOf(state);
@@ -447,6 +452,45 @@ export function loamServerPlugin(state: LoamProviderState) {
 			before: [
 				freshSessionHook(() => state.context),
 				consent.before,
+				{
+					/**
+					 * Better Auth's `/update-user` validates its body as `z.record(z.string(), z.any())` (5.4,
+					 * #5217). Apply `account-update`'s type, length and null bounds before the route writes to
+					 * `user`; remote avatar URL policy and fetching stay with #2774.
+					 */
+					matcher: (ctx: { path?: string }) => ctx.path === '/update-user',
+					handler: createAuthMiddleware(async (ctx) => {
+						const session = await getSessionFromCtx(ctx);
+						// No session: the route refuses it itself (401).
+						if (!session) return;
+						const body = ctx.body;
+						if (typeof body !== 'object' || body === null || Array.isArray(body)) return;
+						const { name, image } = body as { name?: unknown; image?: unknown };
+						if (
+							name !== undefined &&
+							(typeof name !== 'string' ||
+								name.length < UPDATE_USER_NAME_MIN ||
+								name.length > UPDATE_USER_NAME_MAX)
+						) {
+							throw refusal(
+								'BAD_REQUEST',
+								'VALIDATION_ERROR',
+								`Name must be a string of ${UPDATE_USER_NAME_MIN} to ${UPDATE_USER_NAME_MAX} characters`
+							);
+						}
+						if (
+							image !== undefined &&
+							image !== null &&
+							(typeof image !== 'string' || image.length > UPDATE_USER_IMAGE_MAX)
+						) {
+							throw refusal(
+								'BAD_REQUEST',
+								'VALIDATION_ERROR',
+								`Image must be a string of at most ${UPDATE_USER_IMAGE_MAX} characters, or null`
+							);
+						}
+					}),
+				},
 				{
 					/**
 					 * The provider's own role endpoints, called directly around Loam's commands (7.1, 7.5): only an
