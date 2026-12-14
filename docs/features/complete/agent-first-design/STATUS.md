@@ -125,8 +125,9 @@ shape of the [Patterns status](../../complete/patterns/STATUS.md).
   [#2558](https://github.com/lushly-dev/afd/issues/2558)–[#2564](https://github.com/lushly-dev/afd/issues/2564))
   closed. See [Delivery phases](#delivery-phases).
 - **Not done (deferred by owner decision):** phase 0 steps 0.2 and 0.5 (deferred 2026-11-24),
-  proposal questions Q8, Q9 and Q10 (deferred 2026-11-24 past Phases B–C), and open follow-ups in
-  the [table below](#follow-ups-not-yet-issues). See [What is not done](#what-is-not-done).
+  proposal questions Q8 and Q9 (deferred 2026-11-24 past Phases B–C; Q10, Design to Code, was
+  retired and archived under [#1968](https://github.com/lushly-dev/afd/issues/1968)), and open
+  follow-ups in the [table below](#follow-ups-not-yet-issues). See [What is not done](#what-is-not-done).
 - **Blocked on:** nothing; all planned scope under Epic [#2544](https://github.com/lushly-dev/afd/issues/2544) is shipped.
 - **Order:** the owner answers the direction and ranks the draft jobs before commands are
   drafted, as the [Scales scaffold](../../complete/scales/STATUS.md) does. The
@@ -229,8 +230,9 @@ blank-line-separated bullet so parallel pull requests never edit adjacent lines.
   its rules for "go" on 2026-11-21.
 - **Implementation (phases B to D):** Superseded 2026-11-26 — all seven Phase B–D sub-issues
   ([#2558](https://github.com/lushly-dev/afd/issues/2558)–[#2564](https://github.com/lushly-dev/afd/issues/2564))
-  are merged and closed; see [Delivery phases](#delivery-phases). Proposal questions Q8, Q9 and
-  Q10 remain deferred past Phases B–C by the owner's 2026-11-24 decision.
+  are merged and closed; see [Delivery phases](#delivery-phases). Proposal questions Q8 and Q9
+  remain deferred past Phases B–C by the owner's 2026-11-24 decision (Q10, Design to Code, was
+  retired and archived under [#1968](https://github.com/lushly-dev/afd/issues/1968)).
 - **Little in it is measured.** Phase 0 exists to measure it. Step 0.3 showed a persona panel
   finds planted faults (12 of 12) and step 0.1 that agents build screens passing nine checks in
   ten without a default pattern set; its claim that a default pattern set or a skill improves an

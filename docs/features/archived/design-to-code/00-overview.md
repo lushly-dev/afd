@@ -1,5 +1,11 @@
 # Design-to-Code Integration Plan
 
+> **Status (archived 2026-12-14, [#1968](https://github.com/lushly-dev/afd/issues/1968); approved by owner decision 2026-11-23): Retired and archived.** Moved from `docs/features/proposed/design-to-code/` to `docs/features/archived/design-to-code/`. This proposal assumed interfaces are authored in a drawing tool (Figma) and generated to code; AFD instead treats the rendered screen and component/pattern bench as the medium. Nothing in this proposal was implemented, and the historical text below is preserved for reference.
+>
+> **Superseded by:**
+> - **Patterns ([#1073](https://github.com/lushly-dev/afd/issues/1073))** — implementation-independent guidance, portable gates and saved screen-region copies ([status](../../complete/patterns/STATUS.md), [proposal](../../complete/patterns/patterns.proposal.md), [spec](../../complete/patterns/spec.md))
+> - **Rendered-screen and Specimen successors:** [Specimens](../../complete/specimens/STATUS.md) (component observation bench), [Component Briefs](../../complete/component-briefs/STATUS.md) (Umbel component packs), [Design Decisions](../../complete/design-decisions/STATUS.md) ([#1108](https://github.com/lushly-dev/afd/issues/1108)), [Screens from Jobs](../../complete/screens-from-jobs/STATUS.md) ([#1109](https://github.com/lushly-dev/afd/issues/1109)), [Pointing](../../complete/pointing/STATUS.md) ([#1110](https://github.com/lushly-dev/afd/issues/1110)), [Scales](../../complete/scales/STATUS.md) ([#1111](https://github.com/lushly-dev/afd/issues/1111)) and [Agent-First Design](../../complete/agent-first-design/STATUS.md) ([#2544](https://github.com/lushly-dev/afd/issues/2544))
+
 > **Lifecycle review (2026-11-13, `main` at `1024546b`):** Proposed; the schema export, Figma plugin, Make generation and documentation/sync pipeline remain unimplemented. The retired `implement-designs` skill named in the older disposition is not delivery of this feature.
 
 > **Disposition (2026-10-25, audit #349):** **Proposed.** No Figma plugin, schema-export or documentation-pipeline code exists in `packages` or `python`; the only Figma material in the repo is the `implement-designs` skill. Nothing shipped; this stays a multi-part plan.
@@ -135,7 +141,7 @@ mint deploy --target internal-test
 
 **Rapid Prototype Flow**: Figma → Generated Code → Mint → Deployed app (minutes, not days)
 
-See: [Mint Distribution Plan](../rust-distribution/00-overview.md)
+See: [Mint Distribution Plan](../../proposed/rust-distribution/00-overview.md)
 
 ## Related Resources
 
@@ -143,7 +149,7 @@ See: [Mint Distribution Plan](../rust-distribution/00-overview.md)
 - [AFD Philosophy](../../../../.claude/skills/afd/references/philosophy.md) — Why commands first
 - [Figma MCP Server](https://www.figma.com/developers/mcp) — Figma's Model Context Protocol
 - [Figma Make](https://www.figma.com/make) — AI-powered design-to-code
-- [Mint Distribution](../rust-distribution/00-overview.md) — Multi-platform deployment
+- [Mint Distribution](../../proposed/rust-distribution/00-overview.md) — Multi-platform deployment
 
 ---
 
