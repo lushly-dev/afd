@@ -1,0 +1,119 @@
+# Draft JTBD scenario for Loam's menus specification (docs/menus/spec.md). Needs Loam's runner (tag loam-runner):
+# it runs on the seed p4-base and reads the step directives in descriptions, which AFD's
+# `afd scenario run --server` ignores (phase 4's "Jobs and scenarios" gives the grammar). The data is invented.
+# Lists are asserted by index ('0'), since AFD compares a YAML list whole; an empty list is asserted whole.
+#
+# Checked, not run: `menu-list`, `menu-run` and checklist's `checklist-reset` do not exist yet, and `ui.menus` is
+# still refused at load (D127). Steps 3 and 4 assert what `popover-open` answers today: they are why a popover cannot
+# serve this job. Step 4's `[caller: checklist, inactive]` leaves console the active app, so every later step lists
+# and runs the checklist's entry while another app is active. The checklist document is in prj_atlas, so the steps
+# that touch it run in that project's scope; step 10 shows the scope rule.
+name: Act on a document from its row
+description: >-
+  When I see a document in the documents tree or in its tab, I want the actions its app offers for it in that
+  row's menu, beside the shell's own, so that I act on it where I see it without opening it or switching apps.
+job: act-on-a-document-from-its-row
+tags: [loam-runner]
+steps:
+  - description: "[scope: prj_atlas] The checklist has an item"
+    command: checklist-item-add
+    input: { document: doc_checklist0000001, text: Book the venue }
+    expect:
+      success: true
+      data:
+        item: { text: Book the venue, done: false }
+  - description: "[scope: prj_atlas] which is ticked"
+    command: checklist-item-toggle
+    input: { document: doc_checklist0000001, item: "${{ steps[0].data.item.id }}" }
+    expect:
+      success: true
+      data:
+        item: { done: true }
+  - description: >-
+      [caller: checklist] The checklist's own menu popover cannot anchor on the shell's tree row, even while
+      checklist is active: only the shell anchors in the shell's surface
+    command: popover-open
+    input:
+      anchor: { surface: shell, anchor: documents-tree }
+      kind: menu
+      items:
+        - { command: checklist-reset, label: Untick every item, input: { document: doc_checklist0000001 } }
+    expect:
+      success: false
+      error: { code: OVERLAY_ANCHOR_NOT_FOUND }
+  - description: >-
+      [caller: checklist, inactive] Nor can it open at all while another app is active and checklist owns no
+      active tab
+    command: popover-open
+    input:
+      anchor: { surface: sidebar, anchor: row }
+      kind: menu
+      items:
+        - { command: checklist-reset, label: Untick every item, input: { document: doc_checklist0000001 } }
+    expect:
+      success: false
+      error: { code: OVERLAY_OWNER_INACTIVE }
+  - description: "[scope: prj_atlas] The row's menu lists the checklist's entry, with its app and the input it runs with"
+    command: menu-list
+    input: { place: document, document: doc_checklist0000001 }
+    expect:
+      success: true
+      data:
+        entries:
+          '0':
+            command: checklist-reset
+            label: Untick every item
+            app: Checklist
+            instance: checklist
+            input: { document: doc_checklist0000001 }
+  - description: "[scope: prj_atlas] Choosing the entry runs its command on that document"
+    command: menu-run
+    input:
+      place: document
+      document: doc_checklist0000001
+      entry: "${{ steps[4].data.entries.0.id }}"
+    expect:
+      success: true
+      data: { command: checklist-reset }
+  - description: "[scope: prj_atlas] Every item is unticked"
+    command: checklist-get
+    input: { document: doc_checklist0000001 }
+    expect:
+      success: true
+      data:
+        items:
+          '0': { text: Book the venue, done: false }
+  - description: "[agent] [scope: prj_atlas] The person's agent reads the same entries, so it can call the command itself"
+    command: menu-list
+    input: { place: document, document: doc_checklist0000001 }
+    expect:
+      success: true
+      data:
+        entries:
+          '0': { command: checklist-reset, input: { document: doc_checklist0000001 } }
+  - description: "[agent] [scope: prj_atlas] but choosing an entry is the person's gesture alone"
+    command: menu-run
+    input:
+      place: document
+      document: doc_checklist0000001
+      entry: "${{ steps[4].data.entries.0.id }}"
+    expect:
+      success: false
+      error: { code: HUMAN_REQUIRED }
+  - description: "At workspace level, the Atlas document's menu is not listed: its entries run in its own scope"
+    command: menu-list
+    input: { place: document, document: doc_checklist0000001 }
+    expect:
+      success: false
+      error: { code: SCOPE_MISMATCH }
+  - description: "[scope: prj_atlas] Once the document is in the trash"
+    command: document-trash
+    input: { document: doc_checklist0000001 }
+    expect:
+      success: true
+  - description: "[scope: prj_atlas] its row offers no app's entries, only the shell's Restore and Links"
+    command: menu-list
+    input: { place: document, document: doc_checklist0000001 }
+    expect:
+      success: true
+      data: { entries: [] }
