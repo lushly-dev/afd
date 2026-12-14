@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+	actionPinProblems,
 	discoverWorkflowYamlFiles,
 	validateWorkflowYaml,
 	workflowYamlProblems,
@@ -225,5 +226,178 @@ describe('workflowYamlProblems', () => {
 		const failed = spawnSync(process.execPath, [script, bad], { encoding: 'utf8' });
 		assert.equal(failed.status, 1);
 		assert.match(failed.stderr, /\.github\/workflows\/umbel\.yml: invalid YAML \(.*line 10/i);
+	});
+});
+
+describe('actionPinProblems', () => {
+	const SHA_A = '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
+	const SHA_B = '949feb2413d6458794dcd2491c4babbbce0c15c1';
+	const CACHE_SHA = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+	const CACHE_OLD = '1111111111111111111111111111111111111111';
+
+	it('accepts aligned SHA pins across workflows, composite actions, subpaths, and job-level uses while ignoring local refs and run scripts', () => {
+		const root = fixture({
+			'.github/workflows/ci.yml': `name: CI
+on: [push]
+jobs:
+  queue:
+    uses: ./.github/workflows/queue.yml
+  reusable:
+    uses: org/shared/.github/workflows/check.yml@${SHA_A} # v7.2.0
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup-node-pnpm
+      - uses: actions/setup-node@${SHA_A} # v7.2.0
+      - uses: actions/cache@${CACHE_SHA} # v6.1.0
+      - name: Script mentioning uses
+        run: |
+          echo "uses: actions/setup-node@v4"
+`,
+			'.github/actions/setup-node-pnpm/action.yml': `name: Setup
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@${SHA_A} # v7.2.0
+    - uses: actions/setup-node@${SHA_A} # v7.2.0
+    - uses: actions/cache/restore@${CACHE_SHA} # v6.1.0
+`,
+			'.github/actions/nested/deep/action.yaml': `name: Deep
+runs:
+  using: composite
+  steps:
+    - uses: "actions/setup-node@${SHA_A}" # v7.2.0
+`,
+		});
+		assert.deepEqual(actionPinProblems(root), []);
+	});
+
+	it('rejects unpinned, missing-comment, and non-scalar uses references', () => {
+		const root = fixture({
+			'.github/workflows/ci.yml': `name: CI
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@${SHA_A}
+      - uses:
+          nested: bad
+`,
+		});
+		const problems = actionPinProblems(root);
+		assert.equal(problems.length, 3, problems.join('\n'));
+		assert.match(problems[0], /^\.github\/workflows\/ci\.yml:7: pin "actions\/setup-node@v7"/);
+		assert.match(problems[1], /^\.github\/workflows\/ci\.yml:8: pin "actions\/setup-node@8fccf151/);
+		assert.match(problems[2], /^\.github\/workflows\/ci\.yml:9: uses must be a string scalar/);
+	});
+
+	it('detects drifted pins between workflows and composite actions, including nested actions', () => {
+		const root = fixture({
+			'.github/workflows/release.yml': `name: Release
+on: [push]
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@${SHA_A} # v7.2.0
+`,
+			'.github/actions/setup-node-pnpm/action.yml': `name: Setup
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@${SHA_B} # v7.1.0
+    - uses: actions/setup-node@${SHA_B} # v7.1.0
+`,
+		});
+		const problems = actionPinProblems(root);
+		assert.equal(problems.length, 1, problems.join('\n'));
+		assert.match(problems[0], /^actions\/setup-node: drifted pins/);
+		assert.match(problems[0], /\.github\/workflows\/release\.yml:7/);
+		assert.match(problems[0], /\.github\/actions\/setup-node-pnpm\/action\.yml:5/);
+		assert.match(problems[0], /\.github\/actions\/setup-node-pnpm\/action\.yml:6/);
+
+		// Plant drift one level deeper under .github/actions to prove recursive scanning.
+		writeFileSync(
+			join(root, '.github/actions/setup-node-pnpm/action.yml'),
+			`name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-node@${SHA_A} # v7.2.0\n`,
+			'utf8'
+		);
+		mkdirSync(join(root, '.github/actions/nested/deep'), { recursive: true });
+		writeFileSync(
+			join(root, '.github/actions/nested/deep/action.yaml'),
+			`name: Deep\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-node@${SHA_B} # v7.1.0\n`,
+			'utf8'
+		);
+		const deepProblems = actionPinProblems(root);
+		assert.equal(deepProblems.length, 1, deepProblems.join('\n'));
+		assert.match(deepProblems[0], /\.github\/actions\/nested\/deep\/action\.yaml:5/);
+	});
+
+	it('detects drift within a single composite action, across subpaths, on version comments, and across repo casing', () => {
+		const root = fixture({
+			'.github/workflows/ci.yml': `name: CI
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@${CACHE_SHA} # v6.1.0
+      - uses: pnpm/action-setup@${SHA_A} # v6.1.1
+`,
+			'.github/actions/setup-node-pnpm/action.yml': `name: Setup
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@${SHA_A} # v7.2.0
+    - uses: Actions/Setup-Node@${SHA_B} # v7.1.0
+    - uses: actions/cache/restore@${CACHE_OLD} # v6.0.0
+    - uses: pnpm/action-setup@${SHA_A} # v6.1.0
+`,
+		});
+		const problems = actionPinProblems(root);
+		assert.equal(problems.length, 3, problems.join('\n'));
+		assert.match(problems[0], /^actions\/cache: drifted pins/);
+		assert.match(problems[1], /^actions\/setup-node: drifted pins/);
+		assert.match(problems[2], /^pnpm\/action-setup: drifted pins/);
+	});
+
+	it('unwraps YAML aliases on jobs, steps, and uses entries so aliased unpinned or drifted actions are caught', () => {
+		const root = fixture({
+			'.github/workflows/ci.yml': `name: CI
+on: [push]
+x-steps: &shared_steps
+  - uses: actions/setup-node@${SHA_B} # v7.1.0
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@${SHA_A} # v7.2.0
+  b:
+    runs-on: ubuntu-latest
+    steps: *shared_steps
+`,
+		});
+		const problems = actionPinProblems(root);
+		assert.equal(problems.length, 1, problems.join('\n'));
+		assert.match(problems[0], /^actions\/setup-node: drifted pins/);
+		assert.match(problems[0], /\.github\/workflows\/ci\.yml:4/);
+		assert.match(problems[0], /\.github\/workflows\/ci\.yml:9/);
+	});
+
+	it('fails when no workflows or no external action pins exist', () => {
+		const noWorkflows = fixture({ '.github/actions/setup/action.yml': VALID_ACTION });
+		assert.deepEqual(actionPinProblems(noWorkflows), [
+			'no workflow YAML files found under .github/workflows/; nothing was checked',
+		]);
+
+		const noExternalPins = fixture({
+			'.github/workflows/ci.yml': VALID_WORKFLOW,
+			'.github/actions/setup/action.yml': VALID_ACTION,
+		});
+		assert.deepEqual(actionPinProblems(noExternalPins), [
+			'no external GitHub Actions pins found; nothing was checked',
+		]);
 	});
 });
