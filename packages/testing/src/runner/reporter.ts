@@ -68,6 +68,26 @@ function colorize(text: string, color: keyof typeof colors, useColors: boolean):
 	return `${colors[color]}${text}${colors.reset}`;
 }
 
+/**
+ * Serialize `value` as JSON with DEL (`0x7f`) and C1 control characters (`0x80`–`0x9f`)
+ * escaped as `\u00xx`. `JSON.stringify` escapes C0 (`0x00`–`0x1f`) only, so without this
+ * scenario output printed to a terminal could emit raw 8-bit CSI (`0x9b`) or OSC (`0x9d`),
+ * while `JSON.parse` still restores the exact original value.
+ */
+function safeJson(value: unknown, space?: number): string {
+	const json = JSON.stringify(value, null, space);
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < json.length; i++) {
+		const code = json.charCodeAt(i);
+		if (code >= 0x7f && code <= 0x9f) {
+			out += `${json.slice(start, i)}\\u${code.toString(16).padStart(4, '0')}`;
+			start = i + 1;
+		}
+	}
+	return start === 0 ? json : out + json.slice(start);
+}
+
 // ============================================================================
 // Terminal Reporter Class
 // ============================================================================
@@ -93,7 +113,7 @@ export class TerminalReporter {
 	 */
 	reportScenario(result: ScenarioResult): void {
 		if (this.config.format === 'json') {
-			this.write(JSON.stringify(result, null, 2));
+			this.write(safeJson(result, 2));
 			return;
 		}
 
@@ -105,7 +125,7 @@ export class TerminalReporter {
 	 */
 	reportAll(results: ScenarioResult[]): void {
 		if (this.config.format === 'json') {
-			this.write(JSON.stringify(results, null, 2));
+			this.write(safeJson(results, 2));
 			return;
 		}
 
@@ -122,7 +142,7 @@ export class TerminalReporter {
 	 */
 	reportTestReport(report: TestReport): void {
 		if (this.config.format === 'json') {
-			this.write(JSON.stringify(report, null, 2));
+			this.write(safeJson(report, 2));
 			return;
 		}
 
