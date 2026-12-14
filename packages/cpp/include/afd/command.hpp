@@ -29,12 +29,14 @@ struct DispatchIdAccess;
 } // namespace detail
 
 /// The identity of a call's verified credentials (`spec/authorization.md`, M4/M8): `issuer`,
-/// `subject` and `client_id`. Plain `afd::mcp_stdio` leaves `CommandContext::credentials` unset;
-/// a host that verified a caller may populate it in `StdioServerOptions::context_hook`.
+/// `subject`, `client_id` and `scopes`. Plain `afd::mcp_stdio` leaves
+/// `CommandContext::credentials` unset; a host that verified a caller may populate it in
+/// `StdioServerOptions::context_hook`.
 struct PrincipalCredentials {
     std::string issuer;
     std::string subject;
     std::string client_id;
+    std::vector<std::string> scopes;
 
     bool operator==(const PrincipalCredentials&) const = default;
 };

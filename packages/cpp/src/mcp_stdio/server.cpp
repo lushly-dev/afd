@@ -31,6 +31,7 @@
 #include "detail/approver_call.hpp"
 #include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
+#include "detail/context_fields.hpp"
 #include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
@@ -39,10 +40,14 @@
 #include "detail/output_budget.hpp"
 #include "detail/sha256.hpp"
 #include "mcp_stdio/resources.hpp"
+#include "mcp_stdio/server_helpers.hpp"
+#include "mcp_stdio/subscriptions.hpp"
 #include "tools.hpp"
 
 namespace afd::inline v0_3::mcp {
 namespace {
+
+using namespace detail_helpers;
 
 // initialize-era versions, newest first. A client's requested version is echoed when supported;
 // otherwise the newest.
@@ -59,9 +64,6 @@ constexpr std::string_view server_info_key = "io.modelcontextprotocol/serverInfo
 constexpr int unsupported_protocol_version = -32022;
 constexpr std::int64_t tools_list_ttl_ms = 300000;
 
-// The `inputRequests` keys of the two questions.
-constexpr std::string_view confirm_input_key = "confirm";
-constexpr std::string_view approval_input_key = "approval";
 // How long a `requestState` stays valid, and how long an answer counts from when its question
 // was asked, however many rounds carry it.
 constexpr std::int64_t answer_ttl_ms = 600000;
@@ -73,218 +75,6 @@ constexpr int max_in_band_rounds = 4;
 constexpr std::size_t min_state_secret_bytes = 32;
 // The ids of the server's own elicitation requests on a 2025 connection.
 constexpr std::string_view elicitation_id_prefix = "afd-elicitation-";
-
-std::string response(const Json& id, Json result) {
-    return wire::serialize(Json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}});
-}
-
-std::string error_response(const Json& id, int code, std::string message, Json data = nullptr) {
-    Json error{{"code", code}, {"message", std::move(message)}};
-    if (!data.is_null()) {
-        error["data"] = std::move(data);
-    }
-    return wire::serialize(Json{{"jsonrpc", "2.0"}, {"id", id}, {"error", std::move(error)}});
-}
-
-/// `object[key]` when it is an object, else an empty object.
-Json object_member(const Json& object, std::string_view key) {
-    if (!object.is_object()) {
-        return Json::object();
-    }
-    const auto found = object.find(std::string(key));
-    return found != object.end() && found->is_object() ? *found : Json::object();
-}
-
-/// `object[key]` when it is a string, else empty. Client data is read only through this and
-/// the other checked readers: nlohmann's `value()` throws (or aborts without exceptions) when the
-/// member has another type.
-std::string string_member(const Json& object, std::string_view key) {
-    if (!object.is_object()) {
-        return {};
-    }
-    const auto found = object.find(std::string(key));
-    return found != object.end() && found->is_string() ? found->get<std::string>() : std::string();
-}
-
-bool is_true(const Json& object, std::string_view key) {
-    if (!object.is_object()) {
-        return false;
-    }
-    const auto found = object.find(std::string(key));
-    return found != object.end() && found->is_boolean() && found->get<bool>();
-}
-
-/// Whether `capabilities` declare form elicitation: `elicitation: {}` (form by default) or
-/// `elicitation: {form: {...}}`.
-bool declares_form_elicitation(const Json& capabilities) {
-    const Json elicitation = object_member(capabilities, "elicitation");
-    if (!capabilities.is_object() || !capabilities.contains("elicitation") ||
-        !capabilities["elicitation"].is_object()) {
-        return false;
-    }
-    return elicitation.empty() || elicitation.contains("form");
-}
-
-Json form_schema(std::string_view field, std::string_view title, std::string_view description) {
-    return Json{{"type", "object"},
-                {"properties",
-                 {{std::string(field),
-                   {{"type", "boolean"}, {"title", title}, {"description", description}}}}},
-                {"required", Json::array({std::string(field)})}};
-}
-
-Json confirm_schema() {
-    return form_schema("confirm", "Confirm", "Run the command");
-}
-
-Json approval_schema() {
-    return form_schema("approve", "Approve", "Allow this action to run");
-}
-
-/// The `confirm` property a confirm-gated tool advertises under `enforce`.
-Json confirm_property() {
-    return Json{{"type", "boolean"},
-                {"description", "Set to true to confirm this command, once the user intends it. "
-                                "The server asks for confirmation when it is missing."}};
-}
-
-/// Whether a command's validation input schema declares a `confirm` property.
-bool declares_confirm_input(const CommandDefinition& command) {
-    const Json properties = object_member(command.input_schema, "properties");
-    return properties.contains("confirm");
-}
-
-/// Whether a command's advertised input schema already declares a `confirm` property.
-bool advertises_confirm_input(const CommandDefinition& command) {
-    const Json& schema =
-        command.advertised_input_schema ? *command.advertised_input_schema : command.input_schema;
-    const Json properties = object_member(schema, "properties");
-    return properties.contains("confirm");
-}
-
-/// `'a', 'b'`.
-std::string quoted(const std::vector<std::string>& names) {
-    std::string out;
-    for (const auto& name : names) {
-        out += (out.empty() ? "'" : ", '") + name + "'";
-    }
-    return out;
-}
-
-CommandError declined_error(const std::vector<std::string>& names) {
-    return CommandError{
-        .code = error_codes::CONFIRMATION_DECLINED,
-        .message = "The user did not confirm " + quoted(names),
-        .suggestion =
-            "Do not run this again without asking the user first; the user chose not to proceed.",
-        .retryable = false,
-        .recovery = Recovery{.kind = RecoveryKind::stop},
-        .details = Json{{"commands", names}},
-        .cause = nullptr,
-    };
-}
-
-CommandResult confirmation_declined(std::string_view command) {
-    return failure(declined_error({std::string(command)}));
-}
-
-/// CONFIRMATION_REQUIRED for `names`; `how` is the tool's way to acknowledge, such as "repeat
-/// the call with confirm: true".
-CommandError required_error(std::string message, const std::vector<std::string>& names,
-                            ConfirmationMode mode, std::string_view how) {
-    return CommandError{
-        .code = error_codes::CONFIRMATION_REQUIRED,
-        .message = std::move(message),
-        .suggestion =
-            mode == ConfirmationMode::enforce
-                ? "Make sure the user intends this, then " + std::string(how) + "."
-                : std::string("This server accepts only a confirmation from the user: use an "
-                              "MCP client that supports elicitation."),
-        .retryable = false,
-        // The user confirms, which spec/recovery.md's rule 5 keeps out of a recovery's input.
-        .recovery = Recovery{.kind = RecoveryKind::external},
-        .details = Json{{"commands", names}},
-        .cause = nullptr,
-    };
-}
-
-CommandResult confirmation_required(std::string_view command, std::string_view prompt,
-                                    ConfirmationMode mode,
-                                    std::string_view how = "repeat the call with confirm: true") {
-    return failure(
-        required_error("'" + std::string(command) + "' needs confirmation: " + std::string(prompt),
-                       {std::string(command)}, mode, how));
-}
-
-/// The result when a 2025 client asked in band gave no answer.
-CommandResult unanswered(std::string_view key, std::string_view command, std::string_view prompt) {
-    const bool confirmation = key == confirm_input_key;
-    return failure(CommandError{
-        .code = confirmation ? error_codes::CONFIRMATION_REQUIRED : error_codes::APPROVAL_REQUIRED,
-        .message = confirmation
-                       ? "'" + std::string(command) + "' needs confirmation: " + std::string(prompt)
-                       : std::string(command) + " needs approval before it runs",
-        .suggestion = std::string("The client did not answer the ") +
-                      (confirmation ? "confirmation" : "approval") +
-                      " question. Ask the user, then call again.",
-        .retryable = false,
-        .recovery = Recovery{.kind = RecoveryKind::external},
-        .details = std::nullopt,
-        .cause = nullptr,
-    });
-}
-
-/// A `tools/call` result: `structured` as `structuredContent` and the same JSON as text.
-Json json_tool_result(Json structured, bool is_error) {
-    std::string text = wire::serialize(structured);
-    return {{"content", {{{"type", "text"}, {"text", std::move(text)}}}},
-            {"structuredContent", std::move(structured)},
-            {"isError", is_error}};
-}
-
-Json tool_result(const CommandResult& result) {
-    return json_tool_result(Json(result), !result.success);
-}
-
-BatchTiming no_time(std::int64_t now) {
-    const std::string at = wire::iso8601_utc(now);
-    return BatchTiming{.total_ms = 0, .average_ms = 0, .started_at = at, .completed_at = at};
-}
-
-/// The result of a batch that runs nothing: no item results, and `error`.
-Json batch_failure(CommandError error, std::int64_t now) {
-    return json_tool_result(Json(create_failed_batch_result(std::move(error), no_time(now))), true);
-}
-
-/// The result of a pipeline that runs no step: one synthetic failed step at index -1, as
-/// TypeScript reports it.
-Json pipeline_failure(const CommandError& error) {
-    return json_tool_result(Json{{"metadata",
-                                  {{"confidence", 0},
-                                   {"confidenceBreakdown", Json::array()},
-                                   {"reasoning", Json::array()},
-                                   {"warnings", Json::array()},
-                                   {"sources", Json::array()},
-                                   {"alternatives", Json::array()},
-                                   {"executionTimeMs", 0},
-                                   {"completedSteps", 0},
-                                   {"totalSteps", 0}}},
-                                 {"steps", Json::array({Json{{"index", -1},
-                                                             {"command", ""},
-                                                             {"status", "failure"},
-                                                             {"executionTimeMs", 0},
-                                                             {"error", Json(error)}}})}},
-                            true);
-}
-
-/// A meta-tool argument's value, or `null` when absent.
-Json member(const Json& object, std::string_view key) {
-    if (!object.is_object()) {
-        return nullptr;
-    }
-    const auto found = object.find(std::string(key));
-    return found != object.end() ? *found : Json();
-}
 
 /// The answers one `tools/call` carries: the questions asked last round (`pending`), those
 /// accepted in earlier rounds (`accepted`), and the client's responses to the pending ones.
@@ -341,6 +131,8 @@ struct StdioServer::State {
     std::shared_ptr<ContextStack> session = std::make_shared<ContextStack>();
     // Validated opt-in resources and Agent Skills catalog (R1-R6, S1-S7).
     surface::ResourceService resource_service;
+    // Opt-in MCP resource subscriptions hub (`spec/resource-subscriptions.md`, RS1-RS5).
+    surface::SubscriptionHub subscriptions;
     // Whether the caller explicitly supplied `options.clock` (if not, leave `context.clock` unset
     // so the registry's own clock applies).
     bool configured_clock = false;
@@ -349,9 +141,15 @@ struct StdioServer::State {
         detail::new_idempotency_connection();
 
     State(const CommandRegistry& source, StdioServerOptions settings, std::string secret,
-          surface::ResourceService resources, bool has_configured_clock)
+          surface::ResourceService resources,
+          std::optional<ResourceSubscriptionConfig> subscription_config,
+          std::vector<CompiledSchema> context_schemas, bool has_configured_clock)
         : registry(source), options(std::move(settings)), key(std::move(secret)),
-          resource_service(std::move(resources)), configured_clock(has_configured_clock) {}
+          resource_service(std::move(resources)),
+          subscriptions(std::move(subscription_config),
+                        Json{{"name", options.name}, {"version", options.version}},
+                        options.on_error, source.context_fields(), std::move(context_schemas)),
+          configured_clock(has_configured_clock) {}
 
     [[nodiscard]] std::int64_t now() const { return options.clock->wall_ms(); }
 
@@ -386,7 +184,11 @@ struct StdioServer::State {
     [[nodiscard]] Json server_capabilities() const {
         Json caps{{"tools", {{"listChanged", false}}}};
         if (resource_service.has_resources()) {
-            caps["resources"] = Json::object();
+            if (subscriptions.enabled()) {
+                caps["resources"] = Json{{"subscribe", true}, {"listChanged", false}};
+            } else {
+                caps["resources"] = Json::object();
+            }
         }
         if (resource_service.has_skills()) {
             Json ext = Json::object();
@@ -496,6 +298,9 @@ struct StdioServer::State {
         }
         if (resource_service.has_resources() || resource_service.has_skills()) {
             add("resources-and-skills");
+        }
+        if (subscriptions.enabled()) {
+            add("resource-subscriptions");
         }
         return build_server_contract(active);
     }
@@ -1669,8 +1474,10 @@ struct StdioServer::State {
 
     // --- dispatch -----------------------------------------------------------------------------
 
-    std::optional<std::string> handle(std::string_view line, const ClientRequester& ask,
-                                      const CancellationToken& cancellation) {
+    std::optional<std::string>
+    handle(std::string_view line, const ClientRequester& ask, const CancellationToken& cancellation,
+           const std::function<bool(const std::string&)>& direct_write = {},
+           bool* write_failed = nullptr) {
         if (line.size() > options.max_line_bytes) {
             return error_response(nullptr, -32600, "Message too large");
         }
@@ -1693,6 +1500,13 @@ struct StdioServer::State {
         const std::string& method = message["method"].get_ref<const std::string&>();
         const auto id_it = message.find("id");
         if (id_it == message.end()) {
+            if (method == "notifications/cancelled" && subscriptions.enabled()) {
+                const Json params =
+                    message.contains("params") ? object_member(message, "params") : Json::object();
+                if (params.contains("requestId")) {
+                    subscriptions.cancel_modern(params["requestId"]);
+                }
+            }
             return std::nullopt; // a notification (notifications/initialized, …): never answered
         }
         const Json& id = *id_it;
@@ -1854,6 +1668,39 @@ struct StdioServer::State {
                 }
                 return resource_reply(resource_service.read_directory(*uri));
             }
+            if (method == "subscriptions/listen" && modern && subscriptions.enabled()) {
+                auto admission = subscriptions.admit_modern_listen(
+                    id, params, info, options.context_hook, cancellation,
+                    static_cast<bool>(direct_write));
+                if (admission.cancelled) {
+                    return std::nullopt;
+                }
+                if (!admission.ok) {
+                    return error_response(id, admission.error_code,
+                                          std::move(admission.error_message),
+                                          std::move(admission.error_data));
+                }
+                if (direct_write) {
+                    if (cancellation.is_cancelled()) {
+                        subscriptions.mark_ack_delivered(admission.sub, false);
+                        return std::nullopt;
+                    }
+                    const bool ok = direct_write(admission.ack_line);
+                    subscriptions.mark_ack_delivered(admission.sub, ok);
+                    if (!ok && write_failed != nullptr) {
+                        *write_failed = true;
+                    }
+                    return std::nullopt;
+                }
+                return std::move(admission.ack_line);
+            }
+            if (method == "resources/subscribe" && !modern && subscriptions.enabled()) {
+                return resource_reply(
+                    subscriptions.admit_legacy_subscribe(params, info, options.context_hook));
+            }
+            if (method == "resources/unsubscribe" && !modern && subscriptions.enabled()) {
+                return resource_reply(subscriptions.legacy_unsubscribe(params));
+            }
             return error_response(id, -32601, "Method not found: " + method);
         };
 #if AFD_HAS_EXCEPTIONS
@@ -1968,6 +1815,16 @@ Expected<std::unique_ptr<StdioServer>> StdioServer::create(const CommandRegistry
     }
     options.resources.reset();
     options.skills.reset();
+    if (auto problem = surface::validate_subscription_config(options.resource_subscriptions,
+                                                             resource_service->has_provider())) {
+        return unexpected(std::move(*problem));
+    }
+    auto compiled_context_fields = detail::compile_context_fields(registry.context_fields());
+    if (!compiled_context_fields) {
+        return unexpected(compiled_context_fields.error());
+    }
+    auto subscription_config = std::move(options.resource_subscriptions);
+    options.resource_subscriptions.reset();
     const bool has_configured_clock = options.clock != nullptr;
     if (!options.clock) {
         options.clock = std::make_shared<SystemClock>();
@@ -1976,9 +1833,10 @@ Expected<std::unique_ptr<StdioServer>> StdioServer::create(const CommandRegistry
         return unexpected(std::move(*problem)); // S8, against this server's default deadline
     }
     options.state_secret.clear();
-    return std::unique_ptr<StdioServer>(new StdioServer(
-        std::make_unique<State>(registry, std::move(options), std::move(secret),
-                                std::move(*resource_service), has_configured_clock)));
+    return std::unique_ptr<StdioServer>(new StdioServer(std::make_unique<State>(
+        registry, std::move(options), std::move(secret), std::move(*resource_service),
+        std::move(subscription_config), std::move(compiled_context_fields->schemas),
+        has_configured_clock)));
 }
 
 StdioServer::StdioServer(std::unique_ptr<State> state) : state_(std::move(state)) {}
@@ -1993,6 +1851,19 @@ std::optional<std::string> StdioServer::handle_message(std::string_view line,
 
 Json StdioServer::tools() const {
     return state_->tools();
+}
+
+std::optional<std::string>
+StdioServer::notify_resource_updated(std::string_view uri, const ResourceUpdateOptions& options) {
+    return state_->subscriptions.notify_resource_updated(uri, options);
+}
+
+void StdioServer::close_subscriptions() {
+    state_->subscriptions.close_subscriptions();
+}
+
+std::size_t StdioServer::active_subscription_count() const {
+    return state_->subscriptions.active_slot_count();
 }
 
 namespace {
@@ -2013,6 +1884,7 @@ struct Connection {
     std::condition_variable changed;
     std::deque<Line> queue;
     bool eof = false;
+    bool out_failed = false;
     std::atomic<bool> stop{false};
     // The request being handled, so `notifications/cancelled` can reach it.
     std::optional<Json> current_id;
@@ -2047,13 +1919,43 @@ std::optional<Line> read_line(std::istream& in, std::size_t limit, const std::at
     return line;
 }
 
-/// Routes what the client sends: a cancellation reaches its call (running or queued), a response
-/// reaches the elicitation waiting for it, and everything else waits in the queue.
-void route(Connection& connection, Line line) {
+/// Routes what the client sends: a cancellation reaches its call (running or queued) or an
+/// active `subscriptions/listen` stream, a response reaches the elicitation waiting for it, and
+/// everything else waits in the queue.
+void route(Connection& connection, surface::SubscriptionHub& subscriptions, Line line) {
     if (!line.too_long) {
         const auto parsed = parse_bounded(line.text);
         if (parsed && parsed->is_object()) {
             const Json& message = *parsed;
+            if (string_member(message, "method") == "notifications/cancelled") {
+                const Json params = object_member(message, "params");
+                if (!params.contains("requestId")) {
+                    return;
+                }
+                const Json& id = params["requestId"];
+                // Cancel the running or queued request FIRST, then remove any already-admitted
+                // modern subscription under `subscriptions.mutex_`. Combined with
+                // `admit_modern_listen` checking `cancellation.is_cancelled()` inside
+                // `subscriptions.mutex_`, no interleaving can drop a cancellation during admission.
+                {
+                    const std::lock_guard lock(connection.mutex);
+                    if (connection.current_id && id == *connection.current_id) {
+                        connection.current_cancel->cancel();
+                        connection.changed.notify_all();
+                    }
+                    // A request still in the queue is cancelled before it starts; an unknown or
+                    // finished one is ignored.
+                    for (auto& queued : connection.queue) {
+                        if (queued.id && *queued.id == id) {
+                            queued.cancelled = true;
+                        }
+                    }
+                }
+                if (subscriptions.enabled()) {
+                    subscriptions.cancel_modern(id);
+                }
+                return;
+            }
             const std::lock_guard lock(connection.mutex);
             if (!message.contains("method") && message.contains("id")) {
                 // A response: the elicitation waiting for it takes it; any other is dropped.
@@ -2061,26 +1963,6 @@ void route(Connection& connection, Line line) {
                     message["id"].get_ref<const std::string&>() == *connection.waiting_for) {
                     connection.answer = message;
                     connection.changed.notify_all();
-                }
-                return;
-            }
-            if (string_member(message, "method") == "notifications/cancelled") {
-                const Json params = object_member(message, "params");
-                if (!params.contains("requestId")) {
-                    return;
-                }
-                const Json& id = params["requestId"];
-                if (connection.current_id && id == *connection.current_id) {
-                    connection.current_cancel->cancel();
-                    connection.changed.notify_all();
-                    return;
-                }
-                // A request still in the queue is cancelled before it starts; an unknown or
-                // finished one is ignored.
-                for (auto& queued : connection.queue) {
-                    if (queued.id && *queued.id == id) {
-                        queued.cancelled = true;
-                    }
                 }
                 return;
             }
@@ -2137,17 +2019,25 @@ void StdioServer::serve(std::istream& in, std::ostream& out) {
             }
         }
     };
+    auto& subscriptions = state_->subscriptions;
+    if (subscriptions.enabled()) {
+        subscriptions.attach_transport();
+    }
     ReaderGuard reader{connection, state_->options.on_shutdown,
-                       std::thread([&connection, &in, limit] {
+                       std::thread([&connection, &subscriptions, &in, limit] {
                            struct NotifyEof {
                                Connection& conn;
+                               surface::SubscriptionHub& subs;
                                ~NotifyEof() {
+                                   if (subs.enabled()) {
+                                       subs.disconnect_transport();
+                                   }
                                    const std::lock_guard lock(conn.mutex);
                                    conn.eof = true;
                                    conn.changed.notify_all();
                                }
                            };
-                           const NotifyEof notify{connection};
+                           const NotifyEof notify{connection, subscriptions};
 #if AFD_HAS_EXCEPTIONS
                            try {
 #endif
@@ -2155,7 +2045,7 @@ void StdioServer::serve(std::istream& in, std::ostream& out) {
                                    if (line->text.empty() && !line->too_long) {
                                        continue;
                                    }
-                                   route(connection, std::move(*line));
+                                   route(connection, subscriptions, std::move(*line));
                                }
 #if AFD_HAS_EXCEPTIONS
                            } catch (...) {
@@ -2164,6 +2054,39 @@ void StdioServer::serve(std::istream& in, std::ostream& out) {
                            }
 #endif
                        })};
+
+    // Joins the subscription writer on normal exit and on exception unwind, releasing all open
+    // subscription slots immediately on disconnect (RS2).
+    struct WriterGuard {
+        surface::SubscriptionHub& hub;
+        std::thread thread;
+        ~WriterGuard() {
+            hub.detach_transport();
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    };
+    WriterGuard writer{subscriptions,
+                       subscriptions.enabled() ? std::thread([&subscriptions, &connection, &write] {
+#if AFD_HAS_EXCEPTIONS
+                           try {
+#endif
+                               subscriptions.run_writer(write, [&connection] {
+                                   const std::lock_guard lock(connection.mutex);
+                                   connection.out_failed = true;
+                                   connection.changed.notify_all();
+                               });
+#if AFD_HAS_EXCEPTIONS
+                           } catch (...) {
+                               subscriptions.detach_transport();
+                               const std::lock_guard lock(connection.mutex);
+                               connection.out_failed = true;
+                               connection.changed.notify_all();
+                           }
+#endif
+                       })
+                                               : std::thread{}};
 
     std::uint64_t asked = 0;
     const auto timeout = std::chrono::milliseconds(state_->options.elicitation_timeout_ms);
@@ -2212,9 +2135,10 @@ void StdioServer::serve(std::istream& in, std::ostream& out) {
         CancellationToken token;
         {
             std::unique_lock lock(connection.mutex);
-            connection.changed.wait(lock,
-                                    [&] { return !connection.queue.empty() || connection.eof; });
-            if (connection.queue.empty()) {
+            connection.changed.wait(lock, [&] {
+                return !connection.queue.empty() || connection.eof || connection.out_failed;
+            });
+            if (connection.out_failed || connection.queue.empty()) {
                 break;
             }
             line = std::move(connection.queue.front());
@@ -2228,13 +2152,17 @@ void StdioServer::serve(std::istream& in, std::ostream& out) {
             connection.current_cancel = std::make_shared<CancellationSource>();
             token = connection.current_cancel->token();
         }
+        bool write_failed = false;
         const auto reply =
             line.too_long
                 ? std::optional<std::string>(error_response(nullptr, -32600, "Message too large"))
-                : state_->handle(line.text, ask, token);
+                : state_->handle(line.text, ask, token, write, &write_failed);
         {
             const std::lock_guard lock(connection.mutex);
             connection.current_id.reset();
+        }
+        if (write_failed) {
+            break;
         }
         // A cancelled request gets no response (MCP, cancellation).
         if (reply && !(line.id && token.is_cancelled())) {

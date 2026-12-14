@@ -687,9 +687,14 @@
 			]
 		},
 		"mcp.resource-subscriptions": {
-			"status": "planned",
-			"note": "(Step 3 stdio-only parity follow-up from #4861)",
-			"evidence": ["spec/resource-subscriptions.md"]
+			"status": "yes",
+			"note": "(`StdioServerOptions::resource_subscriptions` opt-in on `afd::mcp_stdio`: modern `subscriptions/listen` + `notifications/cancelled`, legacy stateful stdio `resources/subscribe`/`unsubscribe`, `notify_resource_updated`, `close_subscriptions`, declared context fields, audience descriptors and `max_pending_events` overflow; stdio-only per RS6; loads `spec/vectors/resource-subscriptions.json`, #5053)",
+			"evidence": [
+				"packages/cpp/include/afd/mcp_stdio.hpp",
+				"packages/cpp/src/mcp_stdio/subscriptions.cpp",
+				"packages/cpp/src/mcp_stdio/server.cpp",
+				"packages/cpp/tests/resource_subscriptions_vectors_test.cpp"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",

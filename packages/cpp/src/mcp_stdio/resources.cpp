@@ -178,7 +178,7 @@ bool is_valid_skill_segment(std::string_view segment) noexcept {
 }
 
 /// Returns the lowercase RFC 3986 scheme of `uri` if it starts with `<scheme>:`.
-std::optional<std::string> uri_scheme_lower(std::string_view uri) {
+std::optional<std::string> uri_scheme_lower_impl(std::string_view uri) {
     const std::size_t colon = uri.find(':');
     if (colon == std::string_view::npos || colon == 0U || !is_ascii_alpha(uri[0])) {
         return std::nullopt;
@@ -194,7 +194,7 @@ std::optional<std::string> uri_scheme_lower(std::string_view uri) {
 
 /// Validates a URI for R2: absolute RFC 3986 URI with a valid scheme, no whitespace/control
 /// characters, legal RFC 3986 URI characters, valid UTF-8, and valid `%XX` escapes.
-Expected<std::string> validate_resource_uri(std::string_view uri) {
+Expected<std::string> validate_resource_uri_impl(std::string_view uri) {
     if (uri.empty()) {
         return unexpected(std::string("URI must not be empty"));
     }
@@ -204,7 +204,7 @@ Expected<std::string> validate_resource_uri(std::string_view uri) {
     if (has_whitespace_or_control(uri)) {
         return unexpected(std::string("URI must not contain whitespace or control characters"));
     }
-    auto scheme = uri_scheme_lower(uri);
+    auto scheme = uri_scheme_lower_impl(uri);
     if (!scheme) {
         return unexpected(std::string("URI must be an absolute RFC 3986 URI with a scheme"));
     }
@@ -576,7 +576,7 @@ Expected<Json> validate_and_serialize_entry(const ResourceEntry& entry,
                                             std::optional<std::string_view> computed_digest) {
     const std::string label =
         "Resource entry '" + (entry.uri.empty() ? entry.name : entry.uri) + "'";
-    auto scheme = validate_resource_uri(entry.uri);
+    auto scheme = validate_resource_uri_impl(entry.uri);
     if (!scheme) {
         return unexpected(label + ": " + scheme.error());
     }
@@ -924,9 +924,18 @@ Expected<Skill> skill_from_directory(std::string_view skill_path, std::string_vi
 
 namespace surface {
 
+std::optional<std::string> uri_scheme_lower(std::string_view uri) {
+    return uri_scheme_lower_impl(uri);
+}
+
+Expected<std::string> validate_resource_uri(std::string_view uri) {
+    return validate_resource_uri_impl(uri);
+}
+
 Expected<ResourceService> ResourceService::create(std::optional<ResourceProvider> resources,
                                                   std::optional<SkillCatalog> skills) {
     ResourceService svc;
+    svc.has_provider_ = resources.has_value();
     svc.has_resources_ = resources.has_value() || skills.has_value();
     svc.has_skills_ = skills.has_value();
     svc.directory_read_ = skills.has_value() && skills->directory_read;
@@ -1293,7 +1302,7 @@ RpcOutcome ResourceService::read_resource(std::string_view uri) const {
     }
     // R2 & R4: `skill://` belongs exclusively to the skill catalog and must never fall through
     // to a dynamic resource provider.
-    if (const auto scheme = uri_scheme_lower(uri); scheme && *scheme == "skill") {
+    if (const auto scheme = uri_scheme_lower_impl(uri); scheme && *scheme == "skill") {
         return RpcOutcome::error(-32602, "Resource not found", Json{{"uri", std::string(uri)}});
     }
     if (dynamic_read_) {

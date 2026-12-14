@@ -58,6 +58,7 @@ endif()
 target_link_libraries(afd_tests PRIVATE afd::afd afd_doctest)
 if(AFD_BUILD_MCP_STDIO)
     target_sources(afd_tests PRIVATE frontmatter_test.cpp mcp_resources_vectors_test.cpp
+                                     resource_subscriptions_vectors_test.cpp
                                      tool_strategies_vectors_test.cpp mcp_stdio_test.cpp
                                      mcp_tools_test.cpp)
     target_link_libraries(afd_tests PRIVATE afd::mcp_stdio)
