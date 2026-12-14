@@ -542,6 +542,47 @@ fn is_valid_uri_template(template: &str) -> bool {
     true
 }
 
+/// Check the MCP rules on `icons` and `annotations` that rmcp's types leave unchecked, as C++
+/// does (#5103): no null value, top-level or in a field MCP defines, a non-empty icon `src`, a
+/// `priority` from 0 to 1 and a non-empty `lastModified`. The shape itself is checked by
+/// deserializing into rmcp's types.
+fn check_mcp_fields(icons: Option<&Value>, annotations: Option<&Value>) -> Result<(), String> {
+    // rmcp reads a null in these fields as absent, so a null would be dropped, not refused.
+    let null_in = |item: &Value, keys: &[&str]| {
+        keys.iter()
+            .find(|key| item.get(**key).is_some_and(Value::is_null))
+            .map(|key| (*key).to_owned())
+    };
+    if icons.is_some_and(Value::is_null) {
+        return Err("icons must be an array, not null".to_owned());
+    }
+    if annotations.is_some_and(Value::is_null) {
+        return Err("annotations must be an object, not null".to_owned());
+    }
+    for icon in icons.and_then(Value::as_array).into_iter().flatten() {
+        if let Some(key) = null_in(icon, &["src", "mimeType", "sizes", "theme"]) {
+            return Err(format!("an icon's {key} must not be null"));
+        }
+        if icon.get("src").and_then(Value::as_str) == Some("") {
+            return Err("each icon's src must not be empty".to_owned());
+        }
+    }
+    if let Some(annotations) = annotations {
+        if let Some(key) = null_in(annotations, &["audience", "priority", "lastModified"]) {
+            return Err(format!("annotations.{key} must not be null"));
+        }
+        if let Some(priority) = annotations.get("priority").and_then(Value::as_f64) {
+            if !(0.0..=1.0).contains(&priority) {
+                return Err("annotations.priority must be from 0 to 1".to_owned());
+            }
+        }
+        if annotations.get("lastModified").and_then(Value::as_str) == Some("") {
+            return Err("annotations.lastModified must not be empty".to_owned());
+        }
+    }
+    Ok(())
+}
+
 /// Check the fields shared by a resource entry (R2) and a resource template (R5).
 fn check_description(
     name: &str,
@@ -593,6 +634,8 @@ pub(super) fn check_templates(templates: &[ResourceTemplate]) -> Result<(), Stri
             scheme,
             fail,
         )?;
+        check_mcp_fields(template.icons.as_ref(), template.annotations.as_ref())
+            .map_err(|reason| fail(&format!("invalid MCP resource template fields: {reason}")))?;
     }
     Ok(())
 }
@@ -603,8 +646,12 @@ pub(super) fn prepare_templates(templates: &[ResourceTemplate]) -> Result<Vec<Va
     let mut items = Vec::with_capacity(templates.len());
     for template in templates {
         let item = template.to_json();
-        serde_json::from_value::<rmcp::model::ResourceTemplate>(item.clone())
-            .map_err(|err| format!("resource template \"{}\": {err}", template.uri_template))?;
+        serde_json::from_value::<rmcp::model::ResourceTemplate>(item.clone()).map_err(|err| {
+            format!(
+                "resource template \"{}\": invalid MCP resource template fields: {err}",
+                template.uri_template
+            )
+        })?;
         items.push(item);
     }
     Ok(items)
@@ -639,6 +686,8 @@ pub(super) fn check_entries(entries: &[ResourceEntry]) -> Result<(), String> {
             }
         }
         // The other fields are typed; only the free-form icons and annotations can break the shape.
+        check_mcp_fields(entry.icons.as_ref(), entry.annotations.as_ref())
+            .map_err(|reason| fail(&format!("invalid MCP resource fields: {reason}")))?;
         if entry.icons.is_some() || entry.annotations.is_some() {
             serde_json::from_value::<rmcp::model::Resource>(entry.to_json())
                 .map_err(|err| fail(&format!("invalid MCP resource fields: {err}")))?;

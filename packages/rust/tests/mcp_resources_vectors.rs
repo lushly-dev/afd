@@ -803,6 +803,18 @@ async fn resource_entries_with_malformed_mcp_fields_name_the_uri() {
         ResourceEntry::new("file:///bad-icons.txt", "bad").with_icons(json!("bad")),
         ResourceEntry::new("file:///bad-annotations.txt", "bad")
             .with_annotations(json!({ "priority": "high" })),
+        // Rules MCP states that rmcp's types do not check (#5103), as C++ refuses them.
+        ResourceEntry::new("file:///high-priority.txt", "bad")
+            .with_annotations(json!({ "priority": 2.0 })),
+        ResourceEntry::new("file:///empty-src.txt", "bad").with_icons(json!([{ "src": "" }])),
+        ResourceEntry::new("file:///empty-modified.txt", "bad")
+            .with_annotations(json!({ "lastModified": "" })),
+        ResourceEntry::new("file:///null-icons.txt", "bad").with_icons(Value::Null),
+        ResourceEntry::new("file:///null-annotations.txt", "bad").with_annotations(Value::Null),
+        ResourceEntry::new("file:///null-modified.txt", "bad")
+            .with_annotations(json!({ "lastModified": null })),
+        ResourceEntry::new("file:///null-mime.txt", "bad")
+            .with_icons(json!([{ "src": "https://example.com/a.png", "mimeType": null }])),
     ] {
         let prefix = format!("resource \"{}\": invalid MCP resource fields: ", bad.uri());
         let provider = Provider::new();
@@ -1022,11 +1034,39 @@ fn resource_templates_with_malformed_mcp_fields_fail_at_validate() {
         ResourceTemplate::new("notes://image/{id}", "Image").with_icons(json!("bad")),
         ResourceTemplate::new("notes://image/{id}", "Image")
             .with_annotations(json!({ "priority": "high" })),
+        ResourceTemplate::new("notes://image/{id}", "Image")
+            .with_annotations(json!({ "priority": -0.5 })),
+        ResourceTemplate::new("notes://image/{id}", "Image").with_icons(json!([{ "src": "" }])),
+        ResourceTemplate::new("notes://image/{id}", "Image").with_annotations(Value::Null),
+        ResourceTemplate::new("notes://image/{id}", "Image").with_icons(Value::Null),
+        ResourceTemplate::new("notes://image/{id}", "Image")
+            .with_annotations(json!({ "lastModified": "" })),
+        ResourceTemplate::new("notes://image/{id}", "Image")
+            .with_annotations(json!({ "priority": null })),
+        ResourceTemplate::new("notes://image/{id}", "Image")
+            .with_icons(json!([{ "src": "https://example.com/a.png", "theme": null }])),
     ] {
         let server = McpServer::new(empty_registry(), "bad-mcp-fields", "1.0.0")
             .with_resources(TemplateProvider::new(vec![bad]));
         let error = server.validate().unwrap_err().to_string();
-        assert!(error.contains("notes://image/{id}"), "{error}");
+        assert!(
+            error.contains(
+                "resource template \"notes://image/{id}\": invalid MCP resource template fields: "
+            ),
+            "{error}"
+        );
+    }
+    // The bounds are inclusive, and an integer priority is a number like any other.
+    for priority in [json!(0), json!(1), json!(0.5), json!(1.0)] {
+        let server = McpServer::new(empty_registry(), "good-mcp-fields", "1.0.0").with_resources(
+            TemplateProvider::new(vec![ResourceTemplate::new("notes://image/{id}", "Image")
+                .with_icons(json!([{ "src": "https://example.com/a.png" }]))
+                .with_annotations(json!({
+                    "priority": priority,
+                    "lastModified": "2026-12-14T00:00:00Z",
+                }))]),
+        );
+        assert_eq!(server.validate(), Ok(()), "priority {priority}");
     }
 }
 
