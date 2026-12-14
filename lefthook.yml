@@ -162,6 +162,10 @@ pre-push-checks:
     site:
       run: node scripts/check-site.mjs
 
+    # No unprefixed Violet token names in violet-elements, Loam, site, health dashboard or examples (#2451).
+    violet-prefix:
+      run: node scripts/codemods/violet-prefix.mjs --check
+
     test-configs:
       run: node scripts/check-test-configs.mjs scripts/affected/
 
@@ -286,6 +290,10 @@ check:
     # Facts on afd.dev that follow the repository: the conformance count, the sitemap (#2690).
     site:
       run: node scripts/check-site.mjs
+
+    # No unprefixed Violet token names in violet-elements, Loam, site, health dashboard or examples (#2451).
+    violet-prefix:
+      run: node scripts/codemods/violet-prefix.mjs --check
 
     test-configs:
       run: node scripts/check-test-configs.mjs scripts/affected/

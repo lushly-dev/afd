@@ -621,8 +621,8 @@ describe("the deprecated alias block", () => {
     ]);
     expect(css.indexOf(block)).toBeGreaterThan(css.indexOf('[data-violet-theme="night-garden"]'));
     expect(violetThemeCssText).toContain(
-      "  --color-action-danger-background: var(--violet-color-action-danger-background);",
-    ); // violet-prefix: keep
+      "  --color-action-danger-background: var(--violet-color-action-danger-background);", // violet-prefix: keep
+    );
   });
 
   it("resolves an old name to its preset's value on the document and in each scoped root", () => {

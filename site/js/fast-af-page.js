@@ -461,7 +461,7 @@ const TALLY_CSS = `
 		min-height: var(--control);
 		padding: 0 var(--space-4);
 		border: var(--rule-thin) solid transparent;
-		border-radius: var(--radius-control);
+		border-radius: var(--radius-control); /* violet-prefix: keep (site token from refined.css) */
 		background: var(--key-on-dark);
 		color: inherit;
 		font: var(--weight-medium) var(--t-small) / 1 var(--font-ui);
