@@ -21,9 +21,13 @@ pub(crate) mod stage;
 mod undo;
 pub(crate) mod unstage;
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Outcome};
-use umbel_store::lane::{FindOrder, KeyFilter, LaneRecord, MAX_FIND_LIMIT, RecordFind};
+use umbel_store::lane::{
+    FindOrder, KeyFilter, LaneRecord, MAX_FIND_LIMIT, MAX_KEY_VALUES, RecordFind,
+};
 use umbel_store::memory::MemoryFlag;
 use umbel_store::{ContentHash, Expect, Origin};
 
@@ -278,6 +282,45 @@ pub(crate) fn staged_on(cx: &Cx, call: &Call, idea: &str) -> Result<Vec<Stored>,
         .into_iter()
         .filter(|stored| stored.proposal.idea.as_deref() == Some(idea))
         .collect())
+}
+
+/// The proposals staged on any of `ideas`, in any review, keyed by idea id.
+pub(crate) fn staged_on_many(
+    cx: &Cx,
+    call: &Call,
+    ideas: &[&str],
+) -> Result<BTreeMap<String, Vec<Stored>>, HostError> {
+    let mut by_idea: BTreeMap<String, Vec<Stored>> = BTreeMap::new();
+    if ideas.is_empty() {
+        return Ok(by_idea);
+    }
+    if ideas.len() > MAX_KEY_VALUES
+        && crate::pending::count(
+            cx,
+            call,
+            PROPOSAL,
+            vec![key("/state", &["staged"])],
+            Vec::new(),
+        )? == 0
+    {
+        return Ok(by_idea);
+    }
+    for chunk in ideas.chunks(MAX_KEY_VALUES) {
+        let found = find_all(
+            cx,
+            call,
+            PROPOSAL,
+            vec![key("/idea", chunk), key("/state", &["staged"])],
+        )?;
+        for stored in proposals(&found) {
+            if let Some(idea) = stored.proposal.idea.as_deref()
+                && chunk.contains(&idea)
+            {
+                by_idea.entry(idea.to_owned()).or_default().push(stored);
+            }
+        }
+    }
+    Ok(by_idea)
 }
 
 /// One proposal; `None` when absent or unreadable.

@@ -16,11 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Outcome};
+use umbel_store::lane::LaneRecord;
 use umbel_store::{ContentHash, canonical_json};
 
 use super::{Stored, by_decide, rank};
 use crate::pack::{Limits, Pack};
-use crate::records::{WORDING, read, read_idea};
+use crate::records::{Idea, WORDING, read, read_idea};
 use crate::{Call, fail};
 
 /// The whole review as one part.
@@ -54,6 +55,16 @@ impl Ideas {
     /// For a call that has not.
     pub(crate) fn read(cx: &Cx) -> Result<Self, Outcome> {
         Ok(Self::of(&Pack::read(cx)?.limits))
+    }
+
+    /// Seed an idea and its held wording that this call already read, so the digest does not read
+    /// them again.
+    pub(crate) fn note(&mut self, idea: &Idea, held: &LaneRecord) {
+        let standing = crate::label::pass(held.label.as_ref()).0;
+        let flags = fail::flag_names(&held.flags);
+        self.seen
+            .entry(idea.id.clone())
+            .or_insert_with(|| json!([idea.id, idea.state, idea.held, standing, flags]));
     }
 
     fn get(&mut self, cx: &Cx, call: &Call, id: &str) -> Result<Value, HostError> {

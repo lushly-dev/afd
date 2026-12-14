@@ -15,21 +15,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use umbel_sdk::{Cx, HostError, Level, Outcome, success};
-use umbel_store::Origin;
-use umbel_store::lane::{MAX_ACCESS_REFS, RecordRef, Standing, match_digest};
+use umbel_sdk::{Cx, HostError, Level, Outcome, RecordPut, RecordPutOptions, success};
+use umbel_store::lane::{
+    LaneRecord, MAX_ACCESS_REFS, MAX_KEY_VALUES, RecordRef, Standing, match_digest,
+};
+use umbel_store::{Expect, Origin, RecordMeta};
 
 use super::parts::{Ideas, is_group, listed, split};
 use super::{
-    DECIDES, Proposal, Review, Stored, by_decide, in_review, newest_open, read_proposal,
-    read_review, scan, set_review_state, staged_on, write_proposal,
+    DECIDES, Proposal, READ_CAP, Review, Stored, by_decide, find_all, in_review, newest_open,
+    proposals, read_proposal, read_review, scan, set_review_state, staged_on_many,
 };
-use crate::capture::statement_ok;
+use crate::capture::{HOST_PUTS_MAX, statement_ok};
 use crate::pack::Pack;
 use crate::pending::{count, key, pending};
 use crate::records::{
     IDEA, IDEA_PREFIX, Idea, PROPOSAL, PROPOSAL_PREFIX, REVIEW, REVIEW_PREFIX, WORDING, Wording,
-    access_admits_all, now, put_absent_about, read, read_idea, wording_id,
+    access_admits_all, envelope, now, read, read_idea, wording_id,
 };
 use crate::{Call, fail, ids, input};
 
@@ -37,6 +39,33 @@ use crate::{Call, fail, ids, input};
 const REASON_CHARS: usize = 200;
 /// The most characters of a review's name.
 const NAME_CHARS: usize = 64;
+/// Minimum batch size before a whole-kind count-and-scan prefetch beats point reads.
+const PREFETCH_MIN: usize = 16;
+/// Maximum ratio of stored records to needed ids before prefetching the whole kind.
+const PREFETCH_RATIO: u64 = 4;
+/// Hard ceiling on stored records fetched by a whole-kind prefetch.
+const PREFETCH_MAX: u64 = 2_000;
+
+type PutOutcome = Result<RecordMeta, HostError>;
+
+/// Send one `record_put_many` chunk and pair each result with its caller tag.
+fn put_chunk<T>(
+    cx: &Cx,
+    call: &Call,
+    puts: Vec<RecordPut>,
+    tags: Vec<T>,
+) -> Result<Vec<(PutOutcome, T)>, HostError> {
+    let expected = tags.len();
+    let results = cx.record_put_many(&call.space, puts)?;
+    if results.len() != expected {
+        return Err(HostError::Corrupt(format!(
+            "the host answered {} results for {} puts",
+            results.len(),
+            expected
+        )));
+    }
+    Ok(results.into_iter().zip(tags).collect())
+}
 
 /// One proposal as the caller sent it, checked for shape.
 #[derive(Debug, Clone)]
@@ -198,6 +227,7 @@ fn draft_targets(draft: &Draft) -> Vec<RecordRef> {
 #[derive(Default)]
 struct Cache {
     ideas: BTreeMap<String, Option<Idea>>,
+    wordings: BTreeMap<String, LaneRecord>,
     access: BTreeMap<RecordRef, Vec<String>>,
 }
 
@@ -213,6 +243,82 @@ impl Cache {
                 .insert(id.to_owned(), found.map(|stored| stored.idea));
         }
         Ok(self.ideas[id].clone())
+    }
+
+    fn prefetch_live_ideas(
+        &mut self,
+        cx: &Cx,
+        call: &Call,
+        needed: &BTreeSet<&str>,
+    ) -> Result<(), HostError> {
+        let cap = (needed.len() as u64 * PREFETCH_RATIO).min(PREFETCH_MAX);
+        let Some(live_total) =
+            count(cx, call, IDEA, vec![key("/state", &["live"])], Vec::new()).ok()
+        else {
+            return Ok(());
+        };
+        if live_total == 0 || live_total > cap {
+            return Ok(());
+        }
+        let found = find_all(cx, call, IDEA, vec![key("/state", &["live"])])?;
+        for record in found {
+            if !needed.contains(record.record.id.as_str()) {
+                continue;
+            }
+            if let Some(idea) = Idea::parse(&record.record.body) {
+                self.access.insert(
+                    RecordRef::new(IDEA, &idea.id),
+                    record.record.envelope.access,
+                );
+                self.ideas.insert(idea.id.clone(), Some(idea));
+            }
+        }
+        Ok(())
+    }
+
+    fn prefetch_held_wordings(
+        &mut self,
+        cx: &Cx,
+        call: &Call,
+        ideas: &[&str],
+    ) -> Result<(), HostError> {
+        for chunk in ideas.chunks(MAX_KEY_VALUES) {
+            let found = find_all(
+                cx,
+                call,
+                WORDING,
+                vec![key("/idea", chunk), key("/role", &["held"])],
+            )?;
+            for record in found {
+                self.wordings.insert(record.record.id.clone(), record);
+            }
+        }
+        Ok(())
+    }
+
+    fn wording(
+        &mut self,
+        cx: &Cx,
+        call: &Call,
+        id: &str,
+    ) -> Result<Option<&LaneRecord>, HostError> {
+        if !self.wordings.contains_key(id)
+            && let Some(found) = read(cx, call, WORDING, id)?
+        {
+            self.wordings.insert(id.to_owned(), found);
+        }
+        Ok(self.wordings.get(id))
+    }
+
+    /// Reuse the ideas and held wordings already read during this call to compute the digest.
+    /// `ideas-review-stage` never mutates ideas or wordings; if another caller mutates one
+    /// concurrently, preview/apply recomputes the digest and fails closed with `CONFLICT`.
+    fn seed_digest(&self, target: &mut Ideas) {
+        for idea in self.ideas.values().flatten() {
+            if let Some(held) = self.wordings.get(&idea.held_id()) {
+                target.note(idea, held);
+            }
+        }
     }
 
     fn note_access(&mut self, target: RecordRef, access: Vec<String>) {
@@ -294,27 +400,27 @@ fn check(
             if draft.version != Some(idea.held) {
                 return Err(bad("version", "is not the idea's held wording"));
             }
-            let held = read(cx, call, WORDING, &idea.held_id())
+            let held_id = idea.held_id();
+            let held = cache
+                .wording(cx, call, &held_id)
                 .map_err(host)?
                 .ok_or_else(|| bad("idea", "must name a live idea you can read"))?;
-            cache.note_access(
-                RecordRef::new(WORDING, idea.held_id()),
-                held.record.envelope.access.clone(),
-            );
-            if draft.decide == "affirm"
-                && held
-                    .label
-                    .as_ref()
-                    .is_some_and(|label| label.standing == Standing::Affirmed)
-            {
-                return Err(bad("version", "is affirmed already"));
-            }
-            if draft.decide == "reword" {
+            let access = held.record.envelope.access.clone();
+            let affirmed = held
+                .label
+                .as_ref()
+                .is_some_and(|label| label.standing == Standing::Affirmed);
+            let same_statement = draft.decide == "reword" && {
                 let old = Wording::parse(&held.record.body)
                     .and_then(|wording| match_digest(&wording.statement));
-                if old.is_some() && old == draft.statement.as_deref().and_then(match_digest) {
-                    return Err(bad("statement", "says the same as the held wording"));
-                }
+                old.is_some() && old == draft.statement.as_deref().and_then(match_digest)
+            };
+            cache.note_access(RecordRef::new(WORDING, held_id), access);
+            if draft.decide == "affirm" && affirmed {
+                return Err(bad("version", "is affirmed already"));
+            }
+            if same_statement {
+                return Err(bad("statement", "says the same as the held wording"));
             }
             Ok(draft.version)
         }
@@ -435,23 +541,44 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
 
     // Ids, and what a first call with the same key wrote.
     let mut pids = Vec::with_capacity(drafts.len());
-    let mut first: Vec<Option<Stored>> = Vec::with_capacity(drafts.len());
-    for (index, draft) in drafts.iter().enumerate() {
+    for (index, _) in drafts.iter().enumerate() {
         let hex = match key_given {
             Some(key) => ids::derived(call, key, index),
             None => ids::drawn(cx)?,
         };
-        let pid = format!("{PROPOSAL_PREFIX}{hex}");
-        let found = match key_given {
-            Some(_) => read_proposal(cx, call, &pid).map_err(host)?,
-            None => None,
+        pids.push(format!("{PROPOSAL_PREFIX}{hex}"));
+    }
+    let existing_by_id: Option<BTreeMap<String, Stored>> =
+        if key_given.is_some() && drafts.len() > 1 {
+            let cap = (drafts.len() as u64 * PREFETCH_RATIO).min(PREFETCH_MAX);
+            match count(cx, call, PROPOSAL, Vec::new(), Vec::new()).ok() {
+                Some(0) => Some(BTreeMap::new()),
+                Some(total) if drafts.len() > PREFETCH_MIN && total <= cap => {
+                    let found = find_all(cx, call, PROPOSAL, Vec::new()).map_err(host)?;
+                    (found.len() < READ_CAP).then(|| {
+                        proposals(&found)
+                            .into_iter()
+                            .map(|stored| (stored.proposal.id.clone(), stored))
+                            .collect()
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+    let mut first: Vec<Option<Stored>> = Vec::with_capacity(drafts.len());
+    for (index, draft) in drafts.iter().enumerate() {
+        let found = match (key_given, &existing_by_id) {
+            (Some(_), Some(by_id)) => by_id.get(&pids[index]).cloned(),
+            (Some(_), None) => read_proposal(cx, call, &pids[index]).map_err(host)?,
+            (None, _) => None,
         };
         if let Some(found) = &found
             && !draft.same_as(&found.proposal)
         {
             return Err(fail::key_reused(index));
         }
-        pids.push(pid);
         first.push(found);
     }
     let replayed = first.iter().any(Option::is_some);
@@ -484,12 +611,38 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
 
     // 1, against the store, for the proposals not written yet; and 3, what each replaces.
     let mut cache = Cache::default();
+    if drafts.len() > 1 {
+        let mut wording_ideas = BTreeSet::new();
+        for (index, draft) in drafts.iter().enumerate() {
+            if first[index].is_some() {
+                continue;
+            }
+            if let Some(idea) = draft.idea.as_deref() {
+                wording_ideas.insert(idea);
+            }
+            if let Some(keep) = draft.keep.as_deref() {
+                wording_ideas.insert(keep);
+            }
+        }
+        if wording_ideas.len() > 1 {
+            if wording_ideas.len() > PREFETCH_MIN {
+                cache
+                    .prefetch_live_ideas(cx, call, &wording_ideas)
+                    .map_err(host)?;
+            }
+            let ideas: Vec<&str> = wording_ideas.into_iter().collect();
+            cache
+                .prefetch_held_wordings(cx, call, &ideas)
+                .map_err(host)?;
+        }
+    }
     let staged_now = match &existing {
         Some(_) => in_review(cx, call, &review_id, &["staged"]).map_err(host)?,
         None => Vec::new(),
     };
     let mut versions = Vec::with_capacity(drafts.len());
     let mut replaces: Vec<Vec<Stored>> = Vec::with_capacity(drafts.len());
+    let mut staged_by_idea: Option<BTreeMap<String, Vec<Stored>>> = None;
     for (index, draft) in drafts.iter().enumerate() {
         let version = match &first[index] {
             Some(found) => found.proposal.version,
@@ -499,17 +652,29 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         let mut replaced = Vec::new();
         match &draft.idea {
             Some(idea) => {
-                for other in staged_on(cx, call, idea).map_err(host)? {
-                    if other.proposal.id == pids[index] {
-                        continue;
+                let by_idea = match &mut staged_by_idea {
+                    Some(map) => map,
+                    None => {
+                        let ideas: Vec<&str> = drafts[index..]
+                            .iter()
+                            .filter_map(|d| d.idea.as_deref())
+                            .collect();
+                        staged_by_idea.insert(staged_on_many(cx, call, &ideas).map_err(host)?)
                     }
-                    if other.proposal.review != review_id {
-                        if first[index].is_none() {
-                            return Err(fail::staged_elsewhere(index, &other.proposal.review));
+                };
+                if let Some(others) = by_idea.get(idea.as_str()) {
+                    for other in others {
+                        if other.proposal.id == pids[index] {
+                            continue;
                         }
-                        continue;
+                        if other.proposal.review != review_id {
+                            if first[index].is_none() {
+                                return Err(fail::staged_elsewhere(index, &other.proposal.review));
+                            }
+                            continue;
+                        }
+                        replaced.push(other.clone());
                     }
-                    replaced.push(other);
                 }
             }
             None => replaced.extend(
@@ -556,89 +721,125 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         return Err(fail::review_full(pack.limits.part_max, Some(group)));
     }
 
-    // 5. The writes: the review, each proposal, then what it replaces.
-    match &existing {
-        None => {
-            let review = Review {
-                id: review_id.clone(),
-                state: "open".to_owned(),
-                by: call.principal.clone(),
-                opened_at: observed_at.clone(),
-                name: name.map(str::to_owned),
-            };
-            let review_targets = cache.review_targets(&drafts)?;
-            put_absent_about(
-                cx,
-                call,
+    // 5. The writes: the review, each proposal, then what it replaces, committed in batches of
+    //    at most `HOST_PUTS_MAX` through `record_put_many`.
+    enum Write {
+        Review,
+        Proposal(usize),
+    }
+    if let Some(stored) = &existing
+        && stored.review.state != "open"
+    {
+        set_review_state(cx, call, &review_id, "open", &observed_at).map_err(host)?;
+    }
+    let mut puts: Vec<RecordPut> = Vec::new();
+    let mut writes: Vec<Write> = Vec::new();
+    if existing.is_none() {
+        let review = Review {
+            id: review_id.clone(),
+            state: "open".to_owned(),
+            by: call.principal.clone(),
+            opened_at: observed_at.clone(),
+            name: name.map(str::to_owned),
+        };
+        let review_targets = cache.review_targets(&drafts)?;
+        puts.push(
+            RecordPut::new(
                 REVIEW,
-                &review_id,
+                review_id.clone(),
                 review.to_json(),
-                Origin::AgentInferred,
-                &observed_at,
-                review_targets,
+                envelope(&call.space, &observed_at, Origin::AgentInferred),
+                Expect::Absent,
             )
-            .map_err(host)?;
-        }
-        Some(stored) if stored.review.state != "open" => {
-            set_review_state(cx, call, &review_id, "open", &observed_at).map_err(host)?;
-        }
-        Some(_) => {}
+            .with_options(RecordPutOptions::default().with_inherit_access_from(review_targets)),
+        );
+        writes.push(Write::Review);
     }
     let mut added = 0u64;
     let mut replaced_ids = Vec::new();
     let mut flagged = 0usize;
+    let mut staged_ok: Vec<bool> = first
+        .iter()
+        .map(|found| {
+            found
+                .as_ref()
+                .is_some_and(|stored| stored.proposal.state == "staged")
+        })
+        .collect();
     for (index, draft) in drafts.iter().enumerate() {
-        let state = match &first[index] {
-            Some(found) => found.proposal.state.clone(),
-            None => {
-                let proposal = Proposal {
-                    id: pids[index].clone(),
-                    review: review_id.clone(),
-                    idea: draft.idea.clone(),
-                    decide: draft.decide.clone(),
-                    version: versions[index],
-                    statement: draft.statement.clone(),
-                    keep: draft.keep.clone(),
-                    target: draft.target.clone(),
-                    reason: draft.reason.clone(),
-                    group: draft.group.clone(),
-                    confidence: draft.confidence.clone(),
-                    flags: scan(
-                        &[Some(draft.reason.as_str()), draft.statement.as_deref()]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>(),
-                    ),
-                    staged_at: observed_at.clone(),
-                    decided_at: None,
-                    state: "staged".to_owned(),
-                    decided: None,
-                    effect: None,
-                    skipped_for: None,
-                };
-                if !proposal.flags.is_empty() {
-                    flagged += 1;
-                }
-                let mut targets = vec![RecordRef::new(REVIEW, &review_id)];
-                targets.extend(draft_targets(draft));
-                if put_absent_about(
-                    cx,
-                    call,
-                    PROPOSAL,
-                    &proposal.id,
-                    proposal.to_json(),
-                    Origin::AgentInferred,
-                    &observed_at,
-                    targets,
-                )
-                .map_err(host)?
-                {
-                    added += 1;
-                }
-                "staged".to_owned()
-            }
+        if first[index].is_some() {
+            continue;
+        }
+        let proposal = Proposal {
+            id: pids[index].clone(),
+            review: review_id.clone(),
+            idea: draft.idea.clone(),
+            decide: draft.decide.clone(),
+            version: versions[index],
+            statement: draft.statement.clone(),
+            keep: draft.keep.clone(),
+            target: draft.target.clone(),
+            reason: draft.reason.clone(),
+            group: draft.group.clone(),
+            confidence: draft.confidence.clone(),
+            flags: scan(
+                &[Some(draft.reason.as_str()), draft.statement.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
+            ),
+            staged_at: observed_at.clone(),
+            decided_at: None,
+            state: "staged".to_owned(),
+            decided: None,
+            effect: None,
+            skipped_for: None,
         };
-        if state != "staged" {
+        if !proposal.flags.is_empty() {
+            flagged += 1;
+        }
+        let mut targets = vec![RecordRef::new(REVIEW, &review_id)];
+        targets.extend(draft_targets(draft));
+        let body = proposal.to_json();
+        puts.push(
+            RecordPut::new(
+                PROPOSAL,
+                proposal.id,
+                body,
+                envelope(&call.space, &observed_at, Origin::AgentInferred),
+                Expect::Absent,
+            )
+            .with_options(RecordPutOptions::default().with_inherit_access_from(targets)),
+        );
+        writes.push(Write::Proposal(index));
+    }
+    let batch_max = HOST_PUTS_MAX as usize;
+    let mut first_error: Option<HostError> = None;
+    let mut puts_iter = puts.into_iter();
+    let mut writes_iter = writes.into_iter();
+    while puts_iter.len() > 0 && first_error.is_none() {
+        let chunk_puts: Vec<RecordPut> = puts_iter.by_ref().take(batch_max).collect();
+        let chunk_writes: Vec<Write> = writes_iter.by_ref().take(batch_max).collect();
+        for (result, write) in put_chunk(cx, call, chunk_puts, chunk_writes).map_err(host)? {
+            match (result, write) {
+                (Ok(_), Write::Review) | (Err(HostError::Conflict { .. }), Write::Review) => {}
+                (Ok(_), Write::Proposal(index)) => {
+                    added += 1;
+                    staged_ok[index] = true;
+                }
+                (Err(HostError::Conflict { .. }), Write::Proposal(index)) => {
+                    staged_ok[index] = true;
+                }
+                (Err(error), _) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+    }
+    let mut unstage_puts: Vec<RecordPut> = Vec::new();
+    let mut unstage_ids: Vec<String> = Vec::new();
+    for (index, ok) in staged_ok.iter().enumerate() {
+        if !ok {
             continue;
         }
         for old in &replaces[index] {
@@ -648,29 +849,90 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
             }
             proposal.state = "unstaged".to_owned();
             proposal.decided_at = Some(observed_at.clone());
-            match write_proposal(
-                cx,
-                call,
-                old,
-                &proposal,
-                Origin::AgentInferred,
-                &observed_at,
-            ) {
-                Ok(_) => replaced_ids.push(proposal.id.clone()),
+            let body = proposal.to_json();
+            unstage_ids.push(proposal.id.clone());
+            unstage_puts.push(RecordPut::new(
+                PROPOSAL,
+                proposal.id,
+                body,
+                envelope(&call.space, &observed_at, Origin::AgentInferred),
+                Expect::Hash(old.hash.clone()),
+            ));
+        }
+    }
+    let mut unstage_puts_iter = unstage_puts.into_iter();
+    let mut unstage_ids_iter = unstage_ids.into_iter();
+    while unstage_puts_iter.len() > 0 {
+        let chunk_puts: Vec<RecordPut> = unstage_puts_iter.by_ref().take(batch_max).collect();
+        let chunk_ids: Vec<String> = unstage_ids_iter.by_ref().take(batch_max).collect();
+        let chunk_results = match put_chunk(cx, call, chunk_puts, chunk_ids) {
+            Ok(results) => results,
+            Err(error) => return Err(host(first_error.unwrap_or(error))),
+        };
+        for (result, id) in chunk_results {
+            match result {
+                Ok(_) => replaced_ids.push(id),
                 // Changed since it was read: no longer staged, or unstaged by another call.
                 Err(HostError::Conflict { .. }) => {}
-                Err(error) => return Err(host(error)),
+                Err(error) => return Err(host(first_error.unwrap_or(error))),
             }
         }
+    }
+    if let Some(error) = first_error {
+        return Err(host(error));
     }
 
     // The answer: the review as it now stands.
     let staged = in_review(cx, call, &review_id, &["staged"]).map_err(host)?;
     let counts = by_decide(staged.iter().map(|s| s.proposal.decide.as_str()));
     let staged_count = staged.len();
+    let mut missing_ideas = BTreeSet::new();
+    for stored in &staged {
+        for id in [
+            stored.proposal.idea.as_deref(),
+            stored.proposal.keep.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !cache.ideas.contains_key(id) {
+                missing_ideas.insert(id);
+            }
+        }
+    }
+    if missing_ideas.len() > PREFETCH_MIN {
+        cache
+            .prefetch_live_ideas(cx, call, &missing_ideas)
+            .map_err(host)?;
+    }
+    let missing_wordings: Vec<&str> = staged
+        .iter()
+        .flat_map(|stored| {
+            [
+                stored.proposal.idea.as_deref(),
+                stored.proposal.keep.as_deref(),
+            ]
+        })
+        .flatten()
+        .filter(|id| {
+            cache
+                .ideas
+                .get(*id)
+                .and_then(Option::as_ref)
+                .is_some_and(|idea| !cache.wordings.contains_key(&idea.held_id()))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if missing_wordings.len() > 1 {
+        cache
+            .prefetch_held_wordings(cx, call, &missing_wordings)
+            .map_err(host)?;
+    }
     let parts = split(staged);
-    let (listed_parts, whole) =
-        listed(cx, call, &parts, false, &mut Ideas::of(&pack.limits)).map_err(host)?;
+    let mut digest_ideas = Ideas::of(&pack.limits);
+    cache.seed_digest(&mut digest_ideas);
+    let (listed_parts, whole) = listed(cx, call, &parts, false, &mut digest_ideas).map_err(host)?;
     cx.log(
         Level::Info,
         &format!(
