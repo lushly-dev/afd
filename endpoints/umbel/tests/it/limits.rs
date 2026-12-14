@@ -240,3 +240,76 @@ async fn the_read_limit_refuses_before_the_handler_on_bytes_already_used() {
         assert_eq!(run.code, 0, "{}", run.stdout);
     }
 }
+
+#[tokio::test]
+async fn a_locked_limits_store_on_first_lazy_open_returns_shared_timeout() {
+    let dir = support::workspace(
+        r#"config_version = 10
+
+[principal]
+local_id = "corp/ada"
+
+[http]
+public_url = "https://umbel.example.com/mcp"
+allowed_hosts = ["umbel.example.com"]
+
+[auth]
+mode = "oauth"
+
+[auth.namespaces.corp]
+
+[auth.issuers.as]
+issuer = "https://as.example.com"
+namespace = "corp"
+
+[store]
+lock_timeout_ms = 200
+"#,
+    );
+    let runs = Arc::new(AtomicUsize::new(0));
+    let open_host = || {
+        let counted = Arc::clone(&runs);
+        umbel::HostBuilder::open(dir.path())
+            .unwrap()
+            .register(support::fixture("fixture-read", move |_, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                afd::success(json!("ok"))
+            }))
+            .seal()
+            .unwrap()
+    };
+    let first = open_host();
+    let second = open_host();
+
+    let limits_path = dir
+        .path()
+        .join("state")
+        .join("shared")
+        .join("limits.sqlite3");
+    assert!(!limits_path.exists());
+
+    // First host initializes state/shared/limits.sqlite3 on its first limited call.
+    let warmed = support::call(&first, support::agent("ada"), "fixture-read", json!({})).await;
+    assert!(warmed.success, "{:?}", warmed.error);
+    assert!(limits_path.is_file());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // Hold BEGIN IMMEDIATE across the second host's first limited call (first LazyLimits::get).
+    let holder = rusqlite::Connection::open(&limits_path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let busy = support::call(&second, support::agent("ada"), "fixture-read", json!({})).await;
+    assert!(!busy.success);
+    let error = busy
+        .error
+        .expect("locked limits store must refuse the call");
+    assert_eq!(error.code, "WORKSPACE_SHARED_TIMEOUT");
+    assert_eq!(error.retryable, Some(true));
+    assert_eq!(error.details.unwrap()["store"], json!("limits"));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // Once released, the second host retries opening lazily and succeeds.
+    holder.execute_batch("ROLLBACK").unwrap();
+    let recovered = support::call(&second, support::agent("ada"), "fixture-read", json!({})).await;
+    assert!(recovered.success, "{:?}", recovered.error);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}

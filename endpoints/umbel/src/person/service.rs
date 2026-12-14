@@ -540,11 +540,11 @@ impl PersonService {
         }
         let config = workspace.config();
         let opened: Arc<dyn LimitStore> = Arc::new(
-            crate::shared::limits::SqliteLimits::open(
+            crate::shared::limits::SqliteLimits::open_shared(
                 &workspace.layout().limits_store(),
                 config.store.lock_timeout_ms,
             )
-            .map_err(|_| crate::shared::read_limit::store_failed())?,
+            .map_err(|error| store_failure(&error))?,
         );
         *held = Some(Arc::clone(&opened));
         Ok(opened)
