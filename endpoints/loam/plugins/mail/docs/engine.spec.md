@@ -910,9 +910,16 @@ at a time:
   19, with requests made one at a time; every one was answered on a retry with backoff, and no
   other kind of request was refused. Whether the limit is per user, per project or per kind of
   request, and whether more requests in flight raise or lower the rate reached: not verified.
-- **Quota.** Gmail does not report what a call costs. By Google's published cost of each
-  method, a first sync of this account spends about 185 units listing and 91 235 fetching each
-  message in raw form.
+- **Quota.** Gmail does not report what a call costs. Tool version 1 recorded 2 327 units for
+  the first run and a first-sync estimate of 185 units listing and 91 235 fetching using the
+  pre-May-2026 cost of 5 units per `messages.get`; tool version 2's 2026-12-13 production check
+  recorded 2 377 units for the run and 155 listing plus 75 580 fetching under the same table.
+  Under [Google's May 1, 2026 usage limits
+  table](https://developers.google.com/workspace/gmail/api/guides/quotas) (`messages.get` at 60
+  units for `raw`/`full`/`html` and 20 for `metadata`/`minimal`), the first run's calls are
+  18 387 units and a first sync of its 18 247 messages in raw form is 185 units listing and
+  1 094 820 fetching; the 2026-12-13 run's calls are 18 417 units and a first sync of its 15 116
+  messages is 155 units listing and 906 960 fetching (about 907 000).
 - **History.** A sync from a history id 12 300 behind the current one returned 678 records,
   202 of them adding messages. A history id far older than any history kept (1, against a
   current id 2 384 409) returned `404` with the status `NOT_FOUND` and the reason `notFound`.
@@ -931,8 +938,9 @@ The write probe (`gmail_probe.py write-probe`, approved by the owner on 2026-12-
 2026-12-04 at 20:20 UTC on the owner's account, after a new sign-in that Google granted
 `gmail.modify` and `gmail.send` together, with the client in production by then.
 [The record](../../../../../docs/features/active/mail/prototype/gmail-write-probe.results.json)
-is complete, with no errors, 14 calls, about 247 units by Google's published costs and no request
-refused for the rate.
+is complete, with no errors, 14 calls, 247 units by tool version 2's pre-May-2026 table (5 units
+per `messages.get`) — 337 units under Google's May 1, 2026 table, where the six `minimal` reads
+cost 20 units each — and no request refused for the rate.
 
 - **A label change.** Adding one of the person's own labels to a message with
   `messages.modify` answered `200`, a read back showed it, and removing it left the message as it
@@ -985,15 +993,33 @@ The design:
   toward giving up the pass, up to a bound: the backoff starts at 1 second and doubles to a
   **60-second ceiling**, and sustained refusals for the rate with no request answered in between
   end the pass with `PROVIDER_UNAVAILABLE` after **5 minutes** of cumulative backoff wait (set by
-  step B6; resets on any non-rate-limit reply). At the first run's rate, one request at a time,
-  a first sync of the owner's account takes about two hours: 18 247 raw requests at 0.23
-  seconds is 71 minutes, and the backoff added about half to the time in requests. The inbox and the
-  sent mailbox go first ([5.3](#53-order-and-fairness)). Step B7's run took 4 hours 21 minutes on
-  the same account, about 0.42 seconds a request: each request opened a connection of its own and
-  read the system's root certificates again, which on that Mac was a third to a half of the time,
-  and a message already held was asked for again, in minimal form, under each further label. A
-  pass now keeps one connection open for its requests and reads the roots on a thread for
-  blocking work, once for those requests and once for each token refresh ([the results](live-gmail-b7.results.json)).
+  step B6; resets on any non-rate-limit reply). Under [Google's May 1, 2026 usage
+  limits](https://developers.google.com/workspace/gmail/api/guides/quotas), the per-user ceiling
+  is **6 000 quota units per minute per user per project** and the per-project ceiling is
+  **1 200 000 units per minute per project** (200 times higher, so for a personal single-account
+  client the per-user limit binds first). At 60 units per `raw` read, 6 000 units/minute corresponds
+  to a sustained average of **100 raw messages/minute** (1.67/s): a quota floor of about **3 hours**
+  (182.5 minutes) for 18 247 raw messages or **2.5 hours** (151.2 minutes) for 15 116 raw messages,
+  before extra `minimal` reads (short bursts above that average can occur—step B7 saw about 120
+  messages/minute at first before settling to a whole-run average of ~5 733 units/minute). The
+  earlier "about two hours" estimate (18 247 raw requests at 0.23 seconds = 71 minutes plus backoff)
+  assumed ~15 400 units/minute before throttling, more than twice the per-user ceiling, which is
+  consistent with one sequential request at a time hitting `403 rateLimitExceeded` in both probe
+  runs (12 retries in the first, 16 in the production check) and suggests that concurrent fetching
+  would hit rate limits sooner without raising sustained throughput (not verified). The existing backoff bounds hold at that cost: six retries (`1 + 2 + 4 + 8 + 16 + 32
+  = 63` seconds) already span one full 60-second per-user quota window, and the 5-minute cumulative
+  bound spans five consecutive windows before giving up. The inbox and the sent mailbox go first
+  ([5.3](#53-order-and-fairness)). Step B7's run took 4 hours 21 minutes on the same account, about
+  0.42 seconds a request: 18 939 raw reads (1 136 340 units) plus about 18 000 `minimal` reads (at
+  20 units each, 360 000 units — an extra hour of per-user quota) for messages already held when
+  listed again under further labels is about 1 496 340 units (a quota floor of ~4 hours 9 minutes),
+  alongside per-request connection setup and root-certificate reads that took a third to a half of
+  each request on that Mac. A pass now keeps one connection open for its requests and reads the
+  roots on a thread for blocking work, once for those requests and once for each token refresh
+  ([the results](live-gmail-b7.results.json)), removing the ~90 ms tail on concurrent reads even
+  though sustained first-sync throughput remains bounded by the per-user quota. Header-only spam
+  and trash (`format=metadata`, 20 units) and later incremental `history.list` passes (2 units a
+  page; ~25 units for a quiet pass across 12 mailboxes) stay well inside the per-user ceiling.
 - **Large messages.** Gmail's raw form is the whole message or nothing, and the metadata form
   gives headers, not their bytes, so a Gmail message is fetched whole whatever its size, and
   M20 applies to IMAP alone. The census found 143 Gmail messages over 1 MiB.
