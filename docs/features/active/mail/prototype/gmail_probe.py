@@ -63,7 +63,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-TOOL_VERSION = 2
+TOOL_VERSION = 3
 SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 SCOPE_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
 SCOPE_SEND = "https://www.googleapis.com/auth/gmail.send"
@@ -77,12 +77,29 @@ DEFAULT_DIR = os.path.join(os.path.expanduser("~"), ".config", "loam-mail")
 DEFAULT_CLIENT = os.path.join(DEFAULT_DIR, "gmail-client.json")
 DEFAULT_TOKEN = os.path.join(DEFAULT_DIR, "gmail-probe-token.json")
 DEFAULT_WRITE_TOKEN = os.path.join(DEFAULT_DIR, "gmail-probe-write-token.json")
-# Google's published cost of each method in quota units (Gmail API usage limits). Gmail does
-# not report what a call cost, so the output multiplies these by the calls it counted.
-UNITS = {"profile": 1, "labels.list": 1, "messages.list": 5, "messages.get.raw": 5,
-         "messages.get.metadata": 5, "messages.get.minimal": 5, "history.list": 2,
-         "messages.modify": 5, "messages.batchModify": 50, "messages.trash": 20,
-         "messages.untrash": 5, "messages.send": 100}
+# Google's published cost of each method in quota units (Gmail API usage limits,
+# https://developers.google.com/workspace/gmail/api/guides/quotas, effective 2026-05-01).
+# Gmail does not report what a call cost, so the output multiplies these by the calls it counted.
+QUOTA_TABLE_EFFECTIVE = "2026-05-01"
+PER_USER_UNITS_PER_MINUTE = 6000
+UNITS_NOTE = (
+    f"Google's published cost per method (table effective {QUOTA_TABLE_EFFECTIVE}) "
+    "multiplied by the calls counted; not reported by Gmail"
+)
+UNITS = {
+    "profile": 1,
+    "labels.list": 1,
+    "messages.list": 5,
+    "messages.get.raw": 60,
+    "messages.get.metadata": 20,
+    "messages.get.minimal": 20,
+    "history.list": 2,
+    "messages.modify": 5,
+    "messages.batchModify": 50,
+    "messages.trash": 20,
+    "messages.untrash": 5,
+    "messages.send": 100,
+}
 SYSTEM_LABELS = {"INBOX", "SENT", "TRASH", "SPAM", "DRAFT", "STARRED", "IMPORTANT", "UNREAD",
                  "CHAT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS",
                  "CATEGORY_UPDATES", "CATEGORY_FORUMS"}
@@ -490,7 +507,31 @@ class Gmail:
         return status, shape  # not reached
 
     def units(self) -> int:
-        return sum(UNITS[kind] * count for kind, count in self.calls.items())
+        return units_for_calls(self.calls)
+
+
+def units_for_calls(calls: dict[str, int], table: dict[str, int] = UNITS) -> int:
+    """Quota units for a mapping of counted API calls under `table`."""
+    return sum(table[kind] * count for kind, count in calls.items())
+
+
+def first_sync_estimate(total: int, page_size: int = MAX_PAGE) -> dict:
+    """Estimated quota units and per-user quota time floor for listing and raw-fetching `total` messages."""
+    if total < 0:
+        raise ValueError("total must be non-negative")
+    if page_size < 1:
+        raise ValueError("page_size must be at least 1")
+    pages = -(-total // page_size) if total else 0
+    list_units = pages * UNITS["messages.list"]
+    raw_get_units = total * UNITS["messages.get.raw"]
+    total_units = list_units + raw_get_units
+    return {
+        "messages": total,
+        "list_units": list_units,
+        "raw_get_units": raw_get_units,
+        "per_user_quota_units_per_minute": PER_USER_UNITS_PER_MINUTE,
+        "raw_sync_minutes_at_user_quota": round(total_units / PER_USER_UNITS_PER_MINUTE, 2),
+    }
 
 
 def refresh(http: Http, client: dict, token: dict, now) -> tuple[str | None, dict]:
@@ -726,13 +767,14 @@ def read_account(gmail: Gmail, args, out: dict) -> None:
     probe_history(gmail, int(profile.get("historyId", 0)), seen, out)
 
     total = profile.get("messagesTotal") or 0
-    pages = -(-total // args.page_size) if total else 0
     out["quota"] = {
-        "units_are": "Google's published cost per method multiplied by the calls counted; not reported by Gmail",
-        "calls": dict(gmail.calls), "units": gmail.units(), "seconds_in_calls": round(gmail.seconds, 2),
+        "units_are": UNITS_NOTE,
+        "units_table_effective": QUOTA_TABLE_EFFECTIVE,
+        "calls": dict(gmail.calls),
+        "units": gmail.units(),
+        "seconds_in_calls": round(gmail.seconds, 2),
         "retries": dict(gmail.retries),
-        "first_sync_estimate": {"messages": total, "list_units": pages * UNITS["messages.list"],
-                                "raw_get_units": total * UNITS["messages.get.raw"]},
+        "first_sync_estimate": first_sync_estimate(total, args.page_size),
     }
     out["not_run"] = {
         "label_change_scope": "run 'write-probe --message-id <id> --label <label>' with gmail.modify",
@@ -1185,7 +1227,8 @@ def run_write_probe(http: Http, client: dict, token: dict, args, now,
         out["errors"].append({"step": "stopped", "exit": error.code, "detail": str(error)[:200]})
         out["stopped"] = error.code
     out["quota"] = {
-        "units_are": "Google's published cost per method multiplied by the calls counted; not reported by Gmail",
+        "units_are": UNITS_NOTE,
+        "units_table_effective": QUOTA_TABLE_EFFECTIVE,
         "calls": dict(gmail.calls),
         "units": gmail.units(),
         "seconds_in_calls": round(gmail.seconds, 2),

@@ -390,11 +390,26 @@ class FullRun(Files):
         out, _ = self.run_probe(FakeGoogle())
         calls = out["quota"]["calls"]
         self.assertEqual(calls["profile"], 1)
+        self.assertEqual(calls["labels.list"], 1)
         self.assertEqual(calls["messages.list"], 4)  # three pages, and the search for large mail
         self.assertEqual(calls["messages.get.raw"], 7)
         self.assertEqual(calls["messages.get.metadata"], 7)
-        self.assertEqual(out["quota"]["units"], sum(probe.UNITS[k] * v for k, v in calls.items()))
-        self.assertEqual(out["quota"]["first_sync_estimate"], {"messages": 7, "list_units": 15, "raw_get_units": 35})
+        self.assertEqual(calls["history.list"], 4)
+        self.assertEqual(out["tool_version"], 3)
+        self.assertEqual(out["quota"]["units_table_effective"], "2026-05-01")
+        self.assertIn("2026-05-01", out["quota"]["units_are"])
+        # 1*1 + 1*1 + 4*5 + 7*60 + 7*20 + 4*2 = 590 under the May 1, 2026 table.
+        self.assertEqual(out["quota"]["units"], 590)
+        self.assertEqual(
+            out["quota"]["first_sync_estimate"],
+            {
+                "messages": 7,
+                "list_units": 15,
+                "raw_get_units": 420,
+                "per_user_quota_units_per_minute": 6000,
+                "raw_sync_minutes_at_user_quota": 0.07,
+            },
+        )
 
     def test_rate_limits_are_retried_and_counted(self):
         self.save_token()
@@ -936,8 +951,14 @@ class WriteProbeRun(Files):
             out = json.load(handle)
         self.assertTrue(out["complete"], out["errors"])
         self.assertEqual(out["mode"], "write_probe")
+        self.assertEqual(out["tool_version"], 3)
+        self.assertEqual(out["quota"]["units_table_effective"], "2026-05-01")
         calls = out["quota"]["calls"]
-        self.assertEqual(out["quota"]["units"], sum(probe.UNITS[k] * v for k, v in calls.items()))
+        # 1 labels.list (1) + 6 minimal gets (120) + 2 modify (10) + 2 batchModify (100)
+        # + 1 profile (1) + 1 send (100) + 1 list (5) = 337 under the May 1, 2026 table.
+        self.assertEqual(calls["messages.get.minimal"], 6)
+        self.assertEqual(out["quota"]["units"], 337)
+        self.assertEqual(out["quota"]["units"], probe.units_for_calls(calls))
         text = json.dumps(out)
         for secret in (*PRIVATE, "Label_1", "sent-1", "b0-probe-"):
             self.assertNotIn(secret, text)
@@ -1159,6 +1180,98 @@ class WriteProbeRun(Files):
         self.assertFalse(out["complete"])
         self.assertEqual(out["label_change"]["initial_get"]["http"], 404)
         self.assertEqual(out["batch_modify_trash"], {"attempted": False, "skipped": "preflight failed"})
+
+
+class QuotaTable(unittest.TestCase):
+    """Offline checks against Google's May 1, 2026 quota table and committed probe fixtures."""
+
+    FIXTURE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+    def load_fixture(self, name: str) -> dict:
+        with open(os.path.join(self.FIXTURE_DIR, name), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_published_table_matches_may_2026_costs(self):
+        self.assertEqual(probe.QUOTA_TABLE_EFFECTIVE, "2026-05-01")
+        self.assertEqual(probe.PER_USER_UNITS_PER_MINUTE, 6000)
+        self.assertEqual(
+            probe.UNITS,
+            {
+                "profile": 1,
+                "labels.list": 1,
+                "messages.list": 5,
+                "messages.get.raw": 60,
+                "messages.get.metadata": 20,
+                "messages.get.minimal": 20,
+                "history.list": 2,
+                "messages.modify": 5,
+                "messages.batchModify": 50,
+                "messages.trash": 20,
+                "messages.untrash": 5,
+                "messages.send": 100,
+            },
+        )
+
+    def test_offline_fixtures_compare_legacy_and_current_costs(self):
+        legacy_units_table = {
+            **probe.UNITS,
+            "messages.get.raw": 5,
+            "messages.get.metadata": 5,
+            "messages.get.minimal": 5,
+        }
+        expected = [
+            ("gmail-probe.results.json", 2327, 18387, (18247, 185, 91235, 1_094_820, 182.5)),
+            ("gmail-write-probe.results.json", 247, 337, None),
+            ("gmail-probe-production.results.json", 2377, 18417, (15116, 155, 75580, 906_960, 151.19)),
+        ]
+        for filename, legacy_units, current_units, sync in expected:
+            fixture = self.load_fixture(filename)
+            calls = fixture["quota"]["calls"]
+            self.assertEqual(fixture["quota"]["units"], legacy_units, filename)
+            self.assertEqual(probe.units_for_calls(calls, legacy_units_table), legacy_units, filename)
+            self.assertEqual(probe.units_for_calls(calls), current_units, filename)
+            if sync is not None:
+                messages, list_units, legacy_raw, current_raw, floor_min = sync
+                recorded = fixture["quota"]["first_sync_estimate"]
+                self.assertEqual(recorded, {"messages": messages, "list_units": list_units, "raw_get_units": legacy_raw})
+                self.assertEqual(
+                    probe.first_sync_estimate(messages),
+                    {
+                        "messages": messages,
+                        "list_units": list_units,
+                        "raw_get_units": current_raw,
+                        "per_user_quota_units_per_minute": 6000,
+                        "raw_sync_minutes_at_user_quota": floor_min,
+                    },
+                    filename,
+                )
+
+    def test_first_sync_estimate_and_rate_limit_backoff_billing(self):
+        # Probe rate-limit backoff doubles from 1s across 5 retries (31s total) and bills retried calls.
+        sleeps: list[float] = []
+        gmail = probe.Gmail(probe.Http(FakeGoogle(count=1, rate_limit=5), TOKEN_URI), ACCESS, sleep=sleeps.append)
+        status, _ = gmail.get("messages.get.raw", "messages/msg-0", {"format": "raw"})
+        self.assertEqual(status, 200)
+        self.assertEqual(sleeps, [1.0, 2.0, 4.0, 8.0, 16.0])
+        self.assertEqual(gmail.calls["messages.get.raw"], 6)
+        self.assertEqual(gmail.retries, {"429:rateLimitExceeded": 5})
+        self.assertEqual(gmail.units(), 6 * 60)
+
+        # Edge cases on first_sync_estimate.
+        self.assertEqual(
+            probe.first_sync_estimate(0),
+            {
+                "messages": 0,
+                "list_units": 0,
+                "raw_get_units": 0,
+                "per_user_quota_units_per_minute": 6000,
+                "raw_sync_minutes_at_user_quota": 0.0,
+            },
+        )
+        with self.assertRaises(ValueError):
+            probe.first_sync_estimate(-1)
+        with self.assertRaises(ValueError):
+            probe.first_sync_estimate(1, page_size=0)
 
 
 if __name__ == "__main__":

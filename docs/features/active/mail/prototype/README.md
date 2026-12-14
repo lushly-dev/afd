@@ -202,8 +202,11 @@ per-run HTTP write allowlist limited to the exact endpoints enabled by its flags
 - Permanent delete endpoints (`DELETE`, `messages.delete`, `messages.batchDelete`) are never
   allowlisted. Scope refusals (`403`) are recorded cleanly as observations without mutating mail.
 
-**What it answers.** The calls and the quota a sync spends, from Google's published cost of each
-method, since Gmail does not report one, and the rate listing and fetching reach (`--workers`
+**What it answers.** The calls and the quota a sync spends, from [Google's published cost of each
+method](https://developers.google.com/workspace/gmail/api/guides/quotas) (effective 2026-05-01 in
+tool version 3: `messages.get` at 60 units for `raw` and 20 for `metadata` or `minimal`, against a
+6 000 units/minute per-user ceiling; tool versions 1 and 2 counted 5 for every `messages.get`),
+since Gmail does not report one, and the rate listing and fetching reach (`--workers`
 sets how many requests are in flight); rate-limit answers, retried and counted; one history sync
 from the current history id and from the newest and oldest sampled messages, and what a history
 id too old returns; whether the metadata form's headers match the raw form's header block, the
@@ -237,7 +240,7 @@ complete, no errors, in about 3 minutes by the terminal's clock.
 | Listing ids, 500 a page | 1 495 a second |
 | A message in raw form, a request | about 0.23 s for the newest 200 (10.6 MB); about 1.4 s for 20 over 1 MiB (116 MB) |
 | Refused for the rate | 12 of 232 raw-form requests, `403 rateLimitExceeded`, each retried and answered |
-| Quota of a first sync, by Google's published costs | about 185 units listing and 91 235 fetching |
+| Quota of the run and a first sync | 2 327 units for the run and 185 listing + 91 235 fetching by tool version 1's pre-May-2026 table (5 units per `messages.get`); by [Google's May 1, 2026 table](https://developers.google.com/workspace/gmail/api/guides/quotas) (60 for `raw`, 20 for `metadata`), the same calls are 18 387 units and a first sync of 18 247 raw messages is 185 listing + 1 094 820 fetching (about 182.5 minutes at the 6 000 units/minute per-user ceiling) |
 | History from 12 300 behind the current id | 678 records, 202 adding messages |
 | History from an id far too old | `404`, `NOT_FOUND`, `notFound` |
 | Metadata headers against the raw header block | names the same in all 220; values the same in 84 of the newest 200 and none of the 20 large |
@@ -262,7 +265,9 @@ for a client in testing status. The engine reports such a refusal as `SIGN_IN_RE
 Run 2026-12-04 at 20:20 UTC on the owner's Gmail account with version 2 of the probe, 0.12 hours
 after a sign-in that Google granted `gmail.modify` and `gmail.send`, with the client in production.
 The record is [`gmail-write-probe.results.json`](gmail-write-probe.results.json): complete, no
-errors, 14 calls, about 247 units by Google's published costs, no request refused for the rate.
+errors, 14 calls, 247 units by tool version 2's pre-May-2026 table (5 units per `messages.get`) —
+337 units by [Google's May 1, 2026 table](https://developers.google.com/workspace/gmail/api/guides/quotas),
+where the six `minimal` reads cost 20 units each — and no request refused for the rate.
 
 | Probe | Result |
 | --- | --- |
@@ -292,7 +297,7 @@ complete, no errors, in about 3 minutes by the terminal's clock.
 | Listing ids, 500 a page | 1 285 a second |
 | A message in raw form, a request | about 0.25 s for the newest 200 (9.5 MB); about 1.25 s for 20 over 1 MiB (116 MB) |
 | Retried for the rate | 16 retries after `403 rateLimitExceeded`, every request answered in the end |
-| Quota of the run | 2 377 units by the probe's cost table, which counts 5 for each `messages.get`; by [Google's current table](https://developers.google.com/workspace/gmail/api/guides/quotas) (60 for raw, 20 for metadata) the same calls are about 18 417 ([#5092](https://github.com/lushly-dev/afd/issues/5092)) |
+| Quota of the run and a first sync | 2 377 units for the run and 155 listing + 75 580 fetching by tool version 2's pre-May-2026 table (5 units per `messages.get`); by [Google's May 1, 2026 table](https://developers.google.com/workspace/gmail/api/guides/quotas) (60 for `raw`, 20 for `metadata`), the same calls are 18 417 units and a first sync of 15 116 raw messages is 155 listing + 906 960 fetching (about 151.2 minutes at the 6 000 units/minute per-user ceiling; tool version 3 uses this table, [#5092](https://github.com/lushly-dev/afd/issues/5092)) |
 | History from 33 150 behind the current id | 8 474 records, 199 adding messages |
 | History from an id far too old | `404`, `NOT_FOUND`, `notFound` |
 | Metadata headers against the raw header block | values the same in 38 of the newest 200 and none of the 20 large |
@@ -362,7 +367,8 @@ and the per-flag `write-probe` HTTP allowlist (including single-id enforcement o
 the private token file, outages told apart from an expired token, rate limits retried (and
 `messages.send` never retried), history too old, the large-message search, label toggle/restore,
 `batchModify` to `TRASH` (both `204` success and `400` fallback to `trash`/`untrash`), self-send
-`SENT` verification, `403` scope refusals, and no address, subject, label name, id or token in
+`SENT` verification, `403` scope refusals, Google's May 1, 2026 quota table and first-sync
+estimates against the committed offline fixtures, and no address, subject, label name, id or token in
 the output. The census's tests cover the fingerprints, the response splitter, the aggregation, and whole runs against a fake
 connection: an iCloud-like and a Gmail-like account, a mailbox name sent as a literal, a dropped
 connection that recovers and one that does not, a mailbox that cannot be listed or opened,
