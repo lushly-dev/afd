@@ -195,7 +195,8 @@ def _private(path: Path, kind: int) -> None:
 
 def _sync(directory: Path) -> None:
     if os.name != "nt":
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        fd = os.open(directory, flags)
         try:
             os.fsync(fd)
         finally:
