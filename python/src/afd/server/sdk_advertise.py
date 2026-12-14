@@ -23,12 +23,17 @@ from afd.server.session_context import is_modern_protocol
 from afd.server.tasks import TASKS_EXTENSION_ID
 
 
-def advertise_fixed_tools_list(mcp_server: Any, declares_tasks_for: Callable[[Any], bool]) -> None:
-    """Report ``capabilities.tools.listChanged`` as false, as the spec says (H6).
+def advertise_fixed_tools_list(
+    mcp_server: Any,
+    declares_tasks_for: Callable[[Any], bool],
+    declares_resource_subscriptions_for: Callable[[Any, str | None], bool] | None = None,
+) -> None:
+    """Report ``capabilities.tools.listChanged`` as false, as the spec says (H6), and keep
+    ``capabilities.resources.subscribe`` true only when opted in on a supported transport/era (RS1, RS2).
 
-    No AFD server sends ``notifications/tools/list_changed``, but the SDK derives the flag
-    from the methods it serves (``subscriptions/listen`` on 2026-07-28), which would
-    promise a notification that never comes.
+    No AFD server sends ``notifications/tools/list_changed`` or ``notifications/resources/list_changed``,
+    but the SDK derives those flags from ``subscriptions/listen`` on 2026-07-28, which would
+    promise notifications that never come.
     """
     lowlevel = lowlevel_server(mcp_server)
     if lowlevel is None:
@@ -40,21 +45,26 @@ def advertise_fixed_tools_list(mcp_server: Any, declares_tasks_for: Callable[[An
 
     def fixed(*args: Any, **kwargs: Any) -> Any:
         capabilities = get_capabilities(*args, **kwargs)
+        req_ctx = CURRENT_REQUEST.get()
+        protocol_version = kwargs.get("protocol_version")
+        if protocol_version is None and req_ctx is not None:
+            protocol_version = getattr(req_ctx, "protocol_version", None)
         updates: dict[str, Any] = {}
         if capabilities.tools is not None:
             updates["tools"] = capabilities.tools.model_copy(update={"list_changed": False})
         if capabilities.prompts is not None:
             updates["prompts"] = None
         if capabilities.resources is not None:
+            subscribe = (
+                bool(declares_resource_subscriptions_for(req_ctx, protocol_version))
+                if declares_resource_subscriptions_for is not None
+                else False
+            )
             updates["resources"] = capabilities.resources.model_copy(
-                update={"subscribe": False, "list_changed": False}
+                update={"subscribe": subscribe, "list_changed": False}
             )
         if updates:
             capabilities = capabilities.model_copy(update=updates)
-        req_ctx = CURRENT_REQUEST.get()
-        protocol_version = kwargs.get("protocol_version")
-        if protocol_version is None and req_ctx is not None:
-            protocol_version = getattr(req_ctx, "protocol_version", None)
         if is_modern_protocol(protocol_version) and declares_tasks_for(req_ctx):
             exts = dict(capabilities.extensions or {})
             exts[TASKS_EXTENSION_ID] = {}

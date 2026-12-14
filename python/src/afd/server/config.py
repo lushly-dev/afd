@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -26,6 +26,10 @@ from afd.server.human_relay import HumanRelay
 from afd.server.idempotency_step import IdempotencyOptions
 from afd.server.instance_state import ServerInstances
 from afd.server.middleware import CommandMiddleware
+from afd.server.resource_subscriptions_types import (
+    ResourceAuthorizer,
+    ResourceSubscriptionConfig,
+)
 from afd.server.resources import ResourcesOption
 from afd.server.skills import SkillCatalog
 from afd.server.tasks import TaskOptions, TaskStore
@@ -158,6 +162,10 @@ class ServerConfig:
     """Observer called after the middleware chain returns a result (``spec/dispatch.md``)."""
     on_error: Callable[[Exception], Any] | None = None
     """Observer called when middleware, a handler, a schema callback or ``on_command`` raises."""
+    resource_subscriptions: ResourceSubscriptionConfig | Mapping[str, Any] | None = None
+    """Opt-in MCP resource subscriptions configuration (``spec/resource-subscriptions.md``, RS1–RS5)."""
+    authorize: ResourceAuthorizer | None = None
+    """Optional host authorizer hook ``(credentials) -> allow | refuse`` on protected HTTP (RS3, RS5)."""
 
 
 def default_instructions(

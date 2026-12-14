@@ -107,6 +107,7 @@ from afd.server.auth import (
     admitted_view_for,
     bind_trusted_transport,
     create_auth_layer,
+    is_host_admitted_for,
     is_trusted_transport,
 )
 from afd.server.auth_middleware_check import assert_auth_middleware_recognises_tokens
@@ -172,6 +173,7 @@ from afd.server.handshake import (
 )
 from afd.server.handshake import (
     build_instance_contract,
+    subscriptions_supported_for,
 )
 from afd.server.human_relay import (
     HumanRelay,
@@ -207,6 +209,20 @@ from afd.server.relay_wire import (
 )
 from afd.server.relay_wire import (
     validated_input_for_resolver as _validated_input_for_resolver,
+)
+from afd.server.resource_subscriptions import (
+    _UNSET as _UNSET_AUDIENCE,
+)
+from afd.server.resource_subscriptions import (
+    ResourceSubscriptionHub,
+    build_server_subscriptions,
+)
+from afd.server.resource_subscriptions_types import (
+    ResourceAudienceSelector,
+    ResourceAuthorizer,
+    ResourceSubscriptionConfig,
+    assert_valid_notification_uri,
+    validate_audience_descriptor,
 )
 from afd.server.resources import (
     ResourceService,
@@ -314,6 +330,8 @@ class MCPServer:
             raise TypeError("on_command must be callable")
         if config.on_error is not None and not callable(config.on_error):
             raise TypeError("on_error must be callable")
+        if config.authorize is not None and not callable(config.authorize):
+            raise TypeError("authorize must be callable")
         if config.human_relay is not None:
             if not callable(getattr(config.human_relay, "begin", None)) or not callable(
                 getattr(config.human_relay, "resume", None)
@@ -364,6 +382,9 @@ class MCPServer:
             config.skills,
             ttl_ms=resources_ttl_ms,
             dev_mode=config.dev_mode,
+        )
+        self._resource_subscriptions: ResourceSubscriptionHub | None = build_server_subscriptions(
+            config, self._resource_service
         )
         # Read once: registration and the task runtime must agree on whether this server asks a
         # person in a task, even when a host's store answers `keeps_input` through a property.
@@ -500,6 +521,59 @@ class MCPServer:
         if self._auth_layer is None:
             return None
         return admitted_view_for(self._auth_layer)
+
+    def _is_host_admitted(self) -> bool:
+        if self._auth_layer is None:
+            return False
+        return is_host_admitted_for(self._auth_layer)
+
+    @property
+    def active_resource_subscriptions(self) -> int:
+        """Current occupied MCP resource subscription slots across all transports (RS2)."""
+        return (
+            self._resource_subscriptions.active_slot_count
+            if self._resource_subscriptions is not None
+            else 0
+        )
+
+    def notify_resource_updated(
+        self,
+        uri: str,
+        *,
+        audience: ResourceAudienceSelector | Any = _UNSET_AUDIENCE,
+    ) -> None:
+        """Publish an MCP ``notifications/resources/updated`` change notice (RS4).
+
+        Validates ``uri`` and any explicitly supplied ``audience`` (including ``None``)
+        synchronously even when subscriptions are not opted in.
+        """
+        if self._resource_subscriptions is not None:
+            self._resource_subscriptions.notify_resource_updated(uri, audience=audience)
+            return
+        assert_valid_notification_uri(uri)
+        if audience is not _UNSET_AUDIENCE and not callable(audience):
+            validate_audience_descriptor(audience)
+
+    def revoke_resource_subscriptions(self, selector: ResourceAudienceSelector) -> None:
+        """Immediately revoke all matching open HTTP resource subscriptions (RS5).
+
+        Validates ``selector`` synchronously under the exact same rules as ``audience``.
+        """
+        if self._resource_subscriptions is not None:
+            self._resource_subscriptions.revoke_resource_subscriptions(selector)
+            return
+        if not callable(selector):
+            validate_audience_descriptor(selector)
+
+    def _close_active_resource_subscriptions(self) -> None:
+        """Gracefully close active resource subscription streams on transport shutdown."""
+        if self._resource_subscriptions is not None:
+            self._resource_subscriptions.close_all()
+
+    def dispose_resource_subscriptions(self) -> None:
+        """Permanently shut down the resource subscription hub and unsubscribe custom buses."""
+        if self._resource_subscriptions is not None:
+            self._resource_subscriptions.dispose()
 
     def _insufficient_scope_rpc_error(self, view: ScopeView, missing: Sequence[str]) -> Exception:
         from afd.server.tasks_wire import _insufficient_scope_rpc_error
@@ -1351,7 +1425,13 @@ class MCPServer:
 
     def _advertise_fixed_tools_list(self) -> None:
         """Report ``capabilities.tools.listChanged`` as false (see ``afd.server.sdk_advertise``)."""
-        advertise_fixed_tools_list(self._mcp_server, self._task_runtime.declares_tasks_for)
+        advertise_fixed_tools_list(
+            self._mcp_server,
+            self._task_runtime.declares_tasks_for,
+            lambda req_ctx, proto: subscriptions_supported_for(
+                self, req_ctx, protocol_version=proto
+            ),
+        )
 
     def _server_contract(self, request_context: Any) -> dict[str, Any]:
         """Compute ``_meta["dev.afd/contract"]`` for ``request_context`` (#1927)."""
@@ -1853,6 +1933,7 @@ class MCPServer:
         try:
             mcp.run(transport=transport, **options)
         finally:
+            self._close_active_resource_subscriptions()
             self.stop_tasks()
 
     async def run_async(self, transport: str = "stdio", **options: Any) -> None:
@@ -1871,6 +1952,7 @@ class MCPServer:
             else:
                 await mcp.run_streamable_http_async(**options)
         finally:
+            self._close_active_resource_subscriptions()
             self.stop_tasks()
 
 
@@ -1908,6 +1990,8 @@ def create_server(
     auth: McpAuthOptions | None = None,
     resources: ResourcesOption | None = None,
     skills: SkillCatalog | None = None,
+    resource_subscriptions: ResourceSubscriptionConfig | Mapping[str, Any] | None = None,
+    authorize: ResourceAuthorizer | None = None,
     call_grant: CallGrant | None = None,
     idempotency: lane.IdempotencyOptions | None = None,
     on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
@@ -2076,6 +2160,8 @@ def create_server(
         auth=auth,
         resources=resources,
         skills=skills,
+        resource_subscriptions=resource_subscriptions,
+        authorize=authorize,
         call_grant=call_grant,
         idempotency=idempotency,
         on_command=on_command,

@@ -657,6 +657,11 @@ class ResourceService:
         return self._provider is not None
 
     @property
+    def provider(self) -> Any | None:
+        """The attached :class:`ResourceProvider`, or ``None`` for skills-only servers."""
+        return self._provider
+
+    @property
     def has_skills(self) -> bool:
         return self._skills is not None
 

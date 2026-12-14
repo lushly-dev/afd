@@ -22,10 +22,17 @@ from afd.server.auth import bind_trusted_transport
 from afd.server.config import DEFAULT_TOOLS_LIST_TTL_MS, default_instructions
 from afd.server.context_fields import context_field_values
 from afd.server.context_hook import HookOutcome, bind_hook_outcome, current_hook_outcome
-from afd.server.handshake import attach_handshake_meta, wrap_streamable_http_route
+from afd.server.handshake import (
+    attach_handshake_meta,
+    is_sse_request,
+    is_streamable_http_request,
+    wrap_sse_app,
+    wrap_streamable_http_route,
+)
 from afd.server.instance_state import warn_instances_once
 from afd.server.meta_argument import lift_meta_argument, meta_argument_keys
 from afd.server.relay_wire import request_meta as _request_meta
+from afd.server.resource_subscriptions_handlers import install_subscription_handlers
 from afd.server.resources import strip_unused_sdk_handlers
 from afd.server.sdk_internals import lowlevel_server
 from afd.server.session_context import UnknownContextError
@@ -125,16 +132,27 @@ def create_sdk_server(server: MCPServer) -> Any:
                 security_settings=getattr(session_mgr, "security_settings", None),
             )
             if server._auth_layer is not None:
+                sub_hub = server._resource_subscriptions
+                precheck = (
+                    (
+                        lambda creds, host_admitted, hub=sub_hub: hub.precheck_http_listen(
+                            creds, host_admitted=host_admitted
+                        )
+                    )
+                    if sub_hub is not None
+                    else None
+                )
                 return server._auth_layer.wrap_asgi_app(
                     app,
                     max_body_bytes=options.get("max_request_body_size"),
                     decide_post_body=True,
+                    on_listen_precheck=precheck,
                 )
             return app
 
         def sse_app(self, **options: Any) -> Any:
             warn_instances_once(server._instances_http_warning)
-            app = super().sse_app(**options)
+            app = wrap_sse_app(super().sse_app(**options))
             if server._auth_layer is not None:
                 return server._auth_layer.wrap_asgi_app(
                     app,
@@ -306,6 +324,12 @@ def create_sdk_server(server: MCPServer) -> Any:
             get_admitted_credentials=server._current_admitted_credentials,
             auth_configured=server._auth_layer is not None,
         )
+    install_subscription_handlers(
+        server,
+        lowlevel,
+        is_http_transport=is_streamable_http_request,
+        is_sse_transport=is_sse_request,
+    )
     server._install_pre_boundary_middleware()
     server._sync_mcp_tool_definitions()
     server._advertise_fixed_tools_list()

@@ -159,6 +159,7 @@ class HookOutcome:
     context: CommandContext | None = None
     actor_at_start: Actor | None = None
     refusal: CommandError | None = None
+    actor_explicit: bool = False
 
 
 _REQUEST_HOOK_OUTCOME: ContextVar[HookOutcome | None] = ContextVar(
@@ -263,6 +264,7 @@ async def run_context_hook(
         CommandContext(trace_id=trace_id, extra={}, credentials=hook_credentials),
         effective_defaults,
     )
+    initial_actor = copy.copy(base.actor)
     hook_request = ContextHookRequest(tool=tool, request_context=request_context)
     try:
         raw = hook(hook_request, base)
@@ -347,9 +349,16 @@ async def run_context_hook(
             # The host's own key wins over one from _meta (spec/idempotency.md, K1).
             idempotency_key=raw.idempotency_key,
         )
+        actor_explicit = raw.actor is not None and (
+            raw.actor is not base.actor or raw.actor != initial_actor
+        )
         normalized = with_context_defaults(clean, effective_defaults)
         actor_at_start = copy.copy(normalized.actor)
-        return HookOutcome(context=normalized, actor_at_start=actor_at_start)
+        return HookOutcome(
+            context=normalized,
+            actor_at_start=actor_at_start,
+            actor_explicit=actor_explicit,
+        )
     except Exception as exc:
         logger.error("Context hook raised an unhandled exception", exc_info=exc)
         return HookOutcome(refusal=_internal_hook_error())

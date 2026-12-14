@@ -19,10 +19,78 @@ from afd.core.contract import (
     build_server_contract,
 )
 from afd.server.instance_state import approval_process_state
+from afd.server.session_context import is_modern_protocol
 from afd.server.skills import SKILLS_EXTENSION_ID
 
 _IN_STREAMABLE_HTTP: ContextVar[bool] = ContextVar("afd_in_streamable_http", default=False)
 """Per-request flag set only while the Streamable HTTP route is serving a request."""
+
+_IN_SSE_APP: ContextVar[bool] = ContextVar("afd_in_sse_app", default=False)
+"""Per-request flag set only while the deprecated SSE ASGI app is serving a request."""
+
+
+def is_streamable_http_request(request_context: Any) -> bool:
+    """Whether ``request_context`` is being served over Streamable HTTP (``/mcp``)."""
+    if _IN_STREAMABLE_HTTP.get():
+        return True
+    transport = getattr(request_context, "transport", None)
+    if getattr(transport, "kind", None) == "streamable-http":
+        return True
+    return getattr(request_context, "request", None) is not None and not is_sse_request(
+        request_context
+    )
+
+
+def is_sse_request(request_context: Any) -> bool:
+    """Whether ``request_context`` is being served over the deprecated SSE transport (``/sse``)."""
+    if _IN_SSE_APP.get():
+        return True
+    transport = getattr(request_context, "transport", None)
+    return getattr(transport, "kind", None) == "sse"
+
+
+def subscriptions_supported_for(
+    server: Any,
+    request_context: Any,
+    *,
+    protocol_version: str | None = None,
+) -> bool:
+    """Whether ``server`` supports MCP resource subscriptions on this era and transport (RS1, RS2).
+
+    Supported on modern ``2026-07-28`` Streamable HTTP, modern ``2026-07-28`` stdio, and legacy
+    ``2025-11-25`` stateful stdio. Excluded on legacy HTTP and deprecated SSE (Decision S1).
+    """
+    if getattr(server, "_resource_subscriptions", None) is None:
+        return False
+    if is_sse_request(request_context):
+        return False
+    is_http = is_streamable_http_request(request_context)
+    version = protocol_version
+    if version is None and request_context is not None:
+        version = getattr(request_context, "protocol_version", None)
+    method = getattr(request_context, "method", None) if request_context is not None else None
+    modern = method == "server/discover" or is_modern_protocol(version)
+    return not (is_http and not modern)
+
+
+def wrap_sse_app(app: Any) -> Any:
+    """Wrap the deprecated SSE ASGI app so ``_IN_SSE_APP`` is bound for every request (Decision S1)."""
+
+    class _SseTaggedApp:
+        def __init__(self, inner: Any) -> None:
+            self._app = inner
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._app, name)
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            token = _IN_SSE_APP.set(True)
+            try:
+                await self._app(scope, receive, send)
+            finally:
+                _IN_SSE_APP.reset(token)
+
+    return _SseTaggedApp(app)
 
 
 class ToolList:
@@ -138,6 +206,8 @@ def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]
         _add("journal")
     if server._resource_service is not None:
         _add("resources-and-skills")
+    if subscriptions_supported_for(server, request_context):
+        _add("resource-subscriptions")
     # `tasks` 1.1 when the server asks a person in a task; without asking it follows 1.0 exactly.
     if server._task_runtime.declares_tasks_for(request_context):
         _add("tasks")
@@ -154,16 +224,29 @@ def attach_handshake_meta(server: Any, ctx: Any, result: Any) -> Any:
     # `_inner`, before returning to middleware).
     if (
         method == "initialize"
-        and server._resource_service is not None
-        and server._resource_service.has_skills
         and isinstance(result, Mapping)
         and isinstance(result.get("capabilities"), Mapping)
     ):
         caps = dict(result["capabilities"])
-        exts = dict(caps.get("extensions") or {})
-        exts[SKILLS_EXTENSION_ID] = server._resource_service.skills_extension_settings()
-        caps["extensions"] = exts
-        result = {**result, "capabilities": caps}
+        changed_caps = False
+        if server._resource_service is not None and server._resource_service.has_skills:
+            exts = dict(caps.get("extensions") or {})
+            exts[SKILLS_EXTENSION_ID] = server._resource_service.skills_extension_settings()
+            caps["extensions"] = exts
+            changed_caps = True
+        if isinstance(caps.get("resources"), Mapping):
+            res_caps = dict(caps["resources"])
+            want_subscribe = subscriptions_supported_for(server, ctx)
+            if (
+                res_caps.get("subscribe") != want_subscribe
+                or res_caps.get("listChanged") is not False
+            ):
+                res_caps["subscribe"] = want_subscribe
+                res_caps["listChanged"] = False
+                caps["resources"] = res_caps
+                changed_caps = True
+        if changed_caps:
+            result = {**result, "capabilities": caps}
     if method in ("server/discover", "initialize"):
         contract = server._server_contract(ctx)
         if isinstance(result, BaseModel):

@@ -188,6 +188,17 @@ def admitted_view_for(layer: AuthLayer) -> ScopeView | None:
     return None
 
 
+def is_host_admitted_for(layer: AuthLayer) -> bool:
+    """Whether the current request was admitted by a host via ``server.admit(...)`` (M6)."""
+    admitted = _ADMITTED_AUTH.get()
+    return (
+        admitted is not None
+        and admitted.layer is layer
+        and admitted.host_admitted
+        and _is_branded_credentials(admitted.credentials)
+    )
+
+
 @contextmanager
 def claim_admitted_dispatch(layer: AuthLayer | None) -> Iterator[None]:
     """Claim a single-use HTTP ``202`` dispatch handoff for ``layer`` so the dispatched handler
@@ -770,6 +781,7 @@ class AuthLayer:
         *,
         max_body_bytes: int | None = None,
         decide_post_body: bool = True,
+        on_listen_precheck: Callable[[Credentials, bool], Any] | None = None,
     ) -> Any:
         """Wrap an ASGI application (Streamable HTTP or SSE) with AFD's bearer layer."""
         json_cap = _DEFAULT_MAX_JSON_BODY_BYTES if max_body_bytes is None else max_body_bytes
@@ -779,7 +791,22 @@ class AuthLayer:
             form_body_cap=self._max_form_body_bytes,
             json_body_cap=json_cap,
             decide_post_body=decide_post_body,
+            on_listen_precheck=on_listen_precheck,
         )
+
+
+def _listen_request_id(raw_body: bytes) -> tuple[bool, Any]:
+    """Return ``(is_listen_request, request_id)`` for a POST JSON-RPC body."""
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return False, None
+    if isinstance(parsed, dict) and parsed.get("method") == "subscriptions/listen":
+        req_id = parsed.get("id")
+        if isinstance(req_id, str) or (isinstance(req_id, int) and not isinstance(req_id, bool)):
+            return True, req_id
+        return True, None
+    return False, None
 
 
 class _BearerAuthAsgiApp:
@@ -793,12 +820,46 @@ class _BearerAuthAsgiApp:
         form_body_cap: int,
         json_body_cap: int,
         decide_post_body: bool = True,
+        on_listen_precheck: Callable[[Credentials, bool], Any] | None = None,
     ) -> None:
         self._layer = layer
         self._app = app
         self._form_body_cap = form_body_cap
         self._json_body_cap = json_body_cap
         self._decide_post_body = decide_post_body
+        self._on_listen_precheck = on_listen_precheck
+
+    async def _run_listen_precheck(
+        self,
+        send: Callable[[dict[str, Any]], Any],
+        credentials: Credentials,
+        req_id: Any,
+        *,
+        host_admitted: bool,
+    ) -> bool:
+        """Run RS2 Step 1 HTTP ``subscriptions/listen`` pre-check (``authorize`` + immediate expiry).
+
+        Returns ``True`` when the request may proceed, or ``False`` after sending the refusal.
+        """
+        if self._on_listen_precheck is None:
+            return True
+        refusal = await self._on_listen_precheck(credentials, host_admitted)
+        if refusal is None:
+            return True
+        if getattr(refusal, "status", None) == 401:
+            await self._layer._send_unauthorized(send, getattr(refusal, "rule", "expired"))
+            return False
+        code = getattr(refusal, "code", -32603)
+        message = getattr(refusal, "message", "Internal error")
+        data = getattr(refusal, "data", None)
+        http_status = getattr(refusal, "http_status", None)
+        if http_status is None:
+            http_status = 400 if code in (-32600, -32602) else 200
+        err_obj: dict[str, Any] = {"code": code, "message": message}
+        if data is not None:
+            err_obj["data"] = data
+        await _send_json(send, http_status, {"jsonrpc": "2.0", "id": req_id, "error": err_obj})
+        return False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._app, name)
@@ -854,6 +915,50 @@ class _BearerAuthAsgiApp:
                         forbidden_response(layer.protected_resource, req_dec.forbidden),
                     )
                     return
+            next_host_receive = receive
+            host_listen_prechecked = False
+            if (
+                self._decide_post_body
+                and self._on_listen_precheck is not None
+                and method == "POST"
+                and _is_json_body(scope)
+            ):
+                raw_body = await _read_body_bytes(scope, receive, self._json_body_cap)
+                if raw_body is None:
+                    await _send_pre_dispatch(send, body_too_large())
+                    return
+                next_host_receive = _replay_receive(raw_body, receive)
+                is_listen, req_id = _listen_request_id(raw_body)
+                if is_listen:
+                    if existing.view is not None:
+                        req_dec = existing.view.decide_request()
+                        if req_dec != "proceed":
+                            err = existing.view.insufficient_scope(req_dec.forbidden)
+                            await _send_json(
+                                send,
+                                403,
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32600,
+                                        "message": err.message,
+                                        "data": {
+                                            "code": err.code,
+                                            "suggestion": err.suggestion,
+                                            "scopes": list(
+                                                (err.details or {}).get("scopes", req_dec.forbidden)
+                                            ),
+                                        },
+                                    },
+                                },
+                            )
+                            return
+                    if not await self._run_listen_precheck(
+                        send, existing.credentials, req_id, host_admitted=True
+                    ):
+                        return
+                    host_listen_prechecked = True
             cleaned_scope = dict(scope)
             sdk_user = _sdk_authenticated_user(existing.credentials)
             if sdk_user is not None:
@@ -883,9 +988,21 @@ class _BearerAuthAsgiApp:
                 )
             )
             try:
-                await self._app(
-                    cleaned_scope, receive, _observe_host_send if handoff is not None else send
-                )
+                if host_listen_prechecked:
+                    from afd.server.resource_subscriptions import mark_listen_prechecked
+
+                    with mark_listen_prechecked():
+                        await self._app(
+                            cleaned_scope,
+                            next_host_receive,
+                            _observe_host_send if handoff is not None else send,
+                        )
+                else:
+                    await self._app(
+                        cleaned_scope,
+                        next_host_receive,
+                        _observe_host_send if handoff is not None else send,
+                    )
             finally:
                 if handoff is not None:
                     handoff.finished = True
@@ -949,6 +1066,8 @@ class _BearerAuthAsgiApp:
             next_receive = receive
 
             # M6: the 403 before dispatch (and 400 -32600 for JSON-RPC batches).
+            bearer_raw_body: bytes | None = None
+            listen_prechecked = False
             if view is not None:
                 if self._decide_post_body:
                     if method == "POST" and _is_json_body(cleaned_scope):
@@ -958,6 +1077,7 @@ class _BearerAuthAsgiApp:
                         if raw_body is None:
                             await _send_pre_dispatch(send, body_too_large())
                             return
+                        bearer_raw_body = raw_body
                         try:
                             text = raw_body.decode("utf-8")
                         except UnicodeDecodeError:
@@ -984,6 +1104,28 @@ class _BearerAuthAsgiApp:
                             forbidden_response(layer.protected_resource, req_dec.forbidden),
                         )
                         return
+
+            if (
+                self._decide_post_body
+                and self._on_listen_precheck is not None
+                and method == "POST"
+                and _is_json_body(cleaned_scope)
+            ):
+                if bearer_raw_body is None:
+                    bearer_raw_body = await _read_body_bytes(
+                        cleaned_scope, receive, self._json_body_cap
+                    )
+                    if bearer_raw_body is None:
+                        await _send_pre_dispatch(send, body_too_large())
+                        return
+                    next_receive = _replay_receive(bearer_raw_body, receive)
+                is_listen, req_id = _listen_request_id(bearer_raw_body)
+                if is_listen:
+                    if not await self._run_listen_precheck(
+                        send, admitted, req_id, host_admitted=False
+                    ):
+                        return
+                    listen_prechecked = True
 
             sdk_user = _sdk_authenticated_user(admitted)
             if sdk_user is not None:
@@ -1012,9 +1154,19 @@ class _BearerAuthAsgiApp:
                     scopes=(scope, cleaned_scope),
                 )
             )
-            await self._app(
-                cleaned_scope, next_receive, _observe_send if post_handoff is not None else send
-            )
+            if listen_prechecked:
+                from afd.server.resource_subscriptions import mark_listen_prechecked
+
+                with mark_listen_prechecked():
+                    await self._app(
+                        cleaned_scope,
+                        next_receive,
+                        _observe_send if post_handoff is not None else send,
+                    )
+            else:
+                await self._app(
+                    cleaned_scope, next_receive, _observe_send if post_handoff is not None else send
+                )
         finally:
             if post_handoff is not None:
                 post_handoff.finished = True
@@ -1175,5 +1327,6 @@ __all__ = [
     "claim_admitted_dispatch",
     "create_auth_layer",
     "credentials_actor",
+    "is_host_admitted_for",
     "is_trusted_transport",
 ]

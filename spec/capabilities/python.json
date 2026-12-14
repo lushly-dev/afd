@@ -710,9 +710,14 @@
 			]
 		},
 		"mcp.resource-subscriptions": {
-			"status": "planned",
-			"note": "(Step 3 parity follow-up from #4861)",
-			"evidence": ["spec/resource-subscriptions.md"]
+			"status": "yes",
+			"note": "(`resource_subscriptions` / `ResourceProvider.subscriptions` opt-in; AFD-owned `subscriptions/listen` on `/mcp` and modern stdio, stateful `resources/subscribe`/`unsubscribe` on legacy stdio, `notify_resource_updated`, `revoke_resource_subscriptions` and `authorize`; opt-out servers answer `-32602` instead of echoing URIs; loads `spec/vectors/resource-subscriptions.json`, #5051)",
+			"evidence": [
+				"python/src/afd/server/resource_subscriptions_types.py",
+				"python/src/afd/server/resource_subscriptions.py",
+				"python/tests/test_resource_subscriptions_vectors.py",
+				"python/tests/test_resource_subscriptions.py"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",
