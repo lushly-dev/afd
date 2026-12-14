@@ -333,6 +333,80 @@ async function measureOne(tab, url, width, faults) {
 	return widest;
 }
 
+/** Launches Chromium with DNS/proxy guards when serving fonts from the local cache. */
+export function launchSiteBrowser(chromium = loadChromium(), { liveFonts = false } = {}) {
+	// In cached mode, disable proxies and block DNS for Google Fonts hosts so speculative
+	// `<link rel="preconnect">` hints cannot reach the network or emit proxy refusals in Loam OS.
+	return chromium.launch(
+		liveFonts
+			? undefined
+			: {
+					args: [
+						'--no-proxy-server',
+						'--host-resolver-rules=MAP fonts.googleapis.com ~NOTFOUND,MAP fonts.gstatic.com ~NOTFOUND',
+					],
+				}
+	);
+}
+
+/** Routes cached Google Fonts locally and records any refused, failed or error responses on `tab`. */
+export async function attachSiteTabGuards(tab, { siteUrl, liveFonts = false, fontCache, faults }) {
+	await tab.route('**/*', (route) => {
+		const url = route.request().url();
+		const { hostname, origin, pathname } = new URL(url);
+		if (origin === siteUrl) return route.continue();
+		if (liveFonts && FONT_HOSTS.has(hostname)) return route.continue();
+		if (!liveFonts && hostname === 'fonts.googleapis.com') {
+			const result = googleFontsCss(url, fontCache.manifest);
+			if (result.error) {
+				faults.push(`refused ${url}: ${result.error}`);
+				return route.abort();
+			}
+			return route.fulfill({
+				status: 200,
+				contentType: 'text/css; charset=utf-8',
+				headers: { 'access-control-allow-origin': '*' },
+				body: result.css,
+			});
+		}
+		if (!liveFonts && hostname === 'fonts.gstatic.com') {
+			let file = '';
+			if (pathname.startsWith(LOCAL_FONT_PREFIX)) {
+				try {
+					file = decodeURIComponent(pathname.slice(LOCAL_FONT_PREFIX.length));
+				} catch {
+					file = '';
+				}
+			}
+			const body = fontCache.files.get(file);
+			if (body) {
+				return route.fulfill({
+					status: 200,
+					contentType: 'font/woff2',
+					headers: { 'access-control-allow-origin': '*' },
+					body,
+				});
+			}
+			faults.push(`refused ${url}: not in local font cache (scripts/fixtures/site-fonts/)`);
+			return route.abort();
+		}
+		faults.push(
+			`refused ${url}: only the local server and the ${liveFonts ? '' : 'cached '}web fonts are reached`
+		);
+		return route.abort();
+	});
+	tab.on('requestfailed', (request) => {
+		const url = request.url();
+		const reason = request.failure()?.errorText ?? 'no reason given';
+		if (reason === 'net::ERR_ABORTED') return;
+		if (!faults.some((fault) => fault.startsWith(`refused ${url}:`)))
+			faults.push(`${url} failed (${reason})`);
+	});
+	tab.on('response', (response) => {
+		if (response.status() >= 400) faults.push(`${response.url()} answered ${response.status()}`);
+	});
+}
+
 /** Measures every page at every width and scheme, one browser context per width and scheme. */
 export async function measureSite({
 	siteDir,
@@ -344,18 +418,7 @@ export async function measureSite({
 	fontCache = liveFonts ? null : loadFontCache(),
 }) {
 	const site = await startSiteServer(siteDir);
-	// In cached mode, disable proxies and block DNS for Google Fonts hosts so speculative
-	// `<link rel="preconnect">` hints cannot reach the network or emit proxy refusals in Loam OS.
-	const browser = await chromium.launch(
-		liveFonts
-			? undefined
-			: {
-					args: [
-						'--no-proxy-server',
-						'--host-resolver-rules=MAP fonts.googleapis.com ~NOTFOUND,MAP fonts.gstatic.com ~NOTFOUND',
-					],
-				}
-	);
+	const browser = await launchSiteBrowser(chromium, { liveFonts });
 	const measureAt = async (width, scheme) => {
 		const context = await browser.newContext({
 			viewport: { width, height: 800 },
@@ -370,61 +433,7 @@ export async function measureSite({
 			// (ERR_ABORTED, as a page's own abort or a navigation does) is not a failure.
 			const tab = await context.newPage();
 			const faults = [];
-			await tab.route('**/*', (route) => {
-				const url = route.request().url();
-				const { hostname, origin, pathname } = new URL(url);
-				if (origin === site.url) return route.continue();
-				if (liveFonts && FONT_HOSTS.has(hostname)) return route.continue();
-				if (!liveFonts && hostname === 'fonts.googleapis.com') {
-					const result = googleFontsCss(url, fontCache.manifest);
-					if (result.error) {
-						faults.push(`refused ${url}: ${result.error}`);
-						return route.abort();
-					}
-					return route.fulfill({
-						status: 200,
-						contentType: 'text/css; charset=utf-8',
-						headers: { 'access-control-allow-origin': '*' },
-						body: result.css,
-					});
-				}
-				if (!liveFonts && hostname === 'fonts.gstatic.com') {
-					let file = '';
-					if (pathname.startsWith(LOCAL_FONT_PREFIX)) {
-						try {
-							file = decodeURIComponent(pathname.slice(LOCAL_FONT_PREFIX.length));
-						} catch {
-							file = '';
-						}
-					}
-					const body = fontCache.files.get(file);
-					if (body) {
-						return route.fulfill({
-							status: 200,
-							contentType: 'font/woff2',
-							headers: { 'access-control-allow-origin': '*' },
-							body,
-						});
-					}
-					faults.push(`refused ${url}: not in local font cache (scripts/fixtures/site-fonts/)`);
-					return route.abort();
-				}
-				faults.push(
-					`refused ${url}: only the local server and the ${liveFonts ? '' : 'cached '}web fonts are reached`
-				);
-				return route.abort();
-			});
-			tab.on('requestfailed', (request) => {
-				const url = request.url();
-				const reason = request.failure()?.errorText ?? 'no reason given';
-				if (reason === 'net::ERR_ABORTED') return;
-				if (!faults.some((fault) => fault.startsWith(`refused ${url}:`)))
-					faults.push(`${url} failed (${reason})`);
-			});
-			tab.on('response', (response) => {
-				if (response.status() >= 400)
-					faults.push(`${response.url()} answered ${response.status()}`);
-			});
+			await attachSiteTabGuards(tab, { siteUrl: site.url, liveFonts, fontCache, faults });
 			try {
 				const widest = await measureOne(tab, `${site.url}${servedPath(page)}`, width, faults);
 				out.push({ page, width, scheme, ...widest });
