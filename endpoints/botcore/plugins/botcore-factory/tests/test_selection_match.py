@@ -7,11 +7,14 @@ wired to the lane, the gateway or any live input.
 
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass, field
 
 import pytest
 
+from botcore_factory import lock as lock_mod
+from botcore_factory import selection_match as sm_mod
 from botcore_factory.selection_match import (
     Capacity,
     Coverage,
@@ -234,28 +237,167 @@ def test_a_missed_input_change_is_recovered_on_reload(tmp_path):
     assert_one_bound_record(reloaded)
 
 
+def _run_racing_observers(
+    root, *, paths: list[SelectionMatchEvaluator] | None = None
+) -> tuple[list[dict | None], dict]:
+    if paths is None:
+        paths = [evaluator(root), evaluator(root)]
+    barrier = threading.Barrier(2)
+    outcomes: list[tuple[dict | None, BaseException | None] | None] = [None, None]
+
+    def run(index: int, ev: SelectionMatchEvaluator, change: dict) -> None:
+        try:
+            barrier.wait()
+            outcomes[index] = (ev.observe(**change), None)
+        except BaseException as exc:  # noqa: BLE001
+            outcomes[index] = (None, exc)
+
+    threads = [
+        threading.Thread(target=run, args=(0, paths[0], {"selection": selection()})),
+        threading.Thread(target=run, args=(1, paths[1], {"eligibility": NEW_ELIGIBILITY})),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert all(outcome is not None for outcome in outcomes)
+    errors = [outcome[1] for outcome in outcomes if outcome is not None and outcome[1] is not None]
+    assert errors == []
+    made = [outcome[0] for outcome in outcomes if outcome is not None]
+    assert len(made) == 2
+    assert made.count(None) == 1
+    assert not paths[0].store.lock_path.exists()
+    record = assert_one_bound_record(evaluator(root))
+    assert [m["id"] for m in made if m is not None] == [record["id"]]
+    return made, record
+
+
 def test_racing_selection_and_eligibility_paths_make_one_record(tmp_path):
     for attempt in range(10):
         root = tmp_path / str(attempt)
         healthy_idle(root)
-        paths = [evaluator(root), evaluator(root)]
-        barrier = threading.Barrier(2)
-        made: list = []
+        _run_racing_observers(root)
 
-        def run(ev, change, barrier=barrier, made=made):
-            barrier.wait()
-            made.append(ev.observe(**change))
 
-        threads = [
-            threading.Thread(target=run, args=(paths[0], {"selection": selection()})),
-            threading.Thread(target=run, args=(paths[1], {"eligibility": NEW_ELIGIBILITY})),
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        record = assert_one_bound_record(paths[0])
-        assert [m["id"] for m in made if m] == [record["id"]]
+@pytest.mark.parametrize("pending", [True, False], ids=["delete-pending", "unlink-just-finished"])
+def test_racing_observers_recover_from_windows_lock_deletion_denial(tmp_path, monkeypatch, pending):
+    healthy_idle(tmp_path)
+    paths = [evaluator(tmp_path), evaluator(tmp_path)]
+    lock_path = tmp_path / "selection-match.json.lock"
+    real_open = os.open
+    real_lexists = os.path.lexists
+    state_lock = threading.Lock()
+    refused = 0
+    exists_override: bool | None = None
+
+    def fake_open(path, flags, *args, **kwargs):
+        nonlocal refused, exists_override
+        if os.fspath(path) == str(lock_path) and (flags & (os.O_CREAT | os.O_EXCL)) == (
+            os.O_CREAT | os.O_EXCL
+        ):
+            with state_lock:
+                if refused == 0:
+                    refused += 1
+                    exists_override = pending
+                    raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    def fake_exists(path):
+        nonlocal exists_override
+        if os.fspath(path) == str(lock_path):
+            with state_lock:
+                if exists_override is not None:
+                    result = exists_override
+                    exists_override = None
+                    return result
+        return real_lexists(path)
+
+    monkeypatch.setattr(os, "open", fake_open)
+    monkeypatch.setattr(lock_mod, "_name_exists", fake_exists)
+    monkeypatch.setattr(lock_mod, "_WINDOWS", True)
+
+    _run_racing_observers(tmp_path, paths=paths)
+    assert refused == 1
+
+
+def test_lock_distinguishes_real_permission_errors_from_contention_and_bounds_waits(
+    tmp_path, monkeypatch
+):
+    store = JsonStore(tmp_path / "selection-match.json")
+    monkeypatch.setattr(sm_mod, "LOCK_TIMEOUT", 0.05)
+
+    # Mutual exclusion and bounded wait while a real holder holds the lock.
+    entered = threading.Event()
+    release = threading.Event()
+    second_entered = threading.Event()
+    second_done = threading.Event()
+    worker_errors: list[BaseException] = []
+
+    def holder() -> None:
+        try:
+            with store.locked():
+                entered.set()
+                release.wait(timeout=5.0)
+        except BaseException as exc:  # noqa: BLE001
+            worker_errors.append(exc)
+
+    def contender() -> None:
+        try:
+            with store.locked():
+                second_entered.set()
+        except BaseException as exc:  # noqa: BLE001
+            worker_errors.append(exc)
+        finally:
+            second_done.set()
+
+    t_holder = threading.Thread(target=holder)
+    t_contender: threading.Thread | None = None
+    t_holder.start()
+    assert entered.wait(timeout=5.0)
+    try:
+        with pytest.raises(TimeoutError), store.locked():
+            pass
+        # A contender with normal timeout waits until the holder releases, never overlapping.
+        monkeypatch.setattr(sm_mod, "LOCK_TIMEOUT", 5.0)
+        t_contender = threading.Thread(target=contender)
+        t_contender.start()
+        assert not second_entered.wait(timeout=0.05)
+    finally:
+        release.set()
+    t_holder.join(timeout=5.0)
+    if t_contender is not None:
+        t_contender.join(timeout=5.0)
+    assert second_done.is_set() and second_entered.is_set()
+    assert worker_errors == []
+    assert not store.lock_path.exists()
+
+    # Persistent delete-pending denial still respects the bounded wait.
+    monkeypatch.setattr(sm_mod, "LOCK_TIMEOUT", 0.05)
+    real_open = os.open
+
+    def always_deny(path, flags, *args, **kwargs):
+        if os.fspath(path) == str(store.lock_path) and (flags & (os.O_CREAT | os.O_EXCL)) == (
+            os.O_CREAT | os.O_EXCL
+        ):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", always_deny)
+    monkeypatch.setattr(lock_mod, "_WINDOWS", True)
+    monkeypatch.setattr(lock_mod, "_name_exists", lambda _p: True)
+    with pytest.raises(TimeoutError), store.locked():
+        pass
+
+    # Genuine access denied (lock file absent) raises PermissionError, not TimeoutError.
+    monkeypatch.setattr(lock_mod, "_name_exists", lambda _p: False)
+    monkeypatch.setattr(lock_mod.time, "sleep", lambda _s: None)
+    with pytest.raises(PermissionError), store.locked():
+        pass
+
+    monkeypatch.setattr(lock_mod, "_WINDOWS", False)
+    with pytest.raises(PermissionError), store.locked():
+        pass
 
 
 @pytest.mark.parametrize(

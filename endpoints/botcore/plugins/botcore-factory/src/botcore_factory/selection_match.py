@@ -28,13 +28,14 @@ import dataclasses
 import hashlib
 import json
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from botcore_factory.lock import atomic_write_text
+from botcore_factory.lock import atomic_write_text, unlink_if_unchanged, write_exclusive_lock
 
 TRIGGER = "selection-match"
 SCHEMA = 1
@@ -118,20 +119,19 @@ class JsonStore:
     def locked(self) -> Iterator[None]:
         deadline = time.monotonic() + LOCK_TIMEOUT
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        raw = f"{os.getpid()}:{threading.get_ident()}".encode()
         while True:
             try:
-                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(fd, str(os.getpid()).encode())
+                mine = write_exclusive_lock(self.lock_path, raw)
                 break
             except FileExistsError:
-                if time.monotonic() > deadline:
+                if time.monotonic() >= deadline:
                     raise TimeoutError(f"{self.lock_path} is held") from None
                 time.sleep(0.001)
         try:
             yield
         finally:
-            os.close(fd)
-            os.unlink(self.lock_path)
+            unlink_if_unchanged(self.lock_path, mine)
 
     def load(self) -> dict[str, Any]:
         try:
