@@ -55,7 +55,8 @@ defaults. Agents review early and often, and a person decides at the points that
   - [UI SDK](https://ui-sdk.dev/)'s documentation for agents, read on 2026-11-24. It was not
     installed or run. [Section 5.10](#a-published-design-to-compare) says what it bears on.
 - **Next:** none for Epic [#2544](https://github.com/lushly-dev/afd/issues/2544); phase 0 steps
-  0.2/0.5 and proposal questions Q8, Q9 and Q10 remain deferred by owner decision (see
+  0.2/0.5 and proposal questions Q8 and Q9 remain deferred by owner decision (Q10, Design to Code,
+  was retired and archived under [#1968](https://github.com/lushly-dev/afd/issues/1968); see
   [STATUS.md](STATUS.md)).
 
 | Field | Value |
@@ -220,7 +221,7 @@ Read first-hand on 2026-11-14 at `545316f2`.
 | [Pointing](../../complete/pointing/pointing.proposal.md) | A person shows an agent which element they mean | Pointing starts on Specimen's review page; pointing in the running application is deferred |
 | [Scales](../../complete/scales/scales.proposal.md) | Two-stage ramps (`ref.*`), purpose-named semantic tokens and governed off-ramp reasons | Approved under [#1111](https://github.com/lushly-dev/afd/issues/1111) (Slice 1 + Slice 2); implementation open |
 
-The [design-to-code proposal](../../proposed/design-to-code/00-overview.md) assumes designs are made in a
+The [design-to-code proposal](../../archived/design-to-code/00-overview.md) assumes designs are made in a
 drawing tool. The Patterns status file already asks whether to retire or rewrite it.
 
 ### Evidence
@@ -899,7 +900,7 @@ Each recommendation is for the owner to decide.
    0.5 shows it helps.* Its name is open; `afd-design` fits the existing names.
    **Decided 2026-11-24: remains deferred** (matching step 0.5 / step 0.6).
 10. **Design to Code.** Retire it, or rewrite it around the rendered screen.
-    **Decided 2026-11-24: deferred past Phases B–C.**
+    **Decided 2026-11-24: deferred past Phases B–C.** (Carried out 2026-12-14 under [#1968](https://github.com/lushly-dev/afd/issues/1968), whose owner decision of 2026-11-23 approved retiring it; Phases B–C closed 2026-11-26.)
 11. **The jobs.** Cut, add and rank the fourteen jobs of the first draft. The owner asked for
     a proposal on 2026-11-14. **Decided 2026-11-14: the [rank](#rank) as proposed,** with
     job 3 merged into job 2, job 11 folded into job 10, job 13 deferred and job 15 added.

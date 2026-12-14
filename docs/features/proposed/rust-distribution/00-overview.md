@@ -440,6 +440,8 @@ See [Part 6: Future Phases](./06-future-phases.md)
 
 ## Design-to-Code Integration
 
+> **Note (2026-12-14, [#1968](https://github.com/lushly-dev/afd/issues/1968)):** The Design-to-Code proposal was retired and archived without implementation; this section is preserved for historical context.
+
 Mint works seamlessly with the **Design-to-Code** pipeline for rapid prototyping:
 
 ```bash
@@ -455,7 +457,7 @@ mint deploy --target internal-test
 
 This enables fast internal dogfooding — design in Figma, ship to test environment, iterate.
 
-See: [Design-to-Code Plan](../design-to-code/00-overview.md)
+See: [Design-to-Code Plan (archived)](../../archived/design-to-code/00-overview.md)
 
 ## Quick Start (After Implementation)
 

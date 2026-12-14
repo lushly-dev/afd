@@ -41,7 +41,8 @@ A feature is proposed, reviewed, built and shipped. Its folder under [features/]
 |-------|--------|-------------|
 | **Proposed** | `features/proposed/` | Draft proposals pending review |
 | **Active** | `features/active/` | Approved, in implementation |
-| **Complete** | `features/complete/` | Shipped and archived |
+| **Complete** | `features/complete/` | Shipped (reference) |
+| **Archived** | `features/archived/` | Retired or superseded proposals (never shipped) |
 
 A feature that adds or changes commands starts from the jobs it serves, each written as a scenario file before the commands are specified. Each feature folder contains:
 

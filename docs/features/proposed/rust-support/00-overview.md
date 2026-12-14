@@ -106,4 +106,4 @@ afd/
 
 - **[Mint Distribution](../rust-distribution/00-overview.md)** - Private framework that builds ON TOP of AFD Rust for multi-platform distribution
 - **[Pipeline execution](../../complete/command-pipeline/00-overview.md)** - Command batching and streaming (applies to all AFD implementations)
-- **[Design-to-Code](../design-to-code/00-overview.md)** - Schema discovery commands (to be implemented in Rust)
+- **[Design-to-Code (archived)](../../archived/design-to-code/00-overview.md)** - Retired proposal ([#1968](https://github.com/lushly-dev/afd/issues/1968)); schema discovery commands were never implemented
