@@ -351,6 +351,12 @@ impl Machines<'_> {
             "createdAt": record.created_at,
             "expiresAt": record.expires_at,
         });
+        if let Some(from) = &record.from {
+            machine["from"] = json!({
+                "checkpoint": from.checkpoint,
+                "head": from.head,
+            });
+        }
         if !active {
             machine["destroyedAt"] = json!(record.destroyed_at);
             machine["destroyedBy"] = json!(record.destroyed_by);
@@ -681,6 +687,8 @@ impl Machines<'_> {
             stop_pending: false,
             last_run: None,
             settling: None,
+            from: None,
+            checkpointing: None,
         };
         if let Err(error) = self.records.put_machine(&record) {
             let left = self.unmake(&volumes, &container, made_by.as_deref());
@@ -1013,6 +1021,20 @@ impl Machines<'_> {
             )
             .with_error_details(json!({ "machineId": record.id, "runs": ids })));
         }
+        if let Some(checkpoint) = &record.checkpointing
+            && !input.force
+        {
+            return Err(failure(
+                "CHECKPOINT_IN_PROGRESS",
+                &format!(
+                    "machine `{}` is reserved while checkpoint `{checkpoint}` is being created",
+                    record.id
+                ),
+                "Wait for checkpoint-create to finish before destroying this machine, or pass force: true to abort it.",
+            )
+            .with_retryable(true)
+            .with_error_details(json!({ "machineId": record.id, "checkpoint": checkpoint })));
+        }
         // The reaper's own destroy, read under this lock: a machine that took a hold since its
         // scan (a stop or a settle still to carry out, or a run the active index names, cancelled
         // without the runtime confirming its stop) is left for a later round. An operator's
@@ -1042,6 +1064,17 @@ impl Machines<'_> {
             }
         }
         let now = now_ms(cx)?;
+        let mut record = record;
+        if let Some(checkpoint) = record.checkpointing.take() {
+            // Forced destroy during checkpoint creation: persist cancellation before touching
+            // runtime objects so `checkpoint-create` cannot commit `Ready` if volume removal fails,
+            // and remove the copy helper container so it releases its source volume mounts.
+            self.records.put_machine(&record).map_err(|error| {
+                records_unwritable(&error, "the checkpoint cancellation could not be recorded")
+            })?;
+            let helper = crate::runtime::checkpoint_helper_name("create", &checkpoint);
+            let _ = self.runtime.remove_container(&helper, self.host);
+        }
         let actor = actor(cx);
         let removed = self.remove(&record, &running, &actor, now, input.reason.as_deref())?;
         if let Some((code, message)) = &removed.held {
@@ -1228,6 +1261,7 @@ impl Machines<'_> {
         destroyed.volumes = BTreeMap::new();
         destroyed.stop_pending = false;
         destroyed.settling = None;
+        destroyed.checkpointing = None;
         self.records.put_machine(&destroyed).map_err(|error| {
             records_unwritable(
                 &error,
@@ -1365,7 +1399,7 @@ impl Machines<'_> {
 
 /// The image `image` names, by the digest it was recorded with: the configuration's name for it
 /// and that digest, so a machine made again runs what it was made on.
-fn reference_of(config: &Config, image: &ImageRecord) -> String {
+pub(crate) fn reference_of(config: &Config, image: &ImageRecord) -> String {
     let name = config
         .images
         .get(&image.name)

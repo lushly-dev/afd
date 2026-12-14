@@ -16,8 +16,8 @@ use umbel_sdk::{Outcome, success};
 use crate::config::{CheckpointStep, Config};
 use crate::disk::DiskGauge;
 use crate::machines::gb;
-use crate::records::Records;
-use crate::runtime::{Runtime, cache_volume_name};
+use crate::records::{CheckpointState, Records};
+use crate::runtime::{Runtime, cache_volume_name, checkpoint_helper_name};
 use crate::{HOST_NAME, HOST_VERSION};
 
 /// What the records say: how many machines are active, which of them are held for a stop that was
@@ -72,10 +72,18 @@ pub(crate) fn listed(
             .map(|machine| machine.id.clone())
             .collect(),
         // A destroyed machine's record keeps no names; one that still did would be accounting
-        // for something its destruction should have removed, so only active ones count.
+        // for something its destruction should have removed, so only active ones count. An
+        // in-progress checkpoint's short-lived helper container is accounted for while its record
+        // stays `creating`, so `host-prune` never removes it mid-copy.
         containers: active
             .iter()
             .filter_map(|machine| machine.container.clone())
+            .chain(
+                checkpoints
+                    .iter()
+                    .filter(|checkpoint| checkpoint.state == CheckpointState::Creating)
+                    .map(|checkpoint| checkpoint_helper_name("create", &checkpoint.id)),
+            )
             .collect(),
         volumes: active
             .iter()

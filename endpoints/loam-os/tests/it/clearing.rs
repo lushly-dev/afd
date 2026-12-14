@@ -434,6 +434,8 @@ fn destroyed_machine(id: &str) -> loam_os_host::records::MachineRecord {
         stop_pending: false,
         last_run: None,
         settling: None,
+        from: None,
+        checkpointing: None,
     }
 }
 
@@ -1912,6 +1914,7 @@ async fn a_record_with_an_id_no_record_can_have_makes_no_path() {
         log_expired: None,
         stop_unconfirmed: None,
         stop: None,
+        base_branch_head: None,
     };
     seeded.records.put_run(&bad).unwrap();
     bad.id = "r-keepme0001".to_owned();
@@ -1982,6 +1985,7 @@ fn old_run(id: &str, head: &str) -> loam_os_host::records::RunRecord {
         log_expired: None,
         stop_unconfirmed: None,
         stop: None,
+        base_branch_head: None,
     }
 }
 

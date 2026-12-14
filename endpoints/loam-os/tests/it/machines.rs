@@ -592,6 +592,7 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         log_expired: None,
         stop_unconfirmed: None,
         stop: None,
+        base_branch_head: None,
     }
 }
 
@@ -782,6 +783,7 @@ fn each_command_has_its_policy_and_a_required_intent_keeps_no_secret() {
             .map(|(_, policy)| *policy)
     };
     assert_eq!(policy("machine-create"), Some(JournalPolicy::Required));
+    assert_eq!(policy("checkpoint-create"), Some(JournalPolicy::Required));
     assert_eq!(policy("machine-destroy"), Some(JournalPolicy::Buffered));
     assert_eq!(policy("machine-get"), Some(JournalPolicy::Droppable));
     assert_eq!(policy("machine-list"), Some(JournalPolicy::Droppable));
@@ -812,6 +814,7 @@ fn each_command_has_its_policy_and_a_required_intent_keeps_no_secret() {
                 | "run-stop"
                 | "host-prune"
                 | "host-recover"
+                | "checkpoint-create"
         );
         assert_eq!(
             command.effects.contains(&Effect::External),

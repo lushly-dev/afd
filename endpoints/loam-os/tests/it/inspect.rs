@@ -580,6 +580,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
                 stop_unconfirmed: None,
                 stop: None,
                 log_expired: None,
+                base_branch_head: None,
             };
             records.put_run(&r).unwrap();
         }
@@ -640,6 +641,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
             stop_unconfirmed: None,
             stop: None,
             log_expired: None,
+            base_branch_head: None,
         };
         records.put_run(&r).unwrap();
     }
@@ -685,6 +687,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
         stop_unconfirmed: None,
         stop: None,
         log_expired: None,
+        base_branch_head: None,
     };
     records.put_run(&active_sib).unwrap();
     let mut sib_machine = records.machine(&sibling).unwrap().unwrap();

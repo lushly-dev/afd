@@ -38,7 +38,7 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   that is not absolute or is used twice, a policy host that is not a lowercase host name, a secret
   pattern that is not a regular expression, and a runtime that does not answer (a warning).
 - Each command's journal policy (`JOURNAL_POLICIES` in `src/lib.rs`): what starts something is
-  `required` (`machine-create`, `run-start`), what stops or clears something `buffered`
+  `required` (`machine-create`, `run-start`, `checkpoint-create`), what stops or clears something `buffered`
   (`machine-destroy`, `run-stop`, `run-settle`, `host-prune`, and the supervisor's rebuild,
   `host-recover`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
   `machine-inspect`, `run-get`, `run-wait`, `run-log`, `checkpoint-list`); a test fails when a command in the
@@ -47,8 +47,9 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   required call's intent is written before its handler runs and keeps the input keys its
   manifest's digest mode keeps (Umbel D224), before anything is looked up, so what it keeps is
   the caller's to the letter, refused or not. It keeps only values of a fixed shape no caller can
-  write words into: `machine-create` its `ttlMinutes`, and `run-start` its `head` and `base`,
-  40 hexadecimal digits by the schema. Not a branch (`for`, #3166), nor a name (`repository`,
+  write words into: `machine-create` its `ttlMinutes`, `run-start` its `head` and `base` (40
+  hexadecimal digits by the schema), and `checkpoint-create` no keys (`keep = []`, since `machine`
+  is caller text). Not a branch (`for`, #3166), nor a name (`repository`,
   `image`, `size`) or a machine's id, whose shapes allow words and which the handler may refuse
   as unknown; the records keep them once a call succeeds. A test holds every required command's kept keys to that list
   (`REQUIRED_KEEP_ALLOWED`), and another pins the list itself. `install`
@@ -77,7 +78,17 @@ There is no fake in `src/`: the fakes live in the test tree (`tests/it/support/f
 shipped binary has one runtime and one configuration schema. M2 step 2 (`#4874`) adds checkpoint
 records, full `checkpoint_steps` and `[checkpoints]` configuration, `Runtime` XFS reflink
 checkpoint methods (Docker only; Podman refuses as unsupported), and `checkpoint-list` (droppable,
-reached through discovery); `checkpoint-create` and warm machine starts arrive in M2 steps 3–4
+reached through discovery). M2 step 3 (`#4875`) adds `checkpoint-create` (`JournalPolicy::Required`,
+digest `keep = []`, reached through discovery): it enforces the full refusal table (including
+host-read `base_branch_head`, exact `checkpointSteps` matching across every field with no extra
+`env`, cold-machine only, no shared mount, and `CHECKPOINTS_UNSUPPORTED` on Podman), halts the
+machine container without restarting (`Runtime::halt`) before copying volumes, returns
+`created: false` idempotently on a repeat, reserves the machine (`checkpointing`) against
+`run-start`, idle `machine-destroy`, reaper and concurrent creates through copy completion
+(rolling back on copy failure and discarding on `machine-destroy --force`), and cleans up
+interrupted `Creating` checkpoints, stale reservations and unsettled intents in `host-recover`.
+Real machines still mount the shared `downloads` cache and stay refused until M2 step 4 retires
+the shared cache and adds warm machine starts
 ([the M2 plan](../../docs/features/active/loam-os/m2.plan.md)).
 
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives

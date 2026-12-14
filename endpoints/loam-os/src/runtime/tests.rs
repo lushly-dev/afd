@@ -1356,3 +1356,45 @@ fn a_container_without_the_follow_label_is_not_asked_of_its_steps() {
         vec![step_inspect("loam-os-m-1"), step_inspect("loam-os-m-1")]
     );
 }
+
+#[test]
+fn halt_owned_stops_by_inspected_id_and_refuses_foreign_containers() {
+    let _spawning = spawning();
+    let owned = script(
+        r#"case "$1" in
+  container) echo "cid-owned-1|m-1|h-1" ;;
+  stop) exit 0 ;;
+  *) exit 9 ;;
+esac"#,
+        "if \"%1\"==\"container\" (echo cid-owned-1^|m-1^|h-1& exit /b 0)\nif \"%1\"==\"stop\" exit /b 0\nexit /b 9",
+    );
+    let docker = runtime(&owned, 5000);
+    assert_eq!(halt_owned(&docker, "loam-os-m-1", "h-1").unwrap(), None);
+    assert!(
+        owned
+            .calls()
+            .iter()
+            .any(|call| call == "stop -t 0 cid-owned-1"),
+        "{:?}",
+        owned.calls()
+    );
+
+    let foreign = script(
+        r#"case "$1" in
+  container) echo "cid-other-1|m-1|h-2" ;;
+  stop) exit 9 ;;
+  *) exit 9 ;;
+esac"#,
+        "if \"%1\"==\"container\" (echo cid-other-1^|m-1^|h-2& exit /b 0)\nexit /b 9",
+    );
+    let docker = runtime(&foreign, 5000);
+    assert_eq!(
+        halt_owned(&docker, "loam-os-m-1", "h-1").unwrap(),
+        Some(Owner::Workspace("h-2".to_owned()))
+    );
+    assert!(
+        !foreign.calls().iter().any(|call| call.starts_with("stop ")),
+        "{:?}",
+        foreign.calls()
+    );
+}
