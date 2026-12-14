@@ -264,6 +264,17 @@ describe('--merge-group', () => {
 			fetchImpl: async (url) => {
 				urls.push(url);
 				const answer = answers[Math.min(index++, answers.length - 1)];
+				if (answer instanceof TypeError) throw answer;
+				if (answer instanceof SyntaxError)
+					return { ok: true, status: 200, json: async () => Promise.reject(answer) };
+				if (answer && typeof answer === 'object' && typeof answer.httpStatus === 'number')
+					return {
+						ok: false,
+						status: answer.httpStatus,
+						headers: new Headers(answer.headers ?? {}),
+						text: async () => answer.body ?? 'nope',
+						json: async () => ({}),
+					};
 				if (typeof answer === 'number')
 					return { ok: false, status: answer, text: async () => 'nope', json: async () => ({}) };
 				return { ok: true, json: async () => answer };
@@ -272,14 +283,26 @@ describe('--merge-group', () => {
 	};
 	const read = (answers, overrides = {}) => {
 		const fake = github(answers);
+		let clock = 0;
+		const sleeps = [];
+		const warnings = [];
 		return {
 			fake,
+			sleeps,
+			warnings,
+			elapsed: () => clock,
 			commits: mergeGroupCommits({
 				repository: 'example/repo',
 				base,
 				head,
 				token: 'token',
 				fetchImpl: fake.fetchImpl,
+				now: () => clock,
+				sleep: async (ms) => {
+					sleeps.push(ms);
+					clock += ms;
+				},
+				warn: (message) => warnings.push(message),
 				...overrides,
 			}),
 		};
@@ -372,6 +395,192 @@ describe('--merge-group', () => {
 		await assert.rejects(read([comparison([])], { head: 'main' }).commits, /HEAD_SHA must be/);
 	});
 
+	it('retries transient comparison errors within the bounded deadline and checks every commit', async () => {
+		const first = queued('a'.repeat(40), 'fix: first (#5201)\n');
+		const bad = queued(head, 'feat: second (#5209)\n\nCo-authored-by: Owner <old@example.com>\n');
+		const recovered = read([
+			{ httpStatus: 500, body: '{"message":"Server Error: heavy server load"}' },
+			comparison([first, bad]),
+		]);
+		const commits = await recovered.commits;
+		assert.equal(commits.length, 2);
+		assert.deepEqual(
+			commits.map((commit) => mainProblems(commit)),
+			[[], ['has the line "Co-authored-by: Owner <old@example.com>"']]
+		);
+		assert.equal(recovered.fake.urls.length, 2);
+		assert.deepEqual(recovered.sleeps, [1_000]);
+		assert.equal(recovered.warnings.length, 1);
+		assert.match(recovered.warnings[0], /500 .*heavy server load.*retrying in 1000ms/);
+
+		// Other transient failures (503, 429 with Retry-After, rate-limited 403, network and JSON).
+		const ok = comparison([queued(head, 'fix: ok\n')]);
+		const retryAfterSeconds = read(
+			[{ httpStatus: 429, headers: { 'retry-after': '3' }, body: 'slow down' }, ok],
+			{ retryMs: 1_000, timeoutMs: 10_000 }
+		);
+		assert.equal((await retryAfterSeconds.commits).length, 1);
+		assert.deepEqual(retryAfterSeconds.sleeps, [3_000]);
+
+		const fixedNow = Date.parse('2026-12-14T20:00:00Z');
+		let dateClock = fixedNow;
+		const dateSleeps = [];
+		const retryAfterDate = read(
+			[
+				{
+					httpStatus: 429,
+					headers: { 'retry-after': 'Mon, 14 Dec 2026 20:00:04 GMT' },
+					body: 'slow down',
+				},
+				ok,
+			],
+			{
+				retryMs: 1_000,
+				timeoutMs: 10_000,
+				now: () => dateClock,
+				sleep: async (ms) => {
+					dateSleeps.push(ms);
+					dateClock += ms;
+				},
+			}
+		);
+		assert.equal((await retryAfterDate.commits).length, 1);
+		assert.deepEqual(dateSleeps, [4_000]);
+
+		const transientSequence = read([
+			503,
+			{ httpStatus: 403, headers: { 'x-ratelimit-remaining': '0' }, body: 'limit' },
+			{ httpStatus: 403, headers: { 'retry-after': '1' }, body: 'secondary' },
+			{ httpStatus: 403, body: '{"message":"You have exceeded a secondary rate limit."}' },
+			new TypeError('fetch failed'),
+			new SyntaxError('Unexpected end of JSON input'),
+			ok,
+		]);
+		assert.equal((await transientSequence.commits).length, 1);
+		assert.equal(transientSequence.fake.urls.length, 7);
+		assert.equal(transientSequence.sleeps.length, 6);
+	});
+
+	it('fails immediately on permanent errors and fails on retry exhaustion within the deadline', async () => {
+		const ok = comparison([queued(head, 'fix: ok\n')]);
+		const permanent = [
+			400,
+			401,
+			{
+				httpStatus: 403,
+				headers: { 'x-ratelimit-remaining': '7' },
+				body: '{"message":"Resource not accessible by integration"}',
+			},
+			404,
+			422,
+		];
+		for (const answer of permanent) {
+			const status = typeof answer === 'number' ? answer : answer.httpStatus;
+			const attempt = read([answer, ok]);
+			await assert.rejects(attempt.commits, new RegExp(`compare/.*: ${status} `));
+			assert.equal(attempt.fake.urls.length, 1, `status ${status} must not retry`);
+			assert.deepEqual(attempt.sleeps, []);
+			assert.deepEqual(attempt.warnings, []);
+		}
+
+		// Persistent 500 exhausts the bounded deadline with exponential backoff and no trailing sleep.
+		const exhausted = read([{ httpStatus: 500, body: 'heavy server load' }], {
+			retryMs: 100,
+			maxRetryMs: 400,
+			timeoutMs: 1_000,
+		});
+		await assert.rejects(
+			exhausted.commits,
+			/compare\/.*: 500 heavy server load \(exhausted retries after 4 attempt\(s\) within 1000ms\)/
+		);
+		assert.equal(exhausted.fake.urls.length, 4);
+		assert.deepEqual(exhausted.sleeps, [100, 200, 400]);
+		assert.equal(exhausted.elapsed(), 700);
+
+		// A Retry-After beyond the remaining deadline fails immediately without sleeping past it.
+		const tooLong = read([{ httpStatus: 429, headers: { 'retry-after': '60' }, body: 'wait' }], {
+			retryMs: 1_000,
+			timeoutMs: 10_000,
+		});
+		await assert.rejects(
+			tooLong.commits,
+			/429 wait \(exhausted retries after 1 attempt\(s\) within 10000ms\)/
+		);
+		assert.equal(tooLong.fake.urls.length, 1);
+		assert.deepEqual(tooLong.sleeps, []);
+	});
+
+	it('aborts a stalled comparison request once the remaining deadline expires', async () => {
+		let aborted = false;
+		const stalled = mergeGroupCommits({
+			repository: 'example/repo',
+			base,
+			head,
+			token: 'token',
+			timeoutMs: 25,
+			retryMs: 10,
+			warn: () => {},
+			fetchImpl: (_url, init) => {
+				assert.ok(init.signal instanceof AbortSignal, 'passes an abort signal');
+				return new Promise((_resolve, reject) => {
+					init.signal.addEventListener('abort', () => {
+						aborted = true;
+						reject(init.signal.reason ?? new Error('aborted'));
+					});
+				});
+			},
+		});
+		await assert.rejects(
+			stalled,
+			/comparison request timed out after \d+ms \(exhausted retries after 1 attempt\(s\) within 25ms\)/
+		);
+		assert.equal(aborted, true);
+	});
+
+	it('retries transient errors across paginated comparisons without dropping commits or hiding branch moves', async () => {
+		const first = Array.from({ length: 100 }, (_, index) =>
+			queued(String(index).padStart(40, '0'), 'fix: y\n')
+		);
+		const badLast = queued(head, 'fix: last\n\nCo-authored-by: Owner <old@example.com>\n');
+		const page1 = comparison(first, { total_commits: 101 });
+		const page2 = comparison([badLast], { total_commits: 101 });
+
+		// Page 2 hits a transient 500, then recovers: all 101 commits are returned with no duplicates.
+		const recovered = read([page1, 500, page2]);
+		const commits = await recovered.commits;
+		assert.equal(commits.length, 101);
+		assert.equal(commits.at(-1).sha, head);
+		assert.equal(new Set(commits.map((commit) => commit.sha)).size, 101);
+		assert.deepEqual(mainProblems(commits.at(-1)), [
+			'has the line "Co-authored-by: Owner <old@example.com>"',
+		]);
+		assert.equal(recovered.fake.urls.length, 3);
+		assert.match(recovered.fake.urls[0], /&page=1$/);
+		assert.match(recovered.fake.urls[1], /&page=2$/);
+		assert.match(recovered.fake.urls[2], /&page=2$/);
+		assert.deepEqual(recovered.sleeps, [1_000]);
+
+		// Persistent 500 on page 2 fails instead of returning page 1's 100 commits in part.
+		const failedPage2 = read([page1, 500], { retryMs: 100, maxRetryMs: 200, timeoutMs: 350 });
+		await assert.rejects(
+			failedPage2.commits,
+			/compare\/.*page=2: 500 nope \(exhausted retries after 3 attempt\(s\) within 350ms\)/
+		);
+		assert.equal(failedPage2.fake.urls.length, 4);
+
+		// Main moves while page 2 is retrying: still refused as a moved comparison.
+		await assert.rejects(
+			read([page1, 500, { ...page2, merge_base_commit: { sha: 'e'.repeat(40) } }]).commits,
+			/main moved while the merge group c{40} was being read \(b{40} then e{40}\)/
+		);
+
+		// Page 1 recovers from 500, then page 2 is empty: still refused as incomplete.
+		await assert.rejects(
+			read([500, page1, comparison([], { total_commits: 101 })]).commits,
+			/may not list every commit of the merge group \(100 of 101/
+		);
+	});
+
 	/** Runs the script against a local server standing in for GitHub's API; `rules` answers the
 	 * branch's rules, read only to name a failure's fix. */
 	const run = async (
@@ -379,11 +588,23 @@ describe('--merge-group', () => {
 		environment = {},
 		rules = [{ type: 'merge_queue', parameters: { merge_method: 'SQUASH' } }]
 	) => {
+		const compareResponses = Array.isArray(body) ? body : [body];
+		let compareIndex = 0;
 		const requests = [];
 		const server = createServer((request, response) => {
 			requests.push(request.url);
 			response.setHeader('content-type', 'application/json');
-			response.end(JSON.stringify(request.url.includes('/rules/') ? rules : body));
+			if (request.url.includes('/rules/')) {
+				response.end(JSON.stringify(rules));
+				return;
+			}
+			const next = compareResponses[Math.min(compareIndex++, compareResponses.length - 1)];
+			if (next && typeof next === 'object' && typeof next.httpStatus === 'number') {
+				response.statusCode = next.httpStatus;
+				response.end(next.body ?? 'nope');
+				return;
+			}
+			response.end(JSON.stringify(next));
 		});
 		await new Promise((done) => server.listen(0, '127.0.0.1', done));
 		const child = spawn(process.execPath, [script, '--merge-group'], {
@@ -456,6 +677,25 @@ describe('--merge-group', () => {
 		assert.equal(noBase.status, 2);
 		assert.match(noBase.stderr, /BASE_REF must be the merge group's target branch/);
 		assert.deepEqual(noBase.requests, []);
+	});
+	it('recovers from a transient 500 in --merge-group and fails immediately on permanent errors', async () => {
+		const first = queued('a'.repeat(40), 'fix: first (#5201)\n');
+		const clean = await run([
+			{ httpStatus: 500, body: 'heavy server load' },
+			comparison([first, queued(head, 'feat: x (#5209)\n\nAssisted-by: Claude Code\n')]),
+		]);
+		assert.equal(clean.status, 0, clean.stderr);
+		assert.match(clean.stdout, /2 commit\(s\) credit only their authors/);
+		assert.match(clean.stderr, /500 heavy server load; retrying in 1000ms/);
+		assert.equal(clean.requests.length, 2);
+
+		const permanent = await run([
+			{ httpStatus: 404, body: 'Not Found' },
+			comparison([queued(head, 'feat: x\n')]),
+		]);
+		assert.equal(permanent.status, 2);
+		assert.match(permanent.stderr, /404 Not Found/);
+		assert.equal(permanent.requests.length, 1);
 	});
 });
 

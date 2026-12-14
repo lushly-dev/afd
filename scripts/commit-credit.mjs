@@ -203,14 +203,130 @@ export const QUEUE_FIX = [
 	"  --reset-author'), so the squash has one author",
 ].join('\n');
 
+/** Default total retry budget for reading a merge group's comparison from GitHub. */
+export const COMPARE_TIMEOUT_MS = 120_000;
+/** Default initial backoff between transient comparison retries. */
+export const COMPARE_RETRY_MS = 1_000;
+/** Default cap on exponential backoff between transient comparison retries. */
+export const COMPARE_MAX_RETRY_MS = 15_000;
+
+/**
+ * Whether a `403` is a rate limit. GitHub marks a primary limit with `x-ratelimit-remaining: 0`,
+ * and a secondary limit with `retry-after` or only with its message.
+ */
+function isRateLimited(response, text) {
+	const header = (name) => response.headers?.get?.(name) ?? null;
+	return (
+		header('x-ratelimit-remaining') === '0' ||
+		header('retry-after') !== null ||
+		/rate limit/i.test(text)
+	);
+}
+
+/** Milliseconds requested by a `Retry-After` header (delta-seconds or HTTP-date), or null. */
+function retryAfterMs(response, nowMs) {
+	const raw = response?.headers?.get?.('retry-after');
+	if (raw === null || raw === undefined) return null;
+	const trimmed = String(raw).trim();
+	if (!trimmed) return null;
+	if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+	if (/[a-z]/i.test(trimmed)) {
+		const dateMs = Date.parse(trimmed);
+		if (Number.isFinite(dateMs)) return Math.max(0, dateMs - nowMs);
+	}
+	return null;
+}
+
+/**
+ * Read one page of GitHub's comparison API, retrying transient errors (`5xx`, `429`, rate-limited
+ * `403`, network failures and truncated JSON) with exponential backoff within `budget.timeoutMs`.
+ * Permanent errors and exhausted retry budgets throw.
+ */
+async function fetchComparisonPage({
+	url,
+	token,
+	fetchImpl,
+	budget,
+	retryMs,
+	maxRetryMs,
+	now,
+	sleep,
+	warn,
+}) {
+	for (let attempt = 1; ; attempt++) {
+		let transientError = null;
+		let headerWait = null;
+		const controller = budget.timeoutMs > 0 ? new AbortController() : null;
+		let timer = null;
+		let timedOut = false;
+		if (controller) {
+			const remainingBefore = budget.timeoutMs - Math.max(now() - budget.began, budget.sleptMs);
+			const abortAfter = Math.max(1, remainingBefore);
+			timer = setTimeout(() => {
+				timedOut = true;
+				controller.abort(new Error(`comparison request timed out after ${abortAfter}ms`));
+			}, abortAfter);
+		}
+		let response;
+		try {
+			try {
+				response = await fetchImpl(url, {
+					headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+					...(controller ? { signal: controller.signal } : {}),
+				});
+			} catch (error) {
+				transientError = new Error(`${url}: ${error?.message || String(error)}`, { cause: error });
+			}
+			if (!transientError && !response.ok) {
+				const text = await response.text().catch(() => '');
+				const error = new Error(`${url}: ${response.status} ${text}`);
+				const transient =
+					response.status >= 500 ||
+					response.status === 429 ||
+					(response.status === 403 && isRateLimited(response, text));
+				if (!transient) throw error;
+				transientError = error;
+				headerWait = retryAfterMs(response, now());
+			}
+			if (!transientError) {
+				try {
+					return await response.json();
+				} catch (error) {
+					transientError = new Error(
+						`${url}: could not parse JSON (${error?.message || String(error)})`,
+						{ cause: error }
+					);
+				}
+			}
+		} finally {
+			if (timer !== null) clearTimeout(timer);
+		}
+		const remaining = timedOut
+			? 0
+			: budget.timeoutMs - Math.max(now() - budget.began, budget.sleptMs);
+		const backoff = Math.min(retryMs * 2 ** (attempt - 1), maxRetryMs);
+		const waitMs = Math.max(backoff, headerWait ?? 0);
+		if (remaining <= 0 || waitMs >= remaining) {
+			throw new Error(
+				`${transientError.message} (exhausted retries after ${attempt} attempt(s) within ${budget.timeoutMs}ms)`,
+				{ cause: transientError }
+			);
+		}
+		warn(`commit-credit: ${transientError.message}; retrying in ${waitMs}ms`);
+		await sleep(waitMs);
+		budget.sleptMs += waitMs;
+	}
+}
+
 /**
  * The commits a merge group holds that its target branch does not, oldest first, in the shape
  * `mainProblems` reads: each queued pull request's commit as the queue will land it (rebased,
  * or a squash GitHub wrote), which exists nowhere before the queue builds it. The base is the
  * branch (`refs/heads/main`), not the commit the group was built on: a group is built on the
  * groups ahead of it, and a queue set to merge past a failing entry would land those commits on
- * this group's verdict. A list that may be partial, or a group that is not the branch plus
- * commits, is refused rather than checked in part.
+ * this group's verdict. Transient GitHub API errors are retried within `timeoutMs`; a list that
+ * may be partial, a permanent error, an exhausted retry budget, or a group that is not the branch
+ * plus commits is refused rather than checked in part.
  */
 export async function mergeGroupCommits({
 	repository,
@@ -219,26 +335,45 @@ export async function mergeGroupCommits({
 	token,
 	api = 'https://api.github.com',
 	fetchImpl = fetch,
+	sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+	now = Date.now,
+	warn = console.error,
+	timeoutMs = COMPARE_TIMEOUT_MS,
+	retryMs = COMPARE_RETRY_MS,
+	maxRetryMs = COMPARE_MAX_RETRY_MS,
 }) {
 	const branch = /^refs\/heads\/([\w.-]+(?:\/[\w.-]+)*)$/.exec(base ?? '')?.[1];
 	if (!branch)
 		throw new Error("BASE_REF must be the merge group's target branch, as refs/heads/main");
 	if (!/^[0-9a-f]{40}$/.test(head ?? ''))
 		throw new Error("HEAD_SHA must be a 40-character commit, the merge group's");
+	if (!Number.isFinite(timeoutMs) || timeoutMs < 0)
+		throw new Error('timeoutMs must be a non-negative number');
+	if (!Number.isFinite(retryMs) || retryMs <= 0)
+		throw new Error('retryMs must be a positive number');
+	if (!Number.isFinite(maxRetryMs) || maxRetryMs <= 0)
+		throw new Error('maxRetryMs must be a positive number');
+	const budget = { began: now(), sleptMs: 0, timeoutMs };
 	const commits = [];
 	let total = null;
 	let compared = null;
 	for (let page = 1; page <= 30; page++) {
 		const url = `${api}/repos/${repository}/compare/${encodeURIComponent(branch)}...${head}?per_page=100&page=${page}`;
-		const response = await fetchImpl(url, {
-			headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },
+		const body = await fetchComparisonPage({
+			url,
+			token,
+			fetchImpl,
+			budget,
+			retryMs,
+			maxRetryMs,
+			now,
+			sleep,
+			warn,
 		});
-		if (!response.ok) throw new Error(`${url}: ${response.status} ${await response.text()}`);
-		const body = await response.json();
 		// `ahead` is the branch plus commits; anything else means the branch has moved elsewhere.
-		if (body.status !== 'ahead' || body.behind_by !== 0)
+		if (!body || typeof body !== 'object' || body.status !== 'ahead' || body.behind_by !== 0)
 			throw new Error(
-				`the merge group ${head} is not ${branch} plus commits (status ${body.status}): check the range by hand with git log`
+				`the merge group ${head} is not ${branch} plus commits (status ${body?.status}): check the range by hand with git log`
 			);
 		// Every page compares with the branch afresh. If the branch moved between two pages,
 		// the pages are of different comparisons and commits could fall between them.
