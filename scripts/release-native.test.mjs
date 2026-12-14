@@ -1361,8 +1361,8 @@ test('Umbel: valid multi-platform archives, SHA256SUMS and two-platform OCI inde
 	const receipt = JSON.parse(readFileSync(candidate.receipt, 'utf8'));
 	assert.equal(receipt.unit, 'umbel-first-party');
 	assert.equal(receipt.route, 'github-release-oci');
-	// 3 enabled targets (2 files each) + SHA256SUMS + oci-index.tar + oci-index.tar.sha256 = 9
-	assert.equal(receipt.artifacts.length, 9);
+	// 4 enabled targets (2 files each) + SHA256SUMS + oci-index.tar + oci-index.tar.sha256 = 11
+	assert.equal(receipt.artifacts.length, 11);
 	assert.deepEqual(Object.keys(receipt.ociConfigDigests).sort(), ['linux/amd64', 'linux/arm64']);
 	assert.match(receipt.targetsSha256, /^[0-9a-f]{64}$/);
 	const verified = candidate.check([
@@ -1379,15 +1379,15 @@ test('Umbel: valid multi-platform archives, SHA256SUMS and two-platform OCI inde
 		/receipt no longer matches/
 	);
 
-	// Enabling Windows in umbel-targets.json validates the 4th (.zip + PE32+) archive end-to-end.
-	const winCandidate = fixture(t, 'umbel', (_unit, _selected, targets) => {
+	// A release without Windows still verifies its three archives and nine artifacts.
+	const unixCandidate = fixture(t, 'umbel', (_unit, _selected, targets) => {
 		const win = targets.targets.find((entry) => entry.target === 'x86_64-pc-windows-msvc');
-		win.enabled = true;
+		win.enabled = false;
 	});
-	winCandidate.umbelArtifacts();
-	const winRes = winCandidate.check(['--artifacts', winCandidate.artifacts]);
-	assert.equal(winRes.status, 0, winRes.stderr);
-	assert.equal(JSON.parse(winRes.stdout).artifacts.length, 11);
+	unixCandidate.umbelArtifacts();
+	const unixRes = unixCandidate.check(['--artifacts', unixCandidate.artifacts]);
+	assert.equal(unixRes.status, 0, unixRes.stderr);
+	assert.equal(JSON.parse(unixRes.stdout).artifacts.length, 9);
 });
 
 test('Umbel: dropping publish = false rejects before build or publish', (t) => {
@@ -2242,7 +2242,12 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 	const matrices = JSON.parse(matrixRes.stdout);
 	assert.deepEqual(
 		matrices.build.map((row) => row.target),
-		['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'universal-apple-darwin']
+		[
+			'x86_64-unknown-linux-gnu',
+			'aarch64-unknown-linux-gnu',
+			'universal-apple-darwin',
+			'x86_64-pc-windows-msvc',
+		]
 	);
 	assert.deepEqual(
 		matrices.smoke.map((row) => `${row.target}@${row.runner}`),
@@ -2251,6 +2256,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 			'aarch64-unknown-linux-gnu@ubuntu-24.04-arm',
 			'universal-apple-darwin@macos-15',
 			'universal-apple-darwin@macos-15-intel',
+			'x86_64-pc-windows-msvc@windows-2025',
 		]
 	);
 
@@ -2271,7 +2277,6 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 		const hookPath = join(dir, `${target}-hook${ext}`);
 		writeFileSync(fpPath, fpBuf);
 		writeFileSync(hookPath, hookBuf);
-		const targetOut = target === 'x86_64-pc-windows-msvc' ? join(dir, 'win-only') : rawDir;
 		const packArgs = [
 			...python3().args,
 			packer,
@@ -2285,9 +2290,9 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 			'--hook-binary',
 			hookPath,
 			'--version',
-			'0.1.0-preview.0',
+			'0.1.0-preview.1',
 			'--output-dir',
-			targetOut,
+			rawDir,
 		];
 		if (target === 'x86_64-unknown-linux-gnu') {
 			packArgs.push('--stage-docker', stageDir);
@@ -2316,7 +2321,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 		'--hook-binary',
 		join(dir, 'universal-apple-darwin-hook'),
 		'--version',
-		'0.1.0-preview.0',
+		'0.1.0-preview.1',
 		'--output-dir',
 		join(dir, 'bad-stage'),
 		'--stage-docker',
@@ -2399,7 +2404,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 			})
 		);
 		const manifestHex = sha256Buf(manifestBytes);
-		const ociFile = `umbel-first-party-0.1.0-preview.0-linux-${arch}.oci.tar`;
+		const ociFile = `umbel-first-party-0.1.0-preview.1-linux-${arch}.oci.tar`;
 		const ociPath = join(rawDir, ociFile);
 		const extraEntries = [];
 		let topManifests;
@@ -2490,7 +2495,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 		'--root',
 		'.',
 		'--version',
-		'0.1.0-preview.0',
+		'0.1.0-preview.1',
 		'--input-dir',
 		rawDir,
 		'--output-dir',
@@ -2499,7 +2504,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 	assert.equal(assembled.status, 0, assembled.stderr);
 	assert.match(
 		assembled.stdout,
-		/oci_index_tar=umbel-first-party-0\.1\.0-preview\.0-oci-index\.tar/
+		/oci_index_tar=umbel-first-party-0\.1\.0-preview\.1-oci-index\.tar/
 	);
 	const assembledDigestMatch = assembled.stdout.match(/oci_index_digest=(sha256:[0-9a-f]{64})/);
 	assert.ok(assembledDigestMatch, `Missing oci_index_digest in output: ${assembled.stdout}`);
@@ -2521,7 +2526,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 			'      blob = tf.extractfile("blobs/sha256/" + layer["digest"].split(":")[1]).read()',
 			'      assert blob[:2] == b"\\x1f\\x8b", f"Layer not gzip-compressed: {layer}"',
 		].join('\n'),
-		join(outDir, 'umbel-first-party-0.1.0-preview.0-oci-index.tar'),
+		join(outDir, 'umbel-first-party-0.1.0-preview.1-oci-index.tar'),
 	]);
 	assert.equal(layerCheck.status, 0, layerCheck.stderr);
 
@@ -2594,7 +2599,7 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 		'--root',
 		'.',
 		'--version',
-		'0.1.0-preview.0',
+		'0.1.0-preview.1',
 		'--commit',
 		'0'.repeat(40),
 		'--checksums',
@@ -2608,9 +2613,10 @@ test('pack-umbel-release.py emits target matrix, packs multi-platform archives, 
 	]);
 	assert.equal(notes.status, 0, notes.stderr);
 	assert.match(notes.stdout, /## \[Security\]/);
-	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.0-x86_64-unknown-linux-gnu\.tar\.gz/);
-	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.0-aarch64-unknown-linux-gnu\.tar\.gz/);
-	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.0-universal-apple-darwin\.tar\.gz/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.1-x86_64-unknown-linux-gnu\.tar\.gz/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.1-aarch64-unknown-linux-gnu\.tar\.gz/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.1-universal-apple-darwin\.tar\.gz/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.1-x86_64-pc-windows-msvc\.zip/);
 	assert.match(notes.stdout, /42\.0 MiB/);
 	assert.match(notes.stdout, /config_version = 10/);
 	assert.match(notes.stdout, /workspace migrate backup=<new-dir>/);
@@ -3709,7 +3715,24 @@ test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces 
 	assert.equal(serverStrictPre.status, 1);
 	assert.match(serverStrictPre.stderr, /prerelease/);
 
-	// 3. Build and inspect desktop .mcpb bundle (macOS-only when Windows is disabled in repo umbel-targets.json).
+	// 3. Keep the macOS-only fallback covered with Windows explicitly disabled.
+	const macRepo = join(dir, 'mac-repo');
+	mkdirSync(join(macRepo, 'scripts/release'), { recursive: true });
+	mkdirSync(join(macRepo, 'endpoints/umbel/first-party/tests/fixtures'), { recursive: true });
+	writeFileSync(join(macRepo, 'LICENSE'), readFileSync('LICENSE'));
+	writeFileSync(
+		join(macRepo, 'endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json'),
+		readFileSync('endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json')
+	);
+	const macTargets = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
+	for (const entry of macTargets.targets) {
+		if (entry.target === 'x86_64-pc-windows-msvc') entry.enabled = false;
+	}
+	writeFileSync(
+		join(macRepo, 'scripts/release/umbel-targets.json'),
+		JSON.stringify(macTargets, null, 2)
+	);
+
 	const archivesDir = join(dir, 'archives');
 	const bundleOut = join(dir, 'bundle');
 	const macFp = join(dir, 'mac-fp');
@@ -3722,7 +3745,7 @@ test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces 
 		packer,
 		'pack',
 		'--root',
-		'.',
+		macRepo,
 		'--target',
 		'universal-apple-darwin',
 		'--binary',
@@ -3743,7 +3766,7 @@ test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces 
 		packer,
 		'bundle',
 		'--root',
-		'.',
+		macRepo,
 		'--version',
 		'0.1.0-preview.0',
 		'--input-dir',
@@ -3763,7 +3786,7 @@ test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces 
 		packer,
 		'bundle-inspect',
 		'--root',
-		'.',
+		macRepo,
 		'--version',
 		'0.1.0-preview.0',
 		'--bundle',
@@ -3783,7 +3806,7 @@ test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces 
 		packer,
 		'bundle-inspect',
 		'--root',
-		'.',
+		macRepo,
 		'--version',
 		'0.1.0',
 		'--bundle',
@@ -3819,7 +3842,7 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 		packer,
 		'bundle-inspect',
 		'--root',
-		'.',
+		macRepo,
 		'--version',
 		'0.1.0-preview.0',
 		'--bundle',
@@ -3869,9 +3892,8 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 	assert.equal(badServerRes.status, 1);
 	assert.match(badServerRes.stderr, /isRequired|anyOf/);
 
-	// 4. Synthetic repo with Windows enabled produces ["darwin", "win32"] bundle with both binaries.
+	// 4. Inspect both desktop platforms against the release target table.
 	const {
-		winRepo,
 		winArchives,
 		builtWinBundle,
 		bundlePath: winBundlePath,
@@ -3883,7 +3905,7 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 		packer,
 		'bundle-inspect',
 		'--root',
-		winRepo,
+		'.',
 		'--version',
 		'0.1.0',
 		'--bundle',
