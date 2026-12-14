@@ -21,6 +21,7 @@ import { toolCallResult } from './handler-frame.js';
 import { createLimitGuard } from './limit-guard.js';
 import type { CatalogCommandV1 } from './mounted.js';
 import { imageOf, MOUNTED_ASSET_LIMITS } from './mounted-asset.js';
+import { VIEW_TASK } from './mounted-view-task.js';
 import { refuseRequest } from './support.js';
 import type { AppsHost } from './types.js';
 
@@ -192,6 +193,8 @@ export function createViewCaller(options: ViewCallerOptions) {
 			caller: instance,
 			surface: 'view',
 			scope,
+			// Its own view's call, which a task-capable command answers when its task ends (#4944).
+			[VIEW_TASK]: instance,
 			...(files.size > 0 ? { [VIEW_FILES]: files } : {}),
 		} as KernelCallFields);
 		return (options.plain() && ownAnswer(result)) || toolCallResult(result);

@@ -40,7 +40,8 @@ let site: DeploymentSite;
 
 beforeAll(async () => {
 	directory = await mkdtemp(join(tmpdir(), 'loam-mounted-view-'));
-	fixture = await startViewServer('probe');
+	// Its render takes longer than a mounted call's 60 seconds, as an image model's can (#4944).
+	fixture = await startViewServer('probe', { renderMs: 61_000 });
 	another = await startViewServer('other');
 	const umbelPackage = await packUmbel();
 	const entry = (instance: string, url: string) => [
@@ -51,11 +52,15 @@ beforeAll(async () => {
 		`prefix = ${JSON.stringify(instance)}`,
 		`url = ${JSON.stringify(url)}`,
 		'audience = "person"',
-		// The deployer's opt-in (D169).
+		// The deployer's opt-in (D169), and to MCP Tasks (Mail F8), which a view's long call runs as (#4944).
 		'views = true',
+		'tasks = true',
 		'',
 		// What its view may change, as the person (#4860): Loam's name for it, so the prefix and then the server's own.
 		`[apps.${instance}.commands."${instance}-${instance}-picture-add"]`,
+		'expose = { palette = true, agent = true }',
+		'',
+		`[apps.${instance}.commands."${instance}-${instance}-picture-render"]`,
 		'expose = { palette = true, agent = true }',
 		'',
 	];
@@ -573,6 +578,46 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
+
+	it('#4944: runs its own command past 60 seconds as a task and gets its result, once, and no other instance’s', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const { inner } = await slotFrames(page);
+		/** The requests the relay carried to an instance's server, by JSON-RPC method. */
+		const carried = (instance: string, method: string) =>
+			(site.relay?.log ?? []).filter(
+				(each) => each.instance === instance && each.rpc?.method === method
+			).length;
+		const before = { probe: carried('probe', 'tools/call'), other: carried('other', 'tools/call') };
+		// Another instance's long command, by its server's name, is refused before anything is sent.
+		const refused = await ask(inner, 'tools/call', {
+			name: 'other-picture-render',
+			arguments: { title: 'Elsewhere' },
+		});
+		expect(refused.error?.data?.code).toBe('VIEW_CALL_REFUSED');
+		expect(carried('probe', 'tools/call')).toBe(before.probe);
+		expect(carried('other', 'tools/call')).toBe(before.other);
+		expect(another.renders()).toBe(0);
+		const started = Date.now();
+		const answer = (await ask(inner, 'tools/call', {
+			name: 'probe-picture-render',
+			arguments: { title: 'Slow sky' },
+		})) as { result?: { isError?: boolean; structuredContent?: Answer } };
+		expect(Date.now() - started).toBeGreaterThan(60_000);
+		expect(answer.result?.isError).toBe(false);
+		expect(answer.result?.structuredContent).toMatchObject({
+			success: true,
+			data: { id: expect.any(String) },
+		});
+		// Run once: one call that made a task, read until it ended, and no second run.
+		expect(fixture.renders()).toBe(1);
+		expect(carried('probe', 'tools/call')).toBe(before.probe + 1);
+		expect(carried('probe', 'tasks/get')).toBeGreaterThan(0);
+		expect(carried('other', 'tools/call')).toBe(before.other);
+		expect(another.renders()).toBe(0);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	}, 150_000);
 
 	it('holds the slot transiently: another open replaces it, and a reload shows none and fetches nothing', async () => {
 		const opened = await openView();

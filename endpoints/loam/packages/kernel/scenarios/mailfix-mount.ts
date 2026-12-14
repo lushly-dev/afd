@@ -112,6 +112,11 @@ export function mailfixTransport(
 		approver?: boolean;
 		held?: ApprovalRequest[];
 		/**
+		 * An MCP Tasks lane (`MountTransportV4`, Mail step F8): a command run as a task runs in the background, and
+		 * `tasks/get` says whether it finished, with its answer (#4944).
+		 */
+		tasks?: boolean;
+		/**
 		 * A scripted resource lane (`MountTransportV3`, phase 5's 9.3): what it lists, the templates it advertises (9.3's
 		 * amendment for #4859; none listed: the lane lists none), and how it reads one.
 		 */
@@ -127,9 +132,14 @@ export function mailfixTransport(
 		};
 	} = {}
 ): MountTransport & {
-	calls: Array<{ tool: string; args: unknown; meta?: Record<string, unknown> }>;
+	calls: Array<{ tool: string; args: unknown; meta?: Record<string, unknown>; asTask?: true }>;
 } {
-	const calls: Array<{ tool: string; args: unknown; meta?: Record<string, unknown> }> = [];
+	const calls: Array<{
+		tool: string;
+		args: unknown;
+		meta?: Record<string, unknown>;
+		asTask?: true;
+	}> = [];
 	const approver = options.approver !== false;
 	const held = options.held ?? [];
 	const answer = (body: unknown): McpToolCallResult =>
@@ -163,8 +173,51 @@ export function mailfixTransport(
 		);
 		return answer(carried(body, issued));
 	};
+	const tasks = new Map<
+		string,
+		{ status: 'working' | 'completed' | 'failed'; result?: McpToolCallResult }
+	>();
+	const taskInfo = (taskId: string) => ({
+		taskId,
+		status: tasks.get(taskId)?.status ?? 'working',
+		createdAt: new Date().toISOString(),
+		ttlMs: 3_600_000,
+		pollIntervalMs: 10,
+	});
+	const taskLane = options.tasks
+		? {
+				async callToolAsTask(
+					tool: string,
+					args: unknown,
+					_signal?: AbortSignal,
+					meta?: Record<string, unknown>
+				) {
+					calls.push({ tool, args, ...(meta ? { meta } : {}), asTask: true });
+					const taskId = `task_${tasks.size + 1}`;
+					const task: { status: 'working' | 'completed' | 'failed'; result?: McpToolCallResult } = {
+						status: 'working',
+					};
+					tasks.set(taskId, task);
+					const { command, input } = (args ?? {}) as { command?: string; input?: unknown };
+					void (
+						tool === 'afd-call' ? run(String(command), input, meta) : run(tool, args, meta)
+					).then(
+						(result) => Object.assign(task, { status: 'completed', result }),
+						() => Object.assign(task, { status: 'failed' })
+					);
+					return { task: taskInfo(taskId) };
+				},
+				async getTask(taskId: string) {
+					const task = tasks.get(taskId);
+					if (!task) throw Object.assign(new Error('Unknown task'), { code: 'MOUNT_TASK_UNKNOWN' });
+					return { ...taskInfo(taskId), ...(task.result ? { result: task.result } : {}) };
+				},
+				async cancelTask() {},
+			}
+		: {};
 	return {
 		calls,
+		...taskLane,
 		// The lane the desktop's stdio transport opens for an `approvals = "shell"` instance (7.2): 2026-07-28, the
 		// carrier's era (AFD's rule 3), by the transport's own word. Whether the server names this peer an approver is
 		// `approver`'s, apart.
@@ -207,6 +260,7 @@ export function mailfixTransport(
 							inputSchema: command.jsonSchema,
 							destructive: command.destructive,
 							undoable: command.undoable,
+							...(command.task ? { task: command.task } : {}),
 							approval:
 								command.approval === 'required' || typeof command.approval === 'function'
 									? 'required'
@@ -233,6 +287,7 @@ export function mountedMailfix(
 	options: Omit<MailfixServerOptions, 'approver'> & {
 		textOnly?: boolean;
 		approver?: boolean;
+		tasks?: boolean;
 		resources?: NonNullable<Parameters<typeof mailfixTransport>[1]>['resources'];
 	} = {}
 ) {
@@ -241,6 +296,7 @@ export function mountedMailfix(
 		approver: _approver,
 		textOnly: _textOnly,
 		resources: _resources,
+		tasks: _tasks,
 		...serverOptions
 	} = options;
 	const server = createMailfixServer({

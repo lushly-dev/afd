@@ -43,6 +43,8 @@ interface Pictures {
 	kept: Map<string, { data: string; mimeType: string; name: string; size: number }>;
 	/** Held until the test answers it, for a call still in flight. */
 	answerHeld(): void;
+	/** Lets every render waiting so far finish, and each later one wait again (#4944). */
+	finishRenders(): void;
 	commands: ZodCommandDefinition[];
 }
 
@@ -50,6 +52,10 @@ function pictures(): Pictures {
 	const kept: Pictures['kept'] = new Map();
 	let answerHeld: () => void = () => {};
 	const held = new Promise<void>((resolve) => (answerHeld = resolve));
+	const rendering: Array<() => void> = [];
+	const finishRenders = () => {
+		for (const finish of rendering.splice(0)) finish();
+	};
 	// The file argument as MCP's draft declares one: an object marked `x-mcp-file`.
 	const file = z
 		.strictObject({
@@ -89,10 +95,11 @@ function pictures(): Pictures {
 			name: 'mailfix-picture-render',
 			description: 'Render a picture, which can take longer than the deadline, and keep it',
 			mutation: true,
+			task: 'optional',
 			expose,
 			input: z.strictObject({}),
 			handler: async () => {
-				await held;
+				await new Promise<void>((resolve) => rendering.push(resolve));
 				kept.set('pic_late', { data: '', mimeType: 'image/png', name: 'late.png', size: 0 });
 				return success({ id: 'pic_late' });
 			},
@@ -129,7 +136,7 @@ function pictures(): Pictures {
 			},
 		}),
 	] as unknown as ZodCommandDefinition[];
-	return { kept, answerHeld: () => answerHeld(), commands };
+	return { kept, answerHeld: () => answerHeld(), finishRenders, commands };
 }
 
 const PALETTE = { expose: { palette: true } };
@@ -159,10 +166,13 @@ async function opened(
 		identity?: NonNullable<Parameters<typeof p5Base>[0]['identity']>;
 		/** What the instance waits for before it answers a view's HTML. */
 		beforeRead?: () => Promise<void> | undefined;
+		/** The server runs task-capable commands as MCP tasks, and the entry lets them (#4944). */
+		tasks?: boolean;
 	} = {}
 ) {
 	const app = pictures();
 	const mailfix = mountedMailfix({
+		...(options.tasks ? { tasks: true } : {}),
 		extra: app.commands,
 		resources: {
 			list: [{ uri: 'ui://mailfix/canvas', mimeType: 'text/html' }],
@@ -177,6 +187,7 @@ async function opened(
 		mailfix,
 		mailfixEntry: {
 			views: true,
+			...(options.tasks ? { tasks: true } : {}),
 			commands: {
 				...(mailfixEntry(900).commands as Record<string, unknown>),
 				'mailfix-picture-add': PALETTE,
@@ -202,9 +213,15 @@ async function opened(
 		app,
 		made,
 		slot,
-		/** The tools the instance was asked to run since discovery. */
+		/** The tools the instance was asked to run as tasks. */
+		ranAsTask: () =>
+			mailfix.transport.calls
+				.filter((each) => each.asTask)
+				.map(({ args }) => (args as { command: string }).command),
+		/** The tools the instance was asked to run since discovery, as plain calls. */
 		ran: () =>
 			mailfix.transport.calls
+				.filter((each) => !each.asTask)
 				.map(({ tool, args }) =>
 					tool === 'afd-call' ? (args as { command: string }).command : tool
 				)
@@ -525,12 +542,88 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 			});
 			// The server finishes anyway: the change the page was told had failed is there.
 			expect(app.kept.has('pic_late')).toBe(false);
+			app.finishRenders();
 			app.answerHeld();
 			await vi.waitFor(() => expect(app.kept.has('pic_late')).toBe(true));
 		} finally {
 			spy.mockRestore();
 		}
 	});
+
+	it('#4944: an open view runs a long command as a task past every 60 s deadline and gets its result, once', async () => {
+		const deadlines: AbortController[] = [];
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			if (ms !== MOUNTED_CALL_DEADLINE_MS) return timeout(ms);
+			const controller = new AbortController();
+			deadlines.push(controller);
+			return controller.signal;
+		});
+		try {
+			const { app, made, slot, call, ran, ranAsTask } = await opened({ tasks: true });
+			const { kernel } = made;
+			const passDeadlines = () => {
+				for (const controller of deadlines.splice(0))
+					controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+			};
+			// Another instance's or app's tool is refused before anything runs, as a task or not.
+			await expect(call('hello-greet', {})).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+			expect(ranAsTask()).toEqual([]);
+			// The open view's call: every 60-second deadline passes while its task runs, and it still gets the result.
+			const own = vi.fn();
+			slot.onChange(own);
+			const rendering = call('mailfix-picture-render', {});
+			await vi.waitFor(() => expect(ranAsTask()).toEqual(['mailfix-picture-render']));
+			passDeadlines();
+			let settled = false;
+			void rendering.then(
+				() => (settled = true),
+				() => (settled = true)
+			);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(settled).toBe(false);
+			app.finishRenders();
+			expect(answered(await rendering)).toMatchObject({ success: true, data: { id: 'pic_late' } });
+			// Run once, as a task, and never sent again as a plain call; the view is not told of its own call.
+			expect(ranAsTask()).toEqual(['mailfix-picture-render']);
+			expect(ran()).not.toContain('mailfix-picture-render');
+			expect(own).not.toHaveBeenCalled();
+			const [entry] = (await made.journal.read()).filter(
+				(each) => each.command === 'mailfix-picture-render'
+			);
+			expect(entry).toMatchObject({
+				context: { caller: 'mailfix', surface: 'view' },
+				result: { success: true, data: { id: 'pic_late' } },
+			});
+			// Closed while a second one runs: the view opened since is told when the task's change lands (#4861).
+			app.kept.delete('pic_late');
+			const left = call('mailfix-picture-render', {}).catch((cause) => cause);
+			await vi.waitFor(() => expect(ranAsTask()).toHaveLength(2));
+			await kernel.call('section-open', { section: 'inbox' });
+			let reopened: MountedUiSlotV1 | undefined;
+			kernel.subscribe(({ mountedUi }) => {
+				if (mountedUi) reopened = mountedUi;
+			});
+			expect((await kernel.call('shell-open', CANVAS)).success).toBe(true);
+			const told = vi.fn();
+			reopened?.onChange(told);
+			passDeadlines();
+			app.finishRenders();
+			await vi.waitFor(() => expect(told).toHaveBeenCalledWith({ kinds: ['mount-mutated'] }), {
+				timeout: 10_000,
+			});
+			expect(await left).toMatchObject({ message: 'This mounted view was closed' });
+			expect(app.kept.has('pic_late')).toBe(true);
+			// The person's own call of the same command, from the shell, is a plain call: only a view's waits.
+			const plain = kernel.call('mailfix-picture-render', {});
+			await vi.waitFor(() => expect(ran()).toContain('mailfix-picture-render'));
+			app.finishRenders();
+			expect((await plain).success).toBe(true);
+			expect(ranAsTask()).toHaveLength(2);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 20_000);
 
 	it('#4893: answers nothing once its person signs out, while the shell still settles that', async () => {
 		const { app, made, slot, call, ran } = await opened({
