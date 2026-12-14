@@ -3,8 +3,9 @@
  * state belongs to the action that set it; a refresh reaches the element; `reset: true` reads an open story again; an
  * older read of the changes never writes back an older cursor; an unsubscribe's answer in the inbox is read on
  * reopening the story, and one asked in the shell or sent with no answer is read against `mail-status`'s `outbound`
- * and never sent again; a preview that could not be read says so as a read; a message more than one account holds
- * offers no Unsubscribe; and a reload at `story/<id>` reopens that story from the engine.
+ * and never sent again; a preview that could not be read says so as a read; a message with no current account held by
+ * more than one historical account offers no Unsubscribe until a refresh names one; and a reload at `story/<id>`
+ * reopens that story from the engine.
  */
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
@@ -48,7 +49,7 @@ const story = (id: number, title = `List ${id}`) => ({
 	content: { trust: 'content', title },
 });
 
-const member = (message: number, account = 1) => ({
+const member = (message: number, account: number | null = 1) => ({
 	message,
 	thread: message,
 	account,
@@ -238,22 +239,90 @@ describe('V5: an unsubscribe whose outcome waits', () => {
 		expect(named('mail-unsubscribe')).toEqual([]);
 	});
 
-	it('a message more than one account holds is said so in the view, and offers no Unsubscribe', async () => {
+	it('a message with no current account held by more than one historical account offers no Unsubscribe until a refresh names one', async () => {
 		const { client, named } = world({
+			'mail-story-open': [
+				ok({ story: story(1), messages: [member(1, null)], nextCursor: null }),
+				ok({ story: story(1), messages: [member(1, 2)], nextCursor: null }),
+			],
+			'mail-story-changes': [
+				ok({
+					changes: [{ story: 1, state: 'current' }],
+					reset: false,
+					more: false,
+					nextCursor: '1.2',
+				}),
+			],
 			'mail-unsubscribe-show': [
 				failed('INVALID_INPUT', 'this message is shown in more than one account; pass `account`'),
+				shown,
+			],
+			'mail-unsubscribe': [
+				ok({ outbound: 7, message: 1, account: 2, method: 'one-click', state: 'sent' }),
 			],
 		});
 		const view = new StoriesView(client, memory());
 		await view.openStory(1);
 		await view.unsubscribe(1);
+		expect(named('mail-unsubscribe-show')[0]?.input).toEqual({ message: 1 });
 		expect(view.members[0]?.note).toBe(
-			"This message is in more than one of your accounts, and Loam can't yet say which to unsubscribe from: unsubscribe at the terminal, naming the account"
+			'This message is in more than one of your accounts, and no mailbox shows which to unsubscribe from: unsubscribe at the terminal, naming the account'
 		);
 		expect(view.members[0]?.canUnsubscribe).toBe(false);
 		await view.unsubscribe(1);
 		expect(named('mail-unsubscribe-show')).toHaveLength(1);
 		expect(named('mail-unsubscribe')).toEqual([]);
+
+		// Once a refresh names an account for the member, Unsubscribe returns and carries that account (#4107).
+		await view.refresh();
+		expect(view.members[0]?.account).toBe(2);
+		expect(view.members[0]?.canUnsubscribe).toBe(true);
+		await view.unsubscribe(1);
+		expect(named('mail-unsubscribe-show')[1]?.input).toEqual({ message: 1, account: 2 });
+		expect(named('mail-unsubscribe')[0]?.input).toEqual({
+			message: 1,
+			digest: UNSUB,
+			account: 2,
+		});
+		expect(view.members[0]?.note).toBe('Unsubscribed');
+	});
+
+	it('an omitted-account unsubscribe asked in the shell reconciles against the preview account alone', async () => {
+		const { client } = world({
+			'mail-story-open': [ok({ story: story(1), messages: [member(1, null)], nextCursor: null })],
+			'mail-unsubscribe-show': [
+				ok({
+					unsubscribe: {
+						message: 1,
+						account: { id: 2, provider: 'icloud', address: 'two@example.com' },
+						method: 'one-click',
+						digest: UNSUB,
+						content: { target: 'https://x.org/u' },
+					},
+				}),
+			],
+			'mail-unsubscribe': [failed('CONFIRMATION_PENDING', 'Asked', { details: { overlay: 'o' } })],
+			'mail-status': [
+				ok({
+					...statusOf([2, 1], [3, 2]),
+					outbound: {
+						sending: 0,
+						unknown: 1,
+						unknownSends: [{ outbound: 9, kind: 'unsubscribe', account: 3 }],
+					},
+				}),
+			],
+		});
+		const view = new StoriesView(client, memory());
+		await view.openStory(1);
+		await view.unsubscribe(1);
+		expect(view.members[0]?.unresolved).toBe(true);
+		// Account 3's unrelated unknown unsubscribe does not keep account 2's omitted-account attempt unresolved.
+		await view.refresh();
+		expect(view.members[0]?.unresolved).toBe(false);
+		expect(view.members[0]?.note).toBe(
+			"Loam doesn't say whether you confirmed it: if this list's mail keeps coming, unsubscribe again"
+		);
 	});
 
 	it("shows a mail unsubscribe's subject and text as they would be sent", () => {

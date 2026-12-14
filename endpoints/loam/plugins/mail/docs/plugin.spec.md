@@ -502,7 +502,7 @@ does not cover them (section 7).
 | `mail-replyset-show` | `["replyset", "revision", "createdAt"]`, `createdAt` optional (#4453) | `replyset`: `id`, `revision`, `state`, the account, the shared text in a labelled part, and every reply, each with its id, `recipient` (labelled; stored when the set was made, section 9.4), `text` (labelled), `differs` (whether its text differs from the shared text), `source` (`submitted` or `edited`), the submitter or editor by token id and name, and its `inputs` (section 9.4); with `createdAt` naming another set than the one under the id, `PREVIEW_CHANGED` (`details.createdAt`), which the terminal's whole-set and part sends say in a send's words, that nothing was sent. The terminal's preview of the send |
 | `mail-replyset-preview` (D175) | `["replyset", "revision", "createdAt"]`, `createdAt` optional (N6, #4453) | `replyset`: `id`, `revision`, `state`, `from`, a labelled part with the shared text and `alreadySent`, and each reply the send would send with `differs`, `replyToDiffers`, `author`, `authorName` and a labelled part with `to`, `toName`, `subject` and `text`, as "Two ceilings" above gives it; fails as the send would before its hold, and with `PREVIEW_CHANGED` (`details.createdAt`) when `createdAt` names another set than the one under the id. The send's preview in Loam |
 | `mail-replyset-part-preview` (step F7j) | `["replyset", "revision", "replies", "createdAt"]`, `createdAt` optional (N6, #4453) | As `mail-replyset-preview`, for the replies `replies` names alone, each with its id as `reply`; a list that does not name unsent replies of the set is `INVALID_INPUT` ("Name unsent replies of this set, from mail-replyset-show."), and `PREVIEW_TOO_LARGE` carries the list in `details.replies`. `mail-replyset-part-send`'s preview in Loam, for the mail app alone |
-| `mail-unsubscribe-show` (new) | `["message", "digest"]` | `unsubscribe`: `message`, `account`, `method` (`one-click` for an HTTPS post the message declares with `List-Unsubscribe-Post`, or `mail`), the target URL or address in a labelled part, the list's id in a labelled part, and `digest` |
+| `mail-unsubscribe-show` (new) | `["message", "digest", "account"]`, `account` optional (N6, #4107) | `unsubscribe`: `message`, `account`, `method` (`one-click` for an HTTPS post the message declares with `List-Unsubscribe-Post`, or `mail`), the target URL or address in a labelled part, the list's id in a labelled part, and `digest` |
 | `mail-operation-show` | `["operation", "digest"]` | `operation`, `command`, `asked`, `query` (labelled), the proposal (its proposer, generation and times), and `preview` as step D1's third part built it, gaining `digest`; no `items`, `nextCursor` or `refused` |
 | `mail-sender-screen-batch-show` (step F7f) | `["decisions", "digest"]` | `decisions`, in the order asked, each with `sender` (id), `decision`, `current`, `changes` (held messages whose class would change), `written` (as `mail-sender-show` counts it) and a labelled part with the sender's `address` and `name` as written in its mail; and `digest`. At most 19 decisions, as many as Loam's confirmation shows whole (the app's amendment, E3); fails as the batch would before its hold |
 
@@ -528,7 +528,7 @@ does not cover them (section 7).
 | `mail-draft-send` | `{ draft, revision }` | The draft's revision | The draft's current `revision` |
 | `mail-replyset-send` | `{ replyset, revision }` | The set's revision | The set's current `revision` |
 | `mail-replyset-part-send` (step F7j) | `{ replyset, revision, replies }` | The set's revision and the unsent replies to send | The set's current `revision`; each named id an unsent reply of the set |
-| `mail-unsubscribe` | `{ message, digest }` | The digest of the target shown | The digest of `{ message, account, method, target }` as `mail-unsubscribe-show` derives it now |
+| `mail-unsubscribe` | `{ message, digest, account? }` | The digest of the target shown, for `account` when named | The digest of `{ message, account, method, target }` as `mail-unsubscribe-show` derives it now |
 | `mail-operation-approve` | `{ operation, digest }` | The digest of the proposal | The digest of `{ operation, proposal, proposer, command, asked, query, items }` now, where `items` is the digest of the frozen set's places in order |
 | `mail-sender-screen-batch` (step F7f) | `{ decisions, digest }` | The digest of the batch shown | The digest of `{ decisions }` as `mail-sender-screen-batch-show` derives it now: every decision shown, in order, with its `current`, `changes`, `written` and labelled part. Checked before the hold and again under the same hold of the store as the change, which records all of the decisions or none |
 
@@ -906,7 +906,7 @@ preview = { command = "mail-replyset-preview", input = ["replyset", "revision"] 
 
 [apps.mail.commands."mail-unsubscribe"]
 expose = { agent = true, apps = true }
-preview = { command = "mail-unsubscribe-show", input = ["message", "digest"] }
+preview = { command = "mail-unsubscribe-show", input = ["message", "digest", "account"], optional = ["account"] }
 
 [apps.mail.commands."mail-operation-approve"]
 expose = { agent = true, apps = true }

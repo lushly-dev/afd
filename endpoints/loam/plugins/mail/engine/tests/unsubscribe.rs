@@ -10,12 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afd::{ActorKind, ApprovalPolicy, CommandContext, CommandInterface, canonical_json};
+use async_trait::async_trait;
 use loam_mail::cli::{Caller, EXIT_FAILED, EXIT_OK, run};
 use loam_mail::engine::Engine;
 use loam_mail::home::Home;
 use loam_mail::provider::http::HttpsPoster;
 use loam_mail::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
 use loam_mail::provider::smtp::{SmtpEndpoint, SmtpSender};
+use loam_mail::provider::{Connector, Provider, ProviderError};
 use loam_mail::secrets::InMemory;
 use loam_mail::store::{AccountRow, OutboundState};
 use loam_mail::sync::{Options, sync_account};
@@ -728,4 +730,390 @@ fn dropping_in_flight_unsubscribe_marks_outbound_unknown_and_aborts_connection()
         status["data"]["outbound"]["unknownSends"][0]["kind"],
         "unsubscribe"
     );
+}
+
+#[test]
+fn two_account_unsubscribe_selects_account_matches_digest_and_allows_omitted_account_for_single() {
+    const PERSONAL: &str = "personal@example.com";
+    const WORK: &str = "work@example.com";
+
+    struct TwoImap {
+        personal: ImapConnector,
+        work: ImapConnector,
+    }
+
+    #[async_trait]
+    impl Connector for TwoImap {
+        async fn connect(&self, account: &AccountRow) -> Result<Box<dyn Provider>, ProviderError> {
+            if account.address == WORK {
+                self.work.connect(account).await
+            } else {
+                self.personal.connect(account).await
+            }
+        }
+    }
+
+    let make_imap = |server: &Server| {
+        ImapConnector::new(
+            Endpoint {
+                host: "127.0.0.1".to_string(),
+                port: server.address.port(),
+                tls: false,
+            },
+            ICLOUD_NAMES,
+            |_| {
+                Ok(Credentials {
+                    user: USER.to_string(),
+                    password: PASSWORD.to_string(),
+                })
+            },
+        )
+    };
+
+    let shared_one_click = mail(
+        "Newsletter Sender <news@lists.example.com>",
+        "sharedoneclick",
+        concat!(
+            "List-Id: <news.lists.example.com>\r\n",
+            "List-Unsubscribe: <https://lists.example.com/u/shared-4107>\r\n",
+            "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n",
+        ),
+    );
+    let shared_mailto = mail(
+        "Digest <digest@lists.example.com>",
+        "sharedmailto",
+        concat!(
+            "List-Id: <digest.lists.example.com>\r\n",
+            "List-Unsubscribe: <mailto:leave@lists.example.com?subject=Leave%20Shared>\r\n",
+        ),
+    );
+    let personal_only = mail(
+        "Solo <solo@lists.example.com>",
+        "personalonly",
+        concat!(
+            "List-Id: <solo.lists.example.com>\r\n",
+            "List-Unsubscribe: <https://lists.example.com/u/solo-4107>\r\n",
+            "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n",
+        ),
+    );
+
+    let personal_imap = Server::start(true, true);
+    {
+        let mut w = personal_imap.world();
+        w.mailbox("INBOX", &[]);
+        w.mailbox("Sent Messages", &["\\Sent"]);
+        w.add("INBOX", shared_one_click.clone(), &[]);
+        w.add("INBOX", shared_mailto.clone(), &[]);
+        w.add("INBOX", personal_only, &[]);
+        for idx in 0..5 {
+            w.add(
+                "INBOX",
+                mail(
+                    "Newsletter Sender <news@lists.example.com>",
+                    &format!("issue{idx}"),
+                    "List-Id: <news.lists.example.com>\r\n",
+                ),
+                &[],
+            );
+        }
+    }
+
+    let work_imap = Server::start(true, true);
+    {
+        let mut w = work_imap.world();
+        w.mailbox("INBOX", &[]);
+        w.mailbox("Sent Messages", &["\\Sent"]);
+        w.add("INBOX", shared_one_click, &[]);
+        w.add("INBOX", shared_mailto, &[]);
+    }
+
+    let http = HttpServer::start();
+    let smtp = SmtpServer::start();
+    let directory = tempfile::tempdir().unwrap();
+    let sender = SmtpSender::new(
+        SmtpEndpoint::plain("127.0.0.1", smtp.address.port()),
+        |_| {
+            Ok(Credentials {
+                user: USER.to_string(),
+                password: PASSWORD.to_string(),
+            })
+        },
+    );
+    let poster = HttpsPoster::for_test_endpoint(http.address);
+    let engine = Arc::new(
+        Engine::new(Some(Home::at(directory.path().join("data"))))
+            .with_connector(Arc::new(TwoImap {
+                personal: make_imap(&personal_imap),
+                work: make_imap(&work_imap),
+            }))
+            .with_sender(Arc::new(sender))
+            .with_unsubscribe_poster(Arc::new(poster))
+            .with_sync_options(Options {
+                backoff: Duration::ZERO,
+                ..Options::default()
+            }),
+    );
+
+    let (personal, work) = engine
+        .with_store(|store| {
+            let p_id = store.add_account("icloud", PERSONAL, 0)?;
+            let w_id = store.add_account("icloud", WORK, 0)?;
+            let accounts = store.accounts()?;
+            let find = |id| accounts.iter().find(|row| row.id == id).unwrap().clone();
+            Ok((find(p_id), find(w_id)))
+        })
+        .unwrap();
+
+    let registry = loam_mail::registry(&engine).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for account in [&personal, &work] {
+        rt.block_on(sync_account(
+            &engine,
+            engine.connector().unwrap().as_ref(),
+            account,
+            engine.sync_options(),
+            &afd::SystemClock,
+            &|_| {},
+        ))
+        .unwrap();
+    }
+
+    let ctx = || {
+        CommandContext::new()
+            .with_interface(CommandInterface::Cli)
+            .with_actor(ActorKind::Human)
+    };
+    let run_cmd = |name: &str, input: Value, context: CommandContext| -> Value {
+        serde_json::to_value(rt.block_on(registry.execute(name, input, Some(context)))).unwrap()
+    };
+    let approve = |input: Value| -> Value {
+        let held = run_cmd("mail-unsubscribe", input.clone(), ctx());
+        assert_eq!(held["error"]["code"], "APPROVAL_REQUIRED", "{held}");
+        let token = held["error"]["details"]["approvalToken"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        run_cmd("mail-unsubscribe", input, ctx().with_approval(token))
+    };
+    let find_msg = |query: &str| -> i64 {
+        let found = run_cmd("mail-search", json!({ "query": query }), ctx());
+        found["data"]["hits"][0]["message"].as_i64().unwrap()
+    };
+
+    let shared_click_id = find_msg("sharedoneclick");
+    let shared_mail_id = find_msg("sharedmailto");
+    let solo_id = find_msg("personalonly");
+
+    // 1. V5's story read reports the lowest account showing the shared message.
+    let stories = run_cmd("mail-story-list", json!({}), ctx());
+    let member = stories["data"]["stories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|story| {
+            let story_id = story["story"].as_i64()?;
+            let opened = run_cmd("mail-story-open", json!({ "story": story_id }), ctx());
+            opened["data"]["messages"]
+                .as_array()?
+                .iter()
+                .find(|row| row["message"] == shared_click_id)
+                .cloned()
+        })
+        .expect("shared one-click message in story");
+    assert_eq!(member["account"], personal.id.0);
+
+    // 2. Omitting `account` on a two-account message refuses preview and held call before hold.
+    let omitted_show = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": shared_click_id }),
+        ctx(),
+    );
+    assert_eq!(
+        omitted_show["error"]["code"], "INVALID_INPUT",
+        "{omitted_show}"
+    );
+    assert!(
+        omitted_show["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("more than one account"),
+        "{omitted_show}"
+    );
+
+    // 3. Account selection: each account gets its own preview and distinct account-bound digest.
+    let shown_personal = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": shared_click_id, "account": personal.id.0 }),
+        ctx(),
+    );
+    let shown_work = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": shared_click_id, "account": work.id.0 }),
+        ctx(),
+    );
+    assert_eq!(shown_personal["success"], true, "{shown_personal}");
+    assert_eq!(shown_work["success"], true, "{shown_work}");
+    assert_eq!(
+        shown_personal["data"]["unsubscribe"]["account"]["id"],
+        personal.id.0
+    );
+    assert_eq!(
+        shown_work["data"]["unsubscribe"]["account"]["id"],
+        work.id.0
+    );
+    let digest_personal = shown_personal["data"]["unsubscribe"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let digest_work = shown_work["data"]["unsubscribe"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(digest_personal, digest_work);
+
+    // Omitting `account` on `mail-unsubscribe` with a valid digest still refuses before hold.
+    let omitted_call = run_cmd(
+        "mail-unsubscribe",
+        json!({ "message": shared_click_id, "digest": digest_personal }),
+        ctx(),
+    );
+    assert_eq!(
+        omitted_call["error"]["code"], "INVALID_INPUT",
+        "{omitted_call}"
+    );
+
+    // 4. Digest matching: personal's digest fails against work on both preview and held call,
+    // while matching account + digest succeeds on preview (N6's narrowed preview input).
+    let matching_preview = run_cmd(
+        "mail-unsubscribe-show",
+        json!({
+            "message": shared_click_id,
+            "account": work.id.0,
+            "digest": digest_work,
+        }),
+        ctx(),
+    );
+    assert_eq!(matching_preview["success"], true, "{matching_preview}");
+    assert_eq!(
+        matching_preview["data"]["unsubscribe"]["account"]["id"],
+        work.id.0
+    );
+    let wrong_preview = run_cmd(
+        "mail-unsubscribe-show",
+        json!({
+            "message": shared_click_id,
+            "account": work.id.0,
+            "digest": digest_personal,
+        }),
+        ctx(),
+    );
+    assert_eq!(
+        wrong_preview["error"]["code"], "PREVIEW_CHANGED",
+        "{wrong_preview}"
+    );
+    let wrong_call = run_cmd(
+        "mail-unsubscribe",
+        json!({
+            "message": shared_click_id,
+            "account": work.id.0,
+            "digest": digest_personal,
+        }),
+        ctx(),
+    );
+    assert_eq!(
+        wrong_call["error"]["code"], "PREVIEW_CHANGED",
+        "{wrong_call}"
+    );
+    assert!(
+        http.received().is_empty(),
+        "previews and refusals contact nothing"
+    );
+
+    // 5. Matching account + digest succeeds and records outbound against the chosen account.
+    let unsub_work = approve(json!({
+        "message": shared_click_id,
+        "account": work.id.0,
+        "digest": digest_work,
+    }));
+    assert_eq!(unsub_work["success"], true, "{unsub_work}");
+    assert_eq!(unsub_work["data"]["account"], work.id.0);
+    assert_eq!(http.received().len(), 1);
+
+    // 6. Mailto on a two-account message sends from the selected account over scripted SMTP.
+    let mailto_work = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": shared_mail_id, "account": work.id.0 }),
+        ctx(),
+    );
+    assert_eq!(mailto_work["success"], true, "{mailto_work}");
+    assert_eq!(
+        mailto_work["data"]["unsubscribe"]["account"]["address"],
+        WORK
+    );
+    let mailto_digest = mailto_work["data"]["unsubscribe"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mailto_res = approve(json!({
+        "message": shared_mail_id,
+        "account": work.id.0,
+        "digest": mailto_digest,
+    }));
+    assert_eq!(mailto_res["success"], true, "{mailto_res}");
+    assert_eq!(mailto_res["data"]["account"], work.id.0);
+    let sent = smtp.received();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].from, WORK);
+
+    // 7. Single-account message still works with omitted `account`, matches explicit `account`,
+    // and refuses an account that does not hold the message before contacting anything.
+    let non_holder_reply = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": solo_id, "account": work.id.0 }),
+        ctx(),
+    );
+    assert_eq!(non_holder_reply["error"]["code"], "INVALID_INPUT");
+    assert!(
+        non_holder_reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("does not hold message"),
+        "expected non-holder refusal message"
+    );
+    assert_eq!(http.received().len(), 1);
+    let solo_omitted = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": solo_id }),
+        ctx(),
+    );
+    let solo_explicit = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": solo_id, "account": personal.id.0 }),
+        ctx(),
+    );
+    assert_eq!(solo_omitted["success"], true, "{solo_omitted}");
+    assert_eq!(solo_explicit["success"], true, "{solo_explicit}");
+    let solo_digest = solo_omitted["data"]["unsubscribe"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        solo_digest,
+        solo_explicit["data"]["unsubscribe"]["digest"]
+            .as_str()
+            .unwrap()
+    );
+    let solo_matching = run_cmd(
+        "mail-unsubscribe-show",
+        json!({ "message": solo_id, "digest": solo_digest }),
+        ctx(),
+    );
+    assert_eq!(solo_matching["success"], true, "{solo_matching}");
+    let solo_res = approve(json!({ "message": solo_id, "digest": solo_digest }));
+    assert_eq!(solo_res["success"], true, "{solo_res}");
+    assert_eq!(solo_res["data"]["account"], personal.id.0);
+    assert_eq!(http.received().len(), 2);
 }

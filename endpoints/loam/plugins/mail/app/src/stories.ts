@@ -65,7 +65,7 @@ export interface MemberRow {
 	passage: string;
 	/** What an unsubscribe would do, as `mail-unsubscribe-show` gives it. */
 	unsubscribe: string[];
-	/** False once the engine said Loam cannot unsubscribe from it here (a message more than one account holds). */
+	/** False once the engine said no single account could be named for it (omitted account held by more than one). */
 	canUnsubscribe: boolean;
 	/** True while an unsubscribe's outcome is not known yet (asked in the shell, or the engine stopped answering). */
 	unresolved: boolean;
@@ -207,7 +207,7 @@ export function unsubscribeLinesOf(shown: UnsubscribeShown['unsubscribe']): stri
 	return lines;
 }
 
-/** The engine's refusal of a message more than one account holds, for which `mail-unsubscribe` takes no account yet. */
+/** The engine's refusal of a message more than one account holds when no account was named (`member.account === null`). */
 const MANY_ACCOUNTS = /more than one account/i;
 
 /** An unsubscribe whose outcome is not known yet: asked in the shell, or the engine stopped answering (5.3, 8). */
@@ -466,6 +466,7 @@ export class StoriesView {
 		if (this.#pendingUnsubscribes.has(message) || this.#unresolved.has(message)) return;
 		const epoch = this.#epoch;
 		const action = ++this.#action;
+		const account = member.account;
 		this.#token++;
 		this.acting = true;
 		this.outcome = '';
@@ -475,14 +476,15 @@ export class StoriesView {
 			note: 'Reading where it unsubscribes',
 		});
 		try {
-			const shown = await this.#readUnsubscribe(message);
+			const shown = await this.#readUnsubscribe(message, account);
 			// Asked only while the story is still the one the person opened.
 			if (epoch !== this.#epoch || !shown) return;
+			const resolvedAccount =
+				account ?? (typeof shown.account?.id === 'number' ? shown.account.id : null);
 			this.#putMember(message, { note: 'Confirm it in Loam to unsubscribe' });
-			const result = await this.#client.call('mail-unsubscribe', {
-				message,
-				digest: shown.digest,
-			});
+			const input: Record<string, unknown> = { message, digest: shown.digest };
+			if (account !== null) input.account = account;
+			const result = await this.#client.call('mail-unsubscribe', input);
 			// Once asked, its outcome is kept for its member, even if the person left the story meanwhile.
 			if (result.success) {
 				this.#settle(message, 'Unsubscribed');
@@ -496,7 +498,7 @@ export class StoriesView {
 			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string') {
 				this.#pendingUnsubscribes.set(message, {
 					notification: details.notification,
-					account: member.account,
+					account: resolvedAccount,
 				});
 				this.#putMember(message, { notification: details.notification, note: said.text });
 				return;
@@ -507,8 +509,8 @@ export class StoriesView {
 				this.#unresolved.set(
 					message,
 					code === 'CONFIRMATION_PENDING'
-						? { account: member.account, why: 'shell' }
-						: unknownOf(result, member.account)
+						? { account: resolvedAccount, why: 'shell' }
+						: unknownOf(result, resolvedAccount)
 				);
 				this.#putMember(message, {
 					unresolved: true,
@@ -519,7 +521,7 @@ export class StoriesView {
 			if (said.offer === 'reread' || code === 'MOUNT_APPROVAL_UNAVAILABLE') {
 				// Changed since the person looked: read it again and show it; nothing was contacted.
 				if (epoch !== this.#epoch) return;
-				const again = await this.#readUnsubscribe(message);
+				const again = await this.#readUnsubscribe(message, account);
 				if (epoch !== this.#epoch || !again) return;
 			}
 			this.#settle(message, said.text);
@@ -754,7 +756,7 @@ export class StoriesView {
 		this.members = read.data.messages.map((item) => {
 			const row = this.#memberRow(item);
 			const before = kept.get(item.message);
-			return before && !row.note
+			return before && !row.note && before.account === row.account
 				? {
 						...row,
 						unsubscribe: before.unsubscribe,
@@ -790,11 +792,17 @@ export class StoriesView {
 	}
 
 	/**
-	 * Reads a member's unsubscribe preview and shows it. A refusal is said as a read's (nothing was asked or sent); a
-	 * message more than one account holds is one Loam cannot unsubscribe from here yet, so its Unsubscribe goes.
+	 * Reads a member's unsubscribe preview and shows it, naming `account` when the member has one (#4107). A refusal
+	 * is said as a read's (nothing was asked or sent); when no mailbox names an account and more than one historical
+	 * account holds the message, its Unsubscribe goes until a refresh names one.
 	 */
-	async #readUnsubscribe(message: number): Promise<UnsubscribeShown['unsubscribe'] | null> {
-		const read = await this.#client.call<UnsubscribeShown>('mail-unsubscribe-show', { message });
+	async #readUnsubscribe(
+		message: number,
+		account: number | null
+	): Promise<UnsubscribeShown['unsubscribe'] | null> {
+		const input: Record<string, unknown> = { message };
+		if (account !== null) input.account = account;
+		const read = await this.#client.call<UnsubscribeShown>('mail-unsubscribe-show', input);
 		if (!read.success || !read.data) {
 			const many =
 				read.error?.code === 'INVALID_INPUT' && MANY_ACCOUNTS.test(read.error?.message ?? '');
@@ -804,7 +812,7 @@ export class StoriesView {
 				...(many
 					? {
 							canUnsubscribe: false,
-							note: "This message is in more than one of your accounts, and Loam can't yet say which to unsubscribe from: unsubscribe at the terminal, naming the account",
+							note: 'This message is in more than one of your accounts, and no mailbox shows which to unsubscribe from: unsubscribe at the terminal, naming the account',
 						}
 					: { note: explain(read).text }),
 			});
