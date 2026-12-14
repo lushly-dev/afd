@@ -595,11 +595,32 @@ test('every non-reusable workflow job declares timeout-minutes, ci.yml disables 
 		assert.ok(wf.triggers.schedule, `${file} must have a schedule trigger`);
 	}
 
-	// scheduled-failure-issue.yml watches every scheduled workflow in both directions.
+	// scheduled-failure-issue.yml watches every scheduled workflow in both directions, and the
+	// push-run workflows the script tracks (#470), whose push runs its `if` lets through.
+	const { PUSH_WATCHED } = await import('./scheduled-failure-issue.mjs');
 	const watcher = parseWorkflow(read('.github/workflows/scheduled-failure-issue.yml'));
 	const watched = watcher.triggers.workflow_run?.workflows ?? [];
 	const names = watched.map((pattern) => pattern.replace(/\\(.)/g, '$1'));
-	assert.deepEqual([...names].sort(), [...scheduledNames].sort());
+	assert.deepEqual([...names].sort(), [...new Set([...scheduledNames, ...PUSH_WATCHED])].sort());
+	// The report job's `if` lets through exactly PUSH_WATCHED's push runs, no more and no fewer.
+	const reportIf = watcher.jobs.report?.if ?? '';
+	const pushNames = [
+		...reportIf.matchAll(
+			/github\.event\.workflow_run\.event == 'push' && github\.event\.workflow_run\.name == '([^']+)'/g
+		),
+	].map((match) => match[1]);
+	assert.deepEqual(pushNames.sort(), [...PUSH_WATCHED].sort());
+	for (const name of PUSH_WATCHED) {
+		const pushed = readdirSync(wfDir)
+			.filter((entry) => /\.ya?ml$/.test(entry))
+			.map((entry) => parseWorkflow(read(`.github/workflows/${entry}`)))
+			.find((wf) => wf.name === name);
+		const branches = pushed?.triggers.push?.branches;
+		assert.ok(
+			pushed?.triggers.push && (!branches || branches.includes('main')),
+			`${name} must run on pushes to main for its failures to be tracked`
+		);
+	}
 	// Scheduled runs are on main; other branches' completions would only start skipped runs.
 	assert.deepEqual(watcher.triggers.workflow_run?.branches, ['main']);
 });

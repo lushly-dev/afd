@@ -551,6 +551,64 @@ describe('updateVersionPr', () => {
 		);
 	});
 
+	// Before #452 `changeset version` crashed on every push. The step must fail, and so the Release
+	// run, which is what scheduled-failure-issue.yml reports (#470), and must leave the PR alone.
+	it('fails the step and touches no branch or PR when versioning crashes (#470)', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi();
+
+		await assert.rejects(
+			updateVersionPr({
+				root: f.root,
+				route: 'npm-main',
+				repository: 'lushly-dev/afd',
+				base: 'main',
+				readToken: 'gh-token',
+				versionCommand: () => {
+					throw new Error('changeset version exited 1');
+				},
+				api: github.api,
+				log: () => {},
+			}),
+			/changeset version exited 1/
+		);
+		assert.equal(github.calls.length, 0);
+		assert.equal(
+			shell(f.remote, 'git', ['branch', '--list', 'changeset-release/*']).trim(),
+			'',
+			'no release branch is pushed'
+		);
+		assert.equal(shell(f.root, 'git', ['worktree', 'list']).trim().split('\n').length, 1);
+	});
+
+	// Without the release App (no client id, or a token it could not create) the workflow passes an
+	// empty PR_TOKEN: the PR is opened with GH_TOKEN, as before, and so starts no checks.
+	it('opens the PR with the read token when no App token was created', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi({ app: { login: 'github-actions[bot]', id: 41898282 } });
+		const tokens = [];
+		const post = github.api.post;
+		github.api.post = (path, token, body) => {
+			tokens.push(token);
+			return post(path, token, body);
+		};
+
+		const result = await updateVersionPr({
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			pushToken: '',
+			appSlug: '',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+			log: () => {},
+		});
+		assert.equal(result.status, 'created');
+		assert.deepEqual(tokens, ['gh-token']);
+	});
+
 	it('formats a readable PR body listing bumped packages', (t) => {
 		const f = fixture(t);
 		const body = buildPrBody({
