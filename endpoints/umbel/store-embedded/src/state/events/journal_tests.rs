@@ -325,3 +325,194 @@ fn a_name_that_is_not_a_space_id_is_refused_before_any_stream_is_read() {
     assert!(failure.contains("is not a space id"), "{failure}");
     assert_eq!(found.events, 0);
 }
+
+#[test]
+fn concurrent_writes_and_rotations_preserve_contiguous_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = EventPaths::new(&dir.path().join("state"));
+    fs::create_dir_all(paths.state_dir()).unwrap();
+    let mut cfg = test_config();
+    cfg.segment_bytes = 4_096;
+    cfg.max_segments = 0;
+    cfg.max_age_days = 0;
+    cfg.sync = JournalSync::None;
+
+    let journal = Arc::new(journal(&paths, cfg, None));
+    let done = Arc::new(AtomicBool::new(false));
+    let start = Arc::new(std::sync::Barrier::new(4));
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let reader_paths = paths.clone();
+        let reader_done = Arc::clone(&done);
+        let reader_start = Arc::clone(&start);
+        readers.push(std::thread::spawn(move || {
+            reader_start.wait();
+            let mut reads = 0u64;
+            let mut max_seen = 0usize;
+            while reads == 0 || !reader_done.load(Ordering::SeqCst) {
+                let mut seqs = Vec::new();
+                stream_entries_after(
+                    &reader_paths,
+                    &super::super::test_projection::TestProjection,
+                    0,
+                    |entry| {
+                        seqs.push(entry.seq());
+                        Ok::<(), String>(())
+                    },
+                    |path, error| format!("{}: {error}", path.display()),
+                    |path, message| format!("{}: {message}", path.display()),
+                )
+                .expect("concurrent journal reader must tolerate writes and rotations");
+                assert_eq!(
+                    seqs,
+                    (1..=seqs.len() as u64).collect::<Vec<_>>(),
+                    "reader observed a gap or duplicate"
+                );
+                assert!(
+                    seqs.len() >= max_seen,
+                    "reader count regressed from {max_seen} to {}",
+                    seqs.len()
+                );
+                max_seen = seqs.len();
+                reads += 1;
+            }
+            reads
+        }));
+    }
+
+    let pad = "p".repeat(1_200);
+    let mut writers = Vec::new();
+    for worker in 0..2usize {
+        let j = Arc::clone(&journal);
+        let payload = pad.clone();
+        let writer_start = Arc::clone(&start);
+        writers.push(std::thread::spawn(move || {
+            writer_start.wait();
+            for i in 0..80usize {
+                j.append_blocking(entry(&format!("w{worker}-{i}-{payload}"), None))
+                    .unwrap();
+            }
+        }));
+    }
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    done.store(true, Ordering::SeqCst);
+    for reader in readers {
+        assert!(reader.join().unwrap() > 0);
+    }
+    assert!(
+        closed_segments(&paths).unwrap().len() >= 15,
+        "expected repeated segment rotations"
+    );
+    assert_eq!(all_seqs(&paths), (1..=160).collect::<Vec<_>>());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_reader_retries_transient_sharing_violation_and_surfaces_other_errors() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = EventPaths::new(&dir.path().join("state"));
+    fs::create_dir_all(paths.state_dir()).unwrap();
+    let mut cfg = test_config();
+    cfg.segment_bytes = 10 * 1024 * 1024;
+    let journal = journal(&paths, cfg, None);
+    for i in 0..3 {
+        assert_eq!(
+            journal
+                .append_blocking(entry(&format!("e{i}"), None))
+                .unwrap(),
+            i + 1
+        );
+    }
+    // Append an unterminated torn trailing line to verify torn-tail tolerance survives retries.
+    {
+        let mut active = OpenOptions::new()
+            .append(true)
+            .open(paths.journal_file())
+            .unwrap();
+        active.write_all(b"{\"seq\":4,\"torn").unwrap();
+    }
+
+    // 1. Transient exclusive holder (share_mode = 0) released after 40 ms: reader retries and
+    //    returns all complete entries in order with `stats.torn == true`. Acquire the handle on
+    //    the test thread first so an open failure can never strand a barrier wait.
+    let active_path = paths.journal_file();
+    let exclusive = OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(&active_path)
+        .unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        drop(exclusive);
+    });
+    let mut seqs = Vec::new();
+    let stats = stream_entries_after(
+        &paths,
+        &super::super::test_projection::TestProjection,
+        0,
+        |entry| {
+            seqs.push(entry.seq());
+            Ok::<(), io::Error>(())
+        },
+        |_, error| error,
+        |_, message| io::Error::other(message),
+    )
+    .expect("transient Windows sharing violation must succeed on retry");
+    holder.join().unwrap();
+    assert_eq!(seqs, [1, 2, 3]);
+    assert!(stats.torn, "torn trailing line must still be reported");
+
+    // 2. Persistent exclusive holder past the retry budget still surfaces os error 32.
+    {
+        let _exclusive = OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(&active_path)
+            .unwrap();
+        let err = stream_entries_after(
+            &paths,
+            &super::super::test_projection::TestProjection,
+            0,
+            |_| Ok::<(), io::Error>(()),
+            |_, error| error,
+            |_, message| io::Error::other(message),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(32),
+            "persistent sharing violation must surface os error 32, got: {err}"
+        );
+    }
+
+    // 3. Unrelated I/O error (a directory where state/journal.jsonl is expected -> os error 5)
+    //    surfaces immediately without retrying for the sharing-violation budget.
+    let bad_dir = tempfile::tempdir().unwrap();
+    let bad_paths = EventPaths::new(&bad_dir.path().join("state"));
+    fs::create_dir_all(bad_paths.journal_file()).unwrap();
+    let started = Instant::now();
+    let err = stream_entries_after(
+        &bad_paths,
+        &super::super::test_projection::TestProjection,
+        0,
+        |_| Ok::<(), io::Error>(()),
+        |_, error| error,
+        |_, message| io::Error::other(message),
+    )
+    .unwrap_err();
+    assert_ne!(
+        err.raw_os_error(),
+        Some(32),
+        "unrelated error should not look like sharing violation: {err}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "unrelated I/O error must surface immediately without waiting for retry budget, took {:?}",
+        started.elapsed()
+    );
+}
