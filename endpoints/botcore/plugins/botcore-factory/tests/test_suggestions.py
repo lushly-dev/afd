@@ -11,6 +11,7 @@ commands (skills, events, checks, files).
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -105,11 +106,17 @@ def _enclosing(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.AST | None
 class _Module:
     """One source file: its tree, and the text an expression in it can produce."""
 
-    def __init__(self, path: Path, everything: dict[str, ast.Module]) -> None:
+    def __init__(
+        self,
+        path: Path,
+        everything: dict[str, ast.Module],
+        parents_by_module: dict[str, dict[ast.AST, ast.AST]],
+        calls_by_func: dict[str, list[tuple[ast.Call, ast.AST | None]]],
+    ) -> None:
         self.name = path.name
         self.tree = everything[path.name]
-        self.parents = _parents(self.tree)
-        self.everything = everything
+        self.parents = parents_by_module[path.name]
+        self.calls = calls_by_func
 
     def texts(self, node: ast.AST, scope: ast.AST | None, depth: int = 0) -> Iterator[str]:
         if depth > 4:
@@ -154,17 +161,12 @@ class _Module:
 
     def _arguments(self, function: str, index: int, name: str, depth: int) -> Iterator[str]:
         """What callers anywhere in the plugin pass for a parameter of ``function``."""
-        for module in self.everything.values():
-            parents = _parents(module)
-            for node in ast.walk(module):
-                if not (isinstance(node, ast.Call) and _called(node) == function):
-                    continue
-                scope = _enclosing(node, parents)
-                given = [k.value for k in node.keywords if k.arg == name]
-                if index < len(node.args):
-                    given.append(node.args[index])
-                for value in given:
-                    yield from self.texts(value, scope, depth + 1)
+        for node, scope in self.calls.get(function, ()):
+            given = [k.value for k in node.keywords if k.arg == name]
+            if index < len(node.args):
+                given.append(node.args[index])
+            for value in given:
+                yield from self.texts(value, scope, depth + 1)
 
     def builder(self, function: str) -> Iterator[str]:
         for node in ast.walk(self.tree):
@@ -191,15 +193,32 @@ def _called(node: ast.Call) -> str | None:
     return None
 
 
-def refusals() -> list[tuple[str, int, list[str]]]:
+def _index_calls(
+    everything: dict[str, ast.Module], parents_by_module: dict[str, dict[ast.AST, ast.AST]]
+) -> dict[str, list[tuple[ast.Call, ast.AST | None]]]:
+    calls: dict[str, list[tuple[ast.Call, ast.AST | None]]] = {}
+    for mod_name, tree in everything.items():
+        parents = parents_by_module[mod_name]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                called = _called(node)
+                if called is not None:
+                    calls.setdefault(called, []).append((node, _enclosing(node, parents)))
+    return calls
+
+
+@functools.cache
+def refusals() -> tuple[tuple[str, int, tuple[str, ...]], ...]:
     """Each refusal in the plugin: its file, line and every text its suggestion can be."""
     paths = [
         p for p in sorted(SOURCE.rglob("*.py")) if "gateway" not in p.relative_to(SOURCE).parts
     ]
     everything = {p.name: ast.parse(p.read_text(encoding="utf-8")) for p in paths}
-    found = []
+    parents_by_module = {name: _parents(tree) for name, tree in everything.items()}
+    calls_by_func = _index_calls(everything, parents_by_module)
+    found: list[tuple[str, int, tuple[str, ...]]] = []
     for path in paths:
-        module = _Module(path, everything)
+        module = _Module(path, everything, parents_by_module, calls_by_func)
         for node in ast.walk(module.tree):
             if not (isinstance(node, ast.Call) and _called(node) == "Refusal"):
                 continue
@@ -218,8 +237,8 @@ def refusals() -> list[tuple[str, int, list[str]]]:
             # function that raises the refusal.
             site = getattr(scope, "name", "<module>")
             texts = [UNRESOLVED.sub(lambda m, f=site: f"\x00{f}|{m[1]}\x00", t) for t in texts]
-            found.append((path.name, node.lineno, texts))
-    return found
+            found.append((path.name, node.lineno, tuple(texts)))
+    return tuple(found)
 
 
 @pytest.fixture(scope="module")

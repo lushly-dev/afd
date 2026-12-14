@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "1475c9dd1200baf9bda21749030d7378544c370fe8807f9e2b46be58221d46d0",
+  "current_import_sha256": "34fcf1fafdbc62efda127af765ebf216eee6ef008dcc4d01e31231d2e081befd",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Include step commandError in scenario runner failure output (#4747)"
+  "import_reason": "Include step commandError in scenario runner failure output (#4747); Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169)"
 }

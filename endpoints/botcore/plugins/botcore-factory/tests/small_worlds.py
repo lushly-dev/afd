@@ -838,6 +838,16 @@ async def explore_worlds(
     worlds: dict[str, dict[str, Any]], scratch: Path, target: Path, *, depth: int = 2
 ) -> Report:
     """Explore each world (a fixture merged over its base) and judge every refusal met."""
+    # Single-process recovery exploration over FixtureWorld makes thousands of calls; lock and
+    # state suites cover crash-durability fsyncs. Patching only os.fsync skips hardware disk
+    # flushes while keeping all file writes, renames, and POSIX directory checks intact (#5169).
+    with mock.patch.object(os, "fsync", lambda _fd: None):
+        return await _explore_worlds(worlds, scratch, target, depth=depth)
+
+
+async def _explore_worlds(
+    worlds: dict[str, dict[str, Any]], scratch: Path, target: Path, *, depth: int = 2
+) -> Report:
     report = Report(worlds=list(worlds))
     for name, fixture in worlds.items():
         explorer = Explorer(name, copy.deepcopy(fixture), scratch / name, target, depth=depth)
