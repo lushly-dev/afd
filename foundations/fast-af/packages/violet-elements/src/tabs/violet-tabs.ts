@@ -6,6 +6,7 @@ import {
   observable,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
+import { elementRegistry } from "../shared/element-registry";
 import type { VioletTab } from "../tab/violet-tab";
 import type { VioletTabPanel } from "../tab-panel/violet-tab-panel";
 import {
@@ -268,8 +269,9 @@ export class VioletTabs extends FASTElement {
   public connectedCallback(): void {
     super.connectedCallback();
     // Parsed markup upgrades in tree order, so the tabs and panels inside are not upgraded yet
-    // when this connects and lack the methods the state is applied through (#1172).
-    customElements.upgrade(this);
+    // when this connects and lack the methods the state is applied through (#1172). Its own
+    // registry upgrades them, so scoped tabs get their scoped children (#4280).
+    elementRegistry(this).upgrade(this);
     this.#syncTabs();
     this.#syncPanels();
     this.#applyState();

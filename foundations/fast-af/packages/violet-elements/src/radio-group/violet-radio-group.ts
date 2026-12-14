@@ -11,6 +11,7 @@ import {
 import { logicalArrowKey } from "../foundations/violet-direction";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import type { VioletRadio } from "../radio/violet-radio";
+import { elementRegistry } from "../shared/element-registry";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -340,11 +341,13 @@ export class VioletRadioGroup extends FASTElement {
       null;
 
     this.#synchronizing = true;
+    const registry = elementRegistry(this);
 
     this.radios.forEach((radio) => {
       // Radios may not be upgraded yet when the group connects; upgrade them now, and skip any that still
-      // lack the API (a later slotchange pass re-synchronizes once they are ready).
-      customElements.upgrade(radio);
+      // lack the API (a later slotchange pass re-synchronizes once they are ready). The group's own
+      // registry upgrades them, so a scoped group gets its scoped radios (#4280).
+      registry.upgrade(radio);
       if (typeof radio.setGroupDisabled !== "function") {
         return;
       }

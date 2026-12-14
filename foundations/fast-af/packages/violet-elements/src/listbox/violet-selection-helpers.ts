@@ -1,4 +1,5 @@
 import type { VioletOption } from "../option/violet-option";
+import { elementRegistry } from "../shared/element-registry";
 
 export function normalizeMatchText(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -12,11 +13,13 @@ export function isOptionDisabled(option: VioletOption): boolean {
 /**
  * The options a select, combobox or listbox owns, each upgraded. Parsed markup upgrades in tree
  * order, so the host's attribute and connected callbacks run before its options are upgraded and
- * would read a label or value they do not have yet (#1172).
+ * would read a label or value they do not have yet (#1172). They upgrade from the host's own
+ * registry, so a host defined in a scoped registry gets its scoped options (#4280).
  */
 export function getOwnedOptions(host: Element): VioletOption[] {
   const selector = host.localName;
-  const definition = customElements.get("violet-option");
+  const registry = elementRegistry(host);
+  const definition = registry.get("violet-option");
 
   return Array.from(host.querySelectorAll("violet-option")).filter(
     (option): option is VioletOption => {
@@ -24,7 +27,7 @@ export function getOwnedOptions(host: Element): VioletOption[] {
         return false;
       }
       if (definition && !(option instanceof definition)) {
-        customElements.upgrade(option);
+        registry.upgrade(option);
       }
       return true;
     },
