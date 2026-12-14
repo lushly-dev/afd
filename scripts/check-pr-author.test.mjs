@@ -23,12 +23,7 @@ const GROUP_HEAD = 'd'.repeat(40);
 const OTHER = 'e'.repeat(40);
 const env = { GITHUB_REPOSITORY: REPOSITORY, GITHUB_TOKEN: 'token' };
 // The only jobs besides release.yml's whose token may write pull requests (#5111).
-const UPKEEP_WRITERS = [
-	'dependabot-auto-merge.yml:policy',
-	'dependency-upkeep-weekly.yml:upkeep',
-	'dependency-upkeep.yml:auto-merge',
-	'dependency-upkeep.yml:weekly',
-];
+const UPKEEP_WRITERS = ['dependabot-auto-merge.yml:policy', 'dependency-upkeep-weekly.yml:upkeep'];
 const repo = { id: 1, full_name: REPOSITORY };
 const fork = { id: 2, full_name: 'someone/afd' };
 
@@ -170,6 +165,63 @@ const PULL_ARGS = ['--pull-request', '7', '--base', BASE, '--head', HEAD];
 const run = (argv, gh, options = {}) =>
 	main(argv, { env, fetchImpl: gh.fetchImpl, readList: () => listText, ...options });
 
+// Every workflow names its token's scopes, so none inherits the repository default unseen. An empty
+// `permissions:` (null) falls back to that default too. A workflow only another can call takes its
+// caller's grant, which the calling job or its workflow declares and overAsks reads.
+function undeclared(workflows) {
+	const declared = (permissions) =>
+		(typeof permissions === 'object' && permissions !== null) ||
+		['read-all', 'write-all'].includes(permissions);
+	return Object.entries(workflows)
+		.filter(([, workflow]) => {
+			const on = workflow?.on;
+			const triggers =
+				typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
+			return !(
+				triggers.join() === 'workflow_call' ||
+				declared(workflow?.permissions) ||
+				Object.values(workflow?.jobs ?? {}).every((job) => declared(job?.permissions))
+			);
+		})
+		.map(([name]) => name);
+}
+
+// A called workflow can only narrow its caller's grant, and GitHub validates a called job's
+// permissions against it before the run starts. Assuming, as a precaution, that it does so whatever
+// the job's `if`, one asking for more would fail every run of that caller. So each caller grants at
+// least what each job it calls asks for: per scope, and an -all ask only from an -all grant as wide.
+function overAsks(workflows) {
+	const rank = { none: 0, read: 1, write: 2 };
+	const level = (grant, scope) =>
+		typeof grant === 'string' ? (grant.split('-')[0] ?? 'none') : (grant?.[scope] ?? 'none');
+	const problems = [];
+	for (const [name, caller] of Object.entries(workflows)) {
+		for (const [job, body] of Object.entries(caller?.jobs ?? {})) {
+			const target = String(body?.uses ?? '').match(/^\.\/\.github\/workflows\/(.+\.ya?ml)$/)?.[1];
+			if (!target) continue;
+			// A job without its own block takes its workflow's.
+			const granted = body.permissions ?? caller?.permissions;
+			const asks = [
+				['(workflow)', workflows[target]?.permissions],
+				...Object.entries(workflows[target]?.jobs ?? {}).map(([n, j]) => [n, j?.permissions]),
+			].filter(([, p]) => p !== undefined);
+			for (const [asker, permissions] of asks) {
+				const over =
+					typeof permissions === 'string'
+						? typeof granted !== 'string' || rank[level(granted)] < rank[level(permissions)]
+							? [permissions]
+							: []
+						: Object.entries(permissions ?? {})
+								.filter(([scope, l]) => rank[l] > rank[level(granted, scope)])
+								.map(([scope, l]) => `${scope}: ${l}`);
+				for (const ask of over)
+					problems.push(`${target}:${asker} asks ${ask}, more than ${name}:${job} grants`);
+			}
+		}
+	}
+	return problems;
+}
+
 describe('check-pr-author: the list', () => {
 	it('holds the owner, the gateway App, Dependabot and the release Apps', () => {
 		for (const account of TRUSTED) assert.ok(listed(list, account), `${account.login} is listed`);
@@ -245,19 +297,57 @@ describe('check-pr-author: the list', () => {
 		const writers = files.flatMap((name) =>
 			grants(readFileSync(join(workflows, name), 'utf8')).map((job) => `${name}:${job}`)
 		);
-		// Every workflow names its token's scopes, so none inherits the repository default unseen.
-		// An empty `permissions:` (null) falls back to that default too.
-		const declared = (permissions) =>
-			(typeof permissions === 'object' && permissions !== null) ||
-			['read-all', 'write-all'].includes(permissions);
-		for (const name of files) {
-			const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
-			const jobs = Object.values(workflow?.jobs ?? {});
-			assert.ok(
-				declared(workflow?.permissions) || jobs.every((job) => declared(job?.permissions)),
-				`${name} leaves its token's permissions to the repository default`
+		const parsed = Object.fromEntries(
+			files.map((name) => [name, parse(readFileSync(join(workflows, name), 'utf8'))])
+		);
+		assert.deepEqual(undeclared(parsed), []);
+		assert.deepEqual(overAsks(parsed), []);
+		// The readings themselves, on shapes no workflow here uses yet.
+		const wf = (text) => parse(text);
+		const called = (text) => ({ 'called.yml': wf(text) });
+		const caller = (permissions, jobPermissions) =>
+			wf(
+				`on: push\n${permissions ? `permissions: ${permissions}\n` : ''}jobs:\n  call:\n${jobPermissions ? `    permissions: ${jobPermissions}\n` : ''}    uses: ./.github/workflows/called.yml\n`
 			);
-		}
+		const job = 'jobs:\n  build:\n    runs-on: u\n';
+		// A workflow only another calls inherits, in any spelling of `on`; one that can also run on
+		// its own does not.
+		assert.deepEqual(undeclared(called(`on: workflow_call\n${job}`)), []);
+		assert.deepEqual(undeclared(called(`on: [workflow_call]\n${job}`)), []);
+		assert.deepEqual(undeclared(called(`on: [workflow_call, push]\n${job}`)), ['called.yml']);
+		assert.deepEqual(undeclared(called(`on: push\npermissions:\n${job}`)), ['called.yml']);
+		const asking = (asks) => called(`on: workflow_call\npermissions: ${asks}\n${job}`);
+		// A job's grant may come from its workflow.
+		assert.deepEqual(
+			overAsks({ ...asking('{ contents: read }'), 'a.yml': caller('{ contents: read }') }),
+			[]
+		);
+		assert.deepEqual(
+			overAsks({ ...asking('{ contents: write }'), 'a.yml': caller('{ contents: read }') }),
+			['called.yml:(workflow) asks contents: write, more than a.yml:call grants']
+		);
+		// A job's own block wins over its workflow's.
+		assert.deepEqual(
+			overAsks({ ...asking('{ contents: read }'), 'a.yml': caller('write-all', '{}') }),
+			['called.yml:(workflow) asks contents: read, more than a.yml:call grants']
+		);
+		// An -all ask needs an -all grant as wide; an -all grant covers any one scope.
+		assert.deepEqual(
+			overAsks({ ...asking('read-all'), 'a.yml': caller('{ contents: write, checks: write }') }),
+			['called.yml:(workflow) asks read-all, more than a.yml:call grants']
+		);
+		assert.deepEqual(overAsks({ ...asking('write-all'), 'a.yml': caller('read-all') }), [
+			'called.yml:(workflow) asks write-all, more than a.yml:call grants',
+		]);
+		assert.deepEqual(overAsks({ ...asking('read-all'), 'a.yml': caller('write-all') }), []);
+		assert.deepEqual(
+			overAsks({ ...asking('{ issues: write }'), 'a.yml': caller('write-all') }),
+			[]
+		);
+		// No grant at all is none.
+		assert.deepEqual(overAsks({ ...asking('{ issues: read }'), 'a.yml': caller() }), [
+			'called.yml:(workflow) asks issues: read, more than a.yml:call grants',
+		]);
 		// Exactly these jobs, by name: release.yml's two, and the Dependabot upkeep jobs (#5111),
 		// which the next test holds to never opening or approving a pull request.
 		assert.deepEqual(writers, [
@@ -314,14 +404,12 @@ describe('check-pr-author: the list', () => {
 					},
 				},
 			},
-			permissions: {},
 			jobs: {
 				'auto-merge': {
 					name: 'Auto-merge routine Dependabot update',
 					if: "inputs.task == 'auto-merge'",
 					'runs-on': 'ubuntu-latest',
 					'timeout-minutes': 5,
-					permissions: merge,
 					steps: [
 						checkout({ ref: '${{ github.sha }}' }),
 						{
@@ -365,7 +453,6 @@ describe('check-pr-author: the list', () => {
 					'runs-on': 'ubuntu-latest',
 					'timeout-minutes': 15,
 					concurrency: { group: 'dependency-upkeep-weekly', 'cancel-in-progress': false },
-					permissions: upkeep,
 					steps: [
 						checkout({}),
 						{

@@ -9,8 +9,8 @@ name: Dependency upkeep (reusable)
 #
 # No step checks out or runs a pull request's code: the checkout is this repository at the
 # caller's commit, which for `pull_request_target` is the base branch, sparse to the one script,
-# with no credential persisted. The token's write scopes are the job's own, as narrow as each
-# task needs, and the workflow never forces, bypasses or waives a check or the queue.
+# with no credential persisted. The token's scopes are the caller's grant, as narrow as each task
+# needs, and the workflow never forces, bypasses or waives a check or the queue.
 on:
   workflow_call:
     inputs:
@@ -27,17 +27,16 @@ on:
         type: string
         default: ''
 
-permissions: {}
-
+# No `permissions` here or on a job: each job takes its caller's grant, which is exactly what its
+# task needs. A called job may not ask for more than its caller grants, and GitHub validates that
+# before the run starts; assuming it does so whatever the job's `if`, per-job grants here would
+# fail one caller or the other.
 jobs:
   auto-merge:
     name: Auto-merge routine Dependabot update
     if: inputs.task == 'auto-merge'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,11 +83,6 @@ jobs:
     concurrency:
       group: dependency-upkeep-weekly
       cancel-in-progress: false
-    permissions:
-      contents: read
-      checks: read
-      issues: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
