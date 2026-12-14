@@ -582,6 +582,12 @@ pub(crate) fn insufficient_scope(auth: &Authorization, missing: &[String]) -> Co
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AdmittedBy(u64);
 
+/// Marker inserted by [`BearerLayer`] alongside [`Authorization::admit`] so HTTP resource
+/// subscriptions distinguish bearer-authenticated requests (HTTP 401 `invalid_token` / 403
+/// `insufficient_scope` challenges) from non-bearer host-admitted lanes (RS5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BearerAdmitted;
+
 /// The verified credentials of the request `context` belongs to (M1: fail closed).
 ///
 /// - Over HTTP, the request must carry credentials admitted by this server's own

@@ -30,14 +30,15 @@ fn shared_journal_error_types_implement_standard_error_traits() {
 #[test]
 fn server_error_types_and_http_service_surface() {
     use afd::server::{
-        HttpOptions, McpHttpService, McpServer, ServerCard, ServerCardRepository, ServerError,
-        SkillError,
+        HttpOptions, McpHttpService, McpServer, ResourceSubscriptionError, ServerCard,
+        ServerCardRepository, ServerError, SkillError,
     };
     use afd::CommandRegistry;
     use std::sync::Arc;
 
     assert_error_type::<ServerError>();
     assert_error_type::<SkillError>();
+    assert_error_type::<ResourceSubscriptionError>();
 
     struct Dummy;
 

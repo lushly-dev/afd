@@ -511,7 +511,11 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   `tools/call` from `params._meta[field.meta]` on both eras and both transports (a name the context
   hook set wins; undeclared keys are dropped; `tools/list` never varies by them), and
   `server/discover` lists them under `_meta["dev.afd/context-fields"]`. `with_resources` and
-  `with_skills` serve MCP resources and the Skills extension (below). `with_server_card(ServerCard)`
+  `with_skills` serve MCP resources and the Skills extension (below), and
+  `with_resource_subscriptions(ResourceSubscriptionOptions)` opts into MCP resource subscriptions
+  (`spec/resource-subscriptions.md`, `resource-subscriptions` `1.0`) over modern `2026-07-28`
+  Streamable HTTP SSE (`subscriptions/listen`) and dual-era stdio (`serve_stdio` / `serve_io`).
+  `with_server_card(ServerCard)`
   opts into serving a SEP-2127 MCP Server Card (`spec/server-card.md`) at `<mcp-path>/server-card`
   (`GET`, `HEAD`, `OPTIONS` with `application/mcp-server-card+json`, CORS headers, SHA-256 `ETag`
   and `304`, behind `Host` validation and the body cap; off by default; call

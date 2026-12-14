@@ -644,9 +644,17 @@
 			]
 		},
 		"mcp.resource-subscriptions": {
-			"status": "planned",
-			"note": "(Step 3 parity follow-up from #4861)",
-			"evidence": ["spec/resource-subscriptions.md"]
+			"status": "yes",
+			"note": "(`McpServer::with_resource_subscriptions`, HTTP SSE and dual-era stdio via `serve_stdio`/`serve_io`, #5052)",
+			"evidence": [
+				"packages/rust/src/server/subscriptions.rs",
+				"packages/rust/src/server/subscriptions/types.rs",
+				"packages/rust/src/server/subscriptions/hub.rs",
+				"packages/rust/src/server/subscriptions/http.rs",
+				"packages/rust/src/server/subscriptions/stdio.rs",
+				"packages/rust/src/server/subscriptions/wire.rs",
+				"packages/rust/tests/resource_subscriptions_vectors.rs"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",

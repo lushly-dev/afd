@@ -352,6 +352,7 @@ where
             // M2: nothing behind the layer receives the token.
             parts.headers.remove(AUTHORIZATION);
             shared.auth().admit(&mut parts.extensions, credentials);
+            parts.extensions.insert(super::BearerAdmitted);
             // M6: the 403 before dispatch, decided as a host's own layer decides it.
             if let PreDispatch::Respond(response) = shared.check.decide(&parts, &bytes) {
                 return Ok(boxed(response));
