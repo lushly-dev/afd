@@ -1,7 +1,7 @@
 # Controls: status
 
-Epic: [#3741](https://github.com/lushly-dev/afd/issues/3741). File new work for this area as a
-sub-issue of the epic.
+Epic: [#3741](https://github.com/lushly-dev/afd/issues/3741). File Controls follow-ups here.
+Breaking changes to `violet-elements` belong under its [next-major epic](https://github.com/lushly-dev/afd/issues/5130).
 
 Read this before the [proposal](controls.proposal.md). It records exactly what is done and what
 is not, so an agent never has to scan the code to learn what is current.
@@ -118,12 +118,16 @@ is not, so an agent never has to scan the code to learn what is current.
 
 ## What is not done
 
-- **Follow-ups filed under epic [#3741](https://github.com/lushly-dev/afd/issues/3741)** remain
-  open for future slices: [#4623](https://github.com/lushly-dev/afd/issues/4623) (popover trigger
-  close), [#4977](https://github.com/lushly-dev/afd/issues/4977) (composite widgets + tree
-  expansion), [#4978](https://github.com/lushly-dev/afd/issues/4978) (fields' popup `open`
-  lifecycle), [#4979](https://github.com/lushly-dev/afd/issues/4979) (overlay `open-change` ->
-  `toggle`), and [#4980](https://github.com/lushly-dev/afd/issues/4980) (combobox `value`).
+- **Controls [#3741](https://github.com/lushly-dev/afd/issues/3741)** tracks
+  [#4623](https://github.com/lushly-dev/afd/issues/4623) (popover trigger close),
+  [#4978](https://github.com/lushly-dev/afd/issues/4978) (field popup lifecycle) and
+  [#5084](https://github.com/lushly-dev/afd/issues/5084) (forward `aria-describedby` to the select trigger).
+- **Violet Elements 1.0.0 [#5130](https://github.com/lushly-dev/afd/issues/5130)** holds
+  [#4977](https://github.com/lushly-dev/afd/issues/4977) (composite widget state and the tree expansion event detail),
+  [#4979](https://github.com/lushly-dev/afd/issues/4979) (overlay `open-change` to `toggle`) and
+  [#4980](https://github.com/lushly-dev/afd/issues/4980) (combobox `value` becomes the submitted value)
+  until the owner opens the [major window](../../../operations/platform-releases.md#major-windows).
+  Separate compatible widget declarations from the tree event rename before implementing #4977.
 - **The fixtures can be applied only in the package's tests.** The `controls` fixture adapter
   is in `packages/view-state/src/controls/scenarios.test.ts`, so the CLI's `scenario run` has
   no adapter for them.
@@ -651,7 +655,7 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-11-24 | This proposal | Whether a journal should skip `control-*` commands, whose input is a person's draft, as two recorders skip `auth-*` | Open; the proposal's section 9 |
 | 2026-11-24 | This proposal | The measure in the proposal's section 7: one form filled by a model through these commands, through a workaround and through UI SDK's public benchmark task | Done 2026-12-13 in [#2490](https://github.com/lushly-dev/afd/issues/2490); results in [measure.md](measure.md) |
 | 2026-11-24 | Phase A's review | A read of `NaN` or an infinity, as a value or a limit, is taken as a number and listed as `null`, which the output schema does not allow. Decide it with phase B's binder, which reads an empty number input | Settled in phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)): `normalizeState` refuses non-finite numbers (`INTERNAL_ERROR`) and empty native number inputs read as `""` (restorable to `""`) |
-| 2026-12-13 | Phase D's review | `<violet-select>` ignores host `aria-describedby` (unlike `<violet-text-field>`), so only the title text field carries the per-field "Filled by Copilot" description; the mounted `role="status"` live region still announces the fill | Open; forward host `aria-describedby` in `violet-select` in a follow-up Violet PR |
+| 2026-12-13 | Phase D's review | `<violet-select>` ignores host `aria-describedby` (unlike `<violet-text-field>`), so only the title text field carries the per-field "Filled by Copilot" description; the mounted `role="status"` live region still announces the fill | Filed as [#5084](https://github.com/lushly-dev/afd/issues/5084) under Controls |
 
 ## Session log
 
