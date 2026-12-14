@@ -1,0 +1,12 @@
+{
+	"type": "object",
+	"properties": {
+		"machine": {
+			"type": "string",
+			"pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+			"description": "The base-branch machine to make a checkpoint from, by id (machine-create gives it). Not kept in the journal's intent; the checkpoint's record names it"
+		}
+	},
+	"required": ["machine"],
+	"additionalProperties": false
+}

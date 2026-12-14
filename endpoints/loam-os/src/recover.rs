@@ -34,9 +34,13 @@ use umbel_sdk::{Cx, Outcome, failure, success};
 use crate::config::Config;
 use crate::disk::DiskGauge;
 use crate::machines::{iso, now_ms, parse, records_unreadable, records_unwritable};
-use crate::records::{MachineRecord, MachineState, Records, RunRecord, RunState};
+use crate::records::{
+    CheckpointRecord, CheckpointState, MachineRecord, MachineState, Records, RunRecord, RunState,
+};
 use crate::runtime::Owner;
-use crate::runtime::{MachineDisk, Runtime, RuntimeError, SHARED_MOUNT, cache_volume_name};
+use crate::runtime::{
+    MachineDisk, Runtime, RuntimeError, SHARED_MOUNT, cache_volume_name, checkpoint_helper_name,
+};
 use crate::source::Source;
 use crate::supervisor::{Dirs, Job, Resume, SUPERVISOR, Supervision};
 
@@ -99,6 +103,9 @@ pub(crate) struct Recover<'a> {
     pub(crate) disk: &'a DiskGauge,
     /// The workspace's id: the rebuild reads, stops and removes only what carries it.
     pub(crate) host: &'a str,
+    /// Checkpoint ids actively being created by this host process so `host-recover` never treats
+    /// them as interrupted.
+    pub(crate) in_flight_checkpoints: &'a Mutex<BTreeSet<String>>,
     /// What a run whose step still runs is handed back to the supervisor with; `None` for a host
     /// built with no state, whose runs are settled as before (#4464).
     pub(crate) resume: Option<Resuming<'a>>,
@@ -133,23 +140,32 @@ pub(crate) fn due(
     unsettled: &[UnsettledIntent],
     in_flight: &BTreeSet<String>,
 ) -> bool {
-    let Ok(machines) = records.machines() else {
+    let (Ok(machines), Ok(checkpoints)) = (records.machines(), records.checkpoints()) else {
         return true;
     };
-    let unmade = unsettled.iter().any(|intent| {
-        intent.command == "machine-create"
-            && !machines
+    let unmade = unsettled
+        .iter()
+        .any(|intent| match intent.command.as_str() {
+            "machine-create" => !machines
                 .iter()
-                .any(|machine| machine.dispatch_id.as_deref() == Some(&intent.dispatch_id))
-    });
+                .any(|machine| machine.dispatch_id.as_deref() == Some(&intent.dispatch_id)),
+            "checkpoint-create" => !checkpoints.iter().any(|checkpoint| {
+                checkpoint.state == CheckpointState::Ready
+                    && checkpoint.dispatch_id.as_deref() == Some(&intent.dispatch_id)
+            }),
+            _ => false,
+        });
     unmade || left_in_flight(records, in_flight)
 }
 
-/// Whether the records hold a run in flight that no supervisor of this host holds, or a machine
-/// left `busy` with no run running: what a host that stopped during a run leaves, so a start over
-/// it is a restart. Records that cannot be read say yes.
+/// Whether the records hold a run in flight that no supervisor of this host holds, a machine left
+/// `busy` with no run running, an interrupted checkpoint creation (`creating`), or a machine still
+/// reserved for one: what a host that stopped during a run or checkpoint create leaves, so a start
+/// over it is a restart. Records that cannot be read say yes.
 fn left_in_flight(records: &dyn Records, in_flight: &BTreeSet<String>) -> bool {
-    let (Ok(machines), Ok(runs)) = (records.machines(), records.runs()) else {
+    let (Ok(machines), Ok(runs), Ok(checkpoints)) =
+        (records.machines(), records.runs(), records.checkpoints())
+    else {
         return true;
     };
     let orphan = runs
@@ -161,7 +177,13 @@ fn left_in_flight(records: &dyn Records, in_flight: &BTreeSet<String>) -> bool {
                 .iter()
                 .any(|run| run.machine == machine.id && run.state == RunState::Running)
     });
-    orphan || idle_busy
+    let interrupted_checkpoint = checkpoints
+        .iter()
+        .any(|checkpoint| checkpoint.state == CheckpointState::Creating)
+        || machines
+            .iter()
+            .any(|machine| machine.state.is_active() && machine.checkpointing.is_some());
+    orphan || idle_busy || interrupted_checkpoint
 }
 
 /// How a run in flight is settled from the exit codes the runtime kept of its steps: `None` when
@@ -464,10 +486,21 @@ impl Recover<'_> {
             Ok(labelled) => labelled,
             Err(error) => return unavailable(self.runtime.as_ref(), &error),
         };
-        let (machines, runs) = match (self.records.machines(), self.records.runs()) {
-            (Ok(machines), Ok(runs)) => (machines, runs),
-            (Err(error), _) | (_, Err(error)) => return records_unreadable(&error),
+        let (machines, runs, checkpoints) = match (
+            self.records.machines(),
+            self.records.runs(),
+            self.records.checkpoints(),
+        ) {
+            (Ok(machines), Ok(runs), Ok(checkpoints)) => (machines, runs, checkpoints),
+            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+                return records_unreadable(&error);
+            }
         };
+        let active_checkpoints = self
+            .in_flight_checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let held = supervision.in_flight();
         let present: BTreeSet<&str> = labelled.containers.iter().map(String::as_str).collect();
         // A container a machine of these records names that carries no workspace's id: made by a
@@ -907,20 +940,75 @@ impl Recover<'_> {
             }
         }
 
-        let (intents, removed) = if at_start {
-            match self.intents(&machines, &runs) {
+        // Clean up interrupted checkpoint creations (`state == creating` not actively held by this
+        // host process): remove any helper container and backing volumes on the runtime, then drop
+        // the incomplete checkpoint record (M2 step 3).
+        let mut remaining_checkpoints: Vec<CheckpointRecord> =
+            Vec::with_capacity(checkpoints.len());
+        let mut removed_checkpoints: Vec<String> = Vec::new();
+        let mut removed_checkpoint_objects: Vec<String> = Vec::new();
+        for checkpoint in checkpoints {
+            if checkpoint.state == CheckpointState::Creating
+                && !active_checkpoints.contains(&checkpoint.id)
+            {
+                let helper = checkpoint_helper_name("create", &checkpoint.id);
+                match self.runtime.remove_container(&helper, self.host) {
+                    Ok(true) => removed_checkpoint_objects.push(helper),
+                    Ok(false) => {}
+                    Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                }
+                for volume in crate::runtime::checkpoint_volumes(&checkpoint.id).into_values() {
+                    match self.runtime.remove_volume(&volume, self.host) {
+                        Ok(true) => removed_checkpoint_objects.push(volume),
+                        Ok(false) => {}
+                        Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                    }
+                }
+                match self.records.remove_checkpoint(&checkpoint.id) {
+                    Ok(true) => removed_checkpoints.push(checkpoint.id),
+                    Ok(false) => {}
+                    Err(error) => return unfinished(&error),
+                }
+            } else {
+                remaining_checkpoints.push(checkpoint);
+            }
+        }
+
+        // Release any machine left reserved by an interrupted checkpoint creation (or a create
+        // whose `Ready` record was written just before the host crashed).
+        for machine in machines.values_mut() {
+            if !machine.state.is_active() {
+                continue;
+            }
+            if machine
+                .checkpointing
+                .as_deref()
+                .is_some_and(|cp_id| !active_checkpoints.contains(cp_id))
+            {
+                machine.checkpointing = None;
+                if let Err(error) = self.records.put_machine(machine) {
+                    return unfinished(&error);
+                }
+                changed_machines.insert(machine.id.clone());
+            }
+        }
+
+        let (intents, mut removed) = if at_start {
+            match self.intents(&machines, &runs, &remaining_checkpoints) {
                 Ok(found) => found,
                 Err(outcome) => return outcome,
             }
         } else {
             (Vec::new(), Vec::new())
         };
+        removed.extend(removed_checkpoint_objects);
         if !removed.is_empty() {
             self.disk.invalidate();
         }
         let changed = !settled.is_empty()
             || !changed_machines.is_empty()
             || !removed.is_empty()
+            || !removed_checkpoints.is_empty()
             || !resumed.is_empty();
         if at_start && changed {
             // What a crashed create left was there to remove: the host did restart over it.
@@ -944,6 +1032,7 @@ impl Recover<'_> {
                 "id": machine.id,
                 "state": machine.state,
             })).collect::<Vec<_>>(),
+            "checkpoints": removed_checkpoints,
             "removed": removed,
             "intents": intents,
             "unowned": unowned.iter().map(|(machine, (container, _))| json!({
@@ -1034,17 +1123,23 @@ impl Recover<'_> {
         &self,
         machines: &BTreeMap<String, MachineRecord>,
         runs: &[RunRecord],
+        checkpoints: &[CheckpointRecord],
     ) -> Result<(Vec<Value>, Vec<String>), Outcome> {
         let unsettled = self.journal.map_or(&[][..], JournalHealth::unsettled);
         let listed: BTreeSet<&str> = machines
             .values()
             .flat_map(MachineRecord::runtime_names)
+            .chain(
+                checkpoints
+                    .iter()
+                    .flat_map(|checkpoint| checkpoint.volumes.values().map(String::as_str)),
+            )
             .collect();
         let mut report = Vec::new();
         let mut removed = Vec::new();
         for intent in unsettled {
-            // From the snapshot read under the lock, as `records::machine_of_dispatch` and
-            // `records::run_of_dispatch` find them.
+            // From the snapshot read under the lock, as `records::machine_of_dispatch`,
+            // `records::run_of_dispatch` and `records::checkpoint_of_dispatch` find them.
             let dispatch = Some(intent.dispatch_id.as_str());
             let made = match intent.command.as_str() {
                 "machine-create" => machines
@@ -1055,10 +1150,18 @@ impl Recover<'_> {
                     .iter()
                     .find(|run| run.dispatch_id.as_deref() == dispatch)
                     .map(|run| run.id.clone()),
+                "checkpoint-create" => checkpoints
+                    .iter()
+                    .find(|checkpoint| checkpoint.dispatch_id.as_deref() == dispatch)
+                    .map(|checkpoint| checkpoint.id.clone()),
                 _ => continue,
             };
             let mut left = Vec::new();
-            if intent.command == "machine-create" && made.is_none() {
+            if matches!(
+                intent.command.as_str(),
+                "machine-create" | "checkpoint-create"
+            ) && made.is_none()
+            {
                 let found = self
                     .runtime
                     .made_by(&intent.dispatch_id, self.host)
@@ -1144,6 +1247,7 @@ mod tests {
             log_expired: None,
             stop_unconfirmed: None,
             stop: None,
+            base_branch_head: None,
         }
     }
 

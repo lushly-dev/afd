@@ -169,6 +169,16 @@ impl UsageRecord {
     }
 }
 
+/// The checkpoint a machine (or run) started from, when it was not cold (M2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FromRecord {
+    /// The checkpoint's id (`c-…`).
+    pub checkpoint: String,
+    /// The commit the checkpoint captured.
+    pub head: String,
+}
+
 /// A machine's record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -238,6 +248,15 @@ pub struct MachineRecord {
     /// between the two writes settles the run by it, never as lost. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settling: Option<SettlingRecord>,
+    /// The checkpoint this machine was made from, when it was not cold (M2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<FromRecord>,
+    /// The checkpoint currently being created from this machine, if any (M2 step 3): reserves the
+    /// machine from the eligibility check until the copy finishes, so `run-start` is refused and
+    /// the reaper and `machine-destroy`'s idle path leave it; cleared on finish or after a restart
+    /// by `host-recover`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpointing: Option<String>,
 }
 
 /// How the host saw a run end, kept on its machine's record until the run's own record holds it.
@@ -439,6 +458,11 @@ pub struct RunRecord {
     /// 8): the warning's code and message. Absent when every stop took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<StopRecord>,
+    /// The host's own reading of the repository's base branch head when the run started (M2 step
+    /// 3): `checkpoint-create` requires both `head` and `base` to match this reading, not only the
+    /// caller's input. Absent on records written before M2 step 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch_head: Option<String>,
 }
 
 /// Why a stop did not go ahead.

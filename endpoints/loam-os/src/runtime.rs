@@ -33,7 +33,7 @@ pub use names::{
 };
 pub use names::{
     CONTAINER_FOREIGN, CONTAINER_UNOWNED, ContainerOwner, OwnedContainer, Owner, SameStop,
-    StopError, not_ours, stop_container, stop_owned, stop_same,
+    StopError, halt_owned, not_ours, stop_container, stop_owned, stop_same,
 };
 use names::{owned_by, unlabelled_value};
 pub use parse::parse_size;
@@ -445,6 +445,21 @@ pub trait Runtime: Send + Sync {
     /// # Errors
     /// A [`RuntimeError`] when the runtime did not do it.
     fn restart(&self, container: &OwnedContainer) -> Result<(), RuntimeError>;
+
+    /// Stop the container without starting it again (`stop -t 0`), so no process can write to its
+    /// volumes while they are copied into a checkpoint (M2 step 3). Takes only a container one
+    /// inspection found this workspace's, by its id ([`OwnedContainer`]); callers go through
+    /// [`halt_owned`].
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime did not stop it.
+    fn halt(&self, container: &OwnedContainer) -> Result<(), RuntimeError> {
+        let _ = container;
+        Err(RuntimeError::new(format!(
+            "the {} runtime cannot stop a container without restarting it",
+            self.kind()
+        )))
+    }
 
     /// What the container uses now.
     ///
@@ -1312,6 +1327,12 @@ impl Runtime for CliRuntime {
         // `-t`: Docker 29 deprecates `--time` for `--timeout`, Podman keeps `--time`, and both
         // take `-t`.
         self.run(&["restart", "-t", "0", container.id()]).map(drop)
+    }
+
+    fn halt(&self, container: &OwnedContainer) -> Result<(), RuntimeError> {
+        // Stop with no grace and leave the container stopped so no process can write to its
+        // volumes while `checkpoint-create` copies them (M2 step 3).
+        self.run(&["stop", "-t", "0", container.id()]).map(drop)
     }
 
     fn usage(&self, container: &str) -> Result<Usage, RuntimeError> {

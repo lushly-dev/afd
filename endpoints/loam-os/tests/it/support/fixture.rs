@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use loam_os_host::LoamOs;
 use loam_os_host::records::{
-    ActorRecord, CheckpointRecord, CheckpointState, ImageRecord, MachineRecord, MachineState,
-    RECORD_VERSION, Records, RunRecord, RunState, StepRecord, instant_text,
+    ActorRecord, CheckpointRecord, CheckpointState, FromRecord, ImageRecord, MachineRecord,
+    MachineState, RECORD_VERSION, Records, RunRecord, RunState, StepRecord, instant_text,
 };
 use loam_os_host::runtime::{
-    CACHE_LABEL, RunningStep, SHARED_MOUNT, checkpoint_volumes, container_name, machine_volumes,
+    CACHE_LABEL, MOUNTS, RunningStep, SHARED_MOUNT, checkpoint_volumes, container_name,
+    machine_volumes, volume_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -508,6 +509,7 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         log_expired: None,
         stop_unconfirmed: None,
         stop: None,
+        base_branch_head: text(&run["baseBranchHead"]),
     }
 }
 
@@ -840,11 +842,15 @@ fn seed_from(
                     .collect();
                 expanded["steps"] = Value::Array(steps);
             }
-            if expanded.get("base").is_none()
-                && let Some(base_branch) = repo_entry.and_then(|repo| repo["base"].as_str())
+            if let Some(base_branch) = repo_entry.and_then(|repo| repo["base"].as_str())
                 && let Some(base_commit) = fixture["branches"][base_branch].as_str()
             {
-                expanded["base"] = json!(base_commit);
+                if expanded.get("base").is_none() {
+                    expanded["base"] = json!(base_commit);
+                }
+                if expanded.get("baseBranchHead").is_none() {
+                    expanded["baseBranchHead"] = json!(base_commit);
+                }
             }
             let record = run_record(&id, &expanded);
             last_run_id = Some(record.id.clone());
@@ -873,8 +879,21 @@ fn seed_from(
         let active = state.is_active();
         let present = machine["runtime"]["present"] != json!(false);
         let container = active.then(|| container_name(&id));
+        // Warm fixtures (`warm.json`, `warm-red.json`, identified by `checkpointList`) seed fake
+        // machines with private `downloads` volumes so M2 step 3 scenarios can exercise
+        // `checkpoint-create` while real `machine-create` machines still mount the shared cache
+        // and stay refused until M2 step 4 retires it.
+        let private_downloads =
+            fixture.get("checkpointList").is_some() || machine["privateDownloads"] == json!(true);
         let volumes: BTreeMap<String, String> = if active {
-            machine_volumes(&id, &repository, HOST_ID)
+            if private_downloads {
+                MOUNTS
+                    .iter()
+                    .map(|mount| ((*mount).to_owned(), volume_name(&id, mount)))
+                    .collect()
+            } else {
+                machine_volumes(&id, &repository, HOST_ID)
+            }
         } else {
             BTreeMap::new()
         };
@@ -929,7 +948,7 @@ fn seed_from(
                 }
             }
             for (mount, name) in &volumes {
-                let label = if mount == SHARED_MOUNT {
+                let label = if mount == SHARED_MOUNT && !private_downloads {
                     CACHE_LABEL
                 } else {
                     id.as_str()
@@ -959,6 +978,8 @@ fn seed_from(
                 stop_pending: false,
                 last_run: last_run_id,
                 settling: None,
+                from: machine.get("from").map(parse::<FromRecord>),
+                checkpointing: text(&machine["checkpointing"]),
             })
             .unwrap();
         for run in runs {

@@ -205,6 +205,15 @@ struct RuntimeState {
     /// Optional per-volume simulated file contents (`path -> bytes`), copied privately on
     /// checkpoint create and clone so fake-runtime tests can assert isolation and digests.
     volume_contents: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// Containers stopped without restarting via [`Runtime::halt`].
+    halted: Vec<String>,
+    /// Whether `create_checkpoint` waits until released so tests can exercise reservation mid-copy.
+    hold_checkpoint_copies: bool,
+    held_checkpoint_copies: usize,
+    /// Optional error injected into `create_checkpoint`.
+    checkpoint_copy_error: Option<String>,
+    /// Recorded checkpoint copies as `(checkpoint_id, source_container_was_stopped)`.
+    checkpoint_copies: Vec<(String, bool)>,
     /// Every caller's step run, as `(container, label, timeout)`.
     ran: Vec<(String, String, Duration)>,
     /// The volumes whose checkout's git directory a step wrote hooks into.
@@ -779,6 +788,52 @@ impl FakeRuntime {
             .get(volume)
             .and_then(|files| files.get(path))
             .cloned()
+    }
+
+    /// Containers stopped via [`Runtime::halt`], in order.
+    pub(crate) fn halted(&self) -> Vec<String> {
+        locked(&self.state).halted.clone()
+    }
+
+    /// Checkpoint copies started, as `(checkpoint_id, source_container_was_stopped)`.
+    pub(crate) fn checkpoint_copies(&self) -> Vec<(String, bool)> {
+        locked(&self.state).checkpoint_copies.clone()
+    }
+
+    /// Hold `create_checkpoint` mid-copy until [`Self::release_checkpoint_copies`].
+    pub(crate) fn hold_checkpoint_copies(&self) {
+        locked(&self.state).hold_checkpoint_copies = true;
+    }
+
+    /// Wait until at least one `create_checkpoint` call is paused mid-copy.
+    pub(crate) fn wait_for_checkpoint_copy_held(&self, timeout: Duration) -> bool {
+        let mut state = locked(&self.state);
+        let deadline = std::time::Instant::now() + timeout;
+        while state.held_checkpoint_copies == 0 {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = self
+                .wake
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = guard;
+            if result.timed_out() && state.held_checkpoint_copies == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Release any held `create_checkpoint` calls.
+    pub(crate) fn release_checkpoint_copies(&self) {
+        locked(&self.state).hold_checkpoint_copies = false;
+        self.wake.notify_all();
+    }
+
+    /// Fail `create_checkpoint` with `message`, or clear the injected failure.
+    pub(crate) fn fail_checkpoint_copy(&self, message: Option<&str>) {
+        locked(&self.state).checkpoint_copy_error = message.map(str::to_owned);
     }
 
     /// Hold a labelled container and volume of `owner`'s workspace (an empty `owner`: the host's
@@ -1733,6 +1788,41 @@ impl Runtime for FakeRuntime {
         Ok(())
     }
 
+    fn halt(&self, owned: &OwnedContainer) -> Result<(), RuntimeError> {
+        let mut state = self.reach()?;
+        if let Some(message) = &state.stop_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
+        let Some(container) = state
+            .containers
+            .iter()
+            .find(|(_, found)| found.id == owned.id())
+            .map(|(name, _)| name.clone())
+        else {
+            return Err(RuntimeError::missing(format!(
+                "no such container: {}",
+                owned.id()
+            )));
+        };
+        if state.vanish_on_stop {
+            state.vanish_on_stop = false;
+            state.containers.remove(&container);
+        }
+        let Some(found) = state.containers.get_mut(&container) else {
+            return Err(RuntimeError::missing(format!(
+                "no such container: {container}"
+            )));
+        };
+        found.stops += 1;
+        found.down = true;
+        found.running = 0;
+        found.commands.clear();
+        state.halted.push(container);
+        drop(state);
+        self.wake.notify_all();
+        Ok(())
+    }
+
     fn open_relay(&self, container: &str) -> Result<RelayIo, RuntimeError> {
         let mut state = self.reach()?;
         if let Some(message) = &state.relay_error {
@@ -2097,9 +2187,60 @@ impl Runtime for FakeRuntime {
             )));
         }
         let mut state = self.reach()?;
+        if state.hold_checkpoint_copies {
+            let helper = loam_os_host::runtime::checkpoint_helper_name("create", &spec.checkpoint);
+            state
+                .containers
+                .insert(helper.clone(), FakeContainer::new(&spec.checkpoint));
+            state
+                .container_owners
+                .insert(helper.clone(), Some(spec.host.clone()));
+            if let Some(dispatch) = &spec.made_by {
+                state.made_by.insert(helper.clone(), dispatch.clone());
+            }
+            state.held_checkpoint_copies += 1;
+            self.wake.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut timed_out = false;
+            while state.hold_checkpoint_copies {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    timed_out = true;
+                    break;
+                };
+                let (guard, result) = self
+                    .wake
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = guard;
+                if result.timed_out() && state.hold_checkpoint_copies {
+                    timed_out = true;
+                    break;
+                }
+            }
+            state.held_checkpoint_copies -= 1;
+            state.containers.remove(&helper);
+            state.container_owners.remove(&helper);
+            state.made_by.remove(&helper);
+            if timed_out {
+                return Err(RuntimeError::new("checkpoint copy hold timed out"));
+            }
+        }
+        if let Some(message) = &state.checkpoint_copy_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
         if spec.mounts.is_empty() {
             return Err(RuntimeError::new("a checkpoint names no mounts"));
         }
+        let source_stopped = spec
+            .mounts
+            .first()
+            .and_then(|mount| state.volumes.get(&mount.source))
+            .map(|machine_id| loam_os_host::runtime::container_name(machine_id))
+            .and_then(|container| state.containers.get(&container))
+            .is_some_and(|found| found.down);
+        state
+            .checkpoint_copies
+            .push((spec.checkpoint.clone(), source_stopped));
         for mount in &spec.mounts {
             if !state.volumes.contains_key(&mount.source) {
                 return Err(RuntimeError::missing(format!(

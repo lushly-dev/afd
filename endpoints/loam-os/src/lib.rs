@@ -77,7 +77,7 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// the handler has judged them (D224), so it keeps only values of a fixed shape no caller can
 /// write words into ([`REQUIRED_KEEP_ALLOWED`]): `machine-create` its time to live, and
 /// `run-start` its commits (`head`, `base`), so a refused `run-start` writes its steps nowhere.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 15] = [
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 16] = [
     ("host-status", JournalPolicy::Droppable),
     ("host-prune", JournalPolicy::Buffered),
     ("machine-create", JournalPolicy::Required),
@@ -92,6 +92,7 @@ pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 15] = [
     ("run-log", JournalPolicy::Droppable),
     ("run-settle", JournalPolicy::Buffered),
     ("host-recover", JournalPolicy::Buffered),
+    ("checkpoint-create", JournalPolicy::Required),
     ("checkpoint-list", JournalPolicy::Droppable),
 ];
 
@@ -111,7 +112,7 @@ pub const REQUIRED_KEEP_ALLOWED: [&str; 3] = ["ttlMinutes", "head", "base"];
 /// command's are [`REQUIRED_KEEP_ALLOWED`]'s; the others' entries are written after the handler,
 /// and keep no input when it refused, so theirs are a record id, a state or a number the call was
 /// answered for. A test holds the manifest to this list, command by command.
-pub const DIGEST_KEEP: [(&str, &[&str]); 15] = [
+pub const DIGEST_KEEP: [(&str, &[&str]); 16] = [
     ("host-status", &[]),
     ("host-prune", &["dryRun"]),
     ("machine-create", &["ttlMinutes"]),
@@ -126,6 +127,7 @@ pub const DIGEST_KEEP: [(&str, &[&str]); 15] = [
     ("run-log", &["id"]),
     ("run-settle", &["id"]),
     ("host-recover", &["after"]),
+    ("checkpoint-create", &[]),
     ("checkpoint-list", &[]),
 ];
 
@@ -170,6 +172,9 @@ pub struct LoamOs {
     /// How many `run-wait` calls may wait at once: one fewer than the workspace's
     /// `limits.compiled_calls`, set by [`install`].
     waits: runs::WaitTurns,
+    /// Checkpoint ids actively being created by this host process so `host-recover` leaves them
+    /// alone and only cleans up interrupted creates left by an earlier process.
+    in_flight_checkpoints: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl std::fmt::Debug for LoamOs {
@@ -512,6 +517,7 @@ impl Plugin for LoamOs {
                 lock: &self.machines,
                 disk: &self.disk,
                 host: &host,
+                in_flight_checkpoints: &self.in_flight_checkpoints,
                 resume: match (self.source(&config), self.state.as_deref()) {
                     (Some(source), Some(state)) => Some(recover::Resuming {
                         records: Arc::clone(&records_arc),
@@ -524,12 +530,22 @@ impl Plugin for LoamOs {
             }
             .recover(input, cx);
         }
-        if name == "checkpoint-list" {
-            return checkpoints::Checkpoints {
+        if name == "checkpoint-create" || name == "checkpoint-list" {
+            let checkpoints = checkpoints::Checkpoints {
                 config: &config,
+                runtime: &runtime,
                 records,
-            }
-            .list(input);
+                disk: &self.disk,
+                lock: &self.machines,
+                supervision: self.supervision.as_ref(),
+                host: &host,
+                in_flight: &self.in_flight_checkpoints,
+            };
+            return if name == "checkpoint-create" {
+                checkpoints.create(input, cx)
+            } else {
+                checkpoints.list(input)
+            };
         }
         if name.starts_with("run-") {
             let Some(source) = self.source(&config) else {

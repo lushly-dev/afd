@@ -572,6 +572,9 @@ impl Runs<'_> {
         if !running.is_empty() || machine.state == MachineState::Busy {
             return Err(run_active(&machine.id, &running));
         }
+        if let Some(checkpoint) = &machine.checkpointing {
+            return Err(checkpoint_in_progress(&machine.id, checkpoint));
+        }
         let max = config.steps.max_timeout_seconds;
         let mut labels = BTreeSet::new();
         for (index, step) in input.steps.iter().enumerate() {
@@ -691,19 +694,30 @@ impl Runs<'_> {
             .repositories
             .get(repository)
             .map_or("main", |found| found.base.as_str());
-        let base = match &input.base {
+        let (base, base_branch_head) = match &input.base {
             Some(base) => {
                 if !is_commit_id(base) {
                     return Err(not_held("base", base));
                 }
                 match self.source.contains(repository, base) {
-                    Ok(true) => base.clone(),
+                    Ok(true) => {
+                        // Read the host's own view of the base branch head when the run starts,
+                        // so `checkpoint-create` verifies `head` and `base` against it rather than
+                        // trusting the caller's inputs. Best-effort when an explicit `base` was
+                        // given so non-checkpoint runs still start if the base branch is absent.
+                        let branch_head = self
+                            .source
+                            .branch_head(repository, base_branch)
+                            .ok()
+                            .flatten();
+                        (base.clone(), branch_head)
+                    }
                     Ok(false) => return Err(not_held("base", base)),
                     Err(error) => return Err(source_down(&error)),
                 }
             }
             None => match self.source.branch_head(repository, base_branch) {
-                Ok(Some(base)) => base,
+                Ok(Some(base)) => (base.clone(), Some(base)),
                 Ok(None) => return Err(not_held("base", base_branch)),
                 Err(error) => return Err(source_down(&error)),
             },
@@ -753,6 +767,9 @@ impl Runs<'_> {
             Ok(None) => return Err(machine_not_found(&input.machine)),
             Err(error) => return Err(records_unreadable(&error)),
         };
+        if let Some(checkpoint) = &machine.checkpointing {
+            return Err(checkpoint_in_progress(&machine.id, checkpoint));
+        }
         // Read under the lock the reaper's `machine-destroy` takes, on the clock it reads: a
         // machine past its `expiresAt` is the reaper's, whose removal of its container can
         // outlive its call (#4321), so nothing starts in it.
@@ -894,6 +911,7 @@ impl Runs<'_> {
             log_expired: None,
             stop_unconfirmed: None,
             stop: None,
+            base_branch_head,
         };
         let mut busy = machine.clone();
         busy.state = MachineState::Busy;
@@ -1375,6 +1393,18 @@ fn run_active(machine: &str, runs: &[String]) -> Outcome {
         "Stop the active run with run-stop, or wait for it with run-wait, then call run-start again.",
     )
     .with_error_details(json!({ "machine": machine, "runs": runs }))
+}
+
+fn checkpoint_in_progress(machine: &str, checkpoint: &str) -> Outcome {
+    failure(
+        "CHECKPOINT_IN_PROGRESS",
+        &format!(
+            "machine `{machine}` is reserved while checkpoint `{checkpoint}` is being created, so nothing runs in it"
+        ),
+        "Wait for checkpoint-create to finish, then call run-start again.",
+    )
+    .with_retryable(true)
+    .with_error_details(json!({ "machine": machine, "checkpoint": checkpoint }))
 }
 
 /// Up to `limit` whole lines of `path` from byte `from` to `end`, and where the next page starts

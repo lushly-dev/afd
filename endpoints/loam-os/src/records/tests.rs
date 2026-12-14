@@ -24,6 +24,8 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         stop_pending: false,
         last_run: None,
         settling: None,
+        from: None,
+        checkpointing: None,
     }
 }
 
@@ -68,6 +70,7 @@ fn run(id: &str, state: RunState) -> RunRecord {
         log_expired: None,
         stop_unconfirmed: None,
         stop: None,
+        base_branch_head: None,
     }
 }
 
@@ -534,4 +537,38 @@ fn checkpoint_records_survive_restart_serialize_camel_case_and_remove_cleanly() 
     .unwrap();
     assert!(again.checkpoint("c-bad").is_err());
     assert_eq!(CheckpointState::default(), CheckpointState::Creating);
+}
+
+#[test]
+fn machine_from_checkpointing_and_run_base_branch_head_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = FileRecords::in_state(dir.path());
+    let mut m = machine("m-warm", MachineState::Ready);
+    m.from = Some(FromRecord {
+        checkpoint: "c-main".to_owned(),
+        head: "1e".repeat(20),
+    });
+    m.checkpointing = Some("c-next".to_owned());
+    records.put_machine(&m).unwrap();
+
+    let mut r = run("r-base", RunState::Passed);
+    r.base_branch_head = Some("1e".repeat(20));
+    records.put_run(&r).unwrap();
+
+    let loaded_m = records.machine("m-warm").unwrap().unwrap();
+    assert_eq!(loaded_m, m);
+    let m_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(records.root().join("machines").join("m-warm.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m_json["from"]["checkpoint"], "c-main");
+    assert_eq!(m_json["checkpointing"], "c-next");
+
+    let loaded_r = records.run("r-base").unwrap().unwrap();
+    assert_eq!(loaded_r, r);
+    let r_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(records.root().join("runs").join("r-base.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(r_json["baseBranchHead"], "1e".repeat(20));
 }

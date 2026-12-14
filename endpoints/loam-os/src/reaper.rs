@@ -164,13 +164,15 @@ impl Reaper {
             .filter(|machine| instant(machine.expires_at.as_deref()).is_some_and(|at| at <= now))
             .collect();
         let mut reaped = Reaped::default();
-        // A busy machine has a run in progress, and one with a stop or a settle still to carry
-        // out may still have one: left, and not even asked about.
+        // A busy machine has a run in progress, one with a stop or a settle still to carry out may
+        // still have one, and one reserved for checkpoint creation is being copied: left, and not
+        // even asked about.
         let mut expired = Vec::new();
         for machine in past {
             if machine.state == MachineState::Busy
                 || machine.stop_pending
                 || machine.settling.is_some()
+                || machine.checkpointing.is_some()
                 || held.contains(&machine.id)
             {
                 reaped.left.push(machine.id.clone());
@@ -191,8 +193,13 @@ impl Reaper {
             match (&result.error, &result.data) {
                 (None, Some(data)) if data["changed"] == json!(true) => reaped.destroyed.push(id),
                 (None, _) => {}
-                // A run began after the records were read: it is left until the run ends.
-                (Some(error), _) if error.code == "RUN_ACTIVE" => reaped.left.push(id),
+                // A run or checkpoint create began after the records were read: it is left until
+                // it finishes.
+                (Some(error), _)
+                    if error.code == "RUN_ACTIVE" || error.code == "CHECKPOINT_IN_PROGRESS" =>
+                {
+                    reaped.left.push(id);
+                }
                 (Some(error), _) => {
                     say(&format!(
                         "could not destroy machine `{id}`: {}: {}",

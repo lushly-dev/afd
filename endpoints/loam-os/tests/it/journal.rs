@@ -94,7 +94,7 @@ fn every_command_journals_a_digest_of_the_keys_pinned_here() {
     // id. None holds a log line, an output, a process, a step or a caller's free text (a destroy's
     // reason stays in the machine's record), or the host's own word for when it rebuilt its
     // records. A key added here needs that argument.
-    let pinned: [(&str, &[&str]); 15] = [
+    let pinned: [(&str, &[&str]); 16] = [
         ("host-status", &[]),
         // A boolean: whether it was a dry run.
         ("host-prune", &["dryRun"]),
@@ -110,6 +110,7 @@ fn every_command_journals_a_digest_of_the_keys_pinned_here() {
         ("run-log", &["id"]),
         ("run-settle", &["id"]),
         ("host-recover", &["after"]),
+        ("checkpoint-create", &[]),
         ("checkpoint-list", &[]),
     ];
     assert_eq!(DIGEST_KEEP, pinned);
@@ -134,6 +135,12 @@ fn every_command_journals_a_digest_of_the_keys_pinned_here() {
     // One policy for each, and the reads droppable.
     let policies: Vec<&str> = JOURNAL_POLICIES.iter().map(|(name, _)| *name).collect();
     assert_eq!(policies, pinned.map(|(name, _)| name));
+    assert!(
+        JOURNAL_POLICIES
+            .iter()
+            .any(|(name, policy)| *name == "checkpoint-create"
+                && *policy == umbel::JournalPolicy::Required)
+    );
     assert!(
         JOURNAL_POLICIES
             .iter()

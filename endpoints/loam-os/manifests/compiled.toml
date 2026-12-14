@@ -26,11 +26,11 @@ reason = "Reads the operator's configuration: the container runtime, repositorie
 
 [[grants]]
 name = "clock"
-reason = "Stamps when a machine was made, when it expires and when it was destroyed, and when a run started and ended."
+reason = "Stamps when a machine was made, when it expires and when it was destroyed, when a run started and ended, and when a checkpoint was made."
 
 [[grants]]
 name = "random"
-reason = "Draws each machine's and each run's id."
+reason = "Draws each machine's, each run's and each checkpoint's id."
 
 # The container runtime is driven through its command line with no `http` grant: the plugin is
 # trusted compiled code (D42, D205), and a caller's values reach the runtime only as arguments of
@@ -204,6 +204,19 @@ version = "1.0.0"
 expose = { mcp = false, agent = false, cli = false, palette = false }
 # A word of the host's own, never a caller's: start or runtime.
 journal = { mode = "digest", keep = ["after"] }
+
+[[commands]]
+name = "checkpoint-create"
+description = "Make a checkpoint from a cold base-branch machine whose one run was the repository's configured checkpointSteps on the base branch's head and passed. Stops the machine, copies its volumes and returns the checkpoint; asking again returns it with created: false."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/checkpoint-create.input.json"
+category = "checkpoint"
+version = "1.0.0"
+# Required: its intent is written before the handler runs (D224), and `machine` is a caller-supplied
+# id that may be refused, so the intent keeps no input key; the checkpoint's record names it once
+# created.
+journal = { mode = "digest", keep = [] }
+examples = [{ title = "Make a checkpoint from the base branch's machine", input = { machine = "m-0123456789" } }]
 
 [[commands]]
 name = "checkpoint-list"

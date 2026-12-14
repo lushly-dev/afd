@@ -296,6 +296,27 @@ pub fn stop_same(
     }
 }
 
+/// Stop the container `name` without restarting it, only when it carries the workspace `host`'s
+/// id, by the id its inspection answered: `Ok(None)` when stopped, and `Ok(Some(owner))`, nothing
+/// stopped, when it is another's (M2 step 3, `checkpoint-create`).
+///
+/// # Errors
+/// A [`StopError`] when the inspection or the stop failed.
+pub fn halt_owned(
+    runtime: &dyn super::Runtime,
+    name: &str,
+    host: &str,
+) -> Result<Option<Owner>, StopError> {
+    let inspected = runtime.container_owner(name).map_err(StopError::Inspect)?;
+    match inspected.owner {
+        Owner::Workspace(id) if !host.is_empty() && id == host => runtime
+            .halt(&OwnedContainer { id: inspected.id })
+            .map(|()| None)
+            .map_err(StopError::Restart),
+        owner => Ok(Some(owner)),
+    }
+}
+
 /// [`stop_owned`] as one result: a container that is another's is an error carrying its
 /// warning's code ([`super::RuntimeError::warning`]), so its stop stays unconfirmed and holds.
 ///

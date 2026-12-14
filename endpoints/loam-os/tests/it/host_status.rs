@@ -86,6 +86,8 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         stop_pending: false,
         last_run: None,
         settling: None,
+        from: None,
+        checkpointing: None,
     }
 }
 
