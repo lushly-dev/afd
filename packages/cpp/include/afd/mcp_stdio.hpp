@@ -56,6 +56,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace afd {
@@ -120,6 +122,143 @@ inline constexpr std::string_view digest_meta_key = "dev.afd/digest";
 
 /// The MCP Skills extension identifier (spec/mcp-resources.md, S1; SEP-2640).
 inline constexpr std::string_view skills_extension_id = "io.modelcontextprotocol/skills";
+
+/// The `_meta` key correlating MCP 2026-07-28 subscription notifications and completion results
+/// to the `subscriptions/listen` request `id` (`spec/resource-subscriptions.md`, RS2).
+inline constexpr std::string_view subscription_id_meta_key =
+    "io.modelcontextprotocol/subscriptionId";
+
+/// Default subscription limits (`spec/resource-subscriptions.md`, RS1 & RS5).
+inline constexpr std::int64_t default_max_subscriptions = 256;
+inline constexpr std::int64_t default_max_subscriptions_per_principal = 16;
+inline constexpr std::int64_t default_max_uris_per_subscription = 64;
+inline constexpr std::int64_t default_max_stream_lifetime_ms = 900000;
+inline constexpr std::int64_t default_max_pending_events = 64;
+
+/// Why `validate_notification_uri` rejected a URI (`spec/resource-subscriptions.md`, RS4).
+enum class NotificationUriRejection { invalid_uri, skill_uri_forbidden };
+
+/// Result of `validate_notification_uri` (`spec/resource-subscriptions.md`, RS4).
+struct NotificationUriCheck {
+    bool ok = false;
+    std::optional<NotificationUriRejection> reason;
+};
+
+/// Validates a URI for `notify_resource_updated` (RS4): R2 absolute-URI syntax plus ASCII
+/// case-insensitive refusal of the `skill://` scheme.
+[[nodiscard]] NotificationUriCheck validate_notification_uri(std::string_view uri);
+
+/// Caller metadata passed to `ResourceSubscriptionConfig::can_subscribe` and in-process audience
+/// predicates (`spec/resource-subscriptions.md`, Terms & RS3).
+struct ResourceSubscriptionCaller {
+    std::optional<PrincipalCredentials> credentials;
+    std::optional<Actor> actor;
+    /// Validated declared context fields read from `params._meta`, with trusted `context_hook`
+    /// values winning over `_meta`.
+    Json context_fields = Json::object();
+};
+
+/// Issuer-bound principal selector (`spec/resource-subscriptions.md`, RS4; RFC 7519 §4.1.2).
+/// `issuer` is required; at least one of `subject` or `client_id` must be non-empty.
+struct ResourceAudiencePrincipal {
+    std::string issuer;
+    std::optional<std::string> subject;
+    std::optional<std::string> client_id;
+
+    bool operator==(const ResourceAudiencePrincipal&) const = default;
+};
+
+/// Serializable audience filter (`spec/resource-subscriptions.md`, RS4). Fails closed when empty,
+/// when unknown keys are present on JSON input, or when any principal or scope entry is invalid.
+struct ResourceUpdateAudienceDescriptor {
+    std::optional<std::vector<ResourceAudiencePrincipal>> principals;
+    std::optional<std::vector<std::string>> scopes;
+
+    bool operator==(const ResourceUpdateAudienceDescriptor&) const = default;
+};
+
+/// Strictly parses and validates a JSON `ResourceUpdateAudienceDescriptor` against RS4 fail-closed
+/// rules (plain object, only `principals`/`scopes`, non-empty arrays, issuer + subject/clientId,
+/// valid M3.2 OAuth scope tokens).
+[[nodiscard]] Expected<ResourceUpdateAudienceDescriptor> parse_audience_descriptor(const Json& raw);
+
+/// Validates a typed `ResourceUpdateAudienceDescriptor` against RS4 fail-closed rules. Returns
+/// `std::nullopt` when valid, or an error message otherwise.
+[[nodiscard]] std::optional<std::string>
+validate_audience_descriptor(const ResourceUpdateAudienceDescriptor& descriptor);
+
+/// Evaluates whether verified `credentials` match `descriptor` (RS4). Unauthenticated callers
+/// (`std::nullopt`) never match; an invalid descriptor never matches.
+[[nodiscard]] bool
+matches_audience_descriptor(const ResourceUpdateAudienceDescriptor& descriptor,
+                            const std::optional<PrincipalCredentials>& credentials);
+
+/// In-process audience predicate `(const ResourceSubscriptionCaller&) -> bool` (RS4).
+using ResourceAudiencePredicate = std::function<bool(const ResourceSubscriptionCaller&)>;
+
+/// Audience selector accepted by `StdioServer::notify_resource_updated` (RS4): either a
+/// serializable `ResourceUpdateAudienceDescriptor` or an in-process predicate.
+class ResourceAudienceSelector {
+public:
+    ResourceAudienceSelector(ResourceUpdateAudienceDescriptor descriptor)
+        : descriptor_(std::move(descriptor)) {}
+    template <class Function>
+        requires std::is_constructible_v<ResourceAudiencePredicate, Function> &&
+                     (!std::is_same_v<std::remove_cvref_t<Function>, ResourceAudienceSelector>) &&
+                     (!std::is_same_v<std::remove_cvref_t<Function>,
+                                      ResourceUpdateAudienceDescriptor>)
+    ResourceAudienceSelector(Function&& predicate)
+        : predicate_(std::forward<Function>(predicate)), is_predicate_(true) {}
+
+    [[nodiscard]] const ResourceUpdateAudienceDescriptor* descriptor() const noexcept {
+        return is_predicate_ ? nullptr : &descriptor_;
+    }
+    [[nodiscard]] const ResourceAudiencePredicate* predicate() const noexcept {
+        return is_predicate_ ? &predicate_ : nullptr;
+    }
+
+private:
+    ResourceUpdateAudienceDescriptor descriptor_;
+    ResourceAudiencePredicate predicate_;
+    bool is_predicate_ = false;
+};
+
+/// Options for `StdioServer::notify_resource_updated` (RS4).
+struct ResourceUpdateOptions {
+    /// Optional audience filter when a URI's content varies per caller. Omit only for changes
+    /// shared by every authorized reader of `uri`.
+    std::optional<ResourceAudienceSelector> audience;
+};
+
+/// Opt-in MCP resource subscription configuration (`spec/resource-subscriptions.md`, RS1 & RS5).
+struct ResourceSubscriptionConfig {
+    /// Must be explicitly `true` when configured; leaving
+    /// `StdioServerOptions::resource_subscriptions` unset keeps resource subscriptions disabled.
+    bool enabled = false;
+    /// Optional per-caller URI admission check (RS3). Any exception fails closed and reports to
+    /// `StdioServerOptions::on_error` without leaking internal details to the caller.
+    std::function<bool(std::string_view uri, const ResourceSubscriptionCaller& caller)>
+        can_subscribe;
+    /// Maximum concurrent open subscription slots on this server (default: 256, >= 1).
+    std::int64_t max_subscriptions = default_max_subscriptions;
+    /// Maximum concurrent open HTTP subscription slots per principal (default: 16, >= 1;
+    /// validated at construction for RS1/RS5 parity).
+    std::int64_t max_subscriptions_per_principal = default_max_subscriptions_per_principal;
+    /// Maximum URIs accepted in one `subscriptions/listen` request before deduplication
+    /// (default: 64, >= 1).
+    std::int64_t max_uris_per_subscription = default_max_uris_per_subscription;
+    /// Maximum lifetime of one HTTP `subscriptions/listen` stream in ms (default: 900000, >= 1;
+    /// validated at construction for RS1/RS5 parity).
+    std::int64_t max_stream_lifetime_ms = default_max_stream_lifetime_ms;
+    /// Maximum pending notifications buffered per open stream before closing a slow reader
+    /// (default: 64, >= 1).
+    std::int64_t max_pending_events = default_max_pending_events;
+};
+
+/// Parses and validates a JSON resource subscription configuration object against RS1/RS5 rules
+/// (`enabled: true` and positive finite integer bounds; errors name the failing field).
+[[nodiscard]] Expected<ResourceSubscriptionConfig>
+parse_resource_subscription_config(const Json& raw);
 
 /// One entry of `resources/list` (spec/mcp-resources.md, R2).
 struct ResourceEntry {
@@ -218,7 +357,8 @@ struct SkillCatalog {
     bool directory_read = false;
 };
 
-/// The request a `tools/call` context is built for, as `StdioServerOptions::context_hook` sees it.
+/// The request a context is built for, as `StdioServerOptions::context_hook` sees it (`tools/call`,
+/// and `subscriptions/listen` / `resources/subscribe` when `resource_subscriptions` is enabled).
 struct RequestInfo {
     /// The negotiated (2025) or requested (2026-07-28) protocol version.
     std::string protocol_version;
@@ -274,9 +414,11 @@ struct StdioServerOptions {
     /// milliseconds. The call then fails as unanswered, so one unanswered form cannot hold up the
     /// connection for good. Default: 10 minutes, as long as an answer counts.
     std::int64_t elicitation_timeout_ms = 600000;
-    /// Called for every `tools/call` after the server filled the context (`surface` MCP, an
-    /// `agent` actor, a trace id and the call's cancellation), to add what the host knows, such
-    /// as the actor's id. Never set `approval` here from anything the request carries.
+    /// Called for every `tools/call` — and for `subscriptions/listen` and `resources/subscribe`
+    /// when `resource_subscriptions` is enabled — after the server filled the context (`surface`
+    /// MCP, an `agent` actor, and for `tools/call` a trace id and cancellation), to add what the
+    /// host knows, such as the actor's id, verified credentials, or trusted context-field values.
+    /// Never set `approval` here from anything the request carries.
     std::function<void(CommandContext& context, const RequestInfo& request)> context_hook;
     /// Called if `serve` stops before `in` reaches EOF (for example, when writing to `out`
     /// fails), so a host using a blocking input stream can close or unblock `in` before the
@@ -301,6 +443,13 @@ struct StdioServerOptions {
     /// form elicitation, and `_meta["dev.afd/approval"]` carries its token back on single-command
     /// MCP 2026-07-28 calls, bound to the call's principal binding (M8).
     ApproverPredicate approver;
+    /// Optional opt-in resource subscription configuration (`spec/resource-subscriptions.md`,
+    /// RS1-RS5). Requires `resources` to be set (`StdioServer::create` fails otherwise, including
+    /// for skills-only servers). Off by default.
+    std::optional<ResourceSubscriptionConfig> resource_subscriptions;
+    /// Receives internal hook errors (such as exceptions thrown by `can_subscribe`,
+    /// `context_hook`, or audience predicates) without leaking details to the MCP caller.
+    std::function<void(std::string_view message)> on_error;
 };
 
 /// Sends a request (`{"method", "params"}`) to the client and returns its `result`, or
@@ -326,7 +475,10 @@ public:
     /// Handles one JSON-RPC message (one line) and returns the response line, or `std::nullopt`
     /// for a notification or a response. On a 2025 connection, `ask` (when given) carries
     /// elicitations to the client; without it the call is handled as for a client that cannot
-    /// elicit. `cancellation` becomes the call's `CommandContext::cancellation`.
+    /// elicit. `cancellation` becomes the call's `CommandContext::cancellation`. Resource
+    /// subscriptions (`subscriptions/listen`, `resources/subscribe`) require a live transport
+    /// (`StdioServer::serve`) to deliver updates and completion results; standalone calls without
+    /// `serve` answer `-32603`.
     std::optional<std::string> handle_message(std::string_view line,
                                               const ClientRequester& ask = {},
                                               const CancellationToken& cancellation = {});
@@ -337,6 +489,25 @@ public:
 
     /// The tools `tools/list` returns with no active context, by the server's strategy.
     [[nodiscard]] Json tools() const;
+
+    /// Publishes a resource update notification (`spec/resource-subscriptions.md`, RS4) to every
+    /// matching active subscriber on this server. Fails fast synchronously (returning an error
+    /// message and emitting nothing) if `uri` fails R2 validation, uses the `skill://` scheme
+    /// (ASCII case-insensitively), or `options.audience` carries an invalid descriptor or empty
+    /// predicate. A safe no-op (`std::nullopt`) when valid and no active subscriber matches.
+    /// Thread-safe: may be called from a command handler or another thread while `serve` runs.
+    [[nodiscard]] std::optional<std::string>
+    notify_resource_updated(std::string_view uri, const ResourceUpdateOptions& options = {});
+
+    /// Gracefully completes every open modern `subscriptions/listen` stream with
+    /// `SubscriptionsListenResult` (`resultType: "complete"`) while the transport is writable and
+    /// releases all active modern and legacy subscription slots immediately (RS2 orderly shutdown).
+    /// Thread-safe.
+    void close_subscriptions();
+
+    /// Number of currently occupied subscription slots (1 per open modern `subscriptions/listen`
+    /// stream plus 1 per distinct subscribed URI on legacy stdio). Thread-safe.
+    [[nodiscard]] std::size_t active_subscription_count() const;
 
 private:
     struct State;

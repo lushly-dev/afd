@@ -37,12 +37,21 @@ struct RpcOutcome {
     }
 };
 
+/// Returns the lowercase RFC 3986 scheme of `uri` if it starts with `<scheme>:`.
+[[nodiscard]] std::optional<std::string> uri_scheme_lower(std::string_view uri);
+
+/// Validates a URI for R2: absolute RFC 3986 URI with a valid scheme, no whitespace/control
+/// characters, legal RFC 3986 URI characters, valid UTF-8, and valid `%XX` escapes. Returns the
+/// lowercase scheme on success.
+[[nodiscard]] Expected<std::string> validate_resource_uri(std::string_view uri);
+
 /// Validated, immutable-catalog resource and skill service owned by `StdioServer::State`.
 class ResourceService {
 public:
     static Expected<ResourceService> create(std::optional<ResourceProvider> resources,
                                             std::optional<SkillCatalog> skills);
 
+    [[nodiscard]] bool has_provider() const noexcept { return has_provider_; }
     [[nodiscard]] bool has_resources() const noexcept { return has_resources_; }
     [[nodiscard]] bool has_skills() const noexcept { return has_skills_; }
     [[nodiscard]] bool has_directory_read() const noexcept { return directory_read_; }
@@ -69,6 +78,7 @@ private:
         Json resource_json;
     };
 
+    bool has_provider_ = false;
     bool has_resources_ = false;
     bool has_skills_ = false;
     bool directory_read_ = false;
