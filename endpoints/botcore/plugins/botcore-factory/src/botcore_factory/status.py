@@ -27,6 +27,7 @@ from botcore_factory.cells import (
 )
 from botcore_factory.events import open_events, view
 from botcore_factory.factory_order import Opening, unknown
+from botcore_factory.fixture_trunk import FixtureTrunk
 from botcore_factory.intake import (
     AssignmentSource,
     Backlog,
@@ -251,9 +252,18 @@ def lane_status(
     trunk_view: dict[str, Any] | None = None
     if world.trunk is not None:
         base_ref = f"refs/heads/{factory.config.base_branch}"
+        main_sha = world.trunk.tip(base_ref)
+        green_sha = world.trunk.green()
+        lag_commits = world.trunk.commits_between(green_sha, main_sha)
+        green_lag: dict[str, Any] = {"changes": len(lag_commits)}
+        if isinstance(world.trunk, FixtureTrunk):
+            lag_minutes = world.trunk.fixture_green_lag_minutes()
+            if lag_minutes is not None:
+                green_lag["minutes"] = lag_minutes
         trunk_view = {
-            "main": world.trunk.tip(base_ref),
-            "green": world.trunk.green(),
+            "main": main_sha,
+            "green": green_sha,
+            "greenLag": green_lag,
         }
     return {
         "runId": lane.get("runId"),

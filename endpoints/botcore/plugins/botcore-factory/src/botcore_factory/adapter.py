@@ -220,6 +220,14 @@ class FactoryConfig(BaseModel):
     validate_command: Argv | None = Field(
         default=None, alias="validate", description="The full validation of a branch"
     )
+    slow_step: Argv | None = Field(
+        default=None,
+        description=(
+            "Optional single-unit slow-tier command used when bisecting a failed full suite in "
+            "local trunk mode; '{unit}' is substituted with the failing unit name. Unset, "
+            "bisection re-runs validate"
+        ),
+    )
     revalidate_command: Argv | None = Field(
         default=None,
         alias="revalidate",
@@ -575,6 +583,7 @@ class FactoryConfig(BaseModel):
 
     @field_validator(
         "validate_command",
+        "slow_step",
         "revalidate_command",
         "units",
         "coverage",
@@ -597,6 +606,13 @@ class FactoryConfig(BaseModel):
     def _body_file_named(cls, value: list[str] | None) -> list[str] | None:
         if value is not None and not any("{body_file}" in part for part in value):
             raise ValueError("body_check must name {body_file}, the file that holds the body")
+        return value
+
+    @field_validator("slow_step")
+    @classmethod
+    def _slow_step_unit_named(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and not any("{unit}" in part for part in value):
+            raise ValueError("slow_step must name {unit}, the failing unit to re-run")
         return value
 
     @field_validator("prequeue")

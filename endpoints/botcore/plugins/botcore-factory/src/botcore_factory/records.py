@@ -176,6 +176,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 EJECT_CAUSES = (
     "conflict",
     "check-failed",
+    "slow-check-failed",
     "entry-invalid",
     "final-failed",
     "push-failed",
@@ -190,7 +191,14 @@ EJECT_CAUSES = (
 )
 #: Ejection causes that mean a check failed; a repair after one may not edit a gate.
 FAILING_CHECK_CAUSES = frozenset(
-    {"check-failed", "entry-invalid", "final-failed", "ci-failed", "coverage-failed"}
+    {
+        "check-failed",
+        "slow-check-failed",
+        "entry-invalid",
+        "final-failed",
+        "ci-failed",
+        "coverage-failed",
+    }
 )
 #: Kinds an attempt row counts, as the field it counts them in.
 _COUNTS = {

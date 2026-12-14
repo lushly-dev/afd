@@ -79,7 +79,11 @@ unless it left a `lane_wait`.
 ## Events
 
 `ejected` (`reason`: `conflict`, `check-failed` (Local Trunk: a unit check or tree check failed;
-carries `unit`, the failing line in `detail` and `logPath`), `entry-invalid`, `final-failed`,
+carries `unit`, the failing line in `detail` and `logPath`), `slow-check-failed` (Local Trunk:
+the slow tier's full suite failed twice, binary-searched every landing in the batch, landed an
+automatic revert ahead of changes in flight, kept the culprit's issue open and claimed, and
+returned the original with `unit`, `detail` and `logPath` under `slow/`; counted against the
+cell), `entry-invalid`, `final-failed`,
 `push-failed`, `pr-failed`,
 `pr-closed`, `ci-failed` (the required check failed on the pull request's head or, behind a
 merge queue, on the commit the queue built for it: `detail` names that commit, and a
@@ -718,13 +722,16 @@ and the local trunk keys: `landing` (`"github"` by default, or `"trunk"`), `trun
 printing `[{unit, paths, dependsOn}]`), `checks` (`[{name, run, timeout_seconds?}]` fast-tier
 unit checks with `{unit}` substitution, stored by `(check, digest)` in `results.sqlite3`, reused
 only within the same change in T1), `tree_checks` (`[{name, run}]` run on the exact candidate
-just before landing) and `tree_check_budget_seconds` (default 15s total wall-clock budget).
-Local Trunk commands: `lane_enqueue` returns `change` and affected `units[]` (capped at 20 with
+just before landing), `tree_check_budget_seconds` (default 15s total wall-clock budget) and
+optional `slow_step` (argument list with `{unit}` used to re-run only the failing unit's step
+during slow-tier culprit search, falling back to `validate`).
+Local Trunk commands: `lane_status` adds `trunk: {main, green, greenLag: {changes, minutes?}}`;
+`lane_enqueue` returns `change` and affected `units[]` (capped at 20 with
 `unitsTotal`), and refuses `CONFLICT` or `UNITS_FAILED`; `check_plan(worktree)` returns `{tip,
 mergeable, conflicts, units: [{unit, result: passed|failed|unknown}], reused, toRun}` (each list
 capped at 20 with `conflictsTotal`, `unitsTotal`, `reusedTotal`, `toRunTotal`) and refuses
 `NOT_CONFIGURED`, `NOT_FOUND`, `DIRTY_WORKTREE` or `UNITS_FAILED`; `change_get(change|branch|issue|
-commit|pr, include?, limit?)` reads one permanent change record (including `evidence[]` and
-`ejections[]`) from `changes.sqlite3`.
+commit|pr, include?, limit?)` reads one permanent change record (including `evidence[]`,
+`ejections[]`, `claim`, live issue `state`, `reverts` and `revertedBy`) from `changes.sqlite3`.
 Commands are argument lists, never shell strings.
 """

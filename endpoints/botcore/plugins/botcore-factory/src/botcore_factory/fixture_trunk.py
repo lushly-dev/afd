@@ -24,6 +24,18 @@ class FixtureCheckOutcome:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class FixtureSlowOutcome:
+    """Scripted slow-tier full-suite outcome for a Local Trunk scenario fixture."""
+
+    passed: bool
+    retry_passed: bool = False
+    unit: str | None = None
+    detail: str = ""
+    log_path: str | None = None
+    fails_from: str | None = None
+
+
 def _short_unit(unit: str) -> str:
     return unit.removeprefix("package:")
 
@@ -67,6 +79,31 @@ class FixtureTrunk:
     def green(self) -> str | None:
         val = self._trunk().get("green")
         return str(val) if isinstance(val, str) and val else None
+
+    def set_green(self, commit: str) -> None:
+        self._trunk()["green"] = commit
+        self.store.save()
+
+    def commits_between(self, base: str | None, tip: str) -> list[str]:
+        if base is not None and base == tip:
+            return []
+        raw_history = self._trunk().get("history")
+        history = (
+            [str(c) for c in raw_history if isinstance(c, str) and c]
+            if isinstance(raw_history, list)
+            else []
+        )
+        if base is None:
+            if tip in history:
+                return history[: history.index(tip) + 1]
+            return [tip] if tip else []
+        if base in history and tip in history:
+            i_base = history.index(base)
+            i_tip = history.index(tip)
+            if i_tip >= i_base:
+                return history[i_base + 1 : i_tip + 1]
+            return []
+        return [tip] if tip and tip != base else []
 
     def _conflicts(self, head: str, base: str, worktree: str | None) -> tuple[str, ...]:
         scripted = self._scripted("trunkMerge", head)
@@ -131,6 +168,39 @@ class FixtureTrunk:
         commit_sha = _sha(f"commit:{change}:{head}:{base}")
         return CandidateOutcome(True, commit=commit_sha, tree=tree_sha, base=base)
 
+    def build_revert_candidate(
+        self,
+        target_commit: str,
+        base: str,
+        *,
+        change: str,
+        reverts: str,
+        reason: str = "",
+    ) -> CandidateOutcome:
+        _ = reason
+        scripted = self._scripted("trunkRevert", target_commit) or self._scripted(
+            "trunkRevert", reverts
+        )
+        if scripted is not None:
+            if scripted.startswith("fail"):
+                raise WorldError(scripted.removeprefix("fail").lstrip(": ") or "revert failed")
+            if scripted.startswith("conflict"):
+                files = scripted.split(":", 1)[1] if ":" in scripted else ""
+                conflicts = tuple(dict.fromkeys(f.strip() for f in files.split(",") if f.strip()))
+                return CandidateOutcome(False, base=base, conflicts=conflicts or ("conflict",))
+            if scripted.startswith("refuse"):
+                return CandidateOutcome(
+                    False,
+                    base=base,
+                    refused=scripted.removeprefix("refuse").lstrip(": ") or "REVERT_REFUSED",
+                )
+        if len(base) == 40 and base.isdigit():
+            commit_sha = f"{int(base) + 1:040d}"
+        else:
+            commit_sha = _sha(f"revert:{change}:{target_commit}:{base}")
+        tree_sha = _sha(f"revert-tree:{change}:{target_commit}:{base}")
+        return CandidateOutcome(True, commit=commit_sha, tree=tree_sha, base=base)
+
     def compare_and_swap(self, ref: str, new_sha: str, old_sha: str) -> CasOutcome:
         _ = ref
         outcomes = self.store.data.get("outcomes")
@@ -152,7 +222,19 @@ class FixtureTrunk:
         current = self.tip()
         if current != old_sha:
             return CasOutcome(False, current=current)
-        self._trunk()["main"] = new_sha
+        trunk = self._trunk()
+        trunk["main"] = new_sha
+        history = trunk.get("history")
+        if not isinstance(history, list):
+            history = []
+            green = trunk.get("green")
+            if isinstance(green, str) and green:
+                history.append(green)
+            if old_sha and old_sha not in history:
+                history.append(old_sha)
+            trunk["history"] = history
+        if not history or history[-1] != new_sha:
+            history.append(new_sha)
         self.store.save()
         return CasOutcome(True, current=new_sha)
 
@@ -281,3 +363,42 @@ class FixtureTrunk:
                     detail = str(item.get("detail") or "")
                     return FixtureCheckOutcome(passed=passed, detail=detail)
         return FixtureCheckOutcome(passed=True, detail="")
+
+    def has_slow_runs(self) -> bool:
+        """Whether the fixture defines ``slowRuns`` for the slow tier."""
+        return isinstance(self.store.data.get("slowRuns"), list)
+
+    def fixture_slow_run(self, commit: str) -> FixtureSlowOutcome | None:
+        """Look up a scripted slow-tier run for ``commit`` in ``world.json["slowRuns"]``."""
+        runs = self.store.data.get("slowRuns")
+        if not isinstance(runs, list):
+            return None
+        for item in runs:
+            if isinstance(item, dict) and item.get("at") == commit:
+                passed = str(item.get("result", "passed")) == "passed"
+                retry_passed = str(item.get("retryResult") or "") == "passed"
+                unit_raw = item.get("unit")
+                log_raw = item.get("logPath")
+                fails_from_raw = item.get("failsFrom")
+                return FixtureSlowOutcome(
+                    passed=passed,
+                    retry_passed=retry_passed,
+                    unit=str(unit_raw) if isinstance(unit_raw, str) and unit_raw else None,
+                    detail=str(item.get("detail") or ""),
+                    log_path=str(log_raw) if isinstance(log_raw, str) and log_raw else None,
+                    fails_from=(
+                        str(fails_from_raw)
+                        if isinstance(fails_from_raw, str) and fails_from_raw
+                        else None
+                    ),
+                )
+        return None
+
+    def fixture_green_lag_minutes(self) -> int | float | None:
+        """Optional fixture-specified ``trunk.greenLagMinutes`` while lagging behind ``main``."""
+        if self.green() == self.tip():
+            return None
+        val = self._trunk().get("greenLagMinutes")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return val
+        return None

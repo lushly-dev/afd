@@ -124,8 +124,9 @@ One line for each job, in build order. The number is the scenario file's.
   real-git digest, base-declaration, tree-check and `botcore-factory` unit tests.
 
 - **Job 03, undo a landed change the full suite rejects.** The slow tier, the culprit search
-  and the revert. [#3850](https://github.com/lushly-dev/afd/issues/3850). Open; waits for
-  job 02.
+  and the revert. [#3850](https://github.com/lushly-dev/afd/issues/3850). Done in
+  [#5152](https://github.com/lushly-dev/afd/pull/5152): scenario 03 via `scenarios/run.mjs`,
+  real-git slow-tier bisect, priority-revert, retry-pass and fake-gateway settlement tests.
 
 - **Job 21, repair a red main by fixing forward.** Not filed.
 

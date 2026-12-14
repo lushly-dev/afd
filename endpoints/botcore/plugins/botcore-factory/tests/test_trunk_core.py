@@ -111,6 +111,7 @@ async def test_check_plan_and_lane_status_in_trunk_vs_github_mode(
     assert status.data["trunk"] == {
         "main": "0000000000000000000000000000000000000100",
         "green": "0000000000000000000000000000000000000100",
+        "greenLag": {"changes": 0},
     }
 
     cell_host = run.host("factory-cell")

@@ -75,7 +75,7 @@ class FixtureGitHub(FixtureWriters):
         return [
             _issue(issue)
             for issue in self.store.data.get("issues", [])
-            if issue.get("state", "OPEN") == "OPEN"
+            if str(issue.get("state", "OPEN")).upper() == "OPEN"
         ]
 
     def get_issue(self, number: int) -> Issue:
@@ -138,6 +138,8 @@ class FixtureGitHub(FixtureWriters):
             "createdAt": FixtureClock(self.store).stamp(),
         }
         comments.append(comment)
+        if "botcore-factory:release" in body and issue.get("claim") == "held":
+            issue["claim"] = "released"
         self.store.save()
         return Comment(comment["id"], body, "factory", comment["createdAt"])
 
@@ -603,6 +605,32 @@ class FixtureGitHub(FixtureWriters):
         )
         self.store.save()
         return next_num
+
+    def close_issue(
+        self,
+        number: int,
+        *,
+        commit: str,
+        change: str,
+        branch: str,
+        machine: str,
+        reason: str = "",
+    ) -> None:
+        _ = branch, machine
+        _fail(self.store, "closeIssue", str(number))
+        issue = self.store.issue_data(number)
+        issue["state"] = "closed"
+        detail = f" ({reason})" if reason else ""
+        comments = issue.setdefault("comments", [])
+        comments.append(
+            {
+                "id": f"{number}-{len(comments) + 1}",
+                "body": f"Closed by {change} at {commit}{detail}.",
+                "author": "factory",
+                "createdAt": FixtureClock(self.store).stamp(),
+            }
+        )
+        self.store.save()
 
     def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
         _fail(self.store, "revertPr", str(pr))

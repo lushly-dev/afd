@@ -15,13 +15,15 @@ from botcore_factory.changes import (
     MAX_LIST_LIMIT,
     TERMINAL_CHANGE_STATES,
 )
+from botcore_factory.claims import current_claim
+from botcore_factory.fixture_parts import FixtureGitHub
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
 from botcore_factory.trunk_units import (
     CandidateContext,
     UnitDeclarationError,
     plan_candidate_units,
 )
-from botcore_factory.world import WorldError
+from botcore_factory.world import IssueNotFound, WorldError
 
 #: Cap nested lists in command outputs (Local Trunk proposal: Lists inside a result are capped
 #: at 20 with a count of the rest).
@@ -150,6 +152,80 @@ def _bounded(items: Sequence[Any], limit: int) -> tuple[list[Any], int | None]:
     return seq, None
 
 
+def _enrich_issues(factory: Factory, raw_issues: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    github = factory.world.github
+    enriched: list[dict[str, Any]] = []
+    for item in raw_issues:
+        row = dict(item)
+        number = row.get("number")
+        if isinstance(number, int) and not isinstance(number, bool):
+            try:
+                issue = github.get_issue(number)
+            except (IssueNotFound, WorldError):
+                pass
+            else:
+                row["state"] = issue.state.lower()
+        enriched.append(row)
+    return enriched
+
+
+def _change_claim_state(factory: Factory, record: dict[str, Any]) -> str | None:
+    explicit = record.get("claim")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    raw_issues = record.get("issues") or []
+    if not raw_issues:
+        return None
+    github = factory.world.github
+    if isinstance(github, FixtureGitHub):
+        fixture_claims: list[str] = []
+        for item in raw_issues:
+            number = item.get("number")
+            if isinstance(number, int) and not isinstance(number, bool):
+                try:
+                    val = github.store.issue_data(number).get("claim")
+                except (IssueNotFound, WorldError):
+                    continue
+                if isinstance(val, str) and val:
+                    fixture_claims.append(val)
+        if fixture_claims:
+            return "held" if "held" in fixture_claims else fixture_claims[0]
+    branch = str(record.get("branch") or "")
+    now = factory.world.clock.now()
+    try:
+        listed = github.list_claims()
+    except WorldError:
+        listed = None
+    for item in raw_issues:
+        number = item.get("number")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        if listed is not None:
+            claim = listed.get(number)
+            if (
+                claim is not None
+                and (not branch or claim.branch == branch)
+                and not claim.expired(now)
+            ):
+                return "held"
+            continue
+        try:
+            comments = github.comments(number)
+        except (IssueNotFound, WorldError):
+            continue
+        found = current_claim(comments, now)
+        if found is not None and (not branch or found.branch == branch) and not found.expired(now):
+            return "held"
+    return None
+
+
+def _normalize_ejection_view(raw: dict[str, Any]) -> dict[str, Any]:
+    row = dict(raw)
+    if "logPath" not in row and isinstance(row.get("log"), str) and row["log"]:
+        row["logPath"] = row["log"]
+    return row
+
+
 def change_get(
     factory: Factory,
     *,
@@ -221,7 +297,8 @@ def change_get(
 
     record = matches[0]
     include_set = set(include or ())
-    ejections, ejections_total = _bounded(record.get("ejections") or [], size)
+    ejections_raw = [_normalize_ejection_view(item) for item in record.get("ejections") or []]
+    ejections, ejections_total = _bounded(ejections_raw, size)
     evidence, evidence_total = _bounded(record.get("evidence") or [], size)
     notes, notes_total = _bounded(record.get("notes") or [], size)
     holds, holds_total = _bounded(record.get("holds") or [], size)
@@ -232,7 +309,7 @@ def change_get(
         "change": record["change"],
         "branch": record["branch"],
         "title": record.get("title"),
-        "issues": list(record.get("issues") or []),
+        "issues": _enrich_issues(factory, record.get("issues") or []),
         "state": record["state"],
         "units": list(record.get("units") or []),
         "ejections": ejections,
@@ -241,6 +318,9 @@ def change_get(
         "holds": holds,
         "others": others,
     }
+    claim_state = _change_claim_state(factory, record)
+    if claim_state is not None:
+        result["claim"] = claim_state
     if record.get("landed") is not None:
         result["landed"] = dict(record["landed"])
     if record.get("findings") is not None:
