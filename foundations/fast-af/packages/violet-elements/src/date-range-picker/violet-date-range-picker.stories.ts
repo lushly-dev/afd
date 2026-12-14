@@ -128,14 +128,30 @@ export const State: Story = {
   play: async ({ canvasElement }) => {
     const picker = canvasElement.querySelector("violet-date-range-picker") as VioletDateRangePicker;
     const trigger = picker.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const panel = picker.shadowRoot?.querySelector(".panel") as HTMLElement;
     const calendar = picker.shadowRoot?.querySelector("violet-calendar");
     const day = (iso: string) =>
       calendar?.shadowRoot?.querySelector(`[data-date="${iso}"]`) as HTMLButtonElement;
-    await userEvent.click(trigger);
+    await person(picker, "open", () => userEvent.click(trigger));
     await waitFor(() => expect(picker.open).toBe(true));
     // A new start clears the end, so one emission holds both.
     await person(picker, "start", () => userEvent.click(day("2026-03-10")));
+    // Completing the range closes the calendar with reason selection.
     await person(picker, "end", () => userEvent.click(day("2026-03-12")));
+    await waitFor(() => expect(picker.open).toBe(false));
+    await person(picker, "open", () => userEvent.click(trigger));
+    await person(picker, "open", () => userEvent.keyboard("{Escape}"));
+    await script(picker, "open", true);
+    await claim(picker, "state:open", "shows-the-calendar", () => {
+      expect(panel.hidden).toBe(false);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+    });
+    await script(picker, "open", true);
+    await script(picker, "open", false);
+    await claim(picker, "state:open", "hides-the-calendar", () => {
+      expect(panel.hidden).toBe(true);
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    });
     await script(picker, "start", "2026-03-05");
     await claim(picker, "state:start", "shows-the-start", () =>
       expect(trigger).toHaveTextContent("Mar 5, 2026"),

@@ -256,26 +256,38 @@ export const State: Story = {
   play: async ({ canvasElement }) => {
     const combobox = canvasElement.querySelector("violet-combobox") as VioletCombobox;
     const input = combobox.shadowRoot?.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const panel = combobox.shadowRoot?.querySelector(".panel") as HTMLElement;
     const option = (value: string) =>
       [...combobox.querySelectorAll<HTMLElement & { value: string }>("violet-option")].find(
         (item) => item.value === value,
       ) as HTMLElement;
-    const choose = async (value: string) => {
-      await userEvent.click(input);
+    const pick = async (value: string) => {
+      await person(combobox, "open", () => userEvent.click(input));
       await waitFor(() => expect(combobox.open).toBe(true));
-      await userEvent.click(
-        option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement,
+      await person(combobox, "selectedOptionValue", () =>
+        userEvent.click(option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement),
       );
       await waitFor(() => expect(combobox.open).toBe(false));
     };
-    await person(combobox, "selectedOptionValue", () => choose("coop"));
-    await person(combobox, "selectedOptionValue", () => choose("coop"));
-    // Typing past the chosen label leaves no option chosen: both properties change.
+    await pick("coop");
+    await pick("coop");
+    // Typing past the chosen label leaves no option chosen and opens the list.
     await person(combobox, "selectedOptionValue", () => userEvent.type(input, "x"));
     // With nothing chosen, a keystroke changes only the text.
     await person(combobox, "value", () => userEvent.type(input, "y"));
-    // Escape clears the text no option matched, an edit of the text that it commits.
+    // Escape clears the text no option matched and closes the list.
     await person(combobox, "value", () => userEvent.keyboard("{Escape}"));
+    await script(combobox, "open", true);
+    await claim(combobox, "state:open", "shows-the-listbox", () => {
+      expect(panel.hidden).toBe(false);
+      expect(input).toHaveAttribute("aria-expanded", "true");
+    });
+    await script(combobox, "open", true);
+    await script(combobox, "open", false);
+    await claim(combobox, "state:open", "hides-the-listbox", () => {
+      expect(panel.hidden).toBe(true);
+      expect(input).toHaveAttribute("aria-expanded", "false");
+    });
     await script(combobox, "selectedOptionValue", "reserve");
     await claim(combobox, "state:selectedOptionValue", "shows-the-label", () =>
       expect(input.value).toBe("Greenhouse reserve"),

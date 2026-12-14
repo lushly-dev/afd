@@ -21,6 +21,14 @@
       "property": "value",
       "event": "input",
       "also": ["change"]
+    },
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "input", "keyboard", "selection", "light-dismiss"],
+      "personMethods": ["selectValue"]
     }
   ],
   "usage": [
@@ -44,8 +52,8 @@
     },
     {
       "id": "combobox.open",
-      "text": "Opens on click, typing, ArrowDown, Alt+ArrowDown or ArrowUp (not focus unless open-on-focus is set); Alt+ArrowUp closes it. open reflects state; show() opens and hide(true) closes and resets text to the chosen label, or empty.",
-      "members": ["open", "open-on-focus"]
+      "text": "Opens on click, typing, arrows, open or show() (focus only with open-on-focus); hide(true) closes and restores text. open-change fires { open }, with reason trigger, input, keyboard, selection or light-dismiss for a person.",
+      "members": ["open", "open-change", "open-on-focus"]
     },
     {
       "id": "combobox.layer",

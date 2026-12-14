@@ -108,7 +108,7 @@ describe('P7-A2: the allow-list is generated from Violet’s manifest (4.2)', ()
 
 	it('P7-A2: events are click and what each element’s manifest declares; live properties follow the declared attributes', () => {
 		expect(list.tags['violet-text-field']?.events).toEqual(['change', 'click', 'input']);
-		expect(list.tags['violet-select']?.events).toEqual(['change', 'click', 'input']);
+		expect(list.tags['violet-select']?.events).toEqual(['change', 'click', 'input', 'open-change']);
 		expect(list.tags['violet-checkbox']?.events).toEqual(['change', 'click', 'input']);
 		expect(list.tags['violet-option']?.events).toEqual(['click', 'request-select']);
 		expect(list.tags.div?.events).toEqual(['click']);

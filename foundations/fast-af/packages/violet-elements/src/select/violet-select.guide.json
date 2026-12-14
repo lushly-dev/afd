@@ -15,6 +15,14 @@
       "errorProperty": "displayErrorText",
       "disabledProperty": "effectiveDisabled",
       "requiredProperty": "required"
+    },
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "keyboard", "selection", "light-dismiss"],
+      "personMethods": ["selectValue"]
     }
   ],
   "implements": ["select"],
@@ -36,8 +44,8 @@
     },
     {
       "id": "select.open",
-      "text": "Opens on click, Enter, Space or arrows, from the open attribute, or with show(); closes on choice, Escape, an outside press or focus leaving. No event reports opening or closing.",
-      "members": ["open"]
+      "text": "Opens on click, Enter, Space, arrows, open or show(); closes on choice, Escape, outside press or blur. open-change fires { open }, with reason trigger, keyboard, selection or light-dismiss for a person and none for script.",
+      "members": ["open", "open-change"]
     },
     {
       "id": "select.layer",

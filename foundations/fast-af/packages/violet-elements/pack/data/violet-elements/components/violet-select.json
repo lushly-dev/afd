@@ -149,6 +149,11 @@
 				"basis": "declared",
 				"description": "Emitted when the chosen option changes.",
 				"name": "input"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
+				"name": "open-change"
 			}
 		],
 		"form": {
@@ -273,7 +278,7 @@
 		{
 			"basis": "authored",
 			"id": "select.open",
-			"text": "Opens on click, Enter, Space or arrows, from the open attribute, or with show(); closes on choice, Escape, an outside press or focus leaving. No event reports opening or closing."
+			"text": "Opens on click, Enter, Space, arrows, open or show(); closes on choice, Escape, outside press or blur. open-change fires { open }, with reason trigger, keyboard, selection or light-dismiss for a person and none for script."
 		},
 		{
 			"basis": "authored",

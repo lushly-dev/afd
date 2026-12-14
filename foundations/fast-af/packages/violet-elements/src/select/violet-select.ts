@@ -293,6 +293,7 @@ const template = html<VioletSelect>`
  * @slot - The options: violet-option and violet-option-group elements.
  * @fires input - Emitted when the chosen option changes.
  * @fires change - Emitted when the chosen option changes.
+ * @fires open-change - Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `"trigger"`, `"keyboard"`, `"selection"` or `"light-dismiss"`. A script's change has none.
  * @csspart field - Field wrapper.
  * @csspart label - Label text element.
  * @csspart control-shell - Wrapper around the trigger and the popup panel.
@@ -315,6 +316,7 @@ export class VioletSelect extends FASTElement {
   #syncingActive = false;
   #typeaheadBuffer = "";
   #typeaheadTimer = 0;
+  #cause: string | undefined = undefined;
 
   readonly #handleViewportChange = () => {
     if (this.open) {
@@ -331,7 +333,7 @@ export class VioletSelect extends FASTElement {
       return;
     }
 
-    this.hide();
+    this.#hide("light-dismiss");
   };
 
   readonly #handleFocusOut = (event: FocusEvent) => {
@@ -454,7 +456,7 @@ export class VioletSelect extends FASTElement {
     this.handleSlotChange();
     this.#defaultExplicitValue = this.#explicitValue;
     this.#syncFormState();
-    this.openChanged();
+    this.#applyOpenState(false);
   }
 
   public disconnectedCallback(): void {
@@ -463,6 +465,7 @@ export class VioletSelect extends FASTElement {
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
+    this.#cause = undefined;
     super.disconnectedCallback();
   }
 
@@ -584,7 +587,7 @@ export class VioletSelect extends FASTElement {
       return;
     }
 
-    this.open ? this.hide() : this.show();
+    this.open ? this.#hide("trigger") : this.#show("trigger");
   }
 
   public handleTriggerKeydown(event: KeyboardEvent): boolean {
@@ -599,18 +602,18 @@ export class VioletSelect extends FASTElement {
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
-        this.show();
+        this.#show("trigger");
         this.#moveActive(1);
         return false;
       case "ArrowUp":
         event.preventDefault();
-        this.show();
+        this.#show("trigger");
         this.#moveActive(-1);
         return false;
       case "Enter":
       case " ": {
         event.preventDefault();
-        this.show();
+        this.#show("trigger");
         return false;
       }
       default:
@@ -659,10 +662,11 @@ export class VioletSelect extends FASTElement {
       }
       case "Escape":
         event.preventDefault();
-        this.hide();
+        this.#hide("keyboard");
         this.#focusTrigger();
         return false;
       case "Tab":
+        this.#hide("keyboard");
         return true;
       default:
         if (event.key.length === 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -683,7 +687,7 @@ export class VioletSelect extends FASTElement {
       return true;
     }
 
-    this.hide();
+    this.#hide("light-dismiss");
     return true;
   }
 
@@ -719,6 +723,14 @@ export class VioletSelect extends FASTElement {
   }
 
   public openChanged(): void {
+    this.#applyOpenState(true);
+  }
+
+  #applyOpenState(changed: boolean): void {
+    if (!this.$fastController.isConnected) {
+      return;
+    }
+
     const shell = this.#controlShell;
     const panel = this.#panel;
     const trigger = this.#trigger;
@@ -738,22 +750,26 @@ export class VioletSelect extends FASTElement {
       trigger.tabIndex = this.open ? -1 : 0;
     }
 
-    if (!listbox) {
-      return;
+    if (listbox) {
+      listbox.tabIndex = this.open ? 0 : -1;
+
+      if (this.open) {
+        requestAnimationFrame(() => {
+          // Closed before this frame (a fast Escape, a scripted commit): leave focus on the trigger.
+          if (!this.open) {
+            return;
+          }
+          this.#positionPanel();
+          this.#listbox?.focus();
+          this.#scrollActiveIntoView();
+        });
+      }
     }
 
-    listbox.tabIndex = this.open ? 0 : -1;
-
-    if (this.open) {
-      requestAnimationFrame(() => {
-        // Closed before this frame (a fast Escape, a scripted commit): leave focus on the trigger.
-        if (!this.open) {
-          return;
-        }
-        this.#positionPanel();
-        this.#listbox?.focus();
-        this.#scrollActiveIntoView();
-      });
+    if (changed) {
+      const reason = this.#cause;
+      this.#cause = undefined;
+      this.$emit("open-change", reason ? { open: this.open, reason } : { open: this.open });
     }
   }
 
@@ -774,19 +790,35 @@ export class VioletSelect extends FASTElement {
   }
 
   public show(): void {
+    this.#show();
+  }
+
+  public hide(): void {
+    this.#hide();
+  }
+
+  #show(reason?: string): void {
     if (this.effectiveDisabled || this.open) {
       return;
     }
 
+    this.#cause = reason;
     this.open = true;
+    this.#cause = undefined;
     const enabled = getEnabledOptions(this.options);
     const selected =
       this.#selectedOption && enabled.includes(this.#selectedOption) ? this.#selectedOption : null;
     this.#applyActiveOption(selected ?? enabled[0] ?? null);
   }
 
-  public hide(): void {
+  #hide(reason?: string): void {
+    if (!this.open) {
+      return;
+    }
+
+    this.#cause = reason;
     this.open = false;
+    this.#cause = undefined;
   }
 
   public selectValue(nextValue: string): void {
@@ -806,7 +838,7 @@ export class VioletSelect extends FASTElement {
     this.#selectedOption = option;
     this.#explicitValue = option.value;
     this.#reflectValueAttribute(this.#explicitValue);
-    this.hide();
+    this.#hide("selection");
     this.#applyActiveOption(option);
     this.#syncFormState();
     Observable.notify(this, "value");

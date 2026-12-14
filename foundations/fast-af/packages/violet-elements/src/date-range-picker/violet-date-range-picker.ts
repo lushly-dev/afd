@@ -214,7 +214,7 @@ const template = html<VioletDateRangePicker>`
                 aria-labelledby="${(x) => x.labelledBy}"
                 aria-describedby="${(x) => x.describedBy || null}"
                 aria-invalid="${(x) => (!x.disabled && x.invalid ? "true" : "false")}"
-                @click="${(x) => x.toggleOpen()}"
+                @click="${(x) => x.handleTriggerClick()}"
                 @keydown="${(x, c) => x.handleTriggerKeydown(c.event as KeyboardEvent)}"
             >
                 <span class="${(x) => `segment${x.start ? "" : " placeholder"}`}">${(x) => x.startDisplay}</span>
@@ -264,7 +264,7 @@ const template = html<VioletDateRangePicker>`
  * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when a person's pick changes the partial or complete range. Detail: `{ start, end }`, an empty date as `""`.
  * @fires change - Emitted with `input`, with the same detail.
- * @fires open-change - Emitted when the calendar popup opens or closes.
+ * @fires open-change - Emitted when the calendar popup opens or closes. Detail: `{ open }`, with a person's `reason`: `"trigger"`, `"keyboard"`, `"selection"` or `"light-dismiss"`. A script's change has none.
  * @csspart error-message - Error message element shown while invalid.
  */
 export class VioletDateRangePicker extends FASTElement {
@@ -294,6 +294,7 @@ export class VioletDateRangePicker extends FASTElement {
   declare public size: VioletDateRangePickerSize;
 
   #stopDialogObserver: (() => void) | null = null;
+  #cause: string | undefined = undefined;
 
   readonly #handleViewportChange = () => {
     if (this.open && !this.panelElement?.hidden) {
@@ -310,7 +311,7 @@ export class VioletDateRangePicker extends FASTElement {
       return;
     }
 
-    this.hide();
+    this.#hide("light-dismiss");
   };
 
   public readonly triggerId: string;
@@ -356,6 +357,7 @@ export class VioletDateRangePicker extends FASTElement {
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
+    this.#cause = undefined;
     super.disconnectedCallback();
   }
 
@@ -453,26 +455,46 @@ export class VioletDateRangePicker extends FASTElement {
     }
 
     if (changed) {
-      this.$emit("open-change", { open: this.open });
+      const reason = this.#cause;
+      this.#cause = undefined;
+      this.$emit("open-change", reason ? { open: this.open, reason } : { open: this.open });
     }
+  }
+
+  public handleTriggerClick(): void {
+    this.open ? this.#hide("trigger") : this.#show("trigger");
   }
 
   public toggleOpen(): void {
-    if (this.disabled) {
-      return;
-    }
-
-    this.open ? this.hide() : this.show();
+    this.open ? this.#hide() : this.#show();
   }
 
   public show(): void {
-    if (!this.disabled) {
-      this.open = true;
-    }
+    this.#show();
   }
 
   public hide(): void {
+    this.#hide();
+  }
+
+  #show(reason?: string): void {
+    if (this.disabled || this.open) {
+      return;
+    }
+
+    this.#cause = reason;
+    this.open = true;
+    this.#cause = undefined;
+  }
+
+  #hide(reason?: string): void {
+    if (!this.open) {
+      return;
+    }
+
+    this.#cause = reason;
     this.open = false;
+    this.#cause = undefined;
   }
 
   public handleTriggerKeydown(event: KeyboardEvent): boolean {
@@ -482,13 +504,13 @@ export class VioletDateRangePicker extends FASTElement {
 
     if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      this.show();
+      this.#show("trigger");
       return false;
     }
 
     if (event.key === "Escape" && this.open) {
       event.preventDefault();
-      this.hide();
+      this.#hide("keyboard");
       return false;
     }
 
@@ -505,7 +527,7 @@ export class VioletDateRangePicker extends FASTElement {
     if (event.key === "Escape" && this.open) {
       event.preventDefault();
       event.stopPropagation();
-      this.hide();
+      this.#hide("keyboard");
       (this.shadowRoot?.getElementById(this.triggerId) as HTMLButtonElement | null)?.focus();
       return false;
     }
@@ -533,7 +555,7 @@ export class VioletDateRangePicker extends FASTElement {
     this.$emit("change", { start: this.start, end: this.end });
 
     if (this.start && this.end) {
-      this.hide();
+      this.#hide("selection");
       (this.shadowRoot?.getElementById(this.triggerId) as HTMLButtonElement | null)?.focus();
     }
   }

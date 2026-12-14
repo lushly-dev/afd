@@ -134,7 +134,7 @@ export const DEFAULT_KIT_ELEMENTS: readonly KitElementV1[] = Object.freeze([
 			'supporting-text',
 			'value',
 		],
-		['change', 'click', 'input'],
+		['change', 'click', 'input', 'open-change'],
 		['checkValidity', 'focus', 'hide', 'reportValidity', 'show']
 	),
 	entry(

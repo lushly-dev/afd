@@ -227,7 +227,7 @@
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when the calendar popup opens or closes.",
+				"description": "Emitted when the calendar popup opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
 				"name": "open-change"
 			}
 		],
@@ -308,7 +308,7 @@
 		{
 			"basis": "authored",
 			"id": "date-picker.open",
-			"text": "Open the calendar with show(), toggleOpen() or the open attribute; close it with hide(). open-change fires with detail.open on each change, and not when the element connects."
+			"text": "Open with show(), toggleOpen() or open; close with hide(). open-change fires { open }, with reason trigger, keyboard, selection or light-dismiss for a person and none for script; nothing fires on connect."
 		},
 		{
 			"basis": "authored",

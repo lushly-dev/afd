@@ -217,11 +217,25 @@ export const HexBlurWithoutEdit: Story = {
 export const State: Story = {
   args: { value: "#146ba0", density: "natural", disabled: false, required: false },
   play: async ({ canvasElement }) => {
-    const picker = await openPickerForReview(canvasElement);
+    const picker = canvasElement.querySelector("violet-color-picker") as VioletColorPicker;
+    const trigger = picker.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const panel = picker.shadowRoot?.querySelector(".panel") as HTMLElement;
     const preset = (color: string) =>
       picker.shadowRoot?.querySelector(`.preset-button[aria-label="Use ${color}"]`) as HTMLElement;
+    await person(picker, "open", () => userEvent.click(trigger));
     await person(picker, "value", () => userEvent.click(preset("#c42a1a")));
     await person(picker, "value", () => userEvent.click(preset("#c42a1a")));
+    await person(picker, "open", () => userEvent.keyboard("{Escape}"));
+    await script(picker, "open", true);
+    await claim(picker, "state:open", "shows-the-panel", async () => {
+      await waitFor(() => expect(panel.matches(":popover-open")).toBe(true));
+    });
+    await script(picker, "open", true);
+    await script(picker, "open", false);
+    await claim(picker, "state:open", "hides-the-panel", async () => {
+      await waitFor(() => expect(panel.matches(":popover-open")).toBe(false));
+      await Promise.allSettled(panel.getAnimations().map((animation) => animation.finished));
+    });
     await script(picker, "value", "#2c5e4b");
     await claim(picker, "state:value", "shows-the-color", () =>
       expect(picker.shadowRoot?.getElementById(picker.valueId)).toHaveTextContent("#2c5e4b"),

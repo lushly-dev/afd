@@ -256,7 +256,7 @@ const template = html<VioletDatePicker>`
                     aria-haspopup="dialog"
                     aria-expanded="${(x) => String(x.open)}"
                     aria-controls="${(x) => x.panelId}"
-                    @click="${(x) => x.toggleOpen()}"
+                    @click="${(x) => x.handleToggleClick()}"
                 >
                     <span class="icon" aria-hidden="true">
                         <violet-icon icon="system/calendar" decorative></violet-icon>
@@ -305,7 +305,7 @@ const template = html<VioletDatePicker>`
  * @attr {"compact" | "natural" | "comfortable"} size - Deprecated alias for `density`.
  * @fires input - Emitted when the date value changes while editing or selecting.
  * @fires change - Emitted when the date value is committed.
- * @fires open-change - Emitted when the calendar popup opens or closes.
+ * @fires open-change - Emitted when the calendar popup opens or closes. Detail: `{ open }`, with a person's `reason`: `"trigger"`, `"keyboard"`, `"selection"` or `"light-dismiss"`. A script's change has none.
  * @csspart error-message - Error message element shown while invalid.
  */
 export class VioletDatePicker extends FASTElement {
@@ -314,6 +314,7 @@ export class VioletDatePicker extends FASTElement {
   readonly #internals: ElementInternals;
   #defaultValue = "";
   #stopDialogObserver: (() => void) | null = null;
+  #cause: string | undefined = undefined;
 
   readonly #handleViewportChange = () => {
     if (this.open && !this.panelElement?.hidden) {
@@ -336,7 +337,7 @@ export class VioletDatePicker extends FASTElement {
     const inside = event.composedPath().includes(this);
     this.#pressedInside = inside;
     if (this.open && !this.panelElement?.hidden && !inside) {
-      this.hide();
+      this.#hide("light-dismiss");
     }
   };
 
@@ -433,6 +434,7 @@ export class VioletDatePicker extends FASTElement {
     this.ownerDocument.removeEventListener("pointercancel", this.#handleDocumentPressEnd, true);
     this.ownerDocument.removeEventListener("keydown", this.#handleDocumentPressEnd, true);
     this.#pressedInside = false;
+    this.#cause = undefined;
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
     super.disconnectedCallback();
@@ -571,7 +573,9 @@ export class VioletDatePicker extends FASTElement {
     }
 
     if (changed) {
-      this.$emit("open-change", { open: this.open });
+      const reason = this.#cause;
+      this.#cause = undefined;
+      this.$emit("open-change", reason ? { open: this.open, reason } : { open: this.open });
     }
   }
 
@@ -598,13 +602,13 @@ export class VioletDatePicker extends FASTElement {
 
     if (event.key === "ArrowDown" && event.altKey) {
       event.preventDefault();
-      this.show();
+      this.#show("trigger");
       return false;
     }
 
     if (event.key === "Escape" && this.open) {
       event.preventDefault();
-      this.hide();
+      this.#hide("keyboard");
       return false;
     }
 
@@ -621,7 +625,7 @@ export class VioletDatePicker extends FASTElement {
     if (event.key === "Escape" && this.open) {
       event.preventDefault();
       event.stopPropagation();
-      this.hide();
+      this.#hide("keyboard");
       this.inputElement?.focus();
       return false;
     }
@@ -646,7 +650,7 @@ export class VioletDatePicker extends FASTElement {
       next !== this &&
       !this.shadowRoot?.contains(next)
     ) {
-      this.hide();
+      this.#hide("light-dismiss");
     }
 
     // focusout cannot be cancelled; leave the event alone.
@@ -668,7 +672,7 @@ export class VioletDatePicker extends FASTElement {
 
     this.value = nextValue;
     this.#syncFormState();
-    this.hide();
+    this.#hide("selection");
     this.$emit("input", { value: this.value });
     this.$emit("change", { value: this.value });
     this.inputElement?.focus();
@@ -677,26 +681,46 @@ export class VioletDatePicker extends FASTElement {
   /** A pick of the chosen day changes nothing, so the calendar's `pick` closes the panel. */
   public handleCalendarPick(_event: Event): true {
     if (this.open) {
-      this.hide();
+      this.#hide("selection");
       this.inputElement?.focus();
     }
     return true;
   }
 
-  public show(): void {
-    if (this.effectiveDisabled) {
-      return;
-    }
+  public handleToggleClick(): void {
+    this.open ? this.#hide("trigger") : this.#show("trigger");
+  }
 
-    this.open = true;
+  public show(): void {
+    this.#show();
   }
 
   public hide(): void {
-    this.open = false;
+    this.#hide();
   }
 
   public toggleOpen(): void {
-    this.open ? this.hide() : this.show();
+    this.open ? this.#hide() : this.#show();
+  }
+
+  #show(reason?: string): void {
+    if (this.effectiveDisabled || this.open) {
+      return;
+    }
+
+    this.#cause = reason;
+    this.open = true;
+    this.#cause = undefined;
+  }
+
+  #hide(reason?: string): void {
+    if (!this.open) {
+      return;
+    }
+
+    this.#cause = reason;
+    this.open = false;
+    this.#cause = undefined;
   }
 
   public formStateRestoreCallback(state: File | string | FormData | null): void {

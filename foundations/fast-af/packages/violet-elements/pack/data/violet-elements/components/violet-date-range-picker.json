@@ -209,7 +209,7 @@
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when the calendar popup opens or closes.",
+				"description": "Emitted when the calendar popup opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
 				"name": "open-change"
 			}
 		],

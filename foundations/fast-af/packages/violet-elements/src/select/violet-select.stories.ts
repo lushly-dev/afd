@@ -331,20 +331,34 @@ export const State: Story = {
   play: async ({ canvasElement }) => {
     const select = canvasElement.querySelector("violet-select") as VioletSelect;
     const trigger = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const panel = select.shadowRoot?.querySelector(".panel") as HTMLElement;
     const option = (value: string) =>
       [...select.querySelectorAll<HTMLElement & { value: string }>("violet-option")].find(
         (item) => item.value === value,
       ) as HTMLElement;
-    const choose = async (value: string) => {
-      await userEvent.click(trigger);
+    const pick = async (value: string) => {
+      await person(select, "open", () => userEvent.click(trigger));
       await waitFor(() => expect(select.open).toBe(true));
-      await userEvent.click(
-        option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement,
+      await person(select, "value", () =>
+        userEvent.click(option(value).shadowRoot?.querySelector('[part="control"]') as HTMLElement),
       );
       await waitFor(() => expect(select.open).toBe(false));
     };
-    await person(select, "value", () => choose("transplant"));
-    await person(select, "value", () => choose("transplant"));
+    await pick("transplant");
+    await pick("transplant");
+    await person(select, "open", () => userEvent.click(trigger));
+    await person(select, "open", () => userEvent.keyboard("{Escape}"));
+    await script(select, "open", true);
+    await claim(select, "state:open", "shows-the-listbox", () => {
+      expect(panel.hidden).toBe(false);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+    });
+    await script(select, "open", true);
+    await script(select, "open", false);
+    await claim(select, "state:open", "hides-the-listbox", () => {
+      expect(panel.hidden).toBe(true);
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    });
     await script(select, "value", "broadcast");
     await claim(select, "state:value", "shows-the-option", () =>
       expect(trigger).toHaveTextContent("Broadcast sowing"),

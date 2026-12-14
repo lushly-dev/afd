@@ -163,6 +163,11 @@
 				"basis": "declared",
 				"description": "Emitted when a person types or chooses. Detail: `{ value }`, the text, for a keystroke that leaves the choice as it was; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen.",
 				"name": "input"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"`, `\"input\"`, `\"keyboard\"`, `\"selection\"` or `\"light-dismiss\"`. A script's change has none.",
+				"name": "open-change"
 			}
 		],
 		"form": {
@@ -266,7 +271,7 @@
 		{
 			"basis": "authored",
 			"id": "combobox.open",
-			"text": "Opens on click, typing, ArrowDown, Alt+ArrowDown or ArrowUp (not focus unless open-on-focus is set); Alt+ArrowUp closes it. open reflects state; show() opens and hide(true) closes and resets text to the chosen label, or empty."
+			"text": "Opens on click, typing, arrows, open or show() (focus only with open-on-focus); hide(true) closes and restores text. open-change fires { open }, with reason trigger, input, keyboard, selection or light-dismiss for a person."
 		},
 		{
 			"basis": "authored",

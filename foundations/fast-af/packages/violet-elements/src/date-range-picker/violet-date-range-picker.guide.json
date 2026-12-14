@@ -13,6 +13,13 @@
       "property": "end",
       "event": "change",
       "also": ["input"]
+    },
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "keyboard", "selection", "light-dismiss"]
     }
   ]
 }

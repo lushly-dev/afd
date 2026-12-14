@@ -731,5 +731,68 @@ describe("violet-select", () => {
       expect(select.value).toBe("transplant");
       expect(events).toEqual(["input", "change"]);
     });
+
+    it("announces open-change with a reason for person actions and echoes without one for script writes (#4978)", async () => {
+      const select = await renderSelect();
+      const trigger = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+      const heard: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      select.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        heard.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+
+      await userEvent.click(trigger);
+      await nextFrame();
+      select.handleListboxKeydown(new KeyboardEvent("keydown", { key: "Escape" }));
+      await nextFrame();
+
+      await userEvent.click(trigger);
+      await nextFrame();
+      select
+        .querySelector('violet-option[value="transplant"]')
+        ?.shadowRoot?.querySelector<HTMLElement>('[part="control"]')
+        ?.click();
+      await nextFrame();
+
+      await userEvent.click(trigger);
+      await nextFrame();
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      await nextFrame();
+
+      select.open = true;
+      select.open = true;
+      select.open = false;
+      select.show();
+      select.hide();
+      await nextFrame();
+
+      expect(heard).toEqual([
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "keyboard", hasReason: true },
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "selection", hasReason: true },
+        { open: true, reason: "trigger", hasReason: true },
+        { open: false, reason: "light-dismiss", hasReason: true },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+        { open: true, hasReason: false },
+        { open: false, hasReason: false },
+      ]);
+    });
+
+    it("closes on Tab from the listbox using reason keyboard (#4978)", async () => {
+      const select = await renderSelect();
+      const heard: Array<{ open: boolean; reason?: string }> = [];
+      select.addEventListener("open-change", (event) => {
+        heard.push((event as CustomEvent<{ open: boolean; reason?: string }>).detail);
+      });
+
+      select.show();
+      await nextFrame();
+      select.handleListboxKeydown(new KeyboardEvent("keydown", { key: "Tab" }));
+      await nextFrame();
+
+      expect(heard).toEqual([{ open: true }, { open: false, reason: "keyboard" }]);
+    });
   });
 });

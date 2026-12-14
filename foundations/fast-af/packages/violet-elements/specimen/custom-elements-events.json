@@ -100,6 +100,9 @@
             },
             {
               "name": "change"
+            },
+            {
+              "name": "open-change"
             }
           ]
         },
@@ -111,6 +114,9 @@
             },
             {
               "name": "change"
+            },
+            {
+              "name": "open-change"
             }
           ]
         },
@@ -466,6 +472,9 @@
             },
             {
               "name": "change"
+            },
+            {
+              "name": "open-change"
             }
           ]
         },
