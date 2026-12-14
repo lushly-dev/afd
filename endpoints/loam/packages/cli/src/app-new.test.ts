@@ -22,6 +22,8 @@ describe('loam app new', () => {
 		expect(files).toContain('src/app.ts');
 		expect(files).toContain('test/app.test.ts');
 		expect(files).toContain('vite.config.ts');
+		expect(files).toContain('vitest.config.ts');
+		expect(readFileSync(join(dir, 'vitest.config.ts'), 'utf8')).toContain('testTimeout: 30_000');
 		expect(existsSync(join(dir, 'tsconfig.json'))).toBe(true);
 		const toml = readFileSync(join(dir, 'loam-app.toml'), 'utf8');
 		expect(toml).toContain('manifest_version = 5');
@@ -189,8 +191,10 @@ describe('loam app new', () => {
 				'src/view.js',
 				'tests/affordance.json',
 				'test/app.test.ts',
+				'vitest.config.ts',
 			])
 		);
+		expect(readFileSync(join(dir, 'vitest.config.ts'), 'utf8')).toContain('testTimeout: 30_000');
 		const toml = readFileSync(join(dir, 'loam-app.toml'), 'utf8');
 		expect(toml).toContain('manifest_version = 5');
 		expect(toml).toContain('runtime = "worker"');

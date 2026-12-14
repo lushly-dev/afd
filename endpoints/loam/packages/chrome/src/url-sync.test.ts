@@ -34,6 +34,9 @@ afterEach(async () => {
 	expect(reported.splice(0)).toEqual([]);
 });
 
+/** Wait for an async state/URL side effect without fixed-sleep races under CPU load (#5192). */
+const waitFor = <T>(fn: () => T | Promise<T>) => vi.waitFor(fn, { timeout: 5_000, interval: 10 });
+
 const app = (
 	instance: string,
 	scopeLevels: AppSummary['scopeLevels'],
@@ -129,6 +132,7 @@ async function fixture(
 			return { success: true, data: {} };
 		},
 	};
+	const readState = vi.fn(async () => structuredClone(state));
 	const host: UrlHostV1 = {
 		kernel: kernel as unknown as LoamKernel,
 		base,
@@ -158,7 +162,7 @@ async function fixture(
 			// A mounted instance that lists a project, which only the kernel knows (N4).
 			app('work', ['project']),
 		],
-		readState: async () => structuredClone(state),
+		readState,
 		route: 'home',
 		...(options.urlBooted ? { urlBooted: true } : {}),
 	};
@@ -168,10 +172,10 @@ async function fixture(
 		calls.length = 0;
 		moves.length = 0;
 	}
-	const timers = () => new Promise((resolve) => setTimeout(resolve, 5));
+	const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 	/** What ran but the unjournaled reads. */
 	const commands = () => calls.filter(([name]) => !/^(scope|section)-get$/.test(name));
-	return { calls, commands, moves, host, kernel, sync, timers };
+	return { calls, commands, flush, host, kernel, moves, readState, sync };
 }
 
 const event = (extra: Partial<KernelEvent>): KernelEvent =>
@@ -185,26 +189,24 @@ const event = (extra: Partial<KernelEvent>): KernelEvent =>
 
 describe('P6-D3: the desktop on a custom scheme (#3863)', () => {
 	it('P6-D3: carries the shell route in document-relative #/... fragments on loam: (preserving index.html)', async () => {
-		const { moves, sync, timers, host } = await fixture(
-			'index.html',
-			{},
-			{ origin: 'loam://localhost' }
-		);
+		const { moves, sync, host } = await fixture('index.html', {}, { origin: 'loam://localhost' });
 		await host.kernel?.call('app-open', { instance: 'hello' });
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
-		await timers();
-		expect(moves).toEqual([['push', '#/acme/hello']]);
+		await waitFor(() => {
+			expect(moves).toEqual([['push', '#/acme/hello']]);
+		});
 		expect(host.ownerDocument.defaultView?.location.pathname).toBe('/index.html');
 		expect(host.route).toBe('home');
 
 		// Closing main returns to `#/` in-page rather than dropping the fragment (which would reload).
 		await host.kernel?.call('app-close');
 		sync.changed(event({ command: 'app-close', mainChanged: 'push' }));
-		await timers();
-		expect(moves).toEqual([
-			['push', '#/acme/hello'],
-			['push', '#/'],
-		]);
+		await waitFor(() => {
+			expect(moves).toEqual([
+				['push', '#/acme/hello'],
+				['push', '#/'],
+			]);
+		});
 		expect(host.ownerDocument.defaultView?.location.pathname).toBe('/index.html');
 		expect(host.route).toBe('home');
 
@@ -214,11 +216,13 @@ describe('P6-D3: the desktop on a custom scheme (#3863)', () => {
 			path: 'hello.general/greeting',
 		});
 		sync.changed(event({ command: 'section-open', mainChanged: 'push' }));
-		await timers();
-		expect(moves.at(-1)).toEqual(['push', '#/acme/~/settings/hello.general#greeting']);
+		await waitFor(() => {
+			expect(moves.at(-1)).toEqual(['push', '#/acme/~/settings/hello.general#greeting']);
+		});
 	});
 
 	it('P6-D3: handles hashchange links through createRouter on loam: when Navigation API is absent, preserving index.html and cleaning up on dispose', async () => {
+		sections.syncSection.mockClear();
 		const target = new EventTarget();
 		const location = {
 			origin: 'null',
@@ -231,6 +235,7 @@ describe('P6-D3: the desktop on a custom scheme (#3863)', () => {
 		};
 		const calls: Array<[string, unknown]> = [];
 		const replaced: string[] = [];
+		const routed: RouteV1[] = [];
 		let state: MainStateV1 = {
 			scope: {},
 			workspace: { id: 'acme' },
@@ -278,42 +283,52 @@ describe('P6-D3: the desktop on a custom scheme (#3863)', () => {
 			route: 'home',
 		};
 		const sync = createUrlSync(host);
-		onRoute = (route) => sync.navigated(route);
+		onRoute = (route) => {
+			routed.push(route);
+			return sync.navigated(route);
+		};
 		await sync.boot();
 		calls.length = 0;
 
 		// Clicking "All projects" changes location.hash and fires hashchange without reloading.
+		// Wait for both the command and the deferred `follow('replace')` (`syncSection`) so the
+		// next hashchange cannot race the settled URL check (#5192).
 		location.hash = '#/acme/~/projects';
 		target.dispatchEvent(new Event('hashchange'));
-		await new Promise((resolve) => setTimeout(resolve, 15));
-		expect(calls).toEqual([['section-open', { section: 'projects', path: '' }]]);
+		await waitFor(() => {
+			expect(calls).toEqual([['section-open', { section: 'projects', path: '' }]]);
+			expect(sections.syncSection).toHaveBeenCalledTimes(1);
+		});
 
-		// Non-route anchor hashchange is ignored.
+		// Non-route anchor hashchange is ignored synchronously by `onHash`.
 		location.hash = '#local-anchor';
 		target.dispatchEvent(new Event('hashchange'));
-		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(routed).toHaveLength(1);
 		expect(calls).toHaveLength(1);
 
-		// Clicking "Go to the start page" (`#/`) closes main in-page.
+		// Clicking "Go to the start page" (`#/`) closes main in-page without calling `replaceState`.
 		location.hash = '#/';
 		target.dispatchEvent(new Event('hashchange'));
-		await new Promise((resolve) => setTimeout(resolve, 15));
-		expect(calls.at(-1)).toEqual(['app-close', {}]);
+		await waitFor(() => {
+			expect(calls.at(-1)).toEqual(['app-close', {}]);
+			expect(sections.syncSection).toHaveBeenCalledTimes(2);
+		});
 		expect(replaced).toEqual([]);
 
 		// Disposing the router detaches the hashchange listener cleanly.
 		router.dispose();
+		const routedAfterDispose = routed.length;
 		const countAfterDispose = calls.length;
 		location.hash = '#/acme/~/projects';
 		target.dispatchEvent(new Event('hashchange'));
-		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(routed).toHaveLength(routedAfterDispose);
 		expect(calls).toHaveLength(countAfterDispose);
 	});
 });
 
 describe('P2-E8: a route runs journaled commands, only where the state differs', () => {
 	it('P2-E8: an app in a project: scope-set, then app-open, then app-route-set, and one replace', async () => {
-		const { commands, moves, host, sync, timers } = await fixture();
+		const { commands, moves, host, sync } = await fixture();
 		await sync.navigated({
 			kind: 'app',
 			workspace: 'acme',
@@ -327,8 +342,9 @@ describe('P2-E8: a route runs journaled commands, only where the state differs',
 			['app-route-set', { instance: 'hello', path: 'a b/c' }],
 		]);
 		expect(host.route).toBe('home');
-		await timers();
-		expect(moves).toEqual([['replace', `${BASE}acme/p/atlas/hello/a%20b/c`]]);
+		await waitFor(() => {
+			expect(moves).toEqual([['replace', `${BASE}acme/p/atlas/hello/a%20b/c`]]);
+		});
 	});
 
 	it("P2-D1: a document's deep link runs document-open, and a path deeper than a document's id names nothing", async () => {
@@ -406,7 +422,7 @@ describe('P2-E8: a route runs journaled commands, only where the state differs',
 	});
 
 	it('P2-E8: a slug the kernel refuses is "Nothing here", and nothing after it runs', async () => {
-		const { commands, host, moves, sync, timers } = await fixture();
+		const { commands, flush, host, moves, sync } = await fixture();
 		await sync.navigated({
 			kind: 'app',
 			workspace: 'acme',
@@ -416,14 +432,14 @@ describe('P2-E8: a route runs journaled commands, only where the state differs',
 		});
 		expect(commands()).toEqual([['scope-set', { project: 'vault', app: 'hello' }]]);
 		expect(host.route).toBe('not-found');
-		await timers();
+		await flush();
 		expect(moves).toEqual([]);
 	});
 
 	it('P2-E8: a navigation before the boot waits for it, and runs after its route', async () => {
-		const { commands, sync } = await fixture('', {}, { booted: false });
+		const { commands, flush, sync } = await fixture('', {}, { booted: false });
 		const early = sync.navigated({ kind: 'app', workspace: 'acme', instance: 'hello', rest: [] });
-		await new Promise((resolve) => setTimeout(resolve, 5));
+		await flush();
 		expect(commands()).toEqual([]);
 		await sync.boot();
 		await early;
@@ -446,7 +462,7 @@ describe('P2-E8: a route runs journaled commands, only where the state differs',
 
 describe('P2-E8: a command moves the URL', () => {
 	it('P2-E8: pushes or replaces as mainChanged says, and not while a route is being applied', async () => {
-		const { kernel, moves, sync, timers } = await fixture('acme/hello', { active: 'hello' });
+		const { kernel, moves, sync } = await fixture('acme/hello', { active: 'hello' });
 		const call = kernel.call;
 		// Each of the route's own commands reports as the kernel does, before its call returns.
 		kernel.call = async (name, input) => {
@@ -457,63 +473,77 @@ describe('P2-E8: a command moves the URL', () => {
 		await sync.navigated({ kind: 'project', workspace: 'acme', project: 'atlas' });
 		expect(moves).toEqual([]);
 		// Compared once at the end, and replaced, so a traverse never pushes between its commands.
-		await timers();
-		expect(moves).toEqual([['replace', `${BASE}acme/p/atlas`]]);
+		await waitFor(() => {
+			expect(moves).toEqual([['replace', `${BASE}acme/p/atlas`]]);
+		});
 		kernel.call = call;
 		moves.length = 0;
 		await call('app-open', { instance: 'hello' });
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
-		await timers();
+		await waitFor(() => {
+			expect(moves).toEqual([['push', `${BASE}acme/p/atlas/hello`]]);
+		});
 		await call('app-route-set', { instance: 'hello', path: 'x' });
 		// An app's own route replaces, as the kernel says for a port's call.
 		sync.changed(event({ command: 'app-route-set', caller: 'hello', mainChanged: 'replace' }));
-		await timers();
-		expect(moves).toEqual([
-			['push', `${BASE}acme/p/atlas/hello`],
-			['replace', `${BASE}acme/p/atlas/hello/x`],
-		]);
+		await waitFor(() => {
+			expect(moves).toEqual([
+				['push', `${BASE}acme/p/atlas/hello`],
+				['replace', `${BASE}acme/p/atlas/hello/x`],
+			]);
+		});
 	});
 
 	it('P2-E9: the projects section follows the state once main shows it, and not before', async () => {
 		sections.syncSection.mockClear();
-		const { kernel, sync, timers } = await fixture('acme/hello', { active: 'hello' });
+		const { flush, kernel, readState, sync } = await fixture('acme/hello', { active: 'hello' });
+		const reads = readState.mock.calls.length;
 		await kernel.call('app-open', { instance: 'hello' });
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
-		await timers();
+		await waitFor(() => {
+			expect(readState).toHaveBeenCalledTimes(reads + 1);
+		});
+		await flush();
 		expect(sections.syncSection).not.toHaveBeenCalled();
 		await kernel.call('section-open', { section: 'projects', path: '' });
 		sync.changed(event({ command: 'section-open', mainChanged: 'push' }));
-		await timers();
-		expect(sections.syncSection).toHaveBeenCalledTimes(1);
+		await waitFor(() => {
+			expect(sections.syncSection).toHaveBeenCalledTimes(1);
+		});
 		// Once shown, every later state is the section's to follow, so it can leave main.
 		await kernel.call('app-open', { instance: 'hello' });
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
-		await timers();
-		expect(sections.syncSection).toHaveBeenCalledTimes(2);
+		await waitFor(() => {
+			expect(sections.syncSection).toHaveBeenCalledTimes(2);
+		});
 	});
 
 	it('P2-E8: ignores a failure, and an event that changes neither scope nor main', async () => {
-		const { moves, sync, timers } = await fixture('', { active: 'hello' }, { booted: false });
+		const { flush, moves, sync } = await fixture('', { active: 'hello' }, { booted: false });
 		await sync.boot();
 		moves.length = 0;
 		sync.changed(event({ success: false, mainChanged: 'push' }));
 		sync.changed(event({ command: 'layout-set' }));
-		await timers();
+		await flush();
 		expect(moves).toEqual([]);
 	});
 
 	it("P2-E8: keeps the URL where it is for an app's path with a dot segment", async () => {
-		const { moves, sync, timers } = await fixture('acme/hello', {
+		const { flush, moves, readState, sync } = await fixture('acme/hello', {
 			active: 'hello',
 			path: 'a/../b',
 		});
+		const reads = readState.mock.calls.length;
 		sync.changed(event({ command: 'app-route-set', mainChanged: 'push' }));
-		await timers();
+		await waitFor(() => {
+			expect(readState).toHaveBeenCalledTimes(reads + 1);
+		});
+		await flush();
 		expect(moves).toEqual([]);
 	});
 
 	it('P2-E8: an app reopened from "Nothing here" brings main and the URL back to it', async () => {
-		const { host, moves, sync, timers } = await fixture(
+		const { host, moves, sync } = await fixture(
 			'acme/p/nowhere',
 			{ active: 'hello' },
 			{ booted: false, route: { kind: 'not-found' } }
@@ -523,14 +553,16 @@ describe('P2-E8: a command moves the URL', () => {
 		expect(moves).toEqual([]);
 		// `app-open` of the active app reports `mainChanged` though nothing in `loam.apps` changed.
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
-		await timers();
-		expect(moves).toEqual([['push', `${BASE}acme/hello`]]);
+		await waitFor(() => {
+			expect(moves).toEqual([['push', `${BASE}acme/hello`]]);
+		});
 		expect(host.route).toBe('home');
 		// Where the URL already names it, main shows it again.
 		host.route = 'not-found';
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
-		await timers();
-		expect(host.route).toBe('home');
+		await waitFor(() => {
+			expect(host.route).toBe('home');
+		});
 	});
 });
 
@@ -628,7 +660,7 @@ describe('P2-E8: a URL chunk loaded again after it failed', () => {
 	const inAtlas = { scope: { project: ATLAS.id }, project: ATLAS, pending: true, active: 'hello' };
 
 	it("P2-E8: journals stage A's choice once, then runs the navigation that loaded it, and no boot route", async () => {
-		const { commands, moves, sync, timers } = await fixture('acme/hello', inAtlas, {
+		const { commands, moves, sync } = await fixture('acme/hello', inAtlas, {
 			booted: false,
 			urlBooted: true,
 			route: { kind: 'app', workspace: 'acme', instance: 'hello', rest: [] },
@@ -644,20 +676,22 @@ describe('P2-E8: a URL chunk loaded again after it failed', () => {
 			['scope-set', { project: ATLAS.id }],
 			['app-route-set', { instance: 'hello', path: 'x' }],
 		]);
-		await timers();
-		expect(moves).toEqual([['replace', `${BASE}acme/p/atlas/hello/x`]]);
+		await waitFor(() => {
+			expect(moves).toEqual([['replace', `${BASE}acme/p/atlas/hello/x`]]);
+		});
 	});
 
 	it('P2-E8: journals nothing once the scope has moved, and an event then moves the URL', async () => {
-		const { commands, moves, sync, timers } = await fixture(
+		const { commands, moves, sync } = await fixture(
 			'acme/hello',
 			{ ...inAtlas, pending: false },
 			{ booted: false, urlBooted: true }
 		);
 		sync.changed(event({ command: 'scope-set', scopeChanged: {} as never, mainChanged: 'push' }));
-		await timers();
+		await waitFor(() => {
+			expect(moves).toEqual([['push', `${BASE}acme/p/atlas/hello`]]);
+		});
 		expect(commands()).toEqual([]);
-		expect(moves).toEqual([['push', `${BASE}acme/p/atlas/hello`]]);
 	});
 });
 
@@ -743,7 +777,7 @@ describe("P2-E8: an app the kernel will not open in the route's project (N4)", (
 
 describe('P2-E8: Navigation API promise rejections', () => {
 	it('silences AbortError when a later navigation supersedes an earlier one', async () => {
-		const { host, sync, timers } = await fixture('acme', {
+		const { flush, host, sync } = await fixture('acme', {
 			scope: { project: ATLAS.id },
 			project: ATLAS,
 			section: 'projects',
@@ -762,8 +796,10 @@ describe('P2-E8: Navigation API promise rejections', () => {
 			view.navigation.navigate = navigate;
 			await host.kernel?.call('scope-set', { project: BEACON.id });
 			sync.changed(event({ command: 'scope-set', scopeChanged: {} as never, mainChanged: 'push' }));
-			await timers();
-			expect(navigate).toHaveBeenCalledTimes(1);
+			await waitFor(() => {
+				expect(navigate).toHaveBeenCalledTimes(1);
+			});
+			await flush();
 			expect(unhandled).toEqual([]);
 			expect(reported).toEqual([]);
 		} finally {
@@ -772,7 +808,7 @@ describe('P2-E8: Navigation API promise rejections', () => {
 	});
 
 	it('reports non-AbortError navigation rejections once through reportError', async () => {
-		const { host, sync, timers } = await fixture('acme', {
+		const { host, sync } = await fixture('acme', {
 			scope: { project: ATLAS.id },
 			project: ATLAS,
 			section: 'projects',
@@ -792,10 +828,12 @@ describe('P2-E8: Navigation API promise rejections', () => {
 			view.navigation.navigate = navigate;
 			await host.kernel?.call('scope-set', { project: BEACON.id });
 			sync.changed(event({ command: 'scope-set', scopeChanged: {} as never, mainChanged: 'push' }));
-			await timers();
-			expect(navigate).toHaveBeenCalledTimes(1);
+			await waitFor(() => {
+				expect(navigate).toHaveBeenCalledTimes(1);
+				expect(reported).toEqual([failure]);
+			});
+			reported.length = 0;
 			expect(unhandled).toEqual([]);
-			expect(reported.splice(0)).toEqual([failure]);
 		} finally {
 			process.off('unhandledRejection', onUnhandled);
 		}
