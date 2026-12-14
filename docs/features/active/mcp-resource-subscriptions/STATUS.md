@@ -1,6 +1,6 @@
 # MCP resource subscriptions and change notifications: status
 
-Epic: [#3396](https://github.com/lushly-dev/afd/issues/3396) (tracking issue [#4861](https://github.com/lushly-dev/afd/issues/4861)). File new work for this area as a sub-issue under `#3396` (or the language parity follow-ups in Step 3).
+Epic: [#3396](https://github.com/lushly-dev/afd/issues/3396) (local mounts [#4861](https://github.com/lushly-dev/afd/issues/4861), hosted relay [#5068](https://github.com/lushly-dev/afd/issues/5068)). File new work for this area as a sub-issue under `#3396` (or the language parity follow-ups in Step 3).
 
 Read this before the [proposal](mcp-resource-subscriptions.proposal.md). It records what is done and what remains so an agent never has to scan the codebase to learn what is current.
 
@@ -13,15 +13,16 @@ Read this before the [proposal](mcp-resource-subscriptions.proposal.md). It reco
 
 ## Status block
 
-- **State:** active (approved 2026-12-12, decisions S1 to S5 accepted as recommended by the owner; proposal merged in [#5030](https://github.com/lushly-dev/afd/pull/5030) as `cd7c7ef`; Step 0 merged in [#5037](https://github.com/lushly-dev/afd/pull/5037) as `ac72a45`; Step 1 merged in [#5055](https://github.com/lushly-dev/afd/pull/5055) as `ced9c3f`). Step 2a (Loam local HTTP + desktop `mount-notified`, closes `#4861`) is in progress on `t3/loam-mount-notified-step2a`.
-- **Last verified:** 2026-12-13 on `t3/loam-mount-notified-step2a` branched from `origin/main` (`a34b937`).
+- **State:** active (approved 2026-12-12, decisions S1 to S5 accepted as recommended by the owner; proposal merged in [#5030](https://github.com/lushly-dev/afd/pull/5030) as `cd7c7ef`; Step 0 merged in [#5037](https://github.com/lushly-dev/afd/pull/5037) as `ac72a45`; Step 1 merged in [#5055](https://github.com/lushly-dev/afd/pull/5055) as `ced9c3f`).
+- **Last verified:** 2026-12-13 against `main` at `25fd7dd5` using the merged commit and GitHub issue state. The [session log](#session-log) records Step 2a’s tests.
 - **Done:**
   - Proposal reviewed (4 passes, 31 findings resolved), decisions S1 to S5 accepted by the owner, and merged in [#5030](https://github.com/lushly-dev/afd/pull/5030) (`cd7c7ef`).
   - Step 0 (`spec/`) reviewed (3 passes), merged in [#5037](https://github.com/lushly-dev/afd/pull/5037) (`ac72a45`, 49/49 CI checks green, verified by content).
   - Step 1 (TypeScript `packages/core` and `packages/server`) reviewed (2 passes), merged in [#5055](https://github.com/lushly-dev/afd/pull/5055) (`ced9c3f`, 111/111 CI checks green, verified by content 2026-12-12).
+  - Step 2a (Loam local HTTP and desktop HTTP/stdio) merged in [#5070](https://github.com/lushly-dev/afd/pull/5070) (`10751d00a`), completing [#4861](https://github.com/lushly-dev/afd/issues/4861).
   - Step 3 parity follow-up issues filed and triaged: Python [#5051](https://github.com/lushly-dev/afd/issues/5051), Rust [#5052](https://github.com/lushly-dev/afd/issues/5052), C++ [#5053](https://github.com/lushly-dev/afd/issues/5053).
   - Step 2b tracking issue filed and triaged under `#3396`: Loam hosted relay [#5068](https://github.com/lushly-dev/afd/issues/5068).
-- **Not done:** Step 2a (Loam local HTTP + desktop stdio/HTTP `mount-notified`, in progress; closes `#4861`), Step 2b (Loam hosted relay `#5068`), and Step 3 (Python `#5051`, Rust `#5052`, C++ `#5053`).
+- **Not done:** Step 2b (Loam hosted relay `#5068`) and Step 3 (Python `#5051`, Rust `#5052`, C++ `#5053`).
 
 ## Implementation plan
 
@@ -29,8 +30,8 @@ Read this before the [proposal](mcp-resource-subscriptions.proposal.md). It reco
 | --- | --- | --- | --- |
 | 0. `spec/` | Done | Merged in [#5037](https://github.com/lushly-dev/afd/pull/5037) (`ac72a45`, 49/49 CI checks green, verified by content 2026-12-12): [`spec/resource-subscriptions.md`](../../../../spec/resource-subscriptions.md) (RS1–RS6), [`spec/vectors/resource-subscriptions.json`](../../../../spec/vectors/resource-subscriptions.json), amendments to `spec/mcp-resources.md`, `spec/context-fields.md`, `spec/authorization.md`, `spec/tool-strategies.md`, `spec/registry.json`, `spec/capabilities/*`, `scripts/check-vector-drift.mjs`, and `afd-spec` changeset. | Complete |
 | 1. TypeScript (`packages/server`) | Done | Merged in [#5055](https://github.com/lushly-dev/afd/pull/5055) (`ced9c3f`, 111/111 CI checks green, verified by content 2026-12-12): `resource-subscriptions: "1.0"` in `packages/core` and `packages/server`, 132 tests (`resource-subscriptions-vectors.test.ts` and `resource-subscriptions.test.ts`), `spec/capabilities/typescript.json` synced. | Complete |
-| 2a. Loam local HTTP + desktop (`endpoints/loam`) | In progress | `loam-kernel` (`mounted-subscriptions.ts`, `shell-open.ts`, `mounted.ts`, `plain-mcp.ts`), `loam-chrome` (`view-host.ts`), `loam-web` (`mount.ts`, `mount-desktop.ts`, `ports.ts`), `loam-desktop` (`mounts.rs`, `mounts_subscriptions.rs`, `mounts_owner.rs`, `mounts_proof.rs`, zero new IPC commands), unit tests (`mounted-subscriptions.test.ts`, `mounted-view-calls.test.ts`, `mount.test.ts`, `mount-desktop.test.ts`, Rust `subscription_tests`), Chromium E2E (`mounted-view.test.ts`), phase 5 §9.3 & T32 amendment. Closes `#4861`. | Independent review, local gates, PR and merge queue |
-| 2b. Loam hosted relay (`endpoints/loam/packages/host`) | Open | Tracked in [#5068](https://github.com/lushly-dev/afd/issues/5068) under `#3396` (Decision S4). Allowlist `subscriptions/listen` on `views = true` mounts with per-person/per-scope URI authorization, per-session stream caps, and token-expiry teardown. | Step 2a merged |
+| 2a. Loam local HTTP + desktop (`endpoints/loam`) | Done | Merged in [#5070](https://github.com/lushly-dev/afd/pull/5070). `loam-kernel` (`mounted-subscriptions.ts`, `shell-open.ts`, `mounted.ts`, `plain-mcp.ts`), `loam-chrome` (`view-host.ts`), `loam-web` (`mount.ts`, `mount-desktop.ts`, `ports.ts`), `loam-desktop` (`mounts.rs`, `mounts_subscriptions.rs`, `mounts_owner.rs`, `mounts_proof.rs`, zero new IPC commands), unit tests (`mounted-subscriptions.test.ts`, `mounted-view-calls.test.ts`, `mount.test.ts`, `mount-desktop.test.ts`, Rust `subscription_tests`), Chromium E2E (`mounted-view.test.ts`), phase 5 §9.3 & T32 amendment. Closed [#4861](https://github.com/lushly-dev/afd/issues/4861). | Complete |
+| 2b. Loam hosted relay (`endpoints/loam/packages/host`) | Open | Tracked in [#5068](https://github.com/lushly-dev/afd/issues/5068) under `#3396` (Decision S4). Allowlist `subscriptions/listen` on `views = true` mounts with per-person/per-scope URI authorization, per-session stream caps, and token-expiry teardown. | Step 2a cleared in [#5070](https://github.com/lushly-dev/afd/pull/5070). Implement the hosted relay in [#5068](https://github.com/lushly-dev/afd/issues/5068). |
 | 3. Language parity (Python, Rust, C++) | Open | Standalone follow-up issues filed 2026-12-12: Python [#5051](https://github.com/lushly-dev/afd/issues/5051), Rust [#5052](https://github.com/lushly-dev/afd/issues/5052), C++ [#5053](https://github.com/lushly-dev/afd/issues/5053). | Independent implementation per language |
 
 ## Open questions

@@ -12,13 +12,13 @@ Its name is Mail, Loam Mail in full. Where an identifier has to be unique it is 
 ## Status
 
 - **State:** active. The owner answered [section 11](#11-for-the-owner) on 2026-11-10 and said to
-  go on. Phase 0's decision, the engine specification and steps B1 to B5 and B7's iCloud half are
-  done, and phase C is under way on iCloud ([STATUS.md](STATUS.md)). Written 2026-11-10 against `main` at `880a18c4`, from a design
+  go on. The [step records](STATUS.md#steps) cover the original milestone
+  ([#1547](https://github.com/lushly-dev/afd/issues/1547)) and follow-up work ([#3473](https://github.com/lushly-dev/afd/issues/3473)).
+  Written 2026-11-10 against `main` at `880a18c4`, from a design
   discussion with the owner that day. The first version merged as
   [#969](https://github.com/lushly-dev/afd/pull/969); this one revises it the same day on the
   owner's direction ([Revision](#revision-of-2026-11-10)). The engine specification was subsequently
-  approved in #995; Gmail (B0, B6 and B7's Gmail half, deferred by the owner on 2026-11-14), the later engine phases and the Loam app remain.
-  [STATUS.md](STATUS.md) tracks progress.
+  approved in #995. The original 2026-11-14 Gmail deferral was lifted in stages, as recorded in [Mail status](STATUS.md#steps).
 - **Verified:** the facts in [What exists today](#2-what-exists-today) about this repository were
   read on `main` at `880a18c4`, in the documents and files each row names. No Rust or TypeScript
   was built or run. The facts about other projects were read on 2026-11-10 from their public

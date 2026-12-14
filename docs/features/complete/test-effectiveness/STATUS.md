@@ -53,7 +53,8 @@ the decisions taken since.
 - Moved to `docs/features/complete/test-effectiveness/` as a partially complete archive when closing epic [#1387](https://github.com/lushly-dev/afd/issues/1387); new work for this area (including `scripts/triage-gate-decisions.mjs`) files under Software Factory ([#1549](https://github.com/lushly-dev/afd/issues/1549)).
 - **Phase 3 is not finished:** its blind re-read of every fifth failure-to-pass pair on the rebuilt record is still owed and tracked in [#4933](https://github.com/lushly-dev/afd/issues/4933) under [#1549](https://github.com/lushly-dev/afd/issues/1549).
 - **Gate-outcome Health measures producer dropped (not planned):** step 14 of #1387 noted that a producer could write `gate-outcome` figures as a Health measures file once step 8's dated history existed. Recorded as dropped on 2026-12-11: `.github/workflows/health-history.yml` runs on GitHub Actions, which cannot read the local/Drive-synced `gate-outcome` record, and Phase 5's `gate-outcome-report --compare-ending-days-ago` already covers period-over-period comparison. Can be reopened if someone later needs a dated gate-outcome trend on the Health dashboard.
-- **Open follow-ups under [#1549](https://github.com/lushly-dev/afd/issues/1549):** [#4933](https://github.com/lushly-dev/afd/issues/4933) (Phase 3 blind re-read), [#4952](https://github.com/lushly-dev/afd/issues/4952) (raising `botcore-factory`'s `lushly-botcore` floor to the lowest published release supplying every imported name; see also [#2607](https://github.com/lushly-dev/afd/issues/2607) for its `afd>=0.9.0` floor), and [#4953](https://github.com/lushly-dev/afd/issues/4953) (step 7's one-month cognitive complexity trend review on 2026-12-23).
+- **Open follow-ups under [#1549](https://github.com/lushly-dev/afd/issues/1549)** include [#4933](https://github.com/lushly-dev/afd/issues/4933) (Phase 3 blind re-read) and [#4953](https://github.com/lushly-dev/afd/issues/4953) (the 2026-12-23 cognitive complexity review).
+- **Dependency floors.** [#4965](https://github.com/lushly-dev/afd/pull/4965) raised both the `lushly-botcore` and `afd` floors for `botcore-factory` ([#4952](https://github.com/lushly-dev/afd/issues/4952) and [#2607](https://github.com/lushly-dev/afd/issues/2607)).
 
 ### 2026-12-11: the collectors on 0.24.0 and the 7-day rebuild counts
 
@@ -719,11 +720,8 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   floor to it (the maintainer's): released in 0.15.0 (tag `botcore-v0.15.0`; the code first
   shipped in 0.14.0, so that is the lowest floor that carries it) and, as of 2026-11-30, installed
   on Hero, random, the MacBook Air, shadow-1 and shadow-3; Ghostwheel and shadow-2 are not yet
-  verified. Raising botcore-factory's Botcore floor to the lowest published release supplying every
-  imported name is tracked in [#4952](https://github.com/lushly-dev/afd/issues/4952) under
-  [#1549](https://github.com/lushly-dev/afd/issues/1549) (see also
-  [#2607](https://github.com/lushly-dev/afd/issues/2607), which covers the `afd>=0.9.0` floor in
-  the same file).
+  verified. The later dependency floor changes merged in [#4965](https://github.com/lushly-dev/afd/pull/4965)
+  ([#4952](https://github.com/lushly-dev/afd/issues/4952) and [#2607](https://github.com/lushly-dev/afd/issues/2607)).
 
 - Three `prove` results that were wrong (#3539, #3665, #3696): merged.
   - A command whose runner ran no test is `failed-otherwise`, not a catch, whatever its exit

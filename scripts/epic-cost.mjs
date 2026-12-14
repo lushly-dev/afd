@@ -3,7 +3,7 @@
  * What an epic cost, by language, and the parity gap count (#3133, decision S4 of the
  * implementation-strategy record).
  *
- * Counts the way `docs/features/active/implementation-strategy/proposal.md` does, so a closed
+ * Counts the way `docs/features/complete/implementation-strategy/proposal.md` does, so a closed
  * epic's figures compare with the three features measured there:
  *
  * - Each pull request is one squash commit on `main`; lines are `git show --numstat` insertions.

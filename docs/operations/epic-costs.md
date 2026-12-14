@@ -1,7 +1,7 @@
 # Epic cost ledger
 
 What each closed cross-language epic cost, by language, and the parity gap count when it closed.
-Decision S4 of the [implementation-strategy record](../features/active/implementation-strategy/proposal.md#the-owners-decisions)
+Decision S4 of the [implementation-strategy record](../features/complete/implementation-strategy/proposal.md#the-owners-decisions)
 ([#3133](https://github.com/lushly-dev/afd/issues/3133)): the next review of how AFD implements its
 contract reads its figures here instead of pulling them out of git by hand.
 
@@ -34,7 +34,7 @@ share of the total.
 
 | Epic | Pull requests | Last merge | Spec and vectors | TypeScript | Rust | Python | C++ | Docs and other | Total | Tests | Harnesses | Elapsed | Gaps after |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Apps exposure](../features/active/apps-exposure/STATUS.md) | #1591, #2348 | 2026-11-23 | 1,138 | 608 | 329 | 995 | 817 | 311 | 4,198 | 65% | 1,646 (39%) | 4 days 18 hours 46 minutes | 54 |
+| [Apps exposure](../features/complete/apps-exposure/STATUS.md) | #1591, #2348 | 2026-11-23 | 1,138 | 608 | 329 | 995 | 817 | 311 | 4,198 | 65% | 1,646 (39%) | 4 days 18 hours 46 minutes | 54 |
 | [Journal seams](../features/complete/journal-seams/STATUS.md) ([#2677](https://github.com/lushly-dev/afd/issues/2677)) | #2796, #2846, #2865, #2937, #2989, #3012 | 2026-11-28 | 950 | 1,327 | 1,954 | 1,822 | 1,852 | 85 | 7,990 | 73% | 4,411 (55%) | 1 day 5 hours 47 minutes | 46 |
 | [Idempotency keys](../features/complete/idempotency-keys/STATUS.md) ([#2672](https://github.com/lushly-dev/afd/issues/2672)) | #2803, #2864, #3051, #3058, #3060, #3101, #3274 | 2026-11-29 | 2,846 | 4,060 | 3,767 | 4,516 | 3,321 | 290 | 18,800 | 51% | 4,858 (26%) | 2 days 13 hours 27 minutes | 30 |
 
@@ -53,7 +53,7 @@ Notes:
 ## Gap count over time
 
 Rerun with `node scripts/epic-cost.mjs --gaps <commit>`. The rows before 2026-11-28 are from the
-record's [gap count](../features/active/implementation-strategy/proposal.md#the-gap-count).
+record's [gap count](../features/complete/implementation-strategy/proposal.md#the-gap-count).
 
 | Date | Commit | Planned | Partial | No | Total |
 | --- | --- | --- | --- | --- | --- |

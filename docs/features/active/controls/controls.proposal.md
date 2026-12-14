@@ -14,17 +14,15 @@ happens before one is called: the draft a person and an agent fill in together.
   [STATUS.md](STATUS.md) tracks progress, and [spec.md](spec.md) is phase A's specification.
 - **Verified:** the claims in [What exists today](#2-what-exists-today) that carry no mark were
   read first-hand on 2026-11-24 at `8347a597`.
-- **Not verified:**
-  - The unbuilt phases of [Design direction](#4-design-direction) (phases B–D: the binder, the
-    component state contract and the application measure; phase A's registry and commands are
-    built and tested, see [STATUS.md](STATUS.md)).
+- **Original verification limits (2026-11-24):**
   - The lines marked *surveyed* in section 2. Three reader agents read them the same day and
     cited each line; a sample was then checked first-hand, and the sample is what carries no
     mark.
-  - That an agent with these commands fills a real form well. No model has used them.
-- **Next:** phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)), queued under epic
-  [#3741](https://github.com/lushly-dev/afd/issues/3741) after phase A
-  ([#2487](https://github.com/lushly-dev/afd/issues/2487)) merged in #2529 to [spec.md](spec.md).
+  - At proposal time no model had used the commands on a real form.
+- **Implementation:** [the phase records](STATUS.md#steps) include the binder, component
+  state contract and [application measure](measure.md). Track breaking changes to `violet-elements` under
+  [#5130](https://github.com/lushly-dev/afd/issues/5130) and other Controls follow-ups under
+  [#3741](https://github.com/lushly-dev/afd/issues/3741).
 
 | Field | Value |
 | --- | --- |

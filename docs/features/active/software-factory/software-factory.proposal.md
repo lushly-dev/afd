@@ -1,6 +1,6 @@
 # Software Factory: the merge lane as a botcore plugin
 
-**Status:** Active since 2026-11-14, with Phase 1 in progress ([STATUS.md](STATUS.md)). Proposed 2026-11-12; revised the same day after three independent readers
+**Status:** Active since 2026-11-14. See [phase status and exit criteria](STATUS.md#phases). Proposed 2026-11-12; revised the same day after three independent readers
 walked the jobs. Revised 2026-11-13: [the improvement loop](#the-improvement-loop) added, and
 Phase 0 done. **Author:** Claude Code session with Jason.
 **GitHub side (2026-11-14):** the [Factory Gateway](../../active/factory-gateway/factory-gateway.proposal.md)

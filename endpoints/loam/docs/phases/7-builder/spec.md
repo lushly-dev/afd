@@ -1,6 +1,6 @@
 # Phase 7 specification: the builder
 
-Epic: [#4314](https://github.com/lushly-dev/afd/issues/4314). File new work for this area as its sub-issue.
+Epic: [#4314](https://github.com/lushly-dev/afd/issues/4314) (closed). File follow-ups outside an active phase under [#3396](https://github.com/lushly-dev/afd/issues/3396). See the [Loam status](../../STATUS.md) for current phase epics.
 
 | Field | Value |
 | --- | --- |

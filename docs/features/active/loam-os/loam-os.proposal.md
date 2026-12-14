@@ -128,7 +128,7 @@ AFD reaches the system in stages, and the stages are the milestones:
    to the system.
 3. **Between apps (M3 on).** Every capability on the system is a plugin or an app on that
    registry, and one app calls another through it under a grant, as AFD's
-   [apps exposure](../../active/apps-exposure/apps-exposure.proposal.md) defines. Umbel's
+   [apps exposure](../../complete/apps-exposure/apps-exposure.proposal.md) defines. Umbel's
    knowledge and memory, and GitHub through the gateway, are the first apps.
 4. **For a person (M4).** A person sees, stops and approves through the same commands.
 5. **Under the host (M5).** The host is the system layer of an image that boots by itself, and
@@ -750,7 +750,7 @@ Its specification is written when M1 exits.
 
 ### M4: a person's surface
 
-AFD's [approver client](../../active/approver-client/approver-client.proposal.md) and Loam's
+AFD's [approver client](../../complete/approver-client/approver-client.proposal.md) and Loam's
 inbox are the pieces, under Loam's rule that only a human gesture confirms. The contract has a
 gap to close first: a command that needs approval cannot be a long-running task. Draft jobs:
 

@@ -1,5 +1,7 @@
 # Formal verification and stateful property checking
 
+Epic: [#1549](https://github.com/lushly-dev/afd/issues/1549). The approved pilot covers the factory’s claim rules.
+
 **State** Active for the approved claims pilot. The implementation merged on 2026-11-24 as [#2422](https://github.com/lushly-dev/afd/pull/2422). The triage job belongs to the [Software Factory](../software-factory/STATUS.md). Later verification methods remain proposals.
 
 ## How to keep this file

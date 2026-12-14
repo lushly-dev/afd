@@ -7,7 +7,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active. Proposed and implemented together on 2026-11-18 for Loam's phase 5, step 0b: the spec, TypeScript and Rust. Python and C++ parity is [#1513](https://github.com/lushly-dev/afd/issues/1513). Progress in [STATUS.md](./STATUS.md) |
+| Status | Shipped in Loam phase 5, step 0b. Python and C++ parity ([#1513](https://github.com/lushly-dev/afd/issues/1513)) merged in [#2348](https://github.com/lushly-dev/afd/pull/2348). See [STATUS.md](./STATUS.md) for the four-language implementation and Loam integration. |
 | Author | The owner (drafted with Claude) |
 | Origin | [#884](https://github.com/lushly-dev/afd/issues/884); Loam's decision D30 (2026-10-31), annotated by D65 and D152; Loam's [phase 5 specification](../../../../endpoints/loam/docs/phases/5-copilot/spec.md), sections 7.5, 9 and 13 |
 | Spec | [`spec/command-metadata.md`](../../../../spec/command-metadata.md): the `expose` row and [App-to-app calls](../../../../spec/app-calls.md); [`spec/error-codes.md`](../../../../spec/error-codes.md) (`CALL_NOT_GRANTED`); [`spec/plugin-manifest.md`](../../../../spec/plugin-manifest.md) and [`spec/plugin-manifest.core.v2.json`](../../../../spec/plugin-manifest.core.v2.json) |

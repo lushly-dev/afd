@@ -1,6 +1,6 @@
 # Plan: Umbel's first hosted install
 
-Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for this outcome as its sub-issue.
+Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622) (closed). See the [Umbel status](STATUS.md) for current phase epics. File work outside a phase under [#4913](https://github.com/lushly-dev/afd/issues/4913).
 
 | Field | Value |
 | --- | --- |

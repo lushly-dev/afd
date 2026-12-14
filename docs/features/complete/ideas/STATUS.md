@@ -1,6 +1,6 @@
 # Ideas: status
 
-Epic: [#1548](https://github.com/lushly-dev/afd/issues/1548) (closed 2026-11-22 as Ideas v1 complete; archived under `docs/features/complete/ideas/`). File new Umbel host or plugin work under Umbel epic [#1546](https://github.com/lushly-dev/afd/issues/1546).
+Epic: [#1548](https://github.com/lushly-dev/afd/issues/1548) (closed 2026-11-22 as Ideas v1 complete; archived under `docs/features/complete/ideas/`). File new Umbel host or plugin work outside an active phase under [#4913](https://github.com/lushly-dev/afd/issues/4913).
 
 Read this before the [proposal](ideas.proposal.md). It records exactly what is done and what is
 not, so an agent never has to scan the code to learn what is current. It follows the shape of the

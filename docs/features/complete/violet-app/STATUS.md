@@ -1,6 +1,6 @@
 # Violet in Loam: status
 
-Epic: [#1556](https://github.com/lushly-dev/afd/issues/1556). File new work for this area as its sub-issue.
+Epic: [#1556](https://github.com/lushly-dev/afd/issues/1556) (closed). File new Loam work outside an active phase under [#3396](https://github.com/lushly-dev/afd/issues/3396).
 
 Read this before the [proposal](violet-app.proposal.md). It records exactly what is done and what is
 not, so an agent never has to scan the code to learn what is current. It follows the shape of the

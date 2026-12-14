@@ -7,7 +7,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active. Proposed and implemented together on 2026-11-17 for Loam's phase 5, step 0c: TypeScript and Rust. Python and C++ parity is [#1466](https://github.com/lushly-dev/afd/issues/1466). Progress in [STATUS.md](./STATUS.md) |
+| Status | Shipped in Loam phase 5, step 0c. Python and C++ parity ([#1466](https://github.com/lushly-dev/afd/issues/1466)) merged in [#3022](https://github.com/lushly-dev/afd/pull/3022). See [STATUS.md](./STATUS.md) for the four-language implementation and Loam integration. |
 | Author | The owner (drafted with Claude) |
 | Origin | Loam's [phase 5 specification](../../../../endpoints/loam/docs/phases/5-copilot/spec.md), section 7.2 ("AFD's part"), section 12 and threat T6; decisions D146 (route (a), the owner's answer to Q1) and D150 (the display rules come to AFD, the owner's answer to Q7) |
 | Spec | [`spec/command-metadata.md`](../../../../spec/command-metadata.md): [Approval evidence from an approver client](../../../../spec/approvals.md#approval-evidence-from-an-approver-client) and [Approval display](../../../../spec/approvals.md#approval-display) |
@@ -184,19 +184,17 @@ Each language's own tests cover what the shared cases cannot: a 2025-era request
 predicate and unbindable credentials. An expired token is the existing verification's, which the
 approval token vectors already cover.
 
-Python and C++ load the file, and each skips its cases as the documented gap, naming the parity
-issue, until it implements them.
-
 ## Parity
 
-Python and C++ get the same subsection, as AFD's parity rule requires:
-[#1466](https://github.com/lushly-dev/afd/issues/1466). Python has an MCP server and the relay
+Python and C++ run the shared cases since [#3022](https://github.com/lushly-dev/afd/pull/3022).
+Python has an MCP server and the relay
 already; C++ serves `afd::mcp_stdio`, whose single connection has no credentials, so its approver is
 the stdio peer a host names.
 
 ## Out of scope
 
-- **An approval link store** ("approve by link", Lushly's `approval-links/`): milestone C's
-  amendment, when connected agents first need a person's approval (D150).
-- **Approvals through Loam's hosted relay:** milestone C.
-- **Loam's part of 7.2** (`approvals = "shell"`, the preview, the hold): Loam's step 5.
+- **An approval link store** ("approve by link", Lushly's `approval-links/`) was deferred by
+  [D176](../../../../endpoints/loam/docs/phases/5-copilot/spec.md#103-not-in-milestone-c).
+  A hosted client that needs approval URLs without a shell would trigger it.
+- **Hosted approvals** use server-held inbox confirmations in Loam's milestone C.
+- **Loam's part of 7.2** (`approvals = "shell"`, the preview, the hold) shipped in [#2091](https://github.com/lushly-dev/afd/pull/2091).
