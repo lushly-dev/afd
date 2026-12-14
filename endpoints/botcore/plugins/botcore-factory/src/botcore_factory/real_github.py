@@ -996,6 +996,28 @@ class GhGitHub(GitHubRerunMixin):
         )
         return int(data["number"])
 
+    def close_issue(
+        self,
+        number: int,
+        *,
+        commit: str,
+        change: str,
+        branch: str,
+        machine: str,
+        reason: str = "",
+    ) -> None:
+        self._gateway.call(
+            "issue-close",
+            {
+                "repo": self.repository(),
+                "number": int(number),
+                "commit": commit,
+                "change": change,
+                "holder": {"branch": branch, "machine": machine},
+                "reason": reason,
+            },
+        )
+
     def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
         data = self._gateway.call(
             "pr-revert",

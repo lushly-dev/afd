@@ -583,6 +583,20 @@ class GitHub(Protocol):
         """File a new issue and return its number."""
         ...
 
+    def close_issue(
+        self,
+        number: int,
+        *,
+        commit: str,
+        change: str,
+        branch: str,
+        machine: str,
+        reason: str = "",
+    ) -> None:
+        """Close ``number`` through the gateway's ``issue-close`` once the full suite has passed
+        its change at ``commit``."""
+        ...
+
     def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
         """Open a revert PR against ``base`` for merged ``pr`` carrying ``note``; its number."""
         ...
@@ -1150,6 +1164,17 @@ class Trunk(Protocol):
         """The last commit of ``main`` the full suite passed, or None when not yet set."""
         ...
 
+    def set_green(self, commit: str) -> None:
+        """Advance ``green`` to ``commit`` after the full suite passed at ``commit``."""
+        ...
+
+    def commits_between(self, base: str | None, tip: str) -> list[str]:
+        """First-parent commits strictly after ``base`` up to ``tip``, oldest first.
+
+        Returns ``[]`` when ``base == tip``. When ``base`` is None, returns ``[tip]``.
+        """
+        ...
+
     def check_merge(self, head: str, base: str, *, worktree: str | None = None) -> MergeOutcome:
         """Read-only check whether ``head`` merges cleanly onto ``base`` without modifying any
         ref in the bare repository."""
@@ -1172,6 +1197,19 @@ class Trunk(Protocol):
     ) -> CandidateOutcome:
         """Fold ``head`` into one commit authored by the owner on top of ``base`` using
         ``git merge-tree`` in the bare repository, with no checkout."""
+        ...
+
+    def build_revert_candidate(
+        self,
+        target_commit: str,
+        base: str,
+        *,
+        change: str,
+        reverts: str,
+        reason: str = "",
+    ) -> CandidateOutcome:
+        """Build an owner-authored revert commit for ``target_commit`` on top of ``base`` in the
+        bare repository, with no checkout."""
         ...
 
     def compare_and_swap(self, ref: str, new_sha: str, old_sha: str) -> CasOutcome:

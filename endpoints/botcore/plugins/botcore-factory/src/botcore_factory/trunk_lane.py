@@ -43,6 +43,7 @@ from botcore_factory.handoff_intake import waiting_branches
 from botcore_factory.lane_base import LaneTrouble, first_lines, log_path
 from botcore_factory.trunk_commands import format_conflict_list
 from botcore_factory.trunk_results import CheckOutcome
+from botcore_factory.trunk_slow import step_slow, step_slow_revert_priority
 from botcore_factory.trunk_units import (
     CandidateContext,
     CandidateUnitPlan,
@@ -366,6 +367,13 @@ def step_trunk(step: Step) -> None:
     trunk = step.world.trunk
     if trunk is None:
         return
+    base_ref = f"refs/heads/{step.config.base_branch}"
+    # An automatic revert always lands ahead of everything in flight.
+    if step_slow_revert_priority(step, trunk, base_ref):
+        return
+    step_slow(step, trunk, base_ref)
+    slow_state = step.lane["slow"].get("state") if isinstance(step.lane.get("slow"), dict) else None
+    hold_ready = slow_state in ("searching", "reverting")
     step.queue_held()
     if not step.state["queue"]:
         return
@@ -373,6 +381,9 @@ def step_trunk(step: Step) -> None:
     branch = entry["branch"]
     state = entry.get("state", "queued")
     if state == "queued" and branch in waiting_branches(step.state):
+        return
+    if state == "ready" and hold_ready:
+        # Hold ready landings once a batch failure enters culprit search or revert.
         return
     change_id = entry.get("change")
     if not change_id:
@@ -395,9 +406,7 @@ def step_trunk(step: Step) -> None:
     if cell is not None and not cell.get("change"):
         cell["change"] = change_id
 
-    base_ref = f"refs/heads/{step.config.base_branch}"
     tip = trunk.tip(base_ref)
-
     if state == "queued":
         _step_queued(step, trunk, entry, cell, change_id, tip)
     elif state == "validating":

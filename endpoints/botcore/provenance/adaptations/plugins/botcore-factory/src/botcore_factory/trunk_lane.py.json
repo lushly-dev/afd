@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "60cc4f45f5ffa6a7c39bb5a437ca955362d17a362ba0b11e3b3be9047b50dd8d",
+  "current_import_sha256": "8ab929661357b907f1b9e2460d322b328a660b1a5d5fd4074cafe16fedc333f8",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands; Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; Record waits and drop missing issues on same-head hand-offs (lushly-dev/afd#4865); Implement Local Trunk T1 job 02 digest-keyed unit checks and failing-change ejection (#3849)"
+  "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands; Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; Record waits and drop missing issues on same-head hand-offs (lushly-dev/afd#4865); Implement Local Trunk T1 job 02 digest-keyed unit checks and failing-change ejection (#3849); Implement Local Trunk T1 job 03 slow tier, culprit search and automatic revert (#3850)"
 }

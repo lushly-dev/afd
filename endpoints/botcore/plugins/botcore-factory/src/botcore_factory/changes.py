@@ -71,6 +71,23 @@ class ChangeSubmission:
     change_id: str | None = None
 
 
+@dataclass(frozen=True)
+class RevertRecord:
+    """Inputs for creating a new change record for an automatic trunk revert."""
+
+    reverts: str
+    branch: str
+    title: str
+    base: str
+    at: str
+    commit: str | None = None
+    candidate: str | None = None
+    tree: str | None = None
+    state: str | None = None
+    change_id: str | None = None
+    run_id: str | None = None
+
+
 def _parse_seq(change_id: str) -> int | None:
     match = CHANGE_ID_RE.fullmatch(change_id)
     return int(match.group(1)) if match else None
@@ -386,12 +403,142 @@ class ChangeStore:
             }
             if log is not None:
                 entry["log"] = log
+                entry["logPath"] = log
             if excused is not None:
                 entry["excused"] = excused
             if unit is not None:
                 entry["unit"] = unit
             record.setdefault("ejections", []).append(entry)
             record["state"] = "ejected"
+            record["updatedAt"] = at
+            return self._write_row(conn, record)
+
+    def next_change_id(self) -> str:
+        """Preview the next ``c-<n>`` id without writing a row (caller holds the lane lock)."""
+        if not self._exists():
+            return "c-1"
+        with self._connect() as conn:
+            assigned, _ = self._allocate_change_id(conn)
+            return assigned
+
+    def create_revert(self, spec: RevertRecord) -> dict[str, Any]:
+        """Allocate or update a ``c-<n>`` change record for an automatic revert."""
+        with self._connect(write=True) as conn:
+            seq: int | None = None
+            assigned: str
+            if spec.change_id:
+                existing = conn.execute(
+                    "SELECT seq, state FROM changes WHERE change_id = ?", (spec.change_id,)
+                ).fetchone()
+                if existing is not None and existing["state"] not in TERMINAL_CHANGE_STATES:
+                    assigned = spec.change_id
+                    seq = int(existing["seq"])
+                else:
+                    assigned, seq = self._allocate_change_id(conn, preferred=spec.change_id)
+            else:
+                assigned, seq = self._allocate_change_id(conn)
+            resolved_state = spec.state or ("landed" if spec.commit else "ready")
+            raw: dict[str, Any] = {
+                "change": assigned,
+                "branch": spec.branch,
+                "state": resolved_state,
+                "base": spec.base,
+                "title": spec.title,
+                "reverts": spec.reverts,
+                "issues": [],
+                "units": [],
+                "runId": spec.run_id,
+                "createdAt": spec.at,
+                "updatedAt": spec.at,
+            }
+            if spec.candidate:
+                raw["candidate"] = spec.candidate
+            if spec.commit:
+                raw["landed"] = {"commit": spec.commit, "at": spec.at}
+            if spec.tree:
+                raw["tree"] = spec.tree
+            record = _normalize_record(raw, at=spec.at)
+            return self._write_row(conn, record, seq=seq)
+
+    def find_revert_for(self, reverts: str) -> dict[str, Any] | None:
+        """Return the newest ``reverting`` or ``landed`` revert record for ``reverts``, if any."""
+        if not self._exists():
+            return None
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT data FROM changes WHERE state IN ('reverting', 'landed') ORDER BY seq DESC"
+            ).fetchall()
+            for row in rows:
+                rec = self._decode(row)
+                if rec.get("reverts") == reverts:
+                    return rec
+            return None
+
+    def record_reverted(
+        self,
+        change_id: str,
+        *,
+        reverted_by: str,
+        attempt: int,
+        cause: str,
+        detail: str,
+        at: str,
+        log: str | None = None,
+        unit: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Mark ``change_id`` reverted by ``reverted_by`` and append its slow-tier ejection."""
+        with self._connect(write=True) as conn:
+            row = conn.execute(
+                "SELECT data FROM changes WHERE change_id = ?", (change_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            record = self._decode(row)
+            entry: dict[str, Any] = {
+                "attempt": attempt,
+                "cause": cause,
+                "detail": detail,
+                "at": at,
+            }
+            if log is not None:
+                entry["log"] = log
+                entry["logPath"] = log
+            if unit is not None:
+                entry["unit"] = unit
+            record.setdefault("ejections", []).append(entry)
+            record["state"] = "reverted"
+            record["revertedBy"] = reverted_by
+            if record.get("issues"):
+                record["claim"] = "held"
+            record["updatedAt"] = at
+            return self._write_row(conn, record)
+
+    def record_settlement(
+        self,
+        change_id: str,
+        *,
+        at: str,
+        claim: str = "released",
+        note: str | None = None,
+        notes: Sequence[str] = (),
+    ) -> dict[str, Any] | None:
+        """Record that the full suite passed ``change_id`` and settled its issues/claims."""
+        with self._connect(write=True) as conn:
+            row = conn.execute(
+                "SELECT data FROM changes WHERE change_id = ?", (change_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            record = self._decode(row)
+            if record.get("issues"):
+                record["claim"] = claim
+            record["settledAt"] = at
+            all_notes = [*(notes or ()), *([note] if note else ())]
+            for item in all_notes:
+                if item:
+                    record.setdefault("notes", []).append(
+                        {"kind": "context", "text": item, "at": at}
+                    )
             record["updatedAt"] = at
             return self._write_row(conn, record)
 

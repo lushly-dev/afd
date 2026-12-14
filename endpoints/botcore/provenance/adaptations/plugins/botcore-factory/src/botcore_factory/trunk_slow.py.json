@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/trunk_slow.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "9fcb7e3865ce29c18a8faeb147bc0f21c0a53475d2f7503a77007f744cffdf68",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement Local Trunk T1 job 03 slow tier, culprit search and automatic revert (#3850)"
+}

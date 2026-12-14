@@ -90,6 +90,7 @@ WORLD_KEYS = frozenset(
         "checks",  # Local Trunk check definitions (fast/slow).
         "results",  # Local Trunk stored check results by (unit, check, digest).
         "headConflicts",  # Conflicting paths by commit head, seeded from fixture changes.
+        "slowRuns",  # Local Trunk scripted slow-tier runs by commit.
     }
 )
 STATE_KEYS = frozenset(
@@ -181,6 +182,30 @@ def open_run(world_path: Path, state_base: Path, fixture: dict[str, Any]) -> tup
             head_conflicts[str(item["head"])] = list(item["conflictsWithTip"])
     if head_conflicts:
         world_part["headConflicts"] = head_conflicts
+    trunk_section = world_part.get("trunk")
+    if isinstance(trunk_section, dict) and "history" not in trunk_section:
+        history: list[str] = []
+        green_sha = trunk_section.get("green")
+        if isinstance(green_sha, str) and green_sha:
+            history.append(green_sha)
+        for item in raw_changes:
+            if not isinstance(item, dict):
+                continue
+            landed = item.get("landed")
+            commit = (
+                str(landed["commit"])
+                if isinstance(landed, dict) and landed.get("commit")
+                else str(item["commit"])
+                if isinstance(item.get("commit"), str) and item["commit"]
+                else ""
+            )
+            if commit and commit not in history:
+                history.append(commit)
+        main_sha = trunk_section.get("main")
+        if isinstance(main_sha, str) and main_sha and main_sha not in history:
+            history.append(main_sha)
+        if history:
+            trunk_section["history"] = history
     world = FixtureWorld.create(world_path, world_part).world()
     store = StateStore.for_repository(
         world.github.repository(), world.processes, world.clock, base=state_base

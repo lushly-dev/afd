@@ -173,6 +173,24 @@ class BareTrunk:
             return None
         raise WorldError(f"git rev-parse {GREEN_REF} failed: {diagnostics(stderr) or code}")
 
+    def set_green(self, commit: str) -> None:
+        commit_sha = self._git_ok(["rev-parse", "--verify", f"{commit}^{{commit}}"]).strip()
+        self._git_ok(["update-ref", GREEN_REF, commit_sha])
+
+    def commits_between(self, base: str | None, tip: str) -> list[str]:
+        tip_sha = self._git_ok(["rev-parse", "--verify", f"{tip}^{{commit}}"]).strip()
+        if base is None:
+            return [tip_sha]
+        base_sha = self._git_ok(["rev-parse", "--verify", f"{base}^{{commit}}"]).strip()
+        if base_sha == tip_sha:
+            return []
+        anc_code, _, anc_err = self._git(["merge-base", "--is-ancestor", base_sha, tip_sha])
+        if anc_code != 0:
+            detail = diagnostics(anc_err) or f"exit {anc_code}"
+            raise WorldError(f"green commit {base_sha} is not an ancestor of {tip_sha} ({detail})")
+        out = self._git_ok(["rev-list", "--reverse", "--first-parent", f"{base_sha}..{tip_sha}"])
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
     def _bare_objects_env(self) -> dict[str, str]:
         bare_objects = str(self.bare_dir / "objects")
         existing = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
@@ -377,6 +395,141 @@ class BareTrunk:
                 ),
             )
         return CandidateOutcome(True, commit=candidate_sha, tree=tree_oid, base=base_sha)
+
+    def build_revert_candidate(
+        self,
+        target_commit: str,
+        base: str,
+        *,
+        change: str,
+        reverts: str,
+        reason: str = "",
+    ) -> CandidateOutcome:
+        """Build an owner-authored revert of ``target_commit`` on ``base`` with zero checkout."""
+        base_sha = self._git_ok(["rev-parse", "--verify", f"{base}^{{commit}}"]).strip()
+        target_sha = self._git_ok(["rev-parse", "--verify", f"{target_commit}^{{commit}}"]).strip()
+        meta = (
+            self._git_ok(["log", "-1", "--format=%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s", target_sha])
+            .rstrip("\r\n")
+            .split("\x1f", 5)
+        )
+        if len(meta) != 6:
+            raise WorldError(f"Could not read commit metadata for {target_sha}")
+        parents, author_name, author_email, committer_name, committer_email, subject = meta
+        parent_list = parents.split()
+        if not parent_list:
+            return CandidateOutcome(
+                False,
+                base=base_sha,
+                refused=(
+                    f"REVERT_REFUSED: cannot automatically revert root commit {target_sha}; "
+                    "repair main with a forward fix instead"
+                ),
+            )
+        parent_sha = parent_list[0]
+        if self.owner_emails:
+            if author_email.strip().lower() not in self.owner_emails:
+                return CandidateOutcome(
+                    False,
+                    base=base_sha,
+                    refused=(
+                        f"REVERT_REFUSED: target author {author_name} <{author_email.strip()}> "
+                        "is not an allowed owner author for this trunk"
+                    ),
+                )
+            if committer_email.strip().lower() not in self.owner_emails:
+                return CandidateOutcome(
+                    False,
+                    base=base_sha,
+                    refused=(
+                        f"REVERT_REFUSED: target committer {committer_name} "
+                        f"<{committer_email.strip()}> is not an allowed owner committer"
+                    ),
+                )
+        code, stdout, stderr = self._git(
+            [
+                "-c",
+                "core.quotePath=false",
+                "merge-tree",
+                "--write-tree",
+                f"--merge-base={target_sha}",
+                "--name-only",
+                "--no-messages",
+                base_sha,
+                parent_sha,
+            ]
+        )
+        if code == 1:
+            lines = [line.rstrip("\r\n") for line in stdout.splitlines() if line.rstrip("\r\n")]
+            if len(lines) < 2:
+                raise WorldError(
+                    f"git merge-tree revert failed for {target_sha} onto {base_sha}: "
+                    f"{diagnostics(stderr) or diagnostics(stdout) or code}"
+                )
+            return CandidateOutcome(False, base=base_sha, conflicts=tuple(dict.fromkeys(lines[1:])))
+        if code != 0:
+            detail = "\n".join(filter(None, (diagnostics(stderr), diagnostics(stdout))))
+            raise WorldError(
+                f"git merge-tree revert failed for {target_sha} onto {base_sha}: {detail or code}"
+            )
+        tree_lines = stdout.split()
+        if not tree_lines:
+            raise WorldError(f"git merge-tree gave no tree for revert of {target_sha}")
+        tree_oid = tree_lines[0]
+        base_tree = self._git_ok(["rev-parse", "--verify", f"{base_sha}^{{tree}}"]).strip()
+        if tree_oid == base_tree:
+            return CandidateOutcome(
+                False,
+                base=base_sha,
+                refused=(
+                    f"REVERT_REFUSED: reverting {target_sha} produces no tree change past "
+                    f"{base_sha}; it may already be reverted"
+                ),
+            )
+        subject_line = f'Revert "{subject}"' if subject.strip() else f"Revert {reverts}"
+        body_lines = [f"This reverts commit {target_sha} ({reverts})."]
+        if reason.strip():
+            body_lines.extend(["", reason.strip()])
+        raw_body = fold_message([f"{subject_line}\n\n" + "\n".join(body_lines)])
+        if not raw_body.strip():
+            raw_body = f"Revert {reverts}\n\nThis reverts commit {target_sha} ({reverts})."
+        sanitized_body = rewrite_closing_keywords(raw_body).rstrip("\n")
+        trailers = [
+            f"{CHANGE_TRAILER}: {change.strip()}",
+            f"Reverts: {reverts.strip()}",
+        ]
+        message = clean_message(f"{sanitized_body}\n\n" + "\n".join(trailers))
+        identity = {
+            "GIT_AUTHOR_NAME": author_name,
+            "GIT_AUTHOR_EMAIL": author_email,
+            "GIT_COMMITTER_NAME": committer_name,
+            "GIT_COMMITTER_EMAIL": committer_email,
+        }
+        revert_sha = self._git_ok(
+            ["commit-tree", tree_oid, "-p", base_sha], stdin=message, env=identity
+        ).strip()
+        found = (
+            self._git_ok(["log", "-1", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%P%x1f%T", revert_sha])
+            .rstrip("\r\n")
+            .split("\x1f", 5)
+        )
+        if len(found) != 6 or found[4:6] != [base_sha, tree_oid]:
+            raise WorldError(
+                f"Revert candidate {revert_sha} does not match parent {base_sha} and tree "
+                f"{tree_oid}"
+            )
+        if found[:4] != [author_name, author_email, committer_name, committer_email]:
+            return CandidateOutcome(
+                False,
+                base=base_sha,
+                refused=(
+                    f"REVERT_REFUSED: git would credit {found[0]} <{found[1]}> "
+                    f"(committed by {found[2]} <{found[3]}>) where {target_sha} says "
+                    f"{author_name} <{author_email}> (committed by {committer_name} "
+                    f"<{committer_email}>)"
+                ),
+            )
+        return CandidateOutcome(True, commit=revert_sha, tree=tree_oid, base=base_sha)
 
     def compare_and_swap(self, ref: str, new_sha: str, old_sha: str) -> CasOutcome:
         """Atomically move ``ref`` from ``old_sha`` to ``new_sha`` via ``git update-ref``."""

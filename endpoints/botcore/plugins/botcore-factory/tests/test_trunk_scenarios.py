@@ -23,6 +23,7 @@ TRUNK_SCENARIOS = REPO_ROOT / "docs/features/active/local-trunk/scenarios"
 JOBS = [
     "01-hear-of-a-conflict-at-once",
     "02-eject-on-a-failing-check",
+    "03-undo-what-the-full-suite-rejects",
 ]
 
 

@@ -394,6 +394,15 @@ class StateStore:
                 self._write(state)
                 self.log({"kind": "state", "reason": reason})
 
+    def checkpoint(self, state: dict[str, Any]) -> None:
+        """Flush ``state`` atomically to ``state.json`` mid-transaction (caller holds the lock)."""
+        trim_state(
+            state,
+            max_closed_events=self.max_closed_events,
+            max_finished_runs=self.max_finished_runs,
+        )
+        self._write(state)
+
     def log(self, record: dict[str, Any]) -> None:
         """Append one record to the log; the log is never rewritten."""
         self._append(self.log_path, {"at": self._now(), **record})
