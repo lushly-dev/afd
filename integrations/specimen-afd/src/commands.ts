@@ -93,6 +93,7 @@ import {
 	themesRunSchema,
 } from '@lushly-dev/specimen/schema';
 import { z } from 'zod';
+import { createDecisionLifecycleCommands } from './decision-lifecycle-commands.js';
 import { type ExecuteSpecimenCommandOptions, executeValidatedCommand } from './execute.js';
 import { createDesignObserveCommand } from './observe-commands.js';
 import { createPanelReviewCommands } from './panel-review-commands.js';
@@ -153,12 +154,16 @@ import type {
 	DecisionActor,
 	DecisionCheckRequest,
 	DecisionCheckResult,
+	DecisionDiscardRequest,
+	DecisionDiscardResult,
 	DecisionGetRequest,
 	DecisionGetResult,
 	DecisionListRequest,
 	DecisionListResult,
 	DecisionRecordRequest,
 	DecisionRecordResult,
+	DecisionRestoreRequest,
+	DecisionRestoreResult,
 	DesignCardListRequest,
 	DesignCardListResult,
 	DesignObserveRequest,
@@ -420,6 +425,8 @@ export interface SpecimenCommandBench {
 	getDecision(request: DecisionGetRequest): Promise<DecisionGetResult>;
 	listDecisions(request?: DecisionListRequest): Promise<DecisionListResult>;
 	checkDecisions(request?: DecisionCheckRequest): Promise<DecisionCheckResult>;
+	discardDecision?(request: DecisionDiscardRequest): Promise<DecisionDiscardResult>;
+	restoreDecision?(request: DecisionRestoreRequest): Promise<DecisionRestoreResult>;
 	designStates(request?: DesignStatesRequest): Promise<DesignStatesResult>;
 	panelWalk(request: PanelWalkRequest): Promise<PanelWalkResult>;
 	panelReview(
@@ -1193,6 +1200,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 				'Pass files, specimens, or tokens to check, or use decision-list to see every current decision id.'
 			),
 	});
+	const { decisionDiscard, decisionRestore } = createDecisionLifecycleCommands(bench, result);
 	const designCardList = defineCommand({
 		...designCommon,
 		name: 'design-card-list',
@@ -1382,6 +1390,8 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		patternSave,
 		panelReview,
 		panelCalibrate,
+		decisionDiscard,
+		decisionRestore,
 	] as const;
 }
 
@@ -1410,7 +1420,7 @@ export async function executeSpecimenCommand(
 			code: 'COMMAND_NOT_FOUND',
 			message: `Unknown command: ${name}`,
 			suggestion:
-				'Use specimen list, validate, inspect, render, capture, compare, review, run, themes, migrate, diff, build, point, point-move, point-check, note-add, note-list, note-check, note-move, note-resolve, note-reopen, job-create, job-run, decision-record, decision-get, decision-list, decision-check, design-states, panel-walk, panel-review, panel-calibrate, design-card-list, design-release, design-observe, specimen-pattern-fork, specimen-pattern-compare, or specimen-pattern-merge.',
+				'Use specimen list, validate, inspect, render, capture, compare, review, run, themes, migrate, diff, build, point, point-move, point-check, note-add, note-list, note-check, note-move, note-resolve, note-reopen, job-create, job-run, decision-record, decision-get, decision-list, decision-check, decision-discard, decision-restore, design-states, panel-walk, panel-review, panel-calibrate, design-card-list, design-release, design-observe, specimen-pattern-fork, specimen-pattern-compare, or specimen-pattern-merge.',
 		});
 	}
 	return executeValidatedCommand(command as ZodCommandDefinition, input, options);

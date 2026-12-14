@@ -195,4 +195,8 @@ export const ERROR_SUGGESTIONS: Readonly<Record<string, string>> = {
 		'Record a release containing this decision with design-release before running design-observe.',
 	JOURNAL_NOT_FOUND:
 		'Provide a readable AFD command journal file path inside the workspace (for example journals/post-release.jsonl).',
+	CHOSEN_VARIANT:
+		'Use decision-record with supersedes to change the chosen variant before discarding it.',
+	EXPORT_MISSING:
+		'Recover the missing specimen export from the revision recorded in discardedAt, then run decision-restore again.',
 };

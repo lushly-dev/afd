@@ -287,6 +287,15 @@ function validatePositionalShape(parsed: ParsedCliArgs): void {
 		return;
 	}
 
+	if (action === 'decision-discard' || action === 'decision-restore') {
+		const hasDecision = options.has('decision');
+		const hasVariants = options.has('variants');
+		if (hasVariants && positionals.length > (hasDecision ? 0 : 1)) {
+			throw new Error('Give variants positionally or with --variants, not both.');
+		}
+		return;
+	}
+
 	if (action === 'design-observe') {
 		const maxPos = (options.has('decision') ? 0 : 1) + (options.has('journal') ? 0 : 1);
 		if (positionals.length > maxPos) {
@@ -404,6 +413,14 @@ function applyCommandPositionalsAndPaths(
 	} else if (action === 'pattern-fork') {
 		if (input.source === undefined && positionals[0] !== undefined) input.source = positionals[0];
 		if (input.target === undefined && positionals[1] !== undefined) input.target = positionals[1];
+	} else if (action === 'decision-discard' || action === 'decision-restore') {
+		let idx = 0;
+		if (input.decision === undefined && positionals[idx] !== undefined) {
+			input.decision = positionals[idx++];
+		}
+		if (input.variants === undefined && idx < positionals.length) {
+			input.variants = positionals.slice(idx);
+		}
 	} else if (action === 'design-observe') {
 		let idx = 0;
 		if (input.decision === undefined && positionals[idx] !== undefined) {

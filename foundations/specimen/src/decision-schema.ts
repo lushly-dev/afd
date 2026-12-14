@@ -444,3 +444,36 @@ export const decisionCheckResultSchema = z.strictObject({
 		})
 	),
 });
+
+export const decisionDiscardExportSchema = z.strictObject({
+	module: z.string().min(1),
+	exportName: z.string().min(1),
+});
+
+export const decisionDiscardRequestSchema = z.strictObject({
+	decision: z.string().min(1),
+	variants: z
+		.array(z.string().min(1))
+		.min(1)
+		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique'),
+});
+
+export const decisionDiscardResultSchema = z.strictObject({
+	discarded: z.array(z.string().min(1)),
+	kept: z.array(z.string().min(1)),
+	exports: z.array(decisionDiscardExportSchema),
+	revision: z.string().min(1).nullable(),
+});
+
+export const decisionRestoreRequestSchema = z.strictObject({
+	decision: z.string().min(1),
+	variants: z
+		.array(z.string().min(1))
+		.min(1)
+		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique'),
+});
+
+export const decisionRestoreResultSchema = z.strictObject({
+	kept: z.array(z.string().min(1)),
+	discarded: z.array(z.string().min(1)),
+});

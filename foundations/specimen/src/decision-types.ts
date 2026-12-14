@@ -4,6 +4,7 @@ import type {
 	CaptureSetManifest,
 	ChannelDifference,
 	SpecimenContext,
+	SpecimenEntry,
 } from './types.js';
 
 /** Provenance kind of the actor who recorded a design decision. */
@@ -278,4 +279,52 @@ export interface RecordDecisionOptions {
 	expectedCardDigests?: Readonly<Record<string, string>>;
 	now?: () => Date;
 	resolveReviewItem?: (item: string) => Promise<ResolvedReviewItem>;
+}
+/** Request to `decision-discard`: move kept variants of a current choice decision to `discarded`. */
+export interface DecisionDiscardRequest {
+	decision: string;
+	variants: string[];
+}
+/** One specimen export that can be deleted after its variant is discarded. */
+export interface DecisionDiscardExport {
+	module: string;
+	exportName: string;
+}
+/** Result of `decision-discard`. `revision` is the current HEAD revision recorded for newly discarded variants (existing `discardedAt` revisions are preserved on repeat discard). */
+export interface DecisionDiscardResult {
+	discarded: string[];
+	kept: string[];
+	exports: DecisionDiscardExport[];
+	revision: string | null;
+}
+/**
+ * Execution options for `discardDecision`.
+ * Pass `modules` (resolved absolute file paths per specimen id, as `SpecimenBench` provides) when
+ * `specimen.config.json` resides in a subdirectory below `root` so `exports[].module` is repo-relative.
+ */
+export interface DiscardDecisionOptions {
+	entries?: readonly SpecimenEntry[];
+	modules?: Readonly<Record<string, string>>;
+	revision?: string | null;
+	getRevision?: () => Promise<string | null>;
+}
+/** Request to `decision-restore`: move discarded variants of a current choice back to `kept`. */
+export interface DecisionRestoreRequest {
+	decision: string;
+	variants: string[];
+}
+/** Result of `decision-restore`. */
+export interface DecisionRestoreResult {
+	kept: string[];
+	discarded: string[];
+}
+/**
+ * Execution options for `restoreDecision`.
+ * Pass `modules` (resolved absolute file paths per specimen id, as `SpecimenBench` provides) when
+ * `specimen.config.json` resides in a subdirectory below `root`.
+ */
+export interface RestoreDecisionOptions {
+	entries?: readonly SpecimenEntry[];
+	modules?: Readonly<Record<string, string>>;
+	checkExport?: (variant: string, entry?: SpecimenEntry) => Promise<boolean>;
 }

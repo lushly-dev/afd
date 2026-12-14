@@ -5,7 +5,14 @@ import { BenchWorkerClient } from './bench-worker-client.js';
 import { listDesignCards } from './cards.js';
 import { selectCompareEntries } from './compare.js';
 import { type LoadedConfig, loadConfig, resolveContext } from './config.js';
-import { checkDecisions, getDecision, listDecisions, recordDecision } from './decisions.js';
+import {
+	checkDecisions,
+	discardDecision,
+	getDecision,
+	listDecisions,
+	recordDecision,
+	restoreDecision,
+} from './decisions.js';
 import { runDesignStates } from './design-states.js';
 import { withGuides } from './guides.js';
 import type { SpecimenHostError } from './host.js';
@@ -89,12 +96,16 @@ import type {
 	CoverageRun,
 	DecisionCheckRequest,
 	DecisionCheckResult,
+	DecisionDiscardRequest,
+	DecisionDiscardResult,
 	DecisionGetRequest,
 	DecisionGetResult,
 	DecisionListRequest,
 	DecisionListResult,
 	DecisionRecordRequest,
 	DecisionRecordResult,
+	DecisionRestoreRequest,
+	DecisionRestoreResult,
 	DesignCardListRequest,
 	DesignCardListResult,
 	DesignObserveRequest,
@@ -104,6 +115,7 @@ import type {
 	DesignStatesRequest,
 	DesignStatesResult,
 	DiffRequest,
+	DiscardDecisionOptions,
 	GateRun,
 	InspectRequest,
 	InspectResult,
@@ -159,6 +171,7 @@ import type {
 	ProfileRequest,
 	ProfileRun,
 	RecordDecisionOptions,
+	RestoreDecisionOptions,
 	ReviewRequest,
 	ReviewResult,
 	RunPanelCalibrateOptions,
@@ -379,6 +392,16 @@ export interface SpecimenBench {
 	listDecisions(request?: DecisionListRequest): Promise<DecisionListResult>;
 	/** Return current choice decisions covering any of the given `files`, `specimens`, or `tokens`. */
 	checkDecisions(request?: DecisionCheckRequest): Promise<DecisionCheckResult>;
+	/** Move kept variants of a current choice decision to `discarded`, naming deletable exports and git revision. */
+	discardDecision?(
+		request: DecisionDiscardRequest,
+		options?: DiscardDecisionOptions
+	): Promise<DecisionDiscardResult>;
+	/** Move discarded variants of a current choice decision back to `kept` when their exports exist. */
+	restoreDecision?(
+		request: DecisionRestoreRequest,
+		options?: RestoreDecisionOptions
+	): Promise<DecisionRestoreResult>;
 	/** Name every screen state a set of commands or a job scenario can produce, mapped to its pattern. */
 	designStates(request?: DesignStatesRequest): Promise<DesignStatesResult>;
 	/** Run one modality-enforced persona walk against a running application target. */
@@ -437,6 +460,8 @@ export type BenchRuntime = Omit<
 	| 'getDecision'
 	| 'listDecisions'
 	| 'checkDecisions'
+	| 'discardDecision'
+	| 'restoreDecision'
 	| 'designStates'
 	| 'panelWalk'
 	| 'panelReview'
@@ -1282,6 +1307,42 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 		async checkDecisions(rawRequest = {}) {
 			const snapshot = ensureOpen();
 			return checkDecisions(snapshot.root, rawRequest);
+		},
+		async discardDecision(rawRequest, discardOptions) {
+			ensureOpen();
+			return enqueueLocal(async (initial) => {
+				let current = await refreshConfigIfChanged(initial);
+				if (
+					current.config.stories &&
+					Array.isArray(rawRequest?.variants) &&
+					rawRequest.variants.some((id) => !current.entries.some((entry) => entry.id === id))
+				) {
+					current = await reloadConfigNow();
+				}
+				return discardDecision(current.root, rawRequest, {
+					entries: current.entries,
+					modules: current.modules,
+					...discardOptions,
+				});
+			});
+		},
+		async restoreDecision(rawRequest, restoreOptions) {
+			ensureOpen();
+			return enqueueLocal(async (initial) => {
+				let current = await refreshConfigIfChanged(initial);
+				if (
+					current.config.stories &&
+					Array.isArray(rawRequest?.variants) &&
+					rawRequest.variants.some((id) => !current.entries.some((entry) => entry.id === id))
+				) {
+					current = await reloadConfigNow();
+				}
+				return restoreDecision(current.root, rawRequest, {
+					entries: current.entries,
+					modules: current.modules,
+					...restoreOptions,
+				});
+			});
 		},
 		async designStates(rawRequest = {}) {
 			ensureOpen();

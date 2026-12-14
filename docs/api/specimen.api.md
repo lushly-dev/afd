@@ -776,6 +776,20 @@ export interface DecisionCheckRequest {
 export interface DecisionCheckResult {
 	decisions: DecisionCheckEntry[];
 }
+export interface DecisionDiscardExport {
+	module: string;
+	exportName: string;
+}
+export interface DecisionDiscardRequest {
+	decision: string;
+	variants: string[];
+}
+export interface DecisionDiscardResult {
+	discarded: string[];
+	kept: string[];
+	exports: DecisionDiscardExport[];
+	revision: string | null;
+}
 export interface DecisionEvidenceCapture {
 	key: string;
 	id: string;
@@ -875,6 +889,14 @@ export interface DecisionRecordSingleResult {
 	meantToFix?: MeantToFix;
 	appliedPatterns?: string[];
 	provisional?: true;
+}
+export interface DecisionRestoreRequest {
+	decision: string;
+	variants: string[];
+}
+export interface DecisionRestoreResult {
+	kept: string[];
+	discarded: string[];
 }
 export interface DecisionSubjects {
 	specimens?: string[];
@@ -1012,6 +1034,12 @@ export interface DiffRequest extends DiffOptions {
 	right: DiffSide;
 }
 export type DiffSide = Observation | CaptureRef;
+export interface DiscardDecisionOptions {
+	entries?: readonly SpecimenEntry[];
+	modules?: Readonly<Record<string, string>>;
+	revision?: string | null;
+	getRevision?: () => Promise<string | null>;
+}
 export interface Discovery {
 	entries: SpecimenEntry[];
 	projectTags: string[];
@@ -2333,6 +2361,11 @@ export interface ResolvedUpstreamPattern {
 	raw: Record<string, unknown>;
 	data: PatternFile;
 }
+export interface RestoreDecisionOptions {
+	entries?: readonly SpecimenEntry[];
+	modules?: Readonly<Record<string, string>>;
+	checkExport?: (variant: string, entry?: SpecimenEntry) => Promise<boolean>;
+}
 export interface ReviewBlockingItem {
 	kind: 'rejected' | 'unavailable' | 'axe-failed';
 	ids: string[];
@@ -2484,6 +2517,8 @@ export interface SpecimenBench {
 	getDecision(request: DecisionGetRequest): Promise<DecisionGetResult>;
 	listDecisions(request?: DecisionListRequest): Promise<DecisionListResult>;
 	checkDecisions(request?: DecisionCheckRequest): Promise<DecisionCheckResult>;
+	discardDecision?(request: DecisionDiscardRequest, options?: DiscardDecisionOptions): Promise<DecisionDiscardResult>;
+	restoreDecision?(request: DecisionRestoreRequest, options?: RestoreDecisionOptions): Promise<DecisionRestoreResult>;
 	designStates(request?: DesignStatesRequest): Promise<DesignStatesResult>;
 	panelWalk(request: PanelWalkRequest, options?: RunPanelWalkOptions): Promise<PanelWalkResult>;
 	panelReview(request: PanelReviewRequest, options?: RunPanelReviewOptions): Promise<PanelReviewResult>;
@@ -2971,6 +3006,7 @@ export function diffCaptures(root: string, request: DiffRequest): Promise<Observ
 export function diffObservations(left: Observation, right: Observation, options?: DiffOptions): ObservationDiff;
 export function diffRecordedDigests(root: string, storedDigests: Record<string, string>): Promise<string[]>;
 export function digestPatternText(text: string): string;
+export function discardDecision(root: string, rawRequest: DecisionDiscardRequest, options?: DiscardDecisionOptions): Promise<DecisionDiscardResult>;
 export function domAccessibleNameOf(element: Element, role?: string | undefined): string | undefined;
 export function domClimbNode(element: Element, root: Element): ClimbNode<Element>;
 export function domRoleOf(element: Element): string | undefined;
@@ -3080,6 +3116,7 @@ export function resolvePinnedBaseline(pin?: JobPin): PinnedBaseline;
 export function resolvePointMove(elements: readonly ElementObservation[], currentRef: string, to: PointMoveDirection, index?: number, slottedParents?: Readonly<Record<string, string>>): { target: ClimbNode<ElementObservation>; accessible?: { role?: string; name?: string; from: ElementObservation; }; };
 export function resolveReviewItemFromSets(root: string, item: string, currentChoices: readonly ChoiceDecisionRecord[]): Promise<ResolvedReviewItem>;
 export function resolveUpstreamPattern(config: LoadedConfig, library: string, pattern: string, upstreamVersion?: string): Promise<ResolvedUpstreamPattern>;
+export function restoreDecision(root: string, rawRequest: DecisionRestoreRequest, options?: RestoreDecisionOptions): Promise<DecisionRestoreResult>;
 export function runCaptureSet(host: CaptureSetHost, request?: CaptureSetRequest): Promise<CaptureSetRun>;
 export function runCompare(host: CaptureSetHost, rawRequest: CompareRequest): Promise<CompareRun>;
 export function runDesignObserve(configOrRoot: LoadedConfig | string, rawRequest: DesignObserveRequest): Promise<DesignObserveResult>;
@@ -3406,6 +3443,9 @@ export const decisionActorSchema: z.ZodObject<{ kind: z.ZodEnum<{ person: 'perso
 export const decisionAnswerEntrySchema: z.ZodObject<{ item: z.ZodString; kind: z.ZodOptional<z.ZodEnum<{ changed: 'changed'; "insufficient-evidence": 'insufficient-evidence'; "incomplete-check": 'incomplete-check'; }>>; id: z.ZodOptional<z.ZodString>; ids: z.ZodOptional<z.ZodArray<z.ZodString>>; check: z.ZodOptional<z.ZodString>; cause: z.ZodOptional<z.ZodObject<{ channel: z.ZodEnum<{ dom: 'dom'; a11y: 'a11y'; layout: 'layout'; styles: 'styles'; state: 'state'; events: 'events'; }>; target: z.ZodOptional<z.ZodString>; property: z.ZodOptional<z.ZodString>; left: z.ZodOptional<z.ZodUnknown>; right: z.ZodOptional<z.ZodUnknown>; }, z.core.$strict>>; fingerprint: z.ZodString; }, z.core.$strict>;
 export const decisionCheckRequestSchema: z.ZodObject<{ files: z.ZodOptional<z.ZodArray<z.ZodString>>; specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>;
 export const decisionCheckResultSchema: z.ZodObject<{ decisions: z.ZodArray<z.ZodObject<{ decision: z.ZodString; question: z.ZodString; chosen: z.ZodString; reason: z.ZodString; supersedes: z.ZodOptional<z.ZodString>; matched: z.ZodObject<{ files: z.ZodOptional<z.ZodArray<z.ZodString>>; specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>; }, z.core.$strict>>; }, z.core.$strict>;
+export const decisionDiscardExportSchema: z.ZodObject<{ module: z.ZodString; exportName: z.ZodString; }, z.core.$strict>;
+export const decisionDiscardRequestSchema: z.ZodObject<{ decision: z.ZodString; variants: z.ZodArray<z.ZodString>; }, z.core.$strict>;
+export const decisionDiscardResultSchema: z.ZodObject<{ discarded: z.ZodArray<z.ZodString>; kept: z.ZodArray<z.ZodString>; exports: z.ZodArray<z.ZodObject<{ module: z.ZodString; exportName: z.ZodString; }, z.core.$strict>>; revision: z.ZodNullable<z.ZodString>; }, z.core.$strict>;
 export const decisionGetRequestSchema: z.ZodObject<{ decision: z.ZodString; }, z.core.$strict>;
 export const decisionGetResultSchema: z.ZodUnion<readonly [z.ZodObject<{ decision: z.ZodString; id: z.ZodString; kind: z.ZodLiteral<'choice'>; slug: z.ZodString; status: z.ZodEnum<{ current: 'current'; superseded: 'superseded'; }>; question: z.ZodString; variants: z.ZodArray<z.ZodString>; chosen: z.ZodString; kept: z.ZodArray<z.ZodString>; discarded: z.ZodArray<z.ZodString>; discardedAt: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>; reason: z.ZodString; evidence: z.ZodObject<{ set: z.ZodString; dir: z.ZodString; captures: z.ZodArray<z.ZodObject<{ key: z.ZodString; id: z.ZodString; status: z.ZodEnum<{ captured: 'captured'; unavailable: 'unavailable'; }>; hash: z.ZodNullable<z.ZodString>; checkpoint: z.ZodOptional<z.ZodString>; axe: z.ZodEnum<{ passed: 'passed'; warning: 'warning'; failed: 'failed'; "not-run": 'not-run'; }>; violations: z.ZodOptional<z.ZodArray<z.ZodString>>; screenshot: z.ZodNullable<z.ZodString>; reason: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; }, z.core.$strict>; subjects: z.ZodObject<{ specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; files: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>; answers: z.ZodOptional<z.ZodArray<z.ZodObject<{ item: z.ZodString; kind: z.ZodOptional<z.ZodEnum<{ changed: 'changed'; "insufficient-evidence": 'insufficient-evidence'; "incomplete-check": 'incomplete-check'; }>>; id: z.ZodOptional<z.ZodString>; ids: z.ZodOptional<z.ZodArray<z.ZodString>>; check: z.ZodOptional<z.ZodString>; cause: z.ZodOptional<z.ZodObject<{ channel: z.ZodEnum<{ dom: 'dom'; a11y: 'a11y'; layout: 'layout'; styles: 'styles'; state: 'state'; events: 'events'; }>; target: z.ZodOptional<z.ZodString>; property: z.ZodOptional<z.ZodString>; left: z.ZodOptional<z.ZodUnknown>; right: z.ZodOptional<z.ZodUnknown>; }, z.core.$strict>>; fingerprint: z.ZodString; }, z.core.$strict>>>; supersedes: z.ZodOptional<z.ZodString>; decidedAt: z.ZodString; decidedBy: z.ZodObject<{ kind: z.ZodEnum<{ person: 'person'; panel: 'panel'; script: 'script'; test: 'test'; }>; id: z.ZodOptional<z.ZodString>; channel: z.ZodOptional<z.ZodEnum<{ "review-page": 'review-page'; cli: 'cli'; "mcp-relay": 'mcp-relay'; }>>; reviewers: z.ZodOptional<z.ZodArray<z.ZodString>>; split: z.ZodOptional<z.ZodString>; }, z.core.$strict>; }, z.core.$strict>, z.ZodObject<{ decision: z.ZodString; id: z.ZodString; kind: z.ZodLiteral<'answer'>; slug: z.ZodOptional<z.ZodString>; question: z.ZodOptional<z.ZodString>; chosen: z.ZodEnum<{ accept: 'accept'; reject: 'reject'; }>; reason: z.ZodString; answers: z.ZodArray<z.ZodObject<{ item: z.ZodString; kind: z.ZodOptional<z.ZodEnum<{ changed: 'changed'; "insufficient-evidence": 'insufficient-evidence'; "incomplete-check": 'incomplete-check'; }>>; id: z.ZodOptional<z.ZodString>; ids: z.ZodOptional<z.ZodArray<z.ZodString>>; check: z.ZodOptional<z.ZodString>; cause: z.ZodOptional<z.ZodObject<{ channel: z.ZodEnum<{ dom: 'dom'; a11y: 'a11y'; layout: 'layout'; styles: 'styles'; state: 'state'; events: 'events'; }>; target: z.ZodOptional<z.ZodString>; property: z.ZodOptional<z.ZodString>; left: z.ZodOptional<z.ZodUnknown>; right: z.ZodOptional<z.ZodUnknown>; }, z.core.$strict>>; fingerprint: z.ZodString; }, z.core.$strict>>; provisional: z.ZodOptional<z.ZodLiteral<true>>; decidedAt: z.ZodString; decidedBy: z.ZodObject<{ kind: z.ZodEnum<{ person: 'person'; panel: 'panel'; script: 'script'; test: 'test'; }>; id: z.ZodOptional<z.ZodString>; channel: z.ZodOptional<z.ZodEnum<{ "review-page": 'review-page'; cli: 'cli'; "mcp-relay": 'mcp-relay'; }>>; reviewers: z.ZodOptional<z.ZodArray<z.ZodString>>; split: z.ZodOptional<z.ZodString>; }, z.core.$strict>; }, z.core.$strict>, z.ZodObject<{ decision: z.ZodString; id: z.ZodString; kind: z.ZodLiteral<'card'>; card: z.ZodString; question: z.ZodString; chosen: z.ZodEnum<{ reject: 'reject'; approve: 'approve'; "request-changes": 'request-changes'; defer: 'defer'; }>; reason: z.ZodString; refusalScope: z.ZodOptional<z.ZodEnum<{ unsafe: 'unsafe'; "wrong-for-context": 'wrong-for-context'; "not-a-priority": 'not-a-priority'; }>>; regressionAccepted: z.ZodOptional<z.ZodBoolean>; meantToFix: z.ZodOptional<z.ZodObject<{ job: z.ZodString; target: z.ZodString; }, z.core.$strict>>; supersedes: z.ZodOptional<z.ZodString>; remediation: z.ZodOptional<z.ZodString>; changeSignature: z.ZodOptional<z.ZodString>; appliedPatterns: z.ZodOptional<z.ZodArray<z.ZodString>>; patternDigests: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>; decidedAt: z.ZodString; decidedBy: z.ZodObject<{ kind: z.ZodEnum<{ person: 'person'; panel: 'panel'; script: 'script'; test: 'test'; }>; id: z.ZodOptional<z.ZodString>; channel: z.ZodOptional<z.ZodEnum<{ "review-page": 'review-page'; cli: 'cli'; "mcp-relay": 'mcp-relay'; }>>; reviewers: z.ZodOptional<z.ZodArray<z.ZodString>>; split: z.ZodOptional<z.ZodString>; }, z.core.$strict>; }, z.core.$strict>]>;
 export const decisionListRequestSchema: z.ZodObject<{ kind: z.ZodOptional<z.ZodEnum<{ answer: 'answer'; card: 'card'; choice: 'choice'; all: 'all'; }>>; released: z.ZodOptional<z.ZodBoolean>; limit: z.ZodOptional<z.ZodNumber>; after: z.ZodOptional<z.ZodString>; }, z.core.$strict>;
@@ -3413,6 +3453,8 @@ export const decisionListResultSchema: z.ZodObject<{ decisions: z.ZodArray<z.Zod
 export const decisionRecordRequestSchema: z.ZodObject<{ slug: z.ZodOptional<z.ZodString>; question: z.ZodOptional<z.ZodString>; set: z.ZodOptional<z.ZodString>; supersedes: z.ZodOptional<z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>>; items: z.ZodOptional<z.ZodArray<z.ZodString>>; card: z.ZodOptional<z.ZodString>; cards: z.ZodOptional<z.ZodArray<z.ZodString>>; chosen: z.ZodString; reason: z.ZodOptional<z.ZodString>; subjects: z.ZodOptional<z.ZodObject<{ specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; files: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>; refusalScope: z.ZodOptional<z.ZodEnum<{ unsafe: 'unsafe'; "wrong-for-context": 'wrong-for-context'; "not-a-priority": 'not-a-priority'; }>>; regressionAccepted: z.ZodOptional<z.ZodBoolean>; meantToFix: z.ZodOptional<z.ZodObject<{ job: z.ZodString; target: z.ZodString; }, z.core.$strict>>; remediation: z.ZodOptional<z.ZodString>; provisional: z.ZodOptional<z.ZodBoolean>; panel: z.ZodOptional<z.ZodObject<{ reviewers: z.ZodArray<z.ZodString>; split: z.ZodString; }, z.core.$strict>>; changeAuthor: z.ZodOptional<z.ZodString>; }, z.core.$strict>;
 export const decisionRecordResultSchema: z.ZodUnion<readonly [z.ZodObject<{ decision: z.ZodString; kind: z.ZodEnum<{ answer: 'answer'; card: 'card'; choice: 'choice'; }>; path: z.ZodString; chosen: z.ZodString; card: z.ZodOptional<z.ZodString>; kept: z.ZodOptional<z.ZodArray<z.ZodString>>; supersedes: z.ZodOptional<z.ZodString>; superseded: z.ZodOptional<z.ZodString>; answers: z.ZodOptional<z.ZodArray<z.ZodObject<{ item: z.ZodString; kind: z.ZodOptional<z.ZodEnum<{ changed: 'changed'; "insufficient-evidence": 'insufficient-evidence'; "incomplete-check": 'incomplete-check'; }>>; id: z.ZodOptional<z.ZodString>; ids: z.ZodOptional<z.ZodArray<z.ZodString>>; check: z.ZodOptional<z.ZodString>; cause: z.ZodOptional<z.ZodObject<{ channel: z.ZodEnum<{ dom: 'dom'; a11y: 'a11y'; layout: 'layout'; styles: 'styles'; state: 'state'; events: 'events'; }>; target: z.ZodOptional<z.ZodString>; property: z.ZodOptional<z.ZodString>; left: z.ZodOptional<z.ZodUnknown>; right: z.ZodOptional<z.ZodUnknown>; }, z.core.$strict>>; fingerprint: z.ZodString; }, z.core.$strict>>>; evidence: z.ZodOptional<z.ZodObject<{ set: z.ZodString; dir: z.ZodString; }, z.core.$strict>>; evidenceDir: z.ZodOptional<z.ZodString>; subjects: z.ZodOptional<z.ZodObject<{ specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; files: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>; refusalScope: z.ZodOptional<z.ZodEnum<{ unsafe: 'unsafe'; "wrong-for-context": 'wrong-for-context'; "not-a-priority": 'not-a-priority'; }>>; regressionAccepted: z.ZodOptional<z.ZodBoolean>; meantToFix: z.ZodOptional<z.ZodObject<{ job: z.ZodString; target: z.ZodString; }, z.core.$strict>>; appliedPatterns: z.ZodOptional<z.ZodArray<z.ZodString>>; provisional: z.ZodOptional<z.ZodLiteral<true>>; }, z.core.$strict>, z.ZodObject<{ decisions: z.ZodArray<z.ZodObject<{ decision: z.ZodString; kind: z.ZodEnum<{ answer: 'answer'; card: 'card'; choice: 'choice'; }>; path: z.ZodString; chosen: z.ZodString; card: z.ZodOptional<z.ZodString>; kept: z.ZodOptional<z.ZodArray<z.ZodString>>; supersedes: z.ZodOptional<z.ZodString>; superseded: z.ZodOptional<z.ZodString>; answers: z.ZodOptional<z.ZodArray<z.ZodObject<{ item: z.ZodString; kind: z.ZodOptional<z.ZodEnum<{ changed: 'changed'; "insufficient-evidence": 'insufficient-evidence'; "incomplete-check": 'incomplete-check'; }>>; id: z.ZodOptional<z.ZodString>; ids: z.ZodOptional<z.ZodArray<z.ZodString>>; check: z.ZodOptional<z.ZodString>; cause: z.ZodOptional<z.ZodObject<{ channel: z.ZodEnum<{ dom: 'dom'; a11y: 'a11y'; layout: 'layout'; styles: 'styles'; state: 'state'; events: 'events'; }>; target: z.ZodOptional<z.ZodString>; property: z.ZodOptional<z.ZodString>; left: z.ZodOptional<z.ZodUnknown>; right: z.ZodOptional<z.ZodUnknown>; }, z.core.$strict>>; fingerprint: z.ZodString; }, z.core.$strict>>>; evidence: z.ZodOptional<z.ZodObject<{ set: z.ZodString; dir: z.ZodString; }, z.core.$strict>>; evidenceDir: z.ZodOptional<z.ZodString>; subjects: z.ZodOptional<z.ZodObject<{ specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; files: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>; refusalScope: z.ZodOptional<z.ZodEnum<{ unsafe: 'unsafe'; "wrong-for-context": 'wrong-for-context'; "not-a-priority": 'not-a-priority'; }>>; regressionAccepted: z.ZodOptional<z.ZodBoolean>; meantToFix: z.ZodOptional<z.ZodObject<{ job: z.ZodString; target: z.ZodString; }, z.core.$strict>>; appliedPatterns: z.ZodOptional<z.ZodArray<z.ZodString>>; provisional: z.ZodOptional<z.ZodLiteral<true>>; }, z.core.$strict>>; }, z.core.$strict>]>;
 export const decisionRecordSingleResultSchema: z.ZodObject<{ decision: z.ZodString; kind: z.ZodEnum<{ answer: 'answer'; card: 'card'; choice: 'choice'; }>; path: z.ZodString; chosen: z.ZodString; card: z.ZodOptional<z.ZodString>; kept: z.ZodOptional<z.ZodArray<z.ZodString>>; supersedes: z.ZodOptional<z.ZodString>; superseded: z.ZodOptional<z.ZodString>; answers: z.ZodOptional<z.ZodArray<z.ZodObject<{ item: z.ZodString; kind: z.ZodOptional<z.ZodEnum<{ changed: 'changed'; "insufficient-evidence": 'insufficient-evidence'; "incomplete-check": 'incomplete-check'; }>>; id: z.ZodOptional<z.ZodString>; ids: z.ZodOptional<z.ZodArray<z.ZodString>>; check: z.ZodOptional<z.ZodString>; cause: z.ZodOptional<z.ZodObject<{ channel: z.ZodEnum<{ dom: 'dom'; a11y: 'a11y'; layout: 'layout'; styles: 'styles'; state: 'state'; events: 'events'; }>; target: z.ZodOptional<z.ZodString>; property: z.ZodOptional<z.ZodString>; left: z.ZodOptional<z.ZodUnknown>; right: z.ZodOptional<z.ZodUnknown>; }, z.core.$strict>>; fingerprint: z.ZodString; }, z.core.$strict>>>; evidence: z.ZodOptional<z.ZodObject<{ set: z.ZodString; dir: z.ZodString; }, z.core.$strict>>; evidenceDir: z.ZodOptional<z.ZodString>; subjects: z.ZodOptional<z.ZodObject<{ specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; files: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>; refusalScope: z.ZodOptional<z.ZodEnum<{ unsafe: 'unsafe'; "wrong-for-context": 'wrong-for-context'; "not-a-priority": 'not-a-priority'; }>>; regressionAccepted: z.ZodOptional<z.ZodBoolean>; meantToFix: z.ZodOptional<z.ZodObject<{ job: z.ZodString; target: z.ZodString; }, z.core.$strict>>; appliedPatterns: z.ZodOptional<z.ZodArray<z.ZodString>>; provisional: z.ZodOptional<z.ZodLiteral<true>>; }, z.core.$strict>;
+export const decisionRestoreRequestSchema: z.ZodObject<{ decision: z.ZodString; variants: z.ZodArray<z.ZodString>; }, z.core.$strict>;
+export const decisionRestoreResultSchema: z.ZodObject<{ kept: z.ZodArray<z.ZodString>; discarded: z.ZodArray<z.ZodString>; }, z.core.$strict>;
 export const decisionSubjectsSchema: z.ZodObject<{ specimens: z.ZodOptional<z.ZodArray<z.ZodString>>; files: z.ZodOptional<z.ZodArray<z.ZodString>>; tokens: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>;
 export const designCardListRequestSchema: z.ZodObject<{ scope: z.ZodOptional<z.ZodEnum<{ release: 'release'; guidance: 'guidance'; interface: 'interface'; all: 'all'; }>>; card: z.ZodOptional<z.ZodString>; status: z.ZodOptional<z.ZodEnum<{ open: 'open'; "changes-requested": 'changes-requested'; deferred: 'deferred'; withdrawn: 'withdrawn'; all: 'all'; }>>; severity: z.ZodOptional<z.ZodEnum<{ blocker: 'blocker'; major: 'major'; minor: 'minor'; }>>; includeProvisional: z.ZodOptional<z.ZodBoolean>; includeDecided: z.ZodOptional<z.ZodBoolean>; limit: z.ZodOptional<z.ZodNumber>; after: z.ZodOptional<z.ZodString>; }, z.core.$strict>;
 export const designCardListResultSchema: z.ZodObject<{ page: z.ZodString; cards: z.ZodArray<z.ZodObject<{ card: z.ZodString; run: z.ZodOptional<z.ZodString>; what: z.ZodString; owner: z.ZodEnum<{ default: 'default'; company: 'company'; product: 'product'; }>; touches: z.ZodArray<z.ZodString>; severity: z.ZodEnum<{ blocker: 'blocker'; major: 'major'; minor: 'minor'; }>; visual: z.ZodObject<{ kind: z.ZodEnum<{ captures: 'captures'; transcript: 'transcript'; diff: 'diff'; }>; before: z.ZodOptional<z.ZodString>; after: z.ZodOptional<z.ZodString>; context: z.ZodOptional<z.ZodObject<{ state: z.ZodOptional<z.ZodString>; viewport: z.ZodOptional<z.ZodString>; theme: z.ZodOptional<z.ZodString>; modality: z.ZodOptional<z.ZodEnum<{ pointer: 'pointer'; keyboard: 'keyboard'; "screen-reader": 'screen-reader'; "low-vision": 'low-vision'; }>>; }, z.core.$strict>>; summary: z.ZodString; }, z.core.$strict>; why: z.ZodObject<{ findings: z.ZodArray<z.ZodObject<{ summary: z.ZodString; evidence: z.ZodEnum<{ observed: 'observed'; hypothesis: 'hypothesis'; }>; }, z.core.$strict>>; evidenceForBothSides: z.ZodOptional<z.ZodObject<{ for: z.ZodArray<z.ZodString>; against: z.ZodArray<z.ZodString>; }, z.core.$strict>>; reviewerCount: z.ZodNumber; split: z.ZodString; trigger: z.ZodEnum<{ "split-3-to-2": 'split-3-to-2'; "conflicts-recorded-decision": 'conflicts-recorded-decision'; "no-precedent": 'no-precedent'; "guidance-change": 'guidance-change'; "irreversible-or-default": 'irreversible-or-default'; "pre-ship-release": 'pre-ship-release'; "keep-waiver": 'keep-waiver'; }>; }, z.core.$strict>; effect: z.ZodObject<{ gatesBefore: z.ZodObject<{ passed: z.ZodNumber; failed: z.ZodNumber; }, z.core.$strict>; gatesAfter: z.ZodObject<{ passed: z.ZodNumber; failed: z.ZodNumber; }, z.core.$strict>; checksSummary: z.ZodOptional<z.ZodString>; regression: z.ZodBoolean; }, z.core.$strict>; risk: z.ZodObject<{ affects: z.ZodArray<z.ZodString>; undoable: z.ZodBoolean; }, z.core.$strict>; status: z.ZodEnum<{ approved: 'approved'; open: 'open'; provisional: 'provisional'; "changes-requested": 'changes-requested'; rejected: 'rejected'; deferred: 'deferred'; withdrawn: 'withdrawn'; }>; }, z.core.$strict>>; total: z.ZodNumber; more: z.ZodNumber; next: z.ZodOptional<z.ZodString>; unmeasured: z.ZodArray<z.ZodObject<{ area: z.ZodString; reason: z.ZodString; addToMeasure: z.ZodString; }, z.core.$strict>>; }, z.core.$strict>;
@@ -4241,6 +4283,20 @@ export interface DecisionCheckRequest {
 export interface DecisionCheckResult {
 	decisions: DecisionCheckEntry[];
 }
+export interface DecisionDiscardExport {
+	module: string;
+	exportName: string;
+}
+export interface DecisionDiscardRequest {
+	decision: string;
+	variants: string[];
+}
+export interface DecisionDiscardResult {
+	discarded: string[];
+	kept: string[];
+	exports: DecisionDiscardExport[];
+	revision: string | null;
+}
 export interface DecisionEvidenceCapture {
 	key: string;
 	id: string;
@@ -4340,6 +4396,14 @@ export interface DecisionRecordSingleResult {
 	meantToFix?: MeantToFix;
 	appliedPatterns?: string[];
 	provisional?: true;
+}
+export interface DecisionRestoreRequest {
+	decision: string;
+	variants: string[];
+}
+export interface DecisionRestoreResult {
+	kept: string[];
+	discarded: string[];
 }
 export interface DecisionSubjects {
 	specimens?: string[];
@@ -4477,6 +4541,12 @@ export interface DiffRequest extends DiffOptions {
 	right: DiffSide;
 }
 export type DiffSide = Observation | CaptureRef;
+export interface DiscardDecisionOptions {
+	entries?: readonly SpecimenEntry[];
+	modules?: Readonly<Record<string, string>>;
+	revision?: string | null;
+	getRevision?: () => Promise<string | null>;
+}
 export interface ElementAccessibilityStates {
 	checked?: boolean | 'mixed';
 	pressed?: boolean | 'mixed';
@@ -5631,6 +5701,11 @@ export interface ResolvedReviewItem {
 	afterSet: string;
 	touchedChoices: string[];
 	question: string;
+}
+export interface RestoreDecisionOptions {
+	entries?: readonly SpecimenEntry[];
+	modules?: Readonly<Record<string, string>>;
+	checkExport?: (variant: string, entry?: SpecimenEntry) => Promise<boolean>;
 }
 export interface ReviewBlockingItem {
 	kind: 'rejected' | 'unavailable' | 'axe-failed';

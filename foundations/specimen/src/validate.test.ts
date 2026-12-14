@@ -19,9 +19,11 @@ import {
 	contractRequestSchema,
 	coverageRequestSchema,
 	decisionCheckRequestSchema,
+	decisionDiscardRequestSchema,
 	decisionGetRequestSchema,
 	decisionListRequestSchema,
 	decisionRecordRequestSchema,
+	decisionRestoreRequestSchema,
 	designCardListRequestSchema,
 	designReleaseRequestSchema,
 	designStatesRequestSchema,
@@ -59,9 +61,11 @@ import {
 	parseContractRequest,
 	parseCoverageRequest,
 	parseDecisionCheckRequest,
+	parseDecisionDiscardRequest,
 	parseDecisionGetRequest,
 	parseDecisionListRequest,
 	parseDecisionRecordRequest,
+	parseDecisionRestoreRequest,
 	parseDesignCardListRequest,
 	parseDesignReleaseRequest,
 	parseJobCreateRequest,
@@ -1590,6 +1594,21 @@ describe('request parsing agrees with the public schemas', () => {
 			null,
 		]) {
 			agrees(decisionGetRequestSchema, parseDecisionGetRequest, value);
+		}
+
+		for (const value of [
+			{ decision: 'dec-q7k2m4xab3na', variants: ['toolbar--grouped'] },
+			{ decision: 'dec-q7k2m4xab3na', variants: ['toolbar--grouped', 'toolbar--compact'] },
+			{ decision: '', variants: ['toolbar--grouped'] },
+			{ decision: 'dec-q7k2m4xab3na', variants: [] },
+			{ decision: 'dec-q7k2m4xab3na', variants: [''] },
+			{ decision: 'dec-q7k2m4xab3na', variants: ['toolbar--grouped', 'toolbar--grouped'] },
+			{ decision: 'dec-q7k2m4xab3na', variants: ['toolbar--grouped'], extra: true },
+			{},
+			null,
+		]) {
+			agrees(decisionDiscardRequestSchema, parseDecisionDiscardRequest, value);
+			agrees(decisionRestoreRequestSchema, parseDecisionRestoreRequest, value);
 		}
 
 		for (const value of [
