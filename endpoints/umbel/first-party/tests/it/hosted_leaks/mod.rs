@@ -145,6 +145,36 @@ async fn deployment() -> Deployment {
     leaks::start(&PLUGINS, TABLES, &[SHARING], &documents()).await
 }
 
+/// The filter that adds each host service's duration (#4854), and each finished call's, to a
+/// process's stderr.
+const HOST_CALLS: &str = "info,umbel::host_call=debug,umbel::call=debug";
+
+/// [`deployment`], its processes logging how long each host service and call took: for the tests
+/// whose [`write_documents`] syncs under the compiled-plugin deadline.
+async fn timed_deployment() -> Deployment {
+    leaks::start_logged(&PLUGINS, TABLES, &[SHARING], &documents(), Some(HOST_CALLS)).await
+}
+
+/// How many lines each process has written so far, to read only the later ones.
+fn log_marks(deployment: &Deployment) -> Vec<usize> {
+    deployment.servers.iter().map(|s| s.log().len()).collect()
+}
+
+/// Each process's host-service and call timing lines written after `marks`, for a failure
+/// message.
+fn host_calls(deployment: &Deployment, marks: &[usize]) -> String {
+    let mut out = String::new();
+    for (index, server) in deployment.servers.iter().enumerate() {
+        let from = marks.get(index).copied().unwrap_or_default();
+        for line in server.log().iter().skip(from) {
+            if line.contains("umbel::host_call") || line.contains("umbel::call") {
+                out.push_str(&format!("server {index}: {line}\n"));
+            }
+        }
+    }
+    out
+}
+
 /// One probe: a command, its input, the route it goes by (`tools/call` of the command, or
 /// `afd-call`), and what bo's first reading of it answers (`None` for a success).
 #[derive(Debug, Clone)]
@@ -462,14 +492,23 @@ async fn write_documents(deployment: &Deployment, ada: &str) {
     }
     let client = deployment.client();
     // A direct call, not [`refreshed`]: in `bo_is_shown_only_that_a_sync_ran_and_when` and the
-    // hidden-documents differential this refresh is the write the test measures.
-    ok(
+    // hidden-documents differential this refresh is the write the test measures. So it stays
+    // under the compiled-plugin deadline, and a failure prints how long each host service of
+    // the sync took (#4854) when the deployment logs them ([`timed_deployment`]).
+    let marks = log_marks(deployment);
+    let answer = call(
         &client,
         ada,
         "knowledge-refresh",
         json!({ "space": "alpha" }),
     )
     .await;
+    assert_eq!(
+        hosted::result(&answer)["success"],
+        json!(true),
+        "knowledge-refresh: {answer}\nhost services:\n{}",
+        host_calls(deployment, &marks)
+    );
     let found = ok(
         &client,
         ada,

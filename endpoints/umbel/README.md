@@ -101,6 +101,15 @@ W3C trace id of an MCP request's `_meta.traceparent`, so a line joins the
 caller's trace; without one the host makes a new id, which a pipeline's steps
 share.
 
+The document, file, record and checkpoint services that `sources-sync` calls
+write two lines at `debug` on the target `umbel::host_call`, for whichever
+command calls them: `host service begin` as one starts and `host service call`
+when it returns, with the plugin, the command, the call's `request_id`, the
+service and, on the second, its `duration_ms` and whether it succeeded. A begin
+with no call after it names a service that had not returned, such as one still
+running when a compiled call passed `limits.compiled_timeout_ms`. Turn it on
+with `--log info,umbel::host_call=debug`.
+
 ## Write a plugin
 
 Start with the [Umbel guide](docs/guides/README.md) or go straight to the [quickstart](docs/guides/quickstart.md) to scaffold, build, check, enable, and call a WebAssembly component plugin from an empty directory.

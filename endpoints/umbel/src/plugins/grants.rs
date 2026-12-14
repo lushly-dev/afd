@@ -16,11 +16,11 @@ use std::sync::{Arc, Mutex};
 use afd::CommandContext;
 use serde_json::Value;
 use umbel_sdk::{
-    ClockServices, ConfigServices, ContentServices, ContentWriteServices, DeriveServices,
-    DocumentServices, DocumentWriteServices, EventServices, GraphServices, GraphWriteServices,
-    HostError as ServiceError, IndexServices, IndexWriteServices, Level, LogServices,
-    MaintenanceServices, MemoryServices, MemoryWriteServices, PackServices, PipelineAttestation,
-    RandomServices, ReaderServices, RecordServices, RecordWriteServices,
+    ClockServices, ConfigServices, DeriveServices, DocumentServices, DocumentWriteServices,
+    EventServices, GraphServices, GraphWriteServices, HostError as ServiceError, IndexServices,
+    IndexWriteServices, Level, LogServices, MaintenanceServices, MemoryServices,
+    MemoryWriteServices, PackServices, PipelineAttestation, RandomServices, ReaderServices,
+    RecordServices, RecordWriteServices,
 };
 
 use std::collections::BTreeMap;
@@ -32,13 +32,13 @@ use super::packs::{PackCopy, PackSet};
 use crate::events::Projector;
 use crate::store::Hub;
 use crate::workspace::{SpaceId, Workspace};
-use umbel_sdk::{CollectionInfo, CollectionMeta, ContentEntry, Reader};
+use umbel_sdk::{CollectionMeta, Reader};
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 use umbel_store::memory;
 use umbel_store::{
-    Change, ChunkHit, ContentHash, Direction, DocMeta, Document, DocumentWrite, Edge, EdgeKey,
-    Envelope, Expect, GraphBatch, IndexChunk, IndexQuery, IndexWriterSession, ListQuery, Node,
-    Page, Record, RecordMeta, Rev, Subgraph,
+    Change, ChunkHit, Direction, DocMeta, Document, DocumentWrite, Edge, EdgeKey, Envelope, Expect,
+    GraphBatch, IndexChunk, IndexQuery, IndexWriterSession, ListQuery, Node, Page, Record,
+    RecordMeta, Rev, Subgraph,
 };
 
 /// The most pack bytes one call may read (specification section 6.2).
@@ -875,51 +875,13 @@ impl RandomServices for CallServices {
     }
 }
 
-impl ContentServices for CallServices {
-    fn content_list(
-        &self,
-        space: &str,
-        collection: &str,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<Page<ContentEntry>, ServiceError> {
-        self.svc_content_list(space, collection, after, limit)
-    }
-
-    fn content_collections(&self, space: &str) -> Result<Vec<CollectionInfo>, ServiceError> {
-        self.svc_content_collections(space)
-    }
-
-    fn content_read(
-        &self,
-        space: &str,
-        collection: &str,
-        path: &str,
-    ) -> Result<Vec<u8>, ServiceError> {
-        self.svc_content_read(space, collection, path)
-    }
-}
-
-impl ContentWriteServices for CallServices {
-    fn content_replace(
-        &self,
-        space: &str,
-        collection: &str,
-        path: &str,
-        bytes: &[u8],
-        expect: Expect,
-    ) -> Result<ContentHash, ServiceError> {
-        self.svc_content_replace(space, collection, path, bytes, expect)
-    }
-}
-
 impl DocumentServices for CallServices {
     fn doc_get(&self, space: &str, id: &str) -> Result<Option<Document>, ServiceError> {
-        self.svc_doc_get(space, id)
+        self.timed("doc_get", || self.svc_doc_get(space, id))
     }
 
     fn doc_list(&self, space: &str, query: &ListQuery) -> Result<Page<DocMeta>, ServiceError> {
-        self.svc_doc_list(space, query)
+        self.timed("doc_list", || self.svc_doc_list(space, query))
     }
 
     fn doc_changes(
@@ -933,7 +895,7 @@ impl DocumentServices for CallServices {
     }
 
     fn doc_position(&self, space: &str, rev: Rev) -> Result<Value, ServiceError> {
-        self.svc_doc_position(space, rev)
+        self.timed("doc_position", || self.svc_doc_position(space, rev))
     }
 
     fn doc_position_of(&self, space: &str, value: &Value) -> Result<Rev, ServiceError> {
@@ -941,7 +903,7 @@ impl DocumentServices for CallServices {
     }
 
     fn reader_tokens(&self, space: &str) -> Result<Vec<String>, ServiceError> {
-        self.svc_reader_tokens(space)
+        self.timed("reader_tokens", || self.svc_reader_tokens(space))
     }
 
     fn readable_collections(&self, space: &str) -> Result<Vec<CollectionMeta>, ServiceError> {
@@ -965,7 +927,7 @@ impl DocumentWriteServices for CallServices {
         doc: DocumentWrite,
         expect: Expect,
     ) -> Result<DocMeta, ServiceError> {
-        self.svc_doc_put(space, doc, expect)
+        self.timed("doc_put", || self.svc_doc_put(space, doc, expect))
     }
 
     fn doc_delete(
@@ -975,7 +937,9 @@ impl DocumentWriteServices for CallServices {
         expect: Expect,
         envelope: Envelope,
     ) -> Result<Rev, ServiceError> {
-        self.svc_doc_delete(space, id, expect, envelope)
+        self.timed("doc_delete", || {
+            self.svc_doc_delete(space, id, expect, envelope)
+        })
     }
 }
 
@@ -986,7 +950,7 @@ impl RecordServices for CallServices {
         kind: &str,
         id: &str,
     ) -> Result<Option<Record>, ServiceError> {
-        self.svc_record_get(space, kind, id)
+        self.timed("record_get", || self.svc_record_get(space, kind, id))
     }
 
     fn record_list(
@@ -996,7 +960,9 @@ impl RecordServices for CallServices {
         after: Option<&str>,
         limit: u32,
     ) -> Result<Page<Record>, ServiceError> {
-        self.svc_record_list(space, kind, after, limit)
+        self.timed("record_list", || {
+            self.svc_record_list(space, kind, after, limit)
+        })
     }
 
     #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
@@ -1040,7 +1006,9 @@ impl RecordWriteServices for CallServices {
         envelope: Envelope,
         expect: Expect,
     ) -> Result<RecordMeta, ServiceError> {
-        self.svc_record_put(space, kind, id, body, envelope, expect)
+        self.timed("record_put", || {
+            self.svc_record_put(space, kind, id, body, envelope, expect)
+        })
     }
 
     #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
@@ -1096,7 +1064,7 @@ impl RecordWriteServices for CallServices {
         &self,
         space: &str,
         doc: &str,
-        content_hash: &ContentHash,
+        content_hash: &umbel_store::ContentHash,
         speaker: Option<&str>,
     ) -> Result<Rev, ServiceError> {
         self.svc_doc_own_mark(space, doc, content_hash, speaker)
@@ -1204,7 +1172,7 @@ impl DeriveServices for CallServices {
 
 impl MaintenanceServices for CallServices {
     fn checkpoint(&self, space: &str) -> Result<(), ServiceError> {
-        self.svc_checkpoint(space)
+        self.timed("checkpoint", || self.svc_checkpoint(space))
     }
 
     fn truncate_wal(&self, space: &str) -> Result<umbel_sdk::WalCheckpoint, ServiceError> {

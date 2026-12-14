@@ -2,7 +2,9 @@
 //! final answer.
 use serde_json::{Value, json};
 
-use super::{Hidden, PLANTED, Probe, Writes, ask, ask_with, before_reading, deployment, ok, write};
+use super::{
+    Hidden, PLANTED, Probe, Writes, ask, ask_with, before_reading, ok, timed_deployment, write,
+};
 use crate::support::leaks::{self, comparable, differences};
 
 /// An id of `id`'s shape that names nothing: its prefix kept, every other letter or digit `a`.
@@ -55,7 +57,7 @@ fn confirmed(prompt: &Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn adas_ids_answer_bo_as_absent_ones() {
-    let deployment = deployment().await;
+    let deployment = timed_deployment().await;
     let client = deployment.client();
     let ada = deployment.login_token("ada").await;
     let bo = deployment.login_token("bo").await;
