@@ -138,14 +138,19 @@ export class DeferredAuthAdapter implements AuthAdapter {
 		this.account = later('account', Object.keys(ACCOUNT_METHODS));
 	}
 
-	/** The real adapter, loaded once; its state reaches this one's listeners from then on. */
+	/** The real adapter, loaded once; a failed load is cleared so the next call retries (#5210). */
 	load(): Promise<AuthAdapter> {
-		this.#loading ??= this.#load().then((real) => {
-			this.#real = real;
-			real.onAuthStateChange((state) => this.#emit(state));
-			this.#emit(real.getSession());
-			return real;
-		});
+		this.#loading ??= this.#load()
+			.catch((cause) => {
+				this.#loading = undefined;
+				throw cause;
+			})
+			.then((real) => {
+				this.#real = real;
+				real.onAuthStateChange((state) => this.#emit(state));
+				this.#emit(real.getSession());
+				return real;
+			});
 		return this.#loading;
 	}
 

@@ -216,6 +216,42 @@ describe('the built shell', () => {
 		await context.close();
 	});
 
+	it('recovers when a late chunk fails once transiently (#5210)', async () => {
+		const context = await browser.newContext();
+		try {
+			let failedOnce = false;
+			await context.route('**/assets/late-*', async (route) => {
+				if (!failedOnce) {
+					failedOnce = true;
+					await route.abort('connectionreset');
+					return;
+				}
+				await route.continue();
+			});
+			const { page } = await openPage(browser, site.origin, {}, context);
+			await page.waitForFunction(() => document.documentElement.dataset.loamHost === 'web');
+			await stageB(page);
+			expect(failedOnce).toBe(true);
+			expect(
+				await page.evaluate(() => {
+					const shell = document.querySelector('loam-shell') as unknown as {
+						kernel: { lateFailure?: unknown };
+					};
+					return shell.kernel.lateFailure ?? null;
+				})
+			).toBeNull();
+			expect(await agentCall(page, 'layout-get')).toMatchObject({ success: true });
+			expect(
+				await page.evaluate(() => {
+					const main = document.querySelector('loam-shell')?.shadowRoot?.querySelector('loam-main');
+					return main?.shadowRoot?.querySelector('h1')?.textContent;
+				})
+			).not.toBe('Could not load. Reload to try again.');
+		} finally {
+			await context.close();
+		}
+	});
+
 	it('keeps the shell up and says so when the late chunk does not load', async () => {
 		const context = await browser.newContext();
 		await context.route('**/assets/late-*', (route) => route.abort());

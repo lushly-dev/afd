@@ -152,7 +152,8 @@ export async function wireTrustRecords(
 	// Given a deployment or a boot, only one naming `hosted` routes, whatever port the host gives (6.1; #3833); a kernel
 	// given neither is not told its host, so its port decides (`projectionBacksPort`).
 	if (!hostedReplay && !projectionBacksPort(deps)) return undefined;
-	const { createHostedParts } = await import('../identity/hosted.js');
+	const loadChunk = deps.loadChunk ?? (<T>(load: () => Promise<T>) => load());
+	const { createHostedParts } = await loadChunk(() => import('../identity/hosted.js'));
 	const parts = createHostedParts({
 		store: deps.store,
 		scope: deps.scope,

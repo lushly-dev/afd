@@ -54,7 +54,7 @@ beforeAll(async () => {
 	// One join and one recovery link, opened by every case below and never used, so each stays valid.
 	const owner = await openShell(browser, site.root);
 	opened.push(owner);
-	await signIn(owner.page, 'olu@example.com');
+	await signIn(owner.page, 'olu@example.com', owner.errors);
 	await kernelCall(owner.page, 'member-invite', { email: 'newcomer@example.com', role: 'member' });
 	joinLink = await mailed('newcomer@example.com');
 	const asked = await owner.page.evaluate(async () => {
@@ -74,7 +74,59 @@ afterAll(async () => {
 	await site?.close();
 });
 
-async function signIn(page: Page, email: string): Promise<void> {
+const LATE_READY_TIMEOUT_MS = 15_000;
+
+/**
+ * Wait (bounded) until stage B's late commands have settled and `auth-sign-in` is registered, failing fast on
+ * a real `lateFailure` or if stage B does not settle within the bound (#5210).
+ */
+async function waitForLateCommands(
+	page: Page,
+	errors: readonly string[] = [],
+	timeoutMs = LATE_READY_TIMEOUT_MS
+): Promise<void> {
+	const status = await page.evaluate(async (limitMs) => {
+		const shell = document.querySelector('loam-shell') as unknown as {
+			ready?: Promise<void>;
+			kernel?: {
+				appsReady: Promise<void>;
+				lateFailure?: unknown;
+				listCommands(): Array<{ name: string }>;
+			};
+		} | null;
+		if (!shell?.kernel) return { ready: false as const, reason: 'loam-shell kernel is missing' };
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const settled = await Promise.race([
+			Promise.all([shell.ready, shell.kernel.appsReady]).then(() => true),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(() => resolve(false), limitMs);
+			}),
+		]);
+		clearTimeout(timer);
+		if (!settled)
+			return { ready: false as const, reason: `stage B did not settle within ${limitMs} ms` };
+		if (shell.kernel.lateFailure)
+			return {
+				ready: false as const,
+				reason: `lateFailure: ${JSON.stringify(shell.kernel.lateFailure)}`,
+			};
+		const hasSignIn = shell.kernel
+			.listCommands()
+			.some((command) => command.name === 'auth-sign-in');
+		return hasSignIn
+			? { ready: true as const }
+			: { ready: false as const, reason: 'auth-sign-in was not registered after stage B' };
+	}, timeoutMs);
+	const detail = status.ready
+		? ''
+		: errors.length > 0
+			? `${status.reason}; page errors: ${errors.join(' | ')}`
+			: status.reason;
+	expect(status.ready, detail).toBe(true);
+}
+
+async function signIn(page: Page, email: string, errors: readonly string[] = []): Promise<void> {
+	await waitForLateCommands(page, errors);
 	const answer = (await kernelCall(page, 'auth-sign-in', {
 		method: 'credentials',
 		email,
@@ -167,7 +219,7 @@ async function shellParts(
 	expect(await axeAtRest(page), 'sign-in dialog').toEqual([]);
 	checked.push('sign-in dialog');
 	await page.keyboard.press('Escape');
-	await signIn(page, 'olu@example.com');
+	await signIn(page, 'olu@example.com', shell.errors);
 	// The person's own appearance arrives with the sign-in: set it again, as theirs, before the signed-in parts.
 	if (appearance) await appear(page, appearance);
 	// Opened from the keyboard, as section 14's menu button is: a mouse left over the button keeps it hovered, and
@@ -275,7 +327,7 @@ async function pages(
 	checked.push('login');
 	await visitor.page.close();
 	// Signed in as Bea, whose own appearance the shell then keeps as the profile's last: the consent page.
-	await signIn(shell.page, 'bea@example.com');
+	await signIn(shell.page, 'bea@example.com', shell.errors);
 	if (appearance) await appear(shell.page, appearance);
 	const person = await visit(authorize);
 	await person.page.waitForFunction(() => document.documentElement.dataset.loamHost === 'oauth');
