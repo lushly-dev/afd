@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 import click
 
 from afd.cli.output import console, plain, print_error, print_info, print_success, print_warning
+from afd.cli.terminal import safe_json
 
 if TYPE_CHECKING:
     from afd.cli.surface_skills import SkillCatalogCheck
@@ -87,7 +87,7 @@ def report_surface(
             if skill_check.warning is not None:
                 skills_payload["warning"] = skill_check.warning
             payload["skills"] = skills_payload
-        click.echo(json.dumps(payload, indent=2))
+        click.echo(safe_json(payload, indent=2))
         return effective_valid
     else:
         for warning in source_warnings:
@@ -126,7 +126,7 @@ def report_surface(
                     console.print(plain(f"    Commands: {', '.join(finding.commands)}"))
                     console.print(plain(f"    Fix: {finding.suggestion}"))
                     if finding.evidence:
-                        evidence = json.dumps(finding.evidence, sort_keys=True)
+                        evidence = safe_json(finding.evidence, sort_keys=True)
                         console.print(plain(f"    Evidence: {evidence}"))
 
         if skill_check.warning:
@@ -146,7 +146,7 @@ def report_surface(
                     if verbose:
                         console.print(plain(f"    Fix: {skill_finding.suggestion}"))
                         if skill_finding.evidence:
-                            evidence = json.dumps(skill_finding.evidence, sort_keys=True)
+                            evidence = safe_json(skill_finding.evidence, sort_keys=True)
                             console.print(plain(f"    Evidence: {evidence}"))
 
         if total_suppressed_count:

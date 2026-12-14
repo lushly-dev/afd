@@ -852,3 +852,33 @@ class TestTransportSelection:
         }
         for url, expected in cases.items():
             assert type(_cli_main_module._get_transport(url)) is expected, url
+
+
+class TestJsonOutputTerminalSafety:
+    """JSON failures (``ensure_ascii=False``) escape DEL (0x7f) and C1 (0x80-0x9f) (#5124)."""
+
+    _ALL_DEL_AND_C1 = "".join(chr(code) for code in range(0x7F, 0xA0))
+    _HOSTILE = f"pre-{_ALL_DEL_AND_C1}-café-post"
+
+    @staticmethod
+    def _assert_safe(output: str) -> None:
+        leaked = [f"0x{ord(ch):02x}" for ch in output if 0x7F <= ord(ch) <= 0x9F]
+        assert leaked == [], f"Raw DEL/C1 leaked to stdout: {leaked[:8]}"
+
+    def test_agent_contract_print_failure_json_escapes_del_and_c1(self, capsys):
+        from afd.cli.agent_contract import print_failure
+
+        error = {
+            "code": "COMMAND_FAILED",
+            "message": self._HOSTILE,
+            "suggestion": self._HOSTILE,
+            "retryable": False,
+        }
+        print_failure(error, json_output=True)
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        self._assert_safe(captured.out)
+        lines = captured.out.splitlines()
+        assert len(lines) == 1  # single-line failure framing preserved
+        assert "café" in lines[0]  # ensure_ascii=False preserved
+        assert json.loads(lines[0]) == {"success": False, "error": error}

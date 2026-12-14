@@ -6,7 +6,6 @@ Mirrors ``packages/cli/src/commands/auth.ts``.
 from __future__ import annotations
 
 import asyncio
-import json
 import signal
 import sys
 import time
@@ -41,7 +40,7 @@ from afd.cli.oauth_protocol import (
     is_token_expiring,
 )
 from afd.cli.output import print_info, print_success, print_warning
-from afd.cli.terminal import terminal_text
+from afd.cli.terminal import safe_json, terminal_text
 from afd.cli.token_store import (
     StoredOAuthTokenSummary,
     TokenStoreError,
@@ -313,7 +312,7 @@ def auth_login(
             "tokenStore": store_path,
             **result.summary.to_wire(),
         }
-        click.echo(json.dumps(payload, indent=2))
+        click.echo(safe_json(payload, indent=2))
     else:
         print_success("Authorized")
         click.echo()
@@ -356,7 +355,7 @@ def auth_status(ctx: click.Context, url: str | None, output_format: str | None) 
                     for entry in entries
                 ],
             }
-            click.echo(json.dumps(payload, indent=2))
+            click.echo(safe_json(payload, indent=2))
             return
 
         if not entries:
@@ -445,7 +444,7 @@ def auth_refresh(
 
     summary = resolved.entry.to_summary()
     if json_output:
-        click.echo(json.dumps({"success": True, **summary.to_wire()}, indent=2))
+        click.echo(safe_json({"success": True, **summary.to_wire()}, indent=2))
     else:
         print_success("Token refreshed")
         click.echo()

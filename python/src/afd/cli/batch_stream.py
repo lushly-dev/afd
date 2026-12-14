@@ -19,7 +19,7 @@ from typing import Any
 
 import click
 
-from afd.cli.terminal import terminal_text
+from afd.cli.terminal import safe_json, terminal_text
 from afd.transports.base import (
     HttpStatusError,
     JsonRpcError,
@@ -57,9 +57,7 @@ def _count(value: Any) -> float:
 def _json_text(value: Any, indent: int | None = None) -> str:
     """``value`` as JSON for text output, keeping non-ASCII characters readable."""
     separators = None if indent is not None else (",", ":")
-    return terminal_text(
-        json.dumps(value, indent=indent, ensure_ascii=False, separators=separators)
-    )
+    return terminal_text(safe_json(value, indent=indent, ensure_ascii=False, separators=separators))
 
 
 def _bar(ratio: Any, width: int, color: str) -> str:
@@ -493,7 +491,7 @@ def batch_text(result: dict[str, Any], *, verbose: bool = False) -> list[str]:
             duration = terminal_text(entry.get("durationMs"))
             lines += ["", f"  {status} {command} {_dim(f'({entry_id}, {duration}ms)')}"]
             if ok and "data" in outcome:
-                preview = json.dumps(outcome["data"], ensure_ascii=False, separators=(",", ":"))
+                preview = safe_json(outcome["data"], ensure_ascii=False, separators=(",", ":"))
                 if len(preview) > 100:
                     preview = f"{preview[:100]}..."
                 lines.append(f"    {_dim('Data:')} {terminal_text(preview)}")
