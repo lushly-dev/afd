@@ -550,34 +550,27 @@ pub type TaskAccessCheck<'a> = &'a dyn Fn(&str, &[String]) -> bool;
 /// handler never starts after a cancel was recorded (AFD's `tasks` profile 1.1, which the host's
 /// adapter then claims for it).
 ///
-/// A backend that keeps the default `false` (a `tasks` 1.0 store, as `PgTaskStore` is) holds
-/// [`TaskInput::default`] on every record, refuses a new task that carries input, refuses
-/// [`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`], [`TaskUpdate::Working`] and
-/// [`TaskUpdate::HandlerStarted`] (a host on it never sends them), keeps a
-/// [`TaskUpdate::Progress`] message that names a command only when it names the task's own, and
-/// keeps `result` or `mutation_result` of a [`TaskUpdate::Completed`]: no record of its says the
-/// handler had not started, and AFD marks no approval refusal for a host that does not ask.
+/// A backend that returns `false` from [`TaskStore::keeps_input`] (a `tasks` 1.0 store, as
+/// `PgTaskStore` is until #4544) holds [`TaskInput::default`] on every record, refuses a new task
+/// that carries input, refuses [`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`],
+/// [`TaskUpdate::Working`] and [`TaskUpdate::HandlerStarted`] (a host on it never sends them),
+/// keeps a [`TaskUpdate::Progress`] message that names a command only when it names the task's
+/// own, and keeps `result` or `mutation_result` of a [`TaskUpdate::Completed`]: no record of its
+/// says the handler had not started, and AFD marks no approval refusal for a host that does not
+/// ask.
 pub trait TaskStore: Send + Sync {
     /// Whether this backend keeps a gated task's input with the duties above, so the host may
     /// ask a person in a task and advertise AFD's `tasks` 1.1.
     ///
-    /// The default is `false`: a backend written before those duties existed, or one that does
-    /// not take them on, stays a `tasks` 1.0 store, and the host advertises 1.0 and refuses to
-    /// register a gated command for tasks. A backend opts in by returning `true` once it keeps
-    /// input as described.
+    /// Every backend writes its answer out (D249, suite version 5): a `tasks` 1.0 store returns
+    /// `false`, and the host advertises 1.0 and refuses to register a gated command for tasks. A
+    /// backend opts in by returning `true` once it keeps input as described.
     ///
-    /// This method alone leaves a 1.0 backend's behaviour unchanged, but the trait's types
-    /// changed with it (D231): [`TaskRecord`] gained `input`; [`TaskUpdate`] gained four
-    /// variants, `Progress` and `InputRequested` a `names` field, and `Completed`
-    /// `unstarted_result` and `approval_refusal`. A backend written against the earlier types
-    /// needs a source change, the one the paragraph above describes. `STORE_TRAITS_VERSION`
-    /// stays 4: Umbel adds to the traits under the current number while that version's work is
-    /// open (the records host specification's A3; phase 6's step order) and bumps it when a
-    /// specification says so. Whether the suite version that adds the input cases bumps it is
-    /// the owner's decision (STATUS.md's phase 5 follow-ups).
-    fn keeps_input(&self) -> bool {
-        false
-    }
+    /// By the owner's decisions D249 (2026-12-08) and D250 (2026-12-09), neither removing the
+    /// former default body nor D231's changes to [`TaskRecord`] and [`TaskUpdate`] raised
+    /// `STORE_TRAITS_VERSION` (which phase 7 step 1's envelope collapse later raised to 5 under
+    /// D259).
+    fn keeps_input(&self) -> bool;
 
     /// Durably create `record` (status `Working`, its lease set, no question, answer or refusal
     /// yet; its `input.handler_started` and `input.snapshot` kept as given), committed before

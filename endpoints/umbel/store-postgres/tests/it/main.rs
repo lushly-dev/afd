@@ -10,8 +10,8 @@
 //!   generation reload & zeroization, root-key rotation, period-key destruction)
 //! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
 //!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
-//! - `conformance`: section 3.3 & 4.3–4.9 (full certification via `run_suite` +
-//!   `assert_certified` across all 38 conformance groups — 30 space + 8 state, 251 cases,
+//! - `conformance`: section 3.3 & 4.3–4.9 (full certification on suite version 5 via `run_suite` +
+//!   `assert_certified` across all 38 conformance groups — 30 space + 8 state, 268 cases,
 //!   0 failures, 0 skips, including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
 //!   `exactness`, `memory_exactness`, `memory_erase`, the four record-lane groups, and all eight
 //!   `state_*` groups — against PostgreSQL + SoftHSM as the runtime role)
@@ -73,8 +73,6 @@ mod pair;
 mod rls;
 mod root_bootstrap;
 mod rotation;
-mod settled;
-mod settled_store;
 mod state;
 mod state_authority;
 mod state_authority_fence;

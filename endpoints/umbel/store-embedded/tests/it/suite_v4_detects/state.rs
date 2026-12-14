@@ -241,6 +241,9 @@ impl PersonStore for RetakenLogins {
 struct EagerHeartbeats(Arc<dyn TaskStore>);
 
 impl TaskStore for EagerHeartbeats {
+    fn keeps_input(&self) -> bool {
+        self.0.keeps_input()
+    }
     fn create(
         &self,
         record: &TaskRecord,
@@ -283,6 +286,172 @@ impl TaskStore for EagerHeartbeats {
             ..renewal
         };
         self.0.heartbeat(id, owner_digest, process, now_ms, eager)
+    }
+    fn purge_expired(&self, now_ms: i64) -> StateResult<u64> {
+        self.0.purge_expired(now_ms)
+    }
+}
+
+/// Claims `keeps_input() == false` while accepting input-bearing tasks.
+struct DishonestNoInput(Arc<dyn TaskStore>);
+
+impl TaskStore for DishonestNoInput {
+    fn keeps_input(&self) -> bool {
+        false
+    }
+    fn create(
+        &self,
+        record: &TaskRecord,
+        limits: TaskLimits,
+        clock: TaskClock<'_>,
+    ) -> StateResult<TaskCreateOutcome> {
+        self.0.create(record, limits, clock)
+    }
+    fn space_of(&self, id: &str, owner_digest: &str) -> StateResult<Option<String>> {
+        self.0.space_of(id, owner_digest)
+    }
+    fn get(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        clock: TaskClock<'_>,
+        access_allowed: Option<TaskAccessCheck<'_>>,
+    ) -> StateResult<Option<TaskRecord>> {
+        self.0.get(id, owner_digest, clock, access_allowed)
+    }
+    fn update(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        change: &TaskUpdate,
+        clock: TaskClock<'_>,
+    ) -> StateResult<bool> {
+        self.0.update(id, owner_digest, change, clock)
+    }
+    fn heartbeat(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        process: &str,
+        now_ms: i64,
+        renewal: TaskRenewal,
+    ) -> StateResult<bool> {
+        self.0.heartbeat(id, owner_digest, process, now_ms, renewal)
+    }
+    fn purge_expired(&self, now_ms: i64) -> StateResult<u64> {
+        self.0.purge_expired(now_ms)
+    }
+}
+
+/// Checks answer expiry only against `answer.at_ms`, ignoring the store's clock under the lock.
+struct IgnoresLockClock(Arc<dyn TaskStore>);
+
+impl TaskStore for IgnoresLockClock {
+    fn keeps_input(&self) -> bool {
+        self.0.keeps_input()
+    }
+    fn create(
+        &self,
+        record: &TaskRecord,
+        limits: TaskLimits,
+        clock: TaskClock<'_>,
+    ) -> StateResult<TaskCreateOutcome> {
+        self.0.create(record, limits, clock)
+    }
+    fn space_of(&self, id: &str, owner_digest: &str) -> StateResult<Option<String>> {
+        self.0.space_of(id, owner_digest)
+    }
+    fn get(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        clock: TaskClock<'_>,
+        access_allowed: Option<TaskAccessCheck<'_>>,
+    ) -> StateResult<Option<TaskRecord>> {
+        self.0.get(id, owner_digest, clock, access_allowed)
+    }
+    fn update(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        change: &TaskUpdate,
+        clock: TaskClock<'_>,
+    ) -> StateResult<bool> {
+        if let TaskUpdate::InputAnswered { answer } = change {
+            let stamped = answer.at_ms;
+            return self.0.update(id, owner_digest, change, &|| stamped);
+        }
+        self.0.update(id, owner_digest, change, clock)
+    }
+    fn heartbeat(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        process: &str,
+        now_ms: i64,
+        renewal: TaskRenewal,
+    ) -> StateResult<bool> {
+        self.0.heartbeat(id, owner_digest, process, now_ms, renewal)
+    }
+    fn purge_expired(&self, now_ms: i64) -> StateResult<u64> {
+        self.0.purge_expired(now_ms)
+    }
+}
+
+/// Decides a change of one kind from a read taken before the write, not under its lock: check
+/// then act. Alone it answers right; when two handles race, both read the row before either
+/// writes, and both are told their change was recorded.
+struct ChecksThenActs(Arc<dyn TaskStore>, fn(&TaskUpdate) -> bool);
+
+impl TaskStore for ChecksThenActs {
+    fn keeps_input(&self) -> bool {
+        self.0.keeps_input()
+    }
+    fn create(
+        &self,
+        record: &TaskRecord,
+        limits: TaskLimits,
+        clock: TaskClock<'_>,
+    ) -> StateResult<TaskCreateOutcome> {
+        self.0.create(record, limits, clock)
+    }
+    fn space_of(&self, id: &str, owner_digest: &str) -> StateResult<Option<String>> {
+        self.0.space_of(id, owner_digest)
+    }
+    fn get(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        clock: TaskClock<'_>,
+        access_allowed: Option<TaskAccessCheck<'_>>,
+    ) -> StateResult<Option<TaskRecord>> {
+        self.0.get(id, owner_digest, clock, access_allowed)
+    }
+    fn update(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        change: &TaskUpdate,
+        clock: TaskClock<'_>,
+    ) -> StateResult<bool> {
+        if !(self.1)(change) {
+            return self.0.update(id, owner_digest, change, clock);
+        }
+        let seen = self.0.get(id, owner_digest, clock, None)?;
+        let decided = seen.is_some_and(|mut row| row.apply(change, clock()));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        self.0.update(id, owner_digest, change, clock)?;
+        Ok(decided)
+    }
+    fn heartbeat(
+        &self,
+        id: &str,
+        owner_digest: &str,
+        process: &str,
+        now_ms: i64,
+        renewal: TaskRenewal,
+    ) -> StateResult<bool> {
+        self.0.heartbeat(id, owner_digest, process, now_ms, renewal)
     }
     fn purge_expired(&self, now_ms: i64) -> StateResult<u64> {
         self.0.purge_expired(now_ms)
@@ -423,6 +592,50 @@ fn each_state_fault_is_caught() {
         "a_lease_is_renewed_by_its_runner_in_its_last_stretch",
         "a lease renewed early",
         "not yet in its last stretch",
+    );
+    caught(
+        &run_state("state_tasks", |mut s| {
+            s.tasks = Arc::new(DishonestNoInput(s.tasks.clone()));
+            s
+        }),
+        "state_tasks",
+        "input_fields_survive_across_two_handles",
+        "a tasks 1.0 store that accepts input",
+        "refuses a new task that carries input",
+    );
+    caught(
+        &run_state("state_tasks", |mut s| {
+            s.tasks = Arc::new(IgnoresLockClock(s.tasks.clone()));
+            s
+        }),
+        "state_tasks",
+        "an_answer_past_its_deadline_on_the_stores_clock_is_refused",
+        "an answer ignoring the store clock under the lock",
+        "early-stamped answer must be refused",
+    );
+    caught(
+        &run_state("state_tasks", |mut s| {
+            s.tasks = Arc::new(ChecksThenActs(s.tasks.clone(), |c| {
+                matches!(c, TaskUpdate::InputAnswered { .. })
+            }));
+            s
+        }),
+        "state_tasks",
+        "two_answers_to_one_question_record_one",
+        "an answer decided from a read before the write",
+        "exactly one of two answers must win",
+    );
+    caught(
+        &run_state("state_tasks", |mut s| {
+            s.tasks = Arc::new(ChecksThenActs(s.tasks.clone(), |c| {
+                matches!(c, TaskUpdate::HandlerStarted { .. })
+            }));
+            s
+        }),
+        "state_tasks",
+        "the_handler_barrier_and_a_cancel_are_ordered",
+        "a handler start decided from a read before the write",
+        "handler_started matches whether the barrier beat cancel",
     );
     caught(
         &run_state("state_usage", |mut s| {

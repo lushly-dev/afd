@@ -1,4 +1,4 @@
-//! `store-certify`: run conformance suite v4 (`run_suite`, all 38 groups: 30 space + 8 `state_*`)
+//! `store-certify`: run conformance suite v5 (`run_suite`, all 38 groups: 30 space + 8 `state_*`)
 //! under the runtime role against ephemeral scratch schemas on a PostgreSQL backend, sign the
 //! `certification.v1.json` report (`scope = "full"`, D235) under the keyring's `attest` key, and
 //! store it in `umbel_meta.certifications` (phase 6 specification, sections 2.4, 4.11 and 7.1).
@@ -151,7 +151,7 @@ impl CommandHandler for Handler {
 pub(crate) fn store_certify(workspace: Arc<Workspace>) -> Builtin {
     let definition = CommandDefinition::new(
         "store-certify",
-        "Run conformance suite v4 under the runtime role on a PostgreSQL backend and store its MAC-signed certification report (CLI-only, operator-only)",
+        "Run conformance suite v5 under the runtime role on a PostgreSQL backend and store its MAC-signed certification report (CLI-only, operator-only)",
         vec![],
         Handler { workspace },
     )

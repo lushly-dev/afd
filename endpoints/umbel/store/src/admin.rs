@@ -419,14 +419,10 @@ pub trait StoreAdmin: Send + Sync {
     fn keys(&self) -> Result<Box<dyn KeyAdmin>>;
 
     /// Page memory change trace ids after `after` for operator journal cross-checks without
-    /// reading document payloads or decrypting memory content.
+    /// reading document payloads or decrypting memory content. Backends that do not expose
+    /// memory change traces answer [`crate::StoreError::Unsupported`].
     ///
     /// # Errors
     /// `NotProvisioned`, `Retired`, `Unsupported`, `Busy`, `Unavailable`, `Io`.
-    fn memory_change_traces(&self, after: Rev, limit: u32) -> Result<Vec<MemoryChangeTrace>> {
-        let _ = (after, limit);
-        Err(crate::StoreError::Unsupported(
-            "this backend does not expose memory change traces".to_owned(),
-        ))
-    }
+    fn memory_change_traces(&self, after: Rev, limit: u32) -> Result<Vec<MemoryChangeTrace>>;
 }

@@ -1,6 +1,6 @@
 //! Certification (phase 6 specification, sections 2.4 and 3.3; D134, D141, D235): a backend
-//! kind is certified for store traits version 4 at [`CertificationScope::Full`] when suite
-//! version 4 runs whole (38 groups, including `state_*`) with no failure and no skip, or at
+//! kind is certified at [`CertificationScope::Full`] when suite version 5 ([`SUITE_VERSION`])
+//! runs whole (38 groups, including `state_*`) with no failure and no skip, or at
 //! [`CertificationScope::Space`] when all 30 space groups run with no failure and no skip.
 //! [`Report::assert_certified`] and [`Report::assert_space_certified`] hold a run to that and
 //! build the `certification.v1.json` report; [`Certification::sign`] adds its `mac` under the

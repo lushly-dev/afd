@@ -1158,4 +1158,10 @@ impl SearchIndex for PgReadOnlyIndex {
             "read-only diagnostic host does not support index chunk reads",
         ))
     }
+
+    fn indexed_docs(&self, _reader: &ReaderFilter) -> Result<Vec<String>, StoreError> {
+        Err(StoreError::invalid(
+            "read-only diagnostic host does not support indexed_docs",
+        ))
+    }
 }

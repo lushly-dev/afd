@@ -6,7 +6,7 @@
 //! `status_lookup`, timestamps and `lease_until_ms` are plain columns verified against
 //! `sealed_mirror` on every read.
 //!
-//! A `tasks` 1.0 store: it leaves [`TaskStore::keeps_input`] at its default `false`, so a host on
+//! A `tasks` 1.0 store: [`TaskStore::keeps_input`] returns `false` (#4544), so a host on
 //! it never asks a person in a task. It keeps no [`TaskRecord::input`] (every record it returns
 //! holds [`TaskInput::default`]), refuses a new task that carries any, and refuses the changes
 //! only asking sends ([`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`],
@@ -776,6 +776,10 @@ impl PgTaskStore {
 }
 
 impl TaskStore for PgTaskStore {
+    fn keeps_input(&self) -> bool {
+        false
+    }
+
     fn create(
         &self,
         record: &TaskRecord,

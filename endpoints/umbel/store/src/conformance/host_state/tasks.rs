@@ -5,11 +5,11 @@
 
 use serde_json::json;
 
-use super::{StateCtx, StateEnv};
+use super::{StateCtx, StateEnv, wall_ms};
 use crate::conformance::{CaseResult, ensure, ensure_eq, pass};
 use crate::state::{
     StateError, TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus,
-    TaskUpdate, task_lost_result,
+    TaskStore, TaskUpdate, task_lost_result,
 };
 
 pub(super) const CASES: &[(&str, super::StateCaseFn)] = &[
@@ -23,6 +23,32 @@ pub(super) const CASES: &[(&str, super::StateCaseFn)] = &[
     (
         "retention_ends_and_limits_evict_only_finished_tasks",
         retention,
+    ),
+    ("a_refused_task_create_commits_nothing", refused_create),
+    (
+        "a_refused_task_create_settles_no_lease",
+        refused_create_settles,
+    ),
+    ("an_eviction_tie_goes_to_the_least_task_id", eviction_tie),
+    (
+        "an_update_to_a_finished_task_still_purges",
+        finished_update_purges,
+    ),
+    (
+        "input_fields_survive_across_two_handles",
+        super::tasks_input::input_across_handles,
+    ),
+    (
+        "two_answers_to_one_question_record_one",
+        super::tasks_input::one_of_two_answers,
+    ),
+    (
+        "the_handler_barrier_and_a_cancel_are_ordered",
+        super::tasks_input::barrier_against_cancel,
+    ),
+    (
+        "an_answer_past_its_deadline_on_the_stores_clock_is_refused",
+        super::tasks_input::answer_deadline_under_lock,
     ),
 ];
 
@@ -396,5 +422,276 @@ fn retention(env: &StateEnv<'_>) -> CaseResult {
             .is_none(),
         "purged",
     )?;
+    pass()
+}
+
+fn settled_task(n: u8, owner: &str, created_ms: i64, ttl_ms: u64) -> TaskRecord {
+    TaskRecord {
+        id: format!("{:s<26}", format!("t{n}")),
+        owner_digest: owner.to_owned(),
+        owner: json!({ "effectivePrincipal": owner }),
+        command: "sources-sync".to_owned(),
+        space: "main".to_owned(),
+        readers: vec!["reader:space".to_owned()],
+        mutation: false,
+        status: TaskStatus::Working,
+        status_message: None,
+        created_ms,
+        updated_ms: created_ms,
+        ttl_ms,
+        expires_ms: created_ms + i64::try_from(ttl_ms).unwrap_or(i64::MAX),
+        poll_interval_ms: 1_000,
+        cancel_requested: false,
+        lease: Some(TaskLease {
+            process: "runner-1".to_owned(),
+            until_ms: created_ms + 600_000,
+        }),
+        result: None,
+        error: None,
+        input: crate::state::TaskInput::default(),
+    }
+}
+
+fn made(t: &dyn TaskStore, rec: &TaskRecord, what: &str) -> CaseResult {
+    let at = rec.created_ms;
+    ensure_eq(
+        t.create(rec, LIMITS, &|| at).sctx(what)?,
+        TaskCreateOutcome::Created,
+        what,
+    )?;
+    pass()
+}
+
+/// Review section 4 row 6 (#4539): a create refused at a limit commits nothing — not its purge
+/// and not an owner-limit eviction made before the total limit refused it.
+fn refused_create(env: &StateEnv<'_>) -> CaseResult {
+    let (_dir, s) = env.fresh()?;
+    let t = &*s.tasks;
+    let t0 = wall_ms();
+    let setup = || t0;
+    let fin = settled_task(1, "owner-a", t0, 3_600_000);
+    made(t, &fin, "create the finished task")?;
+    ensure(
+        t.update(&fin.id, "owner-a", &completed(t0), &setup)
+            .sctx("finish it")?,
+        "the task finished",
+    )?;
+    for n in [2, 3] {
+        made(
+            t,
+            &settled_task(n, "owner-b", t0, 3_600_000),
+            "create a working task",
+        )?;
+    }
+    let ending = settled_task(4, "owner-c", t0, 1);
+    made(t, &ending, "create the ending task")?;
+
+    let tight = TaskLimits {
+        max_per_owner: 1,
+        max_total: 2,
+    };
+    let refused = settled_task(5, "owner-a", t0 + 2, 3_600_000);
+    ensure_eq(
+        t.create(&refused, tight, &|| t0 + 2)
+            .sctx("the refused create")?,
+        TaskCreateOutcome::TotalLimitReached,
+        "the total limit refuses it",
+    )?;
+    ensure_eq(
+        t.space_of(&ending.id, "owner-c").sctx("space_of")?,
+        Some("main".to_owned()),
+        "the refused create's purge is not committed",
+    )?;
+    ensure_eq(
+        t.space_of(&refused.id, "owner-a").sctx("space_of")?,
+        None,
+        "nothing is created",
+    )?;
+    let kept = t
+        .get(&fin.id, "owner-a", &|| t0 + 2, None)
+        .sctx("get")?
+        .ok_or("the finished task the refused create evicted is gone")?;
+    ensure_eq(
+        kept.status,
+        TaskStatus::Completed,
+        "the finished task is kept",
+    )?;
+    pass()
+}
+
+/// Review section 4 row 6 (#4539, leases): a create refused at a limit rolls back any `TASK_LOST`
+/// lease settlement it performed while trying to make room.
+fn refused_create_settles(env: &StateEnv<'_>) -> CaseResult {
+    let (_dir, s) = env.fresh()?;
+    let t = &*s.tasks;
+    let t0 = wall_ms();
+    let setup = || t0;
+    made(
+        t,
+        &settled_task(1, "owner-a", t0, 3_600_000),
+        "create the working task",
+    )?;
+    let mut lapsing = settled_task(2, "owner-b", t0, 3_600_000);
+    if let Some(lease) = lapsing.lease.as_mut() {
+        lease.until_ms = t0 + 1;
+    }
+    made(t, &lapsing, "create the lapsing task")?;
+
+    let tight = TaskLimits {
+        max_per_owner: 1,
+        max_total: 1000,
+    };
+    ensure_eq(
+        t.create(
+            &settled_task(3, "owner-a", t0 + 2, 3_600_000),
+            tight,
+            &|| t0 + 2,
+        )
+        .sctx("the refused create")?,
+        TaskCreateOutcome::OwnerLimitReached,
+        "the owner's limit refuses it",
+    )?;
+    let read = t
+        .get(&lapsing.id, "owner-b", &setup, None)
+        .sctx("get")?
+        .ok_or("the lapsing task is gone")?;
+    ensure_eq(
+        read.status,
+        TaskStatus::Working,
+        "the refused create's TASK_LOST settlement is not committed",
+    )?;
+    pass()
+}
+
+/// Review section 4 row 8 (#4539): an update to a finished task changes nothing and answers
+/// `false`, and still purges what has expired by `clock`.
+fn finished_update_purges(env: &StateEnv<'_>) -> CaseResult {
+    let (_dir, s) = env.fresh()?;
+    let t = &*s.tasks;
+    let t0 = wall_ms();
+    let setup = || t0;
+    let fin = settled_task(1, "owner-a", t0, 3_600_000);
+    made(t, &fin, "create")?;
+    ensure(
+        t.update(&fin.id, "owner-a", &completed(t0), &setup)
+            .sctx("finish it")?,
+        "the task finished",
+    )?;
+    let ending = settled_task(2, "owner-b", t0, 1);
+    made(t, &ending, "create the ending task")?;
+
+    ensure(
+        !t.update(&fin.id, "owner-a", &TaskUpdate::CancelRequested, &|| t0 + 2)
+            .sctx("update the finished task")?,
+        "a finished task is not changed",
+    )?;
+    ensure_eq(
+        t.space_of(&ending.id, "owner-b").sctx("space_of")?,
+        None,
+        "the update purged the task whose retention ended by its clock",
+    )?;
+    pass()
+}
+
+/// Review section 4 row 7 (#4539): at a limit the oldest finished task goes, and among tasks that
+/// finished in the same millisecond the one with the least task id; among owners tied at the total
+/// limit, the least owner digest is the largest holder.
+fn eviction_tie(env: &StateEnv<'_>) -> CaseResult {
+    let (_dir, s) = env.fresh()?;
+    let t = &*s.tasks;
+    let t0 = wall_ms();
+    let setup = || t0;
+    let finish = |n: u8, owner: &str| -> Result<(), String> {
+        let rec = settled_task(n, owner, t0, 3_600_000);
+        made(t, &rec, "create a task")?;
+        ensure(
+            t.update(&rec.id, owner, &completed(t0), &setup)
+                .sctx("finish it")?,
+            "the task finished",
+        )
+    };
+    let alive = |n: u8, owner: &str| -> Result<bool, String> {
+        Ok(t.space_of(&settled_task(n, owner, t0, 3_600_000).id, owner)
+            .sctx("space_of")?
+            .is_some())
+    };
+    const TIED: [u8; 10] = [1, 5, 2, 9, 3, 8, 4, 7, 6, 0];
+    for round in 0..6u8 {
+        let owner = format!("owner-{round}");
+        let base = 100 + round * 10;
+        for n in TIED {
+            finish(base + n, &owner)?;
+        }
+        let limits = TaskLimits {
+            max_per_owner: 10,
+            max_total: 1000,
+        };
+        ensure_eq(
+            t.create(
+                &settled_task(200 + round, &owner, t0 + 1, 3_600_000),
+                limits,
+                &|| t0 + 1,
+            )
+            .sctx("the create at the owner's limit")?,
+            TaskCreateOutcome::Created,
+            "the create makes room",
+        )?;
+        for n in TIED {
+            ensure_eq(
+                alive(base + n, &owner)?,
+                n != 0,
+                &format!(
+                    "only t{base} of {owner}'s tied tasks is evicted (t{})",
+                    base + n
+                ),
+            )?;
+        }
+    }
+
+    let (_dir, s) = env.fresh()?;
+    let t = &*s.tasks;
+    let ids = |owner: &str| {
+        if owner == "owner-a" {
+            [33, 31, 32]
+        } else {
+            [43, 41, 42]
+        }
+    };
+    for owner in ["owner-b", "owner-a"] {
+        for n in ids(owner) {
+            let rec = settled_task(n, owner, t0, 3_600_000);
+            made(t, &rec, "create a task")?;
+            ensure(
+                t.update(&rec.id, owner, &completed(t0), &setup)
+                    .sctx("finish it")?,
+                "the task finished",
+            )?;
+        }
+    }
+    let limits = TaskLimits {
+        max_per_owner: 100,
+        max_total: 6,
+    };
+    ensure_eq(
+        t.create(
+            &settled_task(90, "owner-c", t0 + 1, 3_600_000),
+            limits,
+            &|| t0 + 1,
+        )
+        .sctx("the create at the total limit")?,
+        TaskCreateOutcome::Created,
+        "the create makes room",
+    )?;
+    for owner in ["owner-a", "owner-b"] {
+        for n in ids(owner) {
+            ensure_eq(
+                t.space_of(&settled_task(n, owner, t0, 3_600_000).id, owner)
+                    .sctx("space_of")?
+                    .is_some(),
+                !(owner == "owner-a" && n == 31),
+                &format!("only owner-a's t31 is evicted ({owner}'s t{n})"),
+            )?;
+        }
+    }
     pass()
 }

@@ -1,11 +1,11 @@
 {
-	"$comment": "The store capability register (#4547; the store backends review of 2026-12-06, section 7; D245). Every store trait method with a default body is named here once: under a capability, whose answer each in-tree backend gives, or under conveniences, a default that is right for every backend. A backend's \"no\" names the decision that makes it permanent or the open issue that closes it. `store/tests/it/capability_register.rs` (Umbel's check job) fails on a default body this file does not name, and on a name here that has no default body. `store-postgres/tests/it/capability_register.rs` (the backends job) asks each backend and fails when its answer differs from this file. `scripts/check-store-capabilities.mjs` (the check job) fails once an issue named here is closed. The conformance suite does not read this file: it is one contract for any backend (D10, D141).",
+	"$comment": "The store capability register (#4547; the store backends review of 2026-12-06, section 7; D245, #4543). Every store trait method with a default body is named here once under conveniences, a default right for every backend; no optional capability carries a default body (every backend writes its answer out). Each optional capability lists each in-tree backend's answer; a backend's \"no\" names the decision that makes it permanent or the open issue that closes it. `store/tests/it/capability_register.rs` (Umbel's check job) fails on a default body this file does not name, and on a name here that has no default body. `store-postgres/tests/it/capability_register.rs` (the backends job) asks each backend and fails when its answer differs from this file. `scripts/check-store-capabilities.mjs` (the check job) fails once an issue named here is closed. The conformance suite does not read this file: it is one contract for any backend (D10, D141).",
 	"backends": ["embedded", "postgres"],
 	"capabilities": [
 		{
 			"id": "tasks.keeps_input",
-			"summary": "A task store keeps what asking sends (the input fields across two handles, the answer, the barrier against a cancel); on a store that does not, Umbel advertises tasks 1.0 and refuses the commands that ask",
-			"methods": ["TaskStore::keeps_input"],
+			"summary": "A task store keeps what asking sends (the input fields across two handles, the answer, the barrier against a cancel); on a store that does not, Umbel advertises tasks 1.0 and refuses the commands that ask. Not a default body: every backend writes keeps_input() out",
+			"methods": [],
 			"answers": {
 				"embedded": { "supports": true },
 				"postgres": { "supports": false, "issue": 4544 }
@@ -13,52 +13,8 @@
 		},
 		{
 			"id": "admin.memory_change_traces",
-			"summary": "StoreAdmin pages memory's change trace ids, which store-check compares with the journal",
-			"methods": ["StoreAdmin::memory_change_traces"],
-			"answers": {
-				"embedded": { "supports": true },
-				"postgres": { "supports": true }
-			}
-		},
-		{
-			"id": "memory.erase",
-			"summary": "memory-erase and its two-person rule: the targets, the erasure, erase requests and dry runs (phase 5 section 8.4)",
-			"methods": [
-				"MemoryStore::erase_targets",
-				"MemoryStore::erase",
-				"MemoryStore::erase_request_create",
-				"MemoryStore::erase_request",
-				"MemoryStore::erase_dry_run_record",
-				"MemoryStore::erase_dry_run",
-				"MemoryStore::erase_request_void"
-			],
-			"answers": {
-				"embedded": { "supports": true },
-				"postgres": { "supports": true }
-			}
-		},
-		{
-			"id": "memory.erasure_outbox",
-			"summary": "The erasure outbox each instance sweeps (phase 5 section 8.5)",
-			"methods": ["MemoryStore::erasures_after", "MemoryStore::erasure_swept"],
-			"answers": {
-				"embedded": { "supports": true },
-				"postgres": { "supports": true }
-			}
-		},
-		{
-			"id": "index.indexed_docs",
-			"summary": "The document ids with a committed readable chunk, independent of the document table (space moves)",
-			"methods": ["SearchIndex::indexed_docs"],
-			"answers": {
-				"embedded": { "supports": true },
-				"postgres": { "supports": true }
-			}
-		},
-		{
-			"id": "documents.unmark_own_by",
-			"summary": "Unmarking a document's own standing records the explicit effective principal (#3406); the default drops it",
-			"methods": ["DocumentStore::unmark_document_own_by"],
+			"summary": "StoreAdmin pages memory's change trace ids, which store-check compares with the journal; a backend without them answers Unsupported. Not a default body: every backend writes memory_change_traces() out",
+			"methods": [],
 			"answers": {
 				"embedded": { "supports": true },
 				"postgres": { "supports": true }

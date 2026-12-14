@@ -19,7 +19,7 @@ use super::lane::{
 use super::matching::{by_the_formulas, near};
 use super::{
     CaseResult, Ctx, Env, conflict, ensure, ensure_eq, everyone, expect_err, invalid, pass, reader,
-    samples, skip,
+    samples, skip, standing_by::unmark_by,
 };
 use crate::lane::{
     Decision, Evidence, FindOrder, FindPage, LaneRecord, LaneState, LaneWrite, MATCH_POOL,
@@ -97,10 +97,11 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
         "an_unreadable_cited_document_moves_only_that_records_standing",
         differential_cited,
     ),
+    ("unmark_own_by_keeps_the_explicit_principal", unmark_by),
 ];
 
 const ALL: &[Standing] = &[Standing::Unverified, Standing::Attested, Standing::Affirmed];
-const DECIDED_AT: &str = "2026-11-03T08:30:00.000Z";
+pub(super) const DECIDED_AT: &str = "2026-11-03T08:30:00.000Z";
 const PERSON: &str = "human:local";
 const ROSES: &str = "Prune roses in late winter, before the buds swell.";
 

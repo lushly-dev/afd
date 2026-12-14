@@ -32,8 +32,8 @@ fn a_correct_in_memory_backend_passes_every_case() {
     let (quota, other): (Vec<_>, Vec<_>) = other
         .into_iter()
         .partition(|s| s.starts_with("quota::") && s.contains("no record lane"));
-    assert_eq!(lane.len(), 20, "every lane case: {skipped:?}");
-    assert_eq!(standing.len(), 17, "every standing case: {skipped:?}");
+    assert_eq!(lane.len(), 21, "every lane case: {skipped:?}");
+    assert_eq!(standing.len(), 18, "every standing case: {skipped:?}");
     assert_eq!(matching.len(), 18, "every matching case: {skipped:?}");
     assert_eq!(quota.len(), 7, "every quota case: {skipped:?}");
     // Version 4's groups wait for what the fake lacks too: an admin (`admin`, `archive`,
@@ -42,7 +42,7 @@ fn a_correct_in_memory_backend_passes_every_case() {
     let (state, other): (Vec<_>, Vec<_>) = other
         .into_iter()
         .partition(|s| s.starts_with("state_") && s.contains("no state stores"));
-    assert_eq!(state.len(), 35, "every state case: {skipped:?}");
+    assert_eq!(state.len(), 45, "every state case: {skipped:?}");
     assert!(
         other.iter().all(|s| s.contains("no spawn_writer")
             || s.contains("no search index")

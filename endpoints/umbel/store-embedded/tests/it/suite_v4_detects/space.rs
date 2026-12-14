@@ -39,6 +39,9 @@ impl SearchIndex for PostFilterIndex {
     fn chunks(&self, doc: &str, reader: &ReaderFilter) -> Result<Vec<IndexChunk>, StoreError> {
         self.0.chunks(doc, reader)
     }
+    fn indexed_docs(&self, reader: &ReaderFilter) -> Result<Vec<String>, StoreError> {
+        self.0.indexed_docs(reader)
+    }
 }
 
 #[test]
@@ -148,6 +151,8 @@ enum AdminFault {
     ExportDropsRecords,
     /// `keys` answers neither its admin nor `Unsupported`.
     KeysInvalid,
+    /// `memory_change_traces` treats `after` as `>=` instead of strictly `>`.
+    TracesInclusiveAfter,
 }
 
 struct FaultyAdmin {
@@ -212,6 +217,11 @@ impl StoreAdmin for FaultyAdmin {
         after: Rev,
         limit: u32,
     ) -> Result<Vec<MemoryChangeTrace>, StoreError> {
+        let after = if self.fault == AdminFault::TracesInclusiveAfter {
+            after.saturating_sub(1)
+        } else {
+            after
+        };
         self.inner.memory_change_traces(after, limit)
     }
 }
@@ -236,6 +246,12 @@ fn each_admin_fault_is_caught() {
             "rotation",
             "reads_stay_identical_while_a_rotation_is_in_progress",
             "answered neither its admin nor Unsupported",
+        ),
+        (
+            AdminFault::TracesInclusiveAfter,
+            "admin",
+            "memory_change_traces_pages_and_handles_lifecycle",
+            "after is strictly exclusive",
         ),
     ] {
         let report = run_space(group, support::spawn_writer, |mut stores| {

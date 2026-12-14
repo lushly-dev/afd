@@ -94,6 +94,7 @@
 					"minimum": 3
 				},
 				"suiteVersion": {
+					"description": "Conformance suite version (version 5 since #4543: 30 space groups / 223 cases; 38 full groups / 268 cases).",
 					"type": "integer",
 					"minimum": 3
 				},

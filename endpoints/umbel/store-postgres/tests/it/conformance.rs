@@ -1,10 +1,10 @@
-//! Conformance suite v4 (`#3513`, phase 6 section 3.3, step 4f `#3311`, step 9 `#3317`, D235)
+//! Conformance suite v5 (`#4543`, phase 6 section 3.3, step 4f `#3311`, step 9 `#3317`, D235)
 //! against real PostgreSQL (separate content and keyring clusters), SoftHSM (`Pkcs11KeyService`),
 //! and the production [`PgDocumentStore`], [`PgGraphStore`], [`PgIndex`], [`PgMemoryStore`],
 //! [`PgSpaceAdmin`], and [`PgStateStores`] implementations.
 //!
 //! Runs `run_suite` + `Report::assert_certified` as the runtime role across all 38 conformance
-//! groups (30 space groups + 8 `state_*` groups = 251 cases, 0 failures, 0 skips — including
+//! groups (30 space groups + 8 `state_*` groups = 268 cases, 0 failures, 0 skips — including
 //! `concurrency`, `durability`, `instances`, `crash`, `rotation`, `exactness`, `memory_exactness`,
 //! `memory_erase`, the four record-lane groups `lane`, `standing`, `matching`, `quota`, and all
 //! eight `state_*` groups), and signs the `certification.v1.json` report at `Full` scope under
@@ -556,7 +556,7 @@ fn writer_child() {
 }
 
 /// Certify `umbel-store-postgres` at [`CertificationScope::Full`] (all 38 conformance groups:
-/// 30 space groups + 8 `state_*` groups = 251 cases, 0 failures, 0 skips) running as the runtime
+/// 30 space groups + 8 `state_*` groups = 268 cases, 0 failures, 0 skips) running as the runtime
 /// role against separate PostgreSQL content and keyring clusters with SoftHSM (`Pkcs11KeyService`).
 #[test]
 fn the_suite_certifies_the_postgres_backend_at_full_scope() {
@@ -767,6 +767,7 @@ fn the_suite_certifies_the_postgres_backend_at_full_scope() {
             assert_eq!(certification.suite.cases as usize, expected_cases);
             assert_eq!(certification.suite.cases as usize, report.cases());
             assert_eq!(certification.suite.store_traits, 5);
+            assert_eq!(certification.suite.suite_version, 5);
             assert!(certification.passed());
             assert!(certification.satisfies(CertificationScope::Space));
             assert!(
@@ -791,25 +792,27 @@ fn the_suite_certifies_the_postgres_backend_at_full_scope() {
                 );
             }
             for (group, cases) in [
-                ("lane", 20),
-                ("standing", 17),
+                ("graph", 10),
+                ("index", 13),
+                ("lane", 21),
+                ("standing", 18),
                 ("matching", 18),
                 ("quota", 7),
                 ("exactness", 7),
-                ("admin", 7),
-                ("archive", 5),
+                ("admin", 9),
+                ("archive", 6),
                 ("instances", 6),
                 ("crash", 6),
                 ("rotation", 5),
                 ("memory_erase", 8),
                 ("memory_exactness", 3),
                 ("state_events", 6),
-                ("state_cursors", 4),
+                ("state_cursors", 5),
                 ("state_nonces", 3),
                 ("state_limits", 4),
                 ("state_person", 5),
-                ("state_tasks", 5),
-                ("state_usage", 4),
+                ("state_tasks", 13),
+                ("state_usage", 5),
                 ("state_keys", 4),
             ] {
                 let found = report.group(group).unwrap_or_else(|| panic!("{group} ran"));

@@ -741,7 +741,7 @@ fn spawn_certify_child(dir: &Path) -> Command {
     cmd
 }
 
-/// Entry point for `umbel [--workspace <dir>] store certify --child`: runs conformance suite v4's
+/// Entry point for `umbel [--workspace <dir>] store certify --child`: runs conformance suite v5's
 /// writer child protocol (`run_child` or `run_state_child`) against the scratch space or `@state`
 /// schema named in `UMBEL_CONFORMANCE_WRITER`, emitting only the suite's line protocol on stdout.
 #[cfg_attr(not(feature = "cli"), allow(dead_code))]
@@ -810,7 +810,7 @@ pub(crate) struct CertifyOutcome {
     pub(crate) failure_summary: Option<String>,
 }
 
-/// Run conformance suite v4 (`run_suite`, all 38 groups: 30 space + 8 `state_*`) under the
+/// Run conformance suite v5 (`run_suite`, all 38 groups: 30 space + 8 `state_*`) under the
 /// **runtime role** against ephemeral scratch schemas on `backend_id`, sign the
 /// `certification.v1.json` report (`scope = "full"`) under the keyring's `attest` key, store it
 /// in `umbel_meta.certifications`, and clean up every scratch schema, scratch epoch key, and

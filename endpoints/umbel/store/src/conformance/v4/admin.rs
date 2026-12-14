@@ -34,6 +34,14 @@ pub(super) const CASES: &[(&str, super::super::CaseFn)] = &[
         "a_retire_stopped_after_its_mark_is_finished_on_open",
         retire_rolls_forward,
     ),
+    (
+        "a_mark_time_that_is_not_an_instant_is_refused",
+        mark_time_refused,
+    ),
+    (
+        "memory_change_traces_pages_and_handles_lifecycle",
+        memory_change_traces,
+    ),
 ];
 
 /// A move's marks.
@@ -547,5 +555,230 @@ fn retire_rolls_forward(env: &Env<'_>) -> CaseResult {
         )?;
     }
     drop(f);
+    pass()
+}
+
+/// Review section 4 row 23 (#4539, D245): a freeze or retired mark with a non-instant time (an
+/// invalid date, a numeric offset instead of `Z`, or an empty field) is refused on every backend
+/// with the exact error from `FreezeMark::check` / `RetiredMark::check`, leaving the space
+/// unchanged.
+fn mark_time_refused(env: &Env<'_>) -> CaseResult {
+    let f = env.fresh()?;
+    let Some(admin) = admin_of(&f.stores) else {
+        return skip("the backend's stores carry no admin");
+    };
+    for mark in [
+        FreezeMark {
+            move_id: "mv-settled".to_owned(),
+            target_backend: "pg1".to_owned(),
+            frozen_at: "2026-13-45T10:00:00.000Z".to_owned(),
+        },
+        FreezeMark {
+            move_id: "mv-settled".to_owned(),
+            target_backend: "pg1".to_owned(),
+            frozen_at: "2026-12-08T10:00:00.000+00:00".to_owned(),
+        },
+        FreezeMark {
+            move_id: String::new(),
+            target_backend: "pg1".to_owned(),
+            frozen_at: "2026-12-08T10:00:00.000Z".to_owned(),
+        },
+    ] {
+        let want = mark
+            .check()
+            .err()
+            .ok_or("the freeze mark must fail check")?
+            .to_string();
+        ensure_eq(
+            admin.freeze(mark.clone()).map_err(|e| e.to_string()),
+            Err(want),
+            &format!("freeze refusal for {:?}", mark.frozen_at),
+        )?;
+    }
+    ensure(
+        admin.show(&everyone(), false).ctx("show")?.frozen.is_none(),
+        "refused freezes leave the space unfrozen",
+    )?;
+    for mark in [
+        RetiredMark {
+            move_id: "mv-settled".to_owned(),
+            target_backend: "pg1".to_owned(),
+            retired_at: "2026-12-08T10:00:00.000+00:00".to_owned(),
+            completed: false,
+        },
+        RetiredMark {
+            move_id: "mv-settled".to_owned(),
+            target_backend: String::new(),
+            retired_at: "2026-12-08T10:00:00.000Z".to_owned(),
+            completed: false,
+        },
+    ] {
+        let want = mark
+            .check()
+            .err()
+            .ok_or("the retired mark must fail check")?
+            .to_string();
+        ensure_eq(
+            admin.retire(mark.clone()).map_err(|e| e.to_string()),
+            Err(want),
+            &format!("retire refusal for {:?}", mark.retired_at),
+        )?;
+    }
+    ensure(
+        admin
+            .show(&everyone(), false)
+            .ctx("show")?
+            .retired
+            .is_none(),
+        "refused retires leave the space unretired",
+    )?;
+    pass()
+}
+
+/// Suite v5 (#4543, #4548 review): contract of the optional `StoreAdmin::memory_change_traces`
+/// capability. A backend that answers `Unsupported` must keep answering `Unsupported` after
+/// memory writes (claiming nothing it lacks); a backend that supports it must return
+/// `NotProvisioned` before the first memory write, page strictly after `after` in ascending `rev`
+/// order bounded by `limit`, return an empty page past the last revision (including cursors above
+/// `i64::MAX`), and return `Retired` after retirement.
+fn memory_change_traces(env: &Env<'_>) -> CaseResult {
+    let f = env.fresh()?;
+    let Some(admin) = admin_of(&f.stores) else {
+        return skip("the backend's stores carry no admin");
+    };
+    let Some(memory) = f.stores.memory.clone() else {
+        return skip("the backend's stores carry no memory store");
+    };
+    match admin.memory_change_traces(0, 10) {
+        Err(StoreError::Unsupported(_)) => {
+            // A backend that says no must still say Unsupported once memory is provisioned.
+            memory
+                .write(samples::memory_batch(
+                    samples::MEMORY_AT,
+                    vec![samples::memory_entry(1, ADA, &[P_ADA], "One", "one")],
+                ))
+                .ctx("memory write")?;
+            expect_err(
+                admin.memory_change_traces(0, 10),
+                "memory_change_traces after memory write on unsupported backend",
+                |e| matches!(e, StoreError::Unsupported(_)),
+            )?;
+            return pass();
+        }
+        Err(StoreError::NotProvisioned) => {}
+        other => {
+            return Err(format!(
+                "memory_change_traces before first memory write answered {other:?}, not NotProvisioned or Unsupported"
+            ));
+        }
+    }
+
+    // Write 5 distinct changes: 4 writes (with mixed Some/None trace ids) and 1 forget.
+    let mut expected_traces: Vec<(Option<String>, i64)> = Vec::new();
+    for (n, trace, offset) in [
+        (1u64, Some("tr-mem-1"), 0i64),
+        (2, None, 10),
+        (3, Some("tr-mem-3"), 20),
+        (4, Some("tr-mem-4"), 30),
+    ] {
+        let mut entry =
+            samples::memory_entry(n, ADA, &[P_ADA], &format!("Note {n}"), &format!("body {n}"));
+        entry.envelope.trace_id = trace.map(str::to_owned);
+        let batch = samples::memory_batch(samples::MEMORY_AT + offset, vec![entry]);
+        memory.write(batch).ctx("memory write")?;
+        expected_traces.push((trace.map(str::to_owned), samples::MEMORY_AT + offset));
+    }
+    forget(&*memory, 4)?;
+    expected_traces.push((Some("t-forget".to_owned()), samples::MEMORY_AT + 5));
+
+    let all = admin
+        .memory_change_traces(0, 100)
+        .ctx("memory_change_traces all")?;
+    ensure_eq(
+        all.len(),
+        expected_traces.len(),
+        "all 5 memory changes are returned",
+    )?;
+    ensure(
+        all.windows(2).all(|w| w[0].rev < w[1].rev),
+        "revisions are strictly ascending",
+    )?;
+    for (got, (want_trace, want_at)) in all.iter().zip(&expected_traces) {
+        ensure_eq(
+            &got.trace_id,
+            want_trace,
+            &format!("trace_id at rev {}", got.rev),
+        )?;
+        ensure_eq(
+            got.at,
+            *want_at,
+            &format!("at timestamp at rev {}", got.rev),
+        )?;
+    }
+
+    // `after` is strictly exclusive (`>`), so passing `all[0].rev` starts at `all[1].rev`.
+    let after_first = admin
+        .memory_change_traces(all[0].rev, 100)
+        .ctx("after first rev")?;
+    ensure_eq(
+        after_first,
+        all[1..].to_vec(),
+        "after is strictly exclusive (not >=)",
+    )?;
+
+    // Paging with `limit = 2` reaches every change exactly once.
+    let mut paged = Vec::new();
+    let mut cursor = 0u64;
+    for _ in 0..10 {
+        let page = admin
+            .memory_change_traces(cursor, 2)
+            .ctx("paged memory_change_traces")?;
+        ensure(page.len() <= 2, "limit bounds each page")?;
+        if page.is_empty() {
+            break;
+        }
+        ensure(
+            page.windows(2).all(|w| w[0].rev < w[1].rev),
+            "each page is strictly ascending",
+        )?;
+        ensure(
+            page[0].rev > cursor,
+            "each page starts strictly after cursor",
+        )?;
+        cursor = page.last().map_or(cursor, |t| t.rev);
+        paged.extend(page);
+    }
+    ensure_eq(
+        paged,
+        all.clone(),
+        "paging by last rev visits every change exactly once",
+    )?;
+
+    // Cursors past the last revision, including above `i64::MAX`, return an empty page.
+    let last_rev = all.last().ok_or("non-empty traces")?.rev;
+    let i64_max_u64 = i64::MAX.cast_unsigned();
+    for past in [
+        last_rev,
+        last_rev + 100,
+        i64_max_u64,
+        i64_max_u64 + 1,
+        u64::MAX,
+    ] {
+        ensure_eq(
+            admin
+                .memory_change_traces(past, 10)
+                .ctx("cursor past last rev")?,
+            Vec::new(),
+            &format!("cursor {past} returns an empty page"),
+        )?;
+    }
+
+    // A retired space returns `Retired`.
+    admin.retire(retired_mark()).ctx("retire")?;
+    expect_err(
+        admin.memory_change_traces(0, 10),
+        "memory_change_traces on a retired space",
+        retired,
+    )?;
     pass()
 }

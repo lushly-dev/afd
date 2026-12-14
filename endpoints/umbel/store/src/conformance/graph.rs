@@ -20,6 +20,10 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
         neighbor_options,
     ),
     ("contributions_are_validated", validation),
+    (
+        "an_overflowing_summed_edge_weight_is_one_error",
+        overflowing_edge_weight,
+    ),
 ];
 
 fn node(id: &str) -> Node {
@@ -593,5 +597,52 @@ fn validation(env: &Env<'_>) -> CaseResult {
             .is_empty(),
         "nothing was applied",
     )?;
+    pass()
+}
+
+/// Review section 4 row 17 (#4539, D245): an edge whose weights summed over readable origins
+/// overflow a signed 64-bit integer returns `umbel_store::summed_weight_overflows` across every
+/// graph read.
+fn overflowing_edge_weight(env: &Env<'_>) -> CaseResult {
+    let f = env.fresh()?;
+    let mut entries = Vec::new();
+    for id in ["notes/a", "notes/b"] {
+        put(&f, id, &["space"])?;
+        entries.push((
+            id,
+            contribution(
+                &["topic:x", "topic:y"],
+                vec![edge(
+                    "topic:x",
+                    "topic:y",
+                    "about",
+                    i64::MAX.cast_unsigned(),
+                )],
+            ),
+        ));
+    }
+    let head = f.stores.documents.head().ctx("head")?;
+    apply(&f, entries, head)?;
+    let want = crate::summed_weight_overflows().to_string();
+    let space = everyone();
+    let g = &*f.stores.graph;
+    for (read, answer) in [
+        ("subgraph", g.subgraph(&space).map(|_| ())),
+        (
+            "neighbors",
+            g.neighbors("topic:x", &[], Direction::Out, 10, &space)
+                .map(|_| ()),
+        ),
+        (
+            "edges_of_kind",
+            g.edges_of_kind("about", 10, None, &space).map(|_| ()),
+        ),
+    ] {
+        ensure_eq(
+            answer.map_err(|e| e.to_string()),
+            Err(want.clone()),
+            &format!("{read} summed weight overflow"),
+        )?;
+    }
     pass()
 }

@@ -431,16 +431,17 @@ pub trait DocumentStore: Send + Sync {
 
     /// Like [`unmark_document_own`](Self::unmark_document_own), recording the explicit effective
     /// principal `by` that authored the standing change (#3406).
+    ///
+    /// # Errors
+    /// As [`DocumentStore::unmark_document_own`].
     fn unmark_document_own_by(
         &self,
         doc: &str,
         at: &str,
         trace_id: Option<&str>,
-        _by: Option<&str>,
+        by: Option<&str>,
         reader: &ReaderFilter,
-    ) -> Result<Rev> {
-        self.unmark_document_own(doc, at, trace_id, reader)
-    }
+    ) -> Result<Rev>;
 
     /// How a document is the person's own now (section 6.2), or `None` when it is absent, not
     /// readable by `reader` or not the person's own: by `collection` when `view.own` names its
@@ -566,11 +567,7 @@ pub trait SearchIndex: Send + Sync {
     ///
     /// # Errors
     /// `Invalid`, `Io`, `Corrupt`.
-    fn indexed_docs(&self, _reader: &ReaderFilter) -> Result<Vec<DocId>> {
-        Err(crate::StoreError::invalid(
-            "indexed_docs is not implemented for this search index",
-        ))
-    }
+    fn indexed_docs(&self, reader: &ReaderFilter) -> Result<Vec<DocId>>;
 }
 
 /// An exclusive index writer.
