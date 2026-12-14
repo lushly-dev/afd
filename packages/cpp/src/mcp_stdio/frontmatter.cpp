@@ -50,6 +50,22 @@ public:
         : lines_(std::move(lines)), quoted_lines_(lines_.size(), false) {}
 
     Expected<Json> parse_document() {
+        auto value = parse_mapping_document();
+        if (value) {
+            if (auto error = frontmatter_scalar::byte_order_mark_error(lines_, quoted_spans_)) {
+                return unexpected(std::move(*error));
+            }
+        }
+        return value;
+    }
+
+private:
+    std::vector<std::string_view> lines_;
+    std::vector<bool> quoted_lines_; // lines a quoted scalar continues onto
+    std::vector<frontmatter_scalar::QuotedSpan> quoted_spans_;
+    std::size_t line_idx_ = 0;
+
+    Expected<Json> parse_mapping_document() {
         skip_blank_and_comments();
         if (eof()) {
             return unexpected(std::string("SKILL.md frontmatter must be a YAML mapping"));
@@ -92,11 +108,6 @@ public:
         }
         return mapping;
     }
-
-private:
-    std::vector<std::string_view> lines_;
-    std::vector<bool> quoted_lines_; // lines a quoted scalar continues onto
-    std::size_t line_idx_ = 0;
 
     void advance_in_quote() {
         ++line_idx_;
@@ -146,6 +157,8 @@ private:
         if (eof() || col >= lines_[line_idx_].size() || lines_[line_idx_][col] != '\'') {
             return unexpected(std::string("expected single-quoted string"));
         }
+        const std::size_t first_line = line_idx_;
+        const std::size_t first_col = col;
         ++col;
         std::string out;
         while (true) {
@@ -158,6 +171,7 @@ private:
                         continue;
                     }
                     ++col;
+                    quoted_spans_.push_back({first_line, first_col, line_idx_, col});
                     return out;
                 }
                 out.push_back(line[col]);
@@ -195,6 +209,8 @@ private:
         if (eof() || col >= lines_[line_idx_].size() || lines_[line_idx_][col] != '"') {
             return unexpected(std::string("expected double-quoted string"));
         }
+        const std::size_t first_line = line_idx_;
+        const std::size_t first_col = col;
         ++col;
         std::string out;
         std::size_t protected_len = 0;
@@ -205,6 +221,7 @@ private:
                 const char c = line[col];
                 if (c == '"') {
                     ++col;
+                    quoted_spans_.push_back({first_line, first_col, line_idx_, col});
                     return out;
                 }
                 if (c == '\\') {
@@ -1399,6 +1416,8 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
                     std::string("a byte order mark is not allowed inside a YAML document"));
             }
         }
+        // Any other mark on a line outside the document is refused at the loop's end.
+        const bool line_has_mark = line.find("\xEF\xBB\xBF") != std::string_view::npos;
         // A `%` at a line's start before the document is a directive (`%YAML 1.2`, `%TAG ...`),
         // which needs a `--- ` line after it. Within the document the parser reads the line.
         if (!document_started && !document_ended && line.starts_with('%')) {
@@ -1434,6 +1453,9 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
             lines.push_back(line);
         } else if (!is_blank_or_comment(line)) {
             return unexpected(std::string("SKILL.md frontmatter must be one YAML document"));
+        }
+        if (line_has_mark && (!document_started || document_ended)) {
+            return unexpected(std::string(frontmatter_scalar::byte_order_mark_message));
         }
         if (!has_nl) {
             break;

@@ -478,6 +478,43 @@ TEST_CASE("frontmatter refuses a byte order mark between a directive and its sta
         parse_skill_frontmatter("---\n%YAML 1.2\n\xEF\xBB\xBF--- \na: b\n---\n").has_value());
 }
 
+TEST_CASE("frontmatter refuses a byte order mark outside a quoted scalar") {
+    // YAML 1.2 lets only a quoted scalar hold one, but for one that starts a line outside the
+    // document (#4118).
+    const auto read = [](const std::string& yaml) {
+        return parse_skill_frontmatter("---\n" + yaml + "\n---\n");
+    };
+    const std::string bom = "\xEF\xBB\xBF";
+    const std::pair<std::string, Json> kept[] = {
+        {"a: 'x" + bom + "y'", Json{{"a", "x" + bom + "y"}}},
+        {"a: \"x\n  " + bom + "y\"", Json{{"a", "x " + bom + "y"}}},
+        {"a: 'x\n  " + bom + "y'", Json{{"a", "x " + bom + "y"}}},
+        {"\"x" + bom + "y\": b", Json{{"x" + bom + "y", "b"}}},
+        {"a: [\"x" + bom + "y\"]", Json{{"a", Json::array({"x" + bom + "y"})}}},
+        {"a: b\n...\n" + bom + "# end", Json{{"a", "b"}}},
+        {"a: \"\xF0\x9F\x98\x80" + bom + "y\"", Json{{"a", "\xF0\x9F\x98\x80" + bom + "y"}}},
+        {"--- {a: \"x" + bom + "y\"}", Json{{"a", "x" + bom + "y"}}},
+    };
+    for (const auto& [yaml, expected] : kept) {
+        const auto parsed = read(yaml);
+        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", afd_test::problem(parsed));
+        CHECK_MESSAGE(*parsed == expected, yaml);
+    }
+    for (const auto& yaml :
+         {"a: b\n" + bom + "c: d", "a: x" + bom + "y", "a: |\n  " + bom + "d", "x" + bom + "y: b",
+          "a: [x" + bom + "y]", "a: b" + bom, "a: b\n" + bom + "# c", "a: b # x" + bom,
+          "a: b\n" + bom, "a:\n  " + bom + "b: c", "--- # x" + bom + "\na: b", bom + bom + "a: b",
+          "# x" + bom + "\na: b", "a: b\n...\n# x" + bom, "a: b\n... # x" + bom,
+          "%YAML 1.2 # x" + bom + "\n--- \na: b"}) {
+        CHECK_MESSAGE(!read(yaml).has_value(), yaml);
+    }
+    const auto refused = read("a: b\nc: x" + bom);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() ==
+          "a byte order mark is not allowed in YAML except inside a quoted scalar or at the start "
+          "of a line outside the document (line 3)");
+}
+
 TEST_CASE("frontmatter names the SKILL.md line of a repeated key") {
     const auto error = [](const std::string& doc) {
         const auto parsed = parse_skill_frontmatter(doc);

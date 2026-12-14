@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace afd::inline v0_3::mcp::surface::frontmatter_scalar {
@@ -587,6 +588,27 @@ std::optional<std::string> continuation_indent_error(const std::vector<std::stri
 
 std::string on_line(std::size_t index) {
     return " (line " + std::to_string(index + 2U) + ")";
+}
+
+std::optional<std::string> byte_order_mark_error(const std::vector<std::string_view>& lines,
+                                                 const std::vector<QuotedSpan>& quoted) {
+    constexpr std::string_view bom = "\xEF\xBB\xBF";
+    // The spans come in document order and never overlap, though a quoted key read twice (once
+    // to look for its `:`) repeats its span; the marks come in order too: one pass.
+    auto span = quoted.begin();
+    for (std::size_t line = 0; line < lines.size(); ++line) {
+        for (std::size_t col = lines[line].find(bom); col != std::string_view::npos;
+             col = lines[line].find(bom, col + bom.size())) {
+            const std::pair at(line, col);
+            while (span != quoted.end() && std::pair(span->end_line, span->end_col) <= at) {
+                ++span;
+            }
+            if (span == quoted.end() || at < std::pair(span->first_line, span->first_col)) {
+                return std::string(byte_order_mark_message) + on_line(line);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace afd::inline v0_3::mcp::surface::frontmatter_scalar

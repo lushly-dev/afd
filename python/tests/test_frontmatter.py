@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import pytest
 
@@ -297,6 +298,9 @@ def test_refuses_what_yaml_12_refuses(yaml_text: str):
         "a: b\n...\n\ufeff# c",
         "a: b\n...\n\ufeff",
         "# c\r\n\ufeffa: b\r\n...\r\n\ufeff# d",
+        # A bare carriage return ends a line, so the mark starts one rather than sitting in the
+        # comment.
+        "# c\r\ufeffa: b",
     ],
 )
 def test_drops_a_byte_order_mark_outside_the_document(yaml_text: str):
@@ -304,9 +308,50 @@ def test_drops_a_byte_order_mark_outside_the_document(yaml_text: str):
     assert parse_frontmatter(f"---\n{yaml_text}\n---\n") == {"a": "b"}
 
 
-def test_keeps_a_byte_order_mark_inside_the_document():
-    # After the first content a line's mark is text, as it is in the other three languages.
-    assert parse_frontmatter("---\na: b\nc: |\n  \ufeffd\n---\n") == {"a": "b", "c": "\ufeffd\n"}
+@pytest.mark.parametrize(
+    ("yaml_text", "expected"),
+    [
+        ("a: 'x\ufeffy'", {"a": "x\ufeffy"}),
+        ('a: "x\n  \ufeffy"', {"a": "x \ufeffy"}),
+        ("a: 'x\n  \ufeffy'", {"a": "x \ufeffy"}),
+        ('"x\ufeffy": b', {"x\ufeffy": "b"}),
+        ('a: ["x\ufeffy"]', {"a": ["x\ufeffy"]}),
+        ('a: "x\u2028\ufeffy"', {"a": "x\u2028\ufeffy"}),
+        ('a: "\U0001f600\ufeffy"', {"a": "\U0001f600\ufeffy"}),
+        ('--- {a: "x\ufeffy"}', {"a": "x\ufeffy"}),
+    ],
+)
+def test_keeps_a_byte_order_mark_in_a_quoted_scalar(yaml_text: str, expected: dict[str, Any]):
+    # Only a quoted scalar may hold one inside the document, as in YAML 1.2 (#4118).
+    assert parse_frontmatter(f"---\n{yaml_text}\n---\n") == expected
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "a: b\n\ufeffc: d",
+        "a: x\ufeffy",
+        "a: |\n  \ufeffd",
+        "x\ufeffy: b",
+        "a: [x\ufeffy]",
+        "a: b\ufeff",
+        "a: b\n\ufeff# c",
+        "a: b # x\ufeff",
+        "a: b\n\ufeff",
+        "key:\n  \ufeffb: c",
+        "--- # x\ufeff\na: b",
+        "\ufeff\ufeffname: x",
+        "# c\ra: 1\n\ufeffa: 2",
+        "# x\ufeff\na: b",
+        "a: b\n...\n# x\ufeff",
+        "%YAML 1.2 # x\ufeff\n--- \na: b",
+    ],
+)
+def test_refuses_a_byte_order_mark_outside_a_quoted_scalar(yaml_text: str):
+    # YAML 1.2 refuses one anywhere but a quoted scalar or a line's start outside the document,
+    # as Rust and C++ do (#4118). PyYAML refuses some of them itself.
+    with pytest.raises(FrontmatterError):
+        parse_frontmatter(f"---\n{yaml_text}\n---\n")
 
 
 @pytest.mark.parametrize(
@@ -326,16 +371,6 @@ def test_refuses_a_byte_order_mark_inside_the_document_before_its_content(yaml_t
         parse_frontmatter(f"---\n{yaml_text}\n---\n")
 
 
-def test_drops_only_one_byte_order_mark_from_a_line():
-    # The second mark is text, as in TypeScript: the key is not `name`.
-    assert parse_frontmatter("---\n\ufeff\ufeffname: x\n---\n") == {"\ufeffname": "x"}
-
-
-def test_a_bare_carriage_return_ends_a_line_for_the_byte_order_mark_too():
-    # `a: 1` starts the document, so the mark before the second `a` is text, not dropped.
-    assert parse_frontmatter("---\n# c\ra: 1\n\ufeffa: 2\n---\n") == {"a": 1, "\ufeffa": 2}
-
-
 @pytest.mark.parametrize("ch", ["\x85", "\u2028", "\u2029"])
 def test_reads_yaml_11_line_breaks_as_characters(ch: str):
     # YAML 1.2 breaks lines only at LF and CR. The private-use character checks that the one these
@@ -353,7 +388,8 @@ def test_restores_only_the_characters_it_hid():
     ) == {"\ue000": "\ue001 \u2028", "\u2028": "\ue002"}
     # Past the private-use characters, the next PyYAML reads as text are the supplementary ones: it
     # refuses U+FFFE.
-    private = "".join(map(chr, range(0xE000, 0xFFFE)))
+    # A byte order mark is refused outside a quoted scalar, and no hidden character is one.
+    private = "".join(chr(cp) for cp in range(0xE000, 0xFFFE) if cp != 0xFEFF)
     assert parse_frontmatter(f"---\na: b # {private}\u2028\n---\n") == {"a": "b"}
 
 

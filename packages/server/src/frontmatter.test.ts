@@ -140,13 +140,46 @@ describe('parseFrontmatter', () => {
 		);
 	});
 
-	it('keeps a byte order mark outside the document or after its first content', () => {
+	it('drops a byte order mark that starts a line outside the document', () => {
 		expect(parseFrontmatter(`---\n# c\n${bom}a: b\n---\n`)).toEqual({ a: 'b' });
 		expect(parseFrontmatter(`---\na: b\n...\n${bom}# c\n---\n`)).toEqual({ a: 'b' });
-		expect(parseFrontmatter(`---\na: b\nc: |\n  ${bom}d\n---\n`)).toEqual({
-			a: 'b',
-			c: `${bom}d\n`,
+	});
+
+	it('keeps a byte order mark only in a quoted scalar', () => {
+		// YAML 1.2 refuses one anywhere else, as the Rust, C++ and Python readers do (#4118).
+		expect(parseFrontmatter(`---\na: 'x${bom}y'\n---\n`)).toEqual({ a: `x${bom}y` });
+		expect(parseFrontmatter(`---\na: "x\n  ${bom}y"\n---\n`)).toEqual({ a: `x ${bom}y` });
+		expect(parseFrontmatter(`---\na: 'x\n  ${bom}y'\n---\n`)).toEqual({ a: `x ${bom}y` });
+		expect(parseFrontmatter(`---\n"x${bom}y": b\n---\n`)).toEqual({ [`x${bom}y`]: 'b' });
+		expect(parseFrontmatter(`---\na: ["x${bom}y"]\n---\n`)).toEqual({ a: [`x${bom}y`] });
+		// An astral character before the mark takes two UTF-16 units, and the parser counts both.
+		expect(parseFrontmatter(`---\na: "\u{1F600}${bom}y"\n---\n`)).toEqual({
+			a: `\u{1F600}${bom}y`,
 		});
+		expect(parseFrontmatter(`---\n--- {a: "x${bom}y"}\n---\n`)).toEqual({ a: `x${bom}y` });
+		for (const yaml of [
+			`a: b\n${bom}c: d`,
+			`a: x${bom}y`,
+			`a: |\n  ${bom}d`,
+			`x${bom}y: b`,
+			`a: [x${bom}y]`,
+			`a: b${bom}`,
+			`a: b\n${bom}# c`,
+			`a: b # x${bom}`,
+			`a: b\n${bom}`,
+			`key:\n  ${bom}b: c`,
+			`--- # x${bom}\na: b`,
+			`${bom}${bom}name: x`,
+			`# x${bom}\na: b`,
+			`a: b\n...\n# x${bom}`,
+			`%YAML 1.2 # x${bom}\n--- \na: b`,
+		]) {
+			// The library refuses some of them itself.
+			expect(() => parseFrontmatter(`---\n${yaml}\n---\n`), yaml).toThrow();
+		}
+		expect(() => parseFrontmatter(`---\na: x${bom}y\n---\n`)).toThrow(
+			'byte order mark is not allowed in YAML except'
+		);
 	});
 
 	it('needs both fences', () => {

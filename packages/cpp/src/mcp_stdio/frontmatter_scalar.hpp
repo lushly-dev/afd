@@ -71,6 +71,23 @@ continuation_indent_error(const std::vector<std::string_view>& lines,
 /// ` (line N)`: the line of SKILL.md where the YAML line at `index` is. The YAML's first line is
 /// line 2, just after the opening `---`.
 [[nodiscard]] std::string on_line(std::size_t index);
+/// Why a byte order mark is refused: YAML 1.2 lets only a quoted scalar hold one (#4118).
+inline constexpr std::string_view byte_order_mark_message =
+    "a byte order mark is not allowed in YAML except inside a quoted scalar or at the start of a "
+    "line outside the document";
+/// Where a quoted scalar runs, from its opening quote to just past its closing one.
+struct QuotedSpan {
+    std::size_t first_line;
+    std::size_t first_col;
+    std::size_t end_line;
+    std::size_t end_col;
+};
+/// An error if a byte order mark in `lines` is outside every span of `quoted`, which are in
+/// document order (a span may repeat). The line scan dropped or refused every mark outside the
+/// document already.
+[[nodiscard]] std::optional<std::string>
+byte_order_mark_error(const std::vector<std::string_view>& lines,
+                      const std::vector<QuotedSpan>& quoted);
 /// What a block scalar does with its trailing line breaks: `|`, `|-` or `|+`.
 enum class BlockChomp { clip, strip, keep };
 /// A block scalar's text from its lines without their indentation, folded for `>`.
