@@ -16,7 +16,7 @@ This package provides clients for AFD command servers. It supports:
 
 - **SSE Transport**: Real-time streaming with Server-Sent Events
 - **HTTP Transport**: Simple request/response communication
-- **Direct Transport**: Zero-overhead in-process execution for co-located agents
+- **Direct Transport**: In-process execution for co-located agents
 - **Auto-reconnection**: Exponential backoff with jitter and a cap
 - **Type-safe API**: Full TypeScript support with CommandResult integration
 
@@ -423,8 +423,7 @@ It exports `StreamableHttpTransport`, `MODERN_PROTOCOL_VERSION`, and the types
 
 ### SSE Transport (Deprecated)
 
-The AFD server's 2024-11-05 lane: a persistent `/sse` stream plus `POST /message`. It is kept for
-servers that predate `/mcp` and is removed in 3.0.
+AFD 3.x still supports the 2024-11-05 transport for older clients. It uses a persistent `/sse` stream plus `POST /message`. Use Streamable HTTP at `/mcp` for new integrations.
 
 ```typescript
 const client = createClient({
@@ -435,7 +434,7 @@ const client = createClient({
 
 ### HTTP Transport (Deprecated)
 
-Request/response against the AFD server's `POST /message`. Removed in 3.0.
+For older integrations, AFD 3.x still accepts request/response calls at `POST /message`. Prefer `/mcp` for new clients.
 
 ```typescript
 const client = createClient({
@@ -466,7 +465,7 @@ command, exactly as `DirectClient` does, and a command that throws returns a
 registry's MCP tool list when it has a tool surface (`createDirectToolSurface()`), so it names
 the meta-tools and grouped tools that `call()` routes, and one tool per command otherwise.
 
-### DirectClient (Zero Overhead)
+### DirectClient
 
 Use `@lushly-dev/afd-client/direct` for the browser-safe in-process client and its types. It loads no MCP SDK, `eventsource` or Node built-in. Pair it with `@lushly-dev/afd-server/direct` in browsers, workers and webviews; root imports remain supported.
 
@@ -478,7 +477,6 @@ import { createDirectClient, isUnknownToolError } from '@lushly-dev/afd-client/d
 import { createDirectRegistry } from '@lushly-dev/afd-server/direct';
 import { commands } from '@my-app/commands';
 
-// Direct execution - ~0.03-0.1ms latency vs 2-10ms for MCP
 const client = createDirectClient(createDirectRegistry(commands));
 
 const result = await client.call<Todo>('todo-create', { title: 'Fast!' });
@@ -497,13 +495,7 @@ if (isUnknownToolError(result)) {
 `COMMAND_EXECUTION_ERROR` failure without the exception text (turn on `debug` to log the
 exception), the same result `createDirectRegistry()` and the MCP server give.
 
-**Performance comparison:**
-
-| Transport | Avg Latency | Use Case |
-|-----------|-------------|----------|
-| Direct | ~0.03-0.1ms | Same runtime, max performance |
-| MCP HTTP | ~2-5ms | External services |
-| MCP SSE | ~5-10ms | Remote agents, real-time |
+Use DirectClient when the caller and registry share a process. Use Streamable HTTP when the caller runs elsewhere. To compare latency, measure the same command with the same validation, middleware and payload in your deployment.
 
 #### DirectClient Options
 

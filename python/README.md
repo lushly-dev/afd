@@ -1,6 +1,8 @@
 # AFD - Agent-First Development for Python
 
-A Python toolkit for building applications with the Agent-First Development methodology.
+Build commands that Python callers, terminals and MCP clients can use. Every caller gets a structured result.
+
+[PyPI](https://pypi.org/project/afd/) describes the published package. On GitHub, `main` also includes changes awaiting release. For the API and CLI options that match your installation, run `python -c "import afd; print(afd.__version__)"` and open the matching `python-vX.Y.Z` [tag](https://github.com/lushly-dev/afd/tags).
 
 Python follows the shared AFD feature set and agent-visible behavior, but keeps Pythonic APIs where that fits the language better. The goal is functional parity, not a byte-for-byte TypeScript port.
 
@@ -22,20 +24,29 @@ Core AFD surfaces stay framework-agnostic. React or browser integrations belong 
 pip install afd
 
 # With MCP server support
-pip install afd[server]
+pip install "afd[server]"
 
 # With MCP client (network transports)
-pip install afd[client]
+pip install "afd[client]"
 
 # With CLI
-pip install afd[cli]
+pip install "afd[cli]"
 
 # With testing utilities
-pip install afd[testing]
+pip install "afd[testing]"
 
 # Everything
-pip install afd[all]
+pip install "afd[all]"
 ```
+
+### Upgrading from 0.14.0 to this checkout
+
+| If your code relies on | What to change |
+|---|---|
+| One MCP tool per category | Pass `tool_strategy="grouped"` to `create_server`. The new default lists individual commands. |
+| An omitted `mutation` meaning read-only | Set `mutation=False` for reads and `True` for writes. Unset now means unknown (`None`). Use keyword arguments for command metadata. |
+| Constructing `ApprovalRequest` or `DirectApprovalRequest` yourself | Supply the required `approval_id` keyword. Compute it with `afd.server.approval_id(key)`. The server supplies it to callbacks. |
+| Importing the repository linter from `afd.lushx_ext.linters` | The linter moved to `alfred.linter` and ships separately from the AFD wheel. |
 
 ## Quick Start
 
@@ -105,11 +116,13 @@ MCP exposure is opt-in. A command without `expose=ExposeOptions(mcp=True)` is in
 
 ### Test Your Commands
 
+Install `pip install "afd[testing]"`, save this as `test_todo.py` and run `python -m pytest -q`. Import the fixture explicitly so pytest discovers it in your project.
+
 ```python
 import pytest
-from afd.testing import assert_success
+from afd.testing import assert_success, mock_server
 
-# Use the mock_server fixture
+@pytest.mark.asyncio
 async def test_create_todo(mock_server):
     @mock_server.command("todo-create")
     async def handler(input):
@@ -227,7 +240,7 @@ AFD results include optional fields that enable rich agent experiences:
 ### Wire Format
 
 Results cross language boundaries as JSON in the same shape as the TypeScript and
-Rust packages (see [`spec/wire`](../spec/wire/README.md)): keys are camelCase and
+Rust packages (see [`spec/wire`](https://github.com/lushly-dev/afd/blob/main/spec/wire/README.md)): keys are camelCase and
 unset fields are omitted, never `null`. Python attributes stay snake_case.
 
 ```python
@@ -484,7 +497,7 @@ Connect to streaming protocols (WebSocket, SSE) returned by handoff commands:
 
 ```bash
 # Install with client dependencies
-pip install afd[client]
+pip install "afd[client]"
 ```
 
 ```python
@@ -671,6 +684,8 @@ On a server configured with MCP bearer-token `auth`, pass `is_verified_credentia
 
 ## CLI
 
+Check `afd --help` for the commands installed. The 0.14.0 CLI has no `afd auth` or `AFD_FORMAT` support. On that version use `afd --json call` and inspect the result's `success` field, since a failed command can exit 0. The following examples cover the CLI in this checkout.
+
 ```bash
 afd auth login https://example.com/mcp  # OAuth 2.1 PKCE (S256) login (CIMD or --client-id)
 afd auth status                         # Show stored OAuth sessions (never prints raw tokens)
@@ -736,7 +751,7 @@ explicitly authorizes one retry. JSON or noninteractive calls remain held withou
 
 ## Related
 
-- [AFD TypeScript](../packages/) - Original TypeScript implementation
+- [AFD TypeScript](https://github.com/lushly-dev/afd/tree/main/packages) - Original TypeScript implementation
 - [AFD Whitepaper](https://github.com/lushly-dev/afd/blob/main/docs/whitepaper/AFD-Whitepaper.md) - Why AFD?
 - [Command metadata](https://github.com/lushly-dev/afd/blob/main/spec/command-metadata.md) - What a command declares, in every language
 

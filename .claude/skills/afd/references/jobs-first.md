@@ -76,7 +76,7 @@ steps:
 ```
 
 Fields, matchers, fixtures and step references are in
-[`packages/testing/README.md`](../../../../packages/testing/README.md#jtbd-scenario-runner).
+[`packages/testing/README.md`](https://github.com/lushly-dev/afd/blob/main/packages/testing/README.md#jtbd-scenario-runner).
 
 ## Checking without a server
 

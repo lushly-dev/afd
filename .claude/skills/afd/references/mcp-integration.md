@@ -1,9 +1,9 @@
 # MCP integration: what an agent sees
 
 How an AFD server presents commands over MCP, in every language. The rules are in
-[`spec/tool-strategies.md`](../../../../spec/tool-strategies.md) (lists, routing, contexts),
-[`spec/command-metadata.md`](../../../../spec/command-metadata.md) (`_meta`, confirmations,
-approvals) and [`spec/protocol-conformance.md`](../../../../spec/protocol-conformance.md) (MCP eras).
+[`spec/tool-strategies.md`](https://github.com/lushly-dev/afd/blob/main/spec/tool-strategies.md) (lists, routing, contexts),
+[`spec/command-metadata.md`](https://github.com/lushly-dev/afd/blob/main/spec/command-metadata.md) (`_meta`, confirmations,
+approvals) and [`spec/protocol-conformance.md`](https://github.com/lushly-dev/afd/blob/main/spec/protocol-conformance.md) (MCP eras).
 Writing a TypeScript server (`createMcpServer`, `createMcpHandler`, transports, options): the
 afd-typescript skill and `packages/server/README.md`.
 
@@ -42,7 +42,7 @@ as `params.anyOf`, never at the top level, because some hosts reject top-level `
   envelopes are `INVALID_BATCH_REQUEST` and `INVALID_PIPELINE_REQUEST`.
 - `afd-pipe` step inputs reference `$prev`, `$first`, `$steps[n]`, `$steps.alias` and `$input`,
   optionally with a path (`$prev.items[0].id`). An unresolved reference is omitted. See
-  [`spec/pipeline-variables.md`](../../../../spec/pipeline-variables.md).
+  [`spec/pipeline-variables.md`](https://github.com/lushly-dev/afd/blob/main/spec/pipeline-variables.md).
 
 ## Tool `_meta`
 
@@ -83,6 +83,6 @@ active, everything is. A call outside its context is `COMMAND_NOT_IN_CONTEXT`.
 | `POST /batch` | Batch execution |
 | `POST /stream/:name` | SSE chunks, produced after the handler finishes (not incremental) |
 | `GET /health` | Health check |
-| `GET /sse`, `POST /message` | Deprecated 2024-11-05 transport, removed in 3.0 |
+| `GET /sse`, `POST /message` | Deprecated 2024-11-05 transport, still supported in TypeScript 3.x |
 
 Status codes, JSON-RPC error codes and sessions: "HTTP Endpoints" in `packages/server/README.md`.

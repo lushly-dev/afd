@@ -3,8 +3,8 @@
 A command's result is what the agent and the UI can show. Design it for the UI you want: if
 the screen needs a confidence meter, the command returns `confidence`.
 
-The canonical shapes are the wire fixtures: [`spec/wire/result-success-full.json`](../../../../spec/wire/result-success-full.json)
-sets every optional field, and [`spec/wire/result-failure.json`](../../../../spec/wire/result-failure.json) a full
+The canonical shapes are the wire fixtures: [`spec/wire/result-success-full.json`](https://github.com/lushly-dev/afd/blob/main/spec/wire/result-success-full.json)
+sets every optional field, and [`spec/wire/result-failure.json`](https://github.com/lushly-dev/afd/blob/main/spec/wire/result-failure.json) a full
 `CommandError`. The TypeScript types are in `packages/core/src/result.ts`, `metadata.ts` and
 `errors.ts`. Unset optional fields are omitted on the wire, never `null`.
 
@@ -25,7 +25,7 @@ sets every optional field, and [`spec/wire/result-failure.json`](../../../../spe
 
 `CommandError` is `{ code, message, suggestion?, retryable?, recovery?, details?, cause? }`. Make
 every error actionable, and where a program can take the step, say so in `recovery`
-([`spec/recovery.md`](../../../../spec/recovery.md)):
+([`spec/recovery.md`](https://github.com/lushly-dev/afd/blob/main/spec/recovery.md)):
 
 ```json
 {
@@ -40,7 +40,7 @@ every error actionable, and where a program can take the step, say so in `recove
 }
 ```
 
-Use a code from the shared catalog (`ErrorCodes`, documented in [`spec/error-codes.md`](../../../../spec/error-codes.md))
+Use a code from the shared catalog (`ErrorCodes`, documented in [`spec/error-codes.md`](https://github.com/lushly-dev/afd/blob/main/spec/error-codes.md))
 before inventing one; the core helpers (`rateLimitError()`, `timeoutError()`, `notFoundError()`)
 set the recommended `retryable` value.
 
@@ -68,7 +68,7 @@ successCount, failureCount } }`, each failed item carries its input index, `conf
 ## Definition metadata
 
 Every definition field, its default and the surfaces that report it are in
-[`spec/command-metadata.md`](../../../../spec/command-metadata.md). `destructive`, `confirmPrompt`,
+[`spec/command-metadata.md`](https://github.com/lushly-dev/afd/blob/main/spec/command-metadata.md). `destructive`, `confirmPrompt`,
 `approval`, `expose` and `undoable` are in [command-trust-config.md](command-trust-config.md). The
 others agents plan with:
 

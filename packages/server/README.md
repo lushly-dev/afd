@@ -27,6 +27,8 @@ pnpm add @lushly-dev/afd-server zod
 
 ## Quick Start
 
+For a complete HTTP server with CLI and scenario checks, follow the [project quickstart](https://github.com/lushly-dev/afd/blob/main/docs/quickstart.md). For strict TypeScript projects, install `@types/node` and include `"types": ["node"]` in `compilerOptions`.
+
 ```typescript
 import { z } from 'zod';
 import { defineCommand, createMcpServer, defaultMiddleware, success, failure } from '@lushly-dev/afd-server';
@@ -34,7 +36,7 @@ import { defineCommand, createMcpServer, defaultMiddleware, success, failure } f
 // Define a command with Zod schema
 const greet = defineCommand({
   expose: { mcp: true }, // Explicitly allow remote invocation
-  name: 'greet',
+  name: 'demo-greet',
   description: 'Greet a user by name',
   category: 'demo',
   input: z.object({
@@ -469,7 +471,7 @@ partitions or after revocation; stdio is unaffected.
 ### MCP authorization
 
 With `auth`, `createMcpHandler` (and `createMcpServer` over HTTP) is an OAuth 2.1
-protected resource, as [`spec/authorization.md`](../../spec/authorization.md) M1
+protected resource, as [`spec/authorization.md`](https://github.com/lushly-dev/afd/blob/main/spec/authorization.md) M1
 to M7 specify:
 
 ```typescript
@@ -765,7 +767,7 @@ Commands without `contexts` are universal (always visible). See "Context Managem
 ### Command that asks for confirmation
 
 A command with `confirmPrompt` can be gated on the server's MCP and HTTP surfaces with the
-`confirmations` option ([`spec/confirmations.md`](../../spec/confirmations.md)):
+`confirmations` option ([`spec/confirmations.md`](https://github.com/lushly-dev/afd/blob/main/spec/confirmations.md)):
 
 ```typescript
 const clearTodos = defineCommand({
@@ -955,11 +957,11 @@ const server = createMcpServer({
 
 `createRetryMiddleware` reruns a command whose failure code passes `shouldRetry` (default: `TRANSIENT_ERROR` and `TIMEOUT`), up to `maxRetries` times (default: 3). The backoff is exponential and capped: retry `n` backs off `min(maxDelay, retryDelay * 2 ** (n - 1))`, with `retryDelay` defaulting to 100 ms and `maxDelay` to 5000 ms. With `jitter` (the default) each wait is a random time between half and all of that backoff; `jitter: false` waits exactly the backoff. When `context.signal` aborts, for example because the client disconnected or a batch deadline passed, the wait ends and the last failure is returned without further retries.
 
-What it repeats follows the command's declaration ([`spec/idempotency.md`](../../spec/idempotency.md#retrying), R1): a command declaring `idempotency: 'natural'` is retried; one declaring `idempotency: 'keyed'` only when the call carries an idempotency key; any other unless it declares `mutation: true`. A handler that returned `TIMEOUT` after a downstream write may already have applied it, and a retry of an undeclared mutation would apply it again. The middleware reads the declaration from the command the engine runs, not from its name; called directly, outside the engine, it counts every call as a mutation that declares nothing. Pass `retryMutations: true` only when every command it wraps is safe to repeat.
+What it repeats follows the command's declaration ([`spec/idempotency.md`](https://github.com/lushly-dev/afd/blob/main/spec/idempotency.md#retrying), R1): a command declaring `idempotency: 'natural'` is retried; one declaring `idempotency: 'keyed'` only when the call carries an idempotency key; any other unless it declares `mutation: true`. A handler that returned `TIMEOUT` after a downstream write may already have applied it, and a retry of an undeclared mutation would apply it again. The middleware reads the declaration from the command the engine runs, not from its name; called directly, outside the engine, it counts every call as a mutation that declares nothing. Pass `retryMutations: true` only when every command it wraps is safe to repeat.
 
 ### Idempotency keys
 
-A caller that does not know whether its change was applied sends the same call again with the same key ([`spec/idempotency.md`](../../spec/idempotency.md)): in `_meta["dev.afd/idempotencyKey"]` over MCP, in a meta-tool's `meta` argument, or as `context.idempotencyKey` in process. The engine validates the key and puts it on the handler's context, so a handler that writes to a transactional store can commit the key with its write and answer a repeat itself. A server given the `idempotency` option does that for handlers that cannot, for commands that declare `idempotency: 'keyed'`:
+A caller that does not know whether its change was applied sends the same call again with the same key ([`spec/idempotency.md`](https://github.com/lushly-dev/afd/blob/main/spec/idempotency.md)): in `_meta["dev.afd/idempotencyKey"]` over MCP, in a meta-tool's `meta` argument, or as `context.idempotencyKey` in process. The engine validates the key and puts it on the handler's context, so a handler that writes to a transactional store can commit the key with its write and answer a repeat itself. A server given the `idempotency` option does that for handlers that cannot, for commands that declare `idempotency: 'keyed'`:
 
 ```typescript
 const server = createMcpServer({
@@ -1079,7 +1081,7 @@ Only the command the tool call routes to can use the relay, once: a command that
 
 #### Recording an approval beside the call
 
-A host that keeps its own record of what ran (an intent written before the handler, an audit trail stricter than the journal) needs two things AFD gives it ([`spec/dispatch.md`](../../spec/dispatch.md#the-dispatch-id), [the approval summary](../../spec/approvals.md#the-approval-summary)):
+A host that keeps its own record of what ran (an intent written before the handler, an audit trail stricter than the journal) needs two things AFD gives it ([`spec/dispatch.md`](https://github.com/lushly-dev/afd/blob/main/spec/dispatch.md#the-dispatch-id), [the approval summary](https://github.com/lushly-dev/afd/blob/main/spec/approvals.md#the-approval-summary)):
 
 - **`context.dispatchId`**, an id the engine makes for each call: 128 random bits as 22 characters of base64url, never taken from the caller. Each batch item, pipeline step and command a handler runs gets its own, whatever trace id they share; a retry inside the chain keeps it. Middleware and the handler read it; a value a caller puts there is replaced, and a middleware that changes it does not change what later links read. It is not enumerable, so it is in no result, journal entry or context digest, and spread copies leave it out.
 - **`onApprovalAccepted(summary, dispatchId)`**, called when the approval step admits a held call, before the handler, and waited for. The summary says how the call was admitted (`via`: `token`, `elicitation`, `relay` or `direct`), the command, an `inputDigest` and an `approvalId`, with `issuedAt` and `expiresAt` when the evidence carries them. It holds no token or nonce. A hook that throws or rejects fails the call with `COMMAND_EXECUTION_ERROR` before the handler runs, and the evidence stays spent, so a host that must record the approval first can rely on it.
@@ -1151,7 +1153,7 @@ await server.execute('project-summary', {}, { scope: { project: 'p-1' } });
 
 `createJournalMiddleware(sink)` records each accepted call (validation and lookup rejections never reach middleware) as a `JournalEntry`: command, validated input, actor, trace ID, a context digest, the result and the duration. Context values outside the allowlist (actor, interface, trace ID) are never stored, so auth sessions and tokens stay out of the journal. Each entry also holds a tape of the values the handler read from `context.clock` and `context.random`. Those reads are each call's own: where the runtime has `AsyncLocalStorage` (Node 22.3 and later), the journal gives the call, the calls nested in it and the work they start their own view of the two sources, so a concurrent call on the same context object reads the context's own and never lands on this call's tape (#2890); in a browser it sets them on the context for the length of the call, so give each dispatch its own context there, as every engine here does. Failures are recorded only with `recordFailures: true`. When a result cannot be copied as JSON (a throwing getter, circular reference or `bigint`), the error goes to `onError`, the live return value is unchanged, and the entry records a `JOURNAL_RESULT_UNSERIALIZABLE` failure instead of dropping the call. A [declared context field](#declared-context-fields) marked `journal: true` is kept in the entry's `context`, or named in `contextOmitted` when its canonical JSON exceeds 4096 bytes or it has none (a cycle, a bigint or a non-finite number), and replay restores it. Commands named `auth-*` are skipped by default; `filter` and `redact` keep other secret inputs or results out (drop `tape` as well when a secret comes from `context.random`). Put it last in the middleware list.
 
-`replayJournal(registry, entries)` re-runs the entries in order against a fresh server or registry, feeds each call its recorded clock and random values, and reports every entry as `same`, `different` (with a structural diff) or `error`. For an entry recorded with `JOURNAL_RESULT_UNSERIALIZABLE`, replay still runs the command and adds a note that the original result was not captured: an unserializable replayed result reports `error`, a serializable one reports `different`, and a recorded-answer target returning the entry verbatim reports `same` with the note. Replay against a server with the same middleware: the journal middleware in it lines the tape up with the handler and records nothing during replay. It reports divergence; it does not make other nondeterminism go away. A journal entry does not show that a call was approved: with `recordFailures: true` the journal also keeps calls that never ran, such as an `APPROVAL_REQUIRED` hold, and `replayJournal` executes every entry it is given before comparing, failed ones included. So replay gated commands against a target with the approval middleware, which holds them again, or pass only the entries whose recorded result succeeded (`entries.filter((entry) => entry.result.success)`) to a target that serves those commands with `approval: 'not-required'`. A target without either refuses them with `APPROVAL_UNAVAILABLE`. The format is specified in [`spec/journal.md`](../../spec/journal.md).
+`replayJournal(registry, entries)` re-runs the entries in order against a fresh server or registry, feeds each call its recorded clock and random values, and reports every entry as `same`, `different` (with a structural diff) or `error`. For an entry recorded with `JOURNAL_RESULT_UNSERIALIZABLE`, replay still runs the command and adds a note that the original result was not captured: an unserializable replayed result reports `error`, a serializable one reports `different`, and a recorded-answer target returning the entry verbatim reports `same` with the note. Replay against a server with the same middleware: the journal middleware in it lines the tape up with the handler and records nothing during replay. It reports divergence; it does not make other nondeterminism go away. A journal entry does not show that a call was approved: with `recordFailures: true` the journal also keeps calls that never ran, such as an `APPROVAL_REQUIRED` hold, and `replayJournal` executes every entry it is given before comparing, failed ones included. So replay gated commands against a target with the approval middleware, which holds them again, or pass only the entries whose recorded result succeeded (`entries.filter((entry) => entry.result.success)`) to a target that serves those commands with `approval: 'not-required'`. A target without either refuses them with `APPROVAL_UNAVAILABLE`. The format is specified in [`spec/journal.md`](https://github.com/lushly-dev/afd/blob/main/spec/journal.md).
 
 ```typescript
 import { readFileSync } from 'node:fs';
@@ -1363,7 +1365,7 @@ The server exposes these endpoints:
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/mcp` | POST | MCP Streamable HTTP endpoint: MCP 2026-07-28 statelessly, and 2025 clients that send `initialize` |
-| `/sse` | GET | Deprecated: the 2024-11-05 HTTP+SSE transport, for `@lushly-dev/afd-client` 2.x |
+| `/sse` | GET | Deprecated 2024-11-05 HTTP+SSE transport for older clients |
 | `/message` | POST | Deprecated: JSON-RPC message endpoint of the `/sse` transport |
 | `/rpc` | POST | Simple JSON-RPC for browser clients |
 | `/health` | GET | Health check |
@@ -1381,7 +1383,7 @@ The server exposes these endpoints:
 - **Tool results** are unchanged: the `CommandResult` JSON in `content[0].text`, with `isError` set on failure. Unknown and private commands are `COMMAND_NOT_FOUND` tool results.
 - `createContext(req)` runs for every `tools/call`, and a handler error is reported to `onError` and answered as a redacted JSON-RPC internal error (details only in `devMode`).
 
-The `/sse` and `/message` routes below are the deprecated 2024-11-05 transport. They stay unchanged for `@lushly-dev/afd-client` 2.x and are removed in 3.0.
+The `/sse` and `/message` routes below are the deprecated 2024-11-05 transport. AFD 3.x still serves both for older clients. Use Streamable HTTP at `/mcp` for new integrations.
 
 ### JSON-RPC Behavior (`/message` and `/rpc`)
 
@@ -1458,7 +1460,7 @@ async function callCommand(method, params) {
 }
 
 // Usage
-const result = await callCommand('greet', { name: 'World' });
+const result = await callCommand('demo-greet', { name: 'World' });
 console.log(result.data.greeting); // "Hello, World!"
 ```
 
@@ -1488,18 +1490,18 @@ const server = createMcpServer({
 
 ## Tool Strategies
 
-`toolStrategy` controls how MCP-exposed commands appear in `tools/list`. Every strategy lists the five meta-tools first, in this order: `afd-discover`, `afd-detail`, `afd-call`, `afd-batch`, `afd-pipe` ([`spec/tool-strategies.md`](../../spec/tool-strategies.md#tool-lists), #533). Then:
+`toolStrategy` controls how MCP-exposed commands appear in `tools/list`. Every strategy lists the five meta-tools first, in this order: `afd-discover`, `afd-detail`, `afd-call`, `afd-batch`, `afd-pipe` ([`spec/tool-strategies.md`](https://github.com/lushly-dev/afd/blob/main/spec/tool-strategies.md#tool-lists), #533). Then:
 
 | Strategy | Tools listed after the meta-tools |
 |----------|--------------|
 | `individual` (default) | One tool per command, with its full input schema and `_meta` |
 | `grouped` | One tool per group. A group is the command's `category`, else the first name segment (`todo-create` → `todo`), or `groupByFn(command)` |
 | `lazy` | The context tools when `contexts` are set, and nothing else |
-| `hybrid` | The context tools when `contexts` are set, then the commands in `firstClassTools` (at most 8) as individual tools. See [Hybrid Strategy](#hybrid-strategy) |
+| `hybrid` | The context tools when `contexts` are set, then the commands in `firstClassTools` (at most 8) as individual tools. See [Hybrid Strategy](#hybrid-strategy-hot-path-plus-discovery) |
 
 Choosing one:
 
-- **`individual`, the default.** Clients with tool search (Claude Code among them) list the tools as deferred names and load only the schemas a task needs. In #2632's measurement it used 19–46% less session input than `grouped` on multi-task sessions, with no meta-tool fallback ([measurements](../../docs/features/complete/mcp-client-features/tool-strategy-default-measurements.md)).
+- **`individual`, the default.** Clients with tool search (Claude Code among them) list the tools as deferred names and load only the schemas a task needs. In #2632's measurement it used 19–46% less session input than `grouped` on multi-task sessions, with no meta-tool fallback ([measurements](https://github.com/lushly-dev/afd/blob/main/docs/features/complete/mcp-client-features/tool-strategy-default-measurements.md)).
 - **`grouped`, opt in with `toolStrategy: 'grouped'`.** The default before #2632. A group name (`todo` with `{ action, params }`) still runs under every strategy when no command has that name, so clients written for the grouped list keep working. Under tool search a lookup pulls a whole group's schemas, and a group over the `params.anyOf` budget hides its actions' schemas, so choose it only when a client wants few tools and reads `_meta.actions`.
 - **`lazy`, for clients without tool search or very large catalogs.** It lists only the meta-tools, so its start cost stays the same whatever the catalog's size.
 
@@ -1568,7 +1570,7 @@ Output is kept small so lazy discovery stays cheap:
 
 ## Hybrid Strategy (Hot Path Plus Discovery)
 
-The `hybrid` strategy lists a few commands as their own tools beside the lazy meta-tools. The list stays fixed as the command set grows, commands outside the set change without the client reloading tools, and `afd-call`, `afd-batch` and `afd-pipe` still reach every command ([`spec/tool-strategies.md`](../../spec/tool-strategies.md#hybrid)).
+The `hybrid` strategy lists a few commands as their own tools beside the lazy meta-tools. The list stays fixed as the command set grows, commands outside the set change without the client reloading tools, and `afd-call`, `afd-batch` and `afd-pipe` still reach every command ([`spec/tool-strategies.md`](https://github.com/lushly-dev/afd/blob/main/spec/tool-strategies.md#hybrid)).
 
 ```typescript
 const server = createMcpServer({
@@ -1590,7 +1592,7 @@ const server = createMcpServer({
 
 ## Resources, Skills and Tool `_meta`
 
-A server can serve more than tools: MCP **resources**, **Agent Skills** over the Skills extension (SEP-2640), extra `_meta` on a command's tool, and a command's input schema shown apart from the one that validates. Everything is opt-in; a server that uses none of it is unchanged. The rules are in [`spec/mcp-resources.md`](../../spec/mcp-resources.md). It is served on `/mcp` and on stdio, in both MCP eras, not on the deprecated `/sse` and `/message` lane.
+A server can serve more than tools: MCP **resources**, **Agent Skills** over the Skills extension (SEP-2640), extra `_meta` on a command's tool, and a command's input schema shown apart from the one that validates. Everything is opt-in; a server that uses none of it is unchanged. The rules are in [`spec/mcp-resources.md`](https://github.com/lushly-dev/afd/blob/main/spec/mcp-resources.md). It is served on `/mcp` and on stdio, in both MCP eras, not on the deprecated `/sse` and `/message` lane.
 
 ### Resources
 
@@ -1804,15 +1806,15 @@ const server = createMcpServer({
 
 ## Related
 
-- [@lushly-dev/afd-core](../core) - Core types and helpers
-- [@lushly-dev/afd-client](../client) - MCP client library
-- [@lushly-dev/afd-cli](../cli) - Command-line interface
-- [Example: Todo App](../examples/todo/) - Complete working example
+- [@lushly-dev/afd-core](https://github.com/lushly-dev/afd/tree/main/packages/core) - Core types and helpers
+- [@lushly-dev/afd-client](https://github.com/lushly-dev/afd/tree/main/packages/client) - MCP client library
+- [@lushly-dev/afd-cli](https://github.com/lushly-dev/afd/tree/main/packages/cli) - Command-line interface
+- [Example: Todo App](https://github.com/lushly-dev/afd/tree/main/packages/examples/todo) - Complete working example
 
 ### Pipeline execution limits
 
 Pipelines run sequentially. `parallel: true` and a step with `stream: true` (deprecated, not implemented) return an actionable `UNSUPPORTED_OPTION` failure on the offending step before invoking any command; `onProgress` is deprecated and never called. `timeoutMs` bounds each awaited step by the remaining pipeline deadline and aborts its `context.signal`; handlers must honor that signal to stop their own work. A timed-out mutation may still finish if its handler ignores cancellation, so inspect partial results before retrying. Numeric `$steps[n]` references use original request indices, including skipped or failed steps. `$first` refers to original step zero; `$prev` keeps the last successful result.
 
-Variable references follow [`spec/pipeline-variables.md`](../../spec/pipeline-variables.md). `afd-pipe` accepts an optional top-level `input` (any JSON value) that steps read as `$input` and `$input.<path>`; `$input` never exposes the server's execution context (trace ID, auth or other context values), which it used to. Only whole strings of the reference forms are resolved: other `$` strings such as `$9.99` are literals, and `$$` sends a literal `$`. Paths follow only own keys of plain JSON objects and in-bounds array indices, so `constructor`, `__proto__` and other `__`-prefixed segments never resolve. Unresolved references are omitted from objects, become `null` in arrays, and make `when` comparisons false. Step inputs or `input` nested deeper than 64 levels are rejected with `VALIDATION_ERROR` before any step runs. Step data is copied between steps, so a handler that mutates its input cannot change another step's data.
+Variable references follow [`spec/pipeline-variables.md`](https://github.com/lushly-dev/afd/blob/main/spec/pipeline-variables.md). `afd-pipe` accepts an optional top-level `input` (any JSON value) that steps read as `$input` and `$input.<path>`; `$input` never exposes the server's execution context (trace ID, auth or other context values), which it used to. Only whole strings of the reference forms are resolved: other `$` strings such as `$9.99` are literals, and `$$` sends a literal `$`. Paths follow only own keys of plain JSON objects and in-bounds array indices, so `constructor`, `__proto__` and other `__`-prefixed segments never resolve. Unresolved references are omitted from objects, become `null` in arrays, and make `when` comparisons false. Step inputs or `input` nested deeper than 64 levels are rejected with `VALIDATION_ERROR` before any step runs. Step data is copied between steps, so a handler that mutates its input cannot change another step's data.
 
 Default logging and console telemetry write to stderr so stdio MCP frames remain valid. In-memory rate limiting expires old client keys as requests arrive and caps active keys with `maxKeys` (default: 10000); new keys receive `RATE_LIMITED` while capacity is full.

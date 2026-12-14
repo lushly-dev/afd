@@ -14,6 +14,7 @@
 	},
 	"files": [
 		"dist",
+		"!dist/**/*.map",
 		"css"
 	],
 	"scripts": {

@@ -1029,7 +1029,25 @@ def get_stored_token(
         key = canonical_resource_uri(server_url)
     except ValueError:
         return None
-    store = read_token_store(store_path)
+    path = Path(store_path) if store_path is not None else get_token_store_path()
+    # Pre-OAuth profiles inherited directory permissions. An explicit connect looks
+    # for a token before saving (and securing) state.json. Only skip that lookup
+    # when we can prove the store is absent. A dangling link is still a store entry.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        with contextlib.suppress(OSError):
+            parent = path.parent.lstat()
+            if (
+                stat.S_ISDIR(parent.st_mode)
+                and not getattr(parent, "st_reparse_tag", 0)
+                and (sys.platform == "win32" or parent.st_uid == os.getuid())
+                and stat.S_ISREG(path.with_name("state.json").lstat().st_mode)
+            ):
+                return None
+    except OSError:
+        pass  # Let the checked reader report the error with recovery instructions.
+    store = read_token_store(path)
     return store.entries.get(key)
 
 

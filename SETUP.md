@@ -1,6 +1,8 @@
 # Setup
 
-First-time setup guide for the AFD monorepo. Run these steps once to get a working development environment.
+**Starting an app with AFD?** Follow the [project quickstart](docs/quickstart.md). You can use the published packages without cloning this repository.
+
+The rest of this guide sets up a development environment for contributors to AFD itself. For agent routing and project rules, see [AGENTS.md](AGENTS.md).
 
 The repository holds AFD's libraries in four languages and the projects that grew up around them (see [the README](README.md#the-rest-of-the-repository)). You don't need every toolchain: Node and pnpm cover most of it, and the rest is only needed for the area you work on.
 

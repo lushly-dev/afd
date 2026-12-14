@@ -46,16 +46,16 @@ looking at the UI.
   `error(code, message, { suggestion, retryable, details })` (`failure()` takes a whole
   `CommandError`); Python, Rust and C++ have equivalents. Normative JSON Schemas for
   `CommandResult`, `CommandError`, `BatchResult`, `PipelineResult` and `StreamChunk` live in
-  [`spec/schema/`](../../../spec/schema/README.md). Every error emitted by a command or engine
+  [`spec/schema/`](https://github.com/lushly-dev/afd/blob/main/spec/schema/README.md). Every error emitted by a command or engine
   should carry a `suggestion` saying how to recover: `Use todo-list to see available todos` (it is
   optional in the wire schema so consumers tolerate compact errors). Where the step is one a
-  program can take, also set `recovery` ([`spec/recovery.md`](../../../spec/recovery.md)):
+  program can take, also set `recovery` ([`spec/recovery.md`](https://github.com/lushly-dev/afd/blob/main/spec/recovery.md)):
   `{ kind: 'call', command: 'todo-list' }`, `fix-input`, `retry` (with `retryable: true`),
   `external` or `stop`. Name in `recovery.command` only a command the caller can call, and name
   the same command in the prose.
 - **Error codes** come from the shared catalog first: `ErrorCodes` / `ERROR_CODE_CATALOG` in
   `packages/core/src/errors.ts`, with meaning, retryability, profile and the reserved `HOST_`
-  host-code prefix in [`spec/error-codes.md`](../../../spec/error-codes.md). Add an application
+  host-code prefix in [`spec/error-codes.md`](https://github.com/lushly-dev/afd/blob/main/spec/error-codes.md). Add an application
   code (the todo example's `NO_CHANGES`) only when none fits.
 - **Exposure**: a command is private to MCP until it sets `expose: { mcp: true }`. Over MCP a
   private command answers `COMMAND_NOT_FOUND`, exactly like an unknown name.
@@ -75,7 +75,8 @@ looking at the UI.
 
 Every tool strategy (`individual`, `grouped`, `lazy`, `hybrid`) routes all five meta-tools,
 listed or not. On large surfaces an agent runs `afd-discover` → `afd-detail` → `afd-call`. The
-default strategy and lists differ by language: [mcp-integration.md](references/mcp-integration.md).
+default in this checkout is `individual`. Earlier releases, including Python 0.14.0, default
+to `grouped`. See [MCP integration](references/mcp-integration.md).
 
 ## CLI
 
@@ -89,12 +90,12 @@ default strategy and lists differ by language: [mcp-integration.md](references/m
 | Replay a journal | `afd replay session.jsonl --module ./dist/registry.js` |
 | Read the outcome | Run the CLI with `AFD_FORMAT=json`: JSON output, and exit 0 success, 1 failed, 2 usage, 3 not connected, 4 `OUTCOME_UNKNOWN` |
 
-Every option: `packages/cli/README.md`.
+See the [CLI reference](https://github.com/lushly-dev/afd/blob/main/packages/cli/README.md) for all options.
 
 ## Parity
 
 Languages share capabilities and agent-visible behaviour, not identical API names. The capability
-matrix and the intended gaps are in [`docs/language-parity.md`](../../../docs/language-parity.md).
+matrix and the intended gaps are in [`docs/language-parity.md`](https://github.com/lushly-dev/afd/blob/main/docs/language-parity.md).
 The command layer stays framework-agnostic: React and browser integrations belong in ecosystem
 layers (UI packages, adapters, examples), outside the core parity target.
 

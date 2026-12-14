@@ -631,7 +631,7 @@ steps:
 A step's `meta` is the `_meta` its call carries, keyed by `_meta` key, and
 `expect.metadata` checks `result.metadata` the way `data` checks `result.data`, on a
 success or a failure. Together they show a keyed repeat
-([`spec/scenarios.md`](../../spec/scenarios.md#step-meta-and-expectmetadata)):
+([`spec/scenarios.md`](https://github.com/lushly-dev/afd/blob/main/spec/scenarios.md#step-meta-and-expectmetadata)):
 
 ```yaml
   - description: The same call with the same key gets the first call's result
@@ -649,7 +649,7 @@ to the handler as a fourth argument and sets `context.idempotencyKey` from
 `dev.afd/idempotencyKey`. A `retry` or `thenRetry` follow-up sends it again, and
 `ScenarioExecutor` (the subprocess CLI) refuses a step that has it. Over HTTP, a server
 that cannot tell its callers apart refuses a keyed call with `UNAUTHORIZED`
-([`spec/idempotency.md`](../../spec/idempotency.md), S3), so run such a job in-process
+([`spec/idempotency.md`](https://github.com/lushly-dev/afd/blob/main/spec/idempotency.md), S3), so run such a job in-process
 or against a server that identifies its callers.
 
 The parser is strict: an unknown field at any level (a typo such as `fixtures:` or
@@ -1003,7 +1003,7 @@ expect:
 #### Following a refusal's recovery
 
 `follow` on a step that expects a failure takes the step the refusal's
-`error.recovery` describes ([`spec/recovery.md`](../../spec/recovery.md)) and fails
+`error.recovery` describes ([`spec/recovery.md`](https://github.com/lushly-dev/afd/blob/main/spec/recovery.md)) and fails
 the step unless it gets further:
 
 ```yaml
@@ -1028,7 +1028,7 @@ the step unless it gets further:
   wrong. It may use step references, like a step's `input`.
 - A recovery that `$defs/recovery` refuses is unreadable and fails the step, as one
   that names a field in both `input` and `needs` does
-  ([rules 3 and 7](../../spec/recovery.md#the-field)). `expect.error.recovery` fails on
+  ([rules 3 and 7](https://github.com/lushly-dev/afd/blob/main/spec/recovery.md#the-field)). `expect.error.recovery` fails on
   an unreadable recovery too, since no reader keeps it.
 - A followed call that fails with the refused command's own code fails the step,
   whatever `follow.expect` says: the advice led back to the refusal.

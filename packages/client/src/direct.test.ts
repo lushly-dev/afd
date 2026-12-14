@@ -1,7 +1,7 @@
 /**
  * @fileoverview Tests for DirectTransport and DirectClient
  *
- * These tests validate zero-overhead in-process command execution.
+ * These tests validate in-process command execution.
  */
 
 import type {
@@ -880,10 +880,9 @@ describe('DirectClient Performance', () => {
 		console.log(`DirectClient with validation, best median: ${median.toFixed(4)}ms`);
 	});
 
-	it('is significantly faster than MCP transport would be', async () => {
+	it('keeps the mock registry call below the local latency budget', async () => {
 		const client = new DirectClient(new MockRegistry());
 		const median = await bestMedianMs(() => client.call('todo-list', {}));
-		// At least 10x faster than typical MCP over HTTP or SSE (~2-10ms).
 		expect(median).toBeLessThan(0.2);
 	});
 });
@@ -934,7 +933,7 @@ describe('DirectClient middleware', () => {
 		expect(registry.lastContext?.traceId).toBe('middleware-trace');
 	});
 
-	it('no middleware = zero-overhead path (existing behavior)', async () => {
+	it('executes without client middleware', async () => {
 		const client = createDirectClient(registry);
 
 		const result = await client.call<{ items: unknown[]; total: number }>('todo-list', {});

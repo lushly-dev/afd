@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
@@ -18,9 +18,14 @@ from afd.core.contract import (
     PYTHON_SUPPORTED_PROFILES,
     build_server_contract,
 )
+from afd.server.auth_view import listed_commands
 from afd.server.instance_state import approval_process_state
 from afd.server.session_context import is_modern_protocol
 from afd.server.skills import SKILLS_EXTENSION_ID
+from afd.server.tools import get_tools_list
+
+if TYPE_CHECKING:
+    from afd.server.factory import MCPServer
 
 _IN_STREAMABLE_HTTP: ContextVar[bool] = ContextVar("afd_in_streamable_http", default=False)
 """Per-request flag set only while the Streamable HTTP route is serving a request."""
@@ -93,6 +98,24 @@ def wrap_sse_app(app: Any) -> Any:
     return _SseTaggedApp(app)
 
 
+_MAX_TOOL_LISTS = 64
+"""Most cached tool lists a server keeps (one per strategy, active context and listed commands);
+past this, the cache starts again rather than grow with every scope view a caller presents."""
+
+
+def _copy_json(value: Any) -> Any:
+    """A copy of JSON-shaped data: new dicts and lists all the way down.
+
+    Tool definitions are JSON (``tool_meta`` and the schemas are checked to be), and this is
+    several times faster than ``copy.deepcopy``, which would cost as much as rebuilding.
+    """
+    if isinstance(value, dict):
+        return {key: _copy_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_json(item) for item in value]
+    return value
+
+
 class ToolList:
     """One cached ``tools/list`` answer: its definitions and, once asked for, the SDK's models.
 
@@ -109,12 +132,99 @@ class ToolList:
         self.group_by = group_by
         self._sdk_tools: list[Any] | None = None
 
+    def copy_definitions(self) -> list[dict[str, Any]]:
+        copied: list[dict[str, Any]] = _copy_json(self.definitions)
+        return copied
+
     def sdk_tools(self) -> list[Any]:
         if self._sdk_tools is None:
             from mcp.types import Tool as MCPTool
 
             self._sdk_tools = [MCPTool(**definition) for definition in self.definitions]
         return list(self._sdk_tools)
+
+
+def cached_tool_list(server: MCPServer) -> ToolList:
+    """The tool list this request sees, built once per strategy, context and commands.
+
+    Building a tool list copies every command's input schema and, under ``grouped``,
+    measures each group's schemas, so ``tools/list`` reuses the list it built for the same
+    strategy, active context and listed commands (#1760). Registering a command, a change
+    to the registered names or built-ins, or a change to these options builds it again.
+    A registered definition is read once: changing one in place (its description, schema
+    or contexts) is not seen until the list is built again, so register a new definition
+    instead.
+    """
+    server._check_before_request()
+    exposed = server.list_exposed_commands(
+        interface="mcp", include_bootstrap=True, context_filtered=False
+    )
+    listed = listed_commands(exposed, server._current_scope_view())
+    active_context = server._context_state.get_active()
+    first_class = server.config.first_class_tools
+    key = (
+        tuple((id(command), command.name) for command in listed),
+        server.config.tool_strategy,
+        # By identity: the config holds it, and a callable object need not be hashable.
+        id(server.config.group_by),
+        active_context,
+        server._confirmations,
+        tuple(first_class) if first_class is not None else None,
+        server.config.advertise_output_schema,
+        server._scope_qualifier(),
+    )
+    cached = server._tool_lists.get(key)
+    if cached is None or cached.group_by is not server.config.group_by:
+        if len(server._tool_lists) >= _MAX_TOOL_LISTS:
+            server._tool_lists.clear()
+        cached = ToolList(
+            get_tools_list(
+                listed,
+                server.config.tool_strategy,
+                group_by_fn=server.config.group_by,
+                active_context=active_context,
+                confirmations=server._confirmations,
+                first_class_tools=first_class,
+                output_schema=server.config.advertise_output_schema,
+                scope_qualifier=server._scope_qualifier(),
+            ),
+            server.config.group_by,
+        )
+        server._tool_lists[key] = cached
+    return cached
+
+
+def sync_tool_schemas(server: MCPServer) -> None:
+    """Record the input schema of every tool any session may list.
+
+    The SDK validates a 2026-07-28 HTTP request's ``Mcp-Param`` headers against the called
+    tool's input schema before any middleware runs, so this is the whole list, in no
+    context (``SessionMCPServer._tool_input_schema`` reads it). AFD does not register its
+    tools with the SDK's tool manager: ``tools/list`` and ``tools/call`` are answered by
+    ``SessionMCPServer`` itself (#1756). It is rebuilt at ``register()`` and, for a command
+    added through ``server.registry``, at the next request's checks: the SDK reads it
+    before those run, so that request's headers are checked against the previous table.
+    """
+
+    if not server._mcp_server:
+        return
+    # Session context must never narrow what every session may call.
+    definitions = get_tools_list(
+        server.list_exposed_commands(interface="mcp", include_bootstrap=True),
+        server.config.tool_strategy,
+        group_by_fn=server.config.group_by,
+        active_context=None,
+        confirmations=server._confirmations,
+        first_class_tools=server.config.first_class_tools,
+        output_schema=server.config.advertise_output_schema,
+    )
+    server._sdk_tool_schemas = {
+        **server._extra_tool_schemas,
+        **{
+            definition["name"]: definition.get("inputSchema", {"type": "object", "properties": {}})
+            for definition in definitions
+        },
+    }
 
 
 def wrap_streamable_http_route(

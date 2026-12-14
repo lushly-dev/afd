@@ -14,7 +14,7 @@ The same repository holds the rest of the AFD family: Violet, FAST-AF, Specimen,
 - Jobs first: a feature starts from the jobs it serves, each written as a scenario file before its commands are specified.
 - Workflow per command: Define (typed schema, named errors) → Validate (call it from the terminal, cover edge cases) → Surface (UI wraps a command that already passes).
 - CommandResult: every command returns `success` plus `data` or `error`, and can add trust signals: `confidence` (0–1, supplied by the command's author; not a calibrated probability and never permission to act), `reasoning`, `warnings`, `suggestions`, `sources`, `plan`, `alternatives`.
-- Errors carry `code`, `message`, `suggestion` and `retryable`, so an agent can recover instead of stalling.
+- Errors require `code` and `message`. Include a `suggestion` so callers can recover. Treat a missing `retryable` as false.
 - Command naming is `domain-action` kebab-case: `todo-create`, `user-get`, `order-list`.
 - Testing targets the job, not the UI: YAML JTBD scenarios call commands step by step, and surface validation audits the command set for collisions, schema drift and prompt injection.
 - One contract across languages: a 50-case conformance suite runs in CI against TypeScript, Python, Rust and C++ backends.
@@ -24,7 +24,7 @@ The same repository holds the rest of the AFD family: Violet, FAST-AF, Specimen,
 ## Install
 
 - TypeScript: `npm install @lushly-dev/afd-server @lushly-dev/afd-cli zod`
-- Python: `pip install afd`
+- Python: `pip install afd` for core types, `pip install "afd[server,cli]"` for a server and CLI.
 - Rust: `cargo add afd`
 - C++: CMake `FetchContent` from `https://github.com/lushly-dev/afd.git` with `SOURCE_SUBDIR packages/cpp`, then link `afd::afd`. Use the published `GIT_TAG cpp-v0.3.0`.
 
@@ -39,37 +39,44 @@ Current releases, read from each registry when afd.dev was last deployed:
 ## Minimal command (TypeScript)
 
 ```ts
-import { defineCommand, success } from '@lushly-dev/afd-server';
+import { createMcpServer, defineCommand, success } from '@lushly-dev/afd-server';
 import { z } from 'zod';
 
-export const createTodo = defineCommand({
+const todos = new Map<string, { id: string; title: string }>();
+const createTodo = defineCommand({
   name: 'todo-create',
   description: 'Create a new todo item',
-  expose: { mcp: true },
+  expose: { mcp: true, cli: true },
+  mutation: true,
   input: z.object({ title: z.string().min(1) }),
   async handler(input) {
-    const todo = store.create(input);
+    const todo = { id: crypto.randomUUID(), title: input.title };
+    todos.set(todo.id, todo);
     return success(todo, { reasoning: `Created "${todo.title}"`, confidence: 1 });
   },
 });
+
+await createMcpServer({
+  name: 'todo', version: '0.1.0', commands: [createTodo], transport: 'http', port: 3100,
+}).start();
 ```
 
-Serve it with `createMcpServer({ name, version, commands: [createTodo], transport: 'http', port: 3100 }).start()`, then validate it:
+Run as an ES module with Node.js and tsx. In a second terminal:
 
 ```bash
 npx afd connect http://localhost:3100/mcp
 npx afd call todo-create '{"title":"Buy groceries"}'
 ```
 
-Full walkthrough: [5-minute quickstart](https://github.com/lushly-dev/afd#quickstart)
+[Start with a scenario, build the server and verify the job](https://github.com/lushly-dev/afd/blob/main/docs/quickstart.md)
 
 ## Agent UX (human UX pattern → AFD mechanism)
 
-- Progressive disclosure → tool strategies: `toolStrategy: 'individual'` (default, one tool per command), `'grouped'` (opt-in, one tool per category), or `'lazy'` (only the five meta-tools: afd-discover, afd-detail, afd-call, afd-batch, afd-pipe; for clients without tool search). [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/mcp-integration.md)
+- Progressive disclosure → `toolStrategy` controls which tools the agent sees. The default `individual` lists one per command, `grouped` one per group. `lazy` lists the five meta-tools plus context tools when configured. `hybrid` adds one to eight selected `firstClassTools` to that list. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/mcp-integration.md)
 - Confirmation dialogs → `destructive: true` with `confirmPrompt`. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-trust-config.md)
 - Permissions → per-surface `expose: { palette, agent, mcp, cli }`; `mcp` and `cli` are opt-in. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-trust-config.md)
 - Undo → `undoable: true`.
-- Helpful errors → every error has `code`, `message`, `suggestion`, optional `retryable`. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-schema.md)
+- Helpful errors → branch on `code`, show `message` and use `suggestion` when present. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-schema.md)
 - Wayfinding → `requires: ['auth-sign-in']` declares prerequisites, exposed as `_meta.requires`.
 - Affordances → `examples` (validated at define time) and `output` schemas.
 - Usability testing → `afd validate --surface` lints the command set for collisions, overlap, injection and schema complexity. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/surface-validation.md)
@@ -128,7 +135,7 @@ Status words. Stable: published on the default tag at 1.0 or later, on a final (
 
 - [README](https://github.com/lushly-dev/afd/blob/main/README.md): overview and getting started
 - [Whitepaper](https://github.com/lushly-dev/afd/blob/main/docs/whitepaper/AFD-Whitepaper.md): the full argument for agent-first development
-- [Questions people ask](https://github.com/lushly-dev/afd#questions-people-ask): MCP, `confidence`, where commands stop, and how AFD is built
+- [Questions people ask](https://github.com/lushly-dev/afd#questions-people-ask): MCP, when you need a model, where commands stop and how AFD is built
 - [Command schema guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-schema.md): designing commands for good agent UX
 - [Shipped features](https://github.com/lushly-dev/afd/tree/main/docs/features/complete): pipelines, handoff, exposure and undo, trust config, prerequisites, middleware defaults, lazy discovery
 - [The AFD contract](https://github.com/lushly-dev/afd/tree/main/spec): the specification every language implements

@@ -280,7 +280,7 @@ afd replay session.jsonl --module ./dist/registry.js --format json \
 ```
 
 `afd replay` reads a journal written by `createJournalMiddleware` (format in
-[`spec/journal.md`](../../spec/journal.md)) and replays it with `replayJournal`
+[`spec/journal.md`](https://github.com/lushly-dev/afd/blob/main/spec/journal.md)) and replays it with `replayJournal`
 from `@lushly-dev/afd-server`. Each entry is reported as `same`, `different`
 (with the paths that changed) or `error`; the exit code is 1 when any entry is
 not `same`, so the command works as a CI regression check.

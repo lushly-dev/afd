@@ -5,13 +5,12 @@ What each AFD implementation provides, where they differ, and which differences 
 | Field | Value |
 |---|---|
 | Updated | With each change: `git log -- docs/language-parity.md` lists them, and a row names the issue or pull request that last changed it. No dates are kept here, because a cell every pull request edits conflicts with every other |
-| Reviewed at | Stabilization `f19257e` (#367); Python 0.9.0 published from `4e16a06` (#372); npm 2.1.0 published from `0148d22` (#338); C++ and Rust 0.1.0 published from `a311562` (#377); fresh consumers verified |
 | Implementations | TypeScript (reference), Python, Rust, C++ |
 | Replaces | The export counts in the [Python](./features/complete/python-parity/python-parity.plan.md) and [Rust](./features/complete/rust-parity/plan.md) parity plans, which now link here |
 | Plans | [Parity closure](./features/complete/parity-closure/parity-closure.plan.md) closes the gaps listed here; [Versioning and release](./features/complete/versioning/versioning.plan.md) covers each implementation's version and the contract version |
 | Related | [`spec/schema`](../spec/schema/README.md), [`spec/wire`](../spec/wire/README.md), [`spec/dispatch.md`](../spec/dispatch.md), [`spec/pipeline-variables.md`](../spec/pipeline-variables.md), [`spec/command-metadata.md`](../spec/command-metadata.md), [`spec/validation.md`](../spec/validation.md), [`spec/error-codes.md`](../spec/error-codes.md), [`spec/vectors`](../spec/vectors/README.md), [C++ proposal](./features/complete/cpp-support/proposal.md), [2026-09-23 quality review](./reviews/2026-09-23-quality-review.md) |
 
-The implementation rows below include the stabilization merged in #367. Python 0.9.0 is published: all 12 fresh published-wheel installs passed across Python 3.10–3.12 and base/client/server/CLI, including the original base-import reproduction; [#347](https://github.com/lushly-dev/afd/issues/347) is closed. All nine npm packages are published at 2.1.0 after verified historical 2.0.0 recovery; [#369](https://github.com/lushly-dev/afd/issues/369) is closed. See the [publication record](./operations/stabilization-release.md) for exact commits, registry consumers and workflow receipts. The historical export measurement below remains dated separately.
+This page describes the source on `main`. For a released API, use the [package changelogs](../CHANGELOG.md) and the matching [release tag](https://github.com/lushly-dev/afd/tags). The [stabilization record](./operations/stabilization-release.md) documents earlier release verification.
 
 ## What parity means
 
@@ -27,14 +26,14 @@ The contract has three layers:
 
 ## Implementations at a glance
 
-Versions below describe repository manifests; repository versions alone do not imply publication. Published releases are tracked in the Distribution row below and in the [native release record](./operations/native-first-releases.md).
+Versions below describe repository manifests; repository versions alone do not imply publication. Follow the Distribution links for published releases.
 
 | | TypeScript | Python | Rust | C++ |
 |---|---|---|---|---|
 | Package | 9 `@lushly-dev/*` packages | `afd` | `afd` crate | `afd-cpp` (`afd::afd`) |
 | Version | 3.2.0 | 0.14.0 | 0.3.0 | 0.3.0 |
 | Contract | 1.0 (`AFD_CONTRACT_VERSION`) | 1.0 (`afd.CONTRACT_VERSION`) | 1.0 (`afd::CONTRACT_VERSION`) | 1.0 (`afd::contract_version`) |
-| Distribution | npm | PyPI | [crates.io](https://crates.io/crates/afd); published 0.3.0 | CMake `FetchContent`, `find_package`, `add_subdirectory`; published [cpp-v0.3.0](https://github.com/lushly-dev/afd/releases/tag/cpp-v0.3.0) |
+| Distribution | [npm](https://www.npmjs.com/package/@lushly-dev/afd-core) | [PyPI](https://pypi.org/project/afd/) | [crates.io](https://crates.io/crates/afd); published 0.3.0 | CMake `FetchContent`, `find_package`, `add_subdirectory`; published [cpp-v0.3.0](https://github.com/lushly-dev/afd/releases/tag/cpp-v0.3.0) |
 | Scope | Full stack: core, MCP server, MCP client, DirectClient, CLI, auth, testing, UI packages | Full stack in one package: core, MCP server (the `mcp` SDK's `MCPServer`), client, DirectClient, CLI, auth (`afd.auth`), testing, platform and connectors | Core library, validating registry, batch, pipeline and stream executors, bootstrap commands, optional MCP server (`server` feature), approval-aware in-process `DirectClient`. No remote client | Core library, validating registry, middleware, `DirectClient`, batch, pipeline and stream executors, commands as MCP tools (`afd/mcp.hpp`), and an opt-in MCP stdio server (`afd::mcp_stdio`). No client |
 | Todo backend | stdio (SDK v2), both MCP eras | stdio (`mcp` 2.x), both eras | stdio and Streamable HTTP (`server` feature, on axum), both eras | stdio (hand-rolled), both eras |
 | CI | `ci.yml` (`pnpm check`) | `python.yml` | `rust.yml` | `cpp.yml` |

@@ -40,7 +40,13 @@ async function loadEsbuild(): Promise<EsbuildApi> {
 	);
 }
 
+// Several assertions inspect the same bundle. Build each entry once per test file.
+const bundleInputs = new Map<string, string[]>();
+
 async function browserInputs(file: string): Promise<string[]> {
+	const cached = bundleInputs.get(file);
+	if (cached) return cached;
+
 	const esbuild = await loadEsbuild();
 	const result = await esbuild.build({
 		entryPoints: [join(srcDir, file)],
@@ -53,7 +59,9 @@ async function browserInputs(file: string): Promise<string[]> {
 		external: ['vitest'],
 	});
 	expect(result.errors).toEqual([]);
-	return Object.keys(result.metafile?.inputs ?? {});
+	const inputs = Object.keys(result.metafile?.inputs ?? {});
+	bundleInputs.set(file, inputs);
+	return inputs;
 }
 
 describe('entries', () => {

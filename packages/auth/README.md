@@ -399,7 +399,7 @@ After installing Chromium, run `pnpm test:hosted:local` from the repository root
 on Node 24 or newer (`.nvmrc` pins 26). It also runs the durable REST/view-state lifecycle. Separate opt-in
 commands `test:hosted:better-auth` and `test:hosted:convex` require the fixture's
 explicit disposable-service configuration and fail preflight when it is missing.
-See the [hosted verification handoff](../../docs/operations/hosted-verification.md)
+See the [hosted verification handoff](https://github.com/lushly-dev/afd/blob/main/docs/operations/hosted-verification.md)
 for local evidence, provisioning order, receipt requirements and cleanup. External
 OAuth grants, deployment restart and actual Convex authentication remain pending
 under #362; a local fixture pass does not close them.

@@ -259,6 +259,9 @@ def test_posix_enforces_0600_file_0700_dir_and_refuses_symlinks(private_dir: Pat
     with pytest.raises(TokenStoreError, match="overly broad permissions") as dir_exc:
         read_token_store(store_path)
     assert "chmod 700" in dir_exc.value.suggestion
+    (private_dir / "state.json").write_text("{}")
+    with pytest.raises(TokenStoreError, match="overly broad permissions"):
+        get_stored_token("https://loam.example.com/mcp", store_path)
 
     restrict_state_file(private_dir / "state.json")
     assert stat.S_IMODE(os.stat(private_dir).st_mode) == 0o700
@@ -272,6 +275,11 @@ def test_posix_enforces_0600_file_0700_dir_and_refuses_symlinks(private_dir: Pat
     os.symlink(target_path, link_path)
     with pytest.raises(TokenStoreError, match="regular file"):
         read_token_store(link_path)
+
+    # A dangling store is not a state-only profile. Never silently connect anonymously.
+    target_path.unlink()
+    with pytest.raises(TokenStoreError, match="regular file"):
+        get_stored_token("https://loam.example.com/mcp", link_path)
 
     # Group-readable client secret file is refused.
     loose_secret = private_dir / "loose.secret"
@@ -292,6 +300,9 @@ def test_windows_enforces_private_acls(private_dir: Path) -> None:
     subprocess.run([icacls, str(store_path), "/grant", "*S-1-1-0:(R)"], check=True)
     with pytest.raises(TokenStoreError, match="overly broad Windows permissions"):
         read_token_store(store_path)
+    (private_dir / "state.json").write_text("{}")
+    with pytest.raises(TokenStoreError, match="overly broad Windows permissions"):
+        get_stored_token("https://loam.example.com/mcp", store_path)
 
     loose_secret = private_dir / "loose.secret"
     loose_secret.write_text("secret")

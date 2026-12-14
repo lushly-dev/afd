@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -533,6 +534,14 @@ async def test_shell_mid_session_expired_token_without_refresh_is_refused(
 def test_connect_strips_oauth_credentials_before_saving_state(
     isolated_cli: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Reconnect with the state-only profile left by 0.14.0, before OAuth existed.
+    isolated_cli.write_text('{"server": "https://old.example.com/mcp"}')
+    if sys.platform == "win32":
+        icacls = Path(os.environ["SYSTEMROOT"]) / "System32" / "icacls.exe"
+        subprocess.run([icacls, isolated_cli.parent, "/grant", "*S-1-1-0:(R)"], check=True)
+    else:
+        isolated_cli.parent.chmod(0o755)
+
     fake = MagicMock()
     fake.connect = AsyncMock()
     fake.disconnect = AsyncMock()
@@ -552,6 +561,7 @@ def test_connect_strips_oauth_credentials_before_saving_state(
     if sys.platform != "win32":
         import stat
 
+        assert stat.S_IMODE(os.stat(isolated_cli.parent).st_mode) == 0o700
         assert stat.S_IMODE(os.stat(isolated_cli).st_mode) == 0o600
 
 

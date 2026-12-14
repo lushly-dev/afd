@@ -117,7 +117,6 @@ from afd.server.auth_scopes import ScopeChallenge
 from afd.server.auth_view import (
     ScopeAuthority,
     ScopeView,
-    listed_commands,
     scope_view_of,
 )
 from afd.server.batch_execution import execute_batch, execute_pipeline_request
@@ -173,7 +172,9 @@ from afd.server.handshake import (
 )
 from afd.server.handshake import (
     build_instance_contract,
+    cached_tool_list,
     subscriptions_supported_for,
+    sync_tool_schemas,
 )
 from afd.server.human_relay import (
     HumanRelay,
@@ -262,7 +263,6 @@ from afd.server.tool_router import (
     create_tool_router,
     not_in_context_error,
 )
-from afd.server.tools import get_tools_list
 from afd.server.types import (
     ContextConfig,
     GroupByFn,
@@ -286,23 +286,6 @@ _CONTEXT_COMMAND_NAMES = frozenset({"afd-context-enter", "afd-context-exit"})
 
 # The SDK request in flight (``afd.server.sdk_server``), under the name Botcore imports.
 _CURRENT_REQUEST = CURRENT_REQUEST
-
-_MAX_TOOL_LISTS = 64
-"""Most cached tool lists a server keeps (one per strategy, active context and listed commands);
-past this, the cache starts again rather than grow with every scope view a caller presents."""
-
-
-def _copy_json(value: Any) -> Any:
-    """A copy of JSON-shaped data: new dicts and lists all the way down.
-
-    Tool definitions are JSON (``tool_meta`` and the schemas are checked to be), and this is
-    several times faster than ``copy.deepcopy``, which would cost as much as rebuilding.
-    """
-    if isinstance(value, dict):
-        return {key: _copy_json(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_copy_json(item) for item in value]
-    return value
 
 
 class MCPServer:
@@ -1684,57 +1667,10 @@ class MCPServer:
         Each call returns its own copy, which the caller may change.
         """
 
-        copied: list[dict[str, Any]] = _copy_json(self._tool_list().definitions)
-        return copied
+        return self._tool_list().copy_definitions()
 
     def _tool_list(self) -> _ToolList:
-        """The tool list this request sees, built once per strategy, context and commands.
-
-        Building a tool list copies every command's input schema and, under ``grouped``,
-        measures each group's schemas, so ``tools/list`` reuses the list it built for the same
-        strategy, active context and listed commands (#1760). Registering a command, a change
-        to the registered names or built-ins, or a change to these options builds it again.
-        A registered definition is read once: changing one in place (its description, schema
-        or contexts) is not seen until the list is built again, so register a new definition
-        instead.
-        """
-        self._check_before_request()
-        exposed = self.list_exposed_commands(
-            interface="mcp", include_bootstrap=True, context_filtered=False
-        )
-        listed = listed_commands(exposed, self._current_scope_view())
-        active_context = self._context_state.get_active()
-        first_class = self.config.first_class_tools
-        key = (
-            tuple((id(command), command.name) for command in listed),
-            self.config.tool_strategy,
-            # By identity: the config holds it, and a callable object need not be hashable.
-            id(self.config.group_by),
-            active_context,
-            self._confirmations,
-            tuple(first_class) if first_class is not None else None,
-            self.config.advertise_output_schema,
-            self._scope_qualifier(),
-        )
-        cached = self._tool_lists.get(key)
-        if cached is None or cached.group_by is not self.config.group_by:
-            if len(self._tool_lists) >= _MAX_TOOL_LISTS:
-                self._tool_lists.clear()
-            cached = _ToolList(
-                get_tools_list(
-                    listed,
-                    self.config.tool_strategy,
-                    group_by_fn=self.config.group_by,
-                    active_context=active_context,
-                    confirmations=self._confirmations,
-                    first_class_tools=first_class,
-                    output_schema=self.config.advertise_output_schema,
-                    scope_qualifier=self._scope_qualifier(),
-                ),
-                self.config.group_by,
-            )
-            self._tool_lists[key] = cached
-        return cached
+        return cached_tool_list(self)
 
     def get_mcp_tools(self) -> list[dict[str, Any]]:
         """Compatibility wrapper returning current MCP-visible tool definitions."""
@@ -1742,38 +1678,7 @@ class MCPServer:
         return self.get_tool_definitions()
 
     def _sync_mcp_tool_definitions(self) -> None:
-        """Record the input schema of every tool any session may list.
-
-        The SDK validates a 2026-07-28 HTTP request's ``Mcp-Param`` headers against the called
-        tool's input schema before any middleware runs, so this is the whole list, in no
-        context (``SessionMCPServer._tool_input_schema`` reads it). AFD does not register its
-        tools with the SDK's tool manager: ``tools/list`` and ``tools/call`` are answered by
-        ``SessionMCPServer`` itself (#1756). It is rebuilt at ``register()`` and, for a command
-        added through ``server.registry``, at the next request's checks: the SDK reads it
-        before those run, so that request's headers are checked against the previous table.
-        """
-
-        if not self._mcp_server:
-            return
-        # Session context must never narrow what every session may call.
-        definitions = get_tools_list(
-            self.list_exposed_commands(interface="mcp", include_bootstrap=True),
-            self.config.tool_strategy,
-            group_by_fn=self.config.group_by,
-            active_context=None,
-            confirmations=self._confirmations,
-            first_class_tools=self.config.first_class_tools,
-            output_schema=self.config.advertise_output_schema,
-        )
-        self._sdk_tool_schemas = {
-            **self._extra_tool_schemas,
-            **{
-                definition["name"]: definition.get(
-                    "inputSchema", {"type": "object", "properties": {}}
-                )
-                for definition in definitions
-            },
-        }
+        sync_tool_schemas(self)
 
     def _add_tool_input_schemas(self, definitions: Sequence[Mapping[str, Any]]) -> None:
         """Validate Mcp-Param headers for tools served beside AFD's own.

@@ -84,7 +84,7 @@ appends started before it, as the file sink's does. In Node.js tests, pass `inde
 `fake-indexeddb`) and `locks`.
 
 The server package records entries (`createJournalMiddleware`) and replays them
-(`replayJournal`). The format is in [`spec/journal.md`](../../spec/journal.md).
+(`replayJournal`). The format is in [`spec/journal.md`](https://github.com/lushly-dev/afd/blob/main/spec/journal.md).
 
 ### Contract version
 
@@ -276,7 +276,7 @@ const request: McpRequest = createMcpRequest('tools/call', {
 ### Pipelines
 
 `executePipeline` runs chained steps; the server's `afd-pipe` tool and `DirectClient.pipe` both use it.
-Variable references follow [`spec/pipeline-variables.md`](../../spec/pipeline-variables.md), which
+Variable references follow [`spec/pipeline-variables.md`](https://github.com/lushly-dev/afd/blob/main/spec/pipeline-variables.md), which
 Python and Rust implement too:
 
 ```typescript
