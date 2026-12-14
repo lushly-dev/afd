@@ -23,7 +23,7 @@
 //! began a decision and the process serving the page need not be one.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use afd::{Clock, CommandContext, CommandError, CommandRegistry, error_codes};
 use serde_json::{Map, Value, json};
@@ -211,7 +211,12 @@ pub(crate) struct BeginRequest<'a> {
 /// The person decisions of one hosted workspace.
 pub(crate) struct PersonService {
     workspace: Arc<Workspace>,
-    registry: Arc<CommandRegistry>,
+    /// Weak back-reference to the host's registry: the registry's scope middleware holds
+    /// `ScopePolicy` (which holds `PersonService` in hosted modes), and `plugin_gate`/`person-page-serve`
+    /// hold `PersonService` in local mode, so a strong reference here would form an `Arc` cycle
+    /// keeping `CommandRegistry`, `PersonService`, and their SQLite stores open after `Host` drops
+    /// (#5067).
+    registry: Weak<CommandRegistry>,
     pub(crate) store: Arc<dyn PersonStore>,
     nonces: Arc<dyn NonceStore>,
     limits: Arc<Mutex<Option<Arc<dyn LimitStore>>>>,
@@ -411,7 +416,7 @@ impl PersonService {
             .collect();
         Ok(Some(Arc::new(Self {
             workspace: Arc::clone(workspace),
-            registry: Arc::clone(registry),
+            registry: Arc::downgrade(registry),
             store: overrides.person_for(workspace),
             nonces: overrides.nonces_for(workspace),
             limits: Arc::new(Mutex::new(overrides.limits.clone())),
@@ -432,6 +437,15 @@ impl PersonService {
     /// Whether this is the local page's service (the Ideas host-review specification, section 6).
     pub(crate) fn is_local(&self) -> bool {
         self.local
+    }
+
+    /// Upgrade the back-reference to the host's command registry while it is alive.
+    ///
+    /// [`super::page::PersonPage`] retains this strong handle while any `HttpServer` serving the
+    /// page is alive (including standalone `person_server` / `local_person_server` listeners if
+    /// `Host` is dropped early), without re-introducing an `Arc` cycle through the registry.
+    pub(crate) fn registry(&self) -> Option<Arc<CommandRegistry>> {
+        self.registry.upgrade()
     }
 
     /// The workspace's configuration.
@@ -796,8 +810,17 @@ impl PersonService {
             super::PERSON_CHECK_KEY.to_owned(),
             json!({ "command": command, "preview": spec.preview, "surface": surface }),
         );
-        let result = self
-            .registry
+        // `check` runs during `begin` inside an active `Host`/`CommandRegistry` call, so this
+        // upgrade succeeds in normal use; if detached, fail closed without a misleading link hint.
+        let Some(registry) = self.registry.upgrade() else {
+            return Err(CommandError::new(
+                "INTERNAL_ERROR",
+                "the host registry is no longer available",
+            )
+            .with_suggestion("Retry against a live host.")
+            .with_retryable(false));
+        };
+        let result = registry
             .execute(
                 &spec.preview,
                 Value::Object(properties.clone()),
@@ -1023,10 +1046,10 @@ impl PersonService {
         );
         context.trace_id = Some(crate::host::new_trace_id());
         let input = Value::Object(decision.properties.clone());
-        let result = self
-            .registry
-            .execute(&spec.preview, input, Some(context))
-            .await;
+        let Some(registry) = self.registry.upgrade() else {
+            return PreviewPage::unavailable(page);
+        };
+        let result = registry.execute(&spec.preview, input, Some(context)).await;
         result
             .data
             .as_ref()

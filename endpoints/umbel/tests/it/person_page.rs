@@ -865,9 +865,9 @@ async fn the_page_never_shows_or_keeps_what_it_must_not() {
     .await;
     assert_eq!(approve.status, 403);
     // Nothing of the preview, nor the input's text, is in any file of the workspace. Stop the
-    // server and drop the host before scanning (#5062): stopping joins the usage writer, and
-    // Windows refuses to read `usage.sqlite3-shm` while a write locks it (os error 33). The person
-    // service's stores stay open and idle: it and the registry hold each other.
+    // server and drop the host before scanning (#5062, #5067): stopping joins the usage writer and
+    // dropping the host closes the person, limits, and nonce stores so Windows sees no locked WAL
+    // `-shm` files (os error 33).
     let Page {
         dir, host, served, ..
     } = page;
@@ -1433,5 +1433,51 @@ async fn the_hook_sets_the_person_decision_field_itself() {
     assert!(
         keys.contains(&"dev.umbel/preview-page".to_owned()),
         "{keys:?}"
+    );
+}
+
+#[tokio::test]
+async fn dropping_host_after_shutdown_closes_person_and_limits_stores() {
+    let page = Page::start().await;
+    let ada = page.token("ada");
+    let prompt = begin(&page, &ada, approve_input()).await;
+    let decided = decide_as(&page, &page.client, &prompt.path(), "ada", "approve").await;
+    assert_eq!(decided.status, 200, "{}", decided.text);
+    let ran = result(&retry(&page, &page.client, &ada, approve_input(), &prompt.state).await);
+    assert_eq!(ran["success"], json!(true), "{ran}");
+
+    let stores = [
+        "state/usage/usage.sqlite3",
+        "state/shared/person.sqlite3",
+        "state/shared/limits.sqlite3",
+        "state/shared/nonces.sqlite3",
+    ];
+    #[cfg(target_os = "linux")]
+    {
+        let before = support::person::open_handles_under(page.dir.path());
+        for store in ["state/shared/person.sqlite3", "state/shared/limits.sqlite3"] {
+            assert!(
+                before.iter().any(|path| path.starts_with(store)),
+                "expected {store} to be open before Host drops; open handles: {before:?}"
+            );
+        }
+    }
+
+    let registry = std::sync::Arc::downgrade(&page.host.registry());
+    let Page {
+        dir, host, served, ..
+    } = page;
+    served.stop().await;
+    drop(host);
+
+    // Control: `usage.sqlite3` closes once the server stops and joins its writer.
+    support::person::assert_stores_closed(dir.path(), &["state/usage/usage.sqlite3"]);
+    // Regression (#5067): `person.sqlite3`, `limits.sqlite3`, and `nonces.sqlite3` must also
+    // close when `Host` drops (no `Arc` cycle keeping `CommandRegistry` / `PersonService` alive).
+    support::person::assert_stores_closed(dir.path(), &stores[1..]);
+    assert_eq!(
+        registry.strong_count(),
+        0,
+        "CommandRegistry leaked after Host dropped"
     );
 }

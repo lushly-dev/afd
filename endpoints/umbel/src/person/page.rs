@@ -108,6 +108,11 @@ const STYLE: &str = include_str!("style.css");
 #[derive(Clone)]
 pub(crate) struct PersonPage {
     service: Arc<PersonService>,
+    /// Keeps the command registry alive while any `HttpServer` serving the page is alive
+    /// (including standalone `person_server` / `local_person_server` listeners if `Host` is
+    /// dropped early). `PersonPage` lives only inside `HttpServer`'s router, never inside
+    /// `CommandRegistry`, so this introduces no `Arc` cycle (#5067).
+    _registry: Option<Arc<afd::CommandRegistry>>,
     /// `http.path` followed by `/d/`.
     prefix: String,
     /// The public URL's host, lowercase.
@@ -221,8 +226,10 @@ impl PersonPage {
             (None, Some(port)) => format!("https://{host}:{port}"),
             (None, None) => format!("https://{host}"),
         };
+        let _registry = service.registry();
         Some(Self {
             service,
+            _registry,
             prefix: format!("{}/d/", path.trim_end_matches('/')),
             host,
             port,

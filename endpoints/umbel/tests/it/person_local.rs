@@ -1466,3 +1466,83 @@ async fn memory_confirm_under_a_local_decision_is_refused_by_name() {
         "nothing was confirmed"
     );
 }
+
+#[tokio::test]
+async fn dropping_host_after_shutdown_closes_person_and_limits_stores() {
+    let (listener, bind) = support::local::bound();
+    let dir = support::workspace(&config(bind, ""));
+    let seen = support::person::Seen::default();
+    let clock = afd::fixed_clock(1_800_000_000_000);
+    let host = HostBuilder::open(dir.path())
+        .unwrap()
+        .with_compiled(plugin(&seen))
+        .with_auth_clock(clock)
+        .seal()
+        .unwrap();
+    let server = host
+        .local_person_server()
+        .unwrap()
+        .expect("the local page is served");
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        server
+            .serve(listener, async move {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    let page = Client::plain(bind).with_host(&bind.to_string());
+    let origin = format!("http://{bind}");
+
+    async fn call(host: &umbel::Host) -> serde_json::Value {
+        let mut stdio = Stdio::connect(host).await;
+        let result = command_result(
+            &stdio
+                .request(
+                    "tools/call",
+                    json!({ "name": "gate-approve", "arguments": { "proposal": "p-1", "confirm": true } }),
+                )
+                .await,
+        );
+        stdio.close().await;
+        result
+    }
+    let decision = decision_of(&call(&host).await);
+    let shown = page
+        .get(&format!("/d/{decision}"), &[("sec-fetch-site", "none")])
+        .await;
+    assert_eq!(shown.status, 200, "{}", shown.text);
+    let csrf = hidden(&shown.text, "csrf");
+    let posted = page
+        .send(page.request(
+            "POST",
+            &format!("/d/{decision}"),
+            &[("content-type", FORM), ("origin", &origin)],
+            format!("csrf={csrf}&page=1&decision=approve"),
+        ))
+        .await;
+    assert_eq!(posted.status, 200, "{}", posted.text);
+    let ran = call(&host).await;
+    assert_eq!(ran["success"], json!(true), "{ran}");
+
+    let registry = std::sync::Arc::downgrade(&host.registry());
+    let _ = stop.send(());
+    task.await.unwrap();
+    drop(host);
+
+    support::person::assert_stores_closed(
+        dir.path(),
+        &[
+            "state/shared/person.sqlite3",
+            "state/shared/limits.sqlite3",
+            "state/shared/nonces.sqlite3",
+        ],
+    );
+    assert_eq!(
+        registry.strong_count(),
+        0,
+        "CommandRegistry leaked after local person-page Host dropped"
+    );
+}
