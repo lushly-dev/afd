@@ -37,6 +37,43 @@ const MAX_GROUP_BATCH: usize = 256;
 /// Maximum number of closed segment filenames held in memory per traversal batch (O(1) memory
 /// even when `max_segments = 0` allows unbounded closed segments).
 const SEGMENT_BATCH: usize = 256;
+/// Windows `ERROR_SHARING_VIOLATION` (`os error 32`).
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
+/// Maximum total time [`open_for_read`] waits on transient Windows sharing violations before
+/// surfacing the OS error.
+#[cfg(windows)]
+const WINDOWS_READ_SHARE_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Open a journal file for reading, retrying transient Windows `ERROR_SHARING_VIOLATION`
+/// (`os error 32`) with bounded backoff while surfacing `NotFound` and all other I/O errors
+/// immediately.
+fn open_for_read(path: &Path) -> io::Result<File> {
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + WINDOWS_READ_SHARE_RETRY_BUDGET;
+        let mut delay = std::time::Duration::from_millis(1);
+        loop {
+            match File::open(path) {
+                Ok(file) => return Ok(file),
+                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(error);
+                    }
+                    let sleep = delay.min(deadline.saturating_duration_since(now));
+                    std::thread::sleep(sleep);
+                    delay = (delay * 2).min(std::time::Duration::from_millis(25));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
 
 /// Metadata for one closed segment file `state/journal/seg-<first>-<last>.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,7 +415,7 @@ pub(crate) fn earliest_retained_seq(
     projection: &dyn Projection,
 ) -> Result<Option<u64>, String> {
     let active_path = paths.journal_file();
-    let mut active_file = match File::open(&active_path) {
+    let mut active_file = match open_for_read(&active_path) {
         Ok(file) => Some(file),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(format!("{}: {error}", active_path.display())),
@@ -458,7 +495,7 @@ pub(crate) fn stream_entries_after<E>(
     map_parse: impl Fn(&Path, String) -> E,
 ) -> Result<JournalStats, E> {
     let active_path = paths.journal_file();
-    let active_file = match File::open(&active_path) {
+    let active_file = match open_for_read(&active_path) {
         Ok(file) => Some(file),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(map_io(&active_path, error)),
@@ -496,7 +533,7 @@ pub(crate) fn stream_entries_after<E>(
                 }
                 continue;
             }
-            let file = match File::open(&seg.path) {
+            let file = match open_for_read(&seg.path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     stats.skipped_missing_segment = true;

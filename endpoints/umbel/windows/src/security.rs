@@ -638,11 +638,8 @@ fn owner_only_sd(user_sid: &str, directory: bool) -> io::Result<Local> {
 
 /// Atomically create a brand-new (`CREATE_NEW`) file at `path` with a protected (`D:P`) DACL
 /// granting access exclusively to `SYSTEM`, `Administrators`, and the current user (never
-/// inheriting a wider parent-directory ACL).
-///
-/// # Errors
-/// Returns `AlreadyExists` if `path` exists, or the underlying OS error.
-pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
+/// inheriting a wider parent-directory ACL), using `share_mode` for `CreateFileW`.
+fn create_owner_only_file_with_share(path: &Path, share_mode: u32) -> io::Result<File> {
     let me = current_user()?;
     let sd = owner_only_sd(&me, false)?;
     let sa = SECURITY_ATTRIBUTES {
@@ -657,7 +654,7 @@ pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
         CreateFileW(
             path_w.as_ptr(),
             FILE_GENERIC_WRITE | READ_CONTROL | WRITE_DAC,
-            0,
+            share_mode,
             &sa,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -670,6 +667,16 @@ pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
     // SAFETY: `CreateFileW` succeeded and returned a fresh owned file handle.
     let owned = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
     Ok(File::from(owned))
+}
+
+/// Atomically create a brand-new (`CREATE_NEW`) file at `path` with a protected (`D:P`) DACL
+/// granting access exclusively to `SYSTEM`, `Administrators`, and the current user (never
+/// inheriting a wider parent-directory ACL).
+///
+/// # Errors
+/// Returns `AlreadyExists` if `path` exists, or the underlying OS error.
+pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
+    create_owner_only_file_with_share(path, 0)
 }
 
 /// Atomically create a brand-new directory at `path` with a protected (`D:P`) owner-only
@@ -758,14 +765,26 @@ pub fn ensure_owner_only_subdir_in_dir(parent: &File, subdir: &str) -> io::Resul
     open_pinned_subdir_in_dir(parent, subdir)
 }
 
+/// Atomically create a brand-new (`CREATE_NEW`) owner-only file with full Windows sharing
+/// (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`), the creation path used by
+/// [`ensure_owner_only_file`].
+fn create_shared_owner_only_file(path: &Path) -> io::Result<File> {
+    create_owner_only_file_with_share(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
 /// Create `path` empty with a protected (`D:P`) owner-only DACL if missing, or narrow its DACL
 /// without truncating if it already exists.
+///
+/// Creation uses full Windows file sharing (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`),
+/// matching [`restrict_to_owner_only`] and `std::fs::OpenOptions`, so concurrent same-user readers
+/// (such as lock-free journal readers) do not observe `ERROR_SHARING_VIOLATION` (`os error 32`)
+/// during initial file creation or rotation while the owner-only DACL is still applied atomically.
 ///
 /// # Errors
 /// Returns `InvalidInput` if `path` exists and is a directory or reparse point, `PermissionDenied`
 /// if owned by an untrusted account, or the underlying OS error.
 pub fn ensure_owner_only_file(path: &Path) -> io::Result<()> {
-    match create_owner_only_file(path) {
+    match create_shared_owner_only_file(path) {
         Ok(file) => {
             drop(file);
             Ok(())
@@ -1131,5 +1150,24 @@ mod tests {
             create_owner_only_dir(&atomic_dir).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
+
+        // `create_owner_only_file` keeps exclusive sharing (`dwShareMode = 0`), while the
+        // creation path used by `ensure_owner_only_file` shares reads/writes/deletes while still
+        // applying the owner-only DACL atomically.
+        let exclusive_path = parent.path().join("exclusive.key");
+        let exclusive = create_owner_only_file(&exclusive_path).unwrap();
+        assert_eq!(
+            File::open(&exclusive_path).unwrap_err().raw_os_error(),
+            Some(32),
+            "create_owner_only_file must remain exclusive while held"
+        );
+        drop(exclusive);
+
+        let shared_path = parent.path().join("shared.jsonl");
+        let shared = create_shared_owner_only_file(&shared_path).unwrap();
+        assert!(is_owner_only_secret(&security_of(&shared).unwrap(), &me));
+        let concurrent_reader = File::open(&shared_path).unwrap();
+        drop(concurrent_reader);
+        drop(shared);
     }
 }
