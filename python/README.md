@@ -699,7 +699,7 @@ afd batch '[{"command": "todo-create", "input": {"title": "One"}}, {"command": "
 afd stream export-run '{"format": "csv"}'
 ```
 
-`afd auth` implements the MCP OAuth 2.1 CLI client (`spec/authorization.md`, M9): RFC 9728 protected-resource and RFC 8414 / OIDC Discovery authorization-server metadata discovery, Client ID Metadata Document (CIMD) and pre-registered clients (`--client-id`, `--client-secret-file` / `AFD_OAUTH_CLIENT_SECRET` with explicit `--issuer` / `AFD_OAUTH_ISSUER` binding), authorization code flow with PKCE (`S256`) and loopback `127.0.0.1` callback, and owner-only token storage in `~/.afd/tokens.json` (separate from `state.json`) with automatic expiry refresh and URL/header redaction. Streamable HTTP commands (`connect`, `tools`, `call`, `batch`, `validate`, `shell`) attach stored OAuth bearer tokens automatically (explicit `-H "Authorization: ..."` / `AFD_HEADERS` always takes precedence; derived routes such as `afd stream` and legacy `sse`/`http` refuse automatic attachment).
+`afd auth` implements the MCP OAuth 2.1 CLI client (`spec/authorization.md`, M9): RFC 9728 protected-resource and RFC 8414 / OIDC Discovery authorization-server metadata discovery, Client ID Metadata Document (CIMD) and pre-registered clients (`--client-id`, `--client-secret-file` / `AFD_OAUTH_CLIENT_SECRET` with explicit `--issuer` / `AFD_OAUTH_ISSUER` binding), authorization code flow with PKCE (`S256`) and loopback `127.0.0.1` callback, and owner-only token storage in `~/.afd/tokens.json` (separate from `state.json`) with automatic expiry refresh and URL/header redaction. Streamable HTTP commands (`connect`, `status`, `tools`, `call`, `batch`, `validate`, `shell`) attach stored OAuth bearer tokens automatically (explicit `-H "Authorization: ..."` / `AFD_HEADERS` always takes precedence; derived routes such as `afd stream` and legacy `sse`/`http` refuse automatic attachment).
 
 `afd batch` sends one `afd-batch` call (a JSON array or a `.json` file; `-s` stops on the
 first error, `-t` sets the batch deadline in milliseconds, `-p` the parallelism) and exits 2 when
@@ -710,8 +710,8 @@ per line, and Ctrl+C exits 130.
 For an agent, set `AFD_FORMAT=json` (or `text`) once. It sets the default output format and
 turns on exit codes that are the same for every command. Each failure the CLI raises itself
 is then a `CommandResult` failure with a `code` and a `suggestion`, on one stdout line with
-JSON and on stderr with text; a server's failed result is printed as the server sent it, and
-`validate` prints its own report, as in TypeScript:
+JSON and on stderr with text; a server's failed result is printed as the server sent it, as in
+TypeScript:
 
 | Code | Meaning |
 |------|---------|
@@ -727,9 +727,28 @@ failed result. These are the TypeScript CLI's codes (`packages/cli/README.md`, "
 `afd call`, `afd batch` and `afd stream` make one request and exit, so they skip `tools/list`
 when they connect.
 
+With JSON (`AFD_FORMAT=json`, `--json`, or `-f json` on the command), `connect`, `disconnect`,
+`status` and `validate` print a `CommandResult` in the TypeScript CLI's shapes
+(`packages/cli/README.md`, "Output Formats"). Each `url` has its credentials replaced by `***`:
+
+| Command | `data` on success |
+|---------|-------------------|
+| `connect` | `{connected: true, url, transport, serverInfo: {name, version}}`, with `warnings` beside `data` when the URL carries credentials or headers were not saved |
+| `disconnect` | `{disconnected: true, url}`, or `{disconnected: false}` when nothing was connected |
+| `status` | `{connected: true, url, transport, serverInfo}`; `{connected: false}` when no server is saved; `{connected: false, url, transport, error: {code, message, suggestion, retryable}}` when the saved server cannot be reached, which exits 0: `code` is `CONNECTION_ERROR` (retryable) or `UNAUTHORIZED`, or `INVALID_COMMAND_ARGS` when the saved target is not a server URL |
+| `validate` | `{mode: "connection", valid, strict, toolCount, warnings}` |
+| `validate --surface` | `{mode: "surface", valid, strict, warnings, findings, summary, skills?}` |
+
+A refused argument or target is reported before the command runs, as a `CommandResult` only
+with `AFD_FORMAT`, as for every command. `transport` and `serverInfo` are left out for `mock`. `status` connects to the saved server to
+check it, and takes `-H` like the other commands. When `validate` does not pass, the result is
+a failure with code `VALIDATION_FAILED` (exit 1) and the same report in `error.details`.
+Python's `validate` checks the connection, the tool list and approval policies; it has no
+per-command checks, so its report is not TypeScript's `mode: "commands"` one.
+
 Arguments are one shell argument: a JSON object or `key=value` pairs (quote it when it holds
 several pairs or spaces), whose values are parsed as JSON when they can be (`count=2`,
-`done=true`) and kept as strings otherwise (`title=milk`). An empty argument means `{}`. `connect`, `tools`,
+`done=true`) and kept as strings otherwise (`title=milk`). An empty argument means `{}`. `connect`, `status`, `tools`,
 `call`, `validate`, `shell`, `batch` and `stream` send each `-H "Name: value"` header and those
 in `AFD_HEADERS` (one per line); headers are never saved.
 

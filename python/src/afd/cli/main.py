@@ -28,7 +28,10 @@ from afd.cli.agent_contract import (
     default_format,
     exit_code,
     failure_from_exception,
+    format_option,
+    headers_option,
     opted_in,
+    print_failure,
     result_kind,
     usage_failure,
     wants_json,
@@ -41,6 +44,10 @@ from afd.cli.connection import (
     refresh_shell_oauth_if_needed,
     resolve_connection_auth,
     run_with_oauth_retry,
+)
+from afd.cli.connection_results import (
+    connection_data,
+    echo_success,
 )
 from afd.cli.credentials import (
     redact_url,
@@ -60,6 +67,7 @@ from afd.cli.failures import (
     _fail_with_hint,
     retryable_if_read_only,
 )
+from afd.cli.inspect_commands import status, validate
 from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.output import (
     console,
@@ -75,13 +83,11 @@ from afd.cli.output import (
     print_warning,
 )
 from afd.cli.request_meta import confirm_option, meta_options, resolve_meta
-from afd.cli.surface_commands import (
-    approval_policy_warnings,
-)
-from afd.cli.surface_commands import (
+
+# Read from here by `validate --surface` (afd.cli.inspect_commands), so tests patch it here.
+from afd.cli.surface_commands import (  # noqa: F401
     load_surface_commands as _load_surface_commands,
 )
-from afd.cli.surface_report import report_surface
 from afd.cli.terminal import configure_stdio, safe_json, terminal_text
 from afd.cli.token_store import (
     TOKEN_DIR_MODE,
@@ -216,7 +222,7 @@ def _get_transport(
         return StreamableHttpTransport(server, on_elicitation=on_elicitation, **options)
 
     raise usage_failure(
-        f"'{server}' is not a server URL. Connect to a running server by URL, for example "
+        f"'{redact_url(server)}' is not a server URL. Connect to a running server by URL, for example "
         "'afd connect http://localhost:3100/mcp' (MCP Streamable HTTP), or use 'afd connect mock' "
         "for testing. Named and stdio servers are not supported by the CLI.",
         "Give an http(s) URL of the server's MCP endpoint, such as http://localhost:3100/mcp",
@@ -315,14 +321,8 @@ async def _connect_transport(
     return conn, _factory
 
 
-def _headers_option(func: Any) -> Any:
-    return click.option(
-        "--header",
-        "-H",
-        "headers",
-        multiple=True,
-        help="Request header 'Name: value', repeatable (never saved; also read from AFD_HEADERS)",
-    )(func)
+_headers_option = headers_option
+_format_option = format_option
 
 
 def _resolve_headers(flags: tuple[str, ...]) -> dict[str, str]:
@@ -385,8 +385,15 @@ def cli(ctx: click.Context, json_output: bool, quiet: bool) -> None:
     help="Connection timeout in seconds",
 )
 @_headers_option
+@_format_option
 @click.pass_context
-def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str, ...]) -> None:
+def connect(
+    ctx: click.Context,
+    server: str,
+    timeout: float,
+    headers: tuple[str, ...],
+    output_format: str | None,
+) -> None:
     """
     Connect to an MCP server.
 
@@ -405,9 +412,12 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
         afd connect http://localhost:3100/mcp
         afd connect http://localhost:3100/mcp -H "Authorization: Bearer $TOKEN"
         afd connect mock
+
+    With JSON, stdout holds only a CommandResult: data is {connected, url,
+    transport, serverInfo}, and a credential in the URL or unsaved headers add
+    warnings beside it.
     """
-    # With AFD_FORMAT and JSON, stdout holds only the JSON result.
-    json_result = opted_in() and ctx.obj.get("json_output", False)
+    json_result = wants_json(ctx, output_format)
     quiet = ctx.obj.get("quiet", False) or json_result
     if not math.isfinite(timeout):
         raise click.UsageError("--timeout must be finite")
@@ -430,6 +440,45 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
             sanitized = strip_oauth_url_credentials(server)
             _save_state({"server": sanitized.url})
 
+            warnings: list[dict[str, str]] = []
+            if sanitized.stripped:
+                warnings.append(
+                    {
+                        "code": "OAUTH_CREDENTIALS_STRIPPED",
+                        "message": "OAuth credentials in the URL were stripped and not saved to "
+                        'state.json. Use "afd auth login <url>" instead.',
+                    }
+                )
+            if url_has_credentials(sanitized.url):
+                warnings.append(
+                    {
+                        "code": "URL_CONTAINS_CREDENTIALS",
+                        "message": f"The URL contains credentials and is saved in {STATE_FILE} "
+                        '(readable only by you). Prefer --header "Authorization: Bearer <token>" '
+                        "or AFD_HEADERS.",
+                    }
+                )
+            if request_headers:
+                warnings.append(
+                    {
+                        "code": "HEADERS_NOT_SAVED",
+                        "message": "Request headers are not saved. Pass --header again or set "
+                        "AFD_HEADERS for later commands.",
+                    }
+                )
+
+            if json_result:
+                echo_success(
+                    connection_data(
+                        connected=True,
+                        url=sanitized.url,
+                        transport_kind=conn.transport_kind,
+                        transport=conn.transport,
+                    ),
+                    warnings,
+                )
+                return
+
             if not quiet:
                 print_success(f"Connected to {display_url}")
 
@@ -437,41 +486,11 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
                 tools, conn = await run_with_oauth_retry(conn, lambda t: t.list_tools(), factory)
                 if tools:
                     print_info(f"Available tools: {len(tools)}")
-                if sanitized.stripped:
-                    print_warning(
-                        "OAuth credentials in the URL were stripped and not saved to state.json. "
-                        'Use "afd auth login <url>" instead.'
-                    )
-                if url_has_credentials(sanitized.url):
-                    print_warning(
-                        f"The URL contains credentials and is saved in {STATE_FILE} "
-                        '(readable only by you). Prefer --header "Authorization: Bearer <token>" '
-                        "or AFD_HEADERS."
-                    )
-            if json_result:
-                # Stdout holds only the result, so the warnings go to stderr.
-                if sanitized.stripped:
-                    click.echo(
-                        "Warning: OAuth credentials in the URL were stripped and not saved to "
-                        'state.json. Use "afd auth login <url>" instead.',
-                        err=True,
-                    )
-                if url_has_credentials(sanitized.url):
-                    click.echo(
-                        f"Warning: the URL contains credentials and is saved in {STATE_FILE} "
-                        '(readable only by you). Prefer --header "Authorization: Bearer <token>" '
-                        "or AFD_HEADERS.",
-                        err=True,
-                    )
-                click.echo(
-                    safe_json({"success": True, "data": {"server": redact_url(sanitized.url)}})
-                )
-            if request_headers:
-                click.echo(
-                    "Request headers are not saved. Pass --header again or set AFD_HEADERS "
-                    "for later commands.",
-                    err=True,
-                )
+            for warning in warnings:
+                if warning["code"] == "HEADERS_NOT_SAVED":
+                    click.echo(warning["message"], err=True)
+                elif not quiet:
+                    print_warning(warning["message"])
         finally:
             await conn.transport.disconnect()
 
@@ -482,35 +501,48 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
     except Exception as e:
         if opted_in():
             raise _connection_failure(e, server) from e
-        _fail_with_hint(e, url=server)
+        if json_result:
+            print_failure(_connection_failure(e, server).error, json_output=True)
+        else:
+            _fail_with_hint(e, url=server)
         sys.exit(1)
 
 
 @cli.command()
+@_format_option
 @click.pass_context
-def disconnect(ctx: click.Context) -> None:
+def disconnect(ctx: click.Context, output_format: str | None) -> None:
     """
     Disconnect from the current server.
 
-    Clears the saved connection state.
+    Clears the saved connection state. With JSON, data is {disconnected: true,
+    url}, or {disconnected: false} when nothing was connected.
     """
+    json_result = wants_json(ctx, output_format)
     quiet = ctx.obj.get("quiet", False)
 
     state = _load_state()
     server = state.get("server")
 
     if not server:
-        if not quiet:
+        if json_result:
+            echo_success({"disconnected": False})
+        elif not quiet:
             print_info("No active connection")
         return
 
-    if not quiet:
+    if not quiet and not json_result:
         print_disconnecting()
 
     # Clear state
     _save_state({})
 
-    if not quiet:
+    if json_result:
+        data: dict[str, Any] = {"disconnected": True}
+        if isinstance(server, str):
+            data["url"] = redact_url(server)
+        echo_success(data)
+    elif not quiet:
         print_success(f"Disconnected from {redact_url(server)}")
 
 
@@ -1165,184 +1197,6 @@ def stream(
 
 
 @cli.command()
-@click.pass_context
-def status(ctx: click.Context) -> None:
-    """
-    Show current connection status.
-
-    Displays the currently connected server and connection state.
-    """
-    json_output = ctx.obj.get("json_output", False)
-
-    state = _load_state()
-    server = state.get("server")
-    shown_server = redact_url(server) if isinstance(server, str) else server
-
-    if json_output:
-        click.echo(
-            safe_json(
-                {
-                    "connected": server is not None,
-                    "server": shown_server,
-                },
-                indent=2,
-            )
-        )
-        return
-
-    if shown_server:
-        print_success(f"Connected to: {shown_server}")
-    else:
-        print_info("Not connected to any server")
-        print_info("Use 'afd connect <server>' to connect")
-
-
-@cli.command()
-@click.option("--server", "-s", help="Server to validate")
-@click.option("--surface", is_flag=True, help="Run cross-command surface validation")
-@click.option(
-    "--similarity-threshold",
-    type=float,
-    default=0.7,
-    show_default=True,
-    help="Similarity threshold for surface validation",
-)
-@click.option(
-    "--skip-category",
-    multiple=True,
-    help="Skip a category during surface validation (repeatable)",
-)
-@click.option(
-    "--suppress",
-    multiple=True,
-    help="Suppress a surface validation rule, rule:command pair, or skill rule:skill (repeatable)",
-)
-@click.option("--strict", is_flag=True, help="Treat warnings as errors in validation")
-@click.option("--verbose", "-v", is_flag=True, help="Show detailed validation output")
-@_headers_option
-@click.pass_context
-def validate(
-    ctx: click.Context,
-    server: str | None,
-    surface: bool,
-    similarity_threshold: float,
-    skip_category: tuple[str, ...],
-    suppress: tuple[str, ...],
-    strict: bool,
-    verbose: bool,
-    headers: tuple[str, ...],
-) -> None:
-    """
-    Validate server connection/tools, or run cross-command surface validation.
-
-    A mutation or destructive tool whose _meta has no approval policy gets a
-    MISSING_APPROVAL_POLICY warning (an error with --strict).
-    """
-    json_output = ctx.obj.get("json_output", False)
-    request_headers = _resolve_headers(headers)
-    target_url = _resolve_target_url(server)
-
-    async def _validate_connection() -> None:
-        results: dict[str, Any] = {
-            "connection": False,
-            "tools_listed": False,
-            "tool_count": 0,
-            "errors": [],
-        }
-        conn: ConnectedTransport | None = None
-        try:
-            conn, factory = await _open_connected_transport(server, headers=request_headers)
-            results["connection"] = True
-
-            tools, conn = await run_with_oauth_retry(conn, lambda t: t.list_tools(), factory)
-            results["tools_listed"] = True
-            results["tool_count"] = len(tools)
-            warnings = [
-                {"tool": tool.name, **warning}
-                for tool in tools
-                for warning in approval_policy_warnings(tool)
-            ]
-            results["warnings"] = warnings
-            failed = strict and bool(warnings)
-
-            if json_output:
-                click.echo(safe_json(results, indent=2))
-            else:
-                print_success("Connection: OK")
-                print_success(f"Tools listed: {len(tools)}")
-                for warning in warnings:
-                    print_warning(f"{warning['tool']} {warning['path']}: {warning['message']}")
-                if failed:
-                    print_error("Validation failed: warnings are errors with --strict")
-                else:
-                    print_success("Validation passed!")
-            if failed:
-                sys.exit(1)
-
-        except click.ClickException:
-            raise
-        except Exception as e:
-            from afd.cli.credentials import redact_urls_in_text
-
-            results["errors"].append(redact_urls_in_text(str(e)))
-            if json_output:
-                click.echo(safe_json(results, indent=2))
-            else:
-                _fail_with_hint(e, url=target_url, prefix="Validation failed")
-            sys.exit(1)
-        finally:
-            if conn is not None:
-                await conn.transport.disconnect()
-
-    async def _validate_surface() -> None:
-        from afd.cli.surface_skills import check_skill_catalog
-        from afd.testing.surface.types import SurfaceValidationOptions
-
-        conn: ConnectedTransport | None = None
-        try:
-            conn, factory = await _open_connected_transport(server, headers=request_headers)
-            loaded, conn = await run_with_oauth_retry(conn, _load_surface_commands, factory)
-            commands, configured_contexts, source_warnings = loaded
-            result = validate_command_surface(
-                commands,
-                SurfaceValidationOptions(
-                    similarity_threshold=similarity_threshold,
-                    skip_categories=list(skip_category),
-                    suppressions=list(suppress),
-                    strict=strict,
-                    configured_contexts=configured_contexts or None,
-                ),
-            )
-            skill_check, conn = await run_with_oauth_retry(
-                conn, lambda t: check_skill_catalog(t, suppress), factory
-            )
-            if not report_surface(
-                result,
-                skill_check,
-                source_warnings,
-                strict=strict,
-                json_output=json_output,
-                verbose=verbose,
-            ):
-                sys.exit(1)
-        except click.ClickException:
-            raise
-        except Exception as e:
-            _fail_with_hint(e, url=target_url, prefix="Surface validation failed")
-            sys.exit(1)
-        finally:
-            if conn is not None:
-                await conn.transport.disconnect()
-
-    try:
-        asyncio.run(_validate_surface() if surface else _validate_connection())
-    except click.ClickException:
-        raise
-    except Exception as e:
-        _exit_error(e, url=target_url)
-
-
-@cli.command()
 @_headers_option
 @click.pass_context
 def shell(ctx: click.Context, headers: tuple[str, ...]) -> None:
@@ -1467,6 +1321,8 @@ def shell(ctx: click.Context, headers: tuple[str, ...]) -> None:
 
 
 cli.add_command(auth_group)
+cli.add_command(status)
+cli.add_command(validate)
 
 
 def main() -> None:

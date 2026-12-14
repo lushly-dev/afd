@@ -480,7 +480,7 @@ def test_meta_and_batch_inputs_json_cannot_carry_are_refused(args):
     assert failure_line(outcome)["code"] == "INVALID_COMMAND_ARGS"
 
 
-def test_connect_with_json_warns_of_a_saved_credential_on_stderr(monkeypatch):
+def test_connect_with_json_warns_of_a_saved_credential_in_warnings(monkeypatch):
     from afd.cli.connection import ConnectedTransport
     from afd.transports import MockTransport
 
@@ -499,14 +499,49 @@ def test_connect_with_json_warns_of_a_saved_credential_on_stderr(monkeypatch):
     monkeypatch.setattr(_cli_main, "_open_connected_transport", connected)
     outcome = invoke(["connect", "http://user:hunter2@host/mcp"], "json")
     assert outcome.exit_code == 0, outcome.output
-    assert json.loads(outcome.stdout)["success"] is True
-    assert "the URL contains credentials and is saved" in outcome.stderr
+    result = json.loads(outcome.stdout)
+    assert result["data"]["url"] == "http://***@host/mcp"
+    assert [warning["code"] for warning in result["warnings"]] == ["URL_CONTAINS_CREDENTIALS"]
+    assert "The URL contains credentials and is saved" in result["warnings"][0]["message"]
+    assert outcome.stderr == ""
+
+
+def test_connect_reports_stripped_oauth_credentials_in_warnings(monkeypatch):
+    from afd.cli.connection import ConnectedTransport
+    from afd.transports import MockTransport
+
+    async def connected(server, **kwargs):
+        conn = ConnectedTransport(
+            transport=MockTransport(),
+            url=server,
+            transport_kind="streamable-http",
+            explicit_headers=None,
+            store_path=None,
+            used_oauth=False,
+            has_refresh_token=False,
+        )
+        return conn, lambda headers: MockTransport()
+
+    monkeypatch.setattr(_cli_main, "_open_connected_transport", connected)
+    outcome = invoke(["connect", "http://host/mcp?access_token=hunter2"], "json")
+    assert outcome.exit_code == 0, outcome.output
+    assert "hunter2" not in outcome.output
+    result = json.loads(outcome.stdout)
+    assert result["data"] == {
+        "connected": True,
+        "url": "http://host/mcp",
+        "transport": "streamable-http",
+    }
+    assert [w["code"] for w in result["warnings"]] == ["OAUTH_CREDENTIALS_STRIPPED"]
 
 
 def test_connect_prints_only_a_json_result():
     outcome = invoke(["connect", "mock"], "json")
     assert outcome.exit_code == 0, outcome.output
-    assert json.loads(outcome.stdout) == {"success": True, "data": {"server": "mock"}}
+    assert json.loads(outcome.stdout) == {
+        "success": True,
+        "data": {"connected": True, "url": "mock"},
+    }
 
 
 def test_a_tools_content_that_is_no_afd_result_is_a_success(monkeypatch):

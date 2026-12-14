@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import click
-
+from afd.cli.connection_results import echo_success, echo_validation_failed
 from afd.cli.output import console, plain, print_error, print_info, print_success, print_warning
 from afd.cli.terminal import safe_json
 
@@ -41,7 +40,9 @@ def report_surface(
 
     if json_output:
         payload: dict[str, Any] = {
+            "mode": "surface",
             "valid": effective_valid,
+            "strict": strict,
             "warnings": all_warnings,
             "findings": [
                 {
@@ -87,7 +88,16 @@ def report_surface(
             if skill_check.warning is not None:
                 skills_payload["warning"] = skill_check.warning
             payload["skills"] = skills_payload
-        click.echo(safe_json(payload, indent=2))
+        if effective_valid:
+            echo_success(payload)
+        else:
+            summary = payload["summary"]
+            echo_validation_failed(
+                f"Surface validation failed: {summary['errorCount']} errors, "
+                f"{summary['warningCount']} warnings",
+                "Inspect error.details.findings and error.details.skills for the issues to fix",
+                payload,
+            )
         return effective_valid
     else:
         for warning in source_warnings:

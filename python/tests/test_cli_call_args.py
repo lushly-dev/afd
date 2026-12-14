@@ -306,7 +306,7 @@ def test_json_output_keeps_server_text_exact(transport, command):
 def test_status_json_keeps_the_saved_server_exact(transport):
     _cli_main._save_state({"server": "http://x/mcp?q=:smile:"})
     outcome = CliRunner().invoke(cli, ["--json", "status"])
-    assert json.loads(outcome.output)["server"] == "http://x/mcp?q=:smile:"
+    assert json.loads(outcome.output)["data"]["url"] == "http://x/mcp?q=:smile:"
 
 
 def test_surface_findings_print_command_names_as_written(transport):

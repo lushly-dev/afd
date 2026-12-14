@@ -191,11 +191,11 @@ class TestStatusCommand:
     """Tests for the status command."""
 
     def test_status_connected(self, runner, temp_state_file):
-        """Should show connected server."""
-        _save_state({"server": "test-server"})
+        """Should show the saved server once it answers."""
+        _save_state({"server": "mock"})
         result = runner.invoke(cli, ["status"])
         assert result.exit_code == 0
-        assert "test-server" in result.output
+        assert "Connected to: mock" in result.output
 
     def test_status_not_connected(self, runner, temp_state_file):
         """Should indicate no connection."""
@@ -204,13 +204,41 @@ class TestStatusCommand:
         assert "Not connected" in result.output
 
     def test_status_json_output(self, runner, temp_state_file):
-        """Should output JSON when --json flag is used."""
-        _save_state({"server": "test-server"})
+        """Should output a CommandResult when --json flag is used."""
+        _save_state({"server": "mock"})
         result = runner.invoke(cli, ["--json", "status"])
         assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["connected"] is True
-        assert data["server"] == "test-server"
+        assert json.loads(result.output) == {
+            "success": True,
+            "data": {"connected": True, "url": "mock"},
+        }
+
+    def test_status_reports_a_saved_target_it_cannot_use(self, runner, temp_state_file):
+        """A saved target that is no URL is reported in data.error, exit 0, redacted."""
+        _save_state({"server": "ws://user:hunter2@host/mcp"})
+        result = runner.invoke(cli, ["status", "-f", "json"])
+        assert result.exit_code == 0
+        assert "hunter2" not in result.output
+        data = json.loads(result.output)["data"]
+        assert data["connected"] is False
+        assert data["url"] == "ws://***@host/mcp"
+        assert data["error"]["code"] == "INVALID_COMMAND_ARGS"
+        assert data["error"]["suggestion"]
+
+    def test_status_reports_an_unauthorized_server(self, runner, temp_state_file):
+        """A saved server answering 401 is UNAUTHORIZED in data.error, not retryable."""
+        from afd.transports.base import HttpStatusError
+
+        async def refused(*args, **kwargs):
+            raise HttpStatusError(401, "HTTP 401 Unauthorized")
+
+        _save_state({"server": "http://host/mcp"})
+        with patch.object(_cli_main_module, "_connect_transport", side_effect=refused):
+            result = runner.invoke(cli, ["status", "-f", "json"])
+        assert result.exit_code == 0, result.output
+        error = json.loads(result.output)["data"]["error"]
+        assert (error["code"], error["retryable"]) == ("UNAUTHORIZED", False)
+        assert error["suggestion"]
 
 
 class TestToolsCommand:
@@ -282,6 +310,19 @@ class TestCallCommand:
 
 class TestValidateCommand:
     """Tests for the validate command."""
+
+    def test_validate_json_reports_a_failed_tool_listing(
+        self, runner, temp_state_file, mock_transport
+    ):
+        """Connected, then tools/list failed: a CommandResult failure on stdout, exit 1."""
+        mock_transport.list_tools = AsyncMock(side_effect=RuntimeError("listing broke"))
+        with patch.object(_cli_main_module, "_get_transport", return_value=mock_transport):
+            result = runner.invoke(cli, ["validate", "-s", "mock", "-f", "json"])
+        assert result.exit_code == 1
+        error = json.loads(result.output)["error"]
+        assert error["code"] == "COMMAND_EXECUTION_ERROR"
+        assert "listing broke" in error["message"]
+        assert error["suggestion"]
 
     def test_validate_mock_server(self, runner, temp_state_file):
         """Should validate mock server connection."""
@@ -586,7 +627,10 @@ class TestValidateCommand:
 
         as_json = _run(["--json", "validate", "--surface", "-s", "mock"])
         assert as_json.exit_code == 0, as_json.output
-        payload = json.loads(as_json.output)
+        result = json.loads(as_json.output)
+        assert result["success"] is True
+        payload = result["data"]
+        assert payload["mode"] == "surface"
         assert payload["valid"] is True
         assert payload["warnings"] == []
         assert [f["rule"] for f in payload["findings"]] == [
@@ -683,7 +727,10 @@ class TestValidateCommand:
 
         as_json = _run(["--json", "validate", "--surface", "-s", "mock"])
         assert as_json.exit_code == 1, as_json.output
-        payload = json.loads(as_json.output)
+        error = json.loads(as_json.output)["error"]
+        assert error["code"] == "VALIDATION_FAILED"
+        assert error["suggestion"]
+        payload = error["details"]
         assert payload["valid"] is False
         assert payload["warnings"] == [
             "afd-schema fell back to tools/list",

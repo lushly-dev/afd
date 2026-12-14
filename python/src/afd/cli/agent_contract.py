@@ -78,6 +78,29 @@ def wants_json(ctx: click.Context, output_format: str | None) -> bool:
     return default_format() == "json"
 
 
+def headers_option(func: Any) -> Any:
+    """``-H/--header``, repeatable: request headers that are never saved."""
+    return click.option(
+        "--header",
+        "-H",
+        "headers",
+        multiple=True,
+        help="Request header 'Name: value', repeatable (never saved; also read from AFD_HEADERS)",
+    )(func)
+
+
+def format_option(func: Any) -> Any:
+    """``-f/--format json|text``, unset unless given, for :func:`wants_json`."""
+    return click.option(
+        "--format",
+        "-f",
+        "output_format",
+        type=click.Choice(["json", "text"]),
+        default=None,
+        help=f"Output format, text unless {FORMAT_ENV} sets it (--json also selects json)",
+    )(func)
+
+
 def exit_code(kind: ExitKind) -> int:
     """The exit code in force for ``kind``."""
     return (EXIT_CODES if opted_in() else LEGACY_EXIT_CODES)[kind]
@@ -211,7 +234,7 @@ def fail(failure: CliFailure, *, json_output: bool) -> NoReturn:
 
 
 # Subcommands whose own -f is --format; on `tools`, -f is --filter.
-_FORMAT_SHORT_FLAG = {"batch", "stream", "auth"}
+_FORMAT_SHORT_FLAG = {"batch", "stream", "auth", "connect", "disconnect", "status", "validate"}
 
 
 def requested_json(args: Sequence[str]) -> bool:
