@@ -549,3 +549,190 @@ fn a_relay_that_ended_while_reader_waits_on_a_full_queue_is_lost() {
 
     let _ = tunnel.close();
 }
+
+/// A reader wrapper that signals once the relay's reader thread starts reading and again when the
+/// thread drops the reader and exits, and optionally caps each `read` call's byte count to force
+/// multi-chunk reassembly deterministically.
+struct InstrumentedReader<R> {
+    inner: R,
+    on_first_read: Option<mpsc::SyncSender<()>>,
+    on_drop: Option<mpsc::SyncSender<()>>,
+    max_read: Option<usize>,
+}
+
+impl<R: Read> Read for InstrumentedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(tx) = self.on_first_read.take() {
+            let _ = tx.send(());
+        }
+        let limit = self.max_read.map_or(buf.len(), |max| max.min(buf.len()));
+        self.inner.read(&mut buf[..limit])
+    }
+}
+
+impl<R> Drop for InstrumentedReader<R> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.on_drop.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+#[test]
+fn a_delayed_and_chunked_hello_is_received_before_the_deadline() {
+    let (from_machine, mut to_host) = io::pipe().unwrap();
+    let (mut from_host, to_machine) = io::pipe().unwrap();
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let reader = InstrumentedReader {
+        inner: from_machine,
+        on_first_read: Some(started_tx),
+        on_drop: None,
+        max_read: Some(3),
+    };
+
+    // Wait until the relay reader thread is actually reading, then write the hello frame. With
+    // `max_read: Some(3)`, `read_frame` is forced to reassemble multiple partial reads across both
+    // the 9-byte header and the payload even if the OS pipe buffers the write as one chunk.
+    let feeder = std::thread::spawn(move || {
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("relay reader entered read()");
+        let hello = encode(frame::HELLO, 0, b"41234");
+        to_host.write_all(&hello[..4]).unwrap();
+        to_host.flush().unwrap();
+        to_host.write_all(&hello[4..9]).unwrap();
+        to_host.flush().unwrap();
+        to_host.write_all(&hello[9..]).unwrap();
+        to_host.flush().unwrap();
+        to_host
+    });
+
+    let tunnel = Proxy::default()
+        .attach_within(
+            RelayIo {
+                from_machine: Box::new(reader),
+                to_machine: Box::new(to_machine),
+                stop: Box::new(|| {}),
+                ended: Box::new(|| None),
+            },
+            &[],
+            Duration::from_secs(10),
+        )
+        .expect("delayed hello within deadline must attach");
+    assert_eq!(tunnel.port(), 41_234);
+
+    // Carry a refused request over the attached tunnel to verify framing stays aligned after the
+    // chunked hello.
+    let mut to_host = feeder.join().unwrap();
+    to_host.write_all(&encode(frame::OPEN, 1, &[])).unwrap();
+    to_host
+        .write_all(&encode(
+            frame::DATA,
+            1,
+            b"CONNECT collector.example.net:443 HTTP/1.1\r\n\r\n",
+        ))
+        .unwrap();
+    to_host.flush().unwrap();
+    let (kind, id, payload) = read_frame(&mut from_host).unwrap().unwrap();
+    assert_eq!(kind, frame::DATA);
+    assert_eq!(id, 1);
+    assert!(
+        String::from_utf8_lossy(&payload).starts_with("HTTP/1.1 403"),
+        "{}",
+        String::from_utf8_lossy(&payload)
+    );
+    drop(to_host);
+    let closed = tunnel.close();
+    assert_eq!(closed.connections.refused_total, 1);
+}
+
+#[test]
+fn a_missing_hello_times_out_stops_the_relay_and_ignores_a_late_announcement() {
+    // Guard #5122's requirement that `Proxy::attach` keeps its 30 s production timeout.
+    assert_eq!(HELLO_TIMEOUT, Duration::from_secs(30));
+
+    struct CountingDialer(Arc<AtomicUsize>);
+    impl Dialer for CountingDialer {
+        fn dial(&self, _host: &str, _port: u16) -> io::Result<TcpStream> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "unexpected dial after timeout",
+            ))
+        }
+    }
+
+    let (from_machine, to_host) = io::pipe().unwrap();
+    let (mut from_host, to_machine) = io::pipe().unwrap();
+    let (dropped_tx, dropped_rx) = mpsc::sync_channel(1);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stopped_flag = Arc::clone(&stopped);
+    let exited_during_stop = Arc::new(AtomicBool::new(false));
+    let exited_flag = Arc::clone(&exited_during_stop);
+    let dialed = Arc::new(AtomicUsize::new(0));
+    let proxy = Proxy::new(Arc::new(CountingDialer(Arc::clone(&dialed))));
+    // Hold `to_host` open across timeout and write a late HELLO + OPEN + DATA from inside
+    // `stop()` (before `attach_within` returns). With a rendezvous channel dropped before `fail`,
+    // `hello.send` fails even while `stop()` is running, so the reader drops its reader and exits
+    // immediately instead of buffering into a 1-slot channel and entering `read()`.
+    let to_host = Arc::new(Mutex::new(Some(to_host)));
+    let late_writer = Arc::clone(&to_host);
+
+    let error = proxy
+        .attach_within(
+            RelayIo {
+                from_machine: Box::new(InstrumentedReader {
+                    inner: from_machine,
+                    on_first_read: None,
+                    on_drop: Some(dropped_tx),
+                    max_read: None,
+                }),
+                to_machine: Box::new(to_machine),
+                stop: Box::new(move || {
+                    stopped_flag.store(true, Ordering::SeqCst);
+                    let mut late = encode(frame::HELLO, 0, b"40000");
+                    late.extend(encode(frame::OPEN, 1, &[]));
+                    late.extend(encode(
+                        frame::DATA,
+                        1,
+                        b"CONNECT registry.npmjs.org:443 HTTP/1.1\r\n\r\n",
+                    ));
+                    if let Some(writer) = locked(&late_writer).as_mut() {
+                        let _ = writer.write_all(&late);
+                        let _ = writer.flush();
+                    }
+                    if dropped_rx.recv_timeout(Duration::from_secs(5)).is_ok() {
+                        exited_flag.store(true, Ordering::SeqCst);
+                    }
+                }),
+                ended: Box::new(|| None),
+            },
+            &["registry.npmjs.org".to_owned()],
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "the relay did not say which port it listens on within 50 ms"
+    );
+    assert!(stopped.load(Ordering::SeqCst), "stop() must run on timeout");
+    assert!(
+        exited_during_stop.load(Ordering::SeqCst),
+        "reader thread must exit on late hello arriving during timeout stop"
+    );
+
+    // Closing the host's writer on timeout gives the relay EOF on its stdin even if stop() did not
+    // kill it. Read on a helper thread with a deadline so a regression fails instead of hanging.
+    let (eof_tx, eof_rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 1];
+        let _ = eof_tx.send(from_host.read(&mut buf));
+    });
+    let read_result = eof_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("relay stdin must reach EOF on attach timeout")
+        .unwrap();
+    assert_eq!(read_result, 0);
+    assert_eq!(dialed.load(Ordering::SeqCst), 0);
+    drop(locked(&to_host).take());
+}
