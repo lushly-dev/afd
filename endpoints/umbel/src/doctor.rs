@@ -665,8 +665,21 @@ pub(crate) fn permissions_wider_than_owner(path: &Path) -> bool {
     }
 }
 
+fn key_failure_suggestion(path: &Path, error: &WorkspaceError) -> String {
+    if error.code() == codes::WORKSPACE_KEY_INVALID {
+        format!(
+            "Delete {}; the next open creates a new key.",
+            path.display()
+        )
+    } else {
+        format!(
+            "Make {} readable by this user, or delete it so the next open creates a new key.",
+            path.display()
+        )
+    }
+}
+
 fn keys_present(layout: &Layout) -> Check {
-    const SUGGESTION_DELETE: &str = "Delete the file; the next open creates a new key.";
     let keys_creatable = writable(&layout.keys_dir());
     let mut wide = Vec::new();
     let mut notes = Vec::new();
@@ -676,7 +689,11 @@ fn keys_present(layout: &Layout) -> Check {
     ] {
         if path_exists_or_unreadable(&path) {
             if let Err(error) = read_key(&path) {
-                return Check::fail("keys.present", error.message(), SUGGESTION_DELETE);
+                return Check::fail(
+                    "keys.present",
+                    error.message(),
+                    &key_failure_suggestion(&path, &error),
+                );
             }
             if permissions_wider_than_owner(&path) {
                 wide.push(name);
@@ -694,7 +711,11 @@ fn keys_present(layout: &Layout) -> Check {
     let token = layout.http_token();
     if path_exists_or_unreadable(&token) {
         if let Err(error) = read_token(&token) {
-            return Check::fail("keys.present", error.message(), SUGGESTION_DELETE);
+            return Check::fail(
+                "keys.present",
+                error.message(),
+                &key_failure_suggestion(&token, &error),
+            );
         }
         if permissions_wider_than_owner(&token) {
             wide.push("http.token");
@@ -706,8 +727,17 @@ fn keys_present(layout: &Layout) -> Check {
         ("person.key", layout.person_key()),
         ("relay.key", layout.relay_key()),
     ] {
-        if path_exists_or_unreadable(&path) && permissions_wider_than_owner(&path) {
-            wide.push(name);
+        if path_exists_or_unreadable(&path) {
+            if let Err(error) = read_key(&path) {
+                return Check::fail(
+                    "keys.present",
+                    error.message(),
+                    &key_failure_suggestion(&path, &error),
+                );
+            }
+            if permissions_wider_than_owner(&path) {
+                wide.push(name);
+            }
         }
     }
     if !wide.is_empty() {
@@ -734,7 +764,7 @@ fn keys_present(layout: &Layout) -> Check {
     };
     Check::pass(
         "keys.present",
-        format!("The approval and confirmation keys are in order{detail}"),
+        format!("The key files in state/keys are in order{detail}"),
     )
 }
 
