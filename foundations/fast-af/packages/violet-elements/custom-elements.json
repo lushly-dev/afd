@@ -3298,7 +3298,7 @@
                   "text": "void"
                 }
               },
-              "description": "Describes the input by the host's `aria-describedby` targets and the active error or slotted\nsupporting text. Host IDREFs cannot cross the shadow boundary, so they are resolved in the\nhost's root node and assigned through element reflection (`ariaDescribedByElements`). Without\nelement reflection only the internal caption is linked, by an IDREF inside the shadow root."
+              "description": "Describes the input by the host's `aria-describedby` targets and the active error or\nsupporting text; `syncHostDescribedBy` says how."
             },
             {
               "kind": "method",
@@ -41007,6 +41007,22 @@
             },
             {
               "kind": "field",
+              "name": "#describedByObserver",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new MutationObserver(() => this.#scheduleDescribedBySync())"
+            },
+            {
+              "kind": "field",
+              "name": "#describedBySyncScheduled",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
+              "kind": "field",
               "name": "#explicitValue",
               "privacy": "private",
               "type": {
@@ -41027,6 +41043,12 @@
             {
               "kind": "field",
               "name": "#handleDocumentPointerDown",
+              "privacy": "private",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#handleFocusIn",
               "privacy": "private",
               "readonly": true
             },
@@ -41170,6 +41192,17 @@
             },
             {
               "kind": "method",
+              "name": "#scheduleDescribedBySync",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "The caption elements render on the next update batch, so the trigger's description\nis re-synced once that batch has landed."
+            },
+            {
+              "kind": "method",
               "name": "#scrollActiveIntoView",
               "privacy": "private",
               "return": {
@@ -41265,6 +41298,17 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "method",
+              "name": "#syncDescribedBy",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Describes the trigger by the host's `aria-describedby` targets and the active error or\nsupporting text, as `violet-text-field` does (#5084); `syncHostDescribedBy` says how."
             },
             {
               "kind": "method",
@@ -41805,6 +41849,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "triggerId",
               "type": {
@@ -42168,6 +42222,52 @@
           "declaration": {
             "name": "defineVioletElement",
             "module": "src/shared/define-element.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/shared/described-by.ts",
+      "declarations": [
+        {
+          "kind": "function",
+          "name": "syncHostDescribedBy",
+          "return": {
+            "type": {
+              "text": "void"
+            }
+          },
+          "parameters": [
+            {
+              "name": "host",
+              "type": {
+                "text": "HTMLElement"
+              }
+            },
+            {
+              "name": "control",
+              "type": {
+                "text": "HTMLElement"
+              }
+            },
+            {
+              "name": "caption",
+              "type": {
+                "text": "Element | null"
+              }
+            }
+          ],
+          "description": "Describes a form control inside `host`'s shadow root by the host's `aria-describedby`\ntargets followed by the control's active `caption` (its error or supporting text).\n\nIDREFs in a host `aria-describedby` cannot cross the shadow boundary, so the ids are\nresolved in the host's root node and assigned to the control through element reflection\n(`ariaDescribedByElements`). Without element reflection only the internal caption is\nlinked, by an IDREF inside the shadow root; light-DOM targets cannot be referenced then."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "syncHostDescribedBy",
+          "declaration": {
+            "name": "syncHostDescribedBy",
+            "module": "src/shared/described-by.ts"
           }
         }
       ]
@@ -48768,7 +48868,7 @@
                   "text": "void"
                 }
               },
-              "description": "IDREFs in a host `aria-describedby` cannot cross the shadow boundary, so the ids are\nresolved in the host's root node and assigned to the input through element reflection\n(`ariaDescribedByElements`), together with the active error or supporting text. Without\nelement reflection only the internal caption is linked, by an IDREF inside the shadow root;\nlight-DOM targets cannot be referenced in that case."
+              "description": "Describes the input by the host's `aria-describedby` targets and the active error or\nsupporting text; `syncHostDescribedBy` says how."
             },
             {
               "kind": "method",

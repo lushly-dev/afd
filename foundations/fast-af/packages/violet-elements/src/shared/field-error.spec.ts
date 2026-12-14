@@ -432,9 +432,11 @@ describe("field-error rule (#1678)", () => {
     // All four show their constraint message and replace supporting-text while empty+required+invalid.
     expect(visibleError(select)?.textContent?.trim()).toBe("Please select an option.");
     expect(visibleSupporting(select)).toBeNull();
-    expect(select.shadowRoot?.querySelector(".trigger")?.getAttribute("aria-describedby")).toBe(
+    // The select describes its trigger by element reflection (#5084).
+    const selectTrigger = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    expect(Array.from(selectTrigger.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
       select.errorId,
-    );
+    ]);
 
     expect(visibleError(combobox)?.textContent?.trim()).toBe("Please choose an option.");
     expect(visibleSupporting(combobox)).toBeNull();
