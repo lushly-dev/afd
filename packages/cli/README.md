@@ -539,6 +539,20 @@ exact original value.
 }
 ```
 
+`connect`, `disconnect`, `status` and `validate` print a `CommandResult` too.
+Each `url` has its credentials replaced by `***`.
+
+| Command | `data` on success |
+|---------|-------------------|
+| `connect` | `{ connected: true, url, transport, serverInfo: { name, version } }`, with `warnings` beside `data` when the URL carries credentials or headers were not saved. A failure is `CONNECTION_ERROR` or `UNAUTHORIZED` |
+| `disconnect` | `{ disconnected: true, url }`, or `{ disconnected: false }` when nothing was connected |
+| `status` | `{ connected: true, url, transport, serverInfo }`; `{ connected: false }` when no server is saved; `{ connected: false, url, transport, error: { code, message, suggestion, retryable } }` when the saved server cannot be reached ([Error Handling](#error-handling)) |
+| `validate` | `{ mode: "commands", valid, executed, strict, category?, summary: { total, passed, warnings, failed, skipped }, results: [{ name, valid, errors, warnings, skipped?, error? }] }` |
+| `validate --surface` | `{ mode: "surface", valid, strict, summary: { commandCount, rulesEvaluated, durationMs, errorCount, warningCount, infoCount, suppressedCount }, source, findings, skills }` |
+
+When `validate` does not pass, the result is a failure with code
+`VALIDATION_FAILED` and the same report in `error.details`.
+
 ## Error Handling
 
 Errors include helpful suggestions:
@@ -559,6 +573,35 @@ server is `NOT_CONNECTED`, and a server that cannot be reached is
 
 ```json
 {"success":false,"error":{"code":"NOT_CONNECTED","message":"Not connected: no server URL is saved or given","suggestion":"Run \"afd connect <url>\" first (afd call also takes --connect <url> for one call)","retryable":false}}
+```
+
+`afd validate` fails with `VALIDATION_FAILED` when the server it inspects does
+not pass (exit 1 with `AFD_FORMAT` set); `error.details` holds the report. It
+is not `VALIDATION_ERROR`, which means the input you sent was refused.
+
+`afd status` answers a question, so a saved server that cannot be reached is
+not a failure: it exits 0 with `success: true` and reports the problem in
+`data`, as text mode does. `data.error` carries the same `code`
+(`CONNECTION_ERROR` or `UNAUTHORIZED`) and `retryable` that `afd connect` would
+fail with, and a `suggestion`: the same one for `UNAUTHORIZED`, and for
+`CONNECTION_ERROR` one that points to `afd connect --transport`, since `status`
+has no `--transport` option:
+
+```json
+{
+  "success": true,
+  "data": {
+    "connected": false,
+    "url": "http://localhost:3100/mcp",
+    "transport": "streamable-http",
+    "error": {
+      "code": "CONNECTION_ERROR",
+      "message": "Could not connect to http://localhost:3100/mcp: Version negotiation probe failed: fetch failed",
+      "suggestion": "Check that the server is running at http://localhost:3100/mcp; if the transport is wrong, run \"afd connect <url> --transport <type>\" again",
+      "retryable": true
+    }
+  }
+}
 ```
 
 ## Exit Codes

@@ -1058,7 +1058,11 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 				connected: false,
 				url: redacted,
 				transport: 'streamable-http',
-				error: { code: 'UNAUTHORIZED' },
+				error: {
+					code: 'UNAUTHORIZED',
+					suggestion: expect.stringContaining('afd auth login'),
+					retryable: false,
+				},
 			},
 		});
 		requiredAuth = null;
@@ -1200,6 +1204,31 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 		expect(JSON.parse(disconnectNone.stdout)).toMatchObject({
 			success: true,
 			data: { disconnected: false },
+		});
+
+		// status when the saved server cannot be reached at all: still exit 0 and
+		// success: true (as in text mode), reporting it in data.error with a suggestion.
+		const closed = createServer();
+		await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+		const unreachable = `http://127.0.0.1:${(closed.address() as AddressInfo).port}/mcp`;
+		await new Promise<void>((resolve) => closed.close(() => resolve()));
+		await writeFile(configFile(), JSON.stringify({ serverUrl: unreachable }));
+		const statusDown = await runCli(['status'], '', piped);
+		expectExit(statusDown, 0);
+		expect(statusDown.stderr).toBe('');
+		expect(JSON.parse(statusDown.stdout)).toEqual({
+			success: true,
+			data: {
+				connected: false,
+				url: unreachable,
+				transport: 'streamable-http',
+				error: {
+					code: 'CONNECTION_ERROR',
+					message: expect.stringContaining(`Could not connect to ${unreachable}`),
+					suggestion: `Check that the server is running at ${unreachable}; if the transport is wrong, run "afd connect <url> --transport <type>" again`,
+					retryable: true,
+				},
+			},
 		});
 
 		// -f text overrides AFD_FORMAT=json, and -f json works without AFD_FORMAT.

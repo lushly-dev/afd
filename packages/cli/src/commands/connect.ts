@@ -62,6 +62,20 @@ interface StatusOptions extends ConnectFlags {
 }
 
 /**
+ * How to recover when `url` could not be reached: `connect` puts it on its
+ * failure, and `status` on `data.error` when the saved server is unreachable.
+ */
+function connectionSuggestion(url: string, unauthorized: boolean, saved = false): string {
+	const shown = redactUrl(url);
+	if (unauthorized) {
+		return `If the server uses OAuth 2.1, run "afd auth login ${shown}" first, or pass --header "Name: value"`;
+	}
+	return saved
+		? `Check that the server is running at ${shown}; if the transport is wrong, run "afd connect <url> --transport <type>" again`
+		: `Check that the server is running at ${shown} and that the transport is right (--transport)`;
+}
+
+/**
  * Register the connect command.
  */
 export function registerConnectCommand(program: Command): void {
@@ -187,9 +201,7 @@ export function registerConnectCommand(program: Command): void {
 					{
 						code: unauthorized ? 'UNAUTHORIZED' : 'CONNECTION_ERROR',
 						message: `Could not connect to ${redactUrl(url)}${detail}`,
-						suggestion: unauthorized
-							? `If the server uses OAuth 2.1, run "afd auth login ${redactUrl(url)}" first, or pass --header "Name: value"`
-							: `Check that the server is running at ${redactUrl(url)} and that the transport is right (--transport)`,
+						suggestion: connectionSuggestion(url, unauthorized),
 						retryable: !unauthorized,
 					},
 					exitCodes().notConnected,
@@ -291,6 +303,8 @@ export function registerStatusCommand(program: Command): void {
 							error: {
 								code: unauthorized ? 'UNAUTHORIZED' : 'CONNECTION_ERROR',
 								message: `Could not connect to ${redactUrl(attempt.url)}${detail}`,
+								suggestion: connectionSuggestion(attempt.url, unauthorized, true),
+								retryable: !unauthorized,
 							},
 						}),
 						{ format: 'json' }
