@@ -904,3 +904,182 @@ test('breaking changes outside ZodObject and ZodCommandDefinition payloads stay 
 	])
 		assert.equal(bump(before, after).level, 'major', `${label} must stay major`);
 });
+
+test('strict append-only ZodCommandDefinition additions to createSpecimenCommands need minor (#2214)', () => {
+	const report = (body, subpath = '.') =>
+		`<!-- api-report-format: 2 -->\n## \`${subpath}\`\n\n\`\`\`ts\n${body}\n\`\`\`\n`;
+	const bump = (
+		before,
+		after,
+		options = { packageName: '@lushly-dev/specimen-afd' },
+		subpath = '.'
+	) =>
+		requiredBumps(
+			compareReports(parseReport(report(before, subpath)), parseReport(report(after, subpath))),
+			options
+		);
+	const cmd = (n) =>
+		`ZodCommandDefinition<ZodObject<{ id${n}: ZodString; }, $strict>, { ok: boolean; index: ${n}; }>`;
+	const base48 = Array.from({ length: 48 }, (_, i) => cmd(i));
+	const fn = (
+		elements,
+		sig = 'export function createSpecimenCommands(bench: SpecimenCommandBench)'
+	) => `${sig}: readonly [${elements.join(', ')}];`;
+
+	// Positive: strict append of 1 or 2 ZodCommandDefinition entries after all 48 identical elements.
+	const discardCmd =
+		"ZodCommandDefinition<ZodObject<{ decision: ZodString; variants: ZodArray<ZodString>; }, $strict>, { discarded: string[]; kept: string[]; exports: { module: string; exportName: string; }[]; revision: string | null; onDone?: () => 'ok'; }>";
+	const restoreCmd =
+		'ZodCommandDefinition<ZodObject<{ decision: ZodString; variants: ZodArray<ZodString>; }, $strict>, { kept: string[]; discarded: string[]; }>';
+	assert.deepEqual(bump(fn(base48), fn([...base48, discardCmd])), {
+		level: 'minor',
+		reasons: ['appended command definition to createSpecimenCommands'],
+	});
+	assert.deepEqual(bump(fn(base48), fn([...base48, discardCmd, restoreCmd])), {
+		level: 'minor',
+		reasons: ['appended command definition to createSpecimenCommands'],
+	});
+
+	// Negative: changes to earlier elements, removals, reordering, widening, signature changes,
+	// non-ZodCommandDefinition additions, unrelated tuples, and ambiguous diffs stay major.
+	const editedFirst = [cmd(0).replace('ok: boolean', 'ok: string'), ...base48.slice(1), discardCmd];
+	const editedLast = [
+		...base48.slice(0, 47),
+		cmd(47).replace('ok: boolean', 'ok: boolean; extra?: string'),
+		discardCmd,
+	];
+	const reordered = [base48[1], base48[0], ...base48.slice(2), discardCmd];
+	const insertedMid = [...base48.slice(0, 37), discardCmd, ...base48.slice(37)];
+	const short2 = [cmd(0), cmd(1)];
+
+	for (const [label, before, after, options, subpath] of [
+		['edit to first existing element while appending', fn(base48), fn(editedFirst)],
+		['optional field added to element 47 while appending', fn(base48), fn(editedLast)],
+		['element removal (48 -> 47)', fn(base48), fn(base48.slice(0, 47))],
+		['element removal (50 -> 48)', fn([...base48, discardCmd, restoreCmd]), fn(base48)],
+		['reordering earlier elements while appending', fn(base48), fn(reordered)],
+		['inserting new element mid-tuple instead of appending', fn(base48), fn(insertedMid)],
+		[
+			'widening readonly tuple to readonly array',
+			fn(short2),
+			'export function createSpecimenCommands(bench: SpecimenCommandBench): readonly ZodCommandDefinition<unknown, unknown>[];',
+		],
+		[
+			'dropping readonly modifier on tuple',
+			fn(short2),
+			`export function createSpecimenCommands(bench: SpecimenCommandBench): [${[...short2, discardCmd].join(', ')}];`,
+		],
+		[
+			'widening return type to union with another tuple',
+			fn(short2),
+			`${fn([...short2, discardCmd]).slice(0, -1)} | readonly [${cmd(99)}];`,
+		],
+		['appending a rest tuple element', fn(short2), fn([...short2, `...${discardCmd}[]`])],
+		['appending an optional tuple element', fn(short2), fn([...short2, `${discardCmd}?`])],
+		[
+			'changing parameter type alongside append',
+			fn(short2),
+			fn([...short2, discardCmd], 'export function createSpecimenCommands(bench: OtherBench)'),
+		],
+		[
+			'adding optional parameter alongside append',
+			fn(short2),
+			fn(
+				[...short2, discardCmd],
+				'export function createSpecimenCommands(bench: SpecimenCommandBench, opts?: Options)'
+			),
+		],
+		[
+			'adding generic type parameter alongside append',
+			fn(short2),
+			fn(
+				[...short2, discardCmd],
+				'export function createSpecimenCommands<T>(bench: SpecimenCommandBench)'
+			),
+		],
+		['appending non-ZodCommandDefinition type', fn(short2), fn([...short2, 'string'])],
+		[
+			'appending union wrapped around ZodCommandDefinition',
+			fn(short2),
+			fn([...short2, `${discardCmd} | undefined`]),
+		],
+		[
+			'appending ZodCommandDefinition with wrong type-arg arity (1)',
+			fn(short2),
+			fn([...short2, 'ZodCommandDefinition<ZodObject<{ a: ZodString; }, $strict>>']),
+		],
+		[
+			'appending ZodCommandDefinition with wrong type-arg arity (3)',
+			fn(short2),
+			fn([...short2, 'ZodCommandDefinition<ZodString, string, number>']),
+		],
+		['appending labeled tuple element', fn(short2), fn([...short2, `extra: ${discardCmd}`])],
+		[
+			'unrelated function tuple in @lushly-dev/specimen-afd',
+			fn(short2, 'export function createOtherCommands(bench: SpecimenCommandBench)'),
+			fn(
+				[...short2, discardCmd],
+				'export function createOtherCommands(bench: SpecimenCommandBench)'
+			),
+		],
+		[
+			'createSpecimenCommands exported on non-root subpath',
+			fn(short2),
+			fn([...short2, discardCmd]),
+			{ packageName: '@lushly-dev/specimen-afd' },
+			'./extra',
+		],
+		[
+			'createSpecimenCommands in another package',
+			fn(short2),
+			fn([...short2, discardCmd]),
+			{ packageName: '@lushly-dev/afd-server' },
+		],
+		[
+			'createSpecimenCommands when packageName is omitted',
+			fn(short2),
+			fn([...short2, discardCmd]),
+			{},
+		],
+		[
+			'const export named createSpecimenCommands',
+			`export const createSpecimenCommands: readonly [${short2.join(', ')}];`,
+			`export const createSpecimenCommands: readonly [${[...short2, discardCmd].join(', ')}];`,
+		],
+		[
+			'ambiguous trailing comma in tuple',
+			fn(short2),
+			`export function createSpecimenCommands(bench: SpecimenCommandBench): readonly [${[...short2, discardCmd].join(', ')},];`,
+		],
+		[
+			'ambiguous empty tuple element',
+			fn(short2),
+			`export function createSpecimenCommands(bench: SpecimenCommandBench): readonly [${short2.join(', ')}, , ${discardCmd}];`,
+		],
+		[
+			'malformed unbalanced delimiter inside appended element',
+			fn(short2),
+			fn([
+				...short2,
+				'ZodCommandDefinition<ZodObject<{ a: ZodString; }, $strict>, { ok: boolean ]>',
+			]),
+		],
+		[
+			'malformed unclosed quote inside appended element',
+			fn(short2),
+			fn([...short2, "ZodCommandDefinition<ZodString, 'unclosed>"]),
+		],
+		[
+			'non-ZodCommandDefinition already present in base tuple',
+			fn([cmd(0), 'string']),
+			fn([cmd(0), 'string', discardCmd]),
+		],
+	]) {
+		assert.equal(
+			bump(before, after, options ?? { packageName: '@lushly-dev/specimen-afd' }, subpath ?? '.')
+				.level,
+			'major',
+			`${label} must stay major`
+		);
+	}
+});

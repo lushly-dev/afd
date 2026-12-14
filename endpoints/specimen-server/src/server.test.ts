@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -371,10 +371,10 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			'host-verified'
 		);
 
-		// afd-discover reaches all 48 Specimen commands cleanly.
+		// afd-discover reaches all 50 Specimen commands cleanly.
 		const discovered = mcpResult(await callTool(hybridUrl, 'afd-discover', { limit: 100 }));
 		expect(discovered.success).toBe(true);
-		expect((discovered.data as { total: number }).total).toBe(48);
+		expect((discovered.data as { total: number }).total).toBe(50);
 
 		// Grouped strategy exposes category groups (`specimen`, `decision`, `design`, `panel`) + meta-tools.
 		const { url: groupedUrl } = await mountHandler({ toolStrategy: 'grouped' });
@@ -385,11 +385,11 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		expect(groupedNames).toContain('panel');
 		expect(groupedNames).toContain('afd-call');
 
-		// Individual strategy exposes all 48 Specimen commands with annotations and schemas.
+		// Individual strategy exposes all 50 Specimen commands with annotations and schemas.
 		const { url: individualUrl } = await mountHandler({ toolStrategy: 'individual' });
 		const individualTools = await listTools(individualUrl);
 		const individualSpecimen = individualTools.filter((t) => !t.name.startsWith('afd-'));
-		expect(individualSpecimen).toHaveLength(48);
+		expect(individualSpecimen).toHaveLength(50);
 		expect(individualTools.find((t) => t.name === 'design-states')?.annotations).toMatchObject({
 			readOnlyHint: true,
 		});
@@ -403,6 +403,12 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			readOnlyHint: true,
 		});
 		expect(individualTools.find((t) => t.name === 'decision-record')?.annotations).toMatchObject({
+			readOnlyHint: false,
+		});
+		expect(individualTools.find((t) => t.name === 'decision-discard')?.annotations).toMatchObject({
+			readOnlyHint: false,
+		});
+		expect(individualTools.find((t) => t.name === 'decision-restore')?.annotations).toMatchObject({
 			readOnlyHint: false,
 		});
 		expect(individualTools.find((t) => t.name === 'design-card-list')?.annotations).toMatchObject({
@@ -441,7 +447,7 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		const lazyNames = (await listTools(lazyUrl)).map((t) => t.name);
 		expect(lazyNames).toEqual(['afd-discover', 'afd-detail', 'afd-call', 'afd-batch', 'afd-pipe']);
 		const lazyDiscovered = mcpResult(await callTool(lazyUrl, 'afd-discover', { limit: 100 }));
-		expect((lazyDiscovered.data as { total: number }).total).toBe(48);
+		expect((lazyDiscovered.data as { total: number }).total).toBe(50);
 	});
 
 	it('preserves CLI envelopes, structured errors, and job-create + jobs@1 coverage over MCP', async () => {
@@ -1644,6 +1650,401 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			error: {
 				code: 'DECISION_NOT_FOUND',
 				suggestion: expect.stringContaining('decision-list'),
+			},
+		});
+	});
+
+	it('enforces require-human form elicitation on decision-discard and decision-restore over MCP, and verifies CLI + chosen subject after supersession', async () => {
+		const toolbarDir = join(root, 'src', 'toolbar');
+		const toolbarFile = join(toolbarDir, 'toolbar.specimens.ts');
+		await mkdir(toolbarDir, { recursive: true });
+		await writeFile(
+			toolbarFile,
+			[
+				'export const Dense = { render: () => "dense" };',
+				'export const Airy = { render: () => "airy" };',
+				'export const Grouped = { render: () => "grouped" };',
+				'export const Compact = { render: () => "compact" };',
+			].join('\n')
+		);
+		await writeFile(
+			join(root, 'specimen.config.json'),
+			JSON.stringify(
+				{
+					specimens: [
+						{
+							id: 'toolbar--dense',
+							title: 'Toolbar/Dense',
+							module: './src/toolbar/toolbar.specimens.ts',
+							exportName: 'Dense',
+						},
+						{
+							id: 'toolbar--airy',
+							title: 'Toolbar/Airy',
+							module: './src/toolbar/toolbar.specimens.ts',
+							exportName: 'Airy',
+						},
+						{
+							id: 'toolbar--grouped',
+							title: 'Toolbar/Grouped',
+							module: './src/toolbar/toolbar.specimens.ts',
+							exportName: 'Grouped',
+						},
+						{
+							id: 'toolbar--compact',
+							title: 'Toolbar/Compact',
+							module: './src/toolbar/toolbar.specimens.ts',
+							exportName: 'Compact',
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+		const evidenceDir = join(root, 'specimens', 'evidence', 'set-9c03e1d27a55');
+		await mkdir(evidenceDir, { recursive: true });
+		for (const id of ['toolbar--dense', 'toolbar--airy', 'toolbar--grouped', 'toolbar--compact']) {
+			await writeFile(join(evidenceDir, `${id}.png`), Buffer.from('png'));
+		}
+		await writeFile(
+			join(evidenceDir, 'manifest.json'),
+			JSON.stringify({
+				version: 1,
+				set: 'set-9c03e1d27a55',
+				kind: 'compare',
+				context: {
+					viewport: { width: 1280, height: 800 },
+					theme: 'light',
+					locale: 'en-US',
+					reducedMotion: 'no-preference',
+					motion: 'natural',
+				},
+				checkpoint: 'mount',
+				revision: '9f8e7d6',
+				dirty: false,
+				captures: ['toolbar--dense', 'toolbar--airy', 'toolbar--grouped', 'toolbar--compact'].map(
+					(id) => ({
+						key: id,
+						id,
+						status: 'captured',
+						hash: `h-${id}`,
+						axe: 'passed',
+						screenshot: `specimens/evidence/set-9c03e1d27a55/${id}.png`,
+					})
+				),
+			})
+		);
+		const decisionsDirPath = join(root, 'specimens', 'decisions');
+		await mkdir(decisionsDirPath, { recursive: true });
+		await writeFile(
+			join(decisionsDirPath, 'dec-q7k2m4xab3na.json'),
+			JSON.stringify(
+				{
+					id: 'dec-q7k2m4xab3na',
+					kind: 'choice',
+					slug: 'toolbar-density',
+					status: 'current',
+					question: 'How dense should the toolbar be?',
+					variants: ['toolbar--dense', 'toolbar--airy', 'toolbar--grouped', 'toolbar--compact'],
+					chosen: 'toolbar--dense',
+					kept: ['toolbar--airy', 'toolbar--grouped', 'toolbar--compact'],
+					discarded: [],
+					reason: 'Fits twelve commands at 1280 px.',
+					evidence: { set: 'set-9c03e1d27a55', dir: 'specimens/evidence/set-9c03e1d27a55/' },
+					subjects: {
+						specimens: ['toolbar--dense', 'editor--shell'],
+						files: ['src/toolbar/**'],
+						tokens: ['space.toolbar.gap'],
+					},
+					decidedAt: '2026-11-12T15:20:00Z',
+					decidedBy: { kind: 'person' },
+				},
+				null,
+				2
+			)
+		);
+		await exec('git', ['init'], { cwd: root });
+		await exec('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+		await exec('git', ['config', 'user.name', 'Test User'], { cwd: root });
+		await exec('git', ['add', '.'], { cwd: root });
+		await exec('git', ['commit', '-m', 'seed decision'], { cwd: root });
+		const headSha = (await exec('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
+
+		const relay = new FakeHumanRelay();
+		relay.confirmedBy = 'owner-mcp';
+		const { url } = await mountHandler({ toolStrategy: 'individual', humanRelay: relay });
+		const formCaps = { elicitation: { form: {} } };
+
+		// 1. Without form elicitation capability, decision-discard fails closed even with confirm: true or _meta confirm.
+		const noElicit = mcpResult(
+			await callTool(
+				url,
+				'decision-discard',
+				{ decision: 'dec-q7k2m4xab3na', variants: ['toolbar--grouped'], confirm: true },
+				{},
+				{ _meta: { 'dev.afd/confirm': true } }
+			)
+		);
+		expect(noElicit).toMatchObject({
+			success: false,
+			error: { code: 'CONFIRMATION_REQUIRED' },
+		});
+
+		// 2. With form elicitation: prompt asks confirmPrompt; declining returns CONFIRMATION_DECLINED without mutating.
+		const discardArgs = {
+			decision: 'dec-q7k2m4xab3na',
+			variants: ['toolbar--grouped', 'toolbar--compact'],
+		};
+		const discardPrompt = await callTool(url, 'decision-discard', discardArgs, formCaps);
+		const discardRequired = discardPrompt.result as {
+			resultType?: string;
+			inputRequests?: Record<string, { params?: { mode?: string; message?: string } }>;
+			requestState?: string;
+		};
+		expect(discardRequired.resultType).toBe('input_required');
+		const [confirmKey, confirmQuestion] = Object.entries(
+			discardRequired.inputRequests ?? {}
+		)[0] as [string, { params?: { mode?: string; message?: string } }];
+		expect(confirmQuestion.params?.mode).toBe('form');
+		expect(confirmQuestion.params?.message).toContain('Discard');
+		expect(discardRequired.requestState).toBeTruthy();
+
+		const declined = mcpResult(
+			await callTool(url, 'decision-discard', discardArgs, formCaps, {
+				inputResponses: { [confirmKey]: { action: 'decline' } },
+				requestState: discardRequired.requestState,
+			})
+		);
+		expect(declined).toMatchObject({
+			success: false,
+			error: { code: 'CONFIRMATION_DECLINED' },
+		});
+
+		const uncheckedPrompt = await callTool(url, 'decision-discard', discardArgs, formCaps);
+		const uncheckedReq = uncheckedPrompt.result as {
+			inputRequests?: Record<string, unknown>;
+			requestState?: string;
+		};
+		const uncheckedKey = Object.keys(uncheckedReq.inputRequests ?? {})[0] as string;
+		const unchecked = mcpResult(
+			await callTool(url, 'decision-discard', discardArgs, formCaps, {
+				inputResponses: { [uncheckedKey]: { action: 'accept', content: { confirm: false } } },
+				requestState: uncheckedReq.requestState,
+			})
+		);
+		expect(unchecked).toMatchObject({
+			success: false,
+			error: { code: 'CONFIRMATION_DECLINED' },
+		});
+
+		// Verify decision was untouched after declined confirmation.
+		const untouched = mcpResult(
+			await callTool(url, 'decision-get', { decision: 'dec-q7k2m4xab3na' })
+		);
+		expect(untouched).toMatchObject({
+			success: true,
+			data: { discarded: [], kept: ['toolbar--airy', 'toolbar--grouped', 'toolbar--compact'] },
+		});
+
+		// 3. Accepting form elicitation executes decision-discard and records real git HEAD revision.
+		const discardPrompt2 = await callTool(url, 'decision-discard', discardArgs, formCaps);
+		const req2 = discardPrompt2.result as {
+			inputRequests?: Record<string, unknown>;
+			requestState?: string;
+		};
+		const confirmKey2 = Object.keys(req2.inputRequests ?? {})[0] as string;
+		const acceptedDiscard = mcpResult(
+			await callTool(url, 'decision-discard', discardArgs, formCaps, {
+				inputResponses: { [confirmKey2]: { action: 'accept', content: { confirm: true } } },
+				requestState: req2.requestState,
+			})
+		);
+		expect(acceptedDiscard).toMatchObject({
+			success: true,
+			data: {
+				discarded: ['toolbar--grouped', 'toolbar--compact'],
+				kept: ['toolbar--airy'],
+				exports: [
+					{ module: 'src/toolbar/toolbar.specimens.ts', exportName: 'Grouped' },
+					{ module: 'src/toolbar/toolbar.specimens.ts', exportName: 'Compact' },
+				],
+				revision: headSha,
+			},
+		});
+
+		// 4. Attempting to discard the chosen variant returns CHOSEN_VARIANT after form confirmation.
+		const chosenArgs = { decision: 'dec-q7k2m4xab3na', variants: ['toolbar--dense'] };
+		const chosenPrompt = await callTool(url, 'decision-discard', chosenArgs, formCaps);
+		const chosenReq = chosenPrompt.result as {
+			inputRequests?: Record<string, unknown>;
+			requestState?: string;
+		};
+		const chosenKey = Object.keys(chosenReq.inputRequests ?? {})[0] as string;
+		const chosenRefusal = mcpResult(
+			await callTool(url, 'decision-discard', chosenArgs, formCaps, {
+				inputResponses: { [chosenKey]: { action: 'accept', content: { confirm: true } } },
+				requestState: chosenReq.requestState,
+			})
+		);
+		expect(chosenRefusal).toMatchObject({
+			success: false,
+			error: {
+				code: 'CHOSEN_VARIANT',
+				suggestion: expect.stringContaining('supersedes'),
+			},
+		});
+
+		// 5. Supersede to toolbar--airy via HumanRelay decision-record; verify chosen subject swapped in decision-check.
+		const supersedeArgs = {
+			supersedes: 'dec-q7k2m4xab3na',
+			chosen: 'toolbar--airy',
+			reason: 'Commands fell to eight; airy reads calmer.',
+		};
+		const supPrompt = await callTool(url, 'decision-record', supersedeArgs, urlCaps());
+		const supState = (supPrompt.result as { requestState: string }).requestState;
+		relay.answer({ kind: 'approved', decisionId: 'relay-sup-1' });
+		const superseded = mcpResult(
+			await callTool(url, 'decision-record', supersedeArgs, urlCaps(), {
+				inputResponses: { relay: { action: 'accept' } },
+				requestState: supState,
+			})
+		);
+		expect(superseded).toMatchObject({
+			success: true,
+			data: {
+				supersedes: 'dec-q7k2m4xab3na',
+				chosen: 'toolbar--airy',
+				kept: ['toolbar--dense'],
+				subjects: { specimens: ['toolbar--airy', 'editor--shell'] },
+			},
+		});
+		const successorId = (superseded.data as { decision: string }).decision;
+
+		const checkAiry = mcpResult(
+			await callTool(url, 'decision-check', { specimens: ['toolbar--airy'] })
+		);
+		expect(checkAiry).toMatchObject({
+			success: true,
+			data: {
+				decisions: [
+					expect.objectContaining({
+						decision: successorId,
+						chosen: 'toolbar--airy',
+						supersedes: 'dec-q7k2m4xab3na',
+					}),
+				],
+			},
+		});
+		const checkDense = mcpResult(
+			await callTool(url, 'decision-check', { specimens: ['toolbar--dense'] })
+		);
+		expect(checkDense).toMatchObject({ success: true, data: { decisions: [] } });
+
+		// 6. Delete Compact export on disk, then verify decision-restore over MCP (require-human) and CLI.
+		await writeFile(
+			toolbarFile,
+			[
+				'export const Dense = { render: () => "dense" };',
+				'export const Airy = { render: () => "airy" };',
+				'export const Grouped = { render: () => "grouped" };',
+			].join('\n')
+		);
+
+		const restoreNoElicit = mcpResult(
+			await callTool(
+				url,
+				'decision-restore',
+				{ decision: successorId, variants: ['toolbar--grouped'], confirm: true },
+				{}
+			)
+		);
+		expect(restoreNoElicit).toMatchObject({
+			success: false,
+			error: { code: 'CONFIRMATION_REQUIRED' },
+		});
+
+		const restoreGroupedArgs = { decision: successorId, variants: ['toolbar--grouped'] };
+		const restorePrompt = await callTool(url, 'decision-restore', restoreGroupedArgs, formCaps);
+		const restoreReq = restorePrompt.result as {
+			inputRequests?: Record<string, unknown>;
+			requestState?: string;
+		};
+		const restoreKey = Object.keys(restoreReq.inputRequests ?? {})[0] as string;
+		const restored = mcpResult(
+			await callTool(url, 'decision-restore', restoreGroupedArgs, formCaps, {
+				inputResponses: { [restoreKey]: { action: 'accept', content: { confirm: true } } },
+				requestState: restoreReq.requestState,
+			})
+		);
+		expect(restored).toMatchObject({
+			success: true,
+			data: {
+				kept: ['toolbar--dense', 'toolbar--grouped'],
+				discarded: ['toolbar--compact'],
+			},
+		});
+
+		const restoreCompactArgs = { decision: successorId, variants: ['toolbar--compact'] };
+		const compactPrompt = await callTool(url, 'decision-restore', restoreCompactArgs, formCaps);
+		const compactReq = compactPrompt.result as {
+			inputRequests?: Record<string, unknown>;
+			requestState?: string;
+		};
+		const compactKey = Object.keys(compactReq.inputRequests ?? {})[0] as string;
+		const compactRefusal = mcpResult(
+			await callTool(url, 'decision-restore', restoreCompactArgs, formCaps, {
+				inputResponses: { [compactKey]: { action: 'accept', content: { confirm: true } } },
+				requestState: compactReq.requestState,
+			})
+		);
+		expect(compactRefusal).toMatchObject({
+			success: false,
+			error: {
+				code: 'EXPORT_MISSING',
+				message: expect.stringContaining('Compact'),
+				suggestion: expect.stringContaining(headSha),
+			},
+		});
+
+		// 7. Verify CLI runs decision-discard and decision-restore cleanly against the same real bench.
+		let cliDiscardOut = '';
+		expect(
+			await runCli(['--root', root, 'decision-discard', successorId, 'toolbar--grouped'], {
+				stdout: (text) => (cliDiscardOut += text),
+				stderr: () => {},
+			})
+		).toBe(0);
+		expect(JSON.parse(cliDiscardOut)).toMatchObject({
+			success: true,
+			data: {
+				discarded: ['toolbar--grouped', 'toolbar--compact'],
+				kept: ['toolbar--dense'],
+				exports: [{ module: 'src/toolbar/toolbar.specimens.ts', exportName: 'Grouped' }],
+				revision: headSha,
+			},
+		});
+
+		let cliRestoreOut = '';
+		expect(
+			await runCli(
+				[
+					'--root',
+					root,
+					'decision-restore',
+					'--decision',
+					successorId,
+					'--variants',
+					'toolbar--grouped',
+				],
+				{ stdout: (text) => (cliRestoreOut += text), stderr: () => {} }
+			)
+		).toBe(0);
+		expect(JSON.parse(cliRestoreOut)).toMatchObject({
+			success: true,
+			data: {
+				kept: ['toolbar--dense', 'toolbar--grouped'],
+				discarded: ['toolbar--compact'],
 			},
 		});
 	});

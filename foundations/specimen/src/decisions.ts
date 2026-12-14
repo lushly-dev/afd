@@ -2,6 +2,7 @@ import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { recordCardDecision } from './card-decisions.js';
+import { discardDecision, restoreDecision } from './decision-lifecycle.js';
 import {
 	allocateDecisionId,
 	cleanSubjects,
@@ -84,6 +85,7 @@ export {
 	decisionFilePath,
 	decisionRelativePath,
 	decisionsDir,
+	discardDecision,
 	EVIDENCE_DIR,
 	evidenceRelativeDir,
 	evidenceRootDir,
@@ -93,6 +95,7 @@ export {
 	readAllDecisions,
 	readDecisionEvidenceManifest,
 	readDecisionRecord,
+	restoreDecision,
 	SPECIMENS_DIR,
 	writeDecisionEvidence,
 };

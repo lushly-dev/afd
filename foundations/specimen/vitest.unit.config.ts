@@ -61,6 +61,7 @@ export default defineConfig({
 				'src/compare.ts',
 				'src/compare-page.ts',
 				'src/contract-validate.ts',
+				'src/decision-lifecycle.ts',
 				'src/decision-validate.ts',
 				'src/decisions.ts',
 				'src/decisions-store.ts',

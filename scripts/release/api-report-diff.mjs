@@ -11,9 +11,19 @@
  * `major`; so does a new required member of an interface or object type, which every value of it
  * must now carry, and a new abstract member of a class, which every subclass must now implement.
  * A new entry point, export, trailing optional parameter, optional member or optional field on an
- * exported schema / inline object type, an overload appended to a function or class method, or a
- * new member of a class or enum, needs at least `minor`. A declaration that joins or leaves the
- * `(not exported)` section needs nothing by itself: what reaches it changed too, and is judged.
+ * exported schema / inline object type, an overload appended to a function or class method, a
+ * new member of a class or enum, or a strict append-only `ZodCommandDefinition` addition to the
+ * `readonly` return tuple of `@lushly-dev/specimen-afd`'s `createSpecimenCommands` (#2214), needs
+ * at least `minor`. A declaration that joins or leaves the `(not exported)` section needs nothing
+ * by itself: what reaches it changed too, and is judged.
+ *
+ * Tuple-length compatibility risk (#2214): `@lushly-dev/specimen-afd`'s `createSpecimenCommands`
+ * exposes an inferred `readonly [ZodCommandDefinition<...>, ...]` tuple while the `specimen-afd`
+ * major window is closed. Appending new `ZodCommandDefinition` elements at the end preserves
+ * iteration, spreading, command registration, and indexing of all existing elements (`0..N-1`),
+ * but callers asserting exact tuple length (`ReturnType<typeof createSpecimenCommands>['length']`)
+ * or destructuring with fixed arity without a rest element will see a type error. Widening the
+ * return type to `readonly ZodCommandDefinition[]` is deferred to the next `specimen-afd` major.
  */
 
 /** Bumped when the layout or the rendering changes, so an old report is not compared line by line. */
@@ -414,13 +424,114 @@ function differsOnlyByAddedOptionalFields(before, after) {
 	return matchTypeWithOptionalAdditions(before, after, false) === 'added';
 }
 
+const SPECIMEN_AFD_PACKAGE = '@lushly-dev/specimen-afd';
+const CREATE_SPECIMEN_COMMANDS_KEY = '. createSpecimenCommands';
+const CREATE_SPECIMEN_COMMANDS_PREFIX = 'export function createSpecimenCommands(';
+
+/**
+ * Splits a comma-separated type list while enforcing balanced delimiters (`()`, `[]`, `{}`, `<>`),
+ * closed quotes, and non-empty elements. Returns `null` on any malformed or ambiguous input so the
+ * caller falls back to `major`.
+ */
+function splitStrictCommaList(body) {
+	const parts = [];
+	const stack = [];
+	const closeFor = { '(': ')', '[': ']', '{': '}', '<': '>' };
+	let quote = null;
+	let start = 0;
+	for (let i = 0; i < body.length; i++) {
+		const c = body[i];
+		if (quote) {
+			if (c === '\\') {
+				i++;
+				if (i >= body.length) return null;
+			} else if (c === quote) {
+				quote = null;
+			}
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`') quote = c;
+		else if (closeFor[c]) stack.push(closeFor[c]);
+		else if (c === ')' || c === ']' || c === '}' || (c === '>' && body[i - 1] !== '=')) {
+			if (!stack.length || stack[stack.length - 1] !== c) return null;
+			stack.pop();
+		} else if (c === ',' && stack.length === 0) {
+			const part = body.slice(start, i).trim();
+			if (!part) return null;
+			parts.push(part);
+			start = i + 1;
+		}
+	}
+	if (quote !== null || stack.length !== 0) return null;
+	const tail = body.slice(start).trim();
+	if (!tail) return null;
+	parts.push(tail);
+	return parts;
+}
+
+/** Whether a tuple element is a plain, exact-arity `ZodCommandDefinition<Input, Output>`. */
+function isZodCommandDefinitionElement(elem) {
+	const prefix = 'ZodCommandDefinition<';
+	if (!elem.startsWith(prefix)) return false;
+	if (findMatching(elem, prefix.length - 1, '<', '>') !== elem.length - 1) return false;
+	const typeArgs = splitStrictCommaList(elem.slice(prefix.length, -1));
+	return typeArgs !== null && typeArgs.length === 2;
+}
+
+/**
+ * Parses `export function createSpecimenCommands(...): readonly [ZodCommandDefinition<...>, ...];`
+ * into `{ signature, elements }`, or returns `null` if the line does not match that exact shape.
+ */
+function parseCreateSpecimenCommandsTuple(line) {
+	if (!line.startsWith(CREATE_SPECIMEN_COMMANDS_PREFIX)) return null;
+	const openParen = CREATE_SPECIMEN_COMMANDS_PREFIX.length - 1;
+	const closeParen = findMatching(line, openParen, '(', ')');
+	if (closeParen < 0) return null;
+	const signature = line.slice(0, closeParen + 1);
+	const returnPart = line.slice(closeParen + 1);
+	if (!returnPart.startsWith(': readonly [') || !returnPart.endsWith('];')) return null;
+	const openBracket = closeParen + 1 + ': readonly '.length;
+	const closeBracket = findMatching(line, openBracket, '[', ']');
+	if (closeBracket !== line.length - 2) return null;
+	const elements = splitStrictCommaList(line.slice(openBracket + 1, closeBracket));
+	if (!elements || elements.length === 0) return null;
+	if (!elements.every(isZodCommandDefinitionElement)) return null;
+	return { signature, elements };
+}
+
+/**
+ * Narrow `minor` classification for `@lushly-dev/specimen-afd`'s `createSpecimenCommands` (#2214):
+ * returns `true` ONLY when `after` keeps the exact signature and every existing tuple element at
+ * its original index (`0..before.length - 1`) unchanged and appends one or more well-formed
+ * `ZodCommandDefinition<Input, Output>` elements to the `readonly [...]` return tuple.
+ *
+ * Compatibility risk: callers asserting exact tuple length or fixed-arity destructuring without a
+ * rest element will see a type error; callers that iterate, spread, register, or index existing
+ * slots (`0..before.length - 1`) remain compatible. Any edit to an earlier element, removal,
+ * reordering, widening, signature change, unrelated tuple, or ambiguous diff returns `false`
+ * (keeping `major`).
+ */
+function appendsToCreateSpecimenCommandsTuple(before, after, key, packageName) {
+	if (packageName !== SPECIMEN_AFD_PACKAGE || key !== CREATE_SPECIMEN_COMMANDS_KEY) return false;
+	if (before.kind !== 'function' || after.kind !== 'function') return false;
+	if (before.text.includes('\n') || after.text.includes('\n')) return false;
+	const oldTuple = parseCreateSpecimenCommandsTuple(before.text);
+	const newTuple = parseCreateSpecimenCommandsTuple(after.text);
+	if (!oldTuple || !newTuple) return false;
+	if (oldTuple.signature !== newTuple.signature) return false;
+	if (newTuple.elements.length <= oldTuple.elements.length) return false;
+	return oldTuple.elements.every((elem, i) => newTuple.elements[i] === elem);
+}
+
 /**
  * A changed signature that every old call still matches: overloads appended after the old ones,
- * which still resolve first, trailing optional parameters, or optional fields added to an exported
- * schema or inline object type (#4645). Returns why, or null. A new overload of an interface,
- * object-type or abstract member is not one: every implementation must add it.
+ * which still resolve first, trailing optional parameters, optional fields added to an exported
+ * schema or inline object type (#4645), or strict append-only `ZodCommandDefinition` additions to
+ * `@lushly-dev/specimen-afd`'s `createSpecimenCommands` readonly return tuple (#2214). Returns why,
+ * or null. A new overload of an interface, object-type or abstract member is not one: every
+ * implementation must add it.
  */
-function compatibleChange(before, after) {
+function compatibleChange(before, after, key, packageName) {
 	const old = before.text.split('\n');
 	const now = after.text.split('\n');
 	const implemented =
@@ -438,6 +549,8 @@ function compatibleChange(before, after) {
 		old.every((line, i) => line === now[i] || differsOnlyByAddedOptionalFields(line, now[i]))
 	)
 		return 'added optional field';
+	if (appendsToCreateSpecimenCommandsTuple(before, after, key, packageName))
+		return 'appended command definition';
 	return null;
 }
 
@@ -449,7 +562,7 @@ const within = (key, parent) => key.startsWith(`${parent} `) || key.startsWith(`
 const noun = (what) => (what === 'member' ? 'member' : what === 'entry' ? 'entry point' : 'export');
 
 /** The bump a set of report changes needs, with one reason per change that sets it. */
-export function requiredBumps(changes) {
+export function requiredBumps(changes, { packageName } = {}) {
 	const major = [];
 	const minor = [];
 	for (const item of changes) {
@@ -468,7 +581,7 @@ export function requiredBumps(changes) {
 			);
 			if (!parent) major.push(`removed ${noun(what)} ${label}`);
 		} else if (item.change === 'changed') {
-			const compatible = compatibleChange(item.before, item.after);
+			const compatible = compatibleChange(item.before, item.after, item.key, packageName);
 			if (compatible) minor.push(`${compatible} to ${label}`);
 			else
 				major.push(

@@ -6,11 +6,13 @@ import {
 	createSpecimenBench,
 	diffCaptures,
 	diffObservations,
+	discardDecision,
 	getDecision,
 	listDecisions,
 	listDesignCards,
 	recordDecision,
 	recordDesignRelease,
+	restoreDecision,
 	runCaptureSet,
 	runCompare,
 	runReview,
@@ -529,6 +531,16 @@ function bench(): SpecimenCommandBench {
 		})),
 		listDecisions: vi.fn(async () => ({ decisions: [], undecided: [] })),
 		checkDecisions: vi.fn(async () => ({ decisions: [] })),
+		discardDecision: vi.fn(async (request) => ({
+			discarded: request.variants,
+			kept: [],
+			exports: [],
+			revision: 'a1b2c3d',
+		})),
+		restoreDecision: vi.fn(async (request) => ({
+			kept: request.variants,
+			discarded: [],
+		})),
 		designStates: vi.fn(async () => ({
 			defaultsVersion: 'afd-defaults@1.0.0',
 			states: [
@@ -893,6 +905,8 @@ describe('specimen commands', () => {
 			'specimen-pattern-save',
 			'panel-review',
 			'panel-calibrate',
+			'decision-discard',
+			'decision-restore',
 		]);
 		for (const command of commands) {
 			expect(command.expose).toEqual({ mcp: true, cli: true });
@@ -2506,6 +2520,13 @@ describe('specimen commands', () => {
 			instance.getDecision = (request) => getDecision(root, request);
 			instance.listDecisions = () => listDecisions(root);
 			instance.checkDecisions = (request) => checkDecisions(root, request);
+			instance.discardDecision = (request) =>
+				discardDecision(root, request, { entries, revision: 'a1b2c3d' });
+			instance.restoreDecision = (request) =>
+				restoreDecision(root, request, {
+					entries,
+					checkExport: async (variant) => variant !== 'toolbar--grouped',
+				});
 
 			const commands = createSpecimenCommands(instance);
 			const byName = (name: string) => commands.find((command) => command.name === name);
@@ -2516,6 +2537,12 @@ describe('specimen commands', () => {
 			expect(byName('decision-check')?.mutation).toBe(false);
 			expect(byName('decision-check')?.description).toContain('before editing');
 			expect(byName('decision-check')?.description).toContain('decision-list');
+			expect(byName('decision-discard')?.mutation).toBe(true);
+			expect(byName('decision-discard')?.confirmPrompt).toBeTruthy();
+			expect(byName('decision-discard')?.confirmationMode).toBeUndefined();
+			expect(byName('decision-restore')?.mutation).toBe(true);
+			expect(byName('decision-restore')?.confirmPrompt).toBeTruthy();
+			expect(byName('decision-restore')?.confirmationMode).toBeUndefined();
 
 			// Scenario 03 step 1: compare three variants.
 			const compared = await executeSpecimenCommand(instance, 'specimen-compare', {
@@ -2766,6 +2793,71 @@ describe('specimen commands', () => {
 			});
 			expect(fetchedConfirmedId.data).toMatchObject({
 				decidedBy: { kind: 'person', id: 'alice' },
+			});
+
+			// Phase 6: decision-discard and decision-restore through executeSpecimenCommand.
+			const discardedRes = await executeSpecimenCommand(instance, 'decision-discard', {
+				decision: decisionId,
+				variants: ['toolbar--grouped'],
+			});
+			expect(discardedRes.success).toBe(true);
+			expect(discardedRes.data).toEqual({
+				discarded: ['toolbar--grouped'],
+				kept: ['toolbar--airy'],
+				exports: [{ module: 't.ts', exportName: 'Grouped' }],
+				revision: 'a1b2c3d',
+			});
+
+			const chosenDiscardRefusal = await executeSpecimenCommand(instance, 'decision-discard', {
+				decision: decisionId,
+				variants: ['toolbar--dense'],
+			});
+			expect(chosenDiscardRefusal).toMatchObject({
+				success: false,
+				error: {
+					code: 'CHOSEN_VARIANT',
+					suggestion: expect.stringContaining('supersedes'),
+				},
+			});
+
+			const missingExportRestore = await executeSpecimenCommand(instance, 'decision-restore', {
+				decision: decisionId,
+				variants: ['toolbar--grouped'],
+			});
+			expect(missingExportRestore).toMatchObject({
+				success: false,
+				error: {
+					code: 'EXPORT_MISSING',
+					message: expect.stringContaining('Grouped'),
+					suggestion: expect.stringContaining('a1b2c3d'),
+				},
+			});
+
+			// Optional bench methods fail cleanly with SPECIMEN_UNSUPPORTED and a suggestion when omitted.
+			const minimalBench = { ...bench(), discardDecision: undefined, restoreDecision: undefined };
+			expect(
+				await executeSpecimenCommand(minimalBench, 'decision-discard', {
+					decision: decisionId,
+					variants: ['toolbar--grouped'],
+				})
+			).toMatchObject({
+				success: false,
+				error: {
+					code: 'SPECIMEN_UNSUPPORTED',
+					suggestion: expect.stringContaining('discardDecision'),
+				},
+			});
+			expect(
+				await executeSpecimenCommand(minimalBench, 'decision-restore', {
+					decision: decisionId,
+					variants: ['toolbar--grouped'],
+				})
+			).toMatchObject({
+				success: false,
+				error: {
+					code: 'SPECIMEN_UNSUPPORTED',
+					suggestion: expect.stringContaining('restoreDecision'),
+				},
 			});
 
 			// Default review resolution through executeSpecimenCommand enforces REVIEW_ITEM_NOT_FOUND with zero injection.

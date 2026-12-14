@@ -71,6 +71,7 @@ export {
 	decisionFilePath,
 	decisionRelativePath,
 	decisionsDir,
+	discardDecision,
 	EVIDENCE_DIR,
 	evidenceRelativeDir,
 	evidenceRootDir,
@@ -83,6 +84,7 @@ export {
 	readDecisionEvidenceManifest,
 	readDecisionRecord,
 	recordDecision,
+	restoreDecision,
 	SPECIMENS_DIR,
 	writeDecisionEvidence,
 } from './decisions.js';

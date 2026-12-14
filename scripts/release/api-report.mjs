@@ -515,7 +515,7 @@ export function checkApiReports({
 			continue;
 		}
 		const changes = compareReports(old, parseReport(text));
-		const need = requiredBumps(changes);
+		const need = requiredBumps(changes, { packageName: target.name });
 		const have = bumps.get(target.name) ?? null;
 		const rank = { patch: 1, minor: 2, major: 3 };
 		if (need.level && (rank[have] ?? 0) < rank[need.level]) {

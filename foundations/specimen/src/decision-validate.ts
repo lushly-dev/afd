@@ -6,10 +6,12 @@ import {
 } from './card-types.js';
 import type {
 	DecisionCheckRequest,
+	DecisionDiscardRequest,
 	DecisionGetRequest,
 	DecisionListRequest,
 	DecisionPanelProvenance,
 	DecisionRecordRequest,
+	DecisionRestoreRequest,
 	DecisionSubjects,
 } from './types.js';
 
@@ -479,4 +481,28 @@ export function parseDecisionCheckRequest(value: unknown): DecisionCheckRequest 
 			? {}
 			: { tokens: parseNonEmptyStringList(fields.tokens, `${path}.tokens`) }),
 	};
+}
+
+function parseVariantLifecycleRequest(
+	value: unknown,
+	path: string
+): { decision: string; variants: string[] } {
+	const fields = record(value, path, ['decision', 'variants']);
+	const decision = text(fields.decision, `${path}.decision`);
+	if (!Array.isArray(fields.variants) || fields.variants.length < 1) {
+		fail(`${path}.variants`, 'expected a non-empty array of variant ids');
+	}
+	const variants = fields.variants.map((item, index) => text(item, `${path}.variants[${index}]`));
+	if (new Set(variants).size !== variants.length) {
+		fail(`${path}.variants`, 'variant ids must be unique');
+	}
+	return { decision, variants };
+}
+
+export function parseDecisionDiscardRequest(value: unknown): DecisionDiscardRequest {
+	return parseVariantLifecycleRequest(value, 'decision discard request');
+}
+
+export function parseDecisionRestoreRequest(value: unknown): DecisionRestoreRequest {
+	return parseVariantLifecycleRequest(value, 'decision restore request');
 }

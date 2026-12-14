@@ -397,6 +397,16 @@ function harness() {
 				},
 			],
 		})),
+		discardDecision: vi.fn(async (request) => ({
+			discarded: request.variants,
+			kept: ['toolbar--airy'],
+			exports: [{ module: 'src/toolbar/toolbar.specimens.ts', exportName: 'Grouped' }],
+			revision: 'a1b2c3d',
+		})),
+		restoreDecision: vi.fn(async (request) => ({
+			kept: ['toolbar--dense', ...request.variants],
+			discarded: [],
+		})),
 		designStates: vi.fn(async () => ({
 			defaultsVersion: 'afd-defaults@1.0.0',
 			states: [
@@ -2355,6 +2365,74 @@ describe('specimen CLI', () => {
 			files: ['src/toolbar/toolbar.css'],
 			specimens: ['toolbar--dense'],
 			tokens: ['space.toolbar.gap'],
+		});
+
+		// Phase 6: decision-discard and decision-restore flags, positionals, and conflict checks.
+		expect(
+			await runCli(
+				[
+					'--root',
+					root,
+					'decision-discard',
+					'--decision',
+					'dec-q7k2m4xab3na',
+					'--variants',
+					'toolbar--grouped',
+				],
+				h.io
+			)
+		).toBe(0);
+		expect(h.bench.discardDecision).toHaveBeenLastCalledWith({
+			decision: 'dec-q7k2m4xab3na',
+			variants: ['toolbar--grouped'],
+		});
+
+		expect(
+			await runCli(
+				['--root', root, 'decision-discard', 'dec-q7k2m4xab3na', 'toolbar--grouped'],
+				h.io
+			)
+		).toBe(0);
+		expect(h.bench.discardDecision).toHaveBeenLastCalledWith({
+			decision: 'dec-q7k2m4xab3na',
+			variants: ['toolbar--grouped'],
+		});
+
+		expect(
+			await runCli(
+				[
+					'--root',
+					root,
+					'decision-restore',
+					'dec-q7k2m4xab3na',
+					'toolbar--grouped',
+					'toolbar--compact',
+				],
+				h.io
+			)
+		).toBe(0);
+		expect(h.bench.restoreDecision).toHaveBeenLastCalledWith({
+			decision: 'dec-q7k2m4xab3na',
+			variants: ['toolbar--grouped', 'toolbar--compact'],
+		});
+
+		expect(
+			await runCli(
+				[
+					'--root',
+					root,
+					'decision-restore',
+					'dec-q7k2m4xab3na',
+					'toolbar--grouped',
+					'--variants',
+					'toolbar--compact',
+				],
+				h.io
+			)
+		).toBe(1);
+		expect(JSON.parse(h.output.at(-1) ?? '')).toMatchObject({
+			success: false,
+			error: { code: 'SPECIMEN_CLI_ERROR' },
 		});
 
 		// Phase C2: design-card-list, design-release, and decision-list filter flags.
