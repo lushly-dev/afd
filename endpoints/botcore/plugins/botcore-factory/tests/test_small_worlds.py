@@ -270,14 +270,33 @@ PLANTS = {
 WORLD_DATA = {"one-ejection": one_ejection}
 
 
+@pytest.fixture(scope="module")
+def clean_depth_one(tmp_path_factory, example_repo):
+    """Lazily explore each plant's unplanted depth-1 world once per distinct world name."""
+    root = tmp_path_factory.mktemp("small-worlds-clean")
+    reports: dict[str, Report] = {}
+
+    async def get(world_name: str) -> Report:
+        if world_name not in reports:
+            world = {world_name: WORLD_DATA.get(world_name, lambda n=world_name: fixture(n))()}
+            reports[world_name] = await explore_worlds(
+                world, root / world_name, example_repo, depth=1
+            )
+        return reports[world_name]
+
+    return get
+
+
 @pytest.mark.parametrize("name", PLANTS)
-async def test_a_planted_wrong_recovery_is_caught(tmp_path, example_repo, monkeypatch, name):
+async def test_a_planted_wrong_recovery_is_caught(
+    tmp_path, example_repo, monkeypatch, clean_depth_one, name
+):
     """Each plant is reported as the one violation in its world, which has none without it; or
     its refusal, judged ok without it, is not judged ok with it."""
     plant = PLANTS[name]
     world = {plant.world: WORLD_DATA.get(plant.world, lambda: fixture(plant.world))()}
     pair = plant.violation[:2]
-    clean = await explore_worlds(world, tmp_path / "clean", example_repo, depth=1)
+    clean = await clean_depth_one(plant.world)
     assert not clean.violations, [str(v) for v in clean.violations]
     original = runtime.Refusal.__init__
 

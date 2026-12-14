@@ -5,9 +5,10 @@
  *
  * Usage: node run.mjs <scenario.yaml>...
  *
- * Each scenario gets its own empty run directory. Its fixture (merged over its `base` by the
- * runner) is applied through a registered `factory` fixture adapter, which calls the harness's
- * `fixture-apply`; every step then runs `factory-cli.mjs call <command> <json> --format json`,
+ * Each scenario gets its own empty run directory and runs up to four concurrently, so every
+ * harness and fixture must keep all its state inside that run directory. Its fixture (merged over
+ * its `base` by the runner) is applied through a registered `factory` fixture adapter, which calls
+ * the harness's `fixture-apply`; every step then runs `factory-cli.mjs call <command> <json> --format json`,
  * which hands it to `python -m botcore_factory.harness`. FACTORY_PYTHON names the interpreter
  * that has botcore-factory installed (default: python). The target is the example repository
  * the fixtures describe, built in the run directory: `repository/botcore.toml` beside this file
@@ -23,7 +24,7 @@
  * when every scenario passed, 1 when one did not, 2 when the runner could not start.
  */
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -135,11 +136,23 @@ async function runOne(file) {
 			})),
 		};
 	} finally {
-		rmSync(runDir, { recursive: true, force: true });
+		rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 }
 
-const scenarios = [];
-for (const file of files) scenarios.push(await runOne(file));
+// Each scenario runs in its own isolated temp directory with its own fixture world and state,
+// so running up to four concurrently preserves the exact CLI contract while cutting wall time
+// across multi-core CI runners (lushly-dev/afd#5169).
+const scenarios = new Array(files.length);
+const workers = Math.min(files.length, Math.max(1, Math.min(availableParallelism(), 4)));
+let next = 0;
+await Promise.all(
+	Array.from({ length: workers }, async () => {
+		while (next < files.length) {
+			const index = next++;
+			scenarios[index] = await runOne(files[index]);
+		}
+	})
+);
 process.stdout.write(`${JSON.stringify({ scenarios }, null, 2)}\n`);
 process.exitCode = scenarios.every((scenario) => scenario.outcome === 'pass') ? 0 : 1;
