@@ -174,6 +174,115 @@ describe('TerminalReporter - JSON format', () => {
 
 		expect(lines).toHaveLength(0);
 	});
+
+	const allDelAndC1 = Array.from({ length: 0x9f - 0x7f + 1 }, (_, i) =>
+		String.fromCharCode(0x7f + i)
+	).join('');
+	const csiPayload = `~before\x7f\x9b31mred\x9d0;title\x9cafter\u00a0✓`;
+	const nestedPayload = {
+		'key\x9b1A': 'val\x7f\x80\x9f',
+		allControls: allDelAndC1,
+	};
+
+	const hasRawDelOrC1 = (text: string): boolean => {
+		for (let i = 0; i < text.length; i++) {
+			const code = text.charCodeAt(i);
+			if (code >= 0x7f && code <= 0x9f) return true;
+		}
+		return false;
+	};
+
+	it.each([
+		[
+			'reportScenario',
+			(reporter: TerminalReporter, scenario: ScenarioResult): unknown => {
+				reporter.reportScenario(scenario);
+				return scenario;
+			},
+		],
+		[
+			'reportAll',
+			(reporter: TerminalReporter, scenario: ScenarioResult): unknown => {
+				const input = [scenario];
+				reporter.reportAll(input);
+				return input;
+			},
+		],
+		[
+			'reportTestReport',
+			(reporter: TerminalReporter, scenario: ScenarioResult): unknown => {
+				const report: TestReport = {
+					title: `Suite ${csiPayload}`,
+					durationMs: 300,
+					scenarios: [scenario],
+					summary: {
+						totalScenarios: 1,
+						passedScenarios: 0,
+						failedScenarios: 1,
+						errorScenarios: 0,
+						skippedScenarios: 0,
+						totalSteps: 1,
+						passedSteps: 0,
+						failedSteps: 1,
+						skippedSteps: 0,
+						passRate: 0,
+					},
+					generatedAt: new Date('2024-01-01'),
+				};
+				reporter.reportTestReport(report);
+				return report;
+			},
+		],
+	])(
+		'escapes DEL and C1 controls in %s while preserving exact JSON.parse round trips',
+		(methodName, invoke) => {
+			const scenarioWithControls = makeScenarioResult({
+				jobName: `job-${csiPayload}`,
+				jobDescription: allDelAndC1,
+				stepResults: [
+					{
+						stepId: 'step-1',
+						command: 'test-cmd',
+						outcome: 'fail',
+						durationMs: 100,
+						assertions: [
+							{
+								path: 'data',
+								matcher: 'equals',
+								passed: false,
+								expected: 'clean',
+								actual: nestedPayload,
+								description: `mismatch ${csiPayload}`,
+							},
+						],
+						error: {
+							type: 'expectation_mismatch',
+							message: `error ${csiPayload}`,
+						},
+					},
+				],
+				passedSteps: 0,
+				failedSteps: 1,
+				outcome: 'fail',
+			});
+
+			const { stream, lines } = createCaptureStream();
+			const reporter = new TerminalReporter({ format: 'json', output: stream });
+
+			const expected = invoke(reporter, scenarioWithControls);
+
+			const raw = lines.join('');
+			expect(hasRawDelOrC1(raw), `${methodName} emitted raw DEL/C1 bytes`).toBe(false);
+			for (let code = 0x7f; code <= 0x9f; code++) {
+				const escaped = `\\u${code.toString(16).padStart(4, '0')}`;
+				expect(raw, `${methodName} missing ${escaped}`).toContain(escaped);
+			}
+			expect(raw, `${methodName} over-escaped ~ (0x7e)`).toContain('~before');
+			expect(raw, `${methodName} over-escaped NBSP (0xa0) or ✓`).toContain('after\u00a0✓');
+
+			expect(JSON.parse(raw)).toEqual(JSON.parse(JSON.stringify(expected)));
+		}
+	);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
