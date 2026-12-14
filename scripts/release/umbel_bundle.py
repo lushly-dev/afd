@@ -77,6 +77,22 @@ def _safe_tar_members(members: list[tarfile.TarInfo]) -> None:
             raise ValueError(f"Archive contains a link or special file: {name}")
 
 
+def _safe_zip_members(members: list[zipfile.ZipInfo], *, label: str = "archive") -> None:
+    seen: set[str] = set()
+    for member in members:
+        name = member.filename
+        path = PurePosixPath(name)
+        if not name or path.is_absolute() or ".." in path.parts or "\\" in name:
+            raise ValueError(f"Unsafe {label} member: {name}")
+        canonical = str(path)
+        if canonical in seen:
+            raise ValueError(f"Duplicate {label} member: {name}")
+        seen.add(canonical)
+        unix_type = (member.external_attr >> 16) & 0o170000
+        if unix_type not in (0, 0o100000, 0o040000):
+            raise ValueError(f"{label.capitalize()} contains a link or special file: {name}")
+
+
 def enabled_desktop_targets(config: dict) -> list[tuple[str, dict]]:
     by_target = {entry["target"]: entry for entry in umbel_targets.enabled_targets(config)}
     out: list[tuple[str, dict]] = []
@@ -109,8 +125,14 @@ def extract_binary_from_archive(
         raise ValueError(f"{archive_path}: missing expected member {member_path}")
     if fmt == "zip":
         with zipfile.ZipFile(archive_path, "r") as zf:
-            for info in zf.infolist():
-                if str(PurePosixPath(info.filename)) == member_path and not info.is_dir():
+            members = zf.infolist()
+            _safe_zip_members(members)
+            for info in members:
+                if (
+                    str(PurePosixPath(info.filename)) == member_path
+                    and not info.is_dir()
+                    and ((info.external_attr >> 16) & 0o170000) != 0o040000
+                ):
                     data = zf.read(info)
                     umbel_targets.verify_binary_format(
                         data, target_entry["binaryFormat"], f"{archive_path}:{member_path}"
@@ -215,24 +237,165 @@ def _check_format(value: str, fmt: str) -> bool:
     return True
 
 
-def validate_draft7(instance: object, schema: dict, root_schema: dict, path: str = "$") -> None:
-    """Validate `instance` against a Draft-07 JSON Schema document using every keyword present in
-    the vendored MCPB 0.3 and MCP Registry 2025-12-11 schemas."""
+_DRAFT7_SUPPORTED_KEYWORDS = frozenset({
+    "$ref",
+    "additionalProperties",
+    "allOf",
+    "anyOf",
+    "const",
+    "enum",
+    "format",
+    "items",
+    "maxLength",
+    "minLength",
+    "not",
+    "pattern",
+    "properties",
+    "required",
+    "type",
+})
+
+_DRAFT7_ANNOTATION_KEYWORDS = frozenset({
+    "$comment",
+    "$id",
+    "$schema",
+    "default",
+    "definitions",
+    "description",
+    "example",
+    "examples",
+    "title",
+})
+
+_DRAFT7_KNOWN_KEYWORDS = _DRAFT7_SUPPORTED_KEYWORDS | _DRAFT7_ANNOTATION_KEYWORDS
+
+
+def _anchor_ecma_pattern(pattern: str) -> str:
+    """Adapt an ECMA-262 Draft-07 regex for Python `re`: rewrite unescaped `$` outside character
+    classes to `\\Z` (no trailing-newline match) and unescaped `\\d` to ASCII `0-9`/`[0-9]`."""
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    in_class = False
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            esc = pattern[i + 1]
+            if esc == "d":
+                out.append("0-9" if in_class else "[0-9]")
+            else:
+                out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+            i += 1
+            if i < n and pattern[i] == "^":
+                out.append("^")
+                i += 1
+            if i < n and pattern[i] == "]":
+                out.append("]")
+                i += 1
+            continue
+        if ch == "$":
+            out.append(r"\Z")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _assert_supported_draft7_schema(
+    schema: object, path: str = "$", seen: set[int] | None = None
+) -> None:
+    if not isinstance(schema, dict):
+        raise ValueError(f"{path}: unsupported non-object JSON Schema: {schema!r}")
+    if seen is None:
+        seen = set()
+    schema_id = id(schema)
+    if schema_id in seen:
+        return
+    seen.add(schema_id)
+
+    unknown = sorted(set(schema.keys()) - _DRAFT7_KNOWN_KEYWORDS)
+    if unknown:
+        raise ValueError(
+            f"{path}: unsupported JSON Schema Draft-07 keyword(s): {', '.join(unknown)}"
+        )
+
+    if "$ref" in schema:
+        ref_siblings = sorted(set(schema.keys()) - {"$ref"} - _DRAFT7_ANNOTATION_KEYWORDS)
+        if ref_siblings:
+            raise ValueError(
+                f"{path}: unsupported validation keyword(s) alongside $ref: {', '.join(ref_siblings)}"
+            )
+
+    if "pattern" in schema and not isinstance(schema["pattern"], str):
+        raise ValueError(f"{path}: JSON Schema pattern must be a string, got {schema['pattern']!r}")
+
+    for container in ("properties", "definitions"):
+        if container in schema:
+            mapping = schema[container]
+            if not isinstance(mapping, dict):
+                raise ValueError(f"{path}.{container}: expected an object")
+            for key, sub in mapping.items():
+                _assert_supported_draft7_schema(sub, f"{path}.{container}.{key}", seen)
+
+    for combinator in ("allOf", "anyOf"):
+        if combinator in schema:
+            branches = schema[combinator]
+            if not isinstance(branches, list):
+                raise ValueError(f"{path}.{combinator}: expected a list")
+            for idx, sub in enumerate(branches):
+                _assert_supported_draft7_schema(sub, f"{path}.{combinator}[{idx}]", seen)
+
+    if "not" in schema:
+        _assert_supported_draft7_schema(schema["not"], f"{path}.not", seen)
+
+    if "items" in schema:
+        items = schema["items"]
+        if not isinstance(items, dict):
+            raise ValueError(
+                f"{path}.items: unsupported non-object JSON Schema items: {items!r}"
+            )
+        _assert_supported_draft7_schema(items, f"{path}.items", seen)
+
+    if "additionalProperties" in schema:
+        additional = schema["additionalProperties"]
+        if isinstance(additional, dict):
+            _assert_supported_draft7_schema(additional, f"{path}.additionalProperties", seen)
+        elif not isinstance(additional, bool):
+            raise ValueError(
+                f"{path}.additionalProperties: expected boolean or schema object, got {additional!r}"
+            )
+
+
+def _validate_draft7_node(
+    instance: object, schema: dict, root_schema: dict, path: str = "$"
+) -> None:
     if "$ref" in schema:
         target = _resolve_ref(schema["$ref"], root_schema)
-        validate_draft7(instance, target, root_schema, path)
+        _validate_draft7_node(instance, target, root_schema, path)
         return
 
     if "allOf" in schema:
         for idx, sub in enumerate(schema["allOf"]):
-            validate_draft7(instance, sub, root_schema, f"{path}[allOf:{idx}]")
+            _validate_draft7_node(instance, sub, root_schema, f"{path}[allOf:{idx}]")
 
     if "anyOf" in schema:
         errors: list[str] = []
         matched = False
         for sub in schema["anyOf"]:
             try:
-                validate_draft7(instance, sub, root_schema, path)
+                _validate_draft7_node(instance, sub, root_schema, path)
                 matched = True
                 break
             except ValueError as err:
@@ -242,7 +405,7 @@ def validate_draft7(instance: object, schema: dict, root_schema: dict, path: str
 
     if "not" in schema:
         try:
-            validate_draft7(instance, schema["not"], root_schema, path)
+            _validate_draft7_node(instance, schema["not"], root_schema, path)
         except ValueError:
             pass
         else:
@@ -271,7 +434,10 @@ def validate_draft7(instance: object, schema: dict, root_schema: dict, path: str
             raise ValueError(f"{path}: length {len(instance)} < minLength {schema['minLength']}")
         if "maxLength" in schema and len(instance) > schema["maxLength"]:
             raise ValueError(f"{path}: length {len(instance)} > maxLength {schema['maxLength']}")
-        if "pattern" in schema and re.search(schema["pattern"], instance) is None:
+        if (
+            "pattern" in schema
+            and re.search(_anchor_ecma_pattern(schema["pattern"]), instance) is None
+        ):
             raise ValueError(f"{path}: {instance!r} does not match pattern {schema['pattern']!r}")
         if "format" in schema and not _check_format(instance, schema["format"]):
             raise ValueError(f"{path}: {instance!r} is not a valid {schema['format']}")
@@ -279,7 +445,7 @@ def validate_draft7(instance: object, schema: dict, root_schema: dict, path: str
     if isinstance(instance, list):
         if "items" in schema and isinstance(schema["items"], dict):
             for idx, item in enumerate(instance):
-                validate_draft7(item, schema["items"], root_schema, f"{path}[{idx}]")
+                _validate_draft7_node(item, schema["items"], root_schema, f"{path}[{idx}]")
 
     if isinstance(instance, dict):
         props = schema.get("properties") or {}
@@ -289,11 +455,20 @@ def validate_draft7(instance: object, schema: dict, root_schema: dict, path: str
         additional = schema.get("additionalProperties", True)
         for key, val in instance.items():
             if key in props:
-                validate_draft7(val, props[key], root_schema, f"{path}.{key}")
+                _validate_draft7_node(val, props[key], root_schema, f"{path}.{key}")
             elif additional is False:
                 raise ValueError(f"{path}: additional property {key!r} is not allowed")
             elif isinstance(additional, dict):
-                validate_draft7(val, additional, root_schema, f"{path}.{key}")
+                _validate_draft7_node(val, additional, root_schema, f"{path}.{key}")
+
+
+def validate_draft7(instance: object, schema: dict, root_schema: dict, path: str = "$") -> None:
+    """Validate `instance` against a Draft-07 JSON Schema document using every keyword present in
+    the vendored MCPB 0.3 and MCP Registry 2025-12-11 schemas."""
+    _assert_supported_draft7_schema(schema, path)
+    if root_schema is not schema:
+        _assert_supported_draft7_schema(root_schema, "$")
+    _validate_draft7_node(instance, schema, root_schema, path)
 
 
 def validate_mcpb_manifest_schema(manifest: object, schema: dict) -> None:
@@ -387,20 +562,16 @@ def inspect_bundle(
         expected_bins[rel] = entry
 
     members_data: dict[str, bytes] = {}
+    members_info: dict[str, zipfile.ZipInfo] = {}
     with zipfile.ZipFile(bundle_path, "r") as zf:
-        for info in zf.infolist():
-            name = info.filename
-            path = PurePosixPath(name)
-            if not name or path.is_absolute() or ".." in path.parts or "\\" in name:
-                raise ValueError(f"Unsafe bundle member: {name}")
-            if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                raise ValueError(f"Bundle contains a symlink: {name}")
-            if info.is_dir():
+        members = zf.infolist()
+        _safe_zip_members(members, label="bundle")
+        for info in members:
+            if info.is_dir() or ((info.external_attr >> 16) & 0o170000) == 0o040000:
                 continue
-            canonical = str(path)
-            if canonical in members_data:
-                raise ValueError(f"Duplicate bundle member: {name}")
+            canonical = str(PurePosixPath(info.filename))
             members_data[canonical] = zf.read(info)
+            members_info[canonical] = info
 
     if set(members_data.keys()) != expected_members:
         raise ValueError(
@@ -447,6 +618,14 @@ def inspect_bundle(
         raise ValueError(f"Bundle user_config.workspace must be type 'directory', got {ws_cfg!r}")
 
     for rel, entry in expected_bins.items():
+        if not rel.lower().endswith(".exe"):
+            info = members_info[rel]
+            unix_mode = info.external_attr >> 16
+            if info.create_system not in (3, 19) or (unix_mode & 0o111) == 0:
+                raise ValueError(
+                    f"Bundle binary {rel} is missing Unix execute permissions "
+                    f"(create_system={info.create_system}, mode=0o{unix_mode & 0o777:03o})"
+                )
         umbel_targets.verify_binary_format(
             members_data[rel], entry["binaryFormat"], f"{bundle_path}:{rel}"
         )

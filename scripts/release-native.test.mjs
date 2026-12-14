@@ -38,7 +38,10 @@ if spec['file'].endswith(('.whl', '.zip')):
                 archive.writestr(info, entry['linkname'].encode())
             else:
                 data = base64.b64decode(entry['b64']) if 'b64' in entry else entry['text'].encode()
-                if 'mode' in entry:
+                if 'externalAttr' in entry:
+                    info.create_system = entry.get('createSystem', 3)
+                    info.external_attr = entry['externalAttr']
+                elif 'mode' in entry:
                     info.create_system = 3
                     info.external_attr = ((0o100000 | entry['mode']) << 16)
                 archive.writestr(info, data)
@@ -2920,6 +2923,89 @@ test('umbel_targets.py requires image.binary to be listed in binaries', (t) => {
 	assert.match(badMatrix.stderr, /image\.binary .* must be listed in binaries/);
 });
 
+function createDesktopBundleFixture(dir, { version = '0.1.0', macFp, macHook } = {}) {
+	const winRepo = join(dir, 'win-repo');
+	mkdirSync(join(winRepo, 'scripts/release'), { recursive: true });
+	mkdirSync(join(winRepo, 'endpoints/umbel/first-party/tests/fixtures'), { recursive: true });
+	writeFileSync(join(winRepo, 'LICENSE'), readFileSync('LICENSE'));
+	writeFileSync(
+		join(winRepo, 'endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json'),
+		readFileSync('endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json')
+	);
+	const targetsWithWin = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
+	for (const entry of targetsWithWin.targets) {
+		if (entry.target === 'x86_64-pc-windows-msvc') entry.enabled = true;
+	}
+	writeFileSync(
+		join(winRepo, 'scripts/release/umbel-targets.json'),
+		JSON.stringify(targetsWithWin, null, 2)
+	);
+
+	const winArchives = join(dir, 'win-archives');
+	const winBundleOut = join(dir, 'win-bundle');
+	const macFpPath = macFp ?? join(dir, 'mac-fp');
+	const macHookPath = macHook ?? join(dir, 'mac-hook');
+	if (!macFp) writeFileSync(macFpPath, fakeMachOUniversal());
+	if (!macHook) writeFileSync(macHookPath, fakeMachOUniversal());
+	const winPeBytes = fakePe32Plus();
+	const winFp = join(dir, 'win-fp.exe');
+	const winHook = join(dir, 'win-hook.exe');
+	writeFileSync(winFp, winPeBytes);
+	writeFileSync(winHook, winPeBytes);
+
+	for (const [target, fp, hk] of [
+		['universal-apple-darwin', macFpPath, macHookPath],
+		['x86_64-pc-windows-msvc', winFp, winHook],
+	]) {
+		const res = run(python3().file, [
+			...python3().args,
+			packer,
+			'pack',
+			'--root',
+			winRepo,
+			'--target',
+			target,
+			'--binary',
+			fp,
+			'--hook-binary',
+			hk,
+			'--version',
+			version,
+			'--output-dir',
+			winArchives,
+			'--source-date-epoch',
+			'1700000000',
+		]);
+		assert.equal(res.status, 0, res.stderr);
+	}
+
+	const builtWinBundle = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle',
+		'--root',
+		winRepo,
+		'--version',
+		version,
+		'--input-dir',
+		winArchives,
+		'--output-dir',
+		winBundleOut,
+		'--source-date-epoch',
+		'1700000000',
+	]);
+	assert.equal(builtWinBundle.status, 0, builtWinBundle.stderr);
+
+	return {
+		winRepo,
+		winArchives,
+		winBundleOut,
+		builtWinBundle,
+		bundlePath: join(winBundleOut, `umbel-${version}.mcpb`),
+		winPeBytes,
+	};
+}
+
 test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces non-prerelease latest/registry gates, and renders stable release notes', (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-p7-step8b-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -3146,72 +3232,12 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 	assert.match(badServerRes.stderr, /isRequired|anyOf/);
 
 	// 4. Synthetic repo with Windows enabled produces ["darwin", "win32"] bundle with both binaries.
-	const winRepo = join(dir, 'win-repo');
-	mkdirSync(join(winRepo, 'scripts/release'), { recursive: true });
-	mkdirSync(join(winRepo, 'endpoints/umbel/first-party/tests/fixtures'), { recursive: true });
-	writeFileSync(join(winRepo, 'LICENSE'), readFileSync('LICENSE'));
-	writeFileSync(
-		join(winRepo, 'endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json'),
-		readFileSync('endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json')
-	);
-	const targetsWithWin = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
-	for (const entry of targetsWithWin.targets) {
-		if (entry.target === 'x86_64-pc-windows-msvc') entry.enabled = true;
-	}
-	writeFileSync(
-		join(winRepo, 'scripts/release/umbel-targets.json'),
-		JSON.stringify(targetsWithWin, null, 2)
-	);
-
-	const winArchives = join(dir, 'win-archives');
-	const winBundleOut = join(dir, 'win-bundle');
-	const winFp = join(dir, 'win-fp.exe');
-	const winHook = join(dir, 'win-hook.exe');
-	writeFileSync(winFp, fakePe32Plus());
-	writeFileSync(winHook, fakePe32Plus());
-
-	for (const [target, fp, hk] of [
-		['universal-apple-darwin', macFp, macHook],
-		['x86_64-pc-windows-msvc', winFp, winHook],
-	]) {
-		const res = run(python3().file, [
-			...python3().args,
-			packer,
-			'pack',
-			'--root',
-			winRepo,
-			'--target',
-			target,
-			'--binary',
-			fp,
-			'--hook-binary',
-			hk,
-			'--version',
-			'0.1.0',
-			'--output-dir',
-			winArchives,
-			'--source-date-epoch',
-			'1700000000',
-		]);
-		assert.equal(res.status, 0, res.stderr);
-	}
-
-	const builtWinBundle = run(python3().file, [
-		...python3().args,
-		packer,
-		'bundle',
-		'--root',
+	const {
 		winRepo,
-		'--version',
-		'0.1.0',
-		'--input-dir',
 		winArchives,
-		'--output-dir',
-		winBundleOut,
-		'--source-date-epoch',
-		'1700000000',
-	]);
-	assert.equal(builtWinBundle.status, 0, builtWinBundle.stderr);
+		builtWinBundle,
+		bundlePath: winBundlePath,
+	} = createDesktopBundleFixture(dir, { macFp, macHook });
 	assert.match(builtWinBundle.stdout, /^platforms=darwin,win32$/m);
 
 	const inspectedWin = run(python3().file, [
@@ -3223,7 +3249,7 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 		'--version',
 		'0.1.0',
 		'--bundle',
-		join(winBundleOut, 'umbel-0.1.0.mcpb'),
+		winBundlePath,
 		'--archives-dir',
 		winArchives,
 		'--require-sidecar',
@@ -3261,4 +3287,319 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 	assert.match(stableNotes.stdout, /\*\*Version:\*\* `0\.1\.0` \(release; tag `umbel-v0\.1\.0`\)/);
 	assert.match(stableNotes.stdout, /## Upgrade and downgrade notice \(D234 F2\)/);
 	assert.doesNotMatch(stableNotes.stdout, /This is a \*\*preview release\*\*/);
+});
+
+test('umbel_bundle.py extract_binary_from_archive validates zip members (#5222)', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-bundle-zip-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const { winRepo, winArchives, winPeBytes } = createDesktopBundleFixture(dir);
+	const winStem = 'umbel-0.1.0-x86_64-pc-windows-msvc';
+	const winArchiveName = `${winStem}.zip`;
+	const macArchiveName = 'umbel-0.1.0-universal-apple-darwin.tar.gz';
+
+	const writeCustomWinZip = (caseName, entries) => {
+		const caseIn = join(dir, `zip-${caseName}-in`);
+		const caseOut = join(dir, `zip-${caseName}-out`);
+		mkdirSync(caseIn, { recursive: true });
+		writeFileSync(join(caseIn, macArchiveName), readFileSync(join(winArchives, macArchiveName)));
+		writeFileSync(
+			join(caseIn, `${macArchiveName}.sha256`),
+			readFileSync(join(winArchives, `${macArchiveName}.sha256`))
+		);
+		const zipPath = join(caseIn, winArchiveName);
+		const writerRes = run(python3().file, [...python3().args, '-c', archiveWriter], {
+			input: JSON.stringify({ file: zipPath, entries }),
+		});
+		assert.equal(writerRes.status, 0, writerRes.stderr);
+		const digest = sha256File(zipPath);
+		writeFileSync(join(caseIn, `${winArchiveName}.sha256`), `${digest}  ${winArchiveName}\n`);
+		return run(python3().file, [
+			...python3().args,
+			packer,
+			'bundle',
+			'--root',
+			winRepo,
+			'--version',
+			'0.1.0',
+			'--input-dir',
+			caseIn,
+			'--output-dir',
+			caseOut,
+			'--source-date-epoch',
+			'1700000000',
+		]);
+	};
+
+	const validWinBinaryEntry = {
+		name: `${winStem}/umbel-first-party.exe`,
+		b64: winPeBytes.toString('base64'),
+	};
+
+	// A Windows zip without Unix external_attr mode bits still passes.
+	const dosZipRes = writeCustomWinZip('dos-default', [validWinBinaryEntry]);
+	assert.equal(dosZipRes.status, 0, dosZipRes.stderr);
+
+	for (const [label, entries, expectedError] of [
+		[
+			'parent-traversal',
+			[validWinBinaryEntry, { name: '../escape.txt', text: 'bad' }],
+			/Unsafe archive member/,
+		],
+		[
+			'absolute-path',
+			[validWinBinaryEntry, { name: '/etc/passwd', text: 'bad' }],
+			/Unsafe archive member/,
+		],
+		[
+			'backslash-path',
+			[validWinBinaryEntry, { name: `${winStem}\\evil.exe`, text: 'bad' }],
+			/Unsafe archive member/,
+		],
+		[
+			'symlink',
+			[validWinBinaryEntry, { name: `${winStem}/link`, linkname: '/etc/passwd' }],
+			/link or special file/,
+		],
+		[
+			'fifo-special-file',
+			[
+				validWinBinaryEntry,
+				{ name: `${winStem}/pipe`, text: '', externalAttr: (0o010644 << 16) >>> 0 },
+			],
+			/link or special file/,
+		],
+		[
+			'directory-mode-as-binary',
+			[
+				{
+					...validWinBinaryEntry,
+					externalAttr: (0o040755 << 16) >>> 0,
+				},
+			],
+			/missing expected member/,
+		],
+		['duplicate-exact', [validWinBinaryEntry, validWinBinaryEntry], /Duplicate archive member/],
+		[
+			'duplicate-dotslash',
+			[validWinBinaryEntry, { ...validWinBinaryEntry, name: `./${validWinBinaryEntry.name}` }],
+			/Duplicate archive member/,
+		],
+	]) {
+		const res = writeCustomWinZip(label, entries);
+		assert.equal(res.status, 1, `zip case ${label} should fail, got stdout: ${res.stdout}`);
+		assert.match(res.stderr, expectedError, `zip case ${label} stderr mismatch`);
+	}
+});
+
+test('umbel_bundle.py inspect_bundle asserts Unix execute bits on non-.exe binaries (#5222)', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-bundle-exec-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const { winRepo, bundlePath: goodBundle } = createDesktopBundleFixture(dir);
+
+	const rewriteBundleAttrs = (caseName, targetMember, createSystem, externalAttr) => {
+		const caseDir = join(dir, `mode-${caseName}`);
+		mkdirSync(caseDir, { recursive: true });
+		const outBundle = join(caseDir, 'umbel-0.1.0.mcpb');
+		const rewrite = run(python3().file, [
+			...python3().args,
+			'-c',
+			`
+import pathlib, sys, zipfile
+src, dst, target, create_sys, ext_attr = (
+    pathlib.Path(sys.argv[1]),
+    pathlib.Path(sys.argv[2]),
+    sys.argv[3],
+    int(sys.argv[4]),
+    int(sys.argv[5]),
+)
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+        new_info.compress_type = info.compress_type
+        new_info.create_system = info.create_system
+        new_info.external_attr = info.external_attr
+        if info.filename == target:
+            new_info.create_system = create_sys
+            new_info.external_attr = ext_attr
+        zout.writestr(new_info, data)
+`,
+			goodBundle,
+			outBundle,
+			targetMember,
+			String(createSystem),
+			String(externalAttr),
+		]);
+		assert.equal(rewrite.status, 0, rewrite.stderr);
+		return run(python3().file, [
+			...python3().args,
+			packer,
+			'bundle-inspect',
+			'--root',
+			winRepo,
+			'--version',
+			'0.1.0',
+			'--bundle',
+			outBundle,
+		]);
+	};
+
+	// Windows .exe binary without Unix execute bits still passes inspect_bundle.
+	const winNoExec = rewriteBundleAttrs('win-no-exec', 'bin/umbel-first-party.exe', 0, 0);
+	assert.equal(winNoExec.status, 0, winNoExec.stderr);
+
+	// Non-.exe binary missing execute bits (0o644, 0, or DOS create_system=0) fails closed.
+	for (const [label, createSys, extAttr] of [
+		['unix-0644', 3, (0o100644 << 16) >>> 0],
+		['unix-zero', 3, 0],
+		['dos-create-system', 0, (0o100755 << 16) >>> 0],
+	]) {
+		const res = rewriteBundleAttrs(label, 'bin/umbel-first-party', createSys, extAttr);
+		assert.equal(res.status, 1, `mode case ${label} should fail, got stdout: ${res.stdout}`);
+		assert.match(res.stderr, /execute permissions/i, `mode case ${label} stderr mismatch`);
+	}
+});
+
+test('umbel_bundle.py validate_draft7 rejects unknown keywords, trailing newlines, and non-ASCII digits (#5222)', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-bundle-draft7-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const { winRepo, bundlePath: goodBundle } = createDesktopBundleFixture(dir);
+
+	const draft7Test = run(python3().file, [
+		...python3().args,
+		'-c',
+		`
+import json, pathlib, sys
+sys.path.insert(0, str(pathlib.Path('scripts/release').resolve()))
+import umbel_bundle
+
+def expect_error(label, fn, needle):
+    try:
+        fn()
+    except ValueError as err:
+        if needle not in str(err):
+            raise AssertionError(f'{label}: expected {needle!r} in {str(err)!r}')
+    else:
+        raise AssertionError(f'{label}: expected ValueError containing {needle!r}')
+
+# Unsupported Draft-07 keywords fail closed (even on unvisited optional branches/definitions).
+for label, schema, instance in [
+    ('minItems', {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1}, ['a']),
+    ('uniqueItems', {'type': 'array', 'items': {'type': 'string'}, 'uniqueItems': True}, ['a']),
+    ('if-then', {'type': 'object', 'if': {'required': ['a']}, 'then': {'required': ['b']}}, {}),
+    ('oneOf', {'oneOf': [{'type': 'string'}, {'type': 'number'}]}, 'x'),
+    (
+        'unvisited-optional-prop',
+        {
+            'type': 'object',
+            'properties': {'opt': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1}},
+        },
+        {},
+    ),
+    (
+        'unvisited-definition',
+        {
+            '$ref': '#/definitions/Used',
+            'definitions': {
+                'Used': {'type': 'string'},
+                'Unused': {'type': 'number', 'minimum': 0},
+            },
+        },
+        'ok',
+    ),
+    ('tuple-items', {'type': 'array', 'items': [{'type': 'string'}]}, ['a']),
+    (
+        'ref-with-validation-sibling',
+        {'$ref': '#/definitions/S', 'minLength': 2, 'definitions': {'S': {'type': 'string'}}},
+        'a',
+    ),
+]:
+    expect_error(
+        label,
+        lambda s=schema, inst=instance: umbel_bundle.validate_draft7(inst, s, s),
+        'unsupported',
+    )
+
+# Annotation allowlist keywords pass cleanly.
+annotated = {
+    '$schema': 'http://json-schema.org/draft-07/schema#',
+    '$id': 'https://example.test/schema.json',
+    '$comment': 'comment',
+    'title': 'Annotated',
+    'description': 'desc',
+    'default': 'hello',
+    'example': 'hello',
+    'examples': ['hello'],
+    'definitions': {},
+    'type': 'string',
+}
+umbel_bundle.validate_draft7('hello', annotated, annotated)
+
+# ^...$ patterns reject trailing newlines and non-ASCII digits while preserving escaped $ and character classes.
+for pat, good, bad in [
+    (r'^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$', 'io.github.lushly-dev/umbel', 'io.github.lushly-dev/umbel\\n'),
+    (r'^\\d+x\\d+$', '48x48', '48x48\\n'),
+    (r'^\\d+x\\d+$', '48x48', '\\u0664\\u0668x\\u0664\\u0668'),
+    (r'^[\\d]+$', '42', '\\u0664\\u0662'),
+    (r'^[a-f0-9]{64}$', 'a' * 64, 'a' * 64 + '\\n'),
+    (r'^[a$]+$', 'a$', 'a$\\n'),
+    (r'^\\\\$', '\\\\', '\\\\\\n'),
+    (r'^foo|bar$', 'xbar', 'xbar\\n'),
+]:
+    s = {'type': 'string', 'pattern': pat}
+    umbel_bundle.validate_draft7(good, s, s)
+    expect_error(
+        f'pattern:{pat}:{bad!r}',
+        lambda s=s, b=bad: umbel_bundle.validate_draft7(b, s, s),
+        'does not match pattern',
+    )
+
+# Unanchored escaped $ and alternation ^foo|bar$ leading branch remain valid.
+loc_schema = {'type': 'string', 'pattern': r'\\$\\{locale\\}'}
+umbel_bundle.validate_draft7('locales/\${locale}.json', loc_schema, loc_schema)
+alt_schema = {'type': 'string', 'pattern': r'^foo|bar$'}
+umbel_bundle.validate_draft7('foo\\n', alt_schema, alt_schema)
+`,
+	]);
+	assert.equal(draft7Test.status, 0, draft7Test.stderr);
+
+	// End-to-end: trailing newline inside MCPB icon size fails bundle-inspect via Draft-07 pattern check.
+	const newlineDir = join(dir, 'newline-bundle-dir');
+	mkdirSync(newlineDir, { recursive: true });
+	const newlineNamedBundle = join(newlineDir, 'umbel-0.1.0.mcpb');
+	const mkNewlineBundle = run(python3().file, [
+		...python3().args,
+		'-c',
+		`
+import json, pathlib, sys, zipfile
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        if info.filename == 'manifest.json':
+            m = json.loads(data.decode('utf-8'))
+            m['icons'] = [{'src': 'icon.png', 'size': '48x48\\n'}]
+            data = json.dumps(m).encode('utf-8')
+        zout.writestr(info, data)
+`,
+		goodBundle,
+		newlineNamedBundle,
+	]);
+	assert.equal(mkNewlineBundle.status, 0, mkNewlineBundle.stderr);
+	const newlineInspect = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle-inspect',
+		'--root',
+		winRepo,
+		'--version',
+		'0.1.0',
+		'--bundle',
+		newlineNamedBundle,
+	]);
+	assert.equal(newlineInspect.status, 1, newlineInspect.stdout);
+	assert.match(newlineInspect.stderr, /does not match pattern/);
 });
