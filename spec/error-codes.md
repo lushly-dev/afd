@@ -407,8 +407,17 @@ does not define them.
     `VIEW_STATE_UNDO_UNAVAILABLE`;
   - local-db: `HTTP_<status>`, `NOT_FOUND`, `CONFLICT`, `INVALID_PATH`, `INVALID_NAME`;
   - testing: `HANDLER_NOT_CONFIGURED` and the scenario commands' codes. The validators' codes
-    (`MISSING_SUGGESTION` and so on) and `afd validate`'s codes are validation issues, not
-    `CommandError` codes.
+    (`MISSING_SUGGESTION` and so on) and the per-tool and per-finding codes in `afd validate`'s
+    report are validation issues, not `CommandError` codes.
+- **TypeScript CLI (`@lushly-dev/afd-cli`):** besides catalog and client codes such as
+  `INVALID_COMMAND_ARGS`, `CONNECTION_ERROR`, `UNAUTHORIZED`, `OUTCOME_UNKNOWN` and
+  `NOT_CONNECTED`, and its own setup codes such as `MODULE_LOAD_FAILED`, `STREAM_FAILED`,
+  `REPLAY_SETUP_FAILED`, `OAUTH_FAILED` and `TOKEN_STORE_ERROR`, `afd validate` and `afd validate --surface` fail with `VALIDATION_FAILED` (retryable: no) when
+  the server they inspect does not pass. The command ran and its input was valid, so it is not the
+  catalog's `VALIDATION_ERROR`, which means the caller's input was refused. `error.details` holds
+  the whole report: `results` for the per-tool check, `findings` and `skills` for the surface
+  check. The Python CLI's `afd validate` prints its report without a `CommandResult` and emits no
+  code.
 
 ## Changing this page
 
