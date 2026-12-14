@@ -15,9 +15,12 @@
 //!   target's `prepare` Step 0 take `move.lock` exclusively first, so no process can run an
 //!   operation and refresh a set; each then waits for `handle.lock` exclusively
 //!   ([`crate::move_state::lock_handle_exclusive`]) and gets it once every other process's sets
-//!   have lapsed. That is inside its lock timeout when the processes share `store.lock_timeout_ms`,
-//!   as processes on one workspace do: a step whose timeout is under [`IDLE_FOR`] can find another
-//!   process's set still held, and answers `Busy`, as it does for a live snapshot.
+//!   have lapsed and closed their connections (including any SQLite WAL checkpoint on last close).
+//!   That normally finishes inside its lock timeout when the processes share
+//!   `store.lock_timeout_ms`, as processes on one workspace do, though heavy I/O or scheduling
+//!   load can still push closing past the wait and answer retryable `Busy`; a step whose timeout
+//!   is under [`IDLE_FOR`] can likewise find another process's set still held, and answers `Busy`,
+//!   as it does for a live snapshot.
 //! - This process's own sets are closed at once by [`close_space`], which
 //!   [`crate::move_state::lock_handle_exclusive`] and
 //!   [`crate::move_state::close_space_handles`] call before a step goes on, and which a step that
@@ -585,18 +588,24 @@ impl Reaper {
                     .collect();
                 (sets.wakes, all)
             };
-            let now = Instant::now();
-            let next = all.iter().filter_map(|set| set.lapse(now)).min();
+            let next = lapse_pass(&all, Instant::now);
             // A set dropped elsewhere meanwhile is closed here, outside the lock.
             drop(all);
+            if next.is_some_and(|due| due <= Instant::now()) {
+                continue;
+            }
             let sets = self.lock();
             let sets = match next {
                 Some(due) => {
                     let wait = due.saturating_duration_since(Instant::now());
-                    self.changed
-                        .wait_timeout_while(sets, wait, |sets| sets.wakes == seen)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
+                    if wait.is_zero() {
+                        sets
+                    } else {
+                        self.changed
+                            .wait_timeout_while(sets, wait, |sets| sets.wakes == seen)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
                 }
                 None => self
                     .changed
@@ -606,6 +615,12 @@ impl Reaper {
             drop(sets);
         }
     }
+}
+
+/// Check each set against a fresh clock reading so time spent closing an earlier set (such as a
+/// SQLite WAL checkpoint on last close) is visible to sets after it in the same pass (#5196).
+fn lapse_pass(sets: &[Arc<dyn Lapse>], mut now: impl FnMut() -> Instant) -> Option<Instant> {
+    sets.iter().filter_map(|set| set.lapse(now())).min()
 }
 
 #[cfg(test)]
@@ -727,6 +742,60 @@ mod tests {
         crate::move_state::close_space_handles(dir.path());
         assert_eq!(kept(&idle), 0);
         assert!(!leased(&idle));
+    }
+
+    /// Closing one set (such as a SQLite WAL checkpoint on last close) can advance the clock past
+    /// another set's deadline: `lapse_pass` reads the clock per set so later sets already due
+    /// lapse in the same pass rather than waiting for another round (#5196).
+    #[test]
+    fn a_slow_close_in_one_set_does_not_defer_another_set_already_due() {
+        struct AdvanceOnDrop {
+            clock: Arc<Mutex<Instant>>,
+            by: Duration,
+        }
+        impl Drop for AdvanceOnDrop {
+            fn drop(&mut self) {
+                *self.clock.lock().unwrap() += self.by;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_set = |idle_for: Duration| {
+            let mut idle =
+                Idle::<AdvanceOnDrop>::with_lease(dir.path(), 1, Duration::from_secs(4), true);
+            Arc::get_mut(&mut idle.inner).unwrap().idle_for = idle_for;
+            idle
+        };
+
+        let base = Instant::now();
+        let first_idle = Duration::from_secs(3600);
+        let second_idle = first_idle + Duration::from_millis(50);
+        let start = base + first_idle + Duration::from_millis(10);
+        let clock = Arc::new(Mutex::new(start));
+
+        let first = make_set(first_idle);
+        let second = make_set(second_idle);
+        first.put(AdvanceOnDrop {
+            clock: Arc::clone(&clock),
+            by: Duration::from_millis(200),
+        });
+        second.put(AdvanceOnDrop {
+            clock: Arc::clone(&clock),
+            by: Duration::ZERO,
+        });
+        first.inner.lock().last_used = base;
+        second.inner.lock().last_used = base;
+        let sets: Vec<Arc<dyn Lapse>> = vec![
+            Arc::clone(&first.inner) as Arc<dyn Lapse>,
+            Arc::clone(&second.inner) as Arc<dyn Lapse>,
+        ];
+        let next = lapse_pass(&sets, || *clock.lock().unwrap());
+        assert_eq!(next, None, "second set lapsed in the same pass");
+        assert!(!leased(&first));
+        assert!(!leased(&second));
+        let lock = exclusive_elsewhere(dir.path(), Duration::ZERO).unwrap();
+        lock.unlock().unwrap();
+        drop(lock);
     }
 
     #[test]

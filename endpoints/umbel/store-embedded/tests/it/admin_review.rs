@@ -794,15 +794,24 @@ fn retire_returns_busy_without_destroying_keys_when_external_handle_lock_is_held
 /// workspace root.
 const IDLE_CHILD_ROOT: &str = "UMBEL_ADMIN_REVIEW_IDLE_CHILD_ROOT";
 
+/// Timeout shared by the parent and child in
+/// [`retire_deletes_the_files_while_another_process_keeps_the_space_open_and_idle`]: both
+/// processes use the store's default timeout (`StoreOptions::default()`, as processes on one
+/// workspace do, #4578), keeping the 500 ms Windows idle lease while leaving realistic headroom
+/// on a loaded Windows runner for reaper wakeup and closing both SQLite WAL databases (#5196).
+fn shared_opts() -> StoreOptions {
+    StoreOptions::default()
+}
+
 /// The child: opens the space, uses its documents, memory and key file so each keeps an idle
-/// connection, says so, and keeps the handle open, idle, until told to go or ten seconds pass.
+/// connection, says so, and keeps the handle open, idle, until told to go or twenty seconds pass.
 #[test]
 fn idle_child_entry() {
     let Ok(root) = std::env::var(IDLE_CHILD_ROOT) else {
         return;
     };
     let root = std::path::PathBuf::from(root);
-    let backend = EmbeddedBackend::new(&root, opts());
+    let backend = EmbeddedBackend::new(&root, shared_opts());
     let space_dir = backend.space_dir("main");
     let space = backend.open_space("main").unwrap();
     space
@@ -859,7 +868,7 @@ fn idle_child_entry() {
 #[test]
 fn retire_deletes_the_files_while_another_process_keeps_the_space_open_and_idle() {
     let dir = tempdir().unwrap();
-    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let backend = EmbeddedBackend::new(dir.path(), shared_opts());
     let space_dir = backend.space_dir("main");
     let space = backend.open_space("main").unwrap();
     space
