@@ -5,6 +5,11 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import {
+	createScopedWorkspace,
+	documentsDeployment,
+	documentsPorts,
+} from '@lushly-dev/loam-kernel/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestProvider } from './testing/provider.js';
 
@@ -134,5 +139,170 @@ describe('loamServerPlugin, in process', () => {
 			body: { organizationId, memberId: memberId('ada@example.com'), role: 'owner' },
 		});
 		expect(granted.status, JSON.stringify(granted.body)).toBe(200);
+	});
+});
+
+describe('/update-user bounds (5.4, #5217)', () => {
+	const whoami = async (cookie: string) =>
+		(
+			(await call('/loam/whoami', { cookie })).body as {
+				user: { name: unknown; image: unknown };
+			} | null
+		)?.user;
+
+	it('lets Better Auth refuse an unauthenticated call as 401 before validating fields', async () => {
+		const refused = await call('/update-user', { body: { name: 42 } });
+		expect(refused.status).toBe(401);
+	});
+
+	it('keeps /update-user bounds in parity with kernel account-update schema', async () => {
+		const workspace = await createScopedWorkspace({
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+			empty: true,
+		});
+		try {
+			const command = workspace.registries.palette
+				.listCommands()
+				.find((entry) => entry.name === 'account-update');
+			const schema =
+				(command as { jsonSchema?: unknown; inputSchema?: unknown } | undefined)?.jsonSchema ??
+				(command as { inputSchema?: unknown } | undefined)?.inputSchema;
+			expect(schema).toMatchObject({
+				properties: {
+					name: { type: 'string', minLength: 1, maxLength: 80 },
+					image: { anyOf: [{ type: 'string', maxLength: 2048 }, { type: 'null' }] },
+				},
+			});
+		} finally {
+			await workspace.kernel.dispose();
+		}
+	});
+
+	it('accepts name and image at account-update boundaries, including null image and empty string image', async () => {
+		const bea = await signIn('bea@example.com');
+		const maxName = 'a'.repeat(80);
+		const maxImage = `https://avatars.example/${'x'.repeat(2048 - 'https://avatars.example/'.length)}`;
+
+		// Min name (1 char)
+		const minRes = await call('/update-user', { cookie: bea, body: { name: 'B' } });
+		expect(minRes.status, JSON.stringify(minRes.body)).toBe(200);
+		expect(await whoami(bea)).toMatchObject({ name: 'B', image: null });
+
+		// Max name (80 chars) and max image (2,048 chars) together; no network fetch happens here (#2774).
+		const maxRes = await call('/update-user', {
+			cookie: bea,
+			body: { name: maxName, image: maxImage },
+		});
+		expect(maxRes.status, JSON.stringify(maxRes.body)).toBe(200);
+		expect(await whoami(bea)).toMatchObject({ name: maxName, image: maxImage });
+		const members = (await call('/loam/members', { cookie: bea })).body as {
+			people: { id: string; name: unknown; image: unknown }[];
+		};
+		expect(
+			members.people.find((person) => person.id === provider.people['bea@example.com'])
+		).toMatchObject({
+			name: maxName,
+			image: maxImage,
+		});
+
+		// Empty string image is accepted by account-update (`z.string().check(z.maxLength(2048))`).
+		const emptyImageRes = await call('/update-user', { cookie: bea, body: { image: '' } });
+		expect(emptyImageRes.status, JSON.stringify(emptyImageRes.body)).toBe(200);
+		expect(await whoami(bea)).toMatchObject({ name: maxName, image: '' });
+
+		// Explicit null clears image while leaving name unchanged.
+		const clearRes = await call('/update-user', { cookie: bea, body: { image: null } });
+		expect(clearRes.status, JSON.stringify(clearRes.body)).toBe(200);
+		expect(await whoami(bea)).toMatchObject({ name: maxName, image: null });
+	});
+
+	it.each([
+		['empty string', ''],
+		['81 characters', 'a'.repeat(81)],
+		['null', null],
+		['number', 42],
+		['boolean', true],
+		['array', ['Bea']],
+		['object', { first: 'Bea' }],
+	])(
+		'refuses invalid name (%s) with 400 VALIDATION_ERROR and leaves the stored user unchanged',
+		async (_label, name) => {
+			const bea = await signIn('bea@example.com');
+			expect((await call('/update-user', { cookie: bea, body: { name: 'Bea Kept' } })).status).toBe(
+				200
+			);
+			const refused = await call('/update-user', { cookie: bea, body: { name } });
+			expect([refused.status, refused.body?.code], JSON.stringify(refused.body)).toEqual([
+				400,
+				'VALIDATION_ERROR',
+			]);
+			expect(await whoami(bea)).toMatchObject({ name: 'Bea Kept' });
+		}
+	);
+
+	it.each([
+		['2,049 characters', 'x'.repeat(2049)],
+		['number', 42],
+		['boolean', false],
+		['array', ['https://avatars.example/a.png']],
+		['object', { url: 'https://avatars.example/a.png' }],
+	])(
+		'refuses invalid image (%s) with 400 VALIDATION_ERROR and leaves the stored user unchanged',
+		async (_label, image) => {
+			const bea = await signIn('bea@example.com');
+			const keptImage = 'https://avatars.example/kept.png';
+			expect(
+				(
+					await call('/update-user', {
+						cookie: bea,
+						body: { name: 'Bea Kept', image: keptImage },
+					})
+				).status
+			).toBe(200);
+			const refused = await call('/update-user', { cookie: bea, body: { image } });
+			expect([refused.status, refused.body?.code], JSON.stringify(refused.body)).toEqual([
+				400,
+				'VALIDATION_ERROR',
+			]);
+			expect(await whoami(bea)).toMatchObject({ name: 'Bea Kept', image: keptImage });
+		}
+	);
+
+	it('refuses atomically when one field is valid and the other is out of bounds, and preserves Better Auth body checks', async () => {
+		const bea = await signIn('bea@example.com');
+		const keptImage = 'https://avatars.example/atomic.png';
+		expect(
+			(
+				await call('/update-user', {
+					cookie: bea,
+					body: { name: 'Bea Atomic', image: keptImage },
+				})
+			).status
+		).toBe(200);
+
+		const badImage = await call('/update-user', {
+			cookie: bea,
+			body: { name: 'Should Not Write', image: 42 },
+		});
+		expect([badImage.status, badImage.body?.code]).toEqual([400, 'VALIDATION_ERROR']);
+		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: keptImage });
+
+		const badName = await call('/update-user', {
+			cookie: bea,
+			body: { name: '', image: null },
+		});
+		expect([badName.status, badName.body?.code]).toEqual([400, 'VALIDATION_ERROR']);
+		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: keptImage });
+
+		// Better Auth's own guards remain intact for empty objects, non-object bodies, and email updates.
+		expect((await call('/update-user', { cookie: bea, body: {} })).status).toBe(400);
+		expect((await call('/update-user', { cookie: bea, body: ['not-an-object'] })).status).toBe(400);
+		const email = await call('/update-user', {
+			cookie: bea,
+			body: { email: 'other@example.com' },
+		});
+		expect(email.status).toBe(400);
+		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: keptImage });
 	});
 });

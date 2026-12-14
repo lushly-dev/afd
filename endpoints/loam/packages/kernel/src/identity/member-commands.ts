@@ -239,6 +239,7 @@ const MAPPED: Readonly<Record<string, LoamKernelErrorCode>> = {
 		'EMAIL_VERIFICATION_REQUIRED',
 	WORKSPACE_NOT_MEMBER: 'WORKSPACE_NOT_MEMBER',
 	SESSION_CHANGED: 'SESSION_CHANGED',
+	VALIDATION_ERROR: 'VALIDATION_ERROR',
 };
 
 export const REAUTH_SUGGESTION =
@@ -260,6 +261,7 @@ const SUGGESTIONS: Readonly<Partial<Record<LoamKernelErrorCode, string>>> = {
 	WORKSPACE_NOT_MEMBER:
 		'Ask an owner of the workspace to invite you, and list your invitations with account-invitation-list',
 	SESSION_CHANGED: 'Run it again as the person now signed in',
+	VALIDATION_ERROR: 'Read the message for the invalid field or limit, then change that value',
 };
 
 export interface MemberCommandsDeps {
@@ -511,9 +513,14 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		handler: (_input, context) => run(async () => kit.success(await readAccount(context))),
 	});
 
+	const ACCOUNT_NAME_MIN = 1;
+	const ACCOUNT_NAME_MAX = 80;
+	const ACCOUNT_IMAGE_MAX = 2048;
 	const updateInput = z.strictObject({
-		name: z.optional(z.string().check(z.minLength(1), z.maxLength(80))),
-		image: z.optional(z.nullable(z.string().check(z.maxLength(2048)))),
+		name: z.optional(
+			z.string().check(z.minLength(ACCOUNT_NAME_MIN), z.maxLength(ACCOUNT_NAME_MAX))
+		),
+		image: z.optional(z.nullable(z.string().check(z.maxLength(ACCOUNT_IMAGE_MAX)))),
 	});
 	const accountUpdate = kit.define<typeof updateInput, AccountV1>({
 		name: 'account-update',
@@ -525,8 +532,8 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: updateInput,
 		jsonSchema: objSchema({
-			name: { type: 'string', minLength: 1, maxLength: 80 },
-			image: { anyOf: [{ type: 'string', maxLength: 2048 }, { type: 'null' }] },
+			name: { type: 'string', minLength: ACCOUNT_NAME_MIN, maxLength: ACCOUNT_NAME_MAX },
+			image: { anyOf: [{ type: 'string', maxLength: ACCOUNT_IMAGE_MAX }, { type: 'null' }] },
 		}),
 		handler: (input, context) =>
 			run(async () => {
