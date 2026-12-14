@@ -223,6 +223,8 @@ test('upstream Git object ids match the bytes of every file imported unchanged',
 	}
 	// A floor against a loop that checks almost nothing. It falls as imported files are
 	// adapted: 51 until #1781 step 4 adapted two moved-unchanged command indexes, 49 until #3633
-	// adapted foundations/violet/packages/core/src/types/node.ts for Node.protected.
-	assert(checked >= 48, `only ${checked} unchanged upstream files`);
+	// adapted foundations/violet/packages/core/src/types/node.ts for Node.protected, 48 until
+	// endpoints/violet-cli/test-fixtures/violet-ci.yml.txt was adapted for actions/setup-node
+	// v7.2.0 and pnpm/action-setup v6.1.1 (lushly-dev/violet#147, #149).
+	assert(checked >= 47, `only ${checked} unchanged upstream files`);
 });
