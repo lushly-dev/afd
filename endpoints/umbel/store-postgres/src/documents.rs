@@ -230,7 +230,7 @@ impl PgDocumentStore {
                     .map_err(|e| map_pg_error(&e))?;
 
                     let standing_own =
-                        crate::lane::codec::StoredDocOwn::from_opt_value(prev_own.as_ref())?;
+                        crate::lane::codec::stored_doc_own_from_opt_value(prev_own.as_ref())?;
                     crate::lane::codec::upsert_doc_standing(
                         &tx,
                         &schema_c,

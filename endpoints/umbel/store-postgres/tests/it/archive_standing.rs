@@ -558,6 +558,20 @@ fn archived_standing_and_own_acceptance_and_refusal_parity() {
             expect_vectors: false,
             expect_affirmed: false,
         },
+        AcceptanceCase {
+            name: "valid_own_null_optional_members",
+            mutate: |items| {
+                let own = find_own_mut(items);
+                own.insert("speaker".to_owned(), Value::Null);
+                own.insert("traceId".to_owned(), Value::Null);
+            },
+            expected_state: LaneState::Ready,
+            expected_records: 1,
+            expected_unindexed: 0,
+            expect_evidence: true,
+            expect_vectors: true,
+            expect_affirmed: true,
+        },
     ];
 
     let mut failures = Vec::new();
@@ -635,25 +649,6 @@ fn archived_standing_and_own_acceptance_and_refusal_parity() {
         }
     }
 
-    // PostgreSQL seals the archived `own` as written, so a verified restore's re-export matches
-    // an archive whose mark leaves out `speaker` and `traceId`. Embedded writes the mark's seven
-    // members (a known difference, #5158).
-    {
-        let mut items = base.clone();
-        let own = find_own_mut(&mut items);
-        own.remove("speaker");
-        own.remove("traceId");
-        let source_own = Value::Object(own.clone());
-        let (p_res, p_sum, _) = run_on_postgres(&pg, "st-own-sparse", cache.path(), items);
-        match (p_res, p_sum) {
-            (Ok(()), Some(sum)) if sum.own.as_ref() == Some(&source_own) => {}
-            (res, sum) => failures.push(format!(
-                "postgres own without optional members: {res:?}, re-exported {:?}",
-                sum.map(|s| s.own)
-            )),
-        }
-    }
-
     let refusal_cases: &[RefusalCase] = &[
         RefusalCase {
             name: "standing_missing_decl",
@@ -707,6 +702,22 @@ fn archived_standing_and_own_acceptance_and_refusal_parity() {
                 find_standing_mut(items).remove("createdAt");
             },
             expected_substring: "archived standing has no `createdAt`",
+        },
+        RefusalCase {
+            name: "standing_bad_created_at",
+            mutate: |items| {
+                find_standing_mut(items).insert("createdAt".to_owned(), json!("yesterday"));
+            },
+            expected_substring: "archived standing `createdAt` is not an RFC 3339 timestamp",
+        },
+        RefusalCase {
+            name: "standing_unindexed_bad_created_at",
+            mutate: |items| {
+                let st = find_standing_mut(items);
+                st.insert("unindexed".to_owned(), json!(true));
+                st.insert("createdAt".to_owned(), json!("yesterday"));
+            },
+            expected_substring: "archived standing `createdAt` is not an RFC 3339 timestamp",
         },
         RefusalCase {
             name: "standing_unknown_flag",
@@ -799,6 +810,41 @@ fn archived_standing_and_own_acceptance_and_refusal_parity() {
             expected_substring: "base64url",
         },
         RefusalCase {
+            name: "standing_vector_partial_f32_bytes",
+            mutate: |items| {
+                find_standing_mut(items).insert(
+                    "vectors".to_owned(),
+                    json!([{ "model": "embed-test@0123456789abcdef", "vector": base64url_encode(&[0x01]) }]),
+                );
+            },
+            expected_substring: "archived vector `vector` must be non-empty little-endian f32 bytes",
+        },
+        RefusalCase {
+            name: "standing_vector_empty_bytes",
+            mutate: |items| {
+                find_standing_mut(items).insert(
+                    "vectors".to_owned(),
+                    json!([{ "model": "embed-test@0123456789abcdef", "vector": base64url_encode(&[]) }]),
+                );
+            },
+            expected_substring: "archived vector `vector` must be non-empty little-endian f32 bytes",
+        },
+        RefusalCase {
+            name: "standing_vector_duplicate_model",
+            mutate: |items| {
+                let one = base64url_encode(&1.0_f32.to_le_bytes());
+                let two = base64url_encode(&2.0_f32.to_le_bytes());
+                find_standing_mut(items).insert(
+                    "vectors".to_owned(),
+                    json!([
+                        { "model": "embed-test@0123456789abcdef", "vector": one },
+                        { "model": "embed-test@0123456789abcdef", "vector": two },
+                    ]),
+                );
+            },
+            expected_substring: "archived standing `vectors` repeats model",
+        },
+        RefusalCase {
             name: "standing_decisions_not_array",
             mutate: |items| {
                 find_standing_mut(items).insert("decisions".to_owned(), json!({}));
@@ -826,6 +872,37 @@ fn archived_standing_and_own_acceptance_and_refusal_parity() {
                 find_standing_mut(items)["decisions"][0]["seq"] = json!(-1);
             },
             expected_substring: "archived decision `seq` is negative",
+        },
+        RefusalCase {
+            name: "standing_decision_bad_at",
+            mutate: |items| {
+                find_standing_mut(items)["decisions"][0]["at"] = json!("yesterday");
+            },
+            expected_substring: "archived decision `at` is not an RFC 3339 timestamp",
+        },
+        RefusalCase {
+            name: "standing_decision_duplicate_seq_same_record",
+            mutate: |items| {
+                let decs = find_standing_mut(items)["decisions"]
+                    .as_array_mut()
+                    .expect("decisions array");
+                let dup = decs[0].clone();
+                decs.push(dup);
+            },
+            expected_substring: "archive repeats decision `seq`",
+        },
+        RefusalCase {
+            name: "standing_decision_duplicate_seq_across_records",
+            mutate: |items| {
+                let mut st2 = Value::Object(find_standing_mut(items).clone());
+                st2["affirmedSeq"] = Value::Null;
+                st2["evidence"] = Value::Null;
+                st2["vectors"] = json!([]);
+                st2.as_object_mut().unwrap().remove("laneWordingHash");
+                st2.as_object_mut().unwrap().remove("laneMatchDigest");
+                add_second_record(items, st2);
+            },
+            expected_substring: "archive repeats decision `seq`",
         },
         RefusalCase {
             // Refused by `plan_import`, after the record row is written: only the import's
@@ -931,6 +1008,34 @@ fn archived_standing_and_own_acceptance_and_refusal_parity() {
                 find_own_mut(items).insert("traceId".to_owned(), json!(true));
             },
             expected_substring: "archived own `traceId`",
+        },
+        RefusalCase {
+            name: "own_missing_speaker",
+            mutate: |items| {
+                find_own_mut(items).remove("speaker");
+            },
+            expected_substring: "archived own has no `speaker`",
+        },
+        RefusalCase {
+            name: "own_missing_trace_id",
+            mutate: |items| {
+                find_own_mut(items).remove("traceId");
+            },
+            expected_substring: "archived own has no `traceId`",
+        },
+        RefusalCase {
+            name: "own_unknown_member",
+            mutate: |items| {
+                find_own_mut(items).insert("extra".to_owned(), json!(true));
+            },
+            expected_substring: "archived own has unknown member `extra`",
+        },
+        RefusalCase {
+            name: "own_bad_at",
+            mutate: |items| {
+                find_own_mut(items).insert("at".to_owned(), json!("yesterday"));
+            },
+            expected_substring: "archived own `at` is not an RFC 3339 timestamp",
         },
     ];
 

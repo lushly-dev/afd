@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 use tokio_postgres::Transaction;
+use umbel_store::archive::ArchivedOwn;
 use umbel_store::lane::{
     Affirmation, AffirmationSeen, Decided, Decision, Evidence, LabelSource, Marked, OwnBasis,
     OwnInfo, OwnMark, RecordDecision, RecordDecl, SourceSeen, Standing, StandingLabel,
@@ -22,9 +23,9 @@ use crate::epoch_retry::{EpochNeed, TxPlan};
 use crate::error::map_pg_error;
 use crate::lane::codec::{
     DOC_STANDING_SELECT, OpenedRecordLane, RECORD_DECISION_SELECT, RECORD_EVIDENCE_SELECT,
-    RECORD_LANE_SELECT, StoredDocOwn, StoredDocStanding, StoredRecordDecision,
-    insert_record_decision, open_doc_standing_row, open_record_decision_row,
-    open_record_evidence_row, open_record_lane_row, parse_content_hash,
+    RECORD_LANE_SELECT, StoredDocStanding, StoredRecordDecision, insert_record_decision,
+    open_doc_standing_row, open_record_decision_row, open_record_evidence_row,
+    open_record_lane_row, parse_content_hash, stored_doc_own_from_opt_value,
     sync_doc_standing_from_head, update_record_lane_affirmed_seq,
 };
 use crate::lane::rotation::move_lane_unit_to_epoch;
@@ -280,7 +281,7 @@ pub(crate) async fn evaluate_standing(
             for row in doc_rows {
                 let opened = open_document_head(&row, space_id, keys)?;
                 let meta = doc_meta_from_head(&opened)?;
-                let expected_own = StoredDocOwn::from_opt_value(opened.meta.own.as_ref())?;
+                let expected_own = stored_doc_own_from_opt_value(opened.meta.own.as_ref())?;
                 let expected_held =
                     opened.meta.held_hash.as_deref() == Some(meta.content_hash.as_str());
                 let expected_rev = parse_rev_i64(opened.mirror.rev)?;
@@ -822,7 +823,7 @@ pub(crate) fn mark_document_own_impl(
                 });
             }
 
-            if let Some(existing_own) = StoredDocOwn::from_opt_value(opened.meta.own.as_ref())?
+            if let Some(existing_own) = stored_doc_own_from_opt_value(opened.meta.own.as_ref())?
                 && existing_own.doc_hash == mark_c.doc_hash.as_str()
                 && existing_own.speaker == mark_c.speaker
                 && existing_own.by == mark_c.by
@@ -834,7 +835,7 @@ pub(crate) fn mark_document_own_impl(
 
             let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
             let rev_i64 = rev_to_i64(rev)?;
-            let stored_own = StoredDocOwn {
+            let stored_own = ArchivedOwn {
                 doc_hash: mark_c.doc_hash.as_str().to_owned(),
                 speaker: mark_c.speaker.clone(),
                 rev: rev_i64,
@@ -843,7 +844,7 @@ pub(crate) fn mark_document_own_impl(
                 assurance: mark_c.assurance.clone(),
                 trace_id: mark_c.trace_id.clone(),
             };
-            opened.meta.own = Some(stored_own.to_value()?);
+            opened.meta.own = Some(stored_own.to_json()?);
 
             let (cur_ek, cur_lk) =
                 keys_c
@@ -1092,7 +1093,7 @@ pub(crate) fn document_own_impl(
                 .iter()
                 .any(|c| c == &opened.mirror.collection)
             {
-                StoredDocOwn::from_opt_value(opened.meta.own.as_ref())?.filter(|mark| {
+                stored_doc_own_from_opt_value(opened.meta.own.as_ref())?.filter(|mark| {
                     mark.doc_hash == meta.content_hash.as_str()
                         && view_c.person.iter().any(|p| p == &mark.by)
                 })

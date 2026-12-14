@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::{Row, Transaction};
+use umbel_store::archive::ArchivedOwn;
 use umbel_store::lane::{Decision, Evidence, Extracted, MAX_TEXT_POINTERS};
 use umbel_store::{Assurance, ContentHash, MemoryFlag, Rev, StoreError};
 
@@ -25,35 +26,15 @@ use crate::space::{
     EpochKeyMap, all_epoch_lookups, parse_epoch_i64, parse_rev_i64, parse_rfc3339_ms, rev_to_i64,
 };
 
-/// Exact archive v1 shape for `documents.sealed_meta.own` and `doc_standing.sealed_attest.own`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StoredDocOwn {
-    pub(crate) doc_hash: String,
-    #[serde(default)]
-    pub(crate) speaker: Option<String>,
-    pub(crate) rev: i64,
-    pub(crate) by: String,
-    pub(crate) at: String,
-    pub(crate) assurance: Assurance,
-    #[serde(default)]
-    pub(crate) trace_id: Option<String>,
-}
-
-impl StoredDocOwn {
-    /// Parse an optional `Value` stored in `StoredDocumentMeta.own`.
-    pub(crate) fn from_opt_value(val: Option<&Value>) -> Result<Option<Self>, StoreError> {
-        match val {
-            None | Some(Value::Null) => Ok(None),
-            Some(v) => serde_json::from_value(v.clone())
-                .map(Some)
-                .map_err(|e| StoreError::Corrupt(format!("stored doc_own json: {e}"))),
-        }
-    }
-
-    /// Convert to archive v1 JSON `Value`.
-    pub(crate) fn to_value(&self) -> Result<Value, StoreError> {
-        serde_json::to_value(self).map_err(|e| StoreError::Corrupt(format!("doc_own json: {e}")))
+/// Parse an optional `Value` stored in `StoredDocumentMeta.own` into [`ArchivedOwn`].
+pub(crate) fn stored_doc_own_from_opt_value(
+    val: Option<&Value>,
+) -> Result<Option<ArchivedOwn>, StoreError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|e| StoreError::Corrupt(format!("stored doc_own json: {e}"))),
     }
 }
 
@@ -67,7 +48,7 @@ pub(crate) struct StoredDocStanding {
     pub(crate) content_hash: String,
     pub(crate) held: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) own: Option<StoredDocOwn>,
+    pub(crate) own: Option<ArchivedOwn>,
 }
 
 /// Convert a slice of [`MemoryFlag`] to sorted, deduplicated wire strings.
@@ -318,7 +299,7 @@ pub(crate) async fn sync_doc_standing_from_head(
     opened: &OpenedDocumentHead,
 ) -> Result<(), StoreError> {
     let doc_meta = doc_meta_from_head(opened)?;
-    let own = StoredDocOwn::from_opt_value(opened.meta.own.as_ref())?;
+    let own = stored_doc_own_from_opt_value(opened.meta.own.as_ref())?;
     let held = opened.meta.held_hash.as_deref() == Some(doc_meta.content_hash.as_str());
     let attest = StoredDocStanding {
         doc_id: opened.mirror.id.clone(),

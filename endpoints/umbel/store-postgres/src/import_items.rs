@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
 use umbel_store::archive::{
-    ArchiveItem, ArchivedKindDecls, ArchivedOwn, ArchivedStanding, ChangeLogCheck, base64url_decode,
+    ArchiveItem, ArchivedDecisionSeqs, ArchivedKindDecls, ArchivedOwn, ArchivedStanding,
+    ChangeLogCheck, base64url_decode,
 };
 use umbel_store::{
     AccessSet, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev, StoreError,
@@ -54,6 +55,7 @@ pub(crate) struct ItemImporter<'a> {
     seen_docs: HashMap<String, (Rev, String, Vec<String>)>,
     seen_records: HashMap<String, (Rev, String, Vec<String>)>,
     kind_decls: ArchivedKindDecls,
+    decision_seqs: ArchivedDecisionSeqs,
     kinds_with_missing_standing: HashSet<(String, String)>,
     change_log: ChangeLogCheck,
     max_graph_rev: Rev,
@@ -83,6 +85,7 @@ impl<'a> ItemImporter<'a> {
             seen_docs: HashMap::new(),
             seen_records: HashMap::new(),
             kind_decls: ArchivedKindDecls::new(),
+            decision_seqs: ArchivedDecisionSeqs::new(),
             kinds_with_missing_standing: HashSet::new(),
             change_log: ChangeLogCheck::new(),
             max_graph_rev: 0,
@@ -136,6 +139,7 @@ impl<'a> ItemImporter<'a> {
                 doc.check_carried(self.space_id)?;
 
                 let canonical_acc = canonical_access_tokens(doc.access.tokens());
+                let sealed_own = parsed_own.as_ref().map(ArchivedOwn::to_json).transpose()?;
                 let sealed = seal_document_row(
                     self.space_id,
                     self.head.current_epoch,
@@ -144,9 +148,8 @@ impl<'a> ItemImporter<'a> {
                     &doc,
                     rev,
                     held.clone(),
-                    // The archived mark as written: export reads it back, and a verified restore
-                    // compares that re-export with the archive's digest.
-                    own.clone(),
+                    // Canonical seven-member form, matching embedded and `ArchivedOwn::parse`.
+                    sealed_own,
                 )?;
                 tx.execute(
                     &format!(
@@ -179,15 +182,6 @@ impl<'a> ItemImporter<'a> {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
 
-                let standing_own = parsed_own.map(|o| crate::lane::codec::StoredDocOwn {
-                    doc_hash: o.doc_hash,
-                    speaker: o.speaker,
-                    rev: o.rev,
-                    by: o.by,
-                    at: o.at,
-                    assurance: o.assurance,
-                    trace_id: o.trace_id,
-                });
                 let is_held = held.as_deref() == Some(doc.content_hash.as_str());
                 crate::lane::codec::upsert_doc_standing(
                     tx,
@@ -204,7 +198,7 @@ impl<'a> ItemImporter<'a> {
                         collection: doc.collection.clone(),
                         content_hash: doc.content_hash.as_str().to_owned(),
                         held: is_held,
-                        own: standing_own,
+                        own: parsed_own,
                     },
                 )
                 .await?;
@@ -229,6 +223,7 @@ impl<'a> ItemImporter<'a> {
                     .transpose()?;
                 if let Some(ref parsed) = parsed_standing {
                     self.kind_decls.note(&ns, &parsed.decl)?;
+                    self.decision_seqs.note(&parsed.decisions)?;
                 }
                 let env: Envelope = serde_json::from_value(envelope)
                     .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;

@@ -9,8 +9,9 @@ use std::time::Duration;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use umbel_store::archive::{
-    ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ArchivedKindDecls, ArchivedOwn, ArchivedStanding,
-    ChangeLogCheck, MemoryArchiveState, MemoryKeyCoverage, base64url_decode,
+    ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ArchivedDecisionSeqs, ArchivedKindDecls,
+    ArchivedOwn, ArchivedStanding, ChangeLogCheck, MemoryArchiveState, MemoryKeyCoverage,
+    base64url_decode,
 };
 use umbel_store::{
     AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
@@ -245,6 +246,7 @@ pub(crate) fn import_archive_verified(
         let mut live_memory: HashSet<String> = HashSet::new();
         let mut erased_memory: HashSet<String> = HashSet::new();
         let mut kind_decls = ArchivedKindDecls::new();
+        let mut decision_seqs = ArchivedDecisionSeqs::new();
         let mut kinds_with_missing_standing: HashSet<(String, String)> = HashSet::new();
         let mut inserted_memory_records: HashSet<String> = HashSet::new();
         let mut max_created_rev: i64 = 0;
@@ -307,6 +309,7 @@ pub(crate) fn import_archive_verified(
                         envelope,
                         standing,
                         &mut kind_decls,
+                        &mut decision_seqs,
                         &mut kinds_with_missing_standing,
                     )?;
                     seen_records.insert(target, (rev, rec_hash, rec_access));
@@ -1241,6 +1244,7 @@ fn insert_record_item(
     envelope: Value,
     standing: Option<Value>,
     kind_decls: &mut ArchivedKindDecls,
+    decision_seqs: &mut ArchivedDecisionSeqs,
     kinds_with_missing_standing: &mut HashSet<(String, String)>,
 ) -> Result<(String, Vec<String>), Fail> {
     let lane = standing
@@ -1249,6 +1253,7 @@ fn insert_record_item(
         .transpose()?;
     if let Some(ref parsed) = lane {
         kind_decls.note(&ns, &parsed.decl)?;
+        decision_seqs.note(&parsed.decisions)?;
     }
     let env: Envelope = serde_json::from_value(envelope)
         .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
