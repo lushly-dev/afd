@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_postgres::Transaction;
 use umbel_store::state::{
-    DECLARED_LEVEL, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, LoginStatus, MAX_EXCLUDED,
-    PersonChainEntry, PersonDecisionFor, SeenPage,
+    Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, LoginProof, LoginSnapshot, LoginStatus,
+    PersonChainEntry, PersonDecisionFor, SeenPage, level_agrees,
 };
 use umbel_store::{Evidence, StoreError};
 
@@ -159,19 +159,6 @@ pub struct StoredLoginRecord {
     pub evidence: Option<Evidence>,
 }
 
-/// Whether a login's `level` and `evidence` agree: `verified` (or a row from before step U3, with
-/// no level) carries none, and `declared` carries valid evidence.
-pub(super) fn level_agrees(level: Option<&str>, evidence: Option<&Evidence>) -> bool {
-    match (level, evidence) {
-        (None | Some("verified"), None) => true,
-        (Some(DECLARED_LEVEL), Some(evidence)) => evidence.is_valid(),
-        _ => false,
-    }
-}
-
-/// A usable login's proof: `auth_time`, `acr`, first-page hash, level and evidence.
-pub(super) type LoginProof = (i64, String, String, Option<String>, Option<Evidence>);
-
 impl StoredLoginRecord {
     pub(super) fn status_enum(&self) -> Option<LoginStatus> {
         LoginStatus::parse(&self.status)
@@ -192,44 +179,6 @@ pub(crate) fn pair_bytes(a: &str, b: &str) -> Vec<u8> {
     out.extend_from_slice(&b_len.to_be_bytes());
     out.extend_from_slice(b.as_bytes());
     out
-}
-
-pub(super) fn same_digest(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
-            == 0
-}
-
-pub(super) fn excluded_after(
-    decision: &Decision,
-    number: u32,
-    checked_pos: &[usize],
-) -> Option<Vec<String>> {
-    let seen = decision.seen(number)?;
-    let mut kept = vec![false; seen.items.len()];
-    for &position in checked_pos {
-        let slot = kept.get_mut(position)?;
-        if *slot {
-            return None;
-        }
-        *slot = true;
-    }
-    let mut excluded: Vec<String> = decision
-        .excluded
-        .iter()
-        .filter(|id| !seen.items.contains(id))
-        .cloned()
-        .collect();
-    excluded.extend(
-        seen.items
-            .iter()
-            .zip(kept)
-            .filter(|(_, kept)| !kept)
-            .map(|(id, _)| id.clone()),
-    );
-    (excluded.len() <= MAX_EXCLUDED).then_some(excluded)
 }
 
 pub(super) async fn lock_person_op(
@@ -822,56 +771,16 @@ pub(super) fn usable_login_proof(
     browser_hash: &str,
     now_ms: i64,
 ) -> Option<LoginProof> {
-    let (Some(auth_time_ms), Some(acr), Some(preview_hash)) = (
-        login.auth_time_ms,
-        login.acr.as_ref(),
-        login.preview_hash.as_ref(),
-    ) else {
-        return None;
+    let snapshot = LoginSnapshot {
+        decision: &login.decision,
+        browser_hash: &login.browser_hash,
+        expires_ms: login.expires_ms,
+        status: login.status_enum(),
+        auth_time_ms: login.auth_time_ms,
+        acr: login.acr.as_deref(),
+        preview_hash: login.preview_hash.as_deref(),
+        level: login.level.as_deref(),
+        evidence: login.evidence.as_ref(),
     };
-    let usable = !decision.is_empty()
-        && login.decision == decision
-        && same_digest(&login.browser_hash, browser_hash)
-        && now_ms < login.expires_ms
-        && login.status_enum() == Some(LoginStatus::Verified)
-        && level_agrees(login.level.as_deref(), login.evidence.as_ref());
-    usable.then(|| {
-        (
-            auth_time_ms,
-            acr.clone(),
-            preview_hash.clone(),
-            login.level.clone(),
-            login.evidence.clone(),
-        )
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn evidence(rule: &str) -> Evidence {
-        Evidence {
-            rule: rule.to_owned(),
-            acr_claim: "acrs".to_owned(),
-            amr: vec!["fido".to_owned()],
-        }
-    }
-
-    #[test]
-    fn level_and_evidence_agree_only_as_the_embedded_store_reads_them() {
-        let valid = evidence("entra-passkey");
-        let empty = evidence("");
-        // A row from before step U3, a verified row and a declared row with valid evidence.
-        assert!(level_agrees(None, None));
-        assert!(level_agrees(Some("verified"), None));
-        assert!(level_agrees(Some(DECLARED_LEVEL), Some(&valid)));
-        // Evidence without a declared level, a declared level without valid evidence, and
-        // an unknown level are refused.
-        assert!(!level_agrees(None, Some(&valid)));
-        assert!(!level_agrees(Some("verified"), Some(&valid)));
-        assert!(!level_agrees(Some(DECLARED_LEVEL), None));
-        assert!(!level_agrees(Some(DECLARED_LEVEL), Some(&empty)));
-        assert!(!level_agrees(Some("trusted"), None));
-    }
+    LoginProof::from_snapshot(snapshot, decision, browser_hash, now_ms)
 }

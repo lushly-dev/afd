@@ -18,13 +18,40 @@ pub const MAX_EXCLUDED: usize = 2000;
 pub const MAX_LIVE_LIST_LOGINS: i64 = 64;
 /// How long a login lives before its browser returns from the provider.
 pub const LOGIN_START_TTL_MS: i64 = 600_000;
+/// Maximum lifetime of a decision after it began, however often its pages render (24h).
+pub const MAX_DECISION_LIFE_MS: i64 = 86_400_000;
 
 /// The local person-page namespace (`local`).
 pub const LOCAL_NAMESPACE: &str = "local";
 /// Assurance level recorded for local person-page decisions (`local`).
 pub const LOCAL_LEVEL: &str = "local";
+/// Assurance level recorded for hosted person-page decisions proven by verified OIDC claims
+/// (`verified`).
+pub const VERIFIED_LEVEL: &str = "verified";
 /// Assurance level recorded for hosted person-page decisions proven by a declared rule (`declared`).
 pub const DECLARED_LEVEL: &str = "declared";
+
+/// Constant-time comparison of two equal-length digest strings.
+#[must_use]
+pub fn same_digest(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
+            == 0
+}
+
+/// Whether a decision or login's assurance `level` and `evidence` agree: no level (a row from
+/// before schema version 4) or `"verified"` carries no evidence, and `"declared"` carries valid
+/// evidence.
+#[must_use]
+pub fn level_agrees(level: Option<&str>, evidence: Option<&crate::Evidence>) -> bool {
+    match (level, evidence) {
+        (None | Some(VERIFIED_LEVEL), None) => true,
+        (Some(DECLARED_LEVEL), Some(evidence)) => evidence.is_valid(),
+        _ => false,
+    }
+}
 
 /// Actor summary bound to a person decision (`for.actor`, matching `person-decision.v2.json` and
 /// AFD's actor without `label`).
@@ -231,8 +258,175 @@ impl Decision {
         if self.is_local() {
             LOCAL_LEVEL
         } else {
-            self.level.as_deref().unwrap_or("verified")
+            self.level.as_deref().unwrap_or(VERIFIED_LEVEL)
         }
+    }
+
+    /// Apply a rendered preview page to this decision in memory and report what the store must
+    /// persist.
+    ///
+    /// - [`RenderTransition::Recorded`]: `pages`, `pages_total`, and `expires_ms` were updated;
+    ///   persist the decision and extend any matching login's `expires_ms` to at least
+    ///   `self.expires_ms`.
+    /// - [`RenderTransition::Changed`]: `pages_total`, `pages`, and `excluded` were cleared;
+    ///   persist the cleared state before returning [`RenderedPage::Changed`].
+    /// - [`RenderTransition::Duplicate`] and [`RenderTransition::Gone`]: `self` is unchanged; do
+    ///   not write.
+    #[must_use]
+    pub fn apply_render(&mut self, render: &RenderPage, now_ms: i64) -> RenderTransition {
+        if self.status != DecisionStatus::Pending || !self.live(now_ms) {
+            return RenderTransition::Gone;
+        }
+        let changed = self.pages_total.is_some_and(|total| total != render.pages)
+            || self
+                .seen(render.page)
+                .is_some_and(|seen| !same_digest(&seen.hash, &render.hash));
+        if changed {
+            self.pages_total = None;
+            self.pages.clear();
+            self.excluded.clear();
+            return RenderTransition::Changed;
+        }
+        let elsewhere = self
+            .pages
+            .iter()
+            .filter(|seen| seen.page != render.page)
+            .any(|seen| seen.items.iter().any(|id| render.items.contains(id)));
+        if elsewhere {
+            return RenderTransition::Duplicate;
+        }
+        self.pages.retain(|seen| seen.page != render.page);
+        self.pages.push(SeenPage {
+            page: render.page,
+            hash: render.hash.clone(),
+            items: render.items.clone(),
+        });
+        self.pages.sort_by_key(|seen| seen.page);
+        self.pages_total = Some(render.pages);
+        let cap = self.created_ms.saturating_add(MAX_DECISION_LIFE_MS);
+        self.expires_ms = self
+            .expires_ms
+            .max(now_ms.saturating_add(render.ttl_ms).min(cap));
+        RenderTransition::Recorded
+    }
+
+    /// Apply a hosted (`proof.is_some()`) or local (`proof.is_none()`) page action to this
+    /// decision in memory and report what the store must persist.
+    ///
+    /// - [`DecisionTransition::Moved`]: only `excluded` changed; persist `excluded` without
+    ///   spending any login.
+    /// - [`DecisionTransition::Recorded`]: `status`, `decided_ms`, `auth_time_ms`, `acr`,
+    ///   `level`, `evidence`, `preview_hash`, and `excluded` were updated; persist the decision
+    ///   and atomically spend any hosted login (`Verified` -> `Used`).
+    /// - [`DecisionTransition::Changed`], [`DecisionTransition::Refused`], and
+    ///   [`DecisionTransition::Stale`]: `self` is unchanged; do not write.
+    #[must_use]
+    pub fn apply_choice(
+        &mut self,
+        proof: Option<&LoginProof>,
+        choice: &PageChoice,
+        now_ms: i64,
+    ) -> DecisionTransition {
+        if self.status != DecisionStatus::Pending || !self.live(now_ms) {
+            return DecisionTransition::Refused;
+        }
+        if self.is_local() != proof.is_none() {
+            return DecisionTransition::Refused;
+        }
+        let total = self.pages_total.unwrap_or(0);
+        let current = self
+            .seen(choice.page)
+            .is_some_and(|seen| same_digest(&seen.hash, &choice.hash));
+        if choice.action != PageAction::Decline && !current {
+            return DecisionTransition::Changed;
+        }
+        let (status, excluded, preview_hash) = match choice.action {
+            PageAction::Next | PageAction::Previous => {
+                let target = if choice.action == PageAction::Next {
+                    choice.page.checked_add(1)
+                } else {
+                    choice.page.checked_sub(1)
+                };
+                let Some(target) = target.filter(|t| (1..=total).contains(t)) else {
+                    return DecisionTransition::Changed;
+                };
+                let Some(excluded) = self.excluded_after(choice.page, &choice.checked) else {
+                    return DecisionTransition::Changed;
+                };
+                self.excluded = excluded;
+                return DecisionTransition::Moved(target);
+            }
+            PageAction::Approve => {
+                if let Some(proof) = proof
+                    && now_ms.saturating_sub(proof.auth_time_ms) > choice.max_age_ms
+                {
+                    return DecisionTransition::Stale;
+                }
+                if !self.every_page_seen() {
+                    return DecisionTransition::Changed;
+                }
+                let Some(excluded) = self.excluded_after(choice.page, &choice.checked) else {
+                    return DecisionTransition::Changed;
+                };
+                let Some(seen) = self.seen(choice.page) else {
+                    return DecisionTransition::Changed;
+                };
+                (DecisionStatus::Approved, excluded, seen.hash.clone())
+            }
+            PageAction::Decline => {
+                let first = proof.map_or_else(|| choice.hash.clone(), |p| p.preview_hash.clone());
+                let hash = self
+                    .seen(choice.page)
+                    .map_or(first, |seen| seen.hash.clone());
+                (DecisionStatus::Declined, self.excluded.clone(), hash)
+            }
+        };
+
+        self.status = status;
+        self.decided_ms = Some(now_ms);
+        match proof {
+            Some(proof) => {
+                self.auth_time_ms = Some(proof.auth_time_ms);
+                self.acr = Some(proof.acr.clone());
+                self.level = Some(proof.level.clone());
+                self.evidence = proof.evidence.clone();
+            }
+            None => {
+                self.auth_time_ms = None;
+                self.acr = None;
+                self.level = None;
+                self.evidence = None;
+            }
+        }
+        self.preview_hash = Some(preview_hash);
+        self.excluded = excluded;
+        DecisionTransition::Recorded
+    }
+
+    fn excluded_after(&self, number: u32, checked_pos: &[usize]) -> Option<Vec<String>> {
+        let seen = self.seen(number)?;
+        let mut kept = vec![false; seen.items.len()];
+        for &position in checked_pos {
+            let slot = kept.get_mut(position)?;
+            if *slot {
+                return None;
+            }
+            *slot = true;
+        }
+        let mut excluded: Vec<String> = self
+            .excluded
+            .iter()
+            .filter(|id| !seen.items.contains(id))
+            .cloned()
+            .collect();
+        excluded.extend(
+            seen.items
+                .iter()
+                .zip(kept)
+                .filter(|(_, kept)| !kept)
+                .map(|(id, _)| id.clone()),
+        );
+        (excluded.len() <= MAX_EXCLUDED).then_some(excluded)
     }
 }
 
@@ -358,6 +552,121 @@ pub struct VerifiedLogin {
     pub preview_hash: String,
     /// Whether the first page rendered cleanly.
     pub preview_ok: bool,
+}
+
+impl VerifiedLogin {
+    /// Whether `level` and `evidence` agree (`"verified"` with no evidence, or `"declared"` with
+    /// valid evidence).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        level_agrees(Some(self.level.as_str()), self.evidence.as_ref())
+    }
+}
+
+/// Borrowed view of a stored login row checked by [`LoginProof::from_snapshot`].
+#[derive(Clone, Copy, Debug)]
+pub struct LoginSnapshot<'a> {
+    /// Decision id bound to the login (`""` for list logins).
+    pub decision: &'a str,
+    /// Stored SHA-256 hex of the browser cookie.
+    pub browser_hash: &'a str,
+    /// Expiry timestamp (epoch ms).
+    pub expires_ms: i64,
+    /// Parsed login status, or `None` if the stored status string was unknown.
+    pub status: Option<LoginStatus>,
+    /// Provider `auth_time` (epoch ms), once verified.
+    pub auth_time_ms: Option<i64>,
+    /// Provider `acr`, once verified.
+    pub acr: Option<&'a str>,
+    /// First-page preview hash, once verified.
+    pub preview_hash: Option<&'a str>,
+    /// Recorded assurance level, or `None` on pre-U3 rows (treated as `"verified"`).
+    pub level: Option<&'a str>,
+    /// Recorded declared-assurance evidence.
+    pub evidence: Option<&'a crate::Evidence>,
+}
+
+/// Verified login proof accepted for deciding a hosted person decision.
+///
+/// Fields are private so [`LoginProof::from_snapshot`] is the sole constructor outside this module,
+/// guaranteeing that any proof passed to [`Decision::apply_choice`] already satisfies
+/// [`level_agrees`] and carries a normalized `level`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginProof {
+    auth_time_ms: i64,
+    acr: String,
+    preview_hash: String,
+    level: String,
+    evidence: Option<crate::Evidence>,
+}
+
+impl LoginProof {
+    /// Check whether `login` is a live, verified login for `decision` in `browser_hash` at
+    /// `now_ms`, and return its normalized proof if so.
+    ///
+    /// A row with no recorded `level` (from before schema version 4) normalizes to `"verified"`
+    /// when it carries no evidence.
+    #[must_use]
+    pub fn from_snapshot(
+        login: LoginSnapshot<'_>,
+        decision: &str,
+        browser_hash: &str,
+        now_ms: i64,
+    ) -> Option<Self> {
+        let (Some(auth_time_ms), Some(acr), Some(preview_hash)) =
+            (login.auth_time_ms, login.acr, login.preview_hash)
+        else {
+            return None;
+        };
+        let usable = !decision.is_empty()
+            && login.decision == decision
+            && same_digest(login.browser_hash, browser_hash)
+            && now_ms < login.expires_ms
+            && login.status == Some(LoginStatus::Verified)
+            && level_agrees(login.level, login.evidence);
+        usable.then(|| Self {
+            auth_time_ms,
+            acr: acr.to_owned(),
+            preview_hash: preview_hash.to_owned(),
+            level: login.level.unwrap_or(VERIFIED_LEVEL).to_owned(),
+            evidence: login.evidence.cloned(),
+        })
+    }
+}
+
+/// Pure state transition produced by [`Decision::apply_render`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderTransition {
+    /// Decision was updated with the rendered page and extended expiry; persist it and extend the
+    /// matching login's expiry to at least `decision.expires_ms`.
+    Recorded,
+    /// Page count or previously rendered hash changed; `decision`'s pages and exclusions were
+    /// cleared and must be persisted before returning [`RenderedPage::Changed`].
+    Changed,
+    /// An item id on this page already appears on another rendered page; nothing changed.
+    Duplicate,
+    /// Decision is no longer pending and live at `now_ms`; nothing changed.
+    Gone,
+}
+
+/// Pure state transition produced by [`Decision::apply_choice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionTransition {
+    /// Decision moved to `Approved` or `Declined` and its fields were updated in place; persist
+    /// the decision and atomically spend any hosted login (`Verified` -> `Used`).
+    Recorded,
+    /// Moved to another page number and `decision.excluded` was updated in place; persist
+    /// `decision.excluded` without spending any login.
+    Moved(u32),
+    /// Posted page no longer matches rendered state, target page is out of range, checked indices
+    /// are invalid, or not all pages were seen; `decision` is unchanged.
+    Changed,
+    /// Decision is not pending/live or local/hosted mode mismatches `proof`; `decision` is
+    /// unchanged.
+    Refused,
+    /// Hosted `Approve` exceeded `choice.max_age_ms` since `proof.auth_time_ms`; `decision` is
+    /// unchanged.
+    Stale,
 }
 
 /// A rendered preview page to record against a decision.
@@ -610,5 +919,453 @@ mod tests {
             serde_json::from_value(chain_json.clone()).expect("parse chain");
         assert_eq!(chain.kind, ActorKind::Service);
         assert_eq!(serde_json::to_value(&chain).unwrap(), chain_json);
+    }
+
+    fn evidence(rule: &str) -> crate::Evidence {
+        crate::Evidence {
+            rule: rule.to_owned(),
+            acr_claim: "acrs".to_owned(),
+            amr: vec!["fido".to_owned()],
+        }
+    }
+
+    fn sample_decision(local: bool) -> Decision {
+        Decision {
+            id: "dec-1".to_owned(),
+            for_: PersonDecisionFor {
+                actor: PersonActorRef {
+                    kind: if local {
+                        ActorKind::Human
+                    } else {
+                        ActorKind::Agent
+                    },
+                    id: (!local).then(|| "corp/bot".to_owned()),
+                    on_behalf_of: (!local).then(|| "corp/ada".to_owned()),
+                },
+                client_id: (!local).then(|| "cli-1".to_owned()),
+                issuer: (!local).then(|| "okta".to_owned()),
+                namespace: if local {
+                    LOCAL_NAMESPACE.to_owned()
+                } else {
+                    "corp".to_owned()
+                },
+                subject: "ada".to_owned(),
+            },
+            command: "doc-delete".to_owned(),
+            input_digest: "sha256:in".to_owned(),
+            properties: Map::new(),
+            spaces: vec!["main".to_owned()],
+            chain: Vec::new(),
+            trace_id: Some("tr-1".to_owned()),
+            created_ms: 1_000,
+            expires_ms: 601_000,
+            status: DecisionStatus::Pending,
+            decided_ms: None,
+            auth_time_ms: None,
+            acr: None,
+            level: None,
+            evidence: None,
+            preview_hash: None,
+            pages_total: None,
+            pages: Vec::new(),
+            excluded: Vec::new(),
+            binding: None,
+        }
+    }
+
+    fn sample_proof(auth_time_ms: i64, level: &str, ev: Option<crate::Evidence>) -> LoginProof {
+        LoginProof {
+            auth_time_ms,
+            acr: "mfa".to_owned(),
+            preview_hash: "sha256:login-first".to_owned(),
+            level: level.to_owned(),
+            evidence: ev,
+        }
+    }
+
+    #[test]
+    fn same_digest_and_level_agrees_hold_their_invariants() {
+        assert!(same_digest("", ""));
+        assert!(same_digest("sha256:abc", "sha256:abc"));
+        assert!(!same_digest("sha256:abc", "sha256:abd"));
+        assert!(!same_digest("sha256:abc", "sha256:ab"));
+
+        let valid = evidence("entra-passkey");
+        let empty = evidence("");
+        assert!(level_agrees(None, None));
+        assert!(level_agrees(Some(VERIFIED_LEVEL), None));
+        assert!(level_agrees(Some(DECLARED_LEVEL), Some(&valid)));
+        assert!(!level_agrees(None, Some(&valid)));
+        assert!(!level_agrees(Some(VERIFIED_LEVEL), Some(&valid)));
+        assert!(!level_agrees(Some(DECLARED_LEVEL), None));
+        assert!(!level_agrees(Some(DECLARED_LEVEL), Some(&empty)));
+        assert!(!level_agrees(Some("trusted"), None));
+        assert!(!level_agrees(Some(""), None));
+
+        let v_ok = VerifiedLogin {
+            auth_time_ms: 1_000,
+            acr: "mfa".to_owned(),
+            level: VERIFIED_LEVEL.to_owned(),
+            evidence: None,
+            preview_hash: "sha256:h".to_owned(),
+            preview_ok: true,
+        };
+        assert!(v_ok.is_valid());
+        let v_bad = VerifiedLogin {
+            level: DECLARED_LEVEL.to_owned(),
+            ..v_ok
+        };
+        assert!(!v_bad.is_valid());
+    }
+
+    #[test]
+    fn login_proof_checks_binding_expiry_status_and_normalizes_legacy_level() {
+        let ev = evidence("entra-passkey");
+        let base = LoginSnapshot {
+            decision: "dec-1",
+            browser_hash: "br-1",
+            expires_ms: 5_000,
+            status: Some(LoginStatus::Verified),
+            auth_time_ms: Some(1_100),
+            acr: Some("mfa"),
+            preview_hash: Some("sha256:p1"),
+            level: None,
+            evidence: None,
+        };
+
+        // Pre-U3 row (`level: None`, `evidence: None`) normalizes to `verified`.
+        let legacy = LoginProof::from_snapshot(base, "dec-1", "br-1", 4_999).expect("usable");
+        assert_eq!(legacy.level, VERIFIED_LEVEL);
+        assert_eq!(legacy.evidence, None);
+
+        // Declared row carries its evidence.
+        let declared = LoginProof::from_snapshot(
+            LoginSnapshot {
+                level: Some(DECLARED_LEVEL),
+                evidence: Some(&ev),
+                ..base
+            },
+            "dec-1",
+            "br-1",
+            4_999,
+        )
+        .expect("declared usable");
+        assert_eq!(declared.level, DECLARED_LEVEL);
+        assert_eq!(declared.evidence, Some(ev.clone()));
+
+        // Refusals: empty decision, wrong decision, wrong browser, expired, wrong status,
+        // missing claim, and level/evidence disagreement.
+        assert!(LoginProof::from_snapshot(base, "", "br-1", 2_000).is_none());
+        assert!(LoginProof::from_snapshot(base, "dec-2", "br-1", 2_000).is_none());
+        assert!(LoginProof::from_snapshot(base, "dec-1", "br-2", 2_000).is_none());
+        assert!(LoginProof::from_snapshot(base, "dec-1", "br-1", 5_000).is_none());
+        assert!(
+            LoginProof::from_snapshot(
+                LoginSnapshot {
+                    status: Some(LoginStatus::Used),
+                    ..base
+                },
+                "dec-1",
+                "br-1",
+                2_000,
+            )
+            .is_none()
+        );
+        assert!(
+            LoginProof::from_snapshot(
+                LoginSnapshot {
+                    preview_hash: None,
+                    ..base
+                },
+                "dec-1",
+                "br-1",
+                2_000,
+            )
+            .is_none()
+        );
+        assert!(
+            LoginProof::from_snapshot(
+                LoginSnapshot {
+                    level: Some(VERIFIED_LEVEL),
+                    evidence: Some(&ev),
+                    ..base
+                },
+                "dec-1",
+                "br-1",
+                2_000,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn apply_render_handles_sort_cap_duplicate_and_change_clearing() {
+        let mut d = sample_decision(false);
+        let mk = |page, pages, hash: &str, items: &[&str], ttl_ms| RenderPage {
+            decision: "dec-1".to_owned(),
+            login: "log-1".to_owned(),
+            page,
+            pages,
+            hash: hash.to_owned(),
+            items: items.iter().map(|s| (*s).to_owned()).collect(),
+            ttl_ms,
+        };
+
+        // Expired -> Gone.
+        assert_eq!(
+            d.apply_render(&mk(1, 2, "sha256:p1", &["a"], 600_000), 601_000),
+            RenderTransition::Gone
+        );
+
+        // Render page 2 then page 1 -> sorted and expires extended (never shrunk, capped at 24h).
+        assert_eq!(
+            d.apply_render(&mk(2, 2, "sha256:p2", &["c"], 600_000), 100_000),
+            RenderTransition::Recorded
+        );
+        assert_eq!(d.expires_ms, 700_000);
+        assert_eq!(
+            d.apply_render(&mk(1, 2, "sha256:p1", &["a", "b"], 1_000), 100_001),
+            RenderTransition::Recorded
+        );
+        assert_eq!(d.expires_ms, 700_000);
+        assert_eq!(
+            d.pages.iter().map(|p| p.page).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
+        // Duplicate item across pages -> Duplicate, leaves decision intact.
+        let before = d.pages.clone();
+        assert_eq!(
+            d.apply_render(&mk(1, 2, "sha256:p1", &["a", "c"], 600_000), 100_002),
+            RenderTransition::Duplicate
+        );
+        assert_eq!(d.pages, before);
+
+        // Hash drift clears pages, pages_total, and excluded without extending expiry.
+        d.excluded = vec!["b".to_owned()];
+        assert_eq!(
+            d.apply_render(&mk(1, 2, "sha256:p1-new", &["a"], 600_000), 200_000),
+            RenderTransition::Changed
+        );
+        assert_eq!(d.pages_total, None);
+        assert!(d.pages.is_empty());
+        assert!(d.excluded.is_empty());
+        assert_eq!(d.expires_ms, 700_000);
+
+        // Expiry cap at `created_ms + MAX_DECISION_LIFE_MS`.
+        assert_eq!(
+            d.apply_render(
+                &mk(1, 1, "sha256:cap", &["a"], MAX_DECISION_LIFE_MS),
+                200_001
+            ),
+            RenderTransition::Recorded
+        );
+        assert_eq!(d.expires_ms, 1_000 + MAX_DECISION_LIFE_MS);
+    }
+
+    #[test]
+    fn apply_choice_enforces_mode_guard_order_navigation_and_decline() {
+        let mut d = sample_decision(false);
+        let proof = sample_proof(1_100, VERIFIED_LEVEL, None);
+        let render = |d: &mut Decision, page, pages, hash: &str, items: &[&str]| {
+            assert_eq!(
+                d.apply_render(
+                    &RenderPage {
+                        decision: d.id.clone(),
+                        login: "log-1".to_owned(),
+                        page,
+                        pages,
+                        hash: hash.to_owned(),
+                        items: items.iter().map(|s| (*s).to_owned()).collect(),
+                        ttl_ms: 600_000,
+                    },
+                    1_200,
+                ),
+                RenderTransition::Recorded
+            );
+        };
+        render(&mut d, 1, 2, "sha256:p1", &["a", "b"]);
+
+        // Hosted decision refused without proof.
+        assert_eq!(
+            d.apply_choice(
+                None,
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Decline,
+                    checked: Vec::new(),
+                    hash: "sha256:p1".to_owned(),
+                    max_age_ms: 600_000,
+                },
+                1_300,
+            ),
+            DecisionTransition::Refused
+        );
+
+        // `!current` beats `Stale`; `Stale` beats `!every_page_seen`.
+        assert_eq!(
+            d.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Approve,
+                    checked: vec![0],
+                    hash: "sha256:wrong".to_owned(),
+                    max_age_ms: 1,
+                },
+                2_000,
+            ),
+            DecisionTransition::Changed
+        );
+        assert_eq!(
+            d.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Approve,
+                    checked: vec![0],
+                    hash: "sha256:p1".to_owned(),
+                    max_age_ms: 899,
+                },
+                2_000,
+            ),
+            DecisionTransition::Stale
+        );
+        assert_eq!(
+            d.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Approve,
+                    checked: vec![0],
+                    hash: "sha256:p1".to_owned(),
+                    max_age_ms: 900,
+                },
+                2_000,
+            ),
+            DecisionTransition::Changed
+        );
+
+        // Next moves 1 -> 2 and records excluded item "b".
+        assert_eq!(
+            d.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Next,
+                    checked: vec![0],
+                    hash: "sha256:p1".to_owned(),
+                    max_age_ms: 600_000,
+                },
+                2_000,
+            ),
+            DecisionTransition::Moved(2)
+        );
+        assert_eq!(d.excluded, vec!["b"]);
+
+        // Render page 2 and approve at exact max_age_ms boundary.
+        render(&mut d, 2, 2, "sha256:p2", &["c"]);
+        assert_eq!(
+            d.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 2,
+                    action: PageAction::Approve,
+                    checked: vec![0],
+                    hash: "sha256:p2".to_owned(),
+                    max_age_ms: 900,
+                },
+                2_000,
+            ),
+            DecisionTransition::Recorded
+        );
+        assert_eq!(d.status, DecisionStatus::Approved);
+        assert_eq!(d.decided_ms, Some(2_000));
+        assert_eq!(d.preview_hash.as_deref(), Some("sha256:p2"));
+        assert_eq!(d.excluded, vec!["b"]);
+        assert_eq!(d.level.as_deref(), Some(VERIFIED_LEVEL));
+
+        // Already-decided hosted decision refuses a second choice even with a valid proof.
+        assert_eq!(
+            d.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 2,
+                    action: PageAction::Decline,
+                    checked: Vec::new(),
+                    hash: "sha256:p2".to_owned(),
+                    max_age_ms: 900,
+                },
+                2_001,
+            ),
+            DecisionTransition::Refused
+        );
+        assert_eq!(d.status, DecisionStatus::Approved);
+
+        // Local decision refuses proof, refuses at exact expiry boundary, declines once, and
+        // refuses any subsequent choice after being decided.
+        let mut local = sample_decision(true);
+        assert_eq!(
+            local.apply_choice(
+                Some(&proof),
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Decline,
+                    checked: Vec::new(),
+                    hash: "sha256:local".to_owned(),
+                    max_age_ms: 0,
+                },
+                2_000,
+            ),
+            DecisionTransition::Refused
+        );
+        assert_eq!(
+            local.apply_choice(
+                None,
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Decline,
+                    checked: Vec::new(),
+                    hash: "sha256:local".to_owned(),
+                    max_age_ms: 0,
+                },
+                local.expires_ms,
+            ),
+            DecisionTransition::Refused
+        );
+        assert_eq!(local.status, DecisionStatus::Pending);
+        assert_eq!(
+            local.apply_choice(
+                None,
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Decline,
+                    checked: Vec::new(),
+                    hash: "sha256:local".to_owned(),
+                    max_age_ms: 0,
+                },
+                2_000,
+            ),
+            DecisionTransition::Recorded
+        );
+        assert_eq!(local.status, DecisionStatus::Declined);
+        assert_eq!(local.preview_hash.as_deref(), Some("sha256:local"));
+        assert_eq!(local.level, None);
+        assert_eq!(local.level(), LOCAL_LEVEL);
+        assert_eq!(
+            local.apply_choice(
+                None,
+                &PageChoice {
+                    page: 1,
+                    action: PageAction::Approve,
+                    checked: Vec::new(),
+                    hash: "sha256:local".to_owned(),
+                    max_age_ms: 0,
+                },
+                2_001,
+            ),
+            DecisionTransition::Refused
+        );
+        assert_eq!(local.status, DecisionStatus::Declined);
     }
 }

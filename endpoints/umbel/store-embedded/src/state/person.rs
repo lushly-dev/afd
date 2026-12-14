@@ -7,31 +7,28 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use umbel_store::state::{
-    DECLARED_LEVEL, DecidedPage, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, Login, LoginStart,
-    LoginStatus, MAX_EXCLUDED, MAX_LIVE_LIST_LOGINS, MAX_LOGINS_PER_DECISION, NewDecision,
-    NewListLogin, NewLogin, PageAction, PageChoice, PersonActorRef, PersonDecisionFor, PersonStore,
-    RenderPage, RenderedPage, SeenPage, StateError, StateResult, VerifiedLogin,
+    DecidedPage, Decision, DecisionStatus, DecisionTransition, KEEP_AFTER_EXPIRY_MS, Login,
+    LoginProof, LoginSnapshot, LoginStart, LoginStatus, MAX_LIVE_LIST_LOGINS,
+    MAX_LOGINS_PER_DECISION, NewDecision, NewListLogin, NewLogin, PageChoice, PersonActorRef,
+    PersonDecisionFor, PersonStore, RenderPage, RenderTransition, RenderedPage, StateError,
+    StateResult, VerifiedLogin, level_agrees, same_digest,
 };
 use umbel_store::{ActorKind, Evidence};
 
 use crate::files::{ensure_dir_private, ensure_file_private};
 
 use super::{
-    check_blocking, copy_before_migration_sql, map_sql_state, open_patiently, same_digest,
-    state_failed,
+    check_blocking, copy_before_migration_sql, map_sql_state, open_patiently, state_failed,
 };
 
 /// Store name in errors and logs.
 const STORE: &str = "person";
 const SCHEMA_VERSION: i64 = 4;
 const PURGE_BATCH: i64 = 64;
-/// Maximum lifetime of a decision after it began, however often its pages render (24h).
-const MAX_DECISION_LIFE_MS: i64 = 86_400_000;
 
 const DECISION_COLUMNS: &str = "id, for_json, command, input_digest, properties, spaces, chain, trace_id, created_ms, expires_ms, status, decided_ms, auth_time_ms, acr, preview_hash, pages_total, pages, excluded, binding, level, evidence";
 
 type RawDecision = (Decision, String, String, String, String, Option<String>);
-type Proof = (i64, String, String, String, Option<Evidence>);
 
 /// SQLite-backed shared person-decision and login store, opened lazily on first use.
 pub struct SqlitePerson {
@@ -494,70 +491,24 @@ impl SqlitePerson {
                 }
                 None => None,
             };
-            let Some(row) = read_decision(&tx, decision)? else {
+            let Some(mut row) = read_decision(&tx, decision)? else {
                 return Ok(DecidedPage::Refused);
             };
-            if row.status != DecisionStatus::Pending || !row.live(now_ms) {
-                return Ok(DecidedPage::Refused);
-            }
-            if row.is_local() != proof.is_none() {
-                return Ok(DecidedPage::Refused);
-            }
-            let total = row.pages_total.unwrap_or(0);
-            let current = row
-                .seen(choice.page)
-                .is_some_and(|seen| same_digest(&seen.hash, &choice.hash));
-            if choice.action != PageAction::Decline && !current {
-                return Ok(DecidedPage::Changed);
-            }
-            let (status, excluded, preview_hash) = match choice.action {
-                PageAction::Next | PageAction::Previous => {
-                    let target = if choice.action == PageAction::Next {
-                        choice.page.checked_add(1)
-                    } else {
-                        choice.page.checked_sub(1)
-                    };
-                    let Some(target) = target.filter(|t| (1..=total).contains(t)) else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    let Some(excluded) = excluded_after(&row, choice.page, &choice.checked) else {
-                        return Ok(DecidedPage::Changed);
-                    };
+            match row.apply_choice(proof.as_ref(), choice, now_ms) {
+                DecisionTransition::Refused => return Ok(DecidedPage::Refused),
+                DecisionTransition::Changed => return Ok(DecidedPage::Changed),
+                DecisionTransition::Stale => return Ok(DecidedPage::Stale),
+                DecisionTransition::Moved(target) => {
                     tx.execute(
                         "UPDATE decisions SET excluded = ?2 WHERE id = ?1",
-                        params![decision, json_text(&excluded)?],
+                        params![decision, json_text(&row.excluded)?],
                     )
                     .map_err(|e| map_sql_state(STORE, &e))?;
                     tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
                     return Ok(DecidedPage::Moved(target));
                 }
-                PageAction::Approve => {
-                    if let Some((auth_time_ms, _, _, _, _)) = &proof
-                        && now_ms.saturating_sub(*auth_time_ms) > choice.max_age_ms
-                    {
-                        return Ok(DecidedPage::Stale);
-                    }
-                    if !row.every_page_seen() {
-                        return Ok(DecidedPage::Changed);
-                    }
-                    let Some(excluded) = excluded_after(&row, choice.page, &choice.checked) else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    let Some(seen) = row.seen(choice.page) else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    (DecisionStatus::Approved, excluded, seen.hash.clone())
-                }
-                PageAction::Decline => {
-                    let first = proof
-                        .as_ref()
-                        .map_or_else(|| choice.hash.clone(), |(_, _, first, _, _)| first.clone());
-                    let hash = row
-                        .seen(choice.page)
-                        .map_or(first, |seen| seen.hash.clone());
-                    (DecisionStatus::Declined, row.excluded.clone(), hash)
-                }
-            };
+                DecisionTransition::Recorded => {}
+            }
             let spent = match login {
                 Some((login_id, _)) => tx
                     .execute(
@@ -567,15 +518,7 @@ impl SqlitePerson {
                     .map_err(|e| map_sql_state(STORE, &e))?,
                 None => 1,
             };
-            let (auth_time_ms, acr, level, evidence) = match &proof {
-                Some((auth_time_ms, acr, _, level, evidence)) => (
-                    Some(*auth_time_ms),
-                    Some(acr.clone()),
-                    Some(level.clone()),
-                    evidence.as_ref().map(json_text).transpose()?,
-                ),
-                None => (None, None, None, None),
-            };
+            let evidence = row.evidence.as_ref().map(json_text).transpose()?;
             let recorded = tx
                 .execute(
                     "UPDATE decisions SET status = ?2, decided_ms = ?3, auth_time_ms = ?4, acr = ?5,
@@ -583,13 +526,13 @@ impl SqlitePerson {
                      WHERE id = ?1 AND status = 'pending' AND expires_ms > ?3",
                     params![
                         decision,
-                        status.as_str(),
+                        row.status.as_str(),
                         now_ms,
-                        auth_time_ms,
-                        acr,
-                        preview_hash,
-                        json_text(&excluded)?,
-                        level,
+                        row.auth_time_ms,
+                        row.acr,
+                        row.preview_hash,
+                        json_text(&row.excluded)?,
+                        row.level,
                         evidence,
                     ],
                 )
@@ -597,9 +540,8 @@ impl SqlitePerson {
             if spent != 1 || recorded != 1 {
                 return Ok(DecidedPage::Refused);
             }
-            let decided = read_decision(&tx, decision)?;
             tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
-            Ok(decided.map_or(DecidedPage::Refused, |d| DecidedPage::Recorded(Box::new(d))))
+            Ok(DecidedPage::Recorded(Box::new(row)))
         })
     }
 }
@@ -719,12 +661,7 @@ fn checked(found: Option<RawDecision>) -> StateResult<Option<Decision>> {
         ),
         None => None,
     };
-    let level_ok = match (decision.level.as_deref(), decision.evidence.as_ref()) {
-        (None | Some("verified"), None) => true,
-        (Some(DECLARED_LEVEL), Some(ev)) => ev.is_valid(),
-        _ => false,
-    };
-    if !level_ok {
+    if !level_agrees(decision.level.as_deref(), decision.evidence.as_ref()) {
         return Err(StateError::Corrupt {
             store: STORE,
             message: "a person decision's level and evidence disagree".to_owned(),
@@ -865,12 +802,7 @@ fn exported_evidence(
         ),
         None => None,
     };
-    let agrees = match (level, evidence.as_ref()) {
-        (None | Some("verified"), None) => true,
-        (Some(DECLARED_LEVEL), Some(evidence)) => evidence.is_valid(),
-        _ => false,
-    };
-    if !agrees {
+    if !level_agrees(level, evidence.as_ref()) {
         return Err(StateError::Corrupt {
             store: STORE,
             message: format!("{} level and evidence disagree", row()),
@@ -879,39 +811,13 @@ fn exported_evidence(
     Ok(evidence)
 }
 
-fn excluded_after(decision: &Decision, number: u32, checked_pos: &[usize]) -> Option<Vec<String>> {
-    let seen = decision.seen(number)?;
-    let mut kept = vec![false; seen.items.len()];
-    for &position in checked_pos {
-        let slot = kept.get_mut(position)?;
-        if *slot {
-            return None;
-        }
-        *slot = true;
-    }
-    let mut excluded: Vec<String> = decision
-        .excluded
-        .iter()
-        .filter(|id| !seen.items.contains(id))
-        .cloned()
-        .collect();
-    excluded.extend(
-        seen.items
-            .iter()
-            .zip(kept)
-            .filter(|(_, kept)| !kept)
-            .map(|(id, _)| id.clone()),
-    );
-    (excluded.len() <= MAX_EXCLUDED).then_some(excluded)
-}
-
 fn usable_login(
     conn: &Connection,
     decision: &str,
     login: &str,
     browser_hash: &str,
     now_ms: i64,
-) -> StateResult<Option<Proof>> {
+) -> StateResult<Option<LoginProof>> {
     type Row = (
         String,
         String,
@@ -944,21 +850,16 @@ fn usable_login(
         )
         .optional()
         .map_err(|e| map_sql_state(STORE, &e))?;
-    let Some((
-        of,
-        hash,
-        expires_ms,
-        status,
-        Some(auth_time_ms),
-        Some(acr),
-        Some(preview_hash),
-        level,
-        evidence_text,
-    )) = found
+    let Some((of, hash, expires_ms, status, auth_time_ms, acr, preview_hash, level, evidence_text)) =
+        found
     else {
         return Ok(None);
     };
-    let level = level.unwrap_or_else(|| "verified".to_owned());
+    // Only parse `evidence_text` once verified claims are present, so an unverified login with
+    // malformed evidence returns `Ok(None)` rather than `Corrupt`.
+    if auth_time_ms.is_none() || acr.is_none() || preview_hash.is_none() {
+        return Ok(None);
+    }
     let evidence: Option<Evidence> = match evidence_text {
         Some(text) => Some(
             serde_json::from_str(&text).map_err(|_| StateError::Corrupt {
@@ -968,18 +869,23 @@ fn usable_login(
         ),
         None => None,
     };
-    let level_ok = match (level.as_str(), evidence.as_ref()) {
-        ("verified", None) => true,
-        (DECLARED_LEVEL, Some(ev)) => ev.is_valid(),
-        _ => false,
+    let snapshot = LoginSnapshot {
+        decision: &of,
+        browser_hash: &hash,
+        expires_ms,
+        status: LoginStatus::parse(&status),
+        auth_time_ms,
+        acr: acr.as_deref(),
+        preview_hash: preview_hash.as_deref(),
+        level: level.as_deref(),
+        evidence: evidence.as_ref(),
     };
-    let usable = level_ok
-        && !decision.is_empty()
-        && of == decision
-        && same_digest(&hash, browser_hash)
-        && now_ms < expires_ms
-        && LoginStatus::parse(&status) == Some(LoginStatus::Verified);
-    Ok(usable.then_some((auth_time_ms, acr, preview_hash, level, evidence)))
+    Ok(LoginProof::from_snapshot(
+        snapshot,
+        decision,
+        browser_hash,
+        now_ms,
+    ))
 }
 
 fn json_text(value: &impl serde::Serialize) -> StateResult<String> {
@@ -1164,18 +1070,13 @@ impl PersonStore for SqlitePerson {
 
     fn finish_login(&self, id: &str, verified: Option<&VerifiedLogin>) -> StateResult<bool> {
         check_blocking(STORE)?;
-        if let Some(verified) = verified {
-            let valid = match (verified.level.as_str(), verified.evidence.as_ref()) {
-                ("verified", None) => true,
-                (DECLARED_LEVEL, Some(ev)) => ev.is_valid(),
-                _ => false,
-            };
-            if !valid {
-                return Err(state_failed(
-                    STORE,
-                    "a verified login's level and evidence disagree",
-                ));
-            }
+        if let Some(verified) = verified
+            && !verified.is_valid()
+        {
+            return Err(state_failed(
+                STORE,
+                "a verified login's level and evidence disagree",
+            ));
         }
         self.with(|conn| {
             let changed = match verified {
@@ -1291,62 +1192,39 @@ impl PersonStore for SqlitePerson {
             let Some(mut decision) = read_decision(&tx, &render.decision)? else {
                 return Ok(RenderedPage::Gone);
             };
-            if decision.status != DecisionStatus::Pending || !decision.live(now_ms) {
-                return Ok(RenderedPage::Gone);
+            match decision.apply_render(render, now_ms) {
+                RenderTransition::Gone => Ok(RenderedPage::Gone),
+                RenderTransition::Duplicate => Ok(RenderedPage::Duplicate),
+                RenderTransition::Changed => {
+                    tx.execute(
+                        "UPDATE decisions SET pages_total = NULL, pages = '[]', excluded = '[]'
+                         WHERE id = ?1",
+                        params![render.decision],
+                    )
+                    .map_err(|e| map_sql_state(STORE, &e))?;
+                    tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
+                    Ok(RenderedPage::Changed)
+                }
+                RenderTransition::Recorded => {
+                    tx.execute(
+                        "UPDATE decisions SET pages_total = ?2, pages = ?3, expires_ms = ?4 WHERE id = ?1",
+                        params![
+                            render.decision,
+                            decision.pages_total,
+                            json_text(&decision.pages)?,
+                            decision.expires_ms,
+                        ],
+                    )
+                    .map_err(|e| map_sql_state(STORE, &e))?;
+                    tx.execute(
+                        "UPDATE logins SET expires_ms = MAX(expires_ms, ?3) WHERE id = ?1 AND decision = ?2",
+                        params![render.login, render.decision, decision.expires_ms],
+                    )
+                    .map_err(|e| map_sql_state(STORE, &e))?;
+                    tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
+                    Ok(RenderedPage::Recorded(Box::new(decision)))
+                }
             }
-            let changed = decision
-                .pages_total
-                .is_some_and(|total| total != render.pages)
-                || decision
-                    .seen(render.page)
-                    .is_some_and(|seen| !same_digest(&seen.hash, &render.hash));
-            if changed {
-                tx.execute(
-                    "UPDATE decisions SET pages_total = NULL, pages = '[]', excluded = '[]'
-                     WHERE id = ?1",
-                    params![render.decision],
-                )
-                .map_err(|e| map_sql_state(STORE, &e))?;
-                tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
-                return Ok(RenderedPage::Changed);
-            }
-            let elsewhere = decision
-                .pages
-                .iter()
-                .filter(|seen| seen.page != render.page)
-                .any(|seen| seen.items.iter().any(|id| render.items.contains(id)));
-            if elsewhere {
-                return Ok(RenderedPage::Duplicate);
-            }
-            decision.pages.retain(|seen| seen.page != render.page);
-            decision.pages.push(SeenPage {
-                page: render.page,
-                hash: render.hash.clone(),
-                items: render.items.clone(),
-            });
-            decision.pages.sort_by_key(|seen| seen.page);
-            decision.pages_total = Some(render.pages);
-            let cap = decision.created_ms.saturating_add(MAX_DECISION_LIFE_MS);
-            decision.expires_ms = decision
-                .expires_ms
-                .max(now_ms.saturating_add(render.ttl_ms).min(cap));
-            tx.execute(
-                "UPDATE decisions SET pages_total = ?2, pages = ?3, expires_ms = ?4 WHERE id = ?1",
-                params![
-                    render.decision,
-                    render.pages,
-                    json_text(&decision.pages)?,
-                    decision.expires_ms,
-                ],
-            )
-            .map_err(|e| map_sql_state(STORE, &e))?;
-            tx.execute(
-                "UPDATE logins SET expires_ms = MAX(expires_ms, ?3) WHERE id = ?1 AND decision = ?2",
-                params![render.login, render.decision, decision.expires_ms],
-            )
-            .map_err(|e| map_sql_state(STORE, &e))?;
-            tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
-            Ok(RenderedPage::Recorded(Box::new(decision)))
         })
     }
 
