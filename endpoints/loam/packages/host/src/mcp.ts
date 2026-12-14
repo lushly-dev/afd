@@ -17,6 +17,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chmod, open, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -237,6 +238,10 @@ export interface HostedMcp {
 	relay(incoming: IncomingMessage, outgoing: ServerResponse, rest: string): void;
 	/** The relay itself, for the step's tests. */
 	readonly mountRelay: Relay;
+	/** Reads the caller's verified session (`disableRefresh: true`) for targeted relay stream revocation. */
+	readRelaySession(
+		incoming: IncomingMessage
+	): Promise<{ person: string; sessionId?: string } | undefined>;
 	/** The `HostModule` seam's services over this kernel (10.2.1), with the host's own check of what they minted. */
 	readonly modules: MintedServices;
 	/**
@@ -496,11 +501,38 @@ export async function openHostedMcp(options: {
 					},
 				})
 			: undefined;
+		let relay: Relay | undefined;
+		const revalidateCommands = new Set([
+			'project-update',
+			'project-archive',
+			'project-restore',
+			'workspace-app-set',
+			'experiment-enable',
+			'experiment-disable',
+			'experiment-settle',
+		]);
+		const maybeRevalidateRelay = (command: string): void => {
+			if (revalidateCommands.has(command) && relay) {
+				// Coalesced inside `RelaySubscriptions.revalidate()`; run asynchronously so a slow provider never
+				// stalls a committed mutation (every delivered update still re-verifies synchronously).
+				void relay.revalidateStreams().catch(() => {});
+			}
+		};
+		const revalidateRelayMiddleware: CommandMiddleware = async (name, _input, _context, next) => {
+			const res = await next();
+			if (res.success) maybeRevalidateRelay(name);
+			return res;
+		};
 		handler = createMcpHandler({
 			name: 'loam',
 			version: hostVersion(),
 			commands,
-			middleware: [commandsRunning.middleware, ...mcp.middleware, recordActor],
+			middleware: [
+				commandsRunning.middleware,
+				...mcp.middleware,
+				recordActor,
+				revalidateRelayMiddleware,
+			],
 			contextFields: [...mcp.contextFields],
 			auth: wrappedAuth,
 			...(skillCatalog ? { skills: skillCatalog } : {}),
@@ -568,15 +600,26 @@ export async function openHostedMcp(options: {
 			maxBodyBytes: options.limits.request_body_bytes,
 			kernel: held,
 			provider,
+			onMutated: maybeRevalidateRelay,
 		});
 		// The `HostModule` seam's services (10.2.1): a module reaches the kernel only through `callAs`.
+		const baseRunAsPerson = runAsPerson(held);
+		const baseRunAsCopilot = runAsCopilot(held);
 		const modules = createHostServices({
 			origin,
 			base: basePath,
 			limits: options.limits,
 			provider,
-			run: runAsPerson(held),
-			runCopilot: runAsCopilot(held),
+			async run(who, command, input, scope) {
+				const answered = await baseRunAsPerson(who, command, input, scope);
+				if (answered.result.success) maybeRevalidateRelay(command);
+				return answered;
+			},
+			async runCopilot(who, command, input, scope, copilotOptions) {
+				const answered = await baseRunAsCopilot(who, command, input, scope, copilotOptions);
+				if (answered.result.success) maybeRevalidateRelay(command);
+				return answered;
+			},
 			copilotCommands: new Set<string>(COPILOT_SERVER_COMMANDS),
 		});
 		// The removal and account-lifecycle hooks are tracked as requests are, so `close()` waits for them before the store closes (A4, D184).
@@ -592,11 +635,13 @@ export async function openHostedMcp(options: {
 		const removal = createRemovalHook(held, store, provider.workspace);
 		provider.hearRemovals((event) => {
 			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
+			relay?.revokeStreams({ person: event.userId });
 			return trackHook(removal(event));
 		});
 		const accountDeleted = createAccountDeletedHook(held, store, provider.workspace);
 		provider.hearAccountDeleted((event) => {
 			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
+			relay?.revokeStreams({ person: event.userId });
 			return trackHook(accountDeleted(event));
 		});
 		const accountExport = createAccountExportHook(
@@ -619,7 +664,7 @@ export async function openHostedMcp(options: {
 		});
 		await provider.drainAccountCleanups();
 		// The hosted relay (section 8) over the server's records and journal, reaching each mounted `http` instance.
-		const relay = openRelay({
+		const openedRelay = openRelay({
 			origin,
 			basePath,
 			site: options.site,
@@ -632,6 +677,7 @@ export async function openHostedMcp(options: {
 			store,
 			journal,
 		});
+		relay = openedRelay;
 		const metadataPaths = Object.freeze([
 			`/.well-known/oauth-protected-resource${basePath}mcp`,
 			'/.well-known/oauth-protected-resource',
@@ -641,7 +687,18 @@ export async function openHostedMcp(options: {
 			commands,
 			metadataPaths,
 			clientOrigins: new Set(clientOrigins),
-			mountRelay: relay,
+			mountRelay: openedRelay,
+			async readRelaySession(incoming) {
+				const prior = await sessionOf(provider, incoming, { disableRefresh: true });
+				if (typeof prior !== 'object') return undefined;
+				const rawSid = prior.session?.id ?? prior.session?.token;
+				return {
+					person: prior.user.id,
+					...(typeof rawSid === 'string' && rawSid.length > 0
+						? { sessionId: createHash('sha256').update(rawSid).digest('hex') }
+						: {}),
+				};
+			},
 			modules,
 			serveModule(handler, incoming, outgoing, subpath) {
 				if (closing) return refuse(outgoing, 503, 'Service Unavailable', 'no-store');
@@ -654,7 +711,7 @@ export async function openHostedMcp(options: {
 			},
 			relay(incoming, outgoing, rest) {
 				if (closing) return refuse(outgoing, 503, 'Service Unavailable', 'no-store');
-				const request = relay.handle(incoming, outgoing, rest).catch(() => {
+				const request = openedRelay.handle(incoming, outgoing, rest).catch(() => {
 					if (!outgoing.headersSent) refuse(outgoing, 500, 'Internal Server Error', 'no-store');
 					else outgoing.destroy();
 				});
@@ -694,7 +751,7 @@ export async function openHostedMcp(options: {
 				closing = true;
 				// The relay's upstream requests are aborted and its bindings ended upstream before the store closes,
 				// bounded by the shared shutdown deadline so cleanup cannot exceed the server's drain ceiling.
-				const relayClose = relay.close().catch(() => {});
+				const relayClose = openedRelay.close().catch(() => {});
 				if (deadlineMs !== undefined) {
 					const relayBudget = Math.max(0, deadlineMs - Date.now());
 					let relayTimer: ReturnType<typeof setTimeout> | undefined;
@@ -872,16 +929,37 @@ function openRelay(options: {
 		origin: options.origin,
 		workspace,
 		limits: options.limits,
+		serverInfo: { name: 'loam-host', version: hostVersion() },
 		...(options.messageBytes ? { messageBytes: options.messageBytes } : {}),
 		instances,
 		caller,
 		calleeGated,
-		async session(incoming) {
-			const read = await sessionOf(provider, incoming);
+		async session(incoming, sessionOptions) {
+			const read = await sessionOf(provider, incoming, {
+				...(sessionOptions?.recheck ? { disableRefresh: true } : {}),
+			});
 			if (read === 'none') return { refused: 'UNAUTHORIZED' };
 			if (read === 'agent') return { refused: 'AGENT_CANNOT_SIGN_IN' };
 			if (read === 'unavailable') return { refused: 'SERVER_UNAVAILABLE' };
-			return { person: read.user.id };
+			const rawExpiry = read.session?.expiresAt;
+			const expiresAt =
+				rawExpiry instanceof Date
+					? rawExpiry.getTime()
+					: typeof rawExpiry === 'number'
+						? rawExpiry
+						: typeof rawExpiry === 'string'
+							? Date.parse(rawExpiry)
+							: undefined;
+			const rawSid = read.session?.id ?? read.session?.token;
+			const sessionId =
+				typeof rawSid === 'string' && rawSid.length > 0
+					? createHash('sha256').update(rawSid).digest('hex')
+					: undefined;
+			return {
+				person: read.user.id,
+				...(sessionId !== undefined ? { sessionId } : {}),
+				...(expiresAt !== undefined && Number.isFinite(expiresAt) ? { expiresAt } : {}),
+			};
 		},
 		async membership(person) {
 			const adapter = (await provider.auth.$context).adapter as never;

@@ -9,6 +9,7 @@ import {
 	boundedFetch,
 	createMountTransport,
 	MOUNT_FAILURE_CODES,
+	RELAY_REFUSAL,
 	RESOURCE_RESPONSE_MAX_BYTES,
 	RESPONSE_MAX_BYTES,
 	refusalOf,
@@ -1318,17 +1319,11 @@ describe('P5-B3: MountTransportV3 on the http lane (phase 5 specification, 9.3)'
 		}
 	});
 
-	it('#4861 Step 2a: omits subscribeResources on hosted relay (Step 2b) and rejects oversized SSE events', async () => {
-		const relayed = createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
-			relay: () => {},
-		});
-		expect(relayed.subscribeResources).toBeUndefined();
-
+	it('#5068 Step 2b: enables subscribeResources on hosted relay, maps marked relay refusals (refreshing on 401 UNAUTHORIZED), and rejects oversized SSE events', async () => {
 		const originalFetch = globalThis.fetch;
-		const huge = 'x'.repeat(SUBSCRIPTION_EVENT_MAX_BYTES + 1024);
-		let requestCount = 0;
+		const refresh = vi.fn();
+		let nextRelayResponse: (() => Response) | undefined;
 		globalThis.fetch = vi.fn(async (_input, init) => {
-			requestCount++;
 			const body = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
 			if (body.method === 'server/discover') {
 				return new Response(
@@ -1338,12 +1333,14 @@ describe('P5-B3: MountTransportV3 on the http lane (phase 5 specification, 9.3)'
 						result: {
 							supportedVersions: ['2026-07-28'],
 							capabilities: { resources: { subscribe: true } },
-							serverInfo: { name: 'hostile', version: '1' },
+							serverInfo: { name: 'relayed', version: '1' },
 						},
 					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
 			}
+			if (nextRelayResponse) return nextRelayResponse();
+			const huge = 'x'.repeat(SUBSCRIPTION_EVENT_MAX_BYTES + 1024);
 			const encoder = new TextEncoder();
 			const stream = new ReadableStream<Uint8Array>({
 				start(controller) {
@@ -1357,19 +1354,71 @@ describe('P5-B3: MountTransportV3 on the http lane (phase 5 specification, 9.3)'
 			});
 		}) as unknown as typeof fetch;
 		try {
-			const transport = createMountTransport('https://shell.test/mounts/hostile/mcp');
-			expect(await transport.connect()).toEqual({
+			const relayed = createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
+				relay: refresh,
+			});
+			expect(relayed.subscribeResources).toBeTypeOf('function');
+			expect(await relayed.connect()).toEqual({
 				protocolVersion: '2026-07-28',
 				resourcesSubscribe: true,
 			});
+
+			// Marked 429 MOUNT_LIMIT from the hosted relay preserves retryable code without refreshing session.
+			nextRelayResponse = () =>
+				new Response(JSON.stringify({ code: 'MOUNT_LIMIT', message: 'busy', suggestion: 'wait' }), {
+					status: 429,
+					headers: { 'content-type': 'application/json', [RELAY_REFUSAL]: '1' },
+				});
 			await expect(
-				transport.subscribeResources?.(['doc://a/1'], {
-					onUpdate: () => {},
-					onClose: () => {},
-				})
+				relayed.subscribeResources?.(['doc://a/1'], { onUpdate: () => {}, onClose: () => {} })
+			).rejects.toMatchObject({ code: 'MOUNT_LIMIT' });
+			expect(refresh).not.toHaveBeenCalled();
+
+			// Marked 403 PROJECT_NOT_FOUND preserves code without refreshing session.
+			nextRelayResponse = () =>
+				new Response(
+					JSON.stringify({ code: 'PROJECT_NOT_FOUND', message: 'no', suggestion: 'switch' }),
+					{
+						status: 403,
+						headers: { 'content-type': 'application/json', [RELAY_REFUSAL]: '1' },
+					}
+				);
+			await expect(
+				relayed.subscribeResources?.(['doc://a/1'], { onUpdate: () => {}, onClose: () => {} })
+			).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+			expect(refresh).not.toHaveBeenCalled();
+
+			// Unmarked instance 401 stays MOUNT_UNAUTHORIZED without refreshing session.
+			nextRelayResponse = () =>
+				new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), {
+					status: 401,
+					headers: { 'content-type': 'application/json' },
+				});
+			await expect(
+				relayed.subscribeResources?.(['doc://a/1'], { onUpdate: () => {}, onClose: () => {} })
+			).rejects.toMatchObject({ code: 'MOUNT_UNAUTHORIZED' });
+			expect(refresh).not.toHaveBeenCalled();
+
+			// Marked 401 UNAUTHORIZED triggers the hosted session refresh callback.
+			nextRelayResponse = () =>
+				new Response(
+					JSON.stringify({ code: 'UNAUTHORIZED', message: 'sign in', suggestion: 'sign in' }),
+					{
+						status: 401,
+						headers: { 'content-type': 'application/json', [RELAY_REFUSAL]: '1' },
+					}
+				);
+			await expect(
+				relayed.subscribeResources?.(['doc://a/1'], { onUpdate: () => {}, onClose: () => {} })
+			).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+			expect(refresh).toHaveBeenCalledTimes(1);
+
+			// Oversized SSE event (>64 KiB) is rejected as MOUNT_RESULT_INVALID.
+			nextRelayResponse = undefined;
+			await expect(
+				relayed.subscribeResources?.(['doc://a/1'], { onUpdate: () => {}, onClose: () => {} })
 			).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
-			expect(requestCount).toBeGreaterThanOrEqual(2);
-			await transport.close();
+			await relayed.close();
 		} finally {
 			globalThis.fetch = originalFetch;
 		}

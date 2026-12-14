@@ -590,13 +590,9 @@ export function createMountTransport(
 		const { protocolVersion } = transport;
 		if (protocolVersion === undefined) throw new MountRefusal('MOUNT_UNREACHABLE');
 		negotiatedVersion = protocolVersion;
-		// Local modern HTTP only (Step 2a, Decision S1 & S4): read cached handshake capabilities locally
-		// from `StreamableHttpTransport` without extra network traffic.
-		if (
-			Transport === StreamableHttpTransport &&
-			protocolVersion === MODERN_PROTOCOL_VERSION &&
-			!options.relay
-		) {
+		// Modern HTTP (local and hosted relay, Decision S1 & S4 / #5068): read cached handshake capabilities
+		// locally from `StreamableHttpTransport` without extra network traffic.
+		if (Transport === StreamableHttpTransport && protocolVersion === MODERN_PROTOCOL_VERSION) {
 			try {
 				const init = await transport.send({
 					jsonrpc: '2.0',
@@ -754,12 +750,7 @@ export function createMountTransport(
 		uris: readonly string[],
 		subOptions: MountResourceSubscribeOptions
 	): Promise<MountResourceSubscription> {
-		if (
-			options.relay ||
-			closed ||
-			negotiatedVersion !== MODERN_PROTOCOL_VERSION ||
-			!resourcesSubscribe
-		) {
+		if (closed || negotiatedVersion !== MODERN_PROTOCOL_VERSION || !resourcesSubscribe) {
 			throw new MountRefusal('MOUNT_METHOD_REFUSED');
 		}
 		if (subOptions.signal?.aborted) throw new MountRefusal('MOUNT_UNREACHABLE');
@@ -805,6 +796,12 @@ export function createMountTransport(
 			throw new MountRefusal('MOUNT_UNREACHABLE');
 		}
 
+		if (options.relay && response.headers.get(RELAY_REFUSAL) === '1') {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			const refusal = await markedRefusal(response);
+			stopStream();
+			throw refused(refusal);
+		}
 		if (response.status === 401 || response.status === 403) {
 			subOptions.signal?.removeEventListener('abort', onCallerAbort);
 			stopStream();
@@ -1100,7 +1097,7 @@ export function createMountTransport(
 		async readResource(uri, signal) {
 			return readContents(await request('resources/read', { uri }, signal));
 		},
-		...(options.relay ? {} : { subscribeResources }),
+		subscribeResources,
 		/**
 		 * `disconnect()` is synchronous, and sends nothing: the SDK 2.4.0 client's `close()` does not call
 		 * `terminateSession()`, so no session `DELETE` leaves the page. On the hosted lane the relay ends an idle
