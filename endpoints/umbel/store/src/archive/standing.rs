@@ -11,10 +11,14 @@
 //!   affirmation, and stale extraction overrides);
 //! - [`ArchivedKindDecls`] refuses conflicting declarations for one `(ns, kind)` across sibling
 //!   records in one archive;
-//! - [`ArchivedOwn::parse`] checks a document's `own` mark and parses every member cleanly.
+//! - [`ArchivedDecisionSeqs`] refuses repeated decision `seq` values across records in one
+//!   archive (single-record repeats are already refused by [`ArchivedStanding::parse`]);
+//! - [`ArchivedOwn::parse`] checks a document's `own` mark, requires its seven canonical members
+//!   with no unknown fields, and parses every member cleanly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::canonical::ContentHash;
@@ -53,6 +57,131 @@ fn optional_string(object: &Value, name: &str, owner: &str) -> Result<Option<Str
             "{owner} `{name}` must be a string or null"
         ))),
     }
+}
+
+fn required_nullable_string(object: &Value, name: &str, owner: &str) -> Result<Option<String>> {
+    match member(object, name, owner)? {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(StoreError::invalid(format!(
+            "{owner} `{name}` must be a string or null"
+        ))),
+    }
+}
+
+fn parse_ascii_digits(s: &str) -> Option<i64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if day > max_day {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Parse an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|+HH:MM|-HH:MM)`) into Unix epoch
+/// milliseconds (inverse of [`crate::memory::format_instant`]).
+#[must_use]
+pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = parse_ascii_digits(&text[0..4])?;
+    let month = parse_ascii_digits(&text[5..7])?;
+    let day = parse_ascii_digits(&text[8..10])?;
+    let hour = parse_ascii_digits(&text[11..13])?;
+    let minute = parse_ascii_digits(&text[14..16])?;
+    let second = parse_ascii_digits(&text[17..19])?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let mut rest = &text[19..];
+    let mut millis: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let frac = &after_dot[..digits];
+        let mut ms_str = String::with_capacity(3);
+        for ch in frac.chars().take(3) {
+            ms_str.push(ch);
+        }
+        while ms_str.len() < 3 {
+            ms_str.push('0');
+        }
+        millis = parse_ascii_digits(&ms_str)?;
+        rest = &after_dot[digits..];
+    }
+    let offset_ms: i64 = if rest == "Z" || rest == "z" {
+        0
+    } else if rest.len() == 6
+        && (rest.starts_with('+') || rest.starts_with('-'))
+        && rest.as_bytes()[3] == b':'
+    {
+        let sign: i64 = if rest.starts_with('+') { 1 } else { -1 };
+        let oh = parse_ascii_digits(&rest[1..3])?;
+        let om = parse_ascii_digits(&rest[4..6])?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60) * 1000
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day)?;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?;
+    secs.checked_mul(1000)?
+        .checked_add(millis)?
+        .checked_sub(offset_ms)
+}
+
+fn check_rfc3339(text: &str, name: &str, owner: &str) -> Result<()> {
+    if parse_rfc3339_ms(text).is_none() {
+        return Err(StoreError::invalid(format!(
+            "{owner} `{name}` is not an RFC 3339 timestamp: `{text}`"
+        )));
+    }
+    Ok(())
 }
 
 fn optional_bool(object: &Value, name: &str, owner: &str) -> Result<bool> {
@@ -204,6 +333,7 @@ impl ArchivedStanding {
         let created_rev = Rev::try_from(raw_created_rev)
             .map_err(|_| StoreError::invalid("archived standing `createdRev` is negative"))?;
         let created_at = member_str(standing, "createdAt", owner)?.to_owned();
+        check_rfc3339(&created_at, "createdAt", owner)?;
 
         let kind_stale = match standing.get("kindStale") {
             None => None,
@@ -276,10 +406,26 @@ impl ArchivedStanding {
             .ok_or_else(|| StoreError::invalid("archived standing `decisions` is not an array"))?;
 
         let mut vectors = Vec::with_capacity(raw_vectors.len());
+        let mut seen_models = HashSet::with_capacity(raw_vectors.len());
         for vector in raw_vectors {
             let vec_owner = "archived vector";
             let model = member_str(vector, "model", vec_owner)?.to_owned();
+            if !seen_models.insert(model.clone()) {
+                return Err(StoreError::invalid(format!(
+                    "archived standing `vectors` repeats model `{model}`"
+                )));
+            }
             let bytes = base64url_decode(member_str(vector, "vector", vec_owner)?)?;
+            if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+                return Err(StoreError::invalid(
+                    "archived vector `vector` must be non-empty little-endian f32 bytes",
+                ));
+            }
+            if i32::try_from(bytes.len() / 4).is_err() {
+                return Err(StoreError::invalid(
+                    "archived vector `vector` dimensions exceed i32",
+                ));
+            }
             vectors.push(ArchivedVector {
                 model,
                 vector: bytes,
@@ -287,11 +433,17 @@ impl ArchivedStanding {
         }
 
         let mut decisions = Vec::with_capacity(raw_decisions.len());
+        let mut seen_seqs = HashSet::with_capacity(raw_decisions.len());
         for decision in raw_decisions {
             let dec_owner = "archived decision";
             let seq = member_i64(decision, "seq", dec_owner)?;
             if seq < 0 {
                 return Err(StoreError::invalid("archived decision `seq` is negative"));
+            }
+            if !seen_seqs.insert(seq) {
+                return Err(StoreError::invalid(format!(
+                    "archive repeats decision `seq` {seq}"
+                )));
             }
             let choice = match member_str(decision, "decision", dec_owner)? {
                 "affirm" => Decision::Affirm,
@@ -305,6 +457,7 @@ impl ArchivedStanding {
             let wording_hash = member_str(decision, "wordingHash", dec_owner)?.to_owned();
             let by = member_str(decision, "by", dec_owner)?.to_owned();
             let at = member_str(decision, "at", dec_owner)?.to_owned();
+            check_rfc3339(&at, "at", dec_owner)?;
             let assurance = archived_assurance(
                 member(decision, "assurance", dec_owner)?,
                 "archived decision `assurance`",
@@ -505,12 +658,61 @@ impl ArchivedKindDecls {
     }
 }
 
-/// Validated `own` mark carried by an [`ArchiveItem::Document`](super::ArchiveItem::Document).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Checks that every archived decision across an archive carries a unique `seq`.
+#[derive(Debug, Default)]
+pub struct ArchivedDecisionSeqs {
+    seen: HashSet<i64>,
+}
+
+impl ArchivedDecisionSeqs {
+    /// Start with no decision sequence numbers seen.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record every decision `seq` in `decisions` and refuse if any `seq` was already seen in
+    /// this record or an earlier record of the archive.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] when a `seq` appears more than once in the archive.
+    pub fn note(&mut self, decisions: &[ArchivedDecision]) -> Result<()> {
+        for decision in decisions {
+            if !self.seen.insert(decision.seq) {
+                return Err(StoreError::invalid(format!(
+                    "archive repeats decision `seq` {}",
+                    decision.seq
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The seven canonical members of an archived document `own` mark.
+const OWN_MEMBERS: &[&str] = &[
+    "docHash",
+    "speaker",
+    "rev",
+    "by",
+    "at",
+    "assurance",
+    "traceId",
+];
+
+/// Document `own` mark carried by an [`ArchiveItem::Document`](super::ArchiveItem::Document) and
+/// stored by the PostgreSQL backend.
+///
+/// The derived [`Deserialize`] implementation matches stored row JSON (allowing absent `speaker`
+/// or `traceId` on existing rows) and performs no archive validation; archive importers must
+/// validate through [`Self::parse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ArchivedOwn {
     /// Content hash the person marked.
     pub doc_hash: String,
     /// Optional speaker name.
+    #[serde(default)]
     pub speaker: Option<String>,
     /// Revision that recorded the mark.
     pub rev: i64,
@@ -521,30 +723,44 @@ pub struct ArchivedOwn {
     /// Validated assurance recorded on the mark.
     pub assurance: Assurance,
     /// Optional call trace id.
+    #[serde(default)]
     pub trace_id: Option<String>,
 }
 
 impl ArchivedOwn {
     /// Validate and parse an archived document `own` mark before anything is written.
     ///
+    /// Every exporter writes all seven members (`docHash`, `speaker`, `rev`, `by`, `at`,
+    /// `assurance`, `traceId`) with `null` for an absent `speaker` or `traceId`; omitting a
+    /// member or adding an unknown one is refused so both backends re-export identically and a
+    /// verified restore's digest holds on both for any canonical `assurance`.
+    ///
     /// # Errors
     /// [`StoreError::Invalid`] naming the first violated rule.
     pub fn parse(own: &Value) -> Result<Self> {
         let owner = "archived own";
-        if !own.is_object() {
+        let Some(map) = own.as_object() else {
             return Err(StoreError::invalid("archived own must be a JSON object"));
+        };
+        for key in map.keys() {
+            if !OWN_MEMBERS.contains(&key.as_str()) {
+                return Err(StoreError::invalid(format!(
+                    "archived own has unknown member `{key}`"
+                )));
+            }
         }
         let doc_hash = member_str(own, "docHash", owner)?.to_owned();
         let by = member_str(own, "by", owner)?.to_owned();
         let at = member_str(own, "at", owner)?.to_owned();
+        check_rfc3339(&at, "at", owner)?;
         let rev = member_i64(own, "rev", owner)?;
         if rev < 0 {
             return Err(StoreError::invalid("archived own `rev` is negative"));
         }
         let assurance =
             archived_assurance(member(own, "assurance", owner)?, "archived own `assurance`")?;
-        let speaker = optional_string(own, "speaker", owner)?;
-        let trace_id = optional_string(own, "traceId", owner)?;
+        let speaker = required_nullable_string(own, "speaker", owner)?;
+        let trace_id = required_nullable_string(own, "traceId", owner)?;
         Ok(Self {
             doc_hash,
             speaker,
@@ -554,6 +770,15 @@ impl ArchivedOwn {
             assurance,
             trace_id,
         })
+    }
+
+    /// Serialise to the canonical seven-member archive JSON object.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] if serialisation fails.
+    pub fn to_json(&self) -> Result<Value> {
+        serde_json::to_value(self)
+            .map_err(|e| StoreError::Corrupt(format!("archived own json: {e}")))
     }
 }
 
@@ -581,8 +806,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ArchivedKindDecls, ArchivedOwn, ArchivedStanding, StandingImportPlan,
-        unindexed_standing_json,
+        ArchivedDecisionSeqs, ArchivedKindDecls, ArchivedOwn, ArchivedStanding, StandingImportPlan,
+        parse_rfc3339_ms, unindexed_standing_json,
     };
     use crate::archive::base64url_encode;
     use crate::envelope::{Assurance, Evidence};
@@ -660,10 +885,12 @@ mod tests {
     fn own_json(assurance: Value) -> Value {
         json!({
             "docHash": "h",
+            "speaker": null,
             "by": "ada",
             "at": "2026-12-02T08:00:00Z",
             "rev": 1,
             "assurance": assurance,
+            "traceId": null,
         })
     }
 
@@ -816,5 +1043,40 @@ mod tests {
                 .contains("conflicting declarations for record kind `notes/note`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn decision_seqs_refuses_cross_record_repeats_and_own_to_json_round_trips() {
+        let st_ok = ArchivedStanding::parse("note", &standing_json(declared(true))).unwrap();
+        let mut seqs = ArchivedDecisionSeqs::new();
+        seqs.note(&st_ok.decisions).unwrap();
+        let err = seqs.note(&st_ok.decisions).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Invalid(_))
+                && err.to_string().contains("archive repeats decision `seq` 1"),
+            "{err:?}"
+        );
+
+        let canonical = own_json(declared(true));
+        let parsed_own = ArchivedOwn::parse(&canonical).unwrap();
+        assert_eq!(parsed_own.to_json().unwrap(), canonical);
+    }
+
+    #[test]
+    fn rfc3339_roundtrip_matches_format_instant() {
+        let ts = "2026-11-30T12:34:56.789Z";
+        let ms = parse_rfc3339_ms(ts).expect("parse timestamp");
+        assert_eq!(crate::memory::format_instant(ms), ts);
+        assert_eq!(parse_rfc3339_ms("2026-11-30T14:34:56.789+02:00"), Some(ms));
+        assert_eq!(parse_rfc3339_ms("2026-11-30T10:34:56.789-02:00"), Some(ms));
+        assert!(parse_rfc3339_ms("2026-11-30T12:34:56Z").is_some());
+        assert!(parse_rfc3339_ms("not-a-timestamp").is_none());
+        // Signed fields inside date/time components must be rejected.
+        assert!(parse_rfc3339_ms("2026-11-30T+1:00:00Z").is_none());
+        assert!(parse_rfc3339_ms("2026-11-30T12:-1:00Z").is_none());
+        // Non-ASCII UTF-8 strings must return None without panicking on byte slicing.
+        assert!(parse_rfc3339_ms("2026-11-30T12:34:56éZ").is_none());
+        assert!(parse_rfc3339_ms("2026-11-30T12:34:56🦀").is_none());
+        assert!(parse_rfc3339_ms("éééééééééééééééééééé").is_none());
     }
 }

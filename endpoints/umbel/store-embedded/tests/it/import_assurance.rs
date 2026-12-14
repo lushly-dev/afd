@@ -58,10 +58,12 @@ fn export_with_own(assurance: Value) -> Vec<ArchiveItem> {
         if let ArchiveItem::Document { rev, own, .. } = item {
             *own = Some(json!({
                 "docHash": "h",
+                "speaker": null,
                 "by": "ada",
                 "at": "2026-12-02T08:00:00Z",
                 "rev": *rev,
                 "assurance": assurance.clone(),
+                "traceId": null,
             }));
         }
     }

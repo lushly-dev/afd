@@ -15,9 +15,9 @@ use crate::documents_codec::{
 use crate::error::map_pg_error;
 use crate::lane::codec::{
     DOC_STANDING_SELECT, OpenedRecordLane, RECORD_CHARGE_SELECT, RECORD_DECISION_SELECT,
-    RECORD_EVIDENCE_SELECT, RECORD_LANE_SELECT, RECORD_VECTOR_SELECT, StoredDocOwn,
-    open_doc_standing_row, open_record_charge_row, open_record_decision_row,
-    open_record_evidence_row, open_record_lane_row, open_record_vector_row,
+    RECORD_EVIDENCE_SELECT, RECORD_LANE_SELECT, RECORD_VECTOR_SELECT, open_doc_standing_row,
+    open_record_charge_row, open_record_decision_row, open_record_evidence_row,
+    open_record_lane_row, open_record_vector_row, stored_doc_own_from_opt_value,
 };
 use crate::lane::rotation::retokenize_texts;
 use crate::move_stream::STREAM_BATCH_SIZE;
@@ -87,7 +87,7 @@ pub(crate) async fn verify_lane_tables_in_tx(
             {
                 let rev = parse_rev_i64(opened.mirror.rev).unwrap_or(0);
                 let held = opened.meta.held_hash.as_deref() == Some(meta.content_hash.as_str());
-                let own = StoredDocOwn::from_opt_value(opened.meta.own.as_ref())
+                let own = stored_doc_own_from_opt_value(opened.meta.own.as_ref())
                     .ok()
                     .flatten();
                 docs_by_id.insert(
