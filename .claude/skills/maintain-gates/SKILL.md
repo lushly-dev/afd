@@ -261,7 +261,8 @@ judges: it lets a reviewer ask whether a new file's cases could sit in an existi
 It exits 0 whatever it finds, because many deletions are
 right; `--json` gives the same report to a program and `--measures-out <file>` writes a Health
 1.0 measures file. Pass `--prove-added` (with optional `--with <path,path>` for shared test
-helpers) to run every added test case against the base's source and append an `Added test proof`
+helpers and `--timeout <seconds>` for the per-step time limit) to run every added test case
+against the base's source and append an `Added test proof`
 section classifying each case as `failed-as-expected`, `passed-without-the-change`,
 `failed-otherwise`, `could-not-replay` or `timed-out` (a check stopped at the proof's step time
 limit). Run `--prove-added` on branches whose change is a fix; on feature branches it stays
@@ -283,7 +284,7 @@ workspace source directly needs nothing extra beyond its lockfile and installed 
 non-adjacent snapshot files via `--with`). A repository with nested package lockfiles, a required
 pre-test workspace build, a custom Node loader (`--import tsx`), or Python, Rust, C++ or
 Playwright tests adds `<root>/scripts/findings-prove-added.mjs` exporting
-`async function proveAddedFiles({ root, mergeBase, head, files, withPaths, beforeByFile, err })`
+`async function proveAddedFiles({ root, mergeBase, head, files, withPaths, timeoutSeconds, beforeByFile, err })`
 returning `{ byFile, logs?, notes?, interrupted? }`, where `byFile` maps each repo-relative path
 to `{ check, result, why?, cases, failedCases, addedCases, skippedCases?, rels }`. Without that
 adapter, non-JS files are reported `could-not-replay`.

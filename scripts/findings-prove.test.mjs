@@ -19,6 +19,7 @@ import { after, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readState, recordPath, run } from './findings.mjs';
+import * as findingsChecks from './findings-checks.mjs';
 import {
 	checkFor,
 	globPattern,
@@ -555,6 +556,337 @@ export default { test: { include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'
 			/not in scripts\/run-tooling-tests\.mjs/
 		);
 	});
+
+	it('narrows supported Vitest package steps to the target test files and leaves unsupported runners intact (#5211)', () => {
+		const { narrowJsSteps, narrowVitestStep } = findingsChecks;
+		assert.equal(typeof narrowJsSteps, 'function');
+		assert.equal(typeof narrowVitestStep, 'function');
+		const narrow = (file) => {
+			const check = checkFor(repository, file);
+			const rest = check.steps.filter((step) => step.kind !== 'build' && step.kind !== null);
+			return narrowJsSteps(repository, rest, check.js, [{ tests: [file] }]);
+		};
+
+		// Loam web browser test: preserves build:host setup, targets only the browser file, skips conformance.
+		const loamBrowser = narrow('endpoints/loam/packages/web/test/browser/shell.test.ts');
+		assert.deepEqual(
+			loamBrowser.map((step) => ({
+				kind: step.kind,
+				cwd: step.cwd,
+				file: step.file,
+				args: step.args,
+				shell: step.shell,
+			})),
+			[
+				{
+					kind: 'setup',
+					cwd: 'endpoints/loam/packages/web',
+					file: 'pnpm',
+					args: ['-F', '@lushly-dev/specimen', 'build:host'],
+					shell: undefined,
+				},
+				{
+					kind: 'test',
+					cwd: 'endpoints/loam/packages/web',
+					file: 'pnpm',
+					args: [
+						'exec',
+						'vitest',
+						'run',
+						'--config',
+						'vitest.browser.config.ts',
+						'--coverage.enabled=false',
+						'test/browser/shell.test.ts',
+					],
+					shell: undefined,
+				},
+			]
+		);
+
+		// Loam web conformance test: runs build:host setup + conformance config only, skips browser suite.
+		const loamConformance = narrow(
+			'endpoints/loam/packages/web/test/conformance/indexeddb.test.ts'
+		);
+		assert.equal(loamConformance.length, 2);
+		assert.deepEqual(loamConformance[1].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--config',
+			'vitest.conformance.config.ts',
+			'--coverage.enabled=false',
+			'test/conformance/indexeddb.test.ts',
+		]);
+
+		// Both a browser file and a conformance file in the same group run each config narrowed to its own file.
+		const browserCheck = checkFor(
+			repository,
+			'endpoints/loam/packages/web/test/browser/shell.test.ts'
+		);
+		const both = narrowJsSteps(
+			repository,
+			browserCheck.steps.filter((step) => step.kind !== 'build' && step.kind !== null),
+			browserCheck.js,
+			[
+				{ tests: ['endpoints/loam/packages/web/test/browser/shell.test.ts'] },
+				{ tests: ['endpoints/loam/packages/web/test/conformance/indexeddb.test.ts'] },
+			]
+		);
+		assert.equal(both.length, 3);
+		assert.equal(both[0].kind, 'setup');
+		assert.equal(both[1].args.at(-1), 'test/browser/shell.test.ts');
+		assert.equal(both[2].args.at(-1), 'test/conformance/indexeddb.test.ts');
+
+		// Loam renderer: preserves trailing --project flags from each workflow step.
+		const renderer = narrow('endpoints/loam/packages/renderer/test/browser/mount.test.ts');
+		assert.ok(renderer.length >= 2);
+		assert.deepEqual(renderer[0].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--config',
+			'vitest.browser.config.ts',
+			'--project',
+			'chromium',
+			'--coverage.enabled=false',
+			'test/browser/mount.test.ts',
+		]);
+		assert.deepEqual(renderer[1].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--config',
+			'vitest.browser.config.ts',
+			'--project',
+			'firefox',
+			'--coverage.enabled=false',
+			'test/browser/mount.test.ts',
+		]);
+
+		// Loam hosted / production / mounted: preserves --exclude, replaces folder filter, keeps build:umbel setup.
+		const hosted = narrow('endpoints/loam/packages/web/test/hosted/profile.test.ts');
+		assert.deepEqual(hosted[0].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--config',
+			'vitest.hosted.config.ts',
+			'--exclude',
+			'test/hosted/production/**',
+			'--exclude',
+			'test/hosted/mounted/**',
+			'--exclude',
+			'test/hosted/image/**',
+			'--coverage.enabled=false',
+			'test/hosted/profile.test.ts',
+		]);
+		const production = narrow('endpoints/loam/packages/web/test/hosted/production/tls.test.ts');
+		assert.deepEqual(production[0].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--config',
+			'vitest.hosted.config.ts',
+			'--coverage.enabled=false',
+			'test/hosted/production/tls.test.ts',
+		]);
+		const mounted = narrow('endpoints/loam/packages/web/test/mounted/relay.test.ts');
+		assert.equal(mounted[0].kind, 'setup');
+		assert.equal(mounted[0].file, 'pnpm');
+		assert.deepEqual(mounted[0].args, ['-F', '@lushly-dev/loam-web', 'build:umbel']);
+		assert.equal(mounted[1].args.at(-1), 'test/mounted/relay.test.ts');
+
+		// Violet elements (`vitest --run --coverage`): strips --coverage and disables thresholds on 1-file run.
+		const violet = narrow(
+			'foundations/fast-af/packages/violet-elements/src/button/violet-button.spec.ts'
+		);
+		assert.deepEqual(violet[0].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--coverage.enabled=false',
+			'src/button/violet-button.spec.ts',
+		]);
+
+		// Standard ci.yml Vitest package (`pnpm -r --filter <pkg> run --if-present test`).
+		const core = narrow('packages/core/src/actor.test.ts');
+		assert.deepEqual(core[0].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--coverage.enabled=false',
+			'src/actor.test.ts',
+		]);
+		assert.equal(core[0].cwd, 'packages/core');
+
+		// Unsupported runner (fast-element non-Vitest script): kept completely untouched.
+		const fastElement = narrow(
+			'foundations/fast-af/packages/element/packages/fast-element/src/dom.spec.ts'
+		);
+		assert.deepEqual(fastElement[0].args, [
+			'-r',
+			'--filter',
+			'@lushly-dev/fast-element',
+			'run',
+			'--if-present',
+			'test',
+		]);
+
+		// Synthetic unsupported shapes all return null (fail-closed fallback to unnarrowed step).
+		const tmp = mkdtempSync(join(tmpdir(), 'afd-narrow-unsupported-'));
+		temporary.push(tmp);
+		const writePkg = (dir, pkg, configs = {}) => {
+			mkdirSync(join(tmp, dir), { recursive: true });
+			writeFileSync(join(tmp, dir, 'package.json'), JSON.stringify(pkg));
+			for (const [name, content] of Object.entries(configs)) {
+				writeFileSync(join(tmp, dir, name), content);
+			}
+		};
+		writePkg(
+			'pkg',
+			{
+				name: '@test/pkg',
+				scripts: {
+					playwright: 'playwright test --project=chromium',
+					custom: 'node scripts/run-tests.mjs',
+					watch: 'vitest --watch',
+					unknownFlag: 'vitest run --pool forks',
+					passEmpty: 'vitest run --passWithNoTests',
+					overrideRoot: 'vitest run --root other',
+					orChain: 'vitest run || echo fallback',
+					trailingCheck: 'vitest run && node scripts/post.mjs',
+					envExpand: 'vitest run $EXTRA',
+					multiUnreadable: 'vitest run --config a.config.ts && vitest run --config b.config.ts',
+					leadingDash: 'vitest run --config a.config.ts',
+					unconstrained: 'vitest run',
+				},
+			},
+			{
+				'a.config.ts': "export default { test: { include: ['src/**/*.test.ts'] } };\n",
+				'b.config.ts': 'export default { test: { include: dynamicList } };\n',
+			}
+		);
+		for (const scriptName of [
+			'playwright',
+			'custom',
+			'watch',
+			'unknownFlag',
+			'passEmpty',
+			'overrideRoot',
+			'orChain',
+			'trailingCheck',
+			'envExpand',
+			'multiUnreadable',
+		]) {
+			const step = {
+				label: `pnpm -F @test/pkg ${scriptName}`,
+				kind: 'test',
+				shell: `pnpm -F @test/pkg ${scriptName}`,
+				cwd: '',
+			};
+			assert.equal(
+				narrowVitestStep(tmp, step, {
+					pkgName: '@test/pkg',
+					pkgDir: 'pkg',
+					targetFiles: ['src/a.test.ts'],
+				}),
+				null,
+				`expected null for unsupported script ${scriptName}`
+			);
+		}
+		// Excluded / non-matching file returns null rather than bypassing config filters.
+		assert.equal(
+			narrowVitestStep(
+				tmp,
+				{
+					label: 'pnpm -F @test/pkg leadingDash',
+					kind: 'test',
+					shell: 'pnpm -F @test/pkg leadingDash',
+					cwd: '',
+				},
+				{ pkgName: '@test/pkg', pkgDir: 'pkg', targetFiles: ['other/a.test.ts'] }
+			),
+			null
+		);
+		// Leading `-` file path is prefixed with `./` so Vitest never reads it as a flag.
+		const dashSteps = narrowVitestStep(
+			tmp,
+			{
+				label: 'pnpm -F @test/pkg unconstrained',
+				kind: 'test',
+				shell: 'pnpm -F @test/pkg unconstrained',
+				cwd: '',
+			},
+			{ pkgName: '@test/pkg', pkgDir: 'pkg', targetFiles: ['-root.test.ts'] }
+		);
+		assert.equal(dashSteps[0].args.at(-1), './-root.test.ts');
+		// Subdirectory `-weird.test.ts` does not start with `-` and stays unprefixed.
+		const subDashSteps = narrowVitestStep(
+			tmp,
+			{
+				label: 'pnpm -F @test/pkg leadingDash',
+				kind: 'test',
+				shell: 'pnpm -F @test/pkg leadingDash',
+				cwd: '',
+			},
+			{ pkgName: '@test/pkg', pkgDir: 'pkg', targetFiles: ['src/-weird.test.ts'] }
+		);
+		assert.equal(subDashSteps[0].args.at(-1), 'src/-weird.test.ts');
+	});
+
+	it('skips narrowing when pre/post hooks exist and runs leading prerequisites via pnpm exec (#5211)', () => {
+		const { narrowVitestStep } = findingsChecks;
+		const tmp = mkdtempSync(join(tmpdir(), 'afd-narrow-hooks-'));
+		temporary.push(tmp);
+		mkdirSync(join(tmp, 'pkg'), { recursive: true });
+		writeFileSync(
+			join(tmp, 'pkg/package.json'),
+			JSON.stringify({
+				name: '@test/pkg',
+				scripts: {
+					localBinPrereq: 'tsc -b && vitest run --config a.config.ts',
+					prewithHook: 'echo pre',
+					withHook: 'vitest run --config a.config.ts',
+					withPost: 'vitest run --config a.config.ts',
+					postwithPost: 'echo post',
+				},
+			})
+		);
+		writeFileSync(
+			join(tmp, 'pkg/a.config.ts'),
+			"export default { test: { include: ['src/**/*.test.ts'] } };\n"
+		);
+		for (const scriptName of ['withHook', 'withPost']) {
+			assert.equal(
+				narrowVitestStep(
+					tmp,
+					{
+						label: `pnpm -F @test/pkg ${scriptName}`,
+						kind: 'test',
+						shell: `pnpm -F @test/pkg ${scriptName}`,
+						cwd: '',
+					},
+					{ pkgName: '@test/pkg', pkgDir: 'pkg', targetFiles: ['src/a.test.ts'] }
+				),
+				null,
+				`expected null when lifecycle hook exists for ${scriptName}`
+			);
+		}
+		const localBinSteps = narrowVitestStep(
+			tmp,
+			{
+				label: 'pnpm -F @test/pkg localBinPrereq',
+				kind: 'test',
+				shell: 'pnpm -F @test/pkg localBinPrereq',
+				cwd: '',
+			},
+			{ pkgName: '@test/pkg', pkgDir: 'pkg', targetFiles: ['src/a.test.ts'] }
+		);
+		assert.equal(localBinSteps[0].kind, 'setup');
+		assert.equal(localBinSteps[0].file, 'pnpm');
+		assert.deepEqual(localBinSteps[0].args, ['exec', 'tsc', '-b']);
+		assert.equal(localBinSteps[1].args.at(-1), 'src/a.test.ts');
+	});
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -913,6 +1245,18 @@ describe("telling a finding's failures apart", () => {
 		// node:test on Windows, a case that timed out: no stack line, only its `\` location.
 		assert.ok(
 			namesFile('test at scripts\\b.test.mjs:2:1\n✖ waits (52ms)\n', ['scripts/b.test.mjs'])
+		);
+		// runStep's leading `$ <label>` header is not runner output (#5211).
+		assert.ok(
+			!namesFile('$ pnpm exec vitest run test/browser/shell.test.ts\n', [
+				'test/browser/shell.test.ts',
+			])
+		);
+		assert.ok(
+			namesFile(
+				'$ pnpm exec vitest run test/browser/shell.test.ts\n\x1b[32m✓\x1b[39m test/browser/shell.test.ts (1 test)\n',
+				['test/browser/shell.test.ts']
+			)
 		);
 		const py = { rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] };
 		assert.equal(
@@ -4000,5 +4344,296 @@ describe('proveAddedFiles & report-test-changes --prove-added', () => {
 				['tautology', 'passed-without-the-change'],
 			]
 		);
+	});
+
+	it('forwards --timeout through proveAddedFiles so timed-out checks honor the documented flag (#5211)', async () => {
+		const fx = fixture();
+		const write = (files) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+				writeFileSync(join(fx.root, path), text);
+			}
+		};
+		fx.git(['checkout', '-q', '-b', 'main']);
+		write({
+			'scripts/slow.mjs': 'export const ok = () => false;\n',
+			'scripts/slow.test.mjs': "import test from 'node:test';\ntest('existing', () => {});\n",
+			'scripts/run-tooling-tests.mjs': "export const testFiles = ['scripts/slow.test.mjs'];\n",
+		});
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'base slow']);
+		fx.git(['checkout', '-q', '-b', 'fix-slow']);
+		write({
+			'scripts/slow.mjs': 'export const ok = () => true;\n',
+			'scripts/slow.test.mjs': [
+				"import assert from 'node:assert/strict';",
+				"import test from 'node:test';",
+				"import { setTimeout as delay } from 'node:timers/promises';",
+				"import { ok } from './slow.mjs';",
+				"test('existing', () => {});",
+				"test('fails after 2s', async () => { await delay(2200); assert.equal(ok(), true); });",
+				'',
+			].join('\n'),
+		});
+		const calls = [];
+		const proofs = `${fx.root}-timeout-proofs`;
+		temporary.push(proofs);
+
+		// 1 s limit stops the 2.2 s test and emits the documented --timeout hint.
+		const timedOut = await proveAddedTests({
+			root: fx.root,
+			base: 'main',
+			timeoutSeconds: 1,
+			prover: (args) =>
+				proveAddedFiles({
+					...args,
+					botcore: fakeBotcore(fx.root, calls),
+					proofRoot: proofs,
+					err: () => {},
+				}),
+		});
+		assert.equal(timedOut.summary['timed-out'], 1);
+		assert.match(
+			timedOut.cases[0].why ?? '',
+			/did not finish within 1s and was stopped \(raise it with --timeout\)/
+		);
+
+		// Raising timeoutSeconds lets the same proof finish and classify failed-as-expected.
+		const raised = await proveAddedTests({
+			root: fx.root,
+			base: 'main',
+			timeoutSeconds: 15,
+			prover: (args) =>
+				proveAddedFiles({
+					...args,
+					botcore: fakeBotcore(fx.root, calls),
+					proofRoot: proofs,
+					err: () => {},
+				}),
+		});
+		assert.equal(raised.summary['failed-as-expected'], 1);
+		assert.equal(raised.cases[0].result, 'failed-as-expected');
+	});
+
+	it('captures narrowed argv for a one-file Loam-style browser proof, keeps baseline strict, and leaves unsupported runners intact (#5211)', async () => {
+		const fx = fixture();
+		const write = (files) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+				writeFileSync(join(fx.root, path), text);
+			}
+		};
+		fx.git(['checkout', '-q', '-b', 'main']);
+		write({
+			'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+			'.github/workflows/loam.yml':
+				'name: Loam\non:\n  pull_request:\n    paths:\n      - "packages/**"\n',
+			'scripts/affected/suites.generated.mjs': `export const SUITES = [
+	{
+		workflow: 'loam.yml',
+		tools: [],
+		steps: [
+			{ run: 'pnpm -F "@test/loam-web..." build' },
+			{ run: 'pnpm -F @test/loam-web test:browser' },
+			{ run: 'pnpm -F @test/unsupported test:playwright' },
+		],
+	},
+];\n`,
+			'packages/loam-web/package.json': JSON.stringify({
+				name: '@test/loam-web',
+				scripts: {
+					build: 'echo build',
+					test: 'vitest run --config vitest.config.ts',
+					'test:browser':
+						'pnpm -F @test/specimen build:host && vitest run --config vitest.browser.config.ts && vitest run --config vitest.conformance.config.ts',
+				},
+			}),
+			'packages/loam-web/vitest.config.ts':
+				"export default { test: { include: ['src/**/*.test.ts'] } };\n",
+			'packages/loam-web/vitest.browser.config.ts':
+				"export default { test: { include: ['test/browser/**/*.test.ts'] } };\n",
+			'packages/loam-web/vitest.conformance.config.ts':
+				"export default { test: { include: ['test/conformance/**/*.test.ts'] } };\n",
+			'packages/loam-web/test/browser/shell.test.ts':
+				"import { it } from 'vitest';\nit('existing browser case', () => {});\n",
+			'packages/unsupported/package.json': JSON.stringify({
+				name: '@test/unsupported',
+				scripts: {
+					test: 'playwright test --project=chromium',
+				},
+			}),
+			'packages/unsupported/test/e2e.spec.ts':
+				"import { test } from '@playwright/test';\ntest('existing e2e', () => {});\n",
+		});
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'base loam workspace']);
+		fx.git(['checkout', '-q', '-b', 'fix-loam']);
+
+		// Add one Chromium browser case in loam-web and one case in the unsupported Playwright package.
+		write({
+			'packages/loam-web/test/browser/shell.test.ts':
+				"import { it } from 'vitest';\n" +
+				"it('existing browser case', () => {});\n" +
+				"it('new browser regression', () => {});\n",
+			'packages/unsupported/test/e2e.spec.ts':
+				"import { test } from '@playwright/test';\n" +
+				"test('existing e2e', () => {});\n" +
+				"test('new playwright regression', () => {});\n",
+		});
+
+		// Fake `pnpm` binary capturing every invocation's argv & cwd.
+		const fakeBin = mkdtempSync(join(tmpdir(), 'afd-fake-pnpm-'));
+		temporary.push(fakeBin);
+		const captureFile = join(fakeBin, 'argv.jsonl');
+		const pnpmScript = join(fakeBin, 'pnpm-impl.mjs');
+		writeFileSync(
+			pnpmScript,
+			`import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const mode = process.env.FAKE_PNPM_MODE ?? 'fail-added';
+if (args[0] === 'install' || args.includes('build')) process.exit(0);
+if (args.includes('build:host')) {
+	if (mode === 'fail-setup') {
+		console.error('host build failed');
+		process.exit(1);
+	}
+	process.exit(0);
+}
+if (args[0] === 'exec' && args[1] === 'vitest') {
+	const file = args.at(-1);
+	if (mode === 'pass-silent') process.exit(0);
+	if (mode === 'pass-tautology') {
+		console.log('✓ ' + file + ' (2 tests)');
+		process.exit(0);
+	}
+	console.log(' FAIL  ' + file + ' > new browser regression');
+	process.exit(1);
+}
+if (args.includes('@test/unsupported') && args.includes('test')) {
+	console.log(' FAIL  test/e2e.spec.ts > new playwright regression');
+	process.exit(1);
+}
+process.exit(0);
+`
+		);
+		if (process.platform === 'win32') {
+			writeFileSync(
+				join(fakeBin, 'pnpm.cmd'),
+				`@echo off\r\n"${process.execPath}" "${pnpmScript}" %*\r\n`
+			);
+		} else {
+			const sh = join(fakeBin, 'pnpm');
+			writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${pnpmScript}" "$@"\n`, {
+				mode: 0o755,
+			});
+		}
+
+		const calls = [];
+		const baseBotcore = fakeBotcore(fx.root, calls);
+		const vitestBotcore = async (args, opts) => {
+			if (args[0] === 'failing-tests-read') {
+				const tests = [];
+				for (const line of String(opts?.input ?? '').split('\n')) {
+					const m = /^\s*FAIL\s+(.+)$/.exec(line);
+					if (m) tests.push(m[1].trim());
+				}
+				const code = Number(args[args.indexOf('--exit-code') + 1]);
+				return {
+					code: 0,
+					stdout: JSON.stringify({
+						success: true,
+						data: {
+							tests,
+							other_failure: tests.length === 0 && code !== 0,
+							reasons: [],
+							exit_code: code,
+						},
+					}),
+				};
+			}
+			return baseBotcore(args, opts);
+		};
+
+		const proofs = `${fx.root}-loam-proofs`;
+		temporary.push(proofs);
+		const pathSep = process.platform === 'win32' ? ';' : ':';
+		const runWithMode = (mode) => {
+			rmSync(captureFile, { force: true });
+			return proveAddedTests({
+				root: fx.root,
+				base: 'main',
+				prover: (args) =>
+					proveAddedFiles({
+						...args,
+						botcore: vitestBotcore,
+						proofRoot: proofs,
+						env: {
+							...process.env,
+							PATH: `${fakeBin}${pathSep}${process.env.PATH ?? ''}`,
+							FAKE_PNPM_MODE: mode,
+						},
+						err: () => {},
+					}),
+			});
+		};
+
+		// 1. Supported Loam browser file targets only shell.test.ts (with build:host setup, no conformance),
+		// while unsupported Playwright runner stays unnarrowed.
+		const proven = await runWithMode('fail-added');
+		assert.equal(proven.summary['failed-as-expected'], 2);
+		const captured = readFileSync(captureFile, 'utf8')
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line));
+		const vitestCalls = captured.filter(
+			(entry) => entry.args[0] === 'exec' && entry.args[1] === 'vitest'
+		);
+		assert.equal(vitestCalls.length, 1);
+		assert.deepEqual(vitestCalls[0].args, [
+			'exec',
+			'vitest',
+			'run',
+			'--config',
+			'vitest.browser.config.ts',
+			'--coverage.enabled=false',
+			'test/browser/shell.test.ts',
+		]);
+		assert.match(vitestCalls[0].cwd.replaceAll('\\', '/'), /\/packages\/loam-web$/);
+		assert.ok(
+			captured.some((entry) => entry.args.includes('build:host')),
+			'expected leading build:host prerequisite to run'
+		);
+		assert.equal(
+			captured.some((entry) => entry.args.includes('vitest.conformance.config.ts')),
+			false,
+			'must not invoke unrelated conformance vitest config'
+		);
+		assert.ok(
+			captured.some(
+				(entry) =>
+					entry.args.includes('@test/unsupported') &&
+					entry.args.includes('test') &&
+					!entry.args.includes('vitest')
+			),
+			'expected unsupported Playwright runner to run unnarrowed'
+		);
+
+		// 2. Strict baseline: failing build:host setup -> failed-otherwise (never failed-as-expected).
+		const setupFail = await runWithMode('fail-setup');
+		const browserSetupCase = setupFail.cases.find((c) => c.name === 'new browser regression');
+		assert.equal(browserSetupCase.result, 'failed-otherwise');
+		assert.match(browserSetupCase.why ?? '', /setup step failed/);
+
+		// 3. Strict baseline: exit 0 without naming the target file -> failed-otherwise (notRun).
+		const silentPass = await runWithMode('pass-silent');
+		const browserSilentCase = silentPass.cases.find((c) => c.name === 'new browser regression');
+		assert.equal(browserSilentCase.result, 'failed-otherwise');
+		assert.match(browserSilentCase.why ?? '', /nothing in the check's output shows/);
+
+		// 4. Strict baseline: passing tautology naming the file -> passed-without-the-change.
+		const tautology = await runWithMode('pass-tautology');
+		const browserTautCase = tautology.cases.find((c) => c.name === 'new browser regression');
+		assert.equal(browserTautCase.result, 'passed-without-the-change');
 	});
 });

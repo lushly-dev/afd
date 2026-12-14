@@ -444,10 +444,11 @@ export function commandFolders(command) {
 /**
  * Whether a step's output names one of the files, as a whole path and not inside a longer one, read
  * in git's `/` form: on Windows node:test names a file with `\`, and a case that timed out has no
- * stack line to name it otherwise.
+ * stack line to name it otherwise. Strips `runStep`'s leading `$ <label>` header so a narrowed
+ * command that names the file on its command line does not count as runner output (#5211).
  */
 export function namesFile(text, rels) {
-	const named = gitPath(text);
+	const named = gitPath(cleanOutput(text));
 	return rels.some((rel) =>
 		new RegExp(`(?:^|[\\s/(])${escapeRegExp(rel)}(?=[\\s:)]|$)`, 'm').test(named)
 	);
