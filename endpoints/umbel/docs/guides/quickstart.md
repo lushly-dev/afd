@@ -6,11 +6,13 @@ This guide starts from an empty directory and takes you through installing Umbel
 
 Prerequisites: Rust (`rustup` with the `wasm32-wasip2` target installed).
 
+These examples target the forthcoming `0.1.0-preview.1` archives. Until they are published, use a version and platform listed on the [releases page](https://github.com/lushly-dev/afd/releases). Windows archives start with this preview.
+
 ## 1. Install `umbel-first-party` and verify the archive
 
 <!-- guide-walk: install -->
 ```sh
-VERSION="${UMBEL_VERSION:-0.1.0-preview.0}"
+VERSION="${UMBEL_VERSION:-0.1.0-preview.1}"
 TAG="umbel-v${VERSION}"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)  TARGET="x86_64-unknown-linux-gnu" ;;

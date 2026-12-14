@@ -324,7 +324,7 @@ def pack(args: argparse.Namespace) -> int:
 
     archive_digest = sha256_file(archive_path)
     checksum_line = f"{archive_digest}  {archive_name}\n"
-    (out_dir / f"{archive_name}.sha256").write_text(checksum_line, encoding="utf-8")
+    (out_dir / f"{archive_name}.sha256").write_bytes(checksum_line.encode("utf-8"))
 
     if args.stage_docker:
         if target_entry["ociPlatform"] is None:

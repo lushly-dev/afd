@@ -73,7 +73,7 @@ catalog = true
 
 ## Desktop bundle (`.mcpb`)
 
-The release build pipeline builds and validates a deterministic desktop bundle (`umbel-<version>.mcpb`, MCPB manifest version `0.3`, `server.type = "binary"`) containing the universal macOS binary (plus Windows when Windows archives are enabled) and a `workspace` directory prompt that runs `umbel-first-party --workspace "${user_config.workspace}" serve --stdio --init-if-empty`.
+The release build pipeline builds and validates a deterministic desktop bundle (`umbel-<version>.mcpb`, MCPB manifest version `0.3`, `server.type = "binary"`) containing the universal macOS binary and the Windows executable and a `workspace` directory prompt that runs `umbel-first-party --workspace "${user_config.workspace}" serve --stdio --init-if-empty`.
 
 While upstream [mcpb#294](https://github.com/modelcontextprotocol/mcpb/issues/294) breaks binary servers on macOS, the bundle is built and inspected on every release build (`umbel-release-build.yml`: vendored `0.3` Draft-07 schema validation, `mcpb validate`, and `mcpb info`) as a workflow artifact but is **not** attached to GitHub Releases or listed in `server.json` (D268). Use the platform archives or container image in [Install Umbel](install.md) instead.
 
