@@ -366,8 +366,11 @@ jobs:
 
       # A pull request opened or updated with GITHUB_TOKEN starts no workflows, so the release pull
       # request would never get `ci-ok`, the check main requires. The release App's token starts them.
-      # Without the App, or if the token cannot be created, GITHUB_TOKEN opens it as before and the
-      # pull request needs its checks started by hand (close and reopen it).
+      # Without the App configured (`RELEASE_TAG_APP_CLIENT_ID` unset), GITHUB_TOKEN opens it as
+      # before with a warning and the pull request needs its checks started by hand (close and reopen
+      # it). When `RELEASE_TAG_APP_CLIENT_ID` is set and the token cannot be created, GITHUB_TOKEN
+      # still refreshes the pull request, and the job then fails so the broken App configuration is
+      # visible (#5190).
       - name: Create release pull request token
         id: pr-token
         if: steps.selection.outputs.any == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID != ''
@@ -380,8 +383,8 @@ jobs:
           permission-pull-requests: write
 
       - name: Warn when the release pull request will start no checks
-        if: steps.selection.outputs.any == 'true' && steps.pr-token.outputs.token == ''
-        run: echo "::warning::No release App token; the release pull request is opened with GITHUB_TOKEN and starts no workflows. Close and reopen it to run its checks, or give the App Pull requests write access."
+        if: steps.selection.outputs.any == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID == ''
+        run: echo "::warning::RELEASE_TAG_APP_CLIENT_ID is not set; the release pull request is opened with GITHUB_TOKEN and starts no workflows. Close and reopen it to run its checks, or configure the release App."
 
       # Stable (`npm-main`) and preview (`npm-prerelease`) releases keep independent version PR
       # branches (`changeset-release/npm-main` and `changeset-release/npm-prerelease`) so queued
@@ -399,6 +402,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_TOKEN: ${{ steps.pr-token.outputs.token }}
           APP_SLUG: ${{ steps.pr-token.outputs.token != '' && steps.pr-token.outputs.app-slug || '' }}
+          APP_CLIENT_ID: ${{ vars.RELEASE_TAG_APP_CLIENT_ID }}
 
       - name: Update npm-prerelease release PR
         id: pr-prerelease
@@ -408,6 +412,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_TOKEN: ${{ steps.pr-token.outputs.token }}
           APP_SLUG: ${{ steps.pr-token.outputs.token != '' && steps.pr-token.outputs.app-slug || '' }}
+          APP_CLIENT_ID: ${{ vars.RELEASE_TAG_APP_CLIENT_ID }}
+
+      # When RELEASE_TAG_APP_CLIENT_ID is set and no token was created, the PR steps above still
+      # refresh each selectable PR with GITHUB_TOKEN and then fail. This step catches runs where
+      # every selectable PR was queued or skipped so a broken App configuration still fails the job
+      # (#5190).
+      - name: Fail when configured release App token was not created
+        if: steps.selection.outputs.any == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID != '' && steps.pr-token.outputs.token == ''
+        run: |
+          echo "::error::RELEASE_TAG_APP_CLIENT_ID is set, but no release App token was created. Check RELEASE_TAG_APP_PRIVATE_KEY and the App's Contents and Pull requests write permissions."
+          exit 1
 
   # Validates the recovery approval and, for a stranded claim, downloads any prebuilt Specimen hosts
   # before the unprivileged prepare job runs any code from the frozen source (#4731).

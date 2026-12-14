@@ -19,6 +19,7 @@ import { execTool } from './release/exec-tool.mjs';
 import { saveIntent, selectRelease, versionSelected } from './release-control.mjs';
 import {
 	buildPrBody,
+	cliOptions,
 	githubApi,
 	pushCredentials,
 	ROUTE_PR_CONFIG,
@@ -157,6 +158,7 @@ function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor
 	const prs = new Map();
 	let nextNumber = 100;
 	const calls = [];
+	const tokens = [];
 	const findByHead = (head) => {
 		const branch = head.includes(':') ? head.split(':').slice(1).join(':') : head;
 		return [...prs.values()].filter((pr) => pr.head === branch);
@@ -164,6 +166,7 @@ function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor
 	return {
 		prs,
 		calls,
+		tokens,
 		queued,
 		queue,
 		api: {
@@ -195,8 +198,9 @@ function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor
 				}
 				throw new Error(`Unexpected GET ${path}`);
 			},
-			async post(path, _token, body) {
+			async post(path, token, body) {
 				calls.push(['POST', path, body]);
+				tokens.push(['POST', token]);
 				assert.equal(path, '/repos/lushly-dev/afd/pulls');
 				const number = nextNumber++;
 				const user = { ...app, type: 'Bot' };
@@ -212,8 +216,9 @@ function fakeApi({ app = { login: 'afd-release[bot]', id: 987654 }, commitAuthor
 				queue.onCheck?.(variables.number);
 				return { repository: { pullRequest: { isInMergeQueue: queued.has(variables.number) } } };
 			},
-			async patch(path, _token, body) {
+			async patch(path, token, body) {
 				calls.push(['PATCH', path, body]);
+				tokens.push(['PATCH', token]);
 				const match = /^\/repos\/lushly-dev\/afd\/pulls\/(\d+)$/.exec(path);
 				assert.ok(match, `Unexpected PATCH ${path}`);
 				const pr = prs.get(Number(match[1]));
@@ -625,5 +630,238 @@ describe('updateVersionPr', () => {
 			JSON.parse(readFileSync(join(f.root, 'packages/p/package.json'), 'utf8')).version,
 			'2.0.0-preview'
 		);
+	});
+
+	it('preserves the read-token fallback when no release App client ID is configured (#5190)', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi({ app: { login: 'github-actions[bot]', id: 41898282 } });
+
+		const logged = [];
+		const created = await updateVersionPr({
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			pushToken: '',
+			appSlug: '',
+			appClientId: '',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+			log: (line) => logged.push(line),
+		});
+		assert.equal(created.status, 'created');
+		assert.deepEqual(github.tokens, [['POST', 'gh-token']]);
+		assert.ok(!logged.some((line) => line.startsWith('::error::')));
+
+		const updated = await updateVersionPr({
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			pushToken: '',
+			appSlug: '',
+			appClientId: '',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+			log: (line) => logged.push(line),
+		});
+		assert.equal(updated.status, 'updated');
+		assert.equal(updated.prNumber, created.prNumber);
+		assert.deepEqual(github.tokens, [
+			['POST', 'gh-token'],
+			['PATCH', 'gh-token'],
+		]);
+		assert.ok(!logged.some((line) => line.startsWith('::error::')));
+	});
+
+	it('refreshes the PR with the read-token fallback and fails afterwards when an App client ID is configured without a token (#5190)', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi({ app: { login: 'github-actions[bot]', id: 41898282 } });
+
+		const logged = [];
+		await assert.rejects(
+			updateVersionPr({
+				root: f.root,
+				route: 'npm-main',
+				repository: 'lushly-dev/afd',
+				base: 'main',
+				readToken: 'gh-token',
+				pushToken: '',
+				appSlug: '',
+				appClientId: 'Iv1.fixture123',
+				versionCommand: versionInWorktree('npm-main', f.evidence),
+				api: github.api,
+				log: (line) => logged.push(line),
+			}),
+			/RELEASE_TAG_APP_CLIENT_ID is configured, but no release App token was created/
+		);
+
+		// The branch push, PR creation with the fallback token, and author check all finished first.
+		const pkg = JSON.parse(
+			shell(f.remote, 'git', [
+				'show',
+				'refs/heads/changeset-release/npm-main:packages/m/package.json',
+			])
+		);
+		assert.equal(pkg.version, '1.0.1');
+		assert.equal(github.prs.size, 1);
+		assert.deepEqual(github.tokens, [['POST', 'gh-token']]);
+		assert.ok(
+			github.calls.some(
+				([method, path]) =>
+					method === 'GET' && path.startsWith('/repos/lushly-dev/afd/pulls/100/commits')
+			),
+			'author verification ran after the fallback PR creation'
+		);
+		assert.ok(
+			logged.some((line) =>
+				/^::error::release-version-pr \(npm-main\): RELEASE_TAG_APP_CLIENT_ID is configured.*PR #100.*created with GITHUB_TOKEN/.test(
+					line
+				)
+			)
+		);
+		assert.equal(shell(f.root, 'git', ['worktree', 'list']).trim().split('\n').length, 1);
+
+		// A whitespace-only client ID is non-empty in Actions (`vars.RELEASE_TAG_APP_CLIENT_ID != ''`),
+		// so the script treats it the same way: refreshes with fallback, then fails.
+		await assert.rejects(
+			updateVersionPr({
+				root: f.root,
+				route: 'npm-main',
+				repository: 'lushly-dev/afd',
+				base: 'main',
+				readToken: 'gh-token',
+				pushToken: '',
+				appSlug: '',
+				appClientId: '   ',
+				versionCommand: versionInWorktree('npm-main', f.evidence),
+				api: github.api,
+				log: () => {},
+			}),
+			/RELEASE_TAG_APP_CLIENT_ID is configured, but no release App token was created/
+		);
+	});
+
+	it('still logs the missing configured App token diagnostic when author verification fails (#5190)', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi({
+			app: { login: 'github-actions[bot]', id: 41898282 },
+			commitAuthor: 'wrong-bot[bot]',
+		});
+
+		const logged = [];
+		await assert.rejects(
+			updateVersionPr({
+				root: f.root,
+				route: 'npm-main',
+				repository: 'lushly-dev/afd',
+				base: 'main',
+				readToken: 'gh-token',
+				pushToken: '',
+				appSlug: '',
+				appClientId: 'Iv1.fixture123',
+				versionCommand: versionInWorktree('npm-main', f.evidence),
+				api: github.api,
+				log: (line) => logged.push(line),
+			}),
+			/author check failed/
+		);
+		assert.ok(
+			logged.some((line) =>
+				/^::error::release-version-pr \(npm-main\): RELEASE_TAG_APP_CLIENT_ID is configured.*PR #100/.test(
+					line
+				)
+			),
+			'configured missing-token diagnostic is not hidden by an author check failure'
+		);
+	});
+
+	it('updates an existing App-authored PR with the fallback token and fails afterwards when the App token is missing (#5190)', async (t) => {
+		const f = fixture(t);
+		const github = fakeApi({ app: { login: 'afd-release[bot]', id: 987654 } });
+
+		// First run: App client ID configured and token created -> succeeds with the App token.
+		const created = await updateVersionPr({
+			root: f.root,
+			route: 'npm-main',
+			repository: 'lushly-dev/afd',
+			base: 'main',
+			readToken: 'gh-token',
+			pushToken: 'app-token',
+			appSlug: 'afd-release',
+			appClientId: 'Iv1.fixture123',
+			versionCommand: versionInWorktree('npm-main', f.evidence),
+			api: github.api,
+			log: () => {},
+		});
+		assert.equal(created.status, 'created');
+		assert.deepEqual(github.tokens, [['POST', 'app-token']]);
+		const firstHead = shell(f.remote, 'git', [
+			'rev-parse',
+			'refs/heads/changeset-release/npm-main',
+		]).trim();
+
+		// Second run: main moves, App client ID is still configured, but token creation failed.
+		commit(f.root, 'advance main');
+		const logged = [];
+		await assert.rejects(
+			updateVersionPr({
+				root: f.root,
+				route: 'npm-main',
+				repository: 'lushly-dev/afd',
+				base: 'main',
+				readToken: 'gh-token',
+				pushToken: '',
+				appSlug: '',
+				appClientId: 'Iv1.fixture123',
+				versionCommand: versionInWorktree('npm-main', f.evidence),
+				api: github.api,
+				log: (line) => logged.push(line),
+			}),
+			/RELEASE_TAG_APP_CLIENT_ID is configured, but no release App token was created/
+		);
+
+		const secondHead = shell(f.remote, 'git', [
+			'rev-parse',
+			'refs/heads/changeset-release/npm-main',
+		]).trim();
+		assert.notEqual(secondHead, firstHead, 'the existing release branch was refreshed');
+		assert.equal(
+			shell(f.remote, 'git', ['show', '-s', '--format=%an <%ae>', secondHead]).trim(),
+			'afd-release[bot] <987654+afd-release[bot]@users.noreply.github.com>',
+			'the fallback refresh keeps the existing App PR author identity'
+		);
+		assert.equal(github.prs.size, 1, 'no duplicate PR was opened');
+		assert.deepEqual(github.tokens, [
+			['POST', 'app-token'],
+			['PATCH', 'gh-token'],
+		]);
+		assert.ok(
+			logged.some((line) =>
+				/^::error::release-version-pr \(npm-main\): RELEASE_TAG_APP_CLIENT_ID is configured.*PR #100.*updated with GITHUB_TOKEN/.test(
+					line
+				)
+			)
+		);
+	});
+
+	it('maps APP_CLIENT_ID and PR_TOKEN from the CLI environment (#5190)', () => {
+		const options = cliOptions(
+			['--route', 'npm-main'],
+			{
+				GITHUB_REPOSITORY: 'lushly-dev/afd',
+				GITHUB_REF_NAME: 'main',
+				GH_TOKEN: 'gh-token',
+				PR_TOKEN: '',
+				APP_SLUG: '',
+				APP_CLIENT_ID: 'Iv1.fixture123',
+			},
+			join(tmpdir(), 'repo')
+		);
+		assert.equal(options.appClientId, 'Iv1.fixture123');
+		assert.equal(options.pushToken, '');
+		assert.equal(options.readToken, 'gh-token');
 	});
 });
