@@ -305,7 +305,7 @@ def check_templates(templates: Sequence[ResourceTemplate]) -> None:
                 model = None
             except Exception as exc:
                 raise fail(f"invalid MCP resource template fields: {exc}") from exc
-            reason = _empty_metadata_string(model)
+            reason = _invalid_metadata_field(model)
             if reason is not None:
                 raise fail(f"invalid MCP resource template fields: {reason}")
 
@@ -352,25 +352,49 @@ def check_entries(entries: Sequence[ResourceEntry]) -> None:
                 model = None
             except Exception as exc:
                 raise fail(f"invalid MCP resource fields: {exc}") from exc
-            reason = _empty_metadata_string(model)
+            reason = _invalid_metadata_field(model)
             if reason is not None:
                 raise fail(f"invalid MCP resource fields: {reason}")
 
 
-def _empty_metadata_string(model: Any) -> str | None:
-    """Name an empty icon ``src`` or ``annotations.lastModified`` in a validated SDK model.
+_ICON_OPTIONAL_FIELDS: tuple[tuple[str, str], ...] = (
+    ("mime_type", "mimeType"),
+    ("sizes", "sizes"),
+    ("theme", "theme"),
+)
+_ANNOTATION_OPTIONAL_FIELDS: tuple[tuple[str, str], ...] = (
+    ("audience", "audience"),
+    ("priority", "priority"),
+    ("last_modified", "lastModified"),
+)
 
-    An icon's ``src`` is a URI and ``lastModified`` an ISO 8601 timestamp, so neither can be
-    empty, but the MCP SDK's models accept both (#5123); C++ (``validate_icons`` and
-    ``validate_annotations``) and Rust refuse both. Reading the validated model checks the value that
-    is served, after the SDK has applied its own shape checks and coercions.
+
+def _invalid_metadata_field(model: Any) -> str | None:
+    """Name an empty or explicit-null MCP ``icons`` or ``annotations`` field on a validated model.
+
+    An icon's ``src`` is a URI and ``annotations.lastModified`` an ISO 8601 timestamp, so neither
+    can be empty (#5123), and optional fields on icons (``mimeType``, ``sizes``, ``theme``) and
+    annotations (``audience``, ``priority``, ``lastModified``) may be omitted but must not be
+    explicitly set to ``null`` (#5156). The MCP SDK's models accept both; C++ (``validate_icons``
+    and ``validate_annotations``) and Rust (#5127) refuse both. Reading the validated model and its
+    ``model_fields_set`` checks the values that would be served, after the SDK has applied its own
+    shape checks, coercions and alias precedence.
     """
     for index, icon in enumerate(getattr(model, "icons", None) or ()):
         if icon.src == "":
             return f"icons[{index}].src must be a non-empty string (a URI)"
+        fields_set = getattr(icon, "model_fields_set", ())
+        for attr, wire_name in _ICON_OPTIONAL_FIELDS:
+            if attr in fields_set and getattr(icon, attr) is None:
+                return f"icons[{index}].{wire_name} must not be null"
     annotations = getattr(model, "annotations", None)
-    if annotations is not None and annotations.last_modified == "":
-        return "annotations.lastModified must be a non-empty string (an ISO 8601 timestamp)"
+    if annotations is not None:
+        fields_set = getattr(annotations, "model_fields_set", ())
+        for attr, wire_name in _ANNOTATION_OPTIONAL_FIELDS:
+            if attr in fields_set and getattr(annotations, attr) is None:
+                return f"annotations.{wire_name} must not be null"
+        if annotations.last_modified == "":
+            return "annotations.lastModified must be a non-empty string (an ISO 8601 timestamp)"
     return None
 
 

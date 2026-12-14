@@ -347,9 +347,10 @@ def test_r2_entry_validation_failures():
 _GOOD_ICON = {"src": "https://example.com/a.png"}
 _EMPTY_SRC = "icons[0].src must be a non-empty string (a URI)"
 _EMPTY_LAST_MODIFIED = "annotations.lastModified must be a non-empty string (an ISO 8601 timestamp)"
-# The cases C++ (validate_icons, validate_annotations) refuses, which the MCP SDK's models
-# accept (#5123). The check reads the validated model, so coerced and aliased forms count too.
-_EMPTY_METADATA_CASES = [
+# The cases C++ (validate_icons, validate_annotations) and Rust (#5127) refuse, which the MCP SDK's
+# models accept (#5123 empty strings, #5156 explicit null in optional fields). The check reads the
+# validated model and its model_fields_set, so coerced and aliased forms count too.
+_INVALID_METADATA_CASES = [
     pytest.param({"icons": ({"src": ""},)}, _EMPTY_SRC, id="icons-tuple"),
     pytest.param({"icons": [{"src": b""}]}, _EMPTY_SRC, id="src-bytes"),
     pytest.param(
@@ -359,16 +360,93 @@ _EMPTY_METADATA_CASES = [
     ({"icons": [_GOOD_ICON, {"src": "", "theme": "dark"}]}, _EMPTY_SRC.replace("[0]", "[1]")),
     ({"annotations": {"lastModified": ""}}, _EMPTY_LAST_MODIFIED),
     ({"annotations": {"last_modified": ""}}, _EMPTY_LAST_MODIFIED),
+    pytest.param(
+        {"icons": [{**_GOOD_ICON, "mimeType": None}]},
+        "icons[0].mimeType must not be null",
+        id="icon-mimeType-null",
+    ),
+    pytest.param(
+        {"icons": [{**_GOOD_ICON, "mime_type": None}]},
+        "icons[0].mimeType must not be null",
+        id="icon-mime_type-null",
+    ),
+    pytest.param(
+        {"icons": [{**_GOOD_ICON, "sizes": None}]},
+        "icons[0].sizes must not be null",
+        id="icon-sizes-null",
+    ),
+    pytest.param(
+        {"icons": [{**_GOOD_ICON, "theme": None}]},
+        "icons[0].theme must not be null",
+        id="icon-theme-null",
+    ),
+    pytest.param(
+        {"icons": [_GOOD_ICON, {**_GOOD_ICON, "theme": None}]},
+        "icons[1].theme must not be null",
+        id="second-icon-theme-null",
+    ),
+    pytest.param(
+        {"icons": ({**_GOOD_ICON, "sizes": None},)},
+        "icons[0].sizes must not be null",
+        id="icon-tuple-sizes-null",
+    ),
+    pytest.param(
+        {"icons": [{**_GOOD_ICON, "mimeType": None, "mime_type": "image/png"}]},
+        "icons[0].mimeType must not be null",
+        id="icon-alias-null-wins",
+    ),
+    pytest.param(
+        {"annotations": {"audience": None}},
+        "annotations.audience must not be null",
+        id="annotations-audience-null",
+    ),
+    pytest.param(
+        {"annotations": {"priority": None}},
+        "annotations.priority must not be null",
+        id="annotations-priority-null",
+    ),
+    pytest.param(
+        {"annotations": {"lastModified": None}},
+        "annotations.lastModified must not be null",
+        id="annotations-lastModified-null",
+    ),
+    pytest.param(
+        {"annotations": {"last_modified": None}},
+        "annotations.lastModified must not be null",
+        id="annotations-last_modified-null",
+    ),
+    pytest.param(
+        {"annotations": {"lastModified": None, "last_modified": "2026-12-14T00:00:00Z"}},
+        "annotations.lastModified must not be null",
+        id="annotations-alias-null-wins",
+    ),
 ]
 _VALID_METADATA_CONTROLS = [
     {"icons": [_GOOD_ICON]},
     {"icons": [{"src": "data:image/png;base64,AA=="}]},
+    {"annotations": {}},
     {"annotations": {"lastModified": "2026-12-14T00:00:00Z"}},
-    # The SDK resolves the wire alias first, so the valid timestamp is what is served.
+    # The SDK resolves the wire alias first, so the valid value is what is served.
     pytest.param(
         {"annotations": {"lastModified": "2026-12-14T00:00:00Z", "last_modified": ""}},
         id="alias-wins",
     ),
+    pytest.param(
+        {"annotations": {"lastModified": "2026-12-14T00:00:00Z", "last_modified": None}},
+        id="annotations-alias-valid-over-snake-null",
+    ),
+    pytest.param(
+        {"icons": [{**_GOOD_ICON, "mimeType": "image/png", "mime_type": None}]},
+        id="icon-alias-valid-over-snake-null",
+    ),
+    {
+        "icons": [{**_GOOD_ICON, "mimeType": "image/png", "sizes": ["48x48"], "theme": "light"}],
+        "annotations": {
+            "audience": ["user"],
+            "priority": 0.5,
+            "lastModified": "2026-12-14T00:00:00Z",
+        },
+    },
     {"icons": [_GOOD_ICON], "annotations": {"lastModified": "2026-12-14T00:00:00Z"}},
 ]
 
@@ -381,8 +459,8 @@ class _TemplatesOnly:
         return []
 
 
-@pytest.mark.parametrize(("fields", "reason"), _EMPTY_METADATA_CASES)
-def test_empty_icon_src_and_last_modified_name_the_uri_and_template(
+@pytest.mark.parametrize(("fields", "reason"), _INVALID_METADATA_CASES)
+def test_invalid_icon_and_annotation_metadata_name_the_uri_and_template(
     fields: dict[str, Any], reason: str
 ) -> None:
     entry = ResourceEntry(uri="app://x", name="x", **fields)
@@ -398,7 +476,7 @@ def test_empty_icon_src_and_last_modified_name_the_uri_and_template(
     )
 
 
-def test_empty_icon_src_and_last_modified_refused_as_sdk_models() -> None:
+def test_invalid_icon_and_annotation_metadata_refused_as_sdk_models() -> None:
     import mcp_types as types
 
     with pytest.raises(ValueError, match=r"icons\[0\]\.src must be a non-empty string"):
@@ -418,10 +496,31 @@ def test_empty_icon_src_and_last_modified_refused_as_sdk_models() -> None:
                 ]
             ),
         )
+    # Explicit None on pre-built SDK models survives copy.deepcopy and revalidation (#5156).
+    bad_icon = types.Icon(src="https://example.com/a.png", mime_type=None)
+    bad_ann = types.Annotations(last_modified=None)
+    for fields, reason in (
+        ({"icons": [bad_icon]}, "icons[0].mimeType must not be null"),
+        ({"annotations": bad_ann}, "annotations.lastModified must not be null"),
+    ):
+        with pytest.raises(ValueError) as entry_err:
+            create_server("bad", resources=[ResourceEntry(uri="app://x", name="x", **fields)])
+        assert str(entry_err.value) == f'resource "app://x": invalid MCP resource fields: {reason}'
+        with pytest.raises(ValueError) as tmpl_err:
+            create_server(
+                "bad",
+                resources=_TemplatesOnly(
+                    [ResourceTemplate(uri_template="notes://image/{id}", name="image", **fields)]
+                ),
+            )
+        assert str(tmpl_err.value) == (
+            'resource template "notes://image/{id}": '
+            f"invalid MCP resource template fields: {reason}"
+        )
 
 
 @pytest.mark.parametrize("fields", _VALID_METADATA_CONTROLS)
-def test_non_empty_icon_src_and_last_modified_are_accepted(fields: dict[str, Any]) -> None:
+def test_valid_icon_and_annotation_metadata_are_accepted(fields: dict[str, Any]) -> None:
     create_server("ok", resources=[ResourceEntry(uri="app://x", name="x", **fields)])
     create_server(
         "ok",
@@ -429,6 +528,72 @@ def test_non_empty_icon_src_and_last_modified_are_accepted(fields: dict[str, Any
             [ResourceTemplate(uri_template="notes://image/{id}", name="image", **fields)]
         ),
     )
+
+
+async def test_omitted_metadata_fields_preserved_and_runtime_null_refused() -> None:
+    import mcp_types as types
+
+    class _Provider:
+        def __init__(self) -> None:
+            self.emit_null = False
+            self.templates = [
+                ResourceTemplate(
+                    uri_template="notes://dict/{id}",
+                    name="dict-tmpl",
+                    icons=[_GOOD_ICON],
+                    annotations={},
+                ),
+                ResourceTemplate(
+                    uri_template="notes://model/{id}",
+                    name="model-tmpl",
+                    icons=[types.Icon(src="https://example.com/a.png")],
+                    annotations=types.Annotations(),  # type: ignore[arg-type]
+                ),
+            ]
+
+        def list(self) -> Sequence[ResourceEntry]:
+            if self.emit_null:
+                return [
+                    ResourceEntry(uri="app://null", name="null", annotations={"priority": None})
+                ]
+            return [
+                ResourceEntry(uri="app://dict", name="dict", icons=[_GOOD_ICON], annotations={}),
+                ResourceEntry(
+                    uri="app://model",
+                    name="model",
+                    icons=[types.Icon(src="https://example.com/a.png")],
+                    annotations=types.Annotations(),  # type: ignore[arg-type]
+                ),
+            ]
+
+    provider = _Provider()
+    server = create_server("omitted-fields", resources=provider)
+    async with http_client(server, stateless=True) as http:
+        _, rl = await post_modern(http, "resources/list")
+        assert rl["result"]["resources"] == [
+            {"uri": "app://dict", "name": "dict", "icons": [_GOOD_ICON], "annotations": {}},
+            {"uri": "app://model", "name": "model", "icons": [_GOOD_ICON], "annotations": {}},
+        ]
+        _, tl = await post_modern(http, "resources/templates/list")
+        assert tl["result"]["resourceTemplates"] == [
+            {
+                "uriTemplate": "notes://dict/{id}",
+                "name": "dict-tmpl",
+                "icons": [_GOOD_ICON],
+                "annotations": {},
+            },
+            {
+                "uriTemplate": "notes://model/{id}",
+                "name": "model-tmpl",
+                "icons": [_GOOD_ICON],
+                "annotations": {},
+            },
+        ]
+
+        # Runtime provider entry with an explicit null optional field is refused with -32603.
+        provider.emit_null = True
+        _, broken = await post_modern(http, "resources/list", expected_status=None)
+        assert broken["error"]["code"] == -32603
 
 
 async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts():
