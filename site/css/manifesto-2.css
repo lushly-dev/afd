@@ -232,6 +232,12 @@ code {
 	align-items: center;
 	gap: 6px;
 }
+/* Meet WCAG 2.2 2.5.8's 24px target height without changing nav width or height (#4100). */
+.manifesto-nav .wordmark,
+.manifesto-nav > nav:not(.side-switch) a,
+.github-link {
+	padding-block: var(--space-2);
+}
 .opening {
 	--ink: var(--color-on-signal);
 	background: var(--field-signal);

@@ -1,15 +1,29 @@
 /**
  * scripts/check-site-width.mjs in Chromium (#4099): fixture sites served and measured as the real
- * one is. site.yml runs this before the check itself; it needs Specimen's Playwright Chromium
+ * one is, plus the real site/'s nav target and header-height invariants (#4100). site.yml runs
+ * this before the width check; it needs Specimen's Playwright Chromium
  * (`pnpm -F @lushly-dev/specimen exec playwright install chromium`).
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test, { after } from 'node:test';
-import { pageUrl } from './check-site.mjs';
-import { checkSiteWidth } from './check-site-width.mjs';
+import { fileURLToPath } from 'node:url';
+import { pageUrl, sitemapUrls } from './check-site.mjs';
+import {
+	attachSiteTabGuards,
+	checkSiteWidth,
+	launchSiteBrowser,
+	loadFontCache,
+	SCHEMES,
+	servedPath,
+	trackedPages,
+	widthPages,
+} from './check-site-width.mjs';
+import { startSiteServer } from './factory-site-server.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const temps = [];
 after(() => {
@@ -254,4 +268,133 @@ test('a malformed percent-encoded cached font URL fails cleanly as unmeasured', 
 	for (const problem of problems) {
 		assert.match(problem, /not in local font cache/);
 	}
+});
+
+test('every public page nav control is at least 24px tall without growing the header (#4100)', async () => {
+	const siteDir = join(REPO_ROOT, 'site');
+	const sitemap = sitemapUrls(readFileSync(join(siteDir, 'sitemap.xml'), 'utf8'));
+	const { pages, problems: populationProblems } = widthPages({
+		siteDir,
+		tracked: trackedPages(REPO_ROOT),
+		sitemap,
+	});
+	assert.deepEqual(populationProblems, []);
+	assert.ok(pages.length > 0);
+
+	// Breakpoints spanning every nav layout state: <=370 (home hides GitHub), 371-440 (home hides
+	// GitHub icon), <=620 (58px nav), 621-850 (66px nav, primary links hidden), >850 (primary nav
+	// links visible, 66px nav) and desktop.
+	const widths = [320, 375, 620, 700, 851, 1440];
+	const fontCache = loadFontCache();
+	const siteServer = await startSiteServer(siteDir);
+	const browser = await launchSiteBrowser();
+
+	const problems = [];
+	try {
+		const checkAt = async (width, scheme) => {
+			const expectedNavHeight = width <= 620 ? 58 : 66;
+			const context = await browser.newContext({
+				viewport: { width, height: 900 },
+				isMobile: width <= 620,
+				hasTouch: width <= 620,
+				colorScheme: scheme,
+			});
+			const found = [];
+			try {
+				for (const pagePath of pages) {
+					const tab = await context.newPage();
+					const faults = [];
+					await attachSiteTabGuards(tab, {
+						siteUrl: siteServer.url,
+						fontCache,
+						faults,
+					});
+					try {
+						const url = `${siteServer.url}${servedPath(pagePath)}`;
+						const response = await tab.goto(url, { waitUntil: 'load', timeout: 30_000 });
+						if (response?.status() !== 200 || response.url() !== url) {
+							found.push(
+								`site/${pagePath} at ${width}px, ${scheme}: status ${response?.status()} at ${response?.url()}`
+							);
+							continue;
+						}
+						const unloaded = await tab.evaluate(() =>
+							document.fonts.ready.then(() =>
+								[...document.fonts].filter((f) => f.status === 'error').map((f) => f.family)
+							)
+						);
+						for (const family of new Set(unloaded)) faults.push(`font ${family} failed`);
+						if (faults.length) {
+							found.push(`site/${pagePath} at ${width}px, ${scheme}: ${faults.join('; ')}`);
+							continue;
+						}
+						const nav = await tab.evaluate(() => {
+							const header = document.querySelector('header.manifesto-nav');
+							if (!header) return null;
+							const controls = [...header.querySelectorAll('a, button')]
+								.filter((el) => el.checkVisibility({ visibilityProperty: true }))
+								.map((el) => {
+									const box = el.getBoundingClientRect();
+									const label = (el.textContent || el.getAttribute('aria-label') || '')
+										.trim()
+										.replace(/\s+/g, ' ');
+									return {
+										isGithub: el.classList.contains('github-link'),
+										selector: el.className
+											? `${el.localName}.${[...el.classList].join('.')}`
+											: el.localName,
+										label,
+										width: Number(box.width.toFixed(2)),
+										height: Number(box.height.toFixed(2)),
+									};
+								});
+							return {
+								height: Number(header.getBoundingClientRect().height.toFixed(2)),
+								controls,
+							};
+						});
+						const at = `site/${pagePath} at ${width}px, ${scheme}`;
+						if (!nav) {
+							found.push(`${at}: missing header.manifesto-nav`);
+							continue;
+						}
+						if (Math.abs(nav.height - expectedNavHeight) > 0.5) {
+							found.push(
+								`${at}: header height is ${nav.height}px (expected ${expectedNavHeight}px)`
+							);
+						}
+						if (nav.controls.length < 3) {
+							found.push(
+								`${at}: expected at least 3 visible nav controls, got ${nav.controls.length}`
+							);
+						}
+						const expectGithub = !(pagePath === 'index.html' && width <= 370);
+						if (expectGithub && !nav.controls.some((c) => c.isGithub)) {
+							found.push(`${at}: .github-link is not visible`);
+						}
+						for (const control of nav.controls) {
+							if (control.height < 24 || control.width < 24) {
+								found.push(
+									`${at}: ${control.selector} ("${control.label}") is ${control.width}x${control.height}px (minimum 24x24px)`
+								);
+							}
+						}
+					} finally {
+						await tab.close();
+					}
+				}
+			} finally {
+				await context.close();
+			}
+			return found;
+		};
+		const results = await Promise.all(
+			widths.flatMap((width) => SCHEMES.map((scheme) => checkAt(width, scheme)))
+		);
+		problems.push(...results.flat());
+	} finally {
+		await browser.close();
+		await new Promise((closed) => siteServer.server.close(() => closed()));
+	}
+	assert.deepEqual(problems, [], problems.join('\n'));
 });
