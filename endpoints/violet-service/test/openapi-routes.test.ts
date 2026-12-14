@@ -6,28 +6,14 @@
 
 import { HOSTED_EXPORT_FORMATS, buildOpenApiSpec } from '@lushly-dev/violet-core/worker';
 import { describe, expect, it } from 'vitest';
-import { createApp } from '../src/app.js';
+import { createApp, isPublicApiPath } from '../src/app.js';
 
 /**
- * Registered routes the spec does not document yet (lushly-dev/violet#132).
- * Remove an entry when its operation is added to the spec; a new route must be
- * documented or listed here.
+ * Registered routes the spec does not document yet.
+ * A new route must be documented or listed here; all 13 routes from
+ * lushly-dev/violet#132 are now covered by buildOpenApiSpec() (#5184).
  */
-const UNDOCUMENTED = new Set([
-	'GET /api/v1/health/commands',
-	'GET /api/v1/openapi',
-	'GET /api/v1/openapi/spec.json',
-	'GET /api/v1/openapi/spec.yaml',
-	'PUT /api/v1/nodes/{id}/tokens/{token}',
-	'DELETE /api/v1/nodes/{id}/tokens/{token}',
-	'GET /api/v1/tokens/{token}/lineage',
-	'POST /api/v1/tokens/copy',
-	'POST /api/v1/tokens/reset',
-	'GET /api/v1/analyze/{nodeId}/compliance',
-	'GET /api/v1/analyze/{nodeId}/deviations',
-	'GET /api/v1/analyze/compare/{nodeA}/{nodeB}',
-	'GET /api/v1/analyze/{nodeId}/constraints',
-]);
+const UNDOCUMENTED = new Set<string>([]);
 
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'patch', 'head', 'options'];
 
@@ -140,5 +126,24 @@ describe('OpenAPI spec matches the Hono app', () => {
 		expect(issues?.items?.properties?.code).toBeDefined();
 		expect(issues?.items?.properties?.entry).toBeDefined();
 		expect(issues?.items?.properties?.keyId).toBeDefined();
+	});
+
+	it('aligns public security: [] and 429 omission with app.ts isPublicApiPath', () => {
+		for (const [path, item] of Object.entries(spec.paths)) {
+			const isPublic = isPublicApiPath(path);
+			for (const [method, operation] of Object.entries(item) as Array<
+				[string, { security?: unknown; responses: Record<string, unknown> }]
+			>) {
+				if (isPublic) {
+					expect(operation.security, `${method.toUpperCase()} ${path}`).toEqual([]);
+					expect(operation.responses['429'], `${method.toUpperCase()} ${path}`).toBeUndefined();
+				} else {
+					expect(operation.security, `${method.toUpperCase()} ${path}`).toBeUndefined();
+					expect(operation.responses['429'], `${method.toUpperCase()} ${path}`).toEqual({
+						$ref: '#/components/responses/RateLimited',
+					});
+				}
+			}
+		}
 	});
 });

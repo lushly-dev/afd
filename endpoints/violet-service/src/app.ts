@@ -36,7 +36,7 @@ import type { Bindings, Variables } from './types.js';
 
 type ApiContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 
-function isPublicApiPath(path: string) {
+export function isPublicApiPath(path: string) {
 	return (
 		path === '/api/v1/health' ||
 		path.startsWith('/api/v1/health/') ||
