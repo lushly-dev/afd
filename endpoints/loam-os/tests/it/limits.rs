@@ -469,14 +469,11 @@ async fn a_restart_for_one_step_never_runs_once_the_next_has_started() {
     let seeded = seeded();
     let id = machine(&seeded, "fix/steps", "small").await;
     let container = container_name(&id);
-    // `a` runs a moment and passes; `b` runs until stopped.
+    // `a` passes once released; `b` hangs until stopped.
     seeded.runtime.script(
         &container,
         [
-            StepScript {
-                starts_late_ms: 400,
-                ..StepScript::default()
-            },
+            StepScript::default(),
             StepScript {
                 hangs: true,
                 ..StepScript::default()
@@ -497,18 +494,27 @@ async fn a_restart_for_one_step_never_runs_once_the_next_has_started() {
     )
     .await;
     let run = started["run"]["id"].as_str().unwrap().to_owned();
-    seeded.runtime.release_steps();
+    // Observe step `a` while steps are still held so a loaded runner cannot advance past it first.
     let until = Instant::now() + Duration::from_secs(10);
     while seeded.supervision.step_number(&run) != Some(1) {
         assert!(Instant::now() < until, "step a never began");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    seeded.runtime.release_steps();
+    let until = Instant::now() + Duration::from_secs(10);
     while seeded.supervision.step_number(&run) != Some(2) {
         assert!(Instant::now() < until, "step b never began");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(seeded.runtime.wait_for_a_hang(Duration::from_secs(10)));
+    // One stop so far: the supervisor's inter-step restart between `a` and `b`.
     let before = seeded.runtime.stopped().len();
+    assert_eq!(before, 1);
+    // Let step `b`'s restart below run, then hold the next stop (the supervisor's run-end
+    // `restart_at_end` once killing `b` ends the run) so teardown cannot race ahead of the
+    // exact stop count assertion (#5121).
+    let _let_go = crate::support::held_cleanup::LetGo(std::sync::Arc::clone(&seeded.runtime));
+    seeded.runtime.hold_a_later_stop(1);
     // A restart asked for step `a` is dropped: `b` has started.
     let ran = seeded
         .supervision
@@ -536,7 +542,23 @@ async fn a_restart_for_one_step_never_runs_once_the_next_has_started() {
         )
         .unwrap();
     assert!(ran);
+    // Wait until the run's teardown stop (`restart_at_end`) reaches the hold, pinning that
+    // the extra stop is teardown and that step `b`'s restart recorded exactly one stop first.
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = std::sync::Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_the_held_stop(Duration::from_secs(10))
+        })
+        .await
+        .unwrap(),
+        "the run's end restart never arrived after step b was stopped"
+    );
     assert_eq!(seeded.runtime.stopped().len(), before + 1);
+    // Release teardown and confirm the run settles with that final restart.
+    seeded.runtime.let_the_held_stop_go();
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "failed", "{ended}");
+    assert_eq!(seeded.runtime.stopped().len(), before + 2);
 }
 
 #[tokio::test]
