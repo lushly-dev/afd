@@ -11,7 +11,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import type { DataAdapter, TypedBatchOperation } from '@lushly-dev/local-db';
 import type { AppStoreRecord } from '../apps/store.js';
 import type { KernelCallFields, KernelFieldContext } from '../context-fields.js';
 import type { DocumentKit } from '../scope/command-kit.js';
@@ -43,7 +43,7 @@ export interface DocumentCommandDeps {
 	links?: {
 		expire<T>(
 			documents: readonly string[],
-			run: (operations: BatchOperation[]) => Promise<T>
+			run: (operations: TypedBatchOperation[]) => Promise<T>
 		): Promise<T>;
 	};
 	/** A kit type's content (phase 7 specification, 13.1), from the `kit-content` chunk. */
@@ -260,16 +260,16 @@ export function createDocumentCommands(
 				);
 	}
 
-	/** A document's content row in its type's `store`, at the document's scope (3). */
-	const contentPath = (instance: string, at: ScopeV1, document: string) =>
-		`/app-${instance}/${encodeURIComponent(storeRecordId(at, documentContentKey(document)))}`;
+	/** A document's content row table and id in its type's `store`, at the document's scope (3). */
+	const contentTarget = (instance: string, at: ScopeV1, document: string) => ({
+		table: `app-${instance}`,
+		id: storeRecordId(at, documentContentKey(document)),
+	});
 
-	async function batch(operations: BatchOperation[], what: string): Promise<void> {
-		const { summary } = await store.batch(operations);
+	async function batch(operations: readonly TypedBatchOperation[], what: string): Promise<void> {
+		const { summary } = await check.batch(operations);
 		if (summary.failed > 0) throw new Error(`The store could not ${what}`);
 	}
-
-	const recordPath = (document: string) => `/${DOCUMENT_TABLE}/${encodeURIComponent(document)}`;
 
 	/** A new record, with no content (3). */
 	function recordOf(
@@ -410,12 +410,16 @@ export function createDocumentCommands(
 				bytes,
 			};
 			// The record, its template's content and the instance's count in one batch, so none lands alone (4.1).
-			const write = (usage: BatchOperation[]) => {
+			const write = (usage: readonly TypedBatchOperation[]) => {
 				check.order(context, `app:${type.instance}`)?.wrote();
 				return check.put(
 					record,
 					[
-						{ method: 'PUT', path: contentPath(type.instance, at, record.id), body: content },
+						{
+							op: 'put',
+							...contentTarget(type.instance, at, record.id),
+							data: content as unknown as Record<string, unknown>,
+						},
 						...usage,
 					],
 					context.traceId
@@ -629,16 +633,16 @@ export function createDocumentCommands(
 					content
 						? [
 								{
-									method: 'PUT' as const,
-									path: contentPath(record.instance, to, record.id),
-									body: {
+									op: 'put' as const,
+									...contentTarget(record.instance, to, record.id),
+									data: {
 										...content,
 										id: storeRecordId(to, key),
 										scope: to,
 										scopeKey: next.scopeKey,
 									},
 								},
-								{ method: 'DELETE' as const, path: contentPath(record.instance, from, record.id) },
+								{ op: 'remove' as const, ...contentTarget(record.instance, from, record.id) },
 							]
 						: [],
 					context.traceId
@@ -880,12 +884,12 @@ export function createDocumentCommands(
 				);
 			}
 			// A kit document's content row and its revision claims (13.1), named before the batch.
-			const kitPurges = new Map<string, BatchOperation[]>();
+			const kitPurges = new Map<string, TypedBatchOperation[]>();
 			if (deps.kit)
 				for (const record of expired) kitPurges.set(record.id, await deps.kit.purge(record.id));
 			// The record, its content, deleted without reading the content (3), and every link from or to it, in
 			// one batch, so none is left alone (4.1, 9.3).
-			const expire = (links: BatchOperation[]) => {
+			const expire = (links: readonly TypedBatchOperation[]) => {
 				if (expired.length > 0) {
 					check.order(context)?.wrote();
 					for (const record of expired) {
@@ -899,11 +903,8 @@ export function createDocumentCommands(
 				return batch(
 					[
 						...expired.flatMap((record) => [
-							{
-								method: 'DELETE' as const,
-								path: contentPath(record.instance, record.scope, record.id),
-							},
-							{ method: 'DELETE' as const, path: recordPath(record.id) },
+							{ op: 'remove' as const, ...contentTarget(record.instance, record.scope, record.id) },
+							{ op: 'remove' as const, table: DOCUMENT_TABLE, id: record.id },
 							// A kit document's content goes with its record (13.1); a native one's has none.
 							...(kitPurges.get(record.id) ?? []),
 						]),

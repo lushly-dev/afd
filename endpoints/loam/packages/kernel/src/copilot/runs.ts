@@ -17,6 +17,7 @@ import type {
 	RunV1,
 	RunViewerViewV1,
 } from '@lushly-dev/loam-sdk';
+import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { ScopeV1 } from '../scope/records.js';
 import type { StoppedTurnSnapshot } from './copilot-aux.js';
 import { randomHex16 } from './delegation-helpers.js';
@@ -630,10 +631,10 @@ export function createRunManager(ctx: RunManagerDeps) {
 	): Promise<number> {
 		const { cutoff, toDelete, remainingBySession, sessionById, sessionsToPrune } =
 			await scanPruneTargets(now, explicitDays);
-		const deleteOps: Array<{ method: 'DELETE'; path: string }> = [];
+		const deleteOps: TypedBatchOperation[] = [];
 		const pushDeletes = (table: string, ids: readonly string[]) => {
 			for (const id of ids) {
-				deleteOps.push({ method: 'DELETE', path: `/${table}/${encodeURIComponent(id)}` });
+				deleteOps.push({ op: 'remove', table, id });
 			}
 		};
 		pushDeletes(RUN_TABLE, [...toDelete].sort());
@@ -660,7 +661,7 @@ export function createRunManager(ctx: RunManagerDeps) {
 				store.list<{ id: string; session: string }>(COPILOT_DELEGATION_TABLE),
 			]);
 			// Only emit session DELETE when the session row exists so missing rows in empty-store replay
-			// never cause an atomic `store.batch` 404 rollback of turn/delegation deletions.
+			// never cause an atomic store batch 404 rollback of turn/delegation deletions.
 			pushDeletes(
 				ctx.sessionTable,
 				[...sessionsToPrune].filter((id) => sessionById.has(id)).sort()
@@ -686,16 +687,13 @@ export function createRunManager(ctx: RunManagerDeps) {
 		let confirmedRunDeletions = 0;
 		for (let i = 0; i < deleteOps.length; i += 200) {
 			const chunk = deleteOps.slice(i, i + 200);
-			const { summary, results } = await store.batch(chunk);
-			// `store.batch` is atomic: if any op failed, the entire chunk rolled back.
+			const { summary, results } = await runBatch(store, chunk);
+			// `runBatch` is atomic: if any op failed, the entire chunk rolled back.
 			if (summary.failed > 0) continue;
 			for (let idx = 0; idx < chunk.length; idx += 1) {
 				const op = chunk[idx];
 				const res = results[idx];
-				if (
-					op?.path.startsWith(`/${RUN_TABLE}/`) &&
-					(!res || (res.status >= 200 && res.status < 300))
-				) {
+				if (op?.table === RUN_TABLE && (!res || (res.status >= 200 && res.status < 300))) {
 					confirmedRunDeletions += 1;
 				}
 			}

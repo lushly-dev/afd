@@ -138,15 +138,15 @@ describe('registries and exposure', () => {
 
 	it('flushes pending view-state and event projections before workspace-export snapshots (#3617)', async () => {
 		const store = new MemoryAdapter();
-		const realBatch = store.batch.bind(store);
+		const realBatch = store.batchTyped.bind(store);
 		let holdProjection = false;
 		let releaseProjection!: () => void;
 		let projectionBlocked!: () => void;
 		const blocked = new Promise<void>((resolve) => {
 			projectionBlocked = resolve;
 		});
-		store.batch = async (ops) => {
-			if (holdProjection && ops.some((op) => op.path.startsWith('/event_meta/'))) {
+		store.batchTyped = async (ops) => {
+			if (holdProjection && ops.some((op) => op.table === 'event_meta')) {
 				holdProjection = false;
 				projectionBlocked();
 				await new Promise<void>((resolve) => {
@@ -199,10 +199,10 @@ describe('registries and exposure', () => {
 
 	it('fails workspace-export with WORKSPACE_EXPORT_FAILED if catching up projections fails (#3617)', async () => {
 		const store = new MemoryAdapter();
-		const realBatch = store.batch.bind(store);
+		const realBatch = store.batchTyped.bind(store);
 		let failProjection = false;
-		store.batch = async (ops) => {
-			if (failProjection && ops.some((op) => op.path.startsWith('/event_meta/'))) {
+		store.batchTyped = async (ops) => {
+			if (failProjection && ops.some((op) => op.table === 'event_meta')) {
 				throw new Error('projection write failed');
 			}
 			return realBatch(ops);
@@ -231,6 +231,7 @@ describe('registries and exposure', () => {
 	it('fails workspace-export with WORKSPACE_EXPORT_FAILED if flushing view-state reports failures (#3617)', async () => {
 		const store = new MemoryAdapter();
 		const realBatch = store.batch.bind(store);
+		const realBatchTyped = store.batchTyped.bind(store);
 		const realCreate = store.create.bind(store);
 		const realUpdate = store.update.bind(store);
 		let failSettingsWrite = false;
@@ -239,6 +240,12 @@ describe('registries and exposure', () => {
 				throw new Error('settings batch failed');
 			}
 			return realBatch(ops);
+		};
+		store.batchTyped = async (ops) => {
+			if (failSettingsWrite && ops.some((op) => op.table === 'settings')) {
+				throw new Error('settings batch failed');
+			}
+			return realBatchTyped(ops);
 		};
 		store.create = async (collection, data) => {
 			if (failSettingsWrite && collection === 'settings') {

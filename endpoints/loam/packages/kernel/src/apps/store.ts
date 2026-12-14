@@ -7,7 +7,7 @@
 
 import type { Actor } from '@lushly-dev/afd-core';
 import type { AppStoreV1, ScopeV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { LoamKernelError } from '../errors.js';
 import type { StoreOrderV1 } from '../journal-order.js';
 import { jsonBytes, type KernelLimits, LIMIT_DEFAULTS } from '../limits.js';
@@ -142,7 +142,7 @@ export interface StoreQuota {
 		workspace: string,
 		bytes: number,
 		now: number,
-		commit: (usage: BatchOperation) => Promise<void>
+		commit: (usage: TypedBatchOperation) => Promise<void>
 	): Promise<void>;
 	/** Refund `bytes`, after the shell deleted what they paid for (a document's content on expiry). */
 	refund(instance: string, workspace: string, bytes: number, now: number): Promise<void>;
@@ -184,7 +184,7 @@ export function createStoreQuota(adapter: DataAdapter, limits?: KernelLimits): S
 		bytes: number,
 		now: number,
 		countedAt?: number
-	): BatchOperation => {
+	): TypedBatchOperation => {
 		const id = storeUsageId(workspace, instance);
 		const row: StoreUsageRowV1 = {
 			id,
@@ -194,7 +194,12 @@ export function createStoreQuota(adapter: DataAdapter, limits?: KernelLimits): S
 			updatedAt: now,
 			...(countedAt !== undefined ? { countedAt } : {}),
 		};
-		return { method: 'PUT', path: `/${STORE_USAGE_TABLE}/${encodeURIComponent(id)}`, body: row };
+		return {
+			op: 'put',
+			table: STORE_USAGE_TABLE,
+			id,
+			data: row as unknown as Record<string, unknown>,
+		};
 	};
 	const quotaExceeded = (instance: string, held: number, after: number, now: number) => {
 		const limit = (limits?.values() ?? LIMIT_DEFAULTS).storeBytes;
@@ -208,8 +213,8 @@ export function createStoreQuota(adapter: DataAdapter, limits?: KernelLimits): S
 			details: { kind: 'store', limit, used: held },
 		});
 	};
-	const batch = async (operations: BatchOperation[], what: string) => {
-		const { summary } = await adapter.batch(operations);
+	const batch = async (operations: readonly TypedBatchOperation[], what: string) => {
+		const { summary } = await runBatch(adapter, operations);
 		if (summary.failed > 0) throw new Error(`The store could not write ${what}`);
 	};
 	return {
@@ -239,13 +244,15 @@ export function createStoreQuota(adapter: DataAdapter, limits?: KernelLimits): S
 				if (refused) throw refused;
 				if (!next && !before) return;
 				beforeCommit?.();
-				const path = `/${table(instance)}/${encodeURIComponent(id)}`;
+				const targetTable = table(instance);
 				issued?.();
 				await batch(
 					[
-						// Every field written whole, `bytes` among them, so a store that merges a PUT into the row it holds keeps
+						// Every field written whole, `bytes` among them, so a store that merges a put into the row it holds keeps
 						// nothing of the old value's charge.
-						next ? { method: 'PUT', path, body: { ...next, bytes } } : { method: 'DELETE', path },
+						next
+							? { op: 'put', table: targetTable, id, data: { ...next, bytes } }
+							: { op: 'remove', table: targetTable, id },
 						usageRow(scope.workspace, instance, after, now, row?.countedAt),
 					],
 					`'${next?.key ?? id}'`

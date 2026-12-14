@@ -5,7 +5,7 @@
  */
 
 import type { AppStoreV1, ScopeV1 } from '@lushly-dev/loam-sdk';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import { LoamKernelError } from '../errors.js';
 import { jsonBytes, type KernelLimits, LIMIT_DEFAULTS } from '../limits.js';
 import { scopeKeyOf } from '../scope/store-id.js';
@@ -85,18 +85,20 @@ export function createArtifactStore(options: {
 					value: structuredClone(value),
 					updatedAt: options.now(),
 				};
-				const path = `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(id)}`;
-				const { summary } = await adapter.batch([
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body },
+				const { summary } = await runBatch(adapter, [
+					{ op: 'remove', table: ARTIFACT_STORE_TABLE, id },
+					{
+						op: 'put',
+						table: ARTIFACT_STORE_TABLE,
+						id,
+						data: body as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0) throw new Error(`The store could not write the key '${key}'`);
 			}),
 		delete: (key: string): Promise<void> =>
 			serial(async () => {
-				await adapter.batch([
-					{ method: 'DELETE', path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(idOf(key))}` },
-				]);
+				await runBatch(adapter, [{ op: 'remove', table: ARTIFACT_STORE_TABLE, id: idOf(key) }]);
 			}),
 		async list(prefix?: string) {
 			return (await rows())

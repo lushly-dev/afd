@@ -20,7 +20,7 @@
  */
 
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type BatchPutOperation, type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import {
 	APP_ANSWERED,
@@ -168,10 +168,11 @@ const givenWhole = (labels: ResultLabelsV1, from: readonly string[]): ResultLabe
 	sources: mergeSources(labels.sources, from),
 });
 
-const putOp = (table: string, id: string, body: unknown) => ({
-	method: 'PUT' as const,
-	path: `/${table}/${encodeURIComponent(id)}`,
-	body,
+const putOp = (table: string, id: string, data: unknown): BatchPutOperation => ({
+	op: 'put',
+	table,
+	id,
+	data: data as Record<string, unknown>,
 });
 
 /** `documents/kit-content.ts`' `KIT_GIVEN_BY`: the registered symbol, so this chunk imports nothing of that one. */
@@ -221,7 +222,8 @@ export function createTaint(deps: TaintDeps): Taint {
 		const known = await heldBy(caller);
 		const added = sources.filter((source) => !known.includes(source));
 		if (added.length === 0) return;
-		const { summary } = await store.batch(
+		const { summary } = await runBatch(
+			store,
 			added.map((source) => {
 				const id = `${caller}~${source}`;
 				return putOp(APP_TAINT_TABLE, id, {
@@ -359,40 +361,36 @@ export function createTaint(deps: TaintDeps): Taint {
 			const knownDlg = new Set(dlg?.taint ?? []);
 			const addedDlg = dlg ? [...new Set(sources.filter((source) => !knownDlg.has(source)))] : [];
 			if (addedSession.length === 0 && addedDlg.length === 0) return;
-			const ops: Array<{ method: 'PUT'; path: string; body: unknown }> = [];
+			const ops: BatchPutOperation[] = [];
 			if (row && addedSession.length > 0) {
-				ops.push({
-					method: 'PUT',
-					path: `/${deps.sessionTable}/${encodeURIComponent(session)}`,
-					body: {
+				ops.push(
+					putOp(deps.sessionTable, session, {
 						...row,
 						taint: [...row.taint, ...addedSession.map((source) => ({ source, at }))],
-					},
-				});
+					})
+				);
 			}
 			if (dlg && addedDlg.length > 0) {
 				const nextTaint = [...dlg.taint, ...addedDlg];
-				ops.push({
-					method: 'PUT',
-					path: `/${dlgTable}/${encodeURIComponent(dlg.id)}`,
-					body: {
+				ops.push(
+					putOp(dlgTable, dlg.id, {
 						...dlg,
 						taint: nextTaint,
 						tainted: dlg.inheritedTaint.length > 0 || nextTaint.length > 0,
-					},
-				});
+					})
+				);
 			}
 			if (ops.length === 1) {
 				const [op] = ops;
 				if (op && row && addedSession.length > 0) {
 					await store.update(deps.sessionTable, session, {
-						taint: (op.body as CopilotSessionV1).taint,
+						taint: (op.data as unknown as CopilotSessionV1).taint,
 					} as never);
 				} else if (op && dlg && addedDlg.length > 0) {
-					await store.update(dlgTable, dlg.id, op.body as never);
+					await store.update(dlgTable, dlg.id, op.data as never);
 				}
 			} else if (ops.length > 1) {
-				const { summary } = await store.batch(ops);
+				const { summary } = await runBatch(store, ops);
 				if (summary.failed > 0)
 					throw new Error(`The store could not update taint for '${session}'`);
 			}
@@ -420,7 +418,7 @@ export function createTaint(deps: TaintDeps): Taint {
 				tainted: delegation.inheritedTaint.length > 0 || mergedTaint.length > 0,
 			};
 			if (runWrite && !existing) {
-				const { summary } = await store.batch([
+				const { summary } = await runBatch(store, [
 					putOp(dlgTable, delegation.id, next),
 					putOp(runWrite.table, runWrite.id, runWrite.row),
 				]);
@@ -753,11 +751,11 @@ export function createTaint(deps: TaintDeps): Taint {
 				await store.create(turnTable, turnRow);
 				return row;
 			}
-			const ops: Array<{ method: 'PUT'; path: string; body: unknown }> = [];
+			const ops: BatchPutOperation[] = [];
 			if (added.length > 0) ops.push(putOp(deps.sessionTable, session, updated));
 			ops.push(putOp(turnTable, turnId, turnRow));
 			if (runWrite) ops.push(putOp(runWrite.table, runWrite.id, runWrite.row));
-			const { summary } = await store.batch(ops);
+			const { summary } = await runBatch(store, ops);
 			if (summary.failed > 0) throw new Error(`The store could not write turn '${turnId}'`);
 			return updated;
 		});

@@ -4,7 +4,7 @@
  * refused, since its size cannot be counted.
  */
 
-import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
@@ -152,7 +152,7 @@ describe('the store quota (section 11)', () => {
 		let written = 0;
 		await quota.charge('probe', 'personal', 1_000_000, 7, async (usage) => {
 			written += 1;
-			await adapter.batch([usage]);
+			await runBatch(adapter, [usage]);
 		});
 		expect(await used(adapter)).toBe(1_000_000);
 		await expect(

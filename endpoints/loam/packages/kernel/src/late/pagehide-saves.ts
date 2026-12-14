@@ -4,7 +4,7 @@
  *
  * A document save command awaits multiple IndexedDB reads and a journal append,
  * which an unloading page never receives. Staging the save command as a blind `POST` into
- * {@link PAGEHIDE_SAVE_TABLE} kicks off `IndexedDbAdapter.batch()` inside `pagehide`; because
+ * {@link PAGEHIDE_SAVE_TABLE} kicks off the adapter's batch (`runBatch()`) inside `pagehide`; because
  * Chromium can cut off an uncommitted IndexedDB transaction during `Document::Shutdown` on a warm
  * reload (#3556), IndexedDB browser hosts also mirror each staged record synchronously into
  * `window.localStorage` (scoped per store name) before starting the batch. On the next boot (after
@@ -15,7 +15,7 @@
 
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { DOCUMENT_TABLE, type DocumentCheck } from '../documents/document-types.js';
 import type { ScopeV1 } from '../scope/records.js';
@@ -161,8 +161,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 		const activePerson = deps.provider ? deps.person() : undefined;
 		if (deps.provider && activePerson === undefined) return Promise.resolve();
 		const stagedAt = deps.now();
-		const path = `/${PAGEHIDE_SAVE_TABLE}`;
-		const ops: BatchOperation[] = [];
+		const ops: TypedBatchOperation[] = [];
 		for (const entry of entries) {
 			if (!entry.document || !entry.instance || !entry.command || !isRecord(entry.input)) continue;
 			if (!isValidScope(entry.scope, workspace)) continue;
@@ -186,13 +185,16 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 				stagedAt,
 			};
 			syncWrite(record);
-			ops.push({ method: 'POST', path, body: record });
+			ops.push({
+				op: 'create',
+				table: PAGEHIDE_SAVE_TABLE,
+				data: record as unknown as Record<string, unknown>,
+			});
 		}
 		if (ops.length === 0) return Promise.resolve();
 		// Called synchronously before any `await`; the synchronous `localStorage` mirror written above
 		// survives if Chromium cuts off the IndexedDB batch during `Document::Shutdown` (#3556).
-		return deps.store
-			.batch(ops)
+		return runBatch(deps.store, ops)
 			.then(() => undefined)
 			.catch(deps.reportError);
 	};
@@ -203,19 +205,15 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 		const activePerson = deps.provider ? deps.person() : undefined;
 		const owner = deps.provider ? person : undefined;
 		if (deps.provider && (owner === undefined || owner !== activePerson)) return Promise.resolve();
-		const ops: BatchOperation[] = [];
+		const ops: TypedBatchOperation[] = [];
 		for (const document of documents) {
 			if (!document) continue;
 			const id = stagedSaveId(workspace, owner, document);
 			syncRemove(id);
-			ops.push({
-				method: 'DELETE',
-				path: `/${PAGEHIDE_SAVE_TABLE}/${encodeURIComponent(id)}`,
-			});
+			ops.push({ op: 'remove', table: PAGEHIDE_SAVE_TABLE, id });
 		}
 		if (ops.length === 0) return Promise.resolve();
-		return deps.store
-			.batch(ops)
+		return runBatch(deps.store, ops)
 			.then(() => undefined)
 			.catch(deps.reportError);
 	};

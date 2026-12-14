@@ -15,7 +15,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -113,8 +113,6 @@ export function createRevocation(deps: RevokeDeps) {
 			"Loam could not refresh the team's apps, so they do not run until it can",
 			'Reload the page; if it persists, ask an operator'
 		);
-	const revokedPath = (key: string) => `/${TEAM_REVOKED_TABLE}/${encodeURIComponent(key)}`;
-	const stalePath = `/${TEAM_STALE_TABLE}/${encodeURIComponent(workspace)}`;
 	/** The stamp of the last refusal, lifted or not. */
 	const staleStamp = async (): Promise<TeamStaleV1 | undefined> =>
 		(await store.get<TeamStaleV1>(TEAM_STALE_TABLE, workspace)) ?? undefined;
@@ -190,8 +188,8 @@ export function createRevocation(deps: RevokeDeps) {
 	/** Add `rows` to `app_team_revoked` (only ever added to), as batch operations, each at its revocation's time. */
 	async function revokedOps(
 		rows: readonly Pick<TeamVersionV1, 'artifact' | 'version' | 'revoked'>[]
-	): Promise<BatchOperation[]> {
-		const ops: BatchOperation[] = [];
+	): Promise<TypedBatchOperation[]> {
+		const ops: TypedBatchOperation[] = [];
 		for (const row of rows) {
 			const key = teamVersionKey(workspace, row.artifact, row.version);
 			if (await store.get(TEAM_REVOKED_TABLE, key)) continue;
@@ -204,7 +202,12 @@ export function createRevocation(deps: RevokeDeps) {
 				by: row.revoked?.by ?? '',
 				reason: row.revoked?.reason ?? '',
 			};
-			ops.push({ method: 'PUT', path: revokedPath(key), body });
+			ops.push({
+				op: 'put',
+				table: TEAM_REVOKED_TABLE,
+				id: key,
+				data: body as unknown as Record<string, unknown>,
+			});
 		}
 		return ops;
 	}
@@ -249,7 +252,7 @@ export function createRevocation(deps: RevokeDeps) {
 		await deps.teamLock(async () => {
 			const ops = await revokedOps(named);
 			if (ops.length === 0) return;
-			const { summary } = await store.batch(ops);
+			const { summary } = await runBatch(store, ops);
 			if (summary.failed > 0) throw new Error('The store could not record the revocation');
 		});
 		await reconcile(
@@ -282,9 +285,14 @@ export function createRevocation(deps: RevokeDeps) {
 					person: deps.person() ?? null,
 					refusedAt: before !== undefined && before >= at ? before + 1 : at,
 				};
-				const { summary } = await store.batch([
-					{ method: 'DELETE', path: stalePath },
-					{ method: 'PUT', path: stalePath, body: row },
+				const { summary } = await runBatch(store, [
+					{ op: 'remove', table: TEAM_STALE_TABLE, id: workspace },
+					{
+						op: 'put',
+						table: TEAM_STALE_TABLE,
+						id: workspace,
+						data: row as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0) throw new Error('The store could not record the refused snapshot');
 			});
@@ -302,7 +310,7 @@ export function createRevocation(deps: RevokeDeps) {
 	async function settle(
 		rows: readonly unknown[],
 		staleSince: number | undefined
-	): Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }> {
+	): Promise<{ ops: TypedBatchOperation[]; done(context: CommandContext): Promise<void> }> {
 		const before = new Map(
 			(await deps.teamRows()).map((row) => [`${row.artifact}/${row.version}`, row])
 		);
@@ -312,8 +320,8 @@ export function createRevocation(deps: RevokeDeps) {
 		const stale = await staleRow();
 		if (stale !== undefined && staleSince !== undefined && stale.refusedAt === staleSince)
 			ops.push(
-				{ method: 'DELETE', path: stalePath },
-				{ method: 'PUT', path: stalePath, body: { ...stale, lifted: true } }
+				{ op: 'remove', table: TEAM_STALE_TABLE, id: workspace },
+				{ op: 'put', table: TEAM_STALE_TABLE, id: workspace, data: { ...stale, lifted: true } }
 			);
 		const newly = next.filter(
 			(row) => row.revoked !== undefined && !before.get(`${row.artifact}/${row.version}`)?.revoked
@@ -447,15 +455,20 @@ export function createRevocation(deps: RevokeDeps) {
 						reason,
 					},
 				};
-				const path = `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(version.id)}`;
 				const key = teamVersionKey(workspace, input.artifact, input.version);
-				const { summary } = await store.batch([
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body: next },
+				const { summary } = await runBatch(store, [
+					{ op: 'remove', table: ARTIFACT_VERSION_TABLE, id: version.id },
 					{
-						method: 'PUT',
-						path: `/${SELF_REVOKED_TABLE}/${encodeURIComponent(key)}`,
-						body: {
+						op: 'put',
+						table: ARTIFACT_VERSION_TABLE,
+						id: version.id,
+						data: next as unknown as Record<string, unknown>,
+					},
+					{
+						op: 'put',
+						table: SELF_REVOKED_TABLE,
+						id: key,
+						data: {
 							id: key,
 							workspace,
 							owner: owned.person,

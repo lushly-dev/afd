@@ -8,7 +8,7 @@ import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { IdentityV1, ManifestV5, ProjectionV3 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp, failure, success } from '@lushly-dev/loam-sdk';
-import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { createKernelParts, type KernelParts, type KernelPartsInternals } from '../kernel.js';
 import { createFixedEnvironment, createSeededRandom, createSteppingClock } from '../session.js';
 import { createFixturePorts } from '../testing-probe.js';
@@ -244,11 +244,13 @@ export async function seedProjects(
 	store: DataAdapter,
 	projects: readonly ProjectV1[] = SCOPED_PROJECTS
 ): Promise<void> {
-	await store.batch(
+	await runBatch(
+		store,
 		projects.map((record) => ({
-			method: 'PUT' as const,
-			path: `/project/${record.id}`,
-			body: record,
+			op: 'put' as const,
+			table: 'project',
+			id: record.id,
+			data: record as unknown as Record<string, unknown>,
 		}))
 	);
 }

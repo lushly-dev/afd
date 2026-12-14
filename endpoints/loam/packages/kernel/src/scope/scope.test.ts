@@ -688,10 +688,10 @@ describe('#861: loam.scope survives a reload made at once', () => {
 		/** A store that refuses project records once `refuse` is set. */
 		class RefusingStore extends MemoryAdapter {
 			refuse = false;
-			override async batch(operations: Parameters<MemoryAdapter['batch']>[0]) {
-				if (this.refuse && operations.some((op) => op.path.startsWith('/project/')))
+			override async batchTyped(operations: Parameters<MemoryAdapter['batchTyped']>[0]) {
+				if (this.refuse && operations.some((op) => op.table === 'project'))
 					throw new Error('HTTP 500: storage refused');
-				return super.batch(operations);
+				return super.batchTyped(operations);
 			}
 		}
 		const store = new RefusingStore();
@@ -752,6 +752,22 @@ describe('#861: loam.scope survives a reload made at once', () => {
 				);
 			}
 			return super.batch(operations);
+		}
+		override async batchTyped(operations: Parameters<MemoryAdapter['batchTyped']>[0]) {
+			if (this.projectHold && operations.some((op) => op.table === 'project')) {
+				this.reachProject();
+				await this.projectHold;
+			}
+			for (const operation of operations) {
+				const id =
+					'id' in operation
+						? operation.id
+						: operation.op === 'create'
+							? (operation.data.id as string | undefined)
+							: undefined;
+				await this.gateViewState(operation.table, id);
+			}
+			return super.batchTyped(operations);
 		}
 	}
 

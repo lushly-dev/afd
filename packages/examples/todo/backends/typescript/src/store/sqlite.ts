@@ -23,7 +23,7 @@
 
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { BatchOperation } from '@lushly-dev/local-db';
+import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { createSqliteAdapter, type SqliteAdapter } from '@lushly-dev/local-db/sqlite';
 import type { ChangeEntry, Priority, Stamp, Todo, TodoFilter, TodoStats } from '../types.js';
 import { readTodoFile } from './json-file.js';
@@ -37,9 +37,6 @@ type Editable = Parameters<TodoStore['update']>[1];
 
 /** A todo as stored: with the order it entered its table. */
 type Row = Todo & { _order: number };
-
-/** A record path for `batch`. */
-const at = (table: string, id: string) => `/${table}/${encodeURIComponent(id)}`;
 
 /** A change's record id: its sequence number, zero-padded so ids sort as numbers do. */
 const changeId = (seq: number) => String(seq).padStart(12, '0');
@@ -103,9 +100,9 @@ export class SqliteStore {
 			const seed = [...readTodoFile(seedPath).values()];
 			await this.run(
 				seed.map((todo) => ({
-					method: 'POST' as const,
-					path: `/${TODOS}`,
-					body: { ...todo, _order: this.nextOrder() },
+					op: 'create' as const,
+					table: TODOS,
+					data: { ...todo, _order: this.nextOrder() },
 				}))
 			);
 		}
@@ -143,26 +140,27 @@ export class SqliteStore {
 	}
 
 	/**
-	 * Run one transaction. A failed guard (`PATCH` of a missing row) reports `missing`, and a
-	 * create-only `POST` of a row that exists reports `taken`.
+	 * Run one transaction. A failed guard (`update` of a missing row) reports `missing`, and a
+	 * create-only `create` of a row that exists reports `taken`.
 	 */
-	private async run(operations: BatchOperation[]): Promise<Outcome> {
+	private async run(operations: readonly TypedBatchOperation[]): Promise<Outcome> {
 		if (operations.length === 0) return 'done';
-		const result = await this.db.batch(operations);
+		const result = await runBatch(this.db, operations);
 		// A rolled-back batch marks every other operation 424; find the one that failed
 		const failedAt = result.results.findIndex(
 			(entry) => entry.status >= 400 && entry.status !== 424
 		);
 		if (failedAt < 0 && result.results.every((entry) => entry.status < 400)) return 'done';
 		const failed = result.results[failedAt];
-		if (failed?.status === 404 && operations[failedAt]?.method === 'PATCH') return 'missing';
-		if (failed?.status === 409 && operations[failedAt]?.createOnly) return 'taken';
+		const failedOp = operations[failedAt];
+		if (failed?.status === 404 && failedOp?.op === 'update') return 'missing';
+		if (failed?.status === 409 && failedOp?.op === 'create' && failedOp.createOnly) return 'taken';
 		throw new Error(`SQLite store batch failed (${failed?.status}): ${failed?.error ?? ''}`);
 	}
 
 	/** Fail the batch, rolled back, if another process removed this row since it was read. */
-	private guard(table: string, id: string): BatchOperation {
-		return { method: 'PATCH', path: at(table, id), body: {} };
+	private guard(table: string, id: string): TypedBatchOperation {
+		return { op: 'update', table, id, patch: {} };
 	}
 
 	async create(
@@ -170,9 +168,7 @@ export class SqliteStore {
 		stamp: Stamp = systemStamp()
 	): Promise<Todo> {
 		const todo = new TodoStore().create(data, stamp);
-		await this.run([
-			{ method: 'POST', path: `/${TODOS}`, body: { ...todo, _order: this.nextOrder() } },
-		]);
+		await this.run([{ op: 'create', table: TODOS, data: { ...todo, _order: this.nextOrder() } }]);
 		return todo;
 	}
 
@@ -199,10 +195,10 @@ export class SqliteStore {
 		if (!current) return undefined;
 		const updated = apply(new TodoStore({ todos: new Map([[id, todoOf(current)]]) }));
 		if (!updated) return undefined;
-		// A POST replaces the stored record, so a field the change removed is removed
+		// A create replaces the stored record, so a field the change removed is removed
 		const outcome = await this.run([
 			this.guard(TODOS, id),
-			{ method: 'POST', path: `/${TODOS}`, body: { ...updated, _order: current._order } },
+			{ op: 'create', table: TODOS, data: { ...updated, _order: current._order } },
 		]);
 		return outcome === 'done' ? updated : undefined;
 	}
@@ -221,8 +217,8 @@ export class SqliteStore {
 		const deleted: Todo = { ...current, deletedAt: now };
 		const outcome = await this.run([
 			this.guard(TODOS, id),
-			{ method: 'DELETE', path: at(TODOS, id) },
-			{ method: 'POST', path: `/${DELETED}`, body: { ...deleted, _order: this.nextOrder() } },
+			{ op: 'remove', table: TODOS, id },
+			{ op: 'create', table: DELETED, data: { ...deleted, _order: this.nextOrder() } },
 		]);
 		return outcome === 'done' ? deleted : undefined;
 	}
@@ -233,8 +229,8 @@ export class SqliteStore {
 		const { deletedAt: _deletedAt, ...todo } = deleted;
 		const outcome = await this.run([
 			this.guard(DELETED, id),
-			{ method: 'DELETE', path: at(DELETED, id) },
-			{ method: 'POST', path: `/${TODOS}`, body: { ...todo, _order: this.nextOrder() } },
+			{ op: 'remove', table: DELETED, id },
+			{ op: 'create', table: TODOS, data: { ...todo, _order: this.nextOrder() } },
 		]);
 		return outcome === 'done' ? todo : undefined;
 	}
@@ -243,10 +239,7 @@ export class SqliteStore {
 	private async removeEach(table: string, ids: string[]): Promise<string[]> {
 		const removed: string[] = [];
 		for (const id of ids) {
-			const outcome = await this.run([
-				this.guard(table, id),
-				{ method: 'DELETE', path: at(table, id) },
-			]);
+			const outcome = await this.run([this.guard(table, id), { op: 'remove', table, id }]);
 			if (outcome === 'done') removed.push(id);
 		}
 		return removed;
@@ -258,7 +251,7 @@ export class SqliteStore {
 		const outcome = await this.run(
 			completed.flatMap((id) => [
 				this.guard(TODOS, id),
-				{ method: 'DELETE' as const, path: at(TODOS, id) },
+				{ op: 'remove' as const, table: TODOS, id },
 			])
 		);
 		const clearedIds = outcome === 'done' ? completed : await this.removeEach(TODOS, completed);
@@ -268,10 +261,7 @@ export class SqliteStore {
 	async clearDeleted(): Promise<{ clearedIds: string[]; remaining: number }> {
 		const ids = (await this.rows(DELETED)).map((row) => row.id);
 		const outcome = await this.run(
-			ids.flatMap((id) => [
-				this.guard(DELETED, id),
-				{ method: 'DELETE' as const, path: at(DELETED, id) },
-			])
+			ids.flatMap((id) => [this.guard(DELETED, id), { op: 'remove' as const, table: DELETED, id }])
 		);
 		const clearedIds = outcome === 'done' ? ids : await this.removeEach(DELETED, ids);
 		return { clearedIds, remaining: await this.count() };
@@ -281,8 +271,8 @@ export class SqliteStore {
 		const live = (await this.rows(TODOS)).map((row) => row.id);
 		const deleted = (await this.rows(DELETED)).map((row) => row.id);
 		await this.run([
-			...live.map((id) => ({ method: 'DELETE' as const, path: at(TODOS, id) })),
-			...deleted.map((id) => ({ method: 'DELETE' as const, path: at(DELETED, id) })),
+			...live.map((id) => ({ op: 'remove' as const, table: TODOS, id })),
+			...deleted.map((id) => ({ op: 'remove' as const, table: DELETED, id })),
 		]);
 		return { clearedIds: [...live, ...deleted], remaining: await this.count() };
 	}
@@ -311,12 +301,12 @@ export class SqliteStore {
 			const stale = seq - HISTORY_LIMIT;
 			const outcome = await this.run([
 				{
-					method: 'POST',
-					path: `/${CHANGES}`,
-					body: { ...entry, id: changeId(seq) },
+					op: 'create',
+					table: CHANGES,
+					data: { ...entry, id: changeId(seq) },
 					createOnly: true,
 				},
-				...(stale > 0 ? [{ method: 'DELETE' as const, path: at(CHANGES, changeId(stale)) }] : []),
+				...(stale > 0 ? [{ op: 'remove' as const, table: CHANGES, id: changeId(stale) }] : []),
 			]);
 			if (outcome === 'done') return entry;
 		}
@@ -334,7 +324,7 @@ export class SqliteStore {
 	async clear(): Promise<void> {
 		await this.clearAll();
 		const changes = (await this.db.list<{ id: string }>(CHANGES)).data.map((row) => row.id);
-		await this.run(changes.map((id) => ({ method: 'DELETE' as const, path: at(CHANGES, id) })));
+		await this.run(changes.map((id) => ({ op: 'remove' as const, table: CHANGES, id })));
 	}
 
 	async count(): Promise<number> {

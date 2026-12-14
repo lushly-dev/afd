@@ -6,6 +6,7 @@
  * own, already in `loam-journal`.
  */
 import { createReferenceWorkspace, LINK_TABLE } from '@lushly-dev/loam-kernel/testing';
+import { runBatch } from '@lushly-dev/local-db';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 import { storeDigest } from '../../../web/src/desktop-move.ts';
 import { wellFormed } from '../../../web/src/desktop-store.ts';
@@ -25,16 +26,18 @@ async function seed(kind: 'a4' | 'later') {
 			links: 20_000,
 		});
 		const tables = ['d52-a4-document', `d52-a4-${LINK_TABLE}`] as const;
-		await store.batch([
+		await runBatch(store, [
 			...workspace.documents.map((record) => ({
-				method: 'PUT' as const,
-				path: `/${tables[0]}/${encodeURIComponent(record.id)}`,
-				body: record,
+				op: 'put' as const,
+				table: tables[0],
+				id: record.id,
+				data: record as unknown as Record<string, unknown>,
 			})),
 			...workspace.links.map((link) => ({
-				method: 'PUT' as const,
-				path: `/${tables[1]}/${encodeURIComponent(link.id)}`,
-				body: link,
+				op: 'put' as const,
+				table: tables[1],
+				id: link.id,
+				data: link as unknown as Record<string, unknown>,
 			})),
 		]);
 		const rows = (await store.snapshot())

@@ -330,15 +330,15 @@ const PROBE_TYPE = {
 
 /** A store that refuses any batch writing an app's table after its first write, so a batch fails midway. */
 class FailingContent extends MemoryAdapter {
-	override async batch(operations: Parameters<MemoryAdapter['batch']>[0]) {
-		if (operations.some((operation) => operation.path.startsWith('/app-probe/'))) {
-			// A PATCH of a row that does not exist fails, and the adapter rolls the batch back.
-			return super.batch([
+	override async batchTyped(operations: Parameters<MemoryAdapter['batchTyped']>[0]) {
+		if (operations.some((operation) => operation.table === 'app-probe')) {
+			// An update of a row that does not exist fails, and the adapter rolls the batch back.
+			return super.batchTyped([
 				...operations,
-				{ method: 'PATCH', path: '/app-probe/missing', body: {} },
+				{ op: 'update', table: 'app-probe', id: 'missing', patch: {} },
 			]);
 		}
-		return super.batch(operations);
+		return super.batchTyped(operations);
 	}
 }
 
@@ -1035,9 +1035,16 @@ describe.each(adapters)('P2-D4: the trash expires (%s)', (_name, adapterOf) => {
 		const journal = new MemoryJournalSink();
 		// Every batch the second boot sends, so the links are seen to go with the record, all or nothing.
 		const batches: string[][] = [];
-		const batch = store.batch.bind(store);
-		store.batch = (operations) => {
-			batches.push(operations.map((operation) => `${operation.method} ${operation.path}`));
+		const batch = store.batchTyped?.bind(store);
+		if (!batch) throw new Error('the store must implement batchTyped');
+		store.batchTyped = (operations) => {
+			batches.push(
+				operations.map((operation) =>
+					'id' in operation
+						? `${operation.op} ${operation.table}/${operation.id}`
+						: `${operation.op} ${operation.table}`
+				)
+			);
 			return batch(operations);
 		};
 		const second = await documents({ store, clock, journal });
@@ -1046,11 +1053,11 @@ describe.each(adapters)('P2-D4: the trash expires (%s)', (_name, adapterOf) => {
 		);
 		expect(expired.length).toBe(1);
 		expect(expired[0]?.result.data).toEqual({ deleted: [old.id] });
-		const expiry = batches.find((paths) => paths.includes(`DELETE /document/${old.id}`));
+		const expiry = batches.find((entries) => entries.includes(`remove document/${old.id}`));
 		expect(expiry).toEqual(
-			expect.arrayContaining(linked.slice(0, 3).map((id) => `DELETE /document-link/${id}`))
+			expect.arrayContaining(linked.slice(0, 3).map((id) => `remove document-link/${id}`))
 		);
-		expect(expiry).not.toContain(`DELETE /document-link/${linked[3]}`);
+		expect(expiry).not.toContain(`remove document-link/${linked[3]}`);
 		for (const id of linked.slice(0, 3)) expect(await store.get('document-link', id)).toBeFalsy();
 		expect(await store.get('document-link', linked[3] as string)).toBeTruthy();
 		// The index the second boot built for expiry no longer holds them.

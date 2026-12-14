@@ -8,7 +8,12 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { KitDocumentType, ManifestV5, NativeDocumentType } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import {
+	type BatchResult,
+	type DataAdapter,
+	runBatch,
+	type TypedBatchOperation,
+} from '@lushly-dev/local-db';
 import type { StoreQuota } from '../apps/store.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
@@ -221,10 +226,15 @@ export interface DocumentCheck {
 	 */
 	put(
 		record: DocumentRecordV1,
-		with_?: BatchOperation[],
+		with_?: readonly TypedBatchOperation[],
 		traceId?: string,
 		stamp?: boolean
 	): Promise<void>;
+	/**
+	 * Operations written to the store in one batch through its typed path (`runBatch`), so a chunk that
+	 * holds only type imports, such as `late-documents`, can write without importing local-db's code.
+	 */
+	batch(operations: readonly TypedBatchOperation[]): Promise<BatchResult>;
 	/** Tell the journal's order that `context` is reading or writing document (or app content) records (#2117). */
 	order(
 		context: CommandContext,
@@ -422,7 +432,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 
 	async function put(
 		record: DocumentRecordV1,
-		with_: BatchOperation[] = [],
+		with_: readonly TypedBatchOperation[] = [],
 		traceId?: string,
 		stamp = false
 	): Promise<void> {
@@ -430,9 +440,14 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		if (!stamp) deps.recordOrder?.(traceId, `doc:${record.id}`)?.wrote();
 		deps.recordOrder?.(traceId, `doc-stamp:${record.id}`)?.wrote();
 		deps.recordOrder?.(traceId, 'record:document')?.wrote();
-		const { summary } = await store.batch([
+		const { summary } = await runBatch(store, [
 			...with_,
-			{ method: 'PUT', path: `/${DOCUMENT_TABLE}/${encodeURIComponent(record.id)}`, body: record },
+			{
+				op: 'put',
+				table: DOCUMENT_TABLE,
+				id: record.id,
+				data: record as unknown as Record<string, unknown>,
+			},
 		]);
 		deps.changed?.();
 		if (summary.failed > 0) throw new Error(`The store could not write '${record.id}'`);
@@ -451,6 +466,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		quota: () => deps.apps().storeQuota,
 		find,
 		put,
+		batch: (operations) => runBatch(store, operations),
 		order: (context, resource = 'record:document') => deps.recordOrder?.(context.traceId, resource),
 		opens: (type, at) => canOpen(deps.apps(), scope, type.instance, at.project),
 		async instance(name, input, call) {

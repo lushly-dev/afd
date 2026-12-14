@@ -5,7 +5,14 @@
  */
 
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
-import type { BatchOperation, BatchResult, DataAdapter } from '@lushly-dev/local-db';
+import {
+	type BatchOperation,
+	type BatchResult,
+	type DataAdapter,
+	runBatch,
+	type TypedBatchOperation,
+} from '@lushly-dev/local-db';
+import { normalizeBatchOperation } from '@lushly-dev/local-db/support';
 import type { PersonalStore } from '../scope/personal.js';
 
 /** A queued write's key while a person leaves: stored under no one's (phase 3 specification, 4.4). */
@@ -52,6 +59,48 @@ export function personalWrites(
 		});
 	}
 	const key = (id: string) => queued.get(id) ?? keyOf(id);
+	// The registry's flush: one create per record, each keyed as `create` keys it, and a dropped one not sent.
+	const batchTyped = async (operations: readonly TypedBatchOperation[]): Promise<BatchResult> => {
+		const sent: TypedBatchOperation[] = [];
+		const at: number[] = [];
+		const bodies: unknown[] = [];
+		for (const [index, operation] of operations.entries()) {
+			const id = operation.op === 'create' ? operation.data?.id : undefined;
+			if (operation.op !== 'create' || typeof id !== 'string') {
+				throw new TypeError(
+					"The personal store's batch takes only a create of a record with its id"
+				);
+			}
+			bodies.push(operation.data);
+			if (key(id) === DROPPED) continue;
+			sent.push({ ...operation, data: { ...operation.data, id: key(id) } });
+			at.push(index);
+		}
+		// The store's batch is called before anything is awaited, so a flush in `pagehide` lands (#660).
+		const stored = sent.length > 0 ? await runBatch(store, sent) : undefined;
+		const failed = stored !== undefined && stored.summary.failed > 0;
+		// One result per operation, as the store's: with a failed batch, a dropped record is rolled back too.
+		const failedAt = at[stored?.results.findIndex((result) => result.status !== 424) ?? -1] ?? 0;
+		const results: BatchResult['results'] = bodies.map((body) =>
+			failed
+				? {
+						status: 424,
+						error: `Not applied: operation ${failedAt} failed, so the batch was rolled back`,
+					}
+				: { status: 201, data: body }
+		);
+		for (const [index, result] of (stored?.results ?? []).entries()) {
+			const of = at[index];
+			// A rolled-back result keeps the 424 above, which names the failed operation by its index here.
+			if (of === undefined || (failed && result.status === 424)) continue;
+			results[of] = failed ? result : { ...result, data: bodies[of] };
+		}
+		const total = bodies.length;
+		return {
+			results,
+			summary: { total, success: failed ? 0 : total, failed: failed ? total : 0 },
+		};
+	};
 	Object.assign(personal, {
 		key: keyOf,
 		orderedWrites: store.orderedWrites,
@@ -81,46 +130,34 @@ export function personalWrites(
 		remove: async (table: string, id: string) => {
 			if (key(id) !== DROPPED) await store.remove(table, key(id));
 		},
-		// The registry's flush: one `POST` per record, each keyed as `create` keys it, and a dropped one not
-		// sent. The store's batch is called before anything is awaited, so a flush in `pagehide` lands (#660).
-		batch: async (operations: BatchOperation[]): Promise<BatchResult> => {
-			const sent: BatchOperation[] = [];
-			const at: number[] = [];
-			for (const [index, operation] of operations.entries()) {
-				const id = (operation.body as { id?: unknown } | undefined)?.id;
-				if (operation.method !== 'POST' || typeof id !== 'string') {
-					throw new TypeError(
-						"The personal store's batch takes only a POST of a record with its id"
+		// Kept for 3.x `ViewStateRegistry`, which flushes one `POST` per record: each is read as local-db reads it
+		// (path and `createOnly`) and goes through `batchTyped`. One local-db refuses goes on with no table, so the
+		// store answers it 400 and rolls the batch back, as `store.batch` did.
+		batch: (operations: BatchOperation[]): Promise<BatchResult> => {
+			const typed: TypedBatchOperation[] = [];
+			for (const operation of operations) {
+				if (
+					operation.method !== 'POST' ||
+					typeof (operation.body as { id?: unknown })?.id !== 'string'
+				) {
+					return Promise.reject(
+						new TypeError("The personal store's batch takes only a POST of a record with its id")
 					);
 				}
-				if (key(id) === DROPPED) continue;
-				sent.push({ ...operation, body: { ...(operation.body as object), id: key(id) } });
-				at.push(index);
+				let read: TypedBatchOperation | undefined;
+				try {
+					read = normalizeBatchOperation(operation);
+				} catch {}
+				typed.push({
+					op: 'create',
+					table: read?.table ?? '',
+					data: operation.body as Record<string, unknown>,
+					...(read?.op === 'create' && read.createOnly ? { createOnly: true } : {}),
+				});
 			}
-			const total = operations.length;
-			const stored = sent.length > 0 ? await store.batch(sent) : undefined;
-			const failed = stored !== undefined && stored.summary.failed > 0;
-			// One result per operation, as the store's: with a failed batch, a dropped record is rolled back too.
-			const failedAt = at[stored?.results.findIndex((result) => result.status !== 424) ?? -1] ?? 0;
-			const results: BatchResult['results'] = operations.map((operation) =>
-				failed
-					? {
-							status: 424,
-							error: `Not applied: operation ${failedAt} failed, so the batch was rolled back`,
-						}
-					: { status: 201, data: operation.body }
-			);
-			for (const [index, result] of (stored?.results ?? []).entries()) {
-				const of = at[index];
-				// A rolled-back result keeps the 424 above, which names the failed operation by its index here.
-				if (of === undefined || (failed && result.status === 424)) continue;
-				results[of] = failed ? result : { ...result, data: operations[of]?.body };
-			}
-			return {
-				results,
-				summary: { total, success: failed ? 0 : total, failed: failed ? total : 0 },
-			};
+			return batchTyped(typed);
 		},
+		batchTyped,
 	});
 	const run = (fn: () => void): void => {
 		quiet = true;

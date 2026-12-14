@@ -22,7 +22,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { RecordCache } from '../scope/cache.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { PersonSettingsV1, StoredSettingV1 } from '../scope/phase4-records.js';
@@ -97,7 +97,7 @@ export interface HostedDeps {
 		| ((
 				rows: readonly unknown[],
 				staleSince?: number
-		  ) => Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }>)
+		  ) => Promise<{ ops: TypedBatchOperation[]; done(context: CommandContext): Promise<void> }>)
 		| undefined;
 	/** Phase 7's step 12: the workspace's team-install lock (its 10.7), held while the settle replaces the team copy. */
 	teamLock?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
@@ -375,18 +375,17 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	/**
 	 * Atomically settle all trust-record tables, the scoped phase 4 copy, the person's merged `loam.settings` cap and
 	 * experiments (preserving browser-local sections and `'~told'`), the `sntf_*` slice of `notification` (preserving
-	 * `ntf_*`), the optional one-time migration marker, and the holder record in one `store.batch` (6.3, 10.1.2, 10.1.3).
+	 * `ntf_*`), the optional one-time migration marker, and the holder record in one store batch (6.3, 10.1.2, 10.1.3).
 	 */
 	async function applySettleBatch(
 		snapshot: TrustRecordSnapshotV1,
 		person: string | null,
 		migratedPerson: string | undefined,
 		now: number,
-		operations: BatchOperation[]
+		operations: TypedBatchOperation[]
 	): Promise<{ prevIds: Set<string>; prevPending: Map<string, NotificationV1> }> {
 		const prevIds = new Set<string>();
 		const prevPending = new Map<string, NotificationV1>();
-		const path = (table: string, id: string) => `/${table}/${encodeURIComponent(id)}`;
 
 		// 1. Original three workspace tables (replaced whole, matching phase 6 step 5).
 		const installed = snapshot.agents.filter((agent) => agent.kind === 'installed');
@@ -398,8 +397,13 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		for (const [table, rows] of fullTables) {
 			const held = (await deps.store.list<{ id: string }>(table)).data;
 			operations.push(
-				...held.map((each) => ({ method: 'DELETE' as const, path: path(table, each.id) })),
-				...rows.map((each) => ({ method: 'PUT' as const, path: path(table, each.id), body: each }))
+				...held.map((each) => ({ op: 'remove' as const, table, id: each.id })),
+				...rows.map((each) => ({
+					op: 'put' as const,
+					table,
+					id: each.id,
+					data: each as unknown as Record<string, unknown>,
+				}))
 			);
 		}
 
@@ -409,10 +413,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				.data;
 			for (const each of held) {
 				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
-					operations.push({ method: 'DELETE', path: path(COPY_TABLES.setting, each.id) });
+					operations.push({ op: 'remove', table: COPY_TABLES.setting, id: each.id });
 			}
 			for (const each of snapshot.settings) {
-				operations.push({ method: 'PUT', path: path(COPY_TABLES.setting, each.id), body: each });
+				operations.push({
+					op: 'put',
+					table: COPY_TABLES.setting,
+					id: each.id,
+					data: each as unknown as Record<string, unknown>,
+				});
 			}
 		}
 
@@ -423,13 +432,14 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			).data;
 			for (const each of held) {
 				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
-					operations.push({ method: 'DELETE', path: path(COPY_TABLES.experiment, each.id) });
+					operations.push({ op: 'remove', table: COPY_TABLES.experiment, id: each.id });
 			}
 			for (const each of snapshot.workspaceExperiments) {
 				operations.push({
-					method: 'PUT',
-					path: path(COPY_TABLES.experiment, each.id),
-					body: each,
+					op: 'put',
+					table: COPY_TABLES.experiment,
+					id: each.id,
+					data: each as unknown as Record<string, unknown>,
 				});
 			}
 		}
@@ -440,14 +450,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				.data;
 			for (const each of held) {
 				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
-					operations.push({ method: 'DELETE', path: path(COPY_TABLES.autonomy, each.id) });
+					operations.push({ op: 'remove', table: COPY_TABLES.autonomy, id: each.id });
 			}
 			for (const each of snapshot.autonomy) {
 				const physicalId = `${workspacePrefix}${each.id}`;
 				operations.push({
-					method: 'PUT',
-					path: path(COPY_TABLES.autonomy, physicalId),
-					body: { ...each, id: physicalId, rowId: each.id, workspace },
+					op: 'put',
+					table: COPY_TABLES.autonomy,
+					id: physicalId,
+					data: { ...each, id: physicalId, rowId: each.id, workspace },
 				});
 			}
 		}
@@ -463,14 +474,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 					prevIds.add(each.id);
 					if (each.kind === 'confirmation' && each.confirmation?.state === 'pending')
 						prevPending.set(each.id, each);
-					operations.push({ method: 'DELETE', path: path(COPY_TABLES.notification, each.id) });
+					operations.push({ op: 'remove', table: COPY_TABLES.notification, id: each.id });
 				}
 			}
 			for (const each of snapshot.confirmations) {
 				operations.push({
-					method: 'PUT',
-					path: path(COPY_TABLES.notification, each.id),
-					body: each,
+					op: 'put',
+					table: COPY_TABLES.notification,
+					id: each.id,
+					data: each as unknown as Record<string, unknown>,
 				});
 			}
 		}
@@ -513,13 +525,13 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				if (Object.keys(mergedSlot).length === 0) delete nextRecord[expSlot];
 				else nextRecord[expSlot] = mergedSlot;
 			}
-			const at = path(COPY_HOLDER.table, recordId);
 			operations.push(
-				{ method: 'DELETE', path: at },
+				{ op: 'remove', table: COPY_HOLDER.table, id: recordId },
 				{
-					method: 'PUT',
-					path: at,
-					body: {
+					op: 'put',
+					table: COPY_HOLDER.table,
+					id: recordId,
+					data: {
 						id: recordId,
 						category: 'settings',
 						value: nextRecord,
@@ -531,14 +543,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 
 		// 7. One-time migration marker (atomically committed with the post-migration snapshot).
 		if (migratedPerson !== undefined) {
-			const markerAt = path(COPY_HOLDER.table, migrationMarkerId(migratedPerson));
+			const markerId = migrationMarkerId(migratedPerson);
 			operations.push(
-				{ method: 'DELETE', path: markerAt },
+				{ op: 'remove', table: COPY_HOLDER.table, id: markerId },
 				{
-					method: 'PUT',
-					path: markerAt,
-					body: {
-						id: migrationMarkerId(migratedPerson),
+					op: 'put',
+					table: COPY_HOLDER.table,
+					id: markerId,
+					data: {
+						id: markerId,
 						category: 'settings',
 						value: { migratedAt: now, workspace },
 						updatedAt: new Date(now).toISOString(),
@@ -548,17 +561,17 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		}
 
 		// 8. Holder record.
-		const holderAt = path(COPY_HOLDER.table, COPY_HOLDER.id);
 		operations.push(
-			{ method: 'DELETE', path: holderAt },
+			{ op: 'remove', table: COPY_HOLDER.table, id: COPY_HOLDER.id },
 			{
-				method: 'PUT',
-				path: holderAt,
-				body: { id: COPY_HOLDER.id, person, generation: snapshot.generation },
+				op: 'put',
+				table: COPY_HOLDER.table,
+				id: COPY_HOLDER.id,
+				data: { id: COPY_HOLDER.id, person, generation: snapshot.generation },
 			}
 		);
 
-		const { summary } = await deps.store.batch(operations);
+		const { summary } = await runBatch(deps.store, operations);
 		if (summary.failed > 0) throw new Error('The store could not replace the copy');
 		return { prevIds, prevPending };
 	}

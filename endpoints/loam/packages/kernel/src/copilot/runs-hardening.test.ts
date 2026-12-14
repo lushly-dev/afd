@@ -316,7 +316,7 @@ describe('Phase 5 Step 14: Adversarial trust & concurrency hardening (16 finding
 			}) as never
 		);
 
-		vi.spyOn(store, 'batch').mockResolvedValueOnce({
+		vi.spyOn(store, 'batchTyped').mockResolvedValueOnce({
 			results: [{ status: 500, error: 'disk full' } as never],
 			summary: { total: 1, success: 0, failed: 1 },
 		});
@@ -838,13 +838,13 @@ describe('Phase 5 Step 14: Adversarial trust & concurrency hardening (16 finding
 			},
 		});
 		const sB = await hB.kernel.call<{ session: { id: string } }>('copilot-session-start', {});
-		const origBatchB = hB.store.batch.bind(hB.store);
+		const origBatchB = hB.store.batchTyped.bind(hB.store);
 		const childEntered = makeDeferred();
 		const childGate = makeDeferred();
 		let pausedChild = false;
-		vi.spyOn(hB.store, 'batch').mockImplementation(async (ops) => {
+		vi.spyOn(hB.store, 'batchTyped').mockImplementation(async (ops) => {
 			const isChildInit = ops.some(
-				(op) => op.method === 'PUT' && op.path.startsWith(`/${COPILOT_DELEGATION_TABLE}/`)
+				(op) => op.op === 'put' && op.table === COPILOT_DELEGATION_TABLE
 			);
 			if (isChildInit && !pausedChild) {
 				pausedChild = true;
@@ -1385,7 +1385,7 @@ describe('Phase 5 Step 14: Adversarial trust & concurrency hardening (16 finding
 		const sessionId = s.data?.session.id as string;
 
 		const origUpdate = h.store.update.bind(h.store);
-		const origBatch = h.store.batch.bind(h.store);
+		const origBatch = h.store.batchTyped.bind(h.store);
 		let failStartSettle = true;
 		let rollbackBatchThrew = false;
 		const updateSpy = vi.spyOn(h.store, 'update').mockImplementation(async (table, id, patch) => {
@@ -1395,8 +1395,8 @@ describe('Phase 5 Step 14: Adversarial trust & concurrency hardening (16 finding
 			}
 			return origUpdate(table, id, patch);
 		});
-		const batchSpy = vi.spyOn(h.store, 'batch').mockImplementation(async (ops) => {
-			if (ops.some((op) => op.method === 'DELETE') && !rollbackBatchThrew) {
+		const batchSpy = vi.spyOn(h.store, 'batchTyped').mockImplementation(async (ops) => {
+			if (ops.some((op) => op.op === 'remove') && !rollbackBatchThrew) {
 				rollbackBatchThrew = true;
 				throw new Error('transient rollback batch exception');
 			}
@@ -1556,14 +1556,11 @@ describe('Phase 5 Step 14: Adversarial trust & concurrency hardening (16 finding
 		const send1BatchEntered = makeDeferred();
 		const releaseSend1Batch = makeDeferred();
 		const send1BatchDone = makeDeferred();
-		const origBatch = h.store.batch.bind(h.store);
+		const origBatch = h.store.batchTyped.bind(h.store);
 		const origList = h.store.list.bind(h.store);
 		let interceptedBatch = false;
-		const batchSpy = vi.spyOn(h.store, 'batch').mockImplementation(async (ops) => {
-			if (
-				!interceptedBatch &&
-				ops.some((op) => op.method === 'PUT' && op.path.startsWith(`/${RUN_TABLE}/`))
-			) {
+		const batchSpy = vi.spyOn(h.store, 'batchTyped').mockImplementation(async (ops) => {
+			if (!interceptedBatch && ops.some((op) => op.op === 'put' && op.table === RUN_TABLE)) {
 				interceptedBatch = true;
 				send1BatchEntered.resolve();
 				await releaseSend1Batch.promise;

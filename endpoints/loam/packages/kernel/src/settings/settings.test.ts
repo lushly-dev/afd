@@ -1124,19 +1124,21 @@ describe("the second review's findings", () => {
 
 	it('C: trashDays and the workspace row are written in one store batch', async () => {
 		const { kernel, store } = await workspace();
-		const batch = vi.spyOn(store, 'batch');
+		const batch = vi.spyOn(store, 'batchTyped');
 		await kernel.call('setting-set', {
 			section: 'loam.documents',
 			key: 'trashDays',
 			value: 9,
 			level: 'workspace',
 		});
-		const paths = batch.mock.calls.map((call) =>
-			(call[0] as Array<{ path: string }>).map((operation) => operation.path)
+		const targets = batch.mock.calls.map((call) =>
+			call[0].map((operation) =>
+				'id' in operation ? `${operation.table}/${operation.id}` : operation.table
+			)
 		);
-		expect(paths).toContainEqual([
-			`/setting/${encodeURIComponent('personal/loam.documents/workspace')}`,
-			'/workspace/personal',
+		expect(targets).toContainEqual([
+			'setting/personal/loam.documents/workspace',
+			'workspace/personal',
 		]);
 		await kernel.call('setting-reset', {
 			section: 'loam.documents',
@@ -1145,14 +1147,18 @@ describe("the second review's findings", () => {
 		});
 		// The setting's own batch; the bus's projection writes its own after it (phase 5's 9.2).
 		const last = batch.mock.calls
-			.map((call) => call[0] as Array<{ method: string; path: string }>)
-			.filter((operations) =>
-				operations.some((operation) => operation.path.startsWith('/setting/'))
-			)
-			.at(-1) as Array<{ method: string; path: string }>;
-		expect(last.map((operation) => [operation.method, operation.path])).toEqual([
-			['DELETE', `/setting/${encodeURIComponent('personal/loam.documents/workspace')}`],
-			['PUT', '/workspace/personal'],
+			.map((call) => call[0])
+			.filter((operations) => operations.some((operation) => operation.table === 'setting'))
+			.at(-1);
+		expect(
+			last?.map((operation) => [
+				operation.op,
+				operation.table,
+				'id' in operation ? operation.id : '',
+			])
+		).toEqual([
+			['remove', 'setting', 'personal/loam.documents/workspace'],
+			['put', 'workspace', 'personal'],
 		]);
 		expect((await kernel.call<WorkspaceV1>('workspace-get')).data?.trashDays).toBe(30);
 	});

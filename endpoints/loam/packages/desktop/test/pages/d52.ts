@@ -6,7 +6,7 @@
  * tables of its own so the shell's records are not touched.
  */
 import { createReferenceWorkspace, LINK_TABLE } from '@lushly-dev/loam-kernel/testing';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 
 const percentile = (values: number[], p: number) => {
 	const sorted = [...values].sort((a, b) => a - b);
@@ -27,17 +27,17 @@ async function measure() {
 		links: 20_000,
 	});
 	const documents = `d52-document-${Date.now()}`;
-	await store.batch([
-		// `POST` replaces by the body's id and reads nothing first, where a `PUT` reads each row it merges into.
+	await runBatch(store, [
+		// `create` replaces by the data's id and reads nothing first, where a `put` reads each row it merges into.
 		...workspace.documents.map((record) => ({
-			method: 'POST' as const,
-			path: `/${documents}`,
-			body: record,
+			op: 'create' as const,
+			table: documents,
+			data: record as unknown as Record<string, unknown>,
 		})),
 		...workspace.links.map((link) => ({
-			method: 'POST' as const,
-			path: `/d52-${LINK_TABLE}`,
-			body: link,
+			op: 'create' as const,
+			table: `d52-${LINK_TABLE}`,
+			data: link as unknown as Record<string, unknown>,
 		})),
 	]);
 	const project = workspace.documents.find(
@@ -64,11 +64,12 @@ async function measure() {
 
 	// For #1753: one table of 10,000 records, listed whole.
 	const wide = `d52-wide-${Date.now()}`;
-	await store.batch(
+	await runBatch(
+		store,
 		Array.from({ length: 10_000 }, (_, index) => ({
-			method: 'POST' as const,
-			path: `/${wide}`,
-			body: { id: `r${index}`, title: `Record ${index}`, body: 'x'.repeat(100) },
+			op: 'create' as const,
+			table: wide,
+			data: { id: `r${index}`, title: `Record ${index}`, body: 'x'.repeat(100) },
 		}))
 	);
 	const listedAt = performance.now();

@@ -19,7 +19,7 @@ import type {
 	ResourceLinkV1,
 	ToastInputV1,
 } from '@lushly-dev/loam-sdk';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { StoreOrderV1 } from '../journal-order.js';
@@ -398,15 +398,17 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 		];
 		const record = stamp(context, person, source, fields);
 		wroteOrder(context);
-		const { summary } = await store.batch([
+		const { summary } = await runBatch(store, [
 			...evicted.map((row) => ({
-				method: 'DELETE' as const,
-				path: `/${NOTIFICATION_TABLE}/${encodeURIComponent(row.id)}`,
+				op: 'remove' as const,
+				table: NOTIFICATION_TABLE,
+				id: row.id,
 			})),
 			{
-				method: 'PUT',
-				path: `/${NOTIFICATION_TABLE}/${encodeURIComponent(record.id)}`,
-				body: record,
+				op: 'put',
+				table: NOTIFICATION_TABLE,
+				id: record.id,
+				data: record as unknown as Record<string, unknown>,
 			},
 		]);
 		if (summary.failed > 0) throw new Error(`The store could not write the notice '${record.id}'`);
@@ -904,12 +906,16 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 			return 'failed';
 		}
 	};
-	/** A row put back whole, in one batch, so a field a merge keeps (`state`, `claim`) goes: a `PUT` merges. */
+	/** A row put back whole, in one batch, so a field a merge keeps (`state`, `claim`) goes: a `put` merges. */
 	const putBack = async (row: StoredNotice) => {
-		const path = `/${NOTIFICATION_TABLE}/${encodeURIComponent(row.id)}`;
-		const { summary } = await store.batch([
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: row },
+		const { summary } = await runBatch(store, [
+			{ op: 'remove', table: NOTIFICATION_TABLE, id: row.id },
+			{
+				op: 'put',
+				table: NOTIFICATION_TABLE,
+				id: row.id,
+				data: row as unknown as Record<string, unknown>,
+			},
 		]);
 		if (summary.failed > 0) throw new Error(`The store could not write the notice '${row.id}'`);
 	};

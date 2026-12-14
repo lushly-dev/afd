@@ -9,7 +9,7 @@
 
 import { success } from '@lushly-dev/afd-core';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
-import { type BatchOperation, type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, MemoryAdapter, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENT_TABLE } from '../documents/document-types.js';
 import {
@@ -107,8 +107,8 @@ describe('pagehide-saves synchronous storage mirror (#3556)', () => {
 		// Simulate Chromium tearing down an IndexedDB transaction before commit on pagehide.
 		const droppingStore: DataAdapter = new Proxy(backing, {
 			get(target, prop, receiver) {
-				if (prop === 'batch') {
-					return (_ops: BatchOperation[]) =>
+				if (prop === 'batchTyped') {
+					return (_ops: readonly TypedBatchOperation[]) =>
 						Promise.reject(new Error('Transaction aborted on unload'));
 				}
 				return Reflect.get(target, prop, receiver);

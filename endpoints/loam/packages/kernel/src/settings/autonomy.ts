@@ -8,7 +8,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -195,16 +195,28 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 	}
 
 	const keyOf = (id: string) => `${scope.workspace.id}/${id}`;
-	const path = (id: string) => `/${AUTONOMY_TABLE}/${encodeURIComponent(keyOf(id))}`;
 	const physical = (row: StoredRow): PhysicalRow => ({ ...row, id: keyOf(row.id), rowId: row.id });
 
 	/**
-	 * A row written whole, in place of what was held: a store's `PUT` merges fields into a row it has, so a field the
+	 * A row written whole, in place of what was held: a store's `put` merges fields into a row it has, so a field the
 	 * row no longer holds (a mode removed, an orphan flag ended) would survive it. Deleted, then put, in one batch.
 	 */
-	const replace = (id: string, held: boolean, body: StoredRow | undefined): BatchOperation[] => [
-		...(held ? [{ method: 'DELETE' as const, path: path(id) }] : []),
-		...(body ? [{ method: 'PUT' as const, path: path(id), body: physical(body) }] : []),
+	const replace = (
+		id: string,
+		held: boolean,
+		body: StoredRow | undefined
+	): TypedBatchOperation[] => [
+		...(held ? [{ op: 'remove' as const, table: AUTONOMY_TABLE, id: keyOf(id) }] : []),
+		...(body
+			? [
+					{
+						op: 'put' as const,
+						table: AUTONOMY_TABLE,
+						id: keyOf(id),
+						data: physical(body) as unknown as Record<string, unknown>,
+					},
+				]
+			: []),
 	];
 
 	/** One write at a time: a write's bounds are read from the rows, so two overlapping writes would both pass. */
@@ -818,7 +830,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 						updatedBy: kit.personOf(context),
 					};
 		if (next || held) {
-			const { summary } = await store.batch(replace(id, held !== undefined, next));
+			const { summary } = await runBatch(store, replace(id, held !== undefined, next));
 			if (summary.failed > 0) throw new Error(`The store could not write autonomy row '${id}'`);
 		}
 		scope.note(context.traceId, { settings: [AUTONOMY_SECTION] });
@@ -878,7 +890,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 				const orphaned = new Set(input.orphaned);
 				const restored = new Set(input.restored);
 				const flagged: StoredRow[] = [];
-				const operations: BatchOperation[] = [];
+				const operations: TypedBatchOperation[] = [];
 				let restoredCount = 0;
 				for (const row of rows) {
 					if (orphaned.has(row.id) && !row.orphan) {
@@ -892,7 +904,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 					}
 				}
 				if (operations.length > 0) {
-					const { summary } = await store.batch(operations);
+					const { summary } = await runBatch(store, operations);
 					if (summary.failed > 0) throw new Error('The store could not flag the autonomy rows');
 					scope.note(context.traceId, { settings: [AUTONOMY_SECTION] });
 				}

@@ -195,13 +195,13 @@ describe('P2-D4: changes to one document record at once', () => {
 			release = resolve;
 		});
 		class HeldWrites extends MemoryAdapter {
-			override async batch(...args: Parameters<MemoryAdapter['batch']>) {
-				if (hold && args[0].some((operation) => operation.path.startsWith('/app-probe/'))) {
+			override async batchTyped(...args: Parameters<MemoryAdapter['batchTyped']>) {
+				if (hold && args[0].some((operation) => operation.table === 'app-probe')) {
 					hold = false;
 					held = true;
 					await gate;
 				}
-				return super.batch(...args);
+				return super.batchTyped(...args);
 			}
 		}
 		const workspace = await documents({ store: new HeldWrites() });

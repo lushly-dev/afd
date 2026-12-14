@@ -8,7 +8,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import {
@@ -252,14 +252,14 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 			confirmations.sort(byId);
 
 			if (toPrune.length > 0) {
-				await deps.store
-					.batch(
-						toPrune.map((id) => ({
-							method: 'DELETE' as const,
-							path: `/${NOTIFICATION_TABLE}/${encodeURIComponent(id)}`,
-						}))
-					)
-					.catch(() => undefined);
+				await runBatch(
+					deps.store,
+					toPrune.map((id) => ({
+						op: 'remove' as const,
+						table: NOTIFICATION_TABLE,
+						id,
+					}))
+				).catch(() => undefined);
 			}
 
 			const seen = {

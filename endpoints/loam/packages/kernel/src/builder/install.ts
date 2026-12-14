@@ -11,7 +11,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -486,10 +486,14 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 			at: new Date(kit.callNow(context)).toISOString(),
 			audience: plan.audience,
 		};
-		const path = `/${ARTIFACT_INSTALL_TABLE}/${encodeURIComponent(id)}`;
-		const ops: BatchOperation[] = [
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: row },
+		const ops: TypedBatchOperation[] = [
+			{ op: 'remove', table: ARTIFACT_INSTALL_TABLE, id },
+			{
+				op: 'put',
+				table: ARTIFACT_INSTALL_TABLE,
+				id,
+				data: row as unknown as Record<string, unknown>,
+			},
 		];
 		const copyKey = teamVersionKey(workspace, plan.artifact, plan.version);
 		if (team) {
@@ -505,8 +509,15 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 				manifest: plan.manifest,
 				digest: plan.digest,
 			};
-			const copyPath = `/${TEAM_COPY_TABLE}/${encodeURIComponent(copyKey)}`;
-			ops.push({ method: 'DELETE', path: copyPath }, { method: 'PUT', path: copyPath, body: copy });
+			ops.push(
+				{ op: 'remove', table: TEAM_COPY_TABLE, id: copyKey },
+				{
+					op: 'put',
+					table: TEAM_COPY_TABLE,
+					id: copyKey,
+					data: copy as unknown as Record<string, unknown>,
+				}
+			);
 		}
 		// The team copy the replaced install ran goes when no other install in this browser names it.
 		if (
@@ -515,10 +526,11 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 			!(await namedElsewhere(before))
 		)
 			ops.push({
-				method: 'DELETE',
-				path: `/${TEAM_COPY_TABLE}/${encodeURIComponent(teamVersionKey(workspace, before.artifact, before.version))}`,
+				op: 'remove',
+				table: TEAM_COPY_TABLE,
+				id: teamVersionKey(workspace, before.artifact, before.version),
 			});
-		const { summary } = await store.batch(ops);
+		const { summary } = await runBatch(store, ops);
 		if (summary.failed > 0)
 			throw new Error(`The store could not install version ${plan.version} of '${plan.artifact}'`);
 		const spec = deps.versions.specFor(plan, plan.instance, plan.person, plan.audience);
@@ -652,8 +664,8 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 				// The install the person was asked about, and no other that took its instance since.
 				const row = await installOf(person, input.instance);
 				if (!row || row.id !== asked) return undefined;
-				const ops: BatchOperation[] = [
-					{ method: 'DELETE', path: `/${ARTIFACT_INSTALL_TABLE}/${encodeURIComponent(row.id)}` },
+				const ops: TypedBatchOperation[] = [
+					{ op: 'remove', table: ARTIFACT_INSTALL_TABLE, id: row.id },
 				];
 				// The person's installed namespace goes with it (3.7); the author's and every other person's stay.
 				for (const kept of (await store.list<ArtifactStoreRecordV1>(ARTIFACT_STORE_TABLE)).data)
@@ -663,16 +675,14 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 						kept.person === person &&
 						kept.copy === 'installed'
 					)
-						ops.push({
-							method: 'DELETE',
-							path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(kept.id)}`,
-						});
+						ops.push({ op: 'remove', table: ARTIFACT_STORE_TABLE, id: kept.id });
 				if (row.audience === 'team' && !(await namedElsewhere(row)))
 					ops.push({
-						method: 'DELETE',
-						path: `/${TEAM_COPY_TABLE}/${encodeURIComponent(teamVersionKey(workspace, row.artifact, row.version))}`,
+						op: 'remove',
+						table: TEAM_COPY_TABLE,
+						id: teamVersionKey(workspace, row.artifact, row.version),
 					});
-				const { summary } = await store.batch(ops);
+				const { summary } = await runBatch(store, ops);
 				if (summary.failed > 0)
 					throw new Error(`The store could not uninstall '${input.instance}'`);
 				// Unloaded under the lock, so an install that follows loads after it.

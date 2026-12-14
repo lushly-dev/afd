@@ -174,6 +174,9 @@ async function hostedKernel(
 				if (key === 'batch')
 					for (const op of args[0] as Array<{ method: string; path: string }>)
 						if (op.method !== 'GET') writes.push(op.path.replace(/^\//, '').split('/')[0] ?? '');
+				if (key === 'batchTyped')
+					for (const op of args[0] as Array<{ op: string; table: string }>)
+						if (op.op !== 'get' && op.op !== 'list') writes.push(op.table);
 				return value.apply(target, args);
 			};
 		},

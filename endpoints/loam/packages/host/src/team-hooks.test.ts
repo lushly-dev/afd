@@ -3,7 +3,7 @@
  * and its account-deleted hook each withdraw the person's pending team offers, and touch no one else's.
  */
 
-import { MemoryAdapter } from '@lushly-dev/local-db';
+import { MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { describe, expect, it } from 'vitest';
 import { createAccountDeletedHook, createRemovalHook } from './kernel-call.js';
 
@@ -32,15 +32,17 @@ const offer = (artifact: string, publishedBy: string, state: string) => ({
 
 async function seeded(): Promise<MemoryAdapter> {
 	const store = new MemoryAdapter();
-	await store.batch(
+	await runBatch(
+		store,
 		[
 			offer('art_aaaaaaaaaaaaaaaaaaaa', BEA, 'pending'),
 			offer('art_bbbbbbbbbbbbbbbbbbbb', BEA, 'approved'),
 			offer('art_cccccccccccccccccccc', CY, 'pending'),
 		].map((row) => ({
-			method: 'PUT' as const,
-			path: `/${TABLE}/${encodeURIComponent(`acme/${row.artifact}/1`)}`,
-			body: row,
+			op: 'put' as const,
+			table: TABLE,
+			id: `acme/${row.artifact}/1`,
+			data: row,
 		}))
 	);
 	return store;

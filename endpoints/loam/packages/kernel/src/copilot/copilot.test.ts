@@ -437,17 +437,17 @@ describe('the copilot commands (3.5)', () => {
 		expect((await signIn('bea@example.com')).success).toBe(true);
 		const session = await startSession(kernel);
 		// The turn's record (written atomically with its initial run row) is held mid-write until the person has signed out.
-		const batch = MemoryAdapter.prototype.batch;
+		const batch = MemoryAdapter.prototype.batchTyped;
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
 		let held = false;
-		const spy = vi.spyOn(MemoryAdapter.prototype, 'batch').mockImplementation(async function (
+		const spy = vi.spyOn(MemoryAdapter.prototype, 'batchTyped').mockImplementation(async function (
 			this: MemoryAdapter,
 			ops
 		) {
-			if (!held && ops.some((op) => op.path.startsWith(`/${COPILOT_TURN_TABLE}/`))) {
+			if (!held && ops.some((op) => op.table === COPILOT_TURN_TABLE)) {
 				held = true;
 				await gate;
 			}

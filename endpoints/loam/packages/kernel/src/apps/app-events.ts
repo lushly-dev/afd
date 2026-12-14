@@ -17,7 +17,7 @@
 import type { CommandContext } from '@lushly-dev/afd-core';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import type { ScopeV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { LoamKernelError, type LoamKernelErrorCode } from '../errors.js';
 import { personOf } from '../scope/access.js';
 import type { AppEventRatesV1 } from './app-event-port.js';
@@ -239,25 +239,35 @@ export function createAppEventRates(store?: DataAdapter): AppEventRatesV1 {
 		kept: number[],
 		at: number,
 		prevRev: number
-	): BatchOperation[] => {
+	): TypedBatchOperation[] => {
 		const nextRev = prevRev + 1;
 		const nextRow: RateWindowRowV1 = { id: key, person, times: [...kept, at], rev: nextRev };
 		const nextMarker = { id: `r\u0000${key}\u0000${nextRev}`, person };
 		if (prevRev === 0) {
 			// `createOnly` on the bucket row itself guarantees `0 -> 1` can succeed at most once (no ABA).
 			return [
-				{ method: 'POST', path: `/${APP_EVENT_RATE_TABLE}`, body: nextRow, createOnly: true },
-				{ method: 'POST', path: `/${APP_EVENT_RATE_TABLE}`, body: nextMarker, createOnly: true },
+				{
+					op: 'create',
+					table: APP_EVENT_RATE_TABLE,
+					data: nextRow as unknown as Record<string, unknown>,
+					createOnly: true,
+				},
+				{ op: 'create', table: APP_EVENT_RATE_TABLE, data: nextMarker, createOnly: true },
 			];
 		}
-		// `PATCH` requires the exact `prevRev` marker to still exist before deleting it and creating `nextRev`,
+		// `update` requires the exact `prevRev` marker to still exist before deleting it and creating `nextRev`,
 		// so a stale reader whose `prevRev` was already advanced and deleted fails with 404 and retries (no ABA).
-		const prevMarkerPath = `/${APP_EVENT_RATE_TABLE}/${enc(`r\u0000${key}\u0000${prevRev}`)}`;
+		const prevMarkerId = `r\u0000${key}\u0000${prevRev}`;
 		return [
-			{ method: 'PATCH', path: prevMarkerPath, body: { person } },
-			{ method: 'DELETE', path: prevMarkerPath },
-			{ method: 'POST', path: `/${APP_EVENT_RATE_TABLE}`, body: nextMarker, createOnly: true },
-			{ method: 'PUT', path: `/${APP_EVENT_RATE_TABLE}/${enc(key)}`, body: nextRow },
+			{ op: 'update', table: APP_EVENT_RATE_TABLE, id: prevMarkerId, patch: { person } },
+			{ op: 'remove', table: APP_EVENT_RATE_TABLE, id: prevMarkerId },
+			{ op: 'create', table: APP_EVENT_RATE_TABLE, data: nextMarker, createOnly: true },
+			{
+				op: 'put',
+				table: APP_EVENT_RATE_TABLE,
+				id: key,
+				data: nextRow as unknown as Record<string, unknown>,
+			},
 		];
 	};
 	const chargeOnce = async (
@@ -278,11 +288,11 @@ export function createAppEventRates(store?: DataAdapter): AppEventRatesV1 {
 				if (oneKept.length >= APP_EVENT_RATE.instance) return false;
 				const allKept = (allRow?.times ?? []).filter((time) => time > at - 60_000);
 				if (allKept.length >= APP_EVENT_RATE.person) return false;
-				const ops: BatchOperation[] = [
+				const ops: TypedBatchOperation[] = [
 					...casBucketOps(one, person, oneKept, at, oneRow?.rev ?? 0),
 					...casBucketOps(all, person, allKept, at, allRow?.rev ?? 0),
 				];
-				const result = await store.batch(ops);
+				const result = await runBatch(store, ops);
 				if (result.summary.failed === 0) return true;
 				if (!result.results.some((each) => isCasConflict(each.status)))
 					throw refusal(
@@ -455,7 +465,6 @@ export function createAppEvents(options: AppEventsOptionsV1): AppEventsInnerV1 {
 	};
 }
 
-const enc = encodeURIComponent;
 const streamId = (workspace: string, person: string): string => `${workspace}\u0000${person}`;
 const rowId = (workspace: string, person: string, seq: number): string =>
 	`${streamId(workspace, person)}\u0000${String(seq).padStart(15, '0')}`;
@@ -505,7 +514,7 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 			head: 0,
 			oldest: 1,
 		};
-		const operations: BatchOperation[] = [];
+		const operations: TypedBatchOperation[] = [];
 		let seq = head.head;
 		for (const { event, key } of fresh) {
 			seq += 1;
@@ -528,11 +537,16 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 				key,
 			};
 			operations.push(
-				{ method: 'POST', path: `/${APP_EVENT_TABLE}`, body: row, createOnly: true },
 				{
-					method: 'POST',
-					path: `/${APP_EVENT_KEY_TABLE}`,
-					body: { id: key, workspace, person, seq },
+					op: 'create',
+					table: APP_EVENT_TABLE,
+					data: row as unknown as Record<string, unknown>,
+					createOnly: true,
+				},
+				{
+					op: 'create',
+					table: APP_EVENT_KEY_TABLE,
+					data: { id: key, workspace, person, seq },
 					createOnly: true,
 				}
 			);
@@ -543,14 +557,15 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 		for (let at = head.oldest; at < oldest; at++) {
 			const rid = rowId(workspace, person, at);
 			const row = await store.get<AppEventRowV1>(APP_EVENT_TABLE, rid);
-			operations.push({ method: 'DELETE', path: `/${APP_EVENT_TABLE}/${enc(rid)}` });
+			operations.push({ op: 'remove', table: APP_EVENT_TABLE, id: rid });
 			if (row !== null) {
 				operations.push(
-					{ method: 'DELETE', path: `/${APP_EVENT_KEY_TABLE}/${enc(row.key)}` },
+					{ op: 'remove', table: APP_EVENT_KEY_TABLE, id: row.key },
 					{
-						method: 'PUT',
-						path: `/${APP_EVENT_TOMBSTONE_TABLE}/${enc(row.key)}`,
-						body: { id: row.key, workspace, person, seq: row.seq },
+						op: 'put',
+						table: APP_EVENT_TOMBSTONE_TABLE,
+						id: row.key,
+						data: { id: row.key, workspace, person, seq: row.seq },
 					}
 				);
 			}
@@ -568,18 +583,20 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 			).data.filter((each) => each.seq <= cutoff);
 			for (const each of expired) {
 				operations.push({
-					method: 'DELETE',
-					path: `/${APP_EVENT_TOMBSTONE_TABLE}/${enc(each.id)}`,
+					op: 'remove',
+					table: APP_EVENT_TOMBSTONE_TABLE,
+					id: each.id,
 				});
 			}
 		}
 		operations.push({
-			method: 'PUT',
-			path: `/${APP_EVENT_HEAD_TABLE}/${enc(id)}`,
-			body: { ...head, head: seq, oldest } satisfies HeadRowV1,
+			op: 'put',
+			table: APP_EVENT_HEAD_TABLE,
+			id,
+			data: { ...head, head: seq, oldest } satisfies HeadRowV1,
 		});
 		try {
-			const result = await store.batch(operations);
+			const result = await runBatch(store, operations);
 			if (result.summary.failed === 0) return;
 			if (!result.results.some((each) => each.status === 409))
 				throw new Error(

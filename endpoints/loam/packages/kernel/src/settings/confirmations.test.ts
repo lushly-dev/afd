@@ -3158,18 +3158,18 @@ describe('the fifth round', () => {
 		});
 		let held = false;
 		const store = new MemoryAdapter();
-		const batch = store.batch.bind(store);
-		store.batch = (async (
-			operations: Array<{
-				method: string;
-				body?: { readAt?: number; confirmation?: { state?: string } };
+		const batch = store.batchTyped.bind(store);
+		store.batchTyped = (async (
+			operations: ReadonlyArray<{
+				op: string;
+				data?: { readAt?: number; confirmation?: { state?: string } };
 			}>
 		) => {
 			const settling = operations.some(
 				(each) =>
-					each.method === 'PUT' &&
-					each.body?.confirmation?.state === 'confirmed' &&
-					each.body.readAt !== undefined
+					each.op === 'put' &&
+					each.data?.confirmation?.state === 'confirmed' &&
+					each.data.readAt !== undefined
 			);
 			if (settling && !held) {
 				held = true;
@@ -3914,19 +3914,17 @@ describe('the fifth round', () => {
 	it('ninth: an act whose claim release throws after its action failed keeps its own outcome, and a replay stops there', async () => {
 		const store = new MemoryAdapter();
 		const update = store.update.bind(store);
-		const batch = store.batch.bind(store);
+		const batch = store.batchTyped.bind(store);
 		let claimed = false;
 		store.update = (async (table: string, id: string, patch: { claim?: string }) => {
 			if (table === 'notification' && patch?.claim !== undefined) claimed = true;
 			return update(table, id, patch as never);
 		}) as never;
 		// The release of the claim, after the action failed: the store refuses it.
-		store.batch = (async (operations: Array<{ method: string; path: string }>) => {
+		store.batchTyped = (async (operations: ReadonlyArray<{ op: string; table: string }>) => {
 			if (
 				claimed &&
-				operations.some(
-					(each) => each.method === 'DELETE' && each.path.startsWith('/notification/')
-				)
+				operations.some((each) => each.op === 'remove' && each.table === 'notification')
 			) {
 				claimed = false;
 				throw new Error('The store refused the release');
@@ -3971,16 +3969,18 @@ describe('the fifth round', () => {
 
 	it('seventh I2, through the kernel: a failed settle write after a failed confirmed run keeps its own error (#1672)', async () => {
 		const store = new MemoryAdapter();
-		const batch = store.batch.bind(store);
+		const batch = store.batchTyped.bind(store);
 		/** The confirmation's writes since the run refused: the run's own record of it, then the settle's. */
 		const writes: string[] = [];
 		// The settle's write of the confirmation, after the run refused and recorded so: the store refuses it.
-		store.batch = (async (operations: Array<{ method: string; path: string }>) => {
-			const path = operations.find(
-				(each) => each.method === 'DELETE' && each.path.startsWith('/notification/')
-			)?.path;
-			if (bumpRefused && path !== undefined) {
-				writes.push(path);
+		store.batchTyped = (async (
+			operations: ReadonlyArray<{ op: string; table: string; id?: string }>
+		) => {
+			const removed = operations.find(
+				(each) => each.op === 'remove' && each.table === 'notification'
+			);
+			if (bumpRefused && removed?.id !== undefined) {
+				writes.push(removed.id);
 				if (writes.length === 2) {
 					bumpRefused = false;
 					throw new Error('The store refused the settle');

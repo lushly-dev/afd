@@ -16,7 +16,7 @@ import type {
 } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime, ArtifactInstallSpecV1 } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -669,26 +669,30 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 					version: number,
 					at,
 				};
-				const artifactPath = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
-				const installPath = `/${ARTIFACT_INSTALL_TABLE}/${encodeURIComponent(install.id)}`;
-				const { summary } = await store.batch([
-					{ method: 'DELETE', path: artifactPath },
-					{ method: 'PUT', path: artifactPath, body: updated },
+				const { summary } = await runBatch(store, [
+					{ op: 'remove', table: ARTIFACT_TABLE, id: row.id },
 					{
-						method: 'PUT',
-						path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(version.id)}`,
-						body: version,
+						op: 'put',
+						table: ARTIFACT_TABLE,
+						id: row.id,
+						data: updated as unknown as Record<string, unknown>,
+					},
+					{
+						op: 'put',
+						table: ARTIFACT_VERSION_TABLE,
+						id: version.id,
+						data: version as unknown as Record<string, unknown>,
 					},
 					...(dropped
-						? [
-								{
-									method: 'DELETE' as const,
-									path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(dropped.id)}`,
-								},
-							]
+						? [{ op: 'remove' as const, table: ARTIFACT_VERSION_TABLE, id: dropped.id }]
 						: []),
-					{ method: 'DELETE', path: installPath },
-					{ method: 'PUT', path: installPath, body: install },
+					{ op: 'remove', table: ARTIFACT_INSTALL_TABLE, id: install.id },
+					{
+						op: 'put',
+						table: ARTIFACT_INSTALL_TABLE,
+						id: install.id,
+						data: install as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0)
 					throw new Error(`The store could not publish version ${number} of '${row.id}'`);
@@ -839,10 +843,14 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 					check: null,
 					updatedAt: new Date(kit.callNow(context)).toISOString(),
 				};
-				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
-				const { summary } = await store.batch([
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body: updated },
+				const { summary } = await runBatch(store, [
+					{ op: 'remove', table: ARTIFACT_TABLE, id: row.id },
+					{
+						op: 'put',
+						table: ARTIFACT_TABLE,
+						id: row.id,
+						data: updated as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0)
 					throw new Error(`The store could not restore version ${version.version} of '${row.id}'`);

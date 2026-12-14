@@ -12,7 +12,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { canonicalJson, type TeamVersionV1 } from '../trust-records.js';
@@ -263,10 +263,14 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 				if (new TextEncoder().encode(body).length > TEAM_LIMITS.bodyBytes)
 					return { refusal: tooLarge() };
 				if (!version.offered) {
-					const path = `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(version.id)}`;
-					const { summary } = await store.batch([
-						{ method: 'DELETE', path },
-						{ method: 'PUT', path, body: { ...version, offered: true } },
+					const { summary } = await runBatch(store, [
+						{ op: 'remove', table: ARTIFACT_VERSION_TABLE, id: version.id },
+						{
+							op: 'put',
+							table: ARTIFACT_VERSION_TABLE,
+							id: version.id,
+							data: { ...version, offered: true },
+						},
 					]);
 					if (summary.failed > 0)
 						throw new Error(`The store could not mark version ${version.version} offered`);
@@ -407,17 +411,21 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 	 */
 	async function settle(
 		rows: readonly unknown[]
-	): Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }> {
+	): Promise<{ ops: TypedBatchOperation[]; done(context: CommandContext): Promise<void> }> {
 		// Every row held, whoever's, as the settle replaces them all; notices only when the copy was this person's already,
 		// as a changed person's copy is new to the shell, not news (10.5).
 		const before = await stored();
 		const notify = deps.trust()?.ownCopy() === true;
 		const next = (rows as TeamVersionV1[]).filter((row) => row.workspace === workspace);
-		const pathOf = (row: TeamVersionV1) =>
-			`/${TEAM_VERSION_TABLE}/${encodeURIComponent(teamVersionKey(workspace, row.artifact, row.version))}`;
-		const ops: BatchOperation[] = [
-			...before.map((row) => ({ method: 'DELETE' as const, path: pathOf(row) })),
-			...next.map((row) => ({ method: 'PUT' as const, path: pathOf(row), body: row })),
+		const idOf = (row: TeamVersionV1) => teamVersionKey(workspace, row.artifact, row.version);
+		const ops: TypedBatchOperation[] = [
+			...before.map((row) => ({ op: 'remove' as const, table: TEAM_VERSION_TABLE, id: idOf(row) })),
+			...next.map((row) => ({
+				op: 'put' as const,
+				table: TEAM_VERSION_TABLE,
+				id: idOf(row),
+				data: row as unknown as Record<string, unknown>,
+			})),
 		];
 		return {
 			ops,

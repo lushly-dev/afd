@@ -10,7 +10,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { measureJson, utf8Bytes } from '../limits.js';
@@ -676,7 +676,7 @@ export function createExportCommands(deps: ExportCommandDeps) {
 	const create = async (
 		plan: ImportPlan,
 		context: CommandContext,
-		more: BatchOperation[] = []
+		more: readonly TypedBatchOperation[] = []
 	): Promise<CommandResult<ImportResultV1>> => {
 		const nextRandom = () => context.random?.next() ?? Math.random();
 		let id = generateArtifactId(nextRandom);
@@ -698,9 +698,14 @@ export function createExportCommands(deps: ExportCommandDeps) {
 			createdAt: now,
 			updatedAt: now,
 		};
-		const { summary } = await store.batch([
+		const { summary } = await runBatch(store, [
 			...more,
-			{ method: 'PUT', path: `/${ARTIFACT_TABLE}/${encodeURIComponent(id)}`, body: stored },
+			{
+				op: 'put',
+				table: ARTIFACT_TABLE,
+				id,
+				data: stored as unknown as Record<string, unknown>,
+			},
 		]);
 		if (summary.failed > 0)
 			throw new Error(`The store could not write the imported artifact '${id}'`);
@@ -803,27 +808,24 @@ export function createExportCommands(deps: ExportCommandDeps) {
 	const heldImports = async (
 		person: string,
 		now: number
-	): Promise<{ mine: ArtifactImportV1[]; expired: BatchOperation[] }> => {
+	): Promise<{ mine: ArtifactImportV1[]; expired: TypedBatchOperation[] }> => {
 		const rows = (await store.list<ArtifactImportV1>(ARTIFACT_IMPORT_TABLE)).data.filter(
 			(row) => row.workspace === workspace
 		);
-		const expired: BatchOperation[] = [];
+		const expired: TypedBatchOperation[] = [];
 		const mine: ArtifactImportV1[] = [];
 		for (const row of rows) {
 			if (now - row.startedAt >= IMPORT_TTL_MS)
-				expired.push({
-					method: 'DELETE',
-					path: `/${ARTIFACT_IMPORT_TABLE}/${encodeURIComponent(row.id)}`,
-				});
+				expired.push({ op: 'remove', table: ARTIFACT_IMPORT_TABLE, id: row.id });
 			else if (row.person === person) mine.push(row);
 		}
 		return { mine, expired };
 	};
 
 	/** Drop what `ops` names, on a refusal too, so an expired import never outlives the next call by its hour (D215). */
-	const sweep = async (ops: BatchOperation[]): Promise<void> => {
+	const sweep = async (ops: readonly TypedBatchOperation[]): Promise<void> => {
 		if (ops.length === 0) return;
-		const { summary } = await store.batch(ops);
+		const { summary } = await runBatch(store, ops);
 		if (summary.failed > 0) throw new Error('The store could not drop unfinished imports');
 	};
 
@@ -912,11 +914,15 @@ export function createExportCommands(deps: ExportCommandDeps) {
 					files: kept.files,
 					startedAt,
 				};
-				const path = `/${ARTIFACT_IMPORT_TABLE}/${encodeURIComponent(id)}`;
-				const { summary } = await store.batch([
+				const { summary } = await runBatch(store, [
 					...expired,
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body },
+					{ op: 'remove', table: ARTIFACT_IMPORT_TABLE, id },
+					{
+						op: 'put',
+						table: ARTIFACT_IMPORT_TABLE,
+						id,
+						data: body as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0)
 					throw new Error(
@@ -954,9 +960,10 @@ export function createExportCommands(deps: ExportCommandDeps) {
 					await sweep(expired);
 					return importNotFound(input.importId);
 				}
-				const drop: BatchOperation = {
-					method: 'DELETE',
-					path: `/${ARTIFACT_IMPORT_TABLE}/${encodeURIComponent(held.id)}`,
+				const drop: TypedBatchOperation = {
+					op: 'remove',
+					table: ARTIFACT_IMPORT_TABLE,
+					id: held.id,
 				};
 				const plan = await planImport(held.files, undefined);
 				if ('refusal' in plan) {

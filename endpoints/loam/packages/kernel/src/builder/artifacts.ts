@@ -16,7 +16,7 @@ import type {
 	JournalSink,
 } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -157,7 +157,7 @@ export interface BuilderParts {
 	teamSettle(
 		rows: readonly unknown[],
 		staleSince?: number
-	): Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }>;
+	): Promise<{ ops: TypedBatchOperation[]; done(context: CommandContext): Promise<void> }>;
 	/** Step 13's stop of a refused snapshot (10.5). */
 	teamStale: ReturnType<typeof createRevocation>['teamStale'];
 	/** Step 13's write of `app-revoke`'s answer, which `route()` runs before it answers (10.3, 10.6). */
@@ -915,10 +915,14 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 					check: null,
 					updatedAt: new Date(kit.callNow(context)).toISOString(),
 				};
-				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
-				const { summary } = await store.batch([
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body: updated },
+				const { summary } = await runBatch(store, [
+					{ op: 'remove', table: ARTIFACT_TABLE, id: row.id },
+					{
+						op: 'put',
+						table: ARTIFACT_TABLE,
+						id: row.id,
+						data: updated as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0) {
 					throw new Error(`The store could not update artifact '${row.id}'`);
@@ -1008,15 +1012,10 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				const checked = await validateArtifactDelete(input, context);
 				if ('refusal' in checked) return checked.refusal;
 				const { row, versions } = checked;
-				const ops: BatchOperation[] = [
-					{ method: 'DELETE', path: `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}` },
-				];
+				const ops: TypedBatchOperation[] = [{ op: 'remove', table: ARTIFACT_TABLE, id: row.id }];
 				for (const v of versions) {
 					if (v.audience === 'self') {
-						ops.push({
-							method: 'DELETE',
-							path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(v.id)}`,
-						});
+						ops.push({ op: 'remove', table: ARTIFACT_VERSION_TABLE, id: v.id });
 					}
 				}
 				// 3.7: delete author's store namespaces and previews; keep other people's installed copy namespaces.
@@ -1029,10 +1028,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 						(r.person === row.owner || r.copy === 'preview')
 				);
 				for (const r of storeRows) {
-					ops.push({
-						method: 'DELETE',
-						path: `/${ARTIFACT_STORE_TABLE}/${encodeURIComponent(r.id)}`,
-					});
+					ops.push({ op: 'remove', table: ARTIFACT_STORE_TABLE, id: r.id });
 				}
 				// The owner's installs of its self versions, which go with them (section 10); another person's stay.
 				for (const r of (
@@ -1041,10 +1037,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 					)
 				).data) {
 					if (r.workspace === workspace && r.artifact === row.id && r.person === row.owner)
-						ops.push({
-							method: 'DELETE',
-							path: `/${ARTIFACT_INSTALL_TABLE}/${encodeURIComponent(r.id)}`,
-						});
+						ops.push({ op: 'remove', table: ARTIFACT_INSTALL_TABLE, id: r.id });
 				}
 				// And every person's preview baseline of it (3.7): a later artifact never inherits one.
 				for (const b of (
@@ -1053,12 +1046,9 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 					)
 				).data) {
 					if (b.workspace === workspace && b.artifact === row.id)
-						ops.push({
-							method: 'DELETE',
-							path: `/${ARTIFACT_BASELINE_TABLE}/${encodeURIComponent(b.id)}`,
-						});
+						ops.push({ op: 'remove', table: ARTIFACT_BASELINE_TABLE, id: b.id });
 				}
-				const { summary } = await store.batch(ops);
+				const { summary } = await runBatch(store, ops);
 				if (summary.failed > 0) {
 					throw new Error(`The store could not delete artifact '${row.id}'`);
 				}
@@ -1165,10 +1155,14 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 					...(kept ? { affordance: kept } : {}),
 					updatedAt: new Date(kit.callNow(context)).toISOString(),
 				};
-				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
-				const { summary } = await store.batch([
-					{ method: 'DELETE', path },
-					{ method: 'PUT', path, body: updated },
+				const { summary } = await runBatch(store, [
+					{ op: 'remove', table: ARTIFACT_TABLE, id: row.id },
+					{
+						op: 'put',
+						table: ARTIFACT_TABLE,
+						id: row.id,
+						data: updated as unknown as Record<string, unknown>,
+					},
 				]);
 				if (summary.failed > 0) {
 					throw new Error(`The store could not record the check of artifact '${row.id}'`);

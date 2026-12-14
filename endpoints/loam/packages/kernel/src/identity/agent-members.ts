@@ -19,7 +19,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type {
 	AccessDecisionV2,
@@ -587,15 +587,18 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 	/** Whole records, put as one atomic batch: a field cleared is gone, which a patch would keep (8.1, #3832). */
 	const write = async (...records: AgentMemberV1[]) => {
 		if (records.length === 0) return;
-		// The store's `PUT` merges, so each row is deleted and put again in one atomic batch.
-		const { summary } = await store.batch(
-			records.flatMap((record) => {
-				const path = `/${AGENT_MEMBER_TABLE}/${encodeURIComponent(record.id)}`;
-				return [
-					{ method: 'DELETE' as const, path },
-					{ method: 'PUT' as const, path, body: record },
-				];
-			})
+		// The store's `put` merges, so each row is deleted and put again in one atomic batch.
+		const { summary } = await runBatch(
+			store,
+			records.flatMap((record) => [
+				{ op: 'remove' as const, table: AGENT_MEMBER_TABLE, id: record.id },
+				{
+					op: 'put' as const,
+					table: AGENT_MEMBER_TABLE,
+					id: record.id,
+					data: record as unknown as Record<string, unknown>,
+				},
+			])
 		);
 		if (summary.failed > 0)
 			throw new Error(

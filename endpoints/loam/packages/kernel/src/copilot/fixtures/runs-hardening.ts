@@ -14,7 +14,7 @@ import {
 	type RunV1,
 	success,
 } from '@lushly-dev/loam-sdk';
-import { MemoryAdapter } from '@lushly-dev/local-db';
+import { MemoryAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { afterEach, expect, vi } from 'vitest';
 import { createKernelParts } from '../../kernel.js';
 import type { MembershipV1 } from '../../scope/access.js';
@@ -204,7 +204,7 @@ export async function seedExpiredEndedSessions(
 	count: number,
 	oldAt: number
 ): Promise<void> {
-	const ops: Array<{ method: 'PUT'; path: string; body: unknown }> = [];
+	const ops: TypedBatchOperation[] = [];
 	for (let i = 1; i <= count; i += 1) {
 		const hex = i.toString(16).padStart(16, '0');
 		const sid = `cps_${hex}`;
@@ -212,9 +212,10 @@ export async function seedExpiredEndedSessions(
 		const did = `dlg_${hex}`;
 		ops.push(
 			{
-				method: 'PUT',
-				path: `/${COPILOT_SESSION_TABLE}/${sid}`,
-				body: {
+				op: 'put',
+				table: COPILOT_SESSION_TABLE,
+				id: sid,
+				data: {
 					id: sid,
 					scope: {},
 					person: 'local',
@@ -226,9 +227,10 @@ export async function seedExpiredEndedSessions(
 				},
 			},
 			{
-				method: 'PUT',
-				path: `/${COPILOT_TURN_TABLE}/${sid}~000001`,
-				body: {
+				op: 'put',
+				table: COPILOT_TURN_TABLE,
+				id: `${sid}~000001`,
+				data: {
 					id: `${sid}~000001`,
 					session: sid,
 					seq: 1,
@@ -241,9 +243,10 @@ export async function seedExpiredEndedSessions(
 				},
 			},
 			{
-				method: 'PUT',
-				path: `/${COPILOT_DELEGATION_TABLE}/${did}`,
-				body: {
+				op: 'put',
+				table: COPILOT_DELEGATION_TABLE,
+				id: did,
+				data: {
 					id: did,
 					runId: rid,
 					session: sid,
@@ -263,38 +266,40 @@ export async function seedExpiredEndedSessions(
 				},
 			},
 			{
-				method: 'PUT',
-				path: `/${RUN_TABLE}/${rid}`,
-				body: makeRunRow(rid, {
+				op: 'put',
+				table: RUN_TABLE,
+				id: rid,
+				data: makeRunRow(rid, {
 					session: sid,
 					startedAt: oldAt,
 					updatedAt: oldAt,
 					finishedAt: oldAt,
-				}),
+				}) as unknown as Record<string, unknown>,
 			}
 		);
 	}
 	for (let i = 0; i < ops.length; i += 200) {
-		const res = await store.batch(ops.slice(i, i + 200));
+		const res = await runBatch(store, ops.slice(i, i + 200));
 		expect(res.summary.failed).toBe(0);
 	}
 }
 
 export async function seedActiveRuns(store: MemoryAdapter, count: number): Promise<void> {
-	const bulkOps: Array<{ method: 'PUT'; path: string; body: RunV1 }> = [];
+	const bulkOps: TypedBatchOperation[] = [];
 	for (let i = 0; i < count; i += 1) {
 		const id = `run_${(i + 1).toString(16).padStart(16, '0')}`;
 		bulkOps.push({
-			method: 'PUT',
-			path: `/${RUN_TABLE}/${id}`,
-			body: makeRunRow(id, {
+			op: 'put',
+			table: RUN_TABLE,
+			id,
+			data: makeRunRow(id, {
 				state: i % 2 === 0 ? 'running' : 'waiting',
 				finishedAt: undefined,
-			}),
+			}) as unknown as Record<string, unknown>,
 		});
 	}
 	for (let i = 0; i < bulkOps.length; i += 200) {
-		await store.batch(bulkOps.slice(i, i + 200));
+		await runBatch(store, bulkOps.slice(i, i + 200));
 	}
 }
 
@@ -303,11 +308,12 @@ export async function seedOpenAndEndedFixtures(
 	oldAt: number,
 	tenDaysAgo: number
 ): Promise<void> {
-	await store.batch([
+	await runBatch(store, [
 		{
-			method: 'PUT',
-			path: `/${COPILOT_SESSION_TABLE}/cps_open000000000001`,
-			body: {
+			op: 'put',
+			table: COPILOT_SESSION_TABLE,
+			id: 'cps_open000000000001',
+			data: {
 				id: 'cps_open000000000001',
 				scope: {},
 				person: 'local',
@@ -318,9 +324,10 @@ export async function seedOpenAndEndedFixtures(
 			},
 		},
 		{
-			method: 'PUT',
-			path: `/${COPILOT_TURN_TABLE}/cps_open000000000001~000001`,
-			body: {
+			op: 'put',
+			table: COPILOT_TURN_TABLE,
+			id: 'cps_open000000000001~000001',
+			data: {
 				id: 'cps_open000000000001~000001',
 				session: 'cps_open000000000001',
 				seq: 1,
@@ -333,19 +340,21 @@ export async function seedOpenAndEndedFixtures(
 			},
 		},
 		{
-			method: 'PUT',
-			path: `/${RUN_TABLE}/run_00000000000000c1`,
-			body: makeRunRow('run_00000000000000c1', {
+			op: 'put',
+			table: RUN_TABLE,
+			id: 'run_00000000000000c1',
+			data: makeRunRow('run_00000000000000c1', {
 				session: 'cps_open000000000001',
 				startedAt: oldAt,
 				updatedAt: oldAt,
 				finishedAt: oldAt,
-			}),
+			}) as unknown as Record<string, unknown>,
 		},
 		{
-			method: 'PUT',
-			path: `/${COPILOT_SESSION_TABLE}/cps_done000000000002`,
-			body: {
+			op: 'put',
+			table: COPILOT_SESSION_TABLE,
+			id: 'cps_done000000000002',
+			data: {
 				id: 'cps_done000000000002',
 				scope: {},
 				person: 'local',
@@ -357,9 +366,10 @@ export async function seedOpenAndEndedFixtures(
 			},
 		},
 		{
-			method: 'PUT',
-			path: `/${COPILOT_TURN_TABLE}/cps_done000000000002~000001`,
-			body: {
+			op: 'put',
+			table: COPILOT_TURN_TABLE,
+			id: 'cps_done000000000002~000001',
+			data: {
 				id: 'cps_done000000000002~000001',
 				session: 'cps_done000000000002',
 				seq: 1,
@@ -372,9 +382,10 @@ export async function seedOpenAndEndedFixtures(
 			},
 		},
 		{
-			method: 'PUT',
-			path: `/${COPILOT_DELEGATION_TABLE}/dlg_0000000000000001`,
-			body: {
+			op: 'put',
+			table: COPILOT_DELEGATION_TABLE,
+			id: 'dlg_0000000000000001',
+			data: {
 				id: 'dlg_0000000000000001',
 				runId: 'run_00000000000000c2',
 				session: 'cps_done000000000002',
@@ -394,26 +405,28 @@ export async function seedOpenAndEndedFixtures(
 			},
 		},
 		{
-			method: 'PUT',
-			path: `/${RUN_TABLE}/run_00000000000000c2`,
-			body: makeRunRow('run_00000000000000c2', {
+			op: 'put',
+			table: RUN_TABLE,
+			id: 'run_00000000000000c2',
+			data: makeRunRow('run_00000000000000c2', {
 				kind: 'delegation',
 				session: 'cps_done000000000002',
 				delegation: 'dlg_0000000000000001',
 				startedAt: oldAt,
 				updatedAt: oldAt,
 				finishedAt: oldAt,
-			}),
+			}) as unknown as Record<string, unknown>,
 		},
 		{
-			method: 'PUT',
-			path: `/${RUN_TABLE}/run_00000000000000c3`,
-			body: makeRunRow('run_00000000000000c3', {
+			op: 'put',
+			table: RUN_TABLE,
+			id: 'run_00000000000000c3',
+			data: makeRunRow('run_00000000000000c3', {
 				session: 'cps_ten0000000000003',
 				startedAt: tenDaysAgo,
 				updatedAt: tenDaysAgo,
 				finishedAt: tenDaysAgo,
-			}),
+			}) as unknown as Record<string, unknown>,
 		},
 	]);
 }
@@ -456,8 +469,14 @@ export async function createHarness(
 					makeProject('prj_secret', 'secret', { mode: 'restricted', members: [ADA] }),
 				]
 			: [makeProject('prj_shared', 'shared'), makeProject('prj_secret', 'secret')]);
-	await store.batch(
-		projects.map((p) => ({ method: 'PUT' as const, path: `/project/${p.id}`, body: p }))
+	await runBatch(
+		store,
+		projects.map((p) => ({
+			op: 'put' as const,
+			table: 'project',
+			id: p.id,
+			data: p as unknown as Record<string, unknown>,
+		}))
 	);
 	for (const agt of options.agents ?? []) {
 		await store.create(AGENT_MEMBER_TABLE, agt as never);
@@ -749,31 +768,37 @@ export async function createWaitingChildHarness(resumedText = 'Resumed after sto
 
 export async function createProviderReplayStore(): Promise<MemoryAdapter> {
 	const replayStore = new MemoryAdapter();
-	await replayStore.batch([
+	await runBatch(replayStore, [
 		{
-			method: 'PUT',
-			path: '/project/prj_shared',
-			body: makeProject('prj_shared', 'shared', { mode: 'restricted', members: [ADA, BEA, CARA] }),
+			op: 'put',
+			table: 'project',
+			id: 'prj_shared',
+			data: makeProject('prj_shared', 'shared', {
+				mode: 'restricted',
+				members: [ADA, BEA, CARA],
+			}) as unknown as Record<string, unknown>,
 		},
 		{
-			method: 'PUT',
-			path: '/project/prj_secret',
-			body: makeProject('prj_secret', 'secret', { mode: 'restricted', members: [ADA] }),
+			op: 'put',
+			table: 'project',
+			id: 'prj_secret',
+			data: makeProject('prj_secret', 'secret', {
+				mode: 'restricted',
+				members: [ADA],
+			}) as unknown as Record<string, unknown>,
 		},
 	]);
 	return replayStore;
 }
 
 export function interceptStopOnFirstRunPut(store: MemoryAdapter, kernel: LoamKernel) {
-	const origBatch = store.batch.bind(store);
+	const origBatch = store.batchTyped.bind(store);
 	let stopPromise: Promise<import('@lushly-dev/afd-core').CommandResult<unknown>> | undefined;
-	vi.spyOn(store, 'batch').mockImplementation(async (ops) => {
+	vi.spyOn(store, 'batchTyped').mockImplementation(async (ops) => {
 		const res = await origBatch(ops);
-		const put = ops.find((op) => op.method === 'PUT' && op.path.startsWith(`/${RUN_TABLE}/`));
-		if (put && !stopPromise) {
-			stopPromise = kernel.call('run-stop', {
-				run: decodeURIComponent(put.path.slice(`/${RUN_TABLE}/`.length)),
-			});
+		const put = ops.find((op) => op.op === 'put' && op.table === RUN_TABLE);
+		if (put && 'id' in put && !stopPromise) {
+			stopPromise = kernel.call('run-stop', { run: put.id });
 		}
 		return res;
 	});

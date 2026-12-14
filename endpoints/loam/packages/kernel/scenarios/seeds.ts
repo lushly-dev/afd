@@ -54,7 +54,12 @@ import type {
 	ProjectionV4,
 	ProjectionV5,
 } from '@lushly-dev/loam-manifest';
-import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
+import {
+	type DataAdapter,
+	MemoryAdapter,
+	runBatch,
+	type TypedBatchOperation,
+} from '@lushly-dev/local-db';
 import {
 	type AppCheckPortV1,
 	ARTIFACT_TABLE,
@@ -209,7 +214,7 @@ export const P4_SEED: SeedFileV1 = JSON.parse(
 function documentWrites(
 	document: SeedFileV1['documents'][number],
 	manifests: Record<string, ManifestV5>
-): Array<{ method: 'PUT'; path: string; body: unknown }> {
+): TypedBatchOperation[] {
 	const manifest = manifests[document.instance];
 	const type = (manifest?.ui?.documents ?? []).find((declared) => declared.id === document.type);
 	if (!manifest || !type)
@@ -222,9 +227,10 @@ function documentWrites(
 	const at = 3;
 	return [
 		{
-			method: 'PUT',
-			path: `/${DOCUMENT_TABLE}/${document.id}`,
-			body: {
+			op: 'put',
+			table: DOCUMENT_TABLE,
+			id: document.id,
+			data: {
 				id: document.id,
 				workspace: 'personal',
 				type: document.type,
@@ -247,9 +253,10 @@ function documentWrites(
 			},
 		},
 		{
-			method: 'PUT',
-			path: `/app-${document.instance}/${encodeURIComponent(storeRecordId(scope, key))}`,
-			body: {
+			op: 'put',
+			table: `app-${document.instance}`,
+			id: storeRecordId(scope, key),
+			data: {
 				id: storeRecordId(scope, key),
 				key,
 				value: document.content,
@@ -322,16 +329,18 @@ async function p4Base(
 	const builder = extra.builder ? await builderOptions(extra.appCheckGate) : undefined;
 	if (builder) Object.assign(ports, { openHandlerWorker: builder.openHandlerWorker });
 	const store: DataAdapter = new MemoryAdapter();
-	const { summary } = await store.batch([
+	const { summary } = await runBatch(store, [
 		...[...P4_PROJECTS, ...(extra.extraProjects ?? [])].map((record) => ({
-			method: 'PUT' as const,
-			path: `/project/${record.id}`,
-			body: record,
+			op: 'put' as const,
+			table: 'project',
+			id: record.id,
+			data: record as unknown as Record<string, unknown>,
 		})),
 		...(extra.agentMembers ?? []).map((record) => ({
-			method: 'PUT' as const,
-			path: `/${AGENT_MEMBER_TABLE}/${record.id}`,
-			body: record,
+			op: 'put' as const,
+			table: AGENT_MEMBER_TABLE,
+			id: record.id,
+			data: record as unknown as Record<string, unknown>,
 		})),
 		...P4_SEED.documents.flatMap((document) => documentWrites(document, served.manifests)),
 	]);
@@ -686,16 +695,16 @@ async function p7Affordance(): Promise<SeededKernel> {
 	if (!seed || !draft) throw new Error("No phase 7 seed 'p7-affordance'");
 	const seeded = await p7Base({ ...(seed.scripts?.[0] ? { grade: seed.scripts[0] } : {}) });
 	if (!seeded.store) throw new Error('p7-affordance: p7-base provided no store');
-	const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(draft.id)}`;
 	const row = await seeded.store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, draft.id);
 	if (!row) throw new Error('p7-affordance: p7-base holds no Groceries');
 	const { bundles: _bundles, remote: _remote, ...kept } = row;
-	const { summary } = await seeded.store.batch([
-		{ method: 'DELETE', path },
+	const { summary } = await runBatch(seeded.store, [
+		{ op: 'remove', table: ARTIFACT_TABLE, id: draft.id },
 		{
-			method: 'PUT',
-			path,
-			body: {
+			op: 'put',
+			table: ARTIFACT_TABLE,
+			id: draft.id,
+			data: {
 				...kept,
 				revision: draft.revision,
 				files: { ...draft.files },

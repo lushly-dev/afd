@@ -825,10 +825,11 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 		const published = new Promise<void>((resolve) => {
 			updatePublished = resolve;
 		});
-		const baseBatch = made.store.batch.bind(made.store);
-		made.store.batch = async (ops) => {
+		const baseBatch = made.store.batchTyped?.bind(made.store);
+		if (!baseBatch) throw new Error('the store must implement batchTyped');
+		made.store.batchTyped = async (ops) => {
 			const res = await baseBatch(ops);
-			if (ops.some((op) => op.path.startsWith('/project/'))) queueMicrotask(updatePublished);
+			if (ops.some((op) => op.table === 'project')) queueMicrotask(updatePublished);
 			return res;
 		};
 		const updateCall = made.registries.palette.execute(
@@ -1125,13 +1126,14 @@ describe('P3-E5: a sponsor who leaves suspends what they sponsor, persisted by a
 			],
 		});
 		const store = made.store;
-		const realBatch = store.batch.bind(store);
+		const realBatch = store.batchTyped?.bind(store);
+		if (!realBatch) throw new Error('the store must implement batchTyped');
 		let faultOnSecond = false;
 		const settleBatches: number[] = [];
-		vi.spyOn(store, 'batch').mockImplementation(async (operations) => {
-			const agentOps = operations.filter((op) => op.path.startsWith('/agent-member/'));
+		vi.spyOn(store, 'batchTyped').mockImplementation(async (operations) => {
+			const agentOps = operations.filter((op) => op.table === 'agent-member');
 			if (agentOps.length > 0) settleBatches.push(agentOps.length);
-			if (faultOnSecond && agentOps.some((op) => op.path.includes(OTHER))) {
+			if (faultOnSecond && agentOps.some((op) => 'id' in op && op.id === OTHER)) {
 				return {
 					results: operations.map(() => ({ status: 500 })),
 					summary: { total: operations.length, success: 0, failed: operations.length },
@@ -1188,7 +1190,7 @@ describe('P3-E5: a sponsor who leaves suspends what they sponsor, persisted by a
 		);
 		const MISSING = 'agt_cccccccccccccccccccc';
 		const getSpy = vi.spyOn(store, 'get');
-		const batchSpy = vi.spyOn(store, 'batch').mockResolvedValueOnce({
+		const batchSpy = vi.spyOn(store, 'batchTyped').mockResolvedValueOnce({
 			results: [0, 1, 2, 3].map(() => ({ status: 500 })),
 			summary: { total: 4, success: 0, failed: 4 },
 		});

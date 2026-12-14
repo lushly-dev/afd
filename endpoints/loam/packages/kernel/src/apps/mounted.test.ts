@@ -3,7 +3,7 @@ import type { JournalEntry } from '@lushly-dev/afd-core';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV1, ProjectionV3 } from '@lushly-dev/loam-manifest';
-import { MemoryAdapter } from '@lushly-dev/local-db';
+import { MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { INTERNAL_COMMANDS } from '../commands.js';
@@ -1121,11 +1121,12 @@ describe('a mounted call', () => {
 		});
 		await kernel.startInstances();
 		const id = 'ntf_workaction000000';
-		await store.batch([
+		await runBatch(store, [
 			{
-				method: 'PUT',
-				path: `/notification/${id}`,
-				body: {
+				op: 'put',
+				table: 'notification',
+				id,
+				data: {
 					id,
 					workspace: 'personal',
 					person: 'local',
@@ -1197,11 +1198,12 @@ describe('a mounted call', () => {
 		});
 		await kernel.startInstances();
 		const id = 'ntf_workaction000001';
-		await store.batch([
+		await runBatch(store, [
 			{
-				method: 'PUT',
-				path: `/notification/${id}`,
-				body: {
+				op: 'put',
+				table: 'notification',
+				id,
+				data: {
 					id,
 					workspace: 'personal',
 					person: 'local',

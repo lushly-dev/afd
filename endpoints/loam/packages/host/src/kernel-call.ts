@@ -31,7 +31,7 @@ import {
 import { collectPersonExport, purgePersonStore } from '@lushly-dev/loam-kernel/account-data';
 import { decideAccess, type MembershipV1 } from '@lushly-dev/loam-kernel/mounted';
 import { settleRemovedMember } from '@lushly-dev/loam-kernel/team-server';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { readBody, single, tooLarge } from './body.js';
 import { INERT_POLICY } from './headers.js';
 import { recordRequestActor } from './log.js';
@@ -392,21 +392,12 @@ const SETTLE_MAX = 1000;
  * 2. Suspends the installed agent members the removed person sponsors via `agent-member-settle` with
  *    `PROVIDER_HOOK_FIELDS`, journaled as the removing person when known.
  */
-export function createRemovalHook(
-	kernel: ServerKernel,
-	store: {
-		list<T>(table: string): Promise<{ data: T[] }>;
-		batch(
-			operations: Array<{ method: 'DELETE' | 'PUT'; path: string; body?: unknown }>
-		): Promise<{ summary: { failed: number } }>;
-	},
-	workspace?: string
-) {
+export function createRemovalHook(kernel: ServerKernel, store: DataAdapter, workspace?: string) {
 	return async (event: { userId: string; removedBy?: string }): Promise<void> => {
 		// Phase 7's member-removed settle (its 10.2): each pending offer of the removed person is withdrawn, in the
 		// team versions' own queue, so an offer admitted before the removal lands before it or is refused after.
 		if (workspace !== undefined)
-			await settleRemovedMember(store as DataAdapter, workspace, event.userId, Date.now());
+			await settleRemovedMember(store, workspace, event.userId, Date.now());
 		const notifications = (
 			await store.list<{
 				id: string;
@@ -418,7 +409,7 @@ export function createRemovalHook(
 			}>('notification')
 		).data;
 		const now = Date.now();
-		const retireOps: Array<{ method: 'DELETE' | 'PUT'; path: string; body?: unknown }> = [];
+		const retireOps: TypedBatchOperation[] = [];
 		for (const row of notifications) {
 			if (
 				typeof row.id === 'string' &&
@@ -428,13 +419,13 @@ export function createRemovalHook(
 				row.confirmation?.state === 'pending'
 			) {
 				const { claim: _drop, ...rest } = row;
-				const at = `/notification/${encodeURIComponent(row.id)}`;
 				retireOps.push(
-					{ method: 'DELETE', path: at },
+					{ op: 'remove', table: 'notification', id: row.id },
 					{
-						method: 'PUT',
-						path: at,
-						body: {
+						op: 'put',
+						table: 'notification',
+						id: row.id,
+						data: {
 							...rest,
 							confirmation: {
 								...row.confirmation,
@@ -447,7 +438,7 @@ export function createRemovalHook(
 			}
 		}
 		if (retireOps.length > 0) {
-			const { summary } = await store.batch(retireOps);
+			const { summary } = await runBatch(store, retireOps);
 			if (summary.failed > 0) {
 				throw new Error(
 					`Could not retire pending confirmations for removed member '${event.userId}'`

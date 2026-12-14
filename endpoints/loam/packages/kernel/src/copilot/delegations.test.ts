@@ -959,8 +959,8 @@ describe('P5-B5 (T39): bidirectional taint flow and atomic persistence (9.5)', (
 			},
 		});
 
-		// Spy on store.batch to verify atomic update of copilot-session + copilot-delegation in one batch.
-		const batchSpy = vi.spyOn(h.store, 'batch');
+		// Spy on store.batchTyped to verify atomic update of copilot-session + copilot-delegation in one batch.
+		const batchSpy = vi.spyOn(h.store, 'batchTyped');
 		const sessionId = must(
 			(await h.kernel.call<{ session: CopilotSessionV1 }>('copilot-session-start', {})).data
 				?.session.id,
@@ -987,11 +987,8 @@ describe('P5-B5 (T39): bidirectional taint flow and atomic persistence (9.5)', (
 
 		// Atomic batch wrote both session and delegation together.
 		const atomicBatch = batchSpy.mock.calls.find(([ops]) => {
-			const paths = ops.map((op) => op.path);
-			return (
-				paths.some((p) => p.startsWith('/copilot-session/')) &&
-				paths.some((p) => p.startsWith(`/${COPILOT_DELEGATION_TABLE}/`))
-			);
+			const tables = ops.map((op) => op.table);
+			return tables.includes('copilot-session') && tables.includes(COPILOT_DELEGATION_TABLE);
 		});
 		expect(atomicBatch).toBeDefined();
 

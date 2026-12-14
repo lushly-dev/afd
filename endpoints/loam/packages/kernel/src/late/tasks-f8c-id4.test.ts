@@ -38,12 +38,12 @@ describe('F8c ID 4: step-1 refusal parity and registered error/warning codes', (
 		let failTaskWrites = false;
 		const store = new Proxy(baseStore, {
 			get(target, prop, receiver) {
-				if (prop === 'batch') {
-					return async (ops: Array<{ path?: string }>) => {
-						if (failTaskWrites && ops.some((o) => o.path?.startsWith('/task/'))) {
+				if (prop === 'batchTyped') {
+					return async (ops: readonly { table?: string }[]) => {
+						if (failTaskWrites && ops.some((o) => o.table === 'task')) {
 							return { results: [], summary: { total: ops.length, succeeded: 0, failed: 1 } };
 						}
-						return target.batch(ops as never);
+						return target.batchTyped(ops as never);
 					};
 				}
 				const value = Reflect.get(target, prop, receiver);
