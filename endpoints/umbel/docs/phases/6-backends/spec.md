@@ -1127,6 +1127,12 @@ Two stores with equal content digests answer every read identically.
   per store (documents, memory); on embedded one SQLite read transaction per database, held for the export. Each
   store's head is recorded in the manifest. Documents and memory are never one transaction (4.4), so each is
   consistent with itself, as they are in use.
+  **Amended 2026-12-12 ([D270](../../decisions.md), [#4251](https://github.com/lushly-dev/afd/issues/4251)):**
+  `store-backup` reports `live.servers` (`atStart` and `atEnd` server presence: `running`, `none`, `unknown`, or
+  `notApplicable` in a shared deployment) in the command result only (leaving the closed `space-archive.v1` manifest
+  unchanged), emits `BACKUP_SERVERS_RUNNING` or `BACKUP_PRESENCE_UNKNOWN` warnings when applicable, and accepts
+  opt-in `requireQuiet: true` (refusing with retryable `WORKSPACE_LIVE` whenever `atStart` or `atEnd` is not `none`,
+  including `notApplicable` in a shared deployment, and removing any backup directory on end refusal).
 - `store-restore` (CLI, operator) imports an archive into a space that is empty on its configured backend, checks
   each file's `sha256` and the archive digest, rebuilds the index and graph from the documents, and **rewraps every
   memory key in process**:

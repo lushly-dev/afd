@@ -228,3 +228,87 @@ impl SqliteStore {
         })
     }
 }
+
+/// Read the maximum `changes.rev` from an embedded `store.sqlite3` or `memory.sqlite3` database
+/// using a read-only connection (`query_only = ON`) that does not write to the database (SQLite
+/// may still create `-wal`/`-shm` sidecar files beside a WAL database) (D270, #4251).
+///
+/// Returns `Ok(0)` when `db_path` does not exist yet or has no `changes` table yet.
+///
+/// # Errors
+/// `Busy`, `Corrupt`, or `Io` if the database cannot be opened or queried.
+pub fn read_changes_head_readonly(db_path: &Path, lock_timeout_ms: u64) -> Result<u64, StoreError> {
+    use rusqlite::{Connection, OpenFlags};
+    match std::fs::symlink_metadata(db_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(StoreError::Io(format!("{}: {err}", db_path.display()))),
+        Ok(_) => {}
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(db_path, flags) {
+        Ok(conn) => conn,
+        Err(err) => {
+            if matches!(
+                std::fs::symlink_metadata(db_path),
+                Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound
+            ) {
+                return Ok(0);
+            }
+            return Err(StoreError::from(Fail::Sql(err)));
+        }
+    };
+    crate::busy::set_busy_timeout(&conn, std::time::Duration::from_millis(lock_timeout_ms))
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    match conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM changes", [], |row| {
+        row.get::<_, i64>(0)
+    }) {
+        Ok(head) => Ok(u64::try_from(head).unwrap_or(0)),
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+            if msg.contains("no such table: changes") =>
+        {
+            Ok(0)
+        }
+        Err(err) => Err(StoreError::from(Fail::Sql(err))),
+    }
+}
+
+/// Read the `trace_id` of every row in `changes` with `rev > after_rev` from a copied embedded
+/// `store.sqlite3` or `memory.sqlite3` database using a read-only open (D270, #4251).
+///
+/// Returns an empty list when `db_path` does not exist.
+///
+/// # Errors
+/// `Busy`, `Corrupt`, or `Io` if the database cannot be opened or queried.
+pub fn read_change_traces_above_readonly(
+    db_path: &Path,
+    after_rev: u64,
+    lock_timeout_ms: u64,
+) -> Result<Vec<Option<String>>, StoreError> {
+    use rusqlite::{Connection, OpenFlags};
+    match std::fs::symlink_metadata(db_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(StoreError::Io(format!("{}: {err}", db_path.display()))),
+        Ok(_) => {}
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn =
+        Connection::open_with_flags(db_path, flags).map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    crate::busy::set_busy_timeout(&conn, std::time::Duration::from_millis(lock_timeout_ms))
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    let mut stmt = conn
+        .prepare("SELECT trace_id FROM changes WHERE rev > ?1 ORDER BY rev")
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    let after = i64::try_from(after_rev).unwrap_or(i64::MAX);
+    let rows = stmt
+        .query_map([after], |row| row.get::<_, Option<String>>(0))
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| StoreError::from(Fail::Sql(e)))?);
+    }
+    Ok(out)
+}

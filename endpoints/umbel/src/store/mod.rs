@@ -679,6 +679,17 @@ pub mod codes {
     /// A space directory with stores that `umbel.toml` no longer declares was left out of a
     /// workspace backup (a warning).
     pub const WORKSPACE_BACKUP_UNDECLARED: &str = "WORKSPACE_BACKUP_UNDECLARED";
+    /// A backup or pre-migration backup with `requireQuiet: true` was refused because a server was
+    /// running, server presence was unknown/notApplicable, or unjournaled store changes were copied
+    /// (D270).
+    pub const WORKSPACE_LIVE: &str = "WORKSPACE_LIVE";
+    /// A single-mode server was running when a backup started or ended (a warning, D270).
+    pub const BACKUP_SERVERS_RUNNING: &str = "BACKUP_SERVERS_RUNNING";
+    /// Copied stores hold changes whose journal entry is absent from the backup (a warning, D270).
+    pub const BACKUP_CHANGES_UNJOURNALED: &str = "BACKUP_CHANGES_UNJOURNALED";
+    /// Server presence could not be determined or is not applicable for a shared deployment (a
+    /// warning, D270).
+    pub const BACKUP_PRESENCE_UNKNOWN: &str = "BACKUP_PRESENCE_UNKNOWN";
     /// A memory write met its quota (phase 3 section 8.11).
     pub const MEMORY_QUOTA_EXCEEDED: &str = "MEMORY_QUOTA_EXCEEDED";
     /// The memory key file does not exist (phase 3 section 5.4).

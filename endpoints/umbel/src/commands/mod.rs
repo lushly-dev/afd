@@ -6,6 +6,8 @@
 mod auth_show;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) mod backup_files;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+pub(crate) mod backup_live;
 #[cfg(feature = "store-embedded")]
 pub(crate) mod collapse;
 mod event_ack;

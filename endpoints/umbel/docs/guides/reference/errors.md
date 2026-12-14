@@ -4,7 +4,7 @@ Reader: Author and deployer.
 
 # Error codes reference
 
-Code names are generated directly from the host binary's error-code constants (110 codes); the retryable flag, trigger, and suggestion columns summarize each code's behavior alongside those constants. Every error returned by Umbel follows the AFD `CommandError` shape with `code`, `message`, `suggestion` and `retryable`.
+Code names are generated directly from the host binary's error-code constants (114 codes); the retryable flag, trigger, and suggestion columns summarize each code's behavior alongside those constants. Every error returned by Umbel follows the AFD `CommandError` shape with `code`, `message`, `suggestion` and `retryable`.
 
 ## Workspace and server
 
@@ -91,6 +91,10 @@ Code names are generated directly from the host binary's error-code constants (1
 | `STORE_RESTORE_INDEX_RETIRED` | no | The backup's lexical index format is retired. | Restore documents and rebuild the search index. |
 | `WORKSPACE_RESTORE_CONFIG_CHANGED` | no | `umbel.toml` changed incompatibly relative to the workspace backup. | Restore the matching `umbel.toml` from the backup before restoring state. |
 | `WORKSPACE_BACKUP_UNDECLARED` | no | The backup contains a space or file not declared in the target workspace. | Declare the missing space in `umbel.toml` or restore into a matching workspace. |
+| `WORKSPACE_LIVE` | yes | A backup with `requireQuiet: true` (or `workspace migrate`'s pre-migration backup) saw a live server, unknown or non-applicable server presence, or unjournaled changes (`retryable: false` on shared deployments where presence is `notApplicable`). | Stop every `serve` on this workspace and retry (or omit `requireQuiet: true` on a shared deployment). |
+| `BACKUP_SERVERS_RUNNING` | no | A backup warning: a single-mode server was running when the backup started or ended. | Inspect `live.servers` in the result; stop writers or pass `requireQuiet=true` for a quiet backup. |
+| `BACKUP_CHANGES_UNJOURNALED` | no | A workspace backup warning: copied stores hold changes with no journal entry in the backup. | Inspect `live.unjournaled` in the result; stop writers or pass `requireQuiet=true` for a copy with none. |
+| `BACKUP_PRESENCE_UNKNOWN` | no | A backup warning: server presence could not be probed or is not applicable in a shared deployment. | Inspect `live.servers` in the result and fix `state/locks/serve` permissions or entries if embedded. |
 | `MEMORY_QUOTA_EXCEEDED` | no | Writing a memory record would exceed the configured quota. | Forget expired or unneeded memory records, or raise the quota. |
 | `MEMORY_KEYS_MISSING` | no | `memory.keys` is absent for a space with sealed memory. | Place the space's `memory.keys` file back before opening or restoring. |
 | `MEMORY_KEYS_MISMATCH` | no | `memory.keys` does not match the space's `memory.sqlite3` database. | Restore the matching `memory.keys` file taken for that workspace. |

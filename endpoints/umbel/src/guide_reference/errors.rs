@@ -469,6 +469,30 @@ const SECTIONS: &[ErrorSection] = &[
                 suggestion: "Declare the missing space in `umbel.toml` or restore into a matching workspace.",
             },
             ErrorRow {
+                code: store_codes::WORKSPACE_LIVE,
+                retryable: true,
+                when: "A backup with `requireQuiet: true` (or `workspace migrate`'s pre-migration backup) saw a live server, unknown or non-applicable server presence, or unjournaled changes (`retryable: false` on shared deployments where presence is `notApplicable`).",
+                suggestion: "Stop every `serve` on this workspace and retry (or omit `requireQuiet: true` on a shared deployment).",
+            },
+            ErrorRow {
+                code: store_codes::BACKUP_SERVERS_RUNNING,
+                retryable: false,
+                when: "A backup warning: a single-mode server was running when the backup started or ended.",
+                suggestion: "Inspect `live.servers` in the result; stop writers or pass `requireQuiet=true` for a quiet backup.",
+            },
+            ErrorRow {
+                code: store_codes::BACKUP_CHANGES_UNJOURNALED,
+                retryable: false,
+                when: "A workspace backup warning: copied stores hold changes with no journal entry in the backup.",
+                suggestion: "Inspect `live.unjournaled` in the result; stop writers or pass `requireQuiet=true` for a copy with none.",
+            },
+            ErrorRow {
+                code: store_codes::BACKUP_PRESENCE_UNKNOWN,
+                retryable: false,
+                when: "A backup warning: server presence could not be probed or is not applicable in a shared deployment.",
+                suggestion: "Inspect `live.servers` in the result and fix `state/locks/serve` permissions or entries if embedded.",
+            },
+            ErrorRow {
                 code: store_codes::MEMORY_QUOTA_EXCEEDED,
                 retryable: false,
                 when: "Writing a memory record would exceed the configured quota.",

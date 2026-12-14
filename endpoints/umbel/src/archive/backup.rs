@@ -25,6 +25,7 @@ use super::{
     max_archive_line_bytes, rename_dir_noreplace, sha256_hex, staging_suffix, sync_dir,
 };
 use crate::commands::backup_files::{backup_destination, io_error, refusal};
+use crate::commands::backup_live::{PresenceSnapshot, workspace_live_error};
 use crate::store::{Hub, codes, command_error};
 use crate::workspace::{EMBEDDED_BACKEND, SpaceId, Workspace};
 
@@ -122,8 +123,13 @@ pub(crate) fn run(
     space: &SpaceId,
     path: &str,
     now: &str,
+    require_quiet: bool,
 ) -> Result<Value, CommandError> {
     let target = backup_destination(workspace, path)?;
+    let at_start = PresenceSnapshot::probe(workspace);
+    if require_quiet && !at_start.is_none() {
+        return Err(workspace_live_error("start", &at_start, 0));
+    }
     let parent = target
         .parent()
         .ok_or_else(|| io_error(&target, "target has no parent directory"))?;
@@ -296,6 +302,16 @@ pub(crate) fn run(
     guard.disarm();
     sync_dir(parent).map_err(|e| io_error(parent, e))?;
 
+    crate::commands::backup_live::run_backup_hook(
+        &workspace.layout().state_dir(),
+        crate::commands::backup_live::BackupHookPoint::AfterStores,
+    );
+    let at_end = PresenceSnapshot::probe(workspace);
+    if require_quiet && !at_end.is_none() {
+        let _ = fs::remove_dir_all(&target);
+        return Err(workspace_live_error("end", &at_end, 0));
+    }
+
     Ok(json!({
         "space": space.as_str(),
         "path": path,
@@ -315,5 +331,11 @@ pub(crate) fn run(
         "keys": "excluded",
         "plaintextKnowledge": true,
         "disclosure": PLAINTEXT_KNOWLEDGE_DISCLOSURE,
+        "live": {
+            "servers": {
+                "atStart": at_start.to_json(),
+                "atEnd": at_end.to_json(),
+            },
+        },
     }))
 }

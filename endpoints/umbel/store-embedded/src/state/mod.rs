@@ -25,6 +25,7 @@ mod lock_guards;
 mod nonces;
 #[cfg(feature = "sqlite")]
 mod person;
+mod presence;
 #[cfg(feature = "sqlite")]
 mod tasks;
 #[cfg(feature = "sqlite")]
@@ -35,11 +36,21 @@ pub use events::{FileEventLog, JournalOptions, JournalSync};
 pub use keys::FileKeys;
 #[cfg(feature = "sqlite")]
 pub use limits::SqliteLimits;
-pub use lock_guards::{SingleServeGuard, StateMoveWriteGuard};
+pub use lock_guards::{
+    SingleServeGuard, StateMoveWriteGuard, acquire_single_serve_guard, try_lock_no_single_serve,
+};
 #[cfg(feature = "sqlite")]
 pub use nonces::SqliteNonces;
 #[cfg(feature = "sqlite")]
 pub use person::{ExportedLogin, SqlitePerson};
+#[cfg(any(test, feature = "testkit"))]
+pub use presence::sweep_stale_presence_files_with_tmp_age;
+#[cfg(feature = "testkit")]
+pub use presence::{
+    PresenceHook, PresencePathHook, set_presence_before_lock_hook, set_presence_before_rename_hook,
+    set_probe_shared_lock_hook,
+};
+pub use presence::{SERVE_PRESENCE_DIR_REL, ServerPresence, probe_servers};
 #[cfg(feature = "sqlite")]
 pub use tasks::SqliteTasks;
 #[cfg(feature = "sqlite")]
@@ -97,41 +108,10 @@ pub fn state_move_fenced(state_dir: &std::path::Path) -> bool {
         || state_cutover_fenced(state_dir)
 }
 
-/// Acquire the shared `single`-mode serve guard for `state_dir`, failing closed if a state move
-/// is active (`state/locks/single-serve.lock` held exclusively), in progress
-/// (`state/state-move.json`), or already cut over (`state/state-moved.json`).
-///
-/// # Errors
-/// [`StateError::Conflict`] if `store-move --state` is running or cutover has started/completed;
-/// [`StateError::Failed`] on I/O error.
-pub fn acquire_single_serve_guard(state_dir: &std::path::Path) -> StateResult<SingleServeGuard> {
-    if state_move_fenced(state_dir) {
-        return Err(StateError::Conflict(
-            "single-mode serve refused: host state is being moved or has been moved to a shared backend"
-                .to_owned(),
-        ));
-    }
-    let file = open_state_lock_file_nofollow(state_dir, SINGLE_SERVE_LOCK_REL, "single-serve")?;
-    file.try_lock_shared().map_err(|_| {
-        StateError::Conflict(
-            "single-mode serve refused: `store-move --state` is currently migrating this workspace"
-                .to_owned(),
-        )
-    })?;
-    let guard = SingleServeGuard::new(file);
-    if state_move_fenced(state_dir) {
-        return Err(StateError::Conflict(
-            "single-mode serve refused: host state is being moved or has been moved to a shared backend"
-                .to_owned(),
-        ));
-    }
-    Ok(guard)
-}
-
 /// Open `state_dir/locks/<lock_name>` for read/write creation strictly without following symlinks
 /// on `state_dir`, `state_dir/locks`, or `<lock_name>` itself, so workspace/state locks can never
 /// create or lock files outside the workspace.
-fn open_state_lock_file_nofollow(
+pub(super) fn open_state_lock_file_nofollow(
     state_dir: &std::path::Path,
     lock_rel: &str,
     store: &'static str,
@@ -421,22 +401,6 @@ fn open_state_lock_file_nofollow(
             }
         }
     }
-}
-
-/// Acquire the exclusive single-serve lock during `store-move --state` or `store-move-abort --state`
-/// to prove no `single`-mode server (`serve --http` or `serve --mcp`) is currently running.
-///
-/// # Errors
-/// [`StateError::Conflict`] if a `single`-mode server currently holds the shared lock.
-pub fn try_lock_no_single_serve(state_dir: &std::path::Path) -> StateResult<SingleServeGuard> {
-    let file = open_state_lock_file_nofollow(state_dir, SINGLE_SERVE_LOCK_REL, "state-move")?;
-    file.try_lock().map_err(|_| {
-        StateError::Conflict(
-            "a single-mode umbel server is currently running on this workspace; stop all single-mode servers before running `store-move --state`"
-                .to_owned(),
-        )
-    })?;
-    Ok(SingleServeGuard::new(file))
 }
 
 /// Acquire the shared local-state write guard for `state_dir`, failing with

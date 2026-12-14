@@ -31,20 +31,117 @@ impl Drop for StateMoveWriteGuard {
 ///   running.
 pub struct SingleServeGuard {
     file: std::fs::File,
+    /// Process-wide server presence registration (`Some` for live servers acquired via
+    /// [`super::acquire_single_serve_guard`], `None` for `store-move --state`'s exclusive lock
+    /// acquired via [`super::try_lock_no_single_serve`]).
+    presence: Option<super::presence::PresenceToken>,
 }
 
 impl SingleServeGuard {
     pub(super) fn new(file: std::fs::File) -> Self {
-        Self { file }
+        Self {
+            file,
+            presence: None,
+        }
+    }
+
+    pub(super) fn with_presence(
+        file: std::fs::File,
+        presence: super::presence::PresenceToken,
+    ) -> Self {
+        Self {
+            file,
+            presence: Some(presence),
+        }
     }
 }
 
 impl Drop for SingleServeGuard {
-    /// Unlock before the file closes so a child forked from another thread cannot hold the flock
-    /// until it execs (#4635), and so Windows releases the lock immediately.
+    /// Release server presence first, then unlock before the file closes so a child forked from
+    /// another thread cannot hold the flock until it execs (#4635), and so Windows releases the
+    /// lock immediately.
     fn drop(&mut self) {
+        drop(self.presence.take());
         let _ = self.file.unlock();
     }
+}
+
+/// Acquire the shared `single`-mode serve guard for `state_dir`, failing closed if a state move
+/// is active (`state/locks/single-serve.lock` held exclusively), in progress
+/// (`state/state-move.json`), or already cut over (`state/state-moved.json`).
+///
+/// # Errors
+/// [`umbel_store::state::StateError::Conflict`] if `store-move --state` is running or cutover has
+/// started/completed; [`umbel_store::state::StateError::Failed`] on I/O error.
+pub fn acquire_single_serve_guard(
+    state_dir: &std::path::Path,
+) -> umbel_store::state::StateResult<SingleServeGuard> {
+    use umbel_store::state::StateError;
+
+    if super::state_move_fenced(state_dir) {
+        return Err(StateError::Conflict(
+            "single-mode serve refused: host state is being moved or has been moved to a shared backend"
+                .to_owned(),
+        ));
+    }
+    let file = super::open_state_lock_file_nofollow(
+        state_dir,
+        super::SINGLE_SERVE_LOCK_REL,
+        "single-serve",
+    )?;
+    file.try_lock_shared().map_err(|_| {
+        StateError::Conflict(
+            "single-mode serve refused: `store-move --state` is currently migrating this workspace"
+                .to_owned(),
+        )
+    })?;
+    if super::state_move_fenced(state_dir) {
+        let _ = file.unlock();
+        return Err(StateError::Conflict(
+            "single-mode serve refused: host state is being moved or has been moved to a shared backend"
+                .to_owned(),
+        ));
+    }
+    let presence = match super::presence::acquire_presence(state_dir) {
+        Ok(token) => token,
+        Err(err) => {
+            let _ = file.unlock();
+            return Err(err);
+        }
+    };
+    let guard = SingleServeGuard::with_presence(file, presence);
+    if super::state_move_fenced(state_dir) {
+        return Err(StateError::Conflict(
+            "single-mode serve refused: host state is being moved or has been moved to a shared backend"
+                .to_owned(),
+        ));
+    }
+    Ok(guard)
+}
+
+/// Acquire the exclusive single-serve lock during `store-move --state` or `store-move-abort --state`
+/// to prove no `single`-mode server (`serve --http` or `serve --mcp`) is currently running.
+///
+/// # Errors
+/// [`umbel_store::state::StateError::Conflict`] if a `single`-mode server currently holds the
+/// shared lock.
+pub fn try_lock_no_single_serve(
+    state_dir: &std::path::Path,
+) -> umbel_store::state::StateResult<SingleServeGuard> {
+    use umbel_store::state::StateError;
+
+    let file = super::open_state_lock_file_nofollow(
+        state_dir,
+        super::SINGLE_SERVE_LOCK_REL,
+        "state-move",
+    )?;
+    file.try_lock().map_err(|_| {
+        StateError::Conflict(
+            "a single-mode umbel server is currently running on this workspace; stop all single-mode servers before running `store-move --state`"
+                .to_owned(),
+        )
+    })?;
+    Ok(SingleServeGuard::new(file))
 }
 
 #[cfg(test)]
