@@ -14,6 +14,7 @@
 
 pub mod balancer;
 pub mod binary;
+pub mod fake_stdio;
 pub mod hosted;
 pub mod leaks;
 /// The host's HTTP/1.1 client over TCP or TLS (phase 5 step 2a), shared with the hosted exit.

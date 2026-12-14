@@ -7,16 +7,23 @@
 //! - `umbel-first-party` loads a stdio mount in mode `none` and refuses it at load with
 //!   `PLUGIN_MOUNT_UNSANDBOXED` in modes `oauth` and `gateway`.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use umbel_testkit_idp::TestIdp;
 
 use crate::support::binary::{BIN, run_in, scrub};
+
+/// Maximum wall time allowed for a single `umbel-first-party` CLI invocation in these loader tests.
+const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum wall time allowed for stdout/stderr reader threads to observe EOF after the child exits.
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum wall time allowed for `ChildGuard::drop` to reap a killed background HTTP server.
+const KILL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -101,7 +108,13 @@ struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let deadline = Instant::now() + KILL_REAP_TIMEOUT;
+        while Instant::now() < deadline {
+            match self.0.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 }
 
@@ -196,29 +209,169 @@ impl ChildHttpServer {
     }
 }
 
-fn run_json(ws: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, Value) {
+struct PipeCapture {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    eof: mpsc::Receiver<()>,
+}
+
+impl PipeCapture {
+    fn spawn<R: Read + Send + 'static>(mut reader: R) -> Self {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&bytes);
+        let (tx, eof) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        sink.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+            let _ = tx.send(());
+        });
+        Self { bytes, eof }
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        self.bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+fn preview_tail(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = &lines[lines.len().saturating_sub(40)..];
+    tail.join("\n")
+}
+
+/// Run `umbel-first-party` for one named test phase with bounded process-exit and post-exit
+/// stdout/stderr pipe-drain deadlines so a hang fails fast with phase diagnostics instead of
+/// idling until the CI job timeout (#5134).
+#[track_caller]
+fn run_json_phase(
+    phase: &str,
+    ws: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> (i32, Value, Duration) {
+    let started = Instant::now();
     let mut cmd = Command::new(BIN);
     scrub(&mut cmd);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let output = cmd
+    let child = cmd
         .arg("--workspace")
         .arg(ws)
         .args(args)
         .current_dir(ws)
         .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let code = output.status.code().unwrap_or(-1);
-    let body: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("phase `{phase}` [spawn] failed for {args:?}: {e}"));
+    let pid = child.id();
+    let mut guard = ChildGuard(child);
+    let stdout_pipe = PipeCapture::spawn(guard.0.stdout.take().unwrap());
+    let stderr_pipe = PipeCapture::spawn(guard.0.stderr.take().unwrap());
+
+    let wait_deadline = started + timeout;
+    let status = loop {
+        match guard.0.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= wait_deadline {
+                    let elapsed = started.elapsed();
+                    let _ = guard.0.kill();
+                    let reap_deadline = Instant::now() + KILL_REAP_TIMEOUT;
+                    let killed_status = loop {
+                        match guard.0.try_wait() {
+                            Ok(Some(s)) => break Some(s),
+                            Ok(None) if Instant::now() < reap_deadline => {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            _ => break None,
+                        }
+                    };
+                    let _ = stdout_pipe.eof.recv_timeout(Duration::from_millis(500));
+                    let _ = stderr_pipe.eof.recv_timeout(Duration::from_millis(500));
+                    let stdout_bytes = stdout_pipe.snapshot();
+                    let stderr_bytes = stderr_pipe.snapshot();
+                    panic!(
+                        "phase `{phase}` timed out in [wait-exit] after {elapsed:?} (limit {timeout:?}) \
+                         for pid {pid}, args {args:?}, after-kill status {killed_status:?}\n\
+                         stdout tail:\n{}\nstderr tail:\n{}",
+                        preview_tail(&stdout_bytes),
+                        preview_tail(&stderr_bytes),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!(
+                "phase `{phase}` [wait-exit] failed for pid {pid}, args {args:?} after {:?}: {e}",
+                started.elapsed()
+            ),
+        }
+    };
+
+    let drain_started = Instant::now();
+    if let Err(e) = stdout_pipe.eof.recv_timeout(PIPE_DRAIN_TIMEOUT) {
+        let _ = stderr_pipe.eof.recv_timeout(Duration::from_millis(250));
+        let stdout_bytes = stdout_pipe.snapshot();
+        let stderr_bytes = stderr_pipe.snapshot();
         panic!(
-            "stdout not JSON ({e}): stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            "phase `{phase}` timed out in [drain-pipes/stdout] after {:?} (limit {PIPE_DRAIN_TIMEOUT:?}; \
+             process pid {pid} already exited with {status} in {:?}, args {args:?}): {e}\n\
+             stdout tail ({} bytes):\n{}\nstderr tail ({} bytes):\n{}",
+            drain_started.elapsed(),
+            started.elapsed(),
+            stdout_bytes.len(),
+            preview_tail(&stdout_bytes),
+            stderr_bytes.len(),
+            preview_tail(&stderr_bytes),
+        );
+    }
+    let stderr_remaining = PIPE_DRAIN_TIMEOUT.saturating_sub(drain_started.elapsed());
+    if let Err(e) = stderr_pipe
+        .eof
+        .recv_timeout(stderr_remaining.max(Duration::from_millis(100)))
+    {
+        let stdout_bytes = stdout_pipe.snapshot();
+        let stderr_bytes = stderr_pipe.snapshot();
+        panic!(
+            "phase `{phase}` timed out in [drain-pipes/stderr] after {:?} (limit {PIPE_DRAIN_TIMEOUT:?}; \
+             process pid {pid} already exited with {status} in {:?}, args {args:?}): {e}\n\
+             stdout tail ({} bytes):\n{}\nstderr tail ({} bytes):\n{}",
+            drain_started.elapsed(),
+            started.elapsed(),
+            stdout_bytes.len(),
+            preview_tail(&stdout_bytes),
+            stderr_bytes.len(),
+            preview_tail(&stderr_bytes),
+        );
+    }
+
+    let stdout_bytes = stdout_pipe.snapshot();
+    let stderr_bytes = stderr_pipe.snapshot();
+    let elapsed = started.elapsed();
+    let code = status.code().unwrap_or(-1);
+    let body: Value = serde_json::from_slice(&stdout_bytes).unwrap_or_else(|e| {
+        panic!(
+            "phase `{phase}` [parse-json] failed ({e}) after {elapsed:?} (exit {code}, args {args:?}):\n\
+             stdout={}\nstderr={}",
+            String::from_utf8_lossy(&stdout_bytes),
+            String::from_utf8_lossy(&stderr_bytes),
         )
     });
-    (code, body)
+    (code, body, elapsed)
 }
 
 fn write_tls(dir: &Path, kit: &TestIdp) {
@@ -361,20 +514,98 @@ bearer = "required"
     .unwrap();
 }
 
-fn install_stdio_mount(ws: &Path, child_ws: &Path) {
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Compile the portable pure-`std` fake stdio MCP server once per source revision so stdio mount
+/// tests isolate mount startup, teardown, and pipe drains without spawning a second full
+/// `umbel-first-party serve --stdio` server or triggering a Cargo rebuild (#5134).
+///
+/// The compiled executable is cached under `CARGO_TARGET_TMPDIR` keyed by a hash of `fake_stdio.rs`
+/// and written via a temporary path plus atomic rename, so repeated runs and multi-process test
+/// runners (such as `nextest`) reuse one binary without leaving per-PID executables behind.
+fn fake_stdio_bin() -> &'static Path {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_stdio.rs");
+        let source_bytes = std::fs::read(&source)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", source.display()));
+        let hash = fnv1a_64(&source_bytes);
+        let tmp_dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        std::fs::create_dir_all(tmp_dir).unwrap();
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let out_path = tmp_dir.join(format!("fake-stdio-{hash:016x}{ext}"));
+        if out_path.is_file() {
+            return out_path;
+        }
+        let stage_path = tmp_dir.join(format!(
+            "fake-stdio-{hash:016x}.{}.stage{ext}",
+            std::process::id()
+        ));
+        let rustc = std::env::var_os("RUSTC")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let beside = Path::new(env!("CARGO")).with_file_name(if cfg!(windows) {
+                    "rustc.exe"
+                } else {
+                    "rustc"
+                });
+                beside.is_file().then_some(beside)
+            })
+            .unwrap_or_else(|| PathBuf::from("rustc"));
+        let output = Command::new(&rustc)
+            .args(["--edition", "2024"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&stage_path)
+            .output()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "failed to invoke rustc (`{}`) for {}: {e}",
+                    rustc.display(),
+                    source.display()
+                )
+            });
+        assert!(
+            output.status.success(),
+            "compiling fake stdio server failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        if std::fs::rename(&stage_path, &out_path).is_err() {
+            // Another concurrent test process won the race to populate `out_path`.
+            let _ = std::fs::remove_file(&stage_path);
+            assert!(
+                out_path.is_file(),
+                "failed to stage fake stdio server at {}",
+                out_path.display()
+            );
+        }
+        out_path
+    })
+}
+
+fn install_fake_stdio_mount(ws: &Path) {
     let dir = ws.join("plugins/child");
     let bin_dir = dir.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let bin_name = if cfg!(windows) {
-        "umbel-child.exe"
+        "fake-stdio.exe"
     } else {
-        "umbel-child"
+        "fake-stdio"
     };
     let dest = bin_dir.join(bin_name);
-    if std::fs::hard_link(BIN, &dest).is_err() {
-        std::fs::copy(BIN, &dest).unwrap();
+    let src = fake_stdio_bin();
+    if std::fs::hard_link(src, &dest).is_err() {
+        std::fs::copy(src, &dest).unwrap();
     }
-    let child_ws_toml = toml::Value::String(child_ws.display().to_string()).to_string();
     std::fs::write(
         dir.join("umbel-plugin.toml"),
         format!(
@@ -385,18 +616,78 @@ protocol = 1
 id = "child"
 title = "Child Stdio"
 version = "0.1.0"
-description = "Mounted stdio test server."
+description = "Portable fake mounted stdio test server."
 kind = "mounted"
 domains = ["child"]
 
 [mount]
 prefix = "child"
 transport = "stdio"
-command = ["bin/{bin_name}", "--workspace", {child_ws_toml}, "serve", "--stdio"]
+command = ["bin/{bin_name}"]
 "#
         ),
     )
     .unwrap();
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u64) -> bool {
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")))
+}
+
+#[cfg(not(windows))]
+fn process_alive(pid: u64) -> bool {
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|output| {
+            let state = String::from_utf8_lossy(&output.stdout);
+            let state = state.trim();
+            !state.is_empty() && !state.starts_with('Z')
+        })
+}
+
+fn kill_pid_best_effort(pid: u64) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Ensures a regression assertion failure never leaves a sleeping fake child behind.
+/// Call [`Self::disarm`] as soon as the child is confirmed dead so PID reuse cannot hit an
+/// unrelated process later in the test (#5134).
+struct KillPidOnDrop(Option<u64>);
+
+impl KillPidOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KillPidOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take()
+            && process_alive(pid)
+        {
+            kill_pid_best_effort(pid);
+        }
+    }
 }
 
 #[test]
@@ -428,7 +719,8 @@ source = "plugins/hello"
 async fn first_party_loads_http_and_stdio_mounts_and_refuses_hosted_stdio() {
     let tmp = tempfile::tempdir().unwrap();
 
-    // A tiny target workspace served by a real child umbel-first-party process over HTTP and stdio.
+    // Target workspace served exclusively by the child HTTP server; the stdio mount uses the
+    // portable fake stdio server so this test isolates loader behaviour from `serve --stdio` (#5134).
     let child_ws = tmp.path().join("child-ws");
     std::fs::create_dir_all(&child_ws).unwrap();
     std::fs::write(
@@ -461,22 +753,37 @@ source = "plugins/child"
     );
     std::fs::write(local_ws.join("umbel.toml"), local_cfg).unwrap();
     install_http_mount(&local_ws);
-    install_stdio_mount(&local_ws, &child_ws);
+    install_fake_stdio_mount(&local_ws);
 
     let env = [("UMBEL_TEST_MOUNT_TOKEN", server.token.as_str())];
-    let (code, http_res) = run_json(&local_ws, &["ext", "workspace-show"], &env);
+    let (code, http_res, _) = run_json_phase(
+        "local-http-call",
+        &local_ws,
+        &["ext", "workspace-show"],
+        &env,
+        RUN_TIMEOUT,
+    );
     assert_eq!(code, 0, "http mount call failed: {http_res}");
     assert_eq!(http_res["success"], true, "{http_res}");
     assert_eq!(http_res["data"]["name"], "mounted-target", "{http_res}");
 
-    let (code, stdio_res) = run_json(&local_ws, &["child", "workspace-show"], &env);
+    let (code, stdio_res, _) = run_json_phase(
+        "local-stdio-call",
+        &local_ws,
+        &["child", "workspace-show"],
+        &env,
+        RUN_TIMEOUT,
+    );
     assert_eq!(code, 0, "stdio mount call failed: {stdio_res}");
     assert_eq!(stdio_res["success"], true, "{stdio_res}");
     assert_eq!(stdio_res["data"]["name"], "mounted-target", "{stdio_res}");
 
     // 2. Hosted modes (`oauth` and `gateway`): stdio mount refused with PLUGIN_MOUNT_UNSANDBOXED;
     //    HTTP mount still loads cleanly.
-    let kit = TestIdp::start().await.unwrap();
+    let kit = tokio::time::timeout(Duration::from_secs(30), TestIdp::start())
+        .await
+        .expect("phase `start-test-idp` timed out after 30s")
+        .unwrap();
     let stdio_plugins =
         "[plugins]\nenabled = [\"child\"]\n\n[plugins.child]\nsource = \"plugins/child\"\n";
     let http_plugins = format!(
@@ -495,9 +802,16 @@ source = "plugins/child"
             gateway_toml(&kit, stdio_plugins)
         };
         std::fs::write(stdio_ws.join("umbel.toml"), toml_text).unwrap();
-        install_stdio_mount(&stdio_ws, &child_ws);
+        install_fake_stdio_mount(&stdio_ws);
 
-        let (code, refused) = run_json(&stdio_ws, &["workspace", "show"], &[]);
+        let refuse_phase = format!("{mode}-stdio-refuse");
+        let (code, refused, _) = run_json_phase(
+            &refuse_phase,
+            &stdio_ws,
+            &["workspace", "show"],
+            &[],
+            RUN_TIMEOUT,
+        );
         assert_eq!(code, 1, "{mode}: {refused}");
         assert_eq!(
             refused["error"]["code"], "PLUGIN_MOUNT_UNSANDBOXED",
@@ -516,15 +830,183 @@ source = "plugins/child"
         std::fs::write(http_ws.join("umbel.toml"), toml_text).unwrap();
         install_http_mount(&http_ws);
 
-        let (code, shown) = run_json(&http_ws, &["plugin", "show", "plugin=ext"], &env);
+        let show_phase = format!("{mode}-http-show");
+        let (code, shown, _) = run_json_phase(
+            &show_phase,
+            &http_ws,
+            &["plugin", "show", "plugin=ext"],
+            &env,
+            RUN_TIMEOUT,
+        );
         assert_eq!(code, 0, "{mode} http mount failed: {shown}");
         assert_eq!(
             shown["data"]["instance"]["status"], "loaded",
             "{mode}: {shown}"
         );
-        let (code, called) = run_json(&http_ws, &["ext", "workspace-show"], &env);
+        let call_phase = format!("{mode}-http-call");
+        let (code, called, _) = run_json_phase(
+            &call_phase,
+            &http_ws,
+            &["ext", "workspace-show"],
+            &env,
+            RUN_TIMEOUT,
+        );
         assert_eq!(code, 0, "{mode} http mount call failed: {called}");
         assert_eq!(called["success"], true, "{mode}: {called}");
         assert_eq!(called["data"]["name"], "mounted-target", "{mode}: {called}");
     }
+}
+
+/// Bounded regression isolating mounted stdio startup, teardown, and stdout/stderr drains using
+/// the portable fake stdio server (#5134).
+#[test]
+fn first_party_stdio_mount_startup_teardown_and_drains_are_bounded() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Teardown + stderr drains with an EOF-ignoring child: even when the child stays alive for
+    //    15 seconds after stdin closes, `umbel-first-party` must kill it synchronously before
+    //    exiting so no orphan outlives the CLI process or holds pipes open.
+    let eof_ws = tmp.path().join("eof-hold-ws");
+    std::fs::create_dir_all(&eof_ws).unwrap();
+    std::fs::write(
+        eof_ws.join("umbel.toml"),
+        r#"config_version = 10
+
+[plugins]
+enabled = ["child"]
+
+[plugins.child]
+source = "plugins/child"
+
+[plugins.child.env]
+FAKE_STDIO_STDERR_ON_START = "8192"
+FAKE_STDIO_STDERR_ON_CALL = "4096"
+FAKE_STDIO_HOLD_AFTER_EOF_MS = "15000"
+"#,
+    )
+    .unwrap();
+    install_fake_stdio_mount(&eof_ws);
+
+    let (code, res, elapsed) = run_json_phase(
+        "stdio-eof-hold-call",
+        &eof_ws,
+        &["child", "pid"],
+        &[],
+        Duration::from_secs(12),
+    );
+    assert_eq!(code, 0, "eof-hold call failed: {res}");
+    assert_eq!(res["success"], true, "{res}");
+    let child_pid = res["data"]["pid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("missing pid in {res}"));
+    let mut cleanup_eof = KillPidOnDrop(Some(child_pid));
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "phase `stdio-eof-hold-call` waited on EOF-ignoring child ({elapsed:?})"
+    );
+    assert!(
+        !process_alive(child_pid),
+        "phase `stdio-eof-hold-call` teardown leaked EOF-ignoring stdio child pid {child_pid} after CLI exit"
+    );
+    cleanup_eof.disarm();
+
+    // 2. Startup timeout during `tools/list` (after `serve_with_lifecycle` spawned the client task):
+    //    `connect_timeout_ms` must fail fast and synchronously kill the stalled stdio child.
+    let timeout_ws = tmp.path().join("list-timeout-ws");
+    std::fs::create_dir_all(&timeout_ws).unwrap();
+    let pid_file = tmp.path().join("list-timeout.pid");
+    let pid_file_toml = toml::Value::String(pid_file.display().to_string()).to_string();
+    std::fs::write(
+        timeout_ws.join("umbel.toml"),
+        format!(
+            r#"config_version = 10
+
+[plugins]
+enabled = ["child"]
+
+[plugins.child]
+source = "plugins/child"
+connect_timeout_ms = 2000
+
+[plugins.child.env]
+FAKE_STDIO_PID_FILE = {pid_file_toml}
+FAKE_STDIO_DELAY_LIST_MS = "15000"
+FAKE_STDIO_HOLD_AFTER_EOF_MS = "15000"
+"#
+        ),
+    )
+    .unwrap();
+    install_fake_stdio_mount(&timeout_ws);
+
+    let (code, timed_out, elapsed) = run_json_phase(
+        "stdio-list-timeout",
+        &timeout_ws,
+        &["workspace", "show"],
+        &[],
+        Duration::from_secs(12),
+    );
+    assert_eq!(
+        code, 1,
+        "expected load failure on tools/list timeout: {timed_out}"
+    );
+    assert_eq!(
+        timed_out["error"]["code"], "PLUGIN_LOAD_FAILED",
+        "{timed_out}"
+    );
+    assert!(
+        timed_out["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("connect_timeout_ms"),
+        "{timed_out}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "phase `stdio-list-timeout` did not fail within bounded time ({elapsed:?})"
+    );
+    let stalled_pid: u64 = std::fs::read_to_string(&pid_file)
+        .expect("fake child wrote its pid before tools/list delay")
+        .trim()
+        .parse()
+        .expect("valid child pid");
+    let mut cleanup_timeout = KillPidOnDrop(Some(stalled_pid));
+    assert!(
+        !process_alive(stalled_pid),
+        "phase `stdio-list-timeout` leaked stalled stdio child pid {stalled_pid} after connect_timeout_ms"
+    );
+    cleanup_timeout.disarm();
+
+    // 3. Startup failure + stderr burst drain: completes cleanly and surfaces exit code + tail.
+    let crash_ws = tmp.path().join("start-crash-ws");
+    std::fs::create_dir_all(&crash_ws).unwrap();
+    std::fs::write(
+        crash_ws.join("umbel.toml"),
+        r#"config_version = 10
+
+[plugins]
+enabled = ["child"]
+
+[plugins.child]
+source = "plugins/child"
+
+[plugins.child.env]
+FAKE_STDIO_STDERR_ON_START = "4096"
+FAKE_STDIO_EXIT_ON_START = "7"
+"#,
+    )
+    .unwrap();
+    install_fake_stdio_mount(&crash_ws);
+
+    let (code, crashed, _) = run_json_phase(
+        "stdio-start-exit-drain",
+        &crash_ws,
+        &["workspace", "show"],
+        &[],
+        Duration::from_secs(12),
+    );
+    assert_eq!(code, 1, "expected startup crash failure: {crashed}");
+    assert_eq!(crashed["error"]["code"], "PLUGIN_LOAD_FAILED", "{crashed}");
+    let msg = crashed["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.contains("exited with code 7"), "{crashed}");
+    assert!(msg.contains("FAKE_STDIO_START_STDERR_END"), "{crashed}");
 }
