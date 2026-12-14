@@ -393,7 +393,6 @@ const VIEW_VITE = `import { singleFileHtml } from '@lushly-dev/loam-cli/vite';
 import { defineConfig } from 'vite';
 
 // One build per page, since a page must be one file: \`vite build --mode main\` or \`--mode handlers\`.
-// Keep root at the package directory outside \`build\` so \`vitest run\` discovers \`test/\`.
 export default defineConfig(({ command, mode }) => ({
 	...(command === 'build' ? { root: 'src' } : {}),
 	plugins: [singleFileHtml()],
@@ -403,6 +402,19 @@ export default defineConfig(({ command, mode }) => ({
 		rollupOptions: { input: \`src/\${mode === 'handlers' ? 'handlers' : 'main'}.html\` },
 	},
 }));
+`;
+
+const VITEST_CONFIG = `import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+	test: {
+		include: ['test/**/*.test.ts'],
+		environment: 'node',
+		// Cold-starting createAppTestKernel and replay() can exceed Vitest's 5 s default under CPU load.
+		testTimeout: 30_000,
+		hookTimeout: 30_000,
+	},
+});
 `;
 
 function tsconfigOf(isWorker: boolean) {
@@ -419,7 +431,9 @@ function tsconfigOf(isWorker: boolean) {
 			verbatimModuleSyntax: true,
 			types: ['node'],
 		},
-		include: isWorker ? ['src', 'test'] : ['src', 'test', 'vite.config.ts'],
+		include: isWorker
+			? ['src', 'test', 'vitest.config.ts']
+			: ['src', 'test', 'vite.config.ts', 'vitest.config.ts'],
 	};
 }
 
@@ -691,6 +705,7 @@ export function scaffold(
 
 	files['tsconfig.json'] = json(tsconfigOf(isWorker));
 	files['tsconfig.browser.json'] = json(TSCONFIG_BROWSER);
+	files['vitest.config.ts'] = VITEST_CONFIG;
 	files['test/app.test.ts'] = appTest(id, isWorker, documentType);
 
 	if (isWorker) {

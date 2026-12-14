@@ -147,9 +147,9 @@ describe('P8-G1: the scaffold test', () => {
 					expect(packed.files).toContain(file);
 				}
 
-				// Run the scaffold's own `vitest run` without injecting a config or `--root` override,
-				// verifying test discovery works out of the box (30 s timeout for loaded Windows hosts, #3053).
-				const run = spawnSync(process.execPath, [VITEST_BIN, 'run', '--testTimeout', '30000'], {
+				// Run the scaffold's own `vitest run` without CLI timeout or `--root` overrides,
+				// verifying the scaffolded `vitest.config.ts` supplies test discovery and its 30 s timeout (#5192).
+				const run = spawnSync(process.execPath, [VITEST_BIN, 'run'], {
 					cwd: dir,
 					encoding: 'utf8',
 					timeout: 60_000,
