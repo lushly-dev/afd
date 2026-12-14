@@ -37,6 +37,12 @@ describe('specimen-contract', () => {
 		['x-no-baseline', 'MISSING_BASELINE_STORY'],
 		['x-no-state', 'MISSING_STATE_STORY'],
 		['x-a11y-off', 'UNDOCUMENTED_A11Y_EXCEPTION'],
+		// A field set to `undefined` reaches the check as `{ $undefined: true }` after `describe()`,
+		// and a blank one as text with nothing in it: neither documents anything (#4762).
+		['x-docs-undefined', 'MISSING_DOCS_DESCRIPTION'],
+		['x-docs-empty', 'MISSING_DOCS_DESCRIPTION'],
+		['x-a11y-undefined', 'UNDOCUMENTED_A11Y_EXCEPTION'],
+		['x-a11y-empty', 'UNDOCUMENTED_A11Y_EXCEPTION'],
 	])('flags %s as only %s', (tag, code) => {
 		expect(codesOf(tag)).toEqual([code]);
 	});
@@ -84,7 +90,7 @@ describe('specimen-contract', () => {
 		expect(run.valid).toBe(false);
 		const docs = run.findings.find((item) => item.code === 'MISSING_DOCS_DESCRIPTION');
 		expect(docs?.severity).toBe('warning');
-		expect(run.counts.warnings).toBe(1);
+		expect(run.counts.warnings).toBe(3);
 		for (const finding of run.findings) expect(finding.suggestion).not.toBe('');
 	});
 
