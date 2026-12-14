@@ -977,9 +977,12 @@ impl FakeRuntime {
         state.next_stop_held
     }
 
-    /// Let the held stop go on.
+    /// Let the held stop go on, and disarm any pending hold that has not arrived yet.
     pub(crate) fn let_the_held_stop_go(&self) {
-        locked(&self.state).next_stop_held = false;
+        let mut state = locked(&self.state);
+        state.hold_next_stop = false;
+        state.stops_before_hold = 0;
+        state.next_stop_held = false;
         self.wake.notify_all();
     }
 

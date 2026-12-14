@@ -169,6 +169,22 @@ fn the_fakes_stops_go_through_the_owned_inspection_by_each_containers_own_id() {
     fake.let_the_held_stop_go();
     assert!(stopping.join().unwrap().is_err());
     assert!(fake.stopped().is_empty(), "{:?}", fake.stopped());
+    // Disarming a pending hold before any stop arrives clears both the hold and its skip count.
+    fake.hold_a_later_stop(1);
+    fake.let_the_held_stop_go();
+    fake.hold_the_next_stop();
+    let stopping = std::thread::spawn({
+        let fake = std::sync::Arc::clone(&fake);
+        move || loam_os_host::runtime::stop_container(fake.as_ref(), "c", HOST)
+    });
+    assert!(fake.wait_for_the_held_stop(Duration::from_secs(10)));
+    fake.let_the_held_stop_go();
+    stopping.join().unwrap().unwrap();
+    assert_eq!(fake.stopped(), ["c"]);
+    fake.hold_the_next_stop();
+    fake.let_the_held_stop_go();
+    loam_os_host::runtime::stop_container(fake.as_ref(), "c", HOST).unwrap();
+    assert_eq!(fake.stopped(), ["c", "c"]);
 }
 
 #[test]
