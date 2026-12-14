@@ -2745,17 +2745,32 @@ test('umbel-release-build.yml native smoke --version check rejects bare CR and e
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 
 	const checkEmission = (fpBytesHex, hookBytesHex) => {
-		const fpBin = join(dir, 'umbel-first-party');
-		const hookBin = join(dir, 'umbel-hook');
-		const makeEmitter = (path, hex) => {
+		const makeEmitter = (name, hex) => {
+			const scriptPath = join(dir, `${name}.mjs`);
 			writeFileSync(
-				path,
-				`#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(bytes.fromhex("${hex}"))\n`,
+				scriptPath,
+				`import { writeSync } from 'node:fs';\nwriteSync(1, Buffer.from(${JSON.stringify(hex)}, 'hex'));\n`
+			);
+			if (process.platform === 'win32') {
+				const launcherPath = join(dir, `${name}.cmd`);
+				const quoteCmd = (value) => `"${value.replace(/%/g, '%%')}"`;
+				writeFileSync(
+					launcherPath,
+					`@${quoteCmd(process.execPath)} ${quoteCmd(scriptPath)} %*\r\n`
+				);
+				return launcherPath;
+			}
+			const launcherPath = join(dir, name);
+			const quoteSh = (value) => `'${value.replace(/'/g, "'\\''")}'`;
+			writeFileSync(
+				launcherPath,
+				`#!/bin/sh\nexec ${quoteSh(process.execPath)} ${quoteSh(scriptPath)} "$@"\n`,
 				{ mode: 0o755 }
 			);
+			return launcherPath;
 		};
-		makeEmitter(fpBin, fpBytesHex);
-		makeEmitter(hookBin, hookBytesHex);
+		const fpBin = makeEmitter('umbel-first-party', fpBytesHex);
+		const hookBin = makeEmitter('umbel-hook', hookBytesHex);
 		const driver = [
 			'import pathlib, subprocess',
 			`first_party = pathlib.Path(${JSON.stringify(fpBin)})`,
@@ -2766,53 +2781,64 @@ test('umbel-release-build.yml native smoke --version check rejects bare CR and e
 		return run(python3().file, [...python3().args, '-c', driver]);
 	};
 
+	const formatResult = (label, result) =>
+		`${label} (status ${result.status})\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`;
+
 	const hexOf = (str) => Buffer.from(str, 'utf8').toString('hex');
 	// LF and CRLF must pass.
-	assert.equal(
-		checkEmission(
-			hexOf('umbel-first-party 0.1.0-preview.0\n'),
-			hexOf('umbel-hook 0.1.0-preview.0\n')
-		).status,
-		0
-	);
-	assert.equal(
-		checkEmission(
-			hexOf('umbel-first-party 0.1.0-preview.0\r\n'),
-			hexOf('umbel-hook 0.1.0-preview.0\r\n')
-		).status,
-		0
-	);
-	// Bare CR, missing newline, and trailing extra newline must fail for either binary.
-	assert.notEqual(
-		checkEmission(
-			hexOf('umbel-first-party 0.1.0-preview.0\r'),
-			hexOf('umbel-hook 0.1.0-preview.0\n')
-		).status,
-		0,
-		'Bare CR on umbel-first-party --version must fail'
-	);
-	assert.notEqual(
-		checkEmission(
-			hexOf('umbel-first-party 0.1.0-preview.0\n'),
-			hexOf('umbel-hook 0.1.0-preview.0\r')
-		).status,
-		0,
-		'Bare CR on umbel-hook --version must fail'
-	);
-	assert.notEqual(
-		checkEmission(hexOf('umbel-first-party 0.1.0-preview.0'), hexOf('umbel-hook 0.1.0-preview.0\n'))
-			.status,
-		0,
-		'Missing newline on --version must fail'
-	);
-	assert.notEqual(
-		checkEmission(
-			hexOf('umbel-first-party 0.1.0-preview.0\n\n'),
-			hexOf('umbel-hook 0.1.0-preview.0\n')
-		).status,
-		0,
-		'Extra blank line on --version must fail'
-	);
+	for (const [label, eol] of [
+		['LF --version must pass', '\n'],
+		['CRLF --version must pass', '\r\n'],
+	]) {
+		const result = checkEmission(
+			hexOf(`umbel-first-party 0.1.0-preview.0${eol}`),
+			hexOf(`umbel-hook 0.1.0-preview.0${eol}`)
+		);
+		assert.equal(result.status, 0, formatResult(label, result));
+	}
+	// Bare CR, missing newline, and trailing extra newline must fail for the version check itself.
+	for (const [label, fpOut, hookOut, expectedError] of [
+		[
+			'Bare CR on umbel-first-party --version must fail',
+			'umbel-first-party 0.1.0-preview.0\r',
+			'umbel-hook 0.1.0-preview.0\n',
+			/AssertionError: Unexpected first-party --version: b'umbel-first-party 0\.1\.0-preview\.0\\r'/,
+		],
+		[
+			'Bare CR on umbel-hook --version must fail',
+			'umbel-first-party 0.1.0-preview.0\n',
+			'umbel-hook 0.1.0-preview.0\r',
+			/AssertionError: Unexpected hook --version: b'umbel-hook 0\.1\.0-preview\.0\\r'/,
+		],
+		[
+			'Missing newline on umbel-first-party --version must fail',
+			'umbel-first-party 0.1.0-preview.0',
+			'umbel-hook 0.1.0-preview.0\n',
+			/AssertionError: Unexpected first-party --version: b'umbel-first-party 0\.1\.0-preview\.0'/,
+		],
+		[
+			'Missing newline on umbel-hook --version must fail',
+			'umbel-first-party 0.1.0-preview.0\n',
+			'umbel-hook 0.1.0-preview.0',
+			/AssertionError: Unexpected hook --version: b'umbel-hook 0\.1\.0-preview\.0'/,
+		],
+		[
+			'Extra blank line on umbel-first-party --version must fail',
+			'umbel-first-party 0.1.0-preview.0\n\n',
+			'umbel-hook 0.1.0-preview.0\n',
+			/AssertionError: Unexpected first-party --version: b'umbel-first-party 0\.1\.0-preview\.0\\n\\n'/,
+		],
+		[
+			'Extra blank line on umbel-hook --version must fail',
+			'umbel-first-party 0.1.0-preview.0\n',
+			'umbel-hook 0.1.0-preview.0\n\n',
+			/AssertionError: Unexpected hook --version: b'umbel-hook 0\.1\.0-preview\.0\\n\\n'/,
+		],
+	]) {
+		const result = checkEmission(hexOf(fpOut), hexOf(hookOut));
+		assert.notEqual(result.status, 0, formatResult(label, result));
+		assert.match(result.stderr, expectedError, formatResult(label, result));
+	}
 });
 
 test('umbel-release-build.yml matrix build and smoke invoke python instead of python3', () => {
