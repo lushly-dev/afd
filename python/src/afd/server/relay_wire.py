@@ -21,6 +21,7 @@ from afd.server.context_hook import HookOutcome, bind_hook_outcome
 from afd.server.human_relay import RELAY_INPUT_KEY, RelayWireBox, bind_relay_wire
 from afd.server.meta_argument import lift_meta_argument, meta_argument_keys
 from afd.server.principal import IncompleteCredentials
+from afd.server.resource_subscriptions_handlers import call_with_unauth_http_listen_precheck
 from afd.server.tools import derive_group_name
 from afd.server.types import GroupByFn, ToolStrategy
 
@@ -303,6 +304,13 @@ def install_pre_boundary_middleware(server: Any) -> None:
 
             if method == "tools/call":
                 return await _call_with_relay_wire(ctx, call_next, view)
+
+            if (
+                method == "subscriptions/listen"
+                and server._auth_layer is None
+                and server._resource_subscriptions is not None
+            ):
+                return await call_with_unauth_http_listen_precheck(server, ctx, call_next)
 
             if (
                 method in INPUT_REQUIRED_METHODS
