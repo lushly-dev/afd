@@ -165,7 +165,7 @@ public:
 
     /// Whether an AFD journal middleware (`create_journal_middleware`) is installed on this
     /// registry (directly or composed), which the MCP server checks before advertising
-    /// `journal` (once `cpp_supported_profiles` lists it, #3233).
+    /// `journal`.
     [[nodiscard]] bool has_journal_middleware() const;
 
     /// Whether an idempotency step is configured on this registry

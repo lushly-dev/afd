@@ -12,6 +12,11 @@
 #include <utility>
 #include <vector>
 
+#if AFD_ENABLE_THREADS
+#include <future>
+#include <thread>
+#endif
+
 #include <doctest.h>
 
 namespace {
@@ -606,3 +611,309 @@ TEST_CASE("redact compares with nullptr") {
     CHECK(options.redact != nullptr);
     CHECK(static_cast<bool>(options.redact));
 }
+
+// The registry keeps a call to a command declaring `secret` off every recording parent's tape
+// itself, with or without a journal in its own chain (spec/journal.md, #3233; TypeScript #3093).
+
+namespace {
+
+/// A registry with no middleware, so no journal of its own, whose secret `token-mint` draws one
+/// random value from the context it is given.
+std::shared_ptr<afd::CommandRegistry> journalless_mint() {
+    auto vault = std::make_shared<afd::CommandRegistry>();
+    add(*vault,
+        {.name = "token-mint",
+         .description = "Mint a token from random values",
+         .handler =
+             [](const afd::Json&, afd::CommandContext& context) {
+                 return afd::success({{"token", "T-" + std::to_string(context.random->next())}});
+             },
+         .secret = true});
+    return vault;
+}
+
+} // namespace
+
+TEST_CASE("keeps a secret command off a recording caller's tape on a registry with no journal") {
+    const auto vault = journalless_mint();
+    auto sink = std::make_shared<afd::MemoryJournalSink>();
+    auto random = std::make_shared<CountingRandom>();
+    afd::CommandRegistry host({.middleware = {afd::create_journal_middleware(sink)},
+                               .clock = afd::fixed_clock(1767225600000),
+                               .random = random});
+    std::vector<afd::Json> tokens;
+    add(host, {.name = "session-open",
+               .description = "Open a session, minting its token on another registry",
+               .handler = [&](const afd::Json&, afd::CommandContext& context) {
+                   const afd::CommandResult minted =
+                       vault->execute("token-mint", afd::Json::object(), context);
+                   CHECK(minted.success);
+                   tokens.push_back(minted.data.value_or(afd::Json()));
+                   return afd::success({{"opened", true}});
+               }});
+    CHECK(host.execute("session-open").success);
+    CHECK(tokens == std::vector<afd::Json>{{{"token", "T-" + std::to_string(0.25 + 0.01)}}});
+    const auto entries = read_all(*sink);
+    REQUIRE(commands_of(entries) == std::vector<std::string>{"session-open"});
+    REQUIRE(entries[0].tape.has_value());
+    CHECK(entries[0].tape->random.empty());
+    CHECK(entries[0].tape->truncated);
+    CHECK(random->draws == 1);
+}
+
+TEST_CASE("leaves the sources of a secret call with no recording caller alone") {
+    const auto vault = journalless_mint();
+    afd::CommandContext context;
+    context.random = std::make_shared<afd::SeededRandom>("synthetic-seed");
+    const auto expected = afd::SeededRandom("synthetic-seed").next();
+    const afd::CommandResult minted = vault->execute("token-mint", afd::Json::object(), context);
+    REQUIRE(minted.success);
+    CHECK(minted.data == afd::Json{{"token", "T-" + std::to_string(expected)}});
+}
+
+TEST_CASE("marks a DirectClient's own redacting journal truncated for a secret call it cannot "
+          "see into") {
+    // The client's middleware wraps the registry with a `next` of its own, so it is not the
+    // registry's chain: the registry keeps the secret call off that recorder's tape as off any
+    // parent's.
+    auto sink = std::make_shared<afd::MemoryJournalSink>();
+    const afd::DirectClient client(
+        journalless_mint(),
+        {.middleware = {afd::create_journal_middleware(
+             sink, {.redact = [](afd::JournalRecord record) -> std::optional<afd::JournalRecord> {
+                 return record;
+             }})}});
+    CHECK(client.call("token-mint").success);
+    const auto entries = read_all(*sink);
+    REQUIRE(commands_of(entries) == std::vector<std::string>{"token-mint"});
+    REQUIRE(entries[0].tape.has_value());
+    CHECK(entries[0].tape->random.empty());
+    CHECK(entries[0].tape->truncated);
+}
+
+TEST_CASE("keeps a secret call's reads on both redacting journals in one chain") {
+    const auto keep = [](afd::JournalRecord record) -> std::optional<afd::JournalRecord> {
+        return record;
+    };
+    auto outer = std::make_shared<afd::MemoryJournalSink>();
+    auto inner = std::make_shared<afd::MemoryJournalSink>();
+    afd::CommandRegistry registry(
+        {.middleware = {afd::create_journal_middleware(outer, {.redact = keep}),
+                        afd::create_journal_middleware(inner, {.redact = keep})},
+         .clock = afd::fixed_clock(1767225600000),
+         .random = std::make_shared<CountingRandom>()});
+    add(registry,
+        {.name = "token-mint",
+         .description = "Mint a token from random values",
+         .handler =
+             [](const afd::Json&, afd::CommandContext& context) {
+                 return afd::success({{"token", "T-" + std::to_string(context.random->next())}});
+             },
+         .secret = true});
+    CHECK(registry.execute("token-mint").success);
+    for (const auto& sink : {outer, inner}) {
+        const auto entries = read_all(*sink);
+        REQUIRE(commands_of(entries) == std::vector<std::string>{"token-mint"});
+        REQUIRE(entries[0].tape.has_value());
+        CHECK(entries[0].tape->random == std::vector<double>{0.25 + 0.01});
+        CHECK_FALSE(entries[0].tape->truncated);
+    }
+}
+
+TEST_CASE("keeps a secret call a recorded secret parent runs on its own context off its tape") {
+    auto sink = std::make_shared<afd::MemoryJournalSink>();
+    auto registry = std::make_shared<afd::CommandRegistry>(afd::CommandRegistryOptions{
+        .middleware = {afd::create_journal_middleware(
+            sink, {.redact = [](afd::JournalRecord record) -> std::optional<afd::JournalRecord> {
+                return record;
+            }})},
+        .clock = afd::fixed_clock(1767225600000),
+        .random = std::make_shared<CountingRandom>()});
+    add(*registry,
+        {.name = "token-mint",
+         .description = "Mint a token from random values",
+         .handler =
+             [](const afd::Json&, afd::CommandContext& context) {
+                 return afd::success({{"token", "T-" + std::to_string(context.random->next())}});
+             },
+         .secret = true});
+    const std::weak_ptr<afd::CommandRegistry> weak = registry;
+    add(*registry,
+        {.name = "vault-open",
+         .description = "Open the vault, minting its token",
+         .handler =
+             [weak](const afd::Json&, afd::CommandContext& context) {
+                 const auto self = weak.lock();
+                 REQUIRE(self);
+                 const double salt = context.random->next();
+                 CHECK(self->execute("token-mint", afd::Json::object(), context).success);
+                 return afd::success({{"salt", salt}});
+             },
+         .secret = true});
+    CHECK(registry->execute("vault-open").success);
+    const auto entries = read_all(*sink);
+    REQUIRE(commands_of(entries) == std::vector<std::string>{"token-mint", "vault-open"});
+    REQUIRE(entries[0].tape.has_value());
+    CHECK(entries[0].tape->random == std::vector<double>{0.25 + 0.01 * 2});
+    REQUIRE(entries[1].tape.has_value());
+    CHECK(entries[1].tape->random == std::vector<double>{0.25 + 0.01});
+    CHECK(entries[1].tape->truncated);
+}
+
+namespace {
+
+/// A recording registry whose `session-open` runs `open(context)` from its handler.
+struct RecordingHost {
+    std::shared_ptr<afd::MemoryJournalSink> sink = std::make_shared<afd::MemoryJournalSink>();
+    std::shared_ptr<CountingRandom> random = std::make_shared<CountingRandom>();
+    afd::CommandRegistry registry;
+
+    explicit RecordingHost(std::function<void(afd::CommandContext&)> open)
+        : registry({.middleware = {afd::create_journal_middleware(sink)},
+                    .clock = afd::fixed_clock(1767225600000),
+                    .random = random}) {
+        add(registry,
+            {.name = "session-open",
+             .description = "Open a session, minting its token on another registry",
+             .handler = [open = std::move(open)](const afd::Json&, afd::CommandContext& context) {
+                 open(context);
+                 return afd::success({{"opened", true}});
+             }});
+    }
+
+    /// The one entry `session-open` left, after checking it kept no random value.
+    void expect_truncated_without_random() {
+        const auto entries = read_all(*sink);
+        REQUIRE(commands_of(entries) == std::vector<std::string>{"session-open"});
+        REQUIRE(entries[0].tape.has_value());
+        CHECK(entries[0].tape->random.empty());
+        CHECK(entries[0].tape->truncated);
+    }
+};
+
+/// A host's own random source around another, forwarding values only: it names no tape.
+class ForwardingRandom final : public afd::RandomSource {
+public:
+    explicit ForwardingRandom(std::shared_ptr<afd::RandomSource> inner)
+        : inner_(std::move(inner)) {}
+    double next() override { return inner_->next(); }
+
+private:
+    std::shared_ptr<afd::RandomSource> inner_;
+};
+
+} // namespace
+
+TEST_CASE("refuses a secret call's read that reaches a recorder through a host's own wrapper") {
+    const auto vault = journalless_mint();
+    std::vector<afd::Json> tokens;
+    RecordingHost host([&](afd::CommandContext& context) {
+        afd::CommandContext wrapped = context;
+        wrapped.random = std::make_shared<ForwardingRandom>(context.random);
+        const afd::CommandResult minted =
+            vault->execute("token-mint", afd::Json::object(), wrapped);
+        CHECK(minted.success);
+        tokens.push_back(minted.data.value_or(afd::Json()));
+    });
+    CHECK(host.registry.execute("session-open").success);
+    CHECK(tokens == std::vector<afd::Json>{{{"token", "T-" + std::to_string(0.25 + 0.01)}}});
+    host.expect_truncated_without_random();
+}
+
+TEST_CASE("keeps a timed secret call's deadline off a recording caller's tape") {
+    auto vault = std::make_shared<afd::CommandRegistry>();
+    add(*vault, {.name = "token-mint",
+                 .description = "Mint a token, checking for cancellation",
+                 .handler =
+                     [](const afd::Json&, afd::CommandContext& context) {
+                         CHECK_FALSE(context.cancellation.is_cancelled());
+                         return afd::success({{"token", "T"}});
+                     },
+                 .secret = true});
+    std::size_t clock_reads_before = 0;
+    RecordingHost host([&](afd::CommandContext& context) {
+        afd::CommandContext timed = context;
+        timed.timeout_ms = 5000;
+        CHECK(vault->execute("token-mint", afd::Json::object(), timed).success);
+    });
+    // The same host with an untimed call, for the parent's own reads.
+    RecordingHost untimed([&](afd::CommandContext& context) {
+        CHECK(vault->execute("token-mint", afd::Json::object(), context).success);
+    });
+    CHECK(untimed.registry.execute("session-open").success);
+    const auto baseline = read_all(*untimed.sink);
+    REQUIRE(baseline.size() == 1);
+    REQUIRE(baseline[0].tape.has_value());
+    clock_reads_before = baseline[0].tape->clock.size();
+
+    CHECK(host.registry.execute("session-open").success);
+    const auto entries = read_all(*host.sink);
+    REQUIRE(entries.size() == 1);
+    REQUIRE(entries[0].tape.has_value());
+    // Arming, polling and checking the child's deadline read nothing on the parent's tape.
+    CHECK(entries[0].tape->clock.size() == clock_reads_before);
+    CHECK(entries[0].tape->truncated);
+}
+
+#if AFD_ENABLE_THREADS
+TEST_CASE("keeps a read a recorded caller's worker makes for a nested secret call off its tape") {
+    // The vault's secret handler asks a worker the caller started before the call to draw from
+    // the caller's own context, on another thread, and waits for the value.
+    std::promise<std::shared_ptr<std::promise<double>>> asked;
+    auto vault = std::make_shared<afd::CommandRegistry>();
+    add(*vault, {.name = "token-mint",
+                 .description = "Mint a token from a value the caller's worker draws",
+                 .handler =
+                     [&asked](const afd::Json&, afd::CommandContext&) {
+                         auto answer = std::make_shared<std::promise<double>>();
+                         asked.set_value(answer);
+                         return afd::success(
+                             {{"token", "T-" + std::to_string(answer->get_future().get())}});
+                     },
+                 .secret = true});
+    std::vector<afd::Json> tokens;
+    RecordingHost host([&](afd::CommandContext& context) {
+        std::thread worker([&asked, &context]() {
+            const auto answer = asked.get_future().get();
+            answer->set_value(context.random->next());
+        });
+        const afd::CommandResult minted =
+            vault->execute("token-mint", afd::Json::object(), context);
+        worker.join();
+        CHECK(minted.success);
+        tokens.push_back(minted.data.value_or(afd::Json()));
+    });
+    CHECK(host.registry.execute("session-open").success);
+    CHECK(tokens == std::vector<afd::Json>{{{"token", "T-" + std::to_string(0.25 + 0.01)}}});
+    host.expect_truncated_without_random();
+}
+
+TEST_CASE("keeps a recorded secret call's read that work started outside every call makes for "
+          "it") {
+    // A worker thread outside every secret scope, reading through the secret call's own recorder.
+    auto sink = std::make_shared<afd::MemoryJournalSink>();
+    afd::CommandRegistry registry(
+        {.middleware = {afd::create_journal_middleware(
+             sink, {.redact = [](afd::JournalRecord record) -> std::optional<afd::JournalRecord> {
+                 return record;
+             }})},
+         .clock = afd::fixed_clock(1767225600000),
+         .random = std::make_shared<CountingRandom>()});
+    add(registry, {.name = "token-mint",
+                   .description = "Mint a token from a value a worker draws",
+                   .handler =
+                       [](const afd::Json&, afd::CommandContext& context) {
+                           double drawn = 0;
+                           std::thread worker([&]() { drawn = context.random->next(); });
+                           worker.join();
+                           return afd::success({{"token", "T-" + std::to_string(drawn)}});
+                       },
+                   .secret = true});
+    CHECK(registry.execute("token-mint").success);
+    const auto entries = read_all(*sink);
+    REQUIRE(commands_of(entries) == std::vector<std::string>{"token-mint"});
+    REQUIRE(entries[0].tape.has_value());
+    CHECK(entries[0].tape->random == std::vector<double>{0.25 + 0.01});
+    CHECK_FALSE(entries[0].tape->truncated);
+}
+#endif

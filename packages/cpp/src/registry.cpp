@@ -16,6 +16,7 @@
 #include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/idempotency.hpp"
+#include "detail/journal_state.hpp"
 #include "detail/json_io.hpp"
 #include "detail/meta_keys.hpp"
 #include "detail/middleware_tag.hpp"
@@ -770,8 +771,12 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     const double reported_timeout_ms = timeout ? *requested_timeout : 0.0;
     std::optional<CancellationSource> deadline;
     if (timeout) {
+        // A secret call's deadline reads the clock under any recording parent's, so arming and
+        // checking it lands on no parent's tape (spec/journal.md, #3233).
         const std::shared_ptr<const Clock> deadline_clock =
-            context.clock ? context.clock : options_.clock;
+            definition.secret
+                ? detail::untaped_clock(context.clock ? context.clock : options_.clock)
+                : (context.clock ? context.clock : options_.clock);
         deadline.emplace(context.cancellation, deadline_clock->steady_ms() + *timeout,
                          deadline_clock);
         context.cancellation = deadline->token();
@@ -782,10 +787,18 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     const FrozenMiddleware& active_middleware = middleware ? *middleware : empty_middleware;
     CommandResult result;
     bool threw = false;
+    // A call to a command declaring `secret` reads off every recording parent's tape, with or
+    // without a journal in this chain (spec/journal.md, #3233).
+    const auto dispatch_chain = [&]() {
+        return run_chain(*command, *validated, context, active_middleware, admission.get(),
+                         check_output_budget, step_call ? &*step_call : nullptr, note.get());
+    };
+    const auto run_dispatch = [&]() {
+        return definition.secret ? detail::run_off_tape(context, dispatch_chain) : dispatch_chain();
+    };
 #if AFD_HAS_EXCEPTIONS
     try {
-        result = run_chain(*command, *validated, context, active_middleware, admission.get(),
-                           check_output_budget, step_call ? &*step_call : nullptr, note.get());
+        result = run_dispatch();
     } catch (const std::exception& error) {
         threw = true;
         report_error(error.what());
@@ -796,8 +809,7 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
         result = execution_failure("unknown exception", options_.dev_mode);
     }
 #else
-    result = run_chain(*command, *validated, context, active_middleware, admission.get(),
-                       check_output_budget, step_call ? &*step_call : nullptr, note.get());
+    result = run_dispatch();
 #endif
     // An approval hook's refusal on the last pass through the approval step (approval.cpp) fails
     // the call as a thrown middleware error does: to `on_error`, as COMMAND_EXECUTION_ERROR, and

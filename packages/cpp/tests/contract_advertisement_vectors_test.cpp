@@ -437,9 +437,7 @@ TEST_CASE("contract advertisement: approval and journal middleware are told apar
         CHECK((*journal_only)->has_journal_middleware());
         CHECK_FALSE((*journal_only)->has_approval_middleware());
         const auto journal_profiles = profiles_of(**journal_only);
-        // Advertised once C++ lists the profile (`single.journal-secret` is partial until #3233).
-        CHECK(journal_profiles.contains("journal") ==
-              afd::supported_profile_version("journal").has_value());
+        CHECK(journal_profiles.contains("journal"));
         CHECK_FALSE(journal_profiles.contains("approvals"));
     }
 
