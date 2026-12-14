@@ -263,6 +263,9 @@ function AddForm({
 					label="Priority"
 					value="medium"
 					data-agent-filled={state.draft.filledIds.includes('priority') ? '' : undefined}
+					aria-describedby={
+						state.draft.filledIds.includes('priority') ? 'draft-filled-hint' : undefined
+					}
 				>
 					<violet-option value="low">Low</violet-option>
 					<violet-option value="medium">Medium</violet-option>

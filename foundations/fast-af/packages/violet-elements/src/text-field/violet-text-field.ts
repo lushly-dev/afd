@@ -10,6 +10,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { syncHostDescribedBy } from "../shared/described-by";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletTextFieldType =
@@ -576,11 +577,8 @@ export class VioletTextField extends FASTElement {
   }
 
   /**
-   * IDREFs in a host `aria-describedby` cannot cross the shadow boundary, so the ids are
-   * resolved in the host's root node and assigned to the input through element reflection
-   * (`ariaDescribedByElements`), together with the active error or supporting text. Without
-   * element reflection only the internal caption is linked, by an IDREF inside the shadow root;
-   * light-DOM targets cannot be referenced in that case.
+   * Describes the input by the host's `aria-describedby` targets and the active error or
+   * supporting text; `syncHostDescribedBy` says how.
    */
   #syncDescribedBy(): void {
     const control = this.shadowRoot?.querySelector("input") as HTMLInputElement | null;
@@ -589,38 +587,11 @@ export class VioletTextField extends FASTElement {
       return;
     }
 
-    const targets: Element[] = [];
-    const root = this.getRootNode() as Document | ShadowRoot;
-    const hostIds = (this.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
-
-    for (const id of hostIds) {
-      const target = root.getElementById?.(id) ?? null;
-      if (target && !targets.includes(target)) {
-        targets.push(target);
-      }
-    }
-
     const error = this.displayErrorText
       ? (this.shadowRoot?.getElementById(this.errorId) ?? null)
       : null;
     const supporting = !error ? (this.shadowRoot?.getElementById(this.supportingId) ?? null) : null;
-    const caption = error ?? supporting;
-    if (caption) {
-      targets.push(caption);
-    }
-
-    const hasElementReflection: boolean = "ariaDescribedByElements" in control;
-    if (hasElementReflection) {
-      control.removeAttribute("aria-describedby");
-      control.ariaDescribedByElements = targets.length ? targets : null;
-      return;
-    }
-
-    if (caption) {
-      control.setAttribute("aria-describedby", caption.id);
-    } else {
-      control.removeAttribute("aria-describedby");
-    }
+    syncHostDescribedBy(this, control, error ?? supporting);
   }
 
   #syncFormState(): void {

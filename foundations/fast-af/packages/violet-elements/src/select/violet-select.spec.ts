@@ -94,6 +94,79 @@ describe("violet-select", () => {
     expect(select.selectedLabel).toBe("Direct");
   });
 
+  // #5084: a host aria-describedby was dropped; only the select's own caption reached the trigger.
+  it("describes its trigger by the host's aria-describedby targets and its own caption", async () => {
+    const select = await renderSelect();
+    const hostHint = document.createElement("p");
+    hostHint.id = "propagation-host-hint";
+    hostHint.textContent = "Filled by an agent.";
+    document.body.prepend(hostHint);
+    select.setAttribute("aria-describedby", "propagation-host-hint");
+    await nextFrame();
+    await nextFrame();
+
+    const trigger = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const supporting = select.shadowRoot?.querySelector(
+      '[part~="supporting-text"]',
+    ) as HTMLElement | null;
+    expect(supporting?.textContent?.trim()).toBe("Choose a default path.");
+    expect(Array.from(trigger.ariaDescribedByElements ?? [])).toEqual([hostHint, supporting]);
+
+    select.errorText = "Pick a propagation path.";
+    select.invalid = true;
+    await nextFrame();
+    await nextFrame();
+
+    const error = select.shadowRoot?.querySelector('[part~="error-message"]') as HTMLElement | null;
+    expect(error?.textContent?.trim()).toBe("Pick a propagation path.");
+    expect(Array.from(trigger.ariaDescribedByElements ?? [])).toEqual([hostHint, error]);
+
+    select.invalid = false;
+    await nextFrame();
+    await nextFrame();
+
+    const restored = select.shadowRoot?.querySelector('[part~="supporting-text"]');
+    expect(Array.from(trigger.ariaDescribedByElements ?? [])).toEqual([hostHint, restored]);
+
+    // Clearing the supporting text leaves only the host hint.
+    select.supportingText = "";
+    await nextFrame();
+    await nextFrame();
+
+    expect(select.shadowRoot?.querySelector('[part~="supporting-text"]')).toBeNull();
+    expect(Array.from(trigger.ariaDescribedByElements ?? [])).toEqual([hostHint]);
+
+    select.removeAttribute("aria-describedby");
+    await nextFrame();
+    await nextFrame();
+
+    expect(trigger.ariaDescribedByElements ?? []).toEqual([]);
+  });
+
+  it("links supporting text added after connection to its trigger", async () => {
+    const hostHint = document.createElement("p");
+    hostHint.id = "late-host-hint";
+    document.body.append(hostHint);
+    const select = document.createElement("violet-select") as VioletSelect;
+    select.label = "Propagation";
+    select.setAttribute("aria-describedby", "late-host-hint");
+    select.append(createOption("Direct", "direct"));
+    document.body.append(select);
+    await nextFrame();
+    await nextFrame();
+
+    const trigger = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    expect(Array.from(trigger.ariaDescribedByElements ?? [])).toEqual([hostHint]);
+
+    select.supportingText = "Choose a default path.";
+    await nextFrame();
+    await nextFrame();
+
+    const supporting = select.shadowRoot?.querySelector('[part~="supporting-text"]');
+    expect(supporting).not.toBeNull();
+    expect(Array.from(trigger.ariaDescribedByElements ?? [])).toEqual([hostHint, supporting]);
+  });
+
   // #712: a position: fixed panel is placed against a containing ancestor (contain, transform),
   // not the viewport, so the list opened away from its trigger inside one.
   it("opens its list beside the trigger inside a contained, transformed ancestor", async () => {

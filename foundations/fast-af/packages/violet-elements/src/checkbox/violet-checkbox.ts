@@ -9,6 +9,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { syncHostDescribedBy } from "../shared/described-by";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 const styles = css`
@@ -639,10 +640,8 @@ export class VioletCheckbox extends FASTElement {
   }
 
   /**
-   * Describes the input by the host's `aria-describedby` targets and the active error or slotted
-   * supporting text. Host IDREFs cannot cross the shadow boundary, so they are resolved in the
-   * host's root node and assigned through element reflection (`ariaDescribedByElements`). Without
-   * element reflection only the internal caption is linked, by an IDREF inside the shadow root.
+   * Describes the input by the host's `aria-describedby` targets and the active error or
+   * supporting text; `syncHostDescribedBy` says how.
    */
   #syncDescribedBy(): void {
     const control = this.shadowRoot?.querySelector(
@@ -652,15 +651,6 @@ export class VioletCheckbox extends FASTElement {
       return;
     }
 
-    const targets: Element[] = [];
-    const root = this.getRootNode() as Document | ShadowRoot;
-    for (const id of (this.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)) {
-      const target = root.getElementById?.(id) ?? null;
-      if (target && !targets.includes(target)) {
-        targets.push(target);
-      }
-    }
-
     const error = this.displayErrorText
       ? (this.shadowRoot?.getElementById("error-message") ?? null)
       : null;
@@ -668,23 +658,7 @@ export class VioletCheckbox extends FASTElement {
       !error && this.hasSupporting
         ? (this.shadowRoot?.getElementById("supporting-text") ?? null)
         : null;
-    const caption = error ?? supporting;
-    if (caption) {
-      targets.push(caption);
-    }
-
-    const hasElementReflection: boolean = "ariaDescribedByElements" in control;
-    if (hasElementReflection) {
-      control.removeAttribute("aria-describedby");
-      control.ariaDescribedByElements = targets.length ? targets : null;
-      return;
-    }
-
-    if (caption) {
-      control.setAttribute("aria-describedby", caption.id);
-    } else {
-      control.removeAttribute("aria-describedby");
-    }
+    syncHostDescribedBy(this, control, error ?? supporting);
   }
 
   #syncFormState(): void {

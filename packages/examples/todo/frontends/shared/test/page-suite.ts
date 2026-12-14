@@ -301,6 +301,18 @@ export function describePage(name: string, distUrl: URL): void {
 			await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
 			await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
 			expect(await titleEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+			expect(await priorityEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+			// The select forwards the host hint to its inner trigger (#5084).
+			await expect
+				.poll(() =>
+					priorityEl.evaluate((el) =>
+						Array.from(
+							el.shadowRoot?.querySelector<HTMLButtonElement>('.trigger')
+								?.ariaDescribedByElements ?? []
+						).map((target) => target.id)
+					)
+				)
+				.toContain('draft-filled-hint');
 			await expect
 				.poll(() => page.locator('.draft-status[role="status"]').textContent())
 				.toContain('Copilot filled the form');
@@ -314,6 +326,7 @@ export function describePage(name: string, distUrl: URL): void {
 			await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
 			await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
 			await expect.poll(() => titleEl.getAttribute('aria-describedby')).toBeNull();
+			await expect.poll(() => priorityEl.getAttribute('aria-describedby')).toBeNull();
 
 			// Draft again, then the person edits the title: its mark clears while priority stays marked,
 			// and Take back reverts only priority while keeping the person's edit.

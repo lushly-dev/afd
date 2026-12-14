@@ -193,6 +193,7 @@ const template = html<TodoApp>`
 					label="Priority"
 					value="medium"
 					?data-agent-filled="${(x) => x.state.draft.filledIds.includes('priority')}"
+					aria-describedby="${(x) => (x.state.draft.filledIds.includes('priority') ? 'draft-filled-hint' : null)}"
 				>
 					<violet-option value="low">Low</violet-option>
 					<violet-option value="medium">Medium</violet-option>
