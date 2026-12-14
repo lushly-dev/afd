@@ -344,6 +344,93 @@ def test_r2_entry_validation_failures():
         )
 
 
+_GOOD_ICON = {"src": "https://example.com/a.png"}
+_EMPTY_SRC = "icons[0].src must be a non-empty string (a URI)"
+_EMPTY_LAST_MODIFIED = "annotations.lastModified must be a non-empty string (an ISO 8601 timestamp)"
+# The cases C++ (validate_icons, validate_annotations) refuses, which the MCP SDK's models
+# accept (#5123). The check reads the validated model, so coerced and aliased forms count too.
+_EMPTY_METADATA_CASES = [
+    pytest.param({"icons": ({"src": ""},)}, _EMPTY_SRC, id="icons-tuple"),
+    pytest.param({"icons": [{"src": b""}]}, _EMPTY_SRC, id="src-bytes"),
+    pytest.param(
+        {"annotations": {"lastModified": b""}}, _EMPTY_LAST_MODIFIED, id="last-modified-bytes"
+    ),
+    ({"icons": [{"src": ""}]}, _EMPTY_SRC),
+    ({"icons": [_GOOD_ICON, {"src": "", "theme": "dark"}]}, _EMPTY_SRC.replace("[0]", "[1]")),
+    ({"annotations": {"lastModified": ""}}, _EMPTY_LAST_MODIFIED),
+    ({"annotations": {"last_modified": ""}}, _EMPTY_LAST_MODIFIED),
+]
+_VALID_METADATA_CONTROLS = [
+    {"icons": [_GOOD_ICON]},
+    {"icons": [{"src": "data:image/png;base64,AA=="}]},
+    {"annotations": {"lastModified": "2026-12-14T00:00:00Z"}},
+    # The SDK resolves the wire alias first, so the valid timestamp is what is served.
+    pytest.param(
+        {"annotations": {"lastModified": "2026-12-14T00:00:00Z", "last_modified": ""}},
+        id="alias-wins",
+    ),
+    {"icons": [_GOOD_ICON], "annotations": {"lastModified": "2026-12-14T00:00:00Z"}},
+]
+
+
+class _TemplatesOnly:
+    def __init__(self, templates: list[ResourceTemplate]) -> None:
+        self.templates = templates
+
+    def list(self) -> Sequence[ResourceEntry]:
+        return []
+
+
+@pytest.mark.parametrize(("fields", "reason"), _EMPTY_METADATA_CASES)
+def test_empty_icon_src_and_last_modified_name_the_uri_and_template(
+    fields: dict[str, Any], reason: str
+) -> None:
+    entry = ResourceEntry(uri="app://x", name="x", **fields)
+    with pytest.raises(ValueError) as entry_error:
+        create_server("bad", resources=[entry])
+    assert str(entry_error.value) == f'resource "app://x": invalid MCP resource fields: {reason}'
+
+    template = ResourceTemplate(uri_template="notes://image/{id}", name="image", **fields)
+    with pytest.raises(ValueError) as template_error:
+        create_server("bad", resources=_TemplatesOnly([template]))
+    assert str(template_error.value) == (
+        f'resource template "notes://image/{{id}}": invalid MCP resource template fields: {reason}'
+    )
+
+
+def test_empty_icon_src_and_last_modified_refused_as_sdk_models() -> None:
+    import mcp_types as types
+
+    with pytest.raises(ValueError, match=r"icons\[0\]\.src must be a non-empty string"):
+        create_server(
+            "bad", resources=[ResourceEntry(uri="app://x", name="x", icons=[types.Icon(src="")])]
+        )
+    with pytest.raises(ValueError, match="annotations.lastModified must be a non-empty"):
+        create_server(
+            "bad",
+            resources=_TemplatesOnly(
+                [
+                    ResourceTemplate(
+                        uri_template="notes://image/{id}",
+                        name="image",
+                        annotations=types.Annotations(last_modified=""),  # type: ignore[arg-type]
+                    )
+                ]
+            ),
+        )
+
+
+@pytest.mark.parametrize("fields", _VALID_METADATA_CONTROLS)
+def test_non_empty_icon_src_and_last_modified_are_accepted(fields: dict[str, Any]) -> None:
+    create_server("ok", resources=[ResourceEntry(uri="app://x", name="x", **fields)])
+    create_server(
+        "ok",
+        resources=_TemplatesOnly(
+            [ResourceTemplate(uri_template="notes://image/{id}", name="image", **fields)]
+        ),
+    )
+
+
 async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts():
     class _DynamicProvider:
         def __init__(self) -> None:
