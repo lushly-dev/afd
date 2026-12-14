@@ -5,8 +5,8 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use afd::{
@@ -48,6 +48,8 @@ struct Gate {
     calls: AtomicUsize,
     armed: AtomicBool,
     reached: Notify,
+    /// When the pausing call arrived, for tests that compare it with a deadline.
+    reached_at: Mutex<Option<Instant>>,
     release: Notify,
     released: AtomicBool,
 }
@@ -59,6 +61,7 @@ impl Gate {
             calls: AtomicUsize::new(0),
             armed: AtomicBool::new(false),
             reached: Notify::new(),
+            reached_at: Mutex::new(None),
             release: Notify::new(),
             released: AtomicBool::new(false),
         })
@@ -66,6 +69,7 @@ impl Gate {
 
     fn arm(&self) {
         self.calls.store(0, Ordering::SeqCst);
+        *self.reached_at.lock().unwrap() = None;
         self.released.store(false, Ordering::SeqCst);
         self.armed.store(true, Ordering::SeqCst);
     }
@@ -77,7 +81,9 @@ impl Gate {
 
     async fn wait_reached(&self) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.calls.load(Ordering::SeqCst) < self.pause_on_call {
+        // `reached_at` is stamped by the pausing call itself, after `calls`
+        // counts it, so waiting on it also lets a caller read it at once.
+        while self.reached_at.lock().unwrap().is_none() {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for provider call {}",
@@ -143,6 +149,7 @@ impl Provider for GatedProvider {
         if self.gate.armed.load(Ordering::SeqCst) {
             let n = self.gate.calls.fetch_add(1, Ordering::SeqCst) + 1;
             if n == self.gate.pause_on_call {
+                *self.gate.reached_at.lock().unwrap() = Some(Instant::now());
                 self.gate.reached.notify_waiters();
                 while !self.gate.released.load(Ordering::SeqCst) {
                     self.gate.release.notified().await;
@@ -1180,8 +1187,31 @@ async fn e_t6_after_restart_task_is_unknown_and_status_reports_work() {
 
 /// Multi-account (`account: null`) lead-time `finished: false` counts accumulate
 /// completed accounts' headers and bodies alongside the active account.
+///
+/// The lead-time completion fires on the wall clock, a fixed wait after the
+/// task is created, and a later task cannot join a running pass, so the test
+/// cannot hold that deadline until the pass reaches its gate. An attempt in
+/// which the gate was reached inside the wait proves the claim; one in which
+/// it was not (a loaded machine) proves nothing, so it runs again with a
+/// longer wait (#4954).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_account_lead_time_counts_accumulate_across_accounts() {
+    let mut slow = Vec::new();
+    for wait in [2, 4, 8].map(Duration::from_secs) {
+        match lead_time_counts_attempt(wait).await {
+            Ok(()) => return,
+            Err(why) => slow.push(why),
+        }
+    }
+    panic!(
+        "the pass never reached its gate inside the lead wait:\n{}",
+        slow.join("\n")
+    );
+}
+
+/// One attempt with a lead wait (`task_run - task_lead`) of `wait`: `Err`
+/// when the gate was not reached inside it, so the counts prove nothing.
+async fn lead_time_counts_attempt(wait: Duration) -> Result<(), String> {
     let imap = Server::start(true, true);
     {
         let mut world = imap.world();
@@ -1200,7 +1230,7 @@ async fn multi_account_lead_time_counts_accumulate_across_accounts() {
         Duration::from_secs(3600),
         Limits {
             call: Duration::from_secs(60),
-            task_run: Duration::from_secs(4),
+            task_run: wait + Duration::from_secs(2),
             task_lead: Duration::from_secs(2),
             ..Limits::default()
         },
@@ -1230,6 +1260,9 @@ async fn multi_account_lead_time_counts_accumulate_across_accounts() {
         world.add("INBOX", message(3, "Three", None, "three"), &[]);
     }
     gate.arm();
+    // The server's deadline is taken after this, so it is no earlier than
+    // `asked + wait`.
+    let asked = Instant::now();
     let (status, created) = call_tool(&app, &token, "mail-sync", json!({}), true).await;
     assert_eq!(status, 200, "{created}");
     let task_id = created["result"]["taskId"].as_str().unwrap().to_string();
@@ -1245,6 +1278,17 @@ async fn multi_account_lead_time_counts_accumulate_across_accounts() {
     .await;
     let sc = &early["result"]["structuredContent"];
     assert_eq!(sc["data"]["finished"], json!(false), "{early}");
+    // Account 2's first header is counted before its second fetch (call 4)
+    // starts, so the counts hold it only when call 4 came before the deadline.
+    let reached = gate.reached_at.lock().unwrap().expect("gate reached");
+    if reached.duration_since(asked) >= wait {
+        gate.release();
+        worker.stop().await;
+        return Err(format!(
+            "wait {wait:?}: gate reached after {:?}",
+            reached.duration_since(asked)
+        ));
+    }
     // Account 1 fetched 2 headers and account 2 fetched 1 header before pausing
     // at call 4, so cumulative headers must be at least 3 (not just account 2's 1).
     let (_, st) = call_tool(&app, &token, "mail-status", json!({}), false).await;
@@ -1256,4 +1300,5 @@ async fn multi_account_lead_time_counts_accumulate_across_accounts() {
 
     gate.release();
     worker.stop().await;
+    Ok(())
 }
