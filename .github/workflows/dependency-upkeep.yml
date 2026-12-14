@@ -1,0 +1,104 @@
+name: Dependency upkeep (reusable)
+
+# The Dependabot policy (#5111), run by two thin callers:
+#   - dependabot-auto-merge.yml (`task: auto-merge`, on each Dependabot pull request event):
+#     a routine update (scripts/dependency-upkeep.mjs says what that is) gets auto-merge, which
+#     only enters the merge queue once `ci-ok` passes; anything else has auto-merge turned off.
+#   - dependency-upkeep-weekly.yml (`task: weekly`, Wednesdays): `@dependabot recreate` once per
+#     conflicted head, superseded pull requests closed with a link, and one report issue.
+#
+# No step checks out or runs a pull request's code: the checkout is this repository at the
+# caller's commit, which for `pull_request_target` is the base branch, sparse to the one script,
+# with no credential persisted. The token's write scopes are the job's own, as narrow as each
+# task needs, and the workflow never forces, bypasses or waives a check or the queue.
+on:
+  workflow_call:
+    inputs:
+      task:
+        description: auto-merge or weekly
+        type: string
+        required: true
+      pull-request:
+        description: The pull request number (auto-merge only)
+        type: number
+        default: 0
+      head-sha:
+        description: The head the event named (auto-merge only)
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    name: Auto-merge routine Dependabot update
+    if: inputs.task == 'auto-merge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/dependency-upkeep.mjs
+          sparse-checkout-cone-mode: false
+      - name: Decide
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pull-request }}
+          HEAD_SHA: ${{ inputs.head-sha }}
+        run: node scripts/dependency-upkeep.mjs auto-merge
+      # --match-head-commit refuses if the head moved after the decision was read.
+      - name: Enable auto-merge (enters the merge queue once required checks pass)
+        if: steps.decide.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull-request }}
+          HEAD: ${{ steps.decide.outputs.head-sha }}
+        run: gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --match-head-commit "$HEAD"
+      # Also when a step above failed: auto-merge armed for an earlier head must not outlive a
+      # decision that could not be made for this one. It reads the state itself, since a failed
+      # Decide step leaves no outputs.
+      - name: Disable auto-merge unless this head was found routine
+        if: failure() || steps.decide.outputs.eligible != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull-request }}
+        run: |
+          armed=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$armed" = true ]; then
+            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto
+          fi
+
+  weekly:
+    name: Weekly dependency upkeep
+    if: inputs.task == 'weekly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: dependency-upkeep-weekly
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/dependency-upkeep.mjs
+          sparse-checkout-cone-mode: false
+      - name: Recreate, close superseded, report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/dependency-upkeep.mjs weekly

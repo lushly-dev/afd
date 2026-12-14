@@ -22,6 +22,7 @@ on:
       - CI
       - CodeQL TRAP cache prune
       - Conformance
+      - Dependency upkeep
       - FAST-AF
       - Health
       - Health dashboard
