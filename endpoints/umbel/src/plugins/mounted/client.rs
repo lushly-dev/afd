@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -111,8 +112,9 @@ pub(crate) struct MountSpec {
 }
 
 /// The runtime rmcp runs on. Dropping the last handle stops it without waiting, so a host can be
-/// dropped from inside an async context; the connections' tasks are dropped with it, which kills
-/// the stdio children (`kill_on_drop`).
+/// dropped from inside an async context; `Mount` drops `state` (whose `Conn::drop` synchronously
+/// terminates and reaps any live stdio child) before releasing its `Arc<MountRuntime>`, and
+/// `ChildTransport::drop` kills the child if a service task ends on its own (#5134).
 pub(crate) struct MountRuntime {
     runtime: Option<Runtime>,
 }
@@ -157,10 +159,68 @@ impl Drop for MountRuntime {
     }
 }
 
+/// How long synchronous teardown waits for a killed stdio child to be reaped before returning.
+/// `start_kill` (`SIGKILL` / `TerminateProcess`) has already been issued, so a normal child
+/// finishes in milliseconds; the cap keeps `Drop` bounded if the OS delays reaping (#5134).
+const KILL_REAP_WAIT: Duration = Duration::from_millis(500);
+
+fn reap_killed_child(child: &mut Child, max_wait: Duration) {
+    let deadline = Instant::now() + max_wait;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+/// Kill `child` if it has not already exited and wait up to `max_wait` for the OS to reap it.
+/// Uses `block_in_place` when running on a multi-thread Tokio worker so a slow OS reap never
+/// stalls the two-worker `umbel-mount` runtime, while staying safe on `current_thread` runtimes
+/// and plain OS threads.
+fn kill_and_reap(child: &mut Child, max_wait: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let _ = child.start_kill();
+    if max_wait.is_zero() {
+        return;
+    }
+    let on_multi_thread_worker = tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_multi_thread_worker {
+        tokio::task::block_in_place(|| reap_killed_child(child, max_wait));
+    } else {
+        reap_killed_child(child, max_wait);
+    }
+}
+
+/// Synchronously kill and reap the stdio child in `slot` while holding the slot lock so a
+/// concurrent `Conn::drop` and `ChildTransport::drop` serialize on reaping rather than returning
+/// while the child is still exiting (#5134).
+pub(super) fn terminate_child(slot: &Arc<Mutex<Option<Child>>>) {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(mut child) = guard.take() {
+        kill_and_reap(&mut child, KILL_REAP_WAIT);
+    }
+}
+
 /// One live connection.
 struct Conn {
     service: RunningService<RoleClient, InitializeRequestParams>,
     limit: Arc<Limit>,
+    child: Option<Arc<Mutex<Option<Child>>>>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            terminate_child(&child);
+        }
+        self.service.cancellation_token().cancel();
+    }
 }
 
 struct State {
@@ -171,8 +231,9 @@ struct State {
 /// One mounted instance: its connection, shared by concurrent calls.
 pub(crate) struct Mount {
     spec: MountSpec,
-    runtime: Arc<MountRuntime>,
+    // Drop `state` (synchronously terminating any live stdio child) before shutting down `runtime`.
     state: tokio::sync::Mutex<State>,
+    runtime: Arc<MountRuntime>,
 }
 
 /// How the handshake went wrong.
@@ -322,7 +383,8 @@ impl Mount {
         {
             return Ok(Arc::clone(conn));
         }
-        state.conn = None;
+        let stale = state.conn.take();
+        drop(stale);
         let now = Instant::now();
         while state
             .respawns
@@ -353,14 +415,19 @@ impl Mount {
 
     /// Drop `conn` if it is still the current connection: its stream is poisoned or gone.
     async fn discard(&self, conn: &Arc<Conn>) {
-        let mut state = self.state.lock().await;
-        if state
-            .conn
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, conn))
-        {
-            state.conn = None;
-        }
+        let removed = {
+            let mut state = self.state.lock().await;
+            if state
+                .conn
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, conn))
+            {
+                state.conn.take()
+            } else {
+                None
+            }
+        };
+        drop(removed);
     }
 }
 
@@ -398,13 +465,20 @@ async fn open(spec: &MountSpec) -> Result<(Conn, Vec<Value>), String> {
                 ));
             }
         };
-        drop(watch);
         let tools = tools
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("cannot read the server's tools: {error}"))?;
-        Ok((Conn { service, limit }, tools))
+        let child = watch.map(ChildWatch::into_child);
+        Ok((
+            Conn {
+                service,
+                limit,
+                child,
+            },
+            tools,
+        ))
     })
     .await
     .unwrap_or_else(|_| {
@@ -562,11 +636,14 @@ impl StderrTail {
     }
 }
 
-/// Startup handle held beside `ChildTransport` until `open` finishes. Dropping it on success
-/// leaves `ChildTransport` as the sole owner of the child and lets the stderr task stop buffering
-/// `StderrTail`.
+/// Startup handle held beside `ChildTransport` until `open` finishes. On success `into_child`
+/// disarms this watch, transfers the child handle to [`Conn`], and drops `stderr_tail` so the
+/// stderr task stops buffering startup diagnostics. If dropped armed (for example when `open`
+/// times out during `tools/list` or rejects a legacy server), it synchronously terminates the
+/// child even if `ChildTransport` still lives inside a background rmcp task (#5134).
 struct ChildWatch {
     child: Arc<Mutex<Option<Child>>>,
+    kill_on_transport_drop: Arc<AtomicBool>,
     stderr_tail: Arc<Mutex<StderrTail>>,
     stderr_done: tokio::sync::watch::Receiver<bool>,
     stdout_end: StdoutEndSlot,
@@ -575,6 +652,13 @@ struct ChildWatch {
 }
 
 impl ChildWatch {
+    /// Disarm the startup watch, arm `ChildTransport::drop` for post-startup service endings, and
+    /// transfer the shared child handle to [`Conn`].
+    fn into_child(mut self) -> Arc<Mutex<Option<Child>>> {
+        self.kill_on_transport_drop.store(true, Ordering::SeqCst);
+        std::mem::replace(&mut self.child, Arc::new(Mutex::new(None)))
+    }
+
     /// `cap`, or less when the connect deadline comes first.
     fn within_deadline(&self, cap: Duration) -> Duration {
         cap.min(
@@ -584,30 +668,37 @@ impl ChildWatch {
         )
     }
 
-    async fn diagnose(mut self, wait_for_exit: bool) -> Option<String> {
+    async fn diagnose(self, wait_for_exit: bool) -> Option<String> {
         let child = self
             .child
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         let status = match child {
-            Some(mut child) => match child.try_wait() {
-                Ok(Some(status)) => Some(status),
-                Ok(None) if wait_for_exit => {
-                    match tokio::time::timeout(self.within_deadline(EXIT_WAIT), child.wait()).await
-                    {
-                        Ok(Ok(status)) => Some(status),
-                        _ => None,
+            Some(mut child) => {
+                let status = match child.try_wait() {
+                    Ok(Some(status)) => Some(status),
+                    Ok(None) if wait_for_exit => {
+                        match tokio::time::timeout(self.within_deadline(EXIT_WAIT), child.wait())
+                            .await
+                        {
+                            Ok(Ok(status)) => Some(status),
+                            _ => None,
+                        }
                     }
+                    _ => None,
+                };
+                if status.is_none() {
+                    kill_and_reap(&mut child, self.within_deadline(KILL_REAP_WAIT));
                 }
-                _ => None,
-            },
+                status
+            }
             None => None,
         };
-        // `child` is dropped here: if it had not exited, `kill_on_drop(true)` kills it now.
         if wait_for_exit || status.is_some() {
             let wait = self.within_deadline(STDERR_DRAIN_WAIT);
-            let _ = tokio::time::timeout(wait, self.stderr_done.wait_for(|done| *done)).await;
+            let mut stderr_done = self.stderr_done.clone();
+            let _ = tokio::time::timeout(wait, stderr_done.wait_for(|done| *done)).await;
         }
         let stdout_end = self
             .stdout_end
@@ -620,6 +711,12 @@ impl ChildWatch {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .format();
         format_child_diagnostics(status, stdout_end.as_ref(), stderr.as_deref())
+    }
+}
+
+impl Drop for ChildWatch {
+    fn drop(&mut self) {
+        terminate_child(&self.child);
     }
 }
 
@@ -779,9 +876,11 @@ async fn spawn(
         let _ = stderr_done_tx.send(true);
     });
     let shared_child = Arc::new(Mutex::new(Some(child)));
+    let kill_on_transport_drop = Arc::new(AtomicBool::new(false));
     let stdout_end: StdoutEndSlot = Arc::new(Mutex::new(None));
     let transport = ChildTransport::new(
         Arc::clone(&shared_child),
+        Arc::clone(&kill_on_transport_drop),
         stdout,
         stdin,
         Arc::clone(limit),
@@ -789,6 +888,7 @@ async fn spawn(
     );
     let watch = ChildWatch {
         child: shared_child,
+        kill_on_transport_drop,
         stderr_tail: tail,
         stderr_done: stderr_done_rx,
         stdout_end,
@@ -826,13 +926,241 @@ fn http_transport(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use super::super::transport::StdoutEnd;
+    use super::super::transport::{ChildTransport, Limit, StdoutEnd};
     use super::{
-        ChildWatch, STDERR_TAIL_BYTES, StderrTail, append_diagnostics, format_child_diagnostics,
+        ChildWatch, Conn, Handshake, STDERR_TAIL_BYTES, StderrTail, append_diagnostics,
+        client_info, format_child_diagnostics,
     };
+
+    fn spawn_sleeping_child_with_pipes(piped_stdio: bool) -> tokio::process::Child {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new("ping");
+            cmd.args(["-n", "30", "127.0.0.1"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        };
+        // `kill_on_drop(false)` so the tests prove explicit `start_kill` and reaping rather than
+        // relying on `tokio::process::Child::drop`.
+        if piped_stdio {
+            cmd.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+        } else {
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null());
+        }
+        cmd.stderr(std::process::Stdio::null())
+            .kill_on_drop(false)
+            .spawn()
+            .expect("spawn sleeping child")
+    }
+
+    #[cfg(windows)]
+    fn child_alive(pid: u32) -> bool {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .is_ok_and(|output| {
+                String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+            })
+    }
+
+    #[cfg(not(windows))]
+    fn child_alive(pid: u32) -> bool {
+        // Require empty `ps` output (not merely non-zombie) so an unreaped zombie fails the test.
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    }
+
+    /// Dropping an armed [`ChildWatch`] (e.g. when `open` times out during `tools/list` after
+    /// `ChildTransport` was moved into a background rmcp task) synchronously kills and reaps the
+    /// child even while another `Arc` to the shared child slot is still held (#5134).
+    #[tokio::test]
+    async fn armed_child_watch_drop_kills_child_held_by_transport_arc() {
+        let child = spawn_sleeping_child_with_pipes(false);
+        let pid = child.id().expect("child pid");
+        let shared = Arc::new(Mutex::new(Some(child)));
+        let transport_hold = Arc::clone(&shared);
+        let (_done_tx, stderr_done) = tokio::sync::watch::channel(false);
+        let watch = ChildWatch {
+            child: shared,
+            kill_on_transport_drop: Arc::new(AtomicBool::new(false)),
+            stderr_tail: Arc::new(Mutex::new(StderrTail::default())),
+            stderr_done,
+            stdout_end: Arc::new(Mutex::new(None)),
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+
+        drop(watch);
+
+        // Clean up the child on drop if the assertion fails (e.g. against unpatched base).
+        let remaining = transport_hold.lock().unwrap().take();
+        if let Some(mut still_held) = remaining {
+            let _ = still_held.start_kill();
+            let _ = still_held.try_wait();
+            panic!(
+                "armed ChildWatch::drop left child pid {pid} still held by transport Arc instead of terminating it synchronously"
+            );
+        }
+        assert!(
+            !child_alive(pid),
+            "armed ChildWatch::drop must kill and reap pid {pid} synchronously"
+        );
+    }
+
+    /// Dropping [`Conn`] cancels the rmcp client service and synchronously kills and reaps the
+    /// stdio child even while `ChildTransport` still holds a clone of the shared child slot
+    /// (#5134).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conn_drop_cancels_service_and_synchronously_kills_child_held_by_transport_arc() {
+        use rmcp::ClientLifecycleMode;
+        use rmcp::ClientServiceExt;
+        use rmcp::model::ProtocolVersion;
+        use rmcp::transport::async_rw::AsyncRwTransport;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, mut server_write) = tokio::io::split(server_io);
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            if let Ok(Some(line)) = lines.next_line().await {
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let id = &req["id"];
+                let reply = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "resultType": "complete",
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "ttlMs": 0,
+                        "cacheScope": "public",
+                        "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "test", "version": "1"}}
+                    }
+                });
+                let _ = server_write
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await;
+                let _ = server_write.flush().await;
+            }
+            // Keep server end open until client disconnects.
+            while let Ok(Some(_)) = lines.next_line().await {}
+        });
+
+        let transport = AsyncRwTransport::new_client(client_read, client_write);
+        let service = client_info(Handshake::Discover)
+            .serve_with_lifecycle(
+                transport,
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            )
+            .await
+            .expect("in-memory discover handshake");
+
+        let child = spawn_sleeping_child_with_pipes(false);
+        let pid = child.id().expect("child pid");
+        let shared = Arc::new(Mutex::new(Some(child)));
+        let transport_hold = Arc::clone(&shared);
+        let conn = Conn {
+            service,
+            limit: Limit::new(1024),
+            child: Some(shared),
+        };
+
+        drop(conn);
+
+        let remaining = transport_hold.lock().unwrap().take();
+        if let Some(mut still_held) = remaining {
+            let _ = still_held.start_kill();
+            let _ = still_held.try_wait();
+            panic!(
+                "Conn::drop left child pid {pid} still held by transport Arc instead of terminating it synchronously"
+            );
+        }
+        assert!(
+            !child_alive(pid),
+            "Conn::drop must kill and reap pid {pid} synchronously"
+        );
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .expect("Conn::drop must cancel the rmcp service so the peer observes EOF")
+            .expect("server task completed cleanly");
+    }
+
+    /// Dropping [`ChildTransport`] after startup (`kill_on_transport_drop == true`) synchronously
+    /// kills and reaps the child even while [`Conn`] still holds an `Arc` to the child slot;
+    /// during startup (`false`) it leaves the child in the slot so `ChildWatch::diagnose` can
+    /// read its exit status (#5134).
+    #[tokio::test]
+    async fn child_transport_drop_kills_child_even_while_conn_holds_arc() {
+        // 1. Startup (`kill_on_transport_drop == false`): transport drop preserves the child slot.
+        let mut startup_child = spawn_sleeping_child_with_pipes(true);
+        let startup_pid = startup_child.id().expect("startup child pid");
+        let startup_stdin = startup_child.stdin.take().unwrap();
+        let startup_stdout = startup_child.stdout.take().unwrap();
+        let startup_shared = Arc::new(Mutex::new(Some(startup_child)));
+        let watch_hold = Arc::clone(&startup_shared);
+        let startup_transport = ChildTransport::new(
+            startup_shared,
+            Arc::new(AtomicBool::new(false)),
+            startup_stdout,
+            startup_stdin,
+            Limit::new(1024),
+            Arc::new(Mutex::new(None)),
+        );
+        drop(startup_transport);
+        let kept = watch_hold.lock().unwrap().is_some();
+        let still_alive = child_alive(startup_pid);
+        super::terminate_child(&watch_hold);
+        assert!(
+            kept && still_alive,
+            "startup ChildTransport::drop must leave child pid {startup_pid} in the slot for ChildWatch::diagnose"
+        );
+        assert!(
+            !child_alive(startup_pid),
+            "terminate_child must kill and reap startup child pid {startup_pid}"
+        );
+
+        // 2. Post-startup (`kill_on_transport_drop == true`): transport drop kills and reaps.
+        let mut child = spawn_sleeping_child_with_pipes(true);
+        let pid = child.id().expect("child pid");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let shared = Arc::new(Mutex::new(Some(child)));
+        let conn_hold = Arc::clone(&shared);
+        let transport = ChildTransport::new(
+            shared,
+            Arc::new(AtomicBool::new(true)),
+            stdout,
+            stdin,
+            Limit::new(1024),
+            Arc::new(Mutex::new(None)),
+        );
+
+        drop(transport);
+
+        assert!(
+            conn_hold.lock().unwrap().is_none(),
+            "ChildTransport::drop must take child pid {pid} even while Conn holds an Arc"
+        );
+        assert!(
+            !child_alive(pid),
+            "ChildTransport::drop must kill and reap pid {pid} synchronously"
+        );
+    }
 
     /// A dead child's last stderr lines are kept when the reader drains them slowly, as on a
     /// loaded Windows host (#2170): diagnosis waits up to two seconds for the reader's end, where
@@ -850,6 +1178,7 @@ mod tests {
         });
         let watch = ChildWatch {
             child: Arc::new(Mutex::new(None)),
+            kill_on_transport_drop: Arc::new(AtomicBool::new(false)),
             stderr_tail: tail,
             stderr_done,
             stdout_end: Arc::new(Mutex::new(None)),
@@ -868,6 +1197,7 @@ mod tests {
         let (_held, stderr_done) = tokio::sync::watch::channel(false);
         let watch = ChildWatch {
             child: Arc::new(Mutex::new(None)),
+            kill_on_transport_drop: Arc::new(AtomicBool::new(false)),
             stderr_tail: tail,
             stderr_done,
             stdout_end: Arc::new(Mutex::new(None)),

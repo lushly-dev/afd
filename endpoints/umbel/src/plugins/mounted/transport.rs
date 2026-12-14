@@ -165,17 +165,23 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedRead<R> {
     }
 }
 
-/// The child process and rmcp's line transport over its pipes. The child is owned by the
-/// transport (shared only during startup so a failed handshake can read its exit status before
-/// `kill_on_drop` runs), so it is killed when the service that holds the transport ends.
+/// The child process and rmcp's line transport over its pipes. The child slot is co-owned with
+/// `ChildWatch` during startup and `Conn` once connected: while `kill_on_transport_drop` is
+/// `false` (startup), `ChildTransport::drop` leaves the `Child` in the slot so
+/// `ChildWatch::diagnose` can read its exit status (and armed `ChildWatch::drop` kills it if
+/// startup is cancelled); once `open` succeeds and flips `kill_on_transport_drop` to `true`,
+/// `ChildTransport::drop` synchronously terminates and reaps the child via `terminate_child` if
+/// the service task ends on its own before `Conn::drop` runs (#5134).
 pub(crate) struct ChildTransport {
     transport: AsyncRwTransport<RoleClient, LimitedRead<ChildStdout>, ChildStdin>,
-    _child: Arc<std::sync::Mutex<Option<Child>>>,
+    child: Arc<std::sync::Mutex<Option<Child>>>,
+    kill_on_transport_drop: Arc<AtomicBool>,
 }
 
 impl ChildTransport {
     pub(crate) fn new(
         child: Arc<std::sync::Mutex<Option<Child>>>,
+        kill_on_transport_drop: Arc<AtomicBool>,
         stdout: ChildStdout,
         stdin: ChildStdin,
         limit: Arc<Limit>,
@@ -188,8 +194,18 @@ impl ChildTransport {
                 stdin,
             )
             .with_max_line_length(max),
-            _child: child,
+            child,
+            kill_on_transport_drop,
         }
+    }
+}
+
+impl Drop for ChildTransport {
+    fn drop(&mut self) {
+        if !self.kill_on_transport_drop.load(Ordering::SeqCst) {
+            return;
+        }
+        super::client::terminate_child(&self.child);
     }
 }
 
