@@ -19,7 +19,7 @@ use serde_json::Value;
 use umbel_store::collapse::{Collapsed, Refusal, stored_envelope};
 
 use super::retired::{self, LineRefusal};
-use super::{journal_files, journal_line, rewrite_lines, unknown, unplaceable};
+use super::{journal_files, journal_line, linked, rewrite_lines, unknown, unplaceable};
 use crate::events::{Cursor, Event};
 use crate::versions::EVENT_VERSION;
 use crate::workspace::{SpaceId, Workspace};
@@ -245,9 +245,26 @@ pub(super) fn stream(
     space: &SpaceId,
     write: bool,
 ) -> Result<Moved, CommandError> {
+    let space_dir = workspace.layout().space_state_dir(space);
+    match fs::symlink_metadata(&space_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(linked(&space_dir)),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Moved::default());
+        }
+        Err(error) => return Err(super::io(&space_dir, error)),
+    }
     let path = workspace.layout().events_file(space);
-    if !path.is_file() {
-        return Ok(Moved::default());
+    // `workspace backup` does not follow a link, so a stream read through one would be rewritten
+    // without a copy (#5159).
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(linked(&path)),
+        Ok(meta) if !meta.file_type().is_file() => return Ok(Moved::default()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Moved::default());
+        }
+        Err(error) => return Err(super::io(&path, error)),
     }
     let mut walk = JournalWalk::new(workspace, space)?;
     let mut held = None;

@@ -1324,6 +1324,158 @@ async fn a_linked_journal_folder_or_file_is_refused_and_nothing_changes() {
     }
 }
 
+/// A per-space folder (`state/spaces/<space>/`) or stream (`state/spaces/<space>/events.jsonl`)
+/// read through a symbolic link is refused before the backup with the same error as a linked
+/// journal (#5159): neither workspace nor target changes, while an ordinary stream migrates.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_space_folder_or_stream_is_refused_and_nothing_changes() {
+    // Capture the journal refusal's error shape so per-space links are held to the exact same code
+    // and suggestion.
+    let journal_refusal = {
+        let dir = copy_tree(&root().join("shapes/workspace"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("state/journal.jsonl");
+        let outside = elsewhere.path().join("journal.jsonl");
+        fs::rename(&journal, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &journal).unwrap();
+        migrate(dir.path(), "backup").await
+    };
+    assert_eq!(
+        journal_refusal["error"]["code"], "WORKSPACE_UNHEALTHY",
+        "{journal_refusal}"
+    );
+    let journal_suggestion = journal_refusal["error"]["suggestion"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let cases = [
+        ("state/spaces/main", "state/spaces/main"),
+        ("state/spaces/extra", "state/spaces/extra"),
+        (
+            "state/spaces/main/events.jsonl",
+            "state/spaces/main/events.jsonl",
+        ),
+        (
+            "state/spaces/extra/events.jsonl",
+            "state/spaces/extra/events.jsonl",
+        ),
+        (
+            "state/spaces/main/events.jsonl (dangling)",
+            "state/spaces/main/events.jsonl",
+        ),
+    ];
+
+    for (label, rel_link) in cases {
+        let dir = copy_tree(&root().join("shapes/workspace"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link_path = dir.path().join(rel_link);
+        let outside = match label {
+            "state/spaces/main" => {
+                let target = elsewhere.path().join("main");
+                fs::rename(&link_path, &target).unwrap();
+                target
+            }
+            "state/spaces/extra" => {
+                let target = elsewhere.path().join("extra");
+                fs::create_dir(&target).unwrap();
+                fs::copy(
+                    dir.path().join("state/spaces/main/events.jsonl"),
+                    target.join("events.jsonl"),
+                )
+                .unwrap();
+                target
+            }
+            "state/spaces/main/events.jsonl" => {
+                let target = elsewhere.path().join("events.jsonl");
+                fs::rename(&link_path, &target).unwrap();
+                target
+            }
+            "state/spaces/extra/events.jsonl" => {
+                fs::create_dir_all(link_path.parent().unwrap()).unwrap();
+                let target = elsewhere.path().join("extra-events.jsonl");
+                fs::copy(dir.path().join("state/spaces/main/events.jsonl"), &target).unwrap();
+                target
+            }
+            "state/spaces/main/events.jsonl (dangling)" => {
+                fs::remove_file(&link_path).unwrap();
+                elsewhere.path().join("missing-events.jsonl")
+            }
+            other => unreachable!("{other}"),
+        };
+        std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+
+        let before_workspace = snapshot(dir.path(), &[rel_link]);
+        let before_target = snapshot(elsewhere.path(), &[]);
+        let refused = migrate(dir.path(), "backup").await;
+        assert_eq!(refused["success"], false, "{label}: {refused}");
+        assert_eq!(
+            refused["error"]["code"], journal_refusal["error"]["code"],
+            "{label}: {refused}"
+        );
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&link_path.display().to_string())
+                && message.contains("is a symbolic link, which the backup does not copy"),
+            "{label}: {refused}"
+        );
+        assert_eq!(
+            refused["error"]["suggestion"], journal_suggestion,
+            "{label}: {refused}"
+        );
+        assert_eq!(
+            before_workspace,
+            snapshot(dir.path(), &[rel_link]),
+            "{label}: workspace untouched"
+        );
+        assert_eq!(
+            before_target,
+            snapshot(elsewhere.path(), &[]),
+            "{label}: target untouched"
+        );
+        assert!(
+            fs::symlink_metadata(&link_path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{label}: link kept"
+        );
+        assert_eq!(
+            fs::read_link(&link_path).unwrap(),
+            outside,
+            "{label}: link target unchanged"
+        );
+        assert!(!dir.path().join("backup").exists(), "{label}: no backup");
+
+        // Passing control: replacing the linked `events.jsonl` with the real file lets the same
+        // workspace migrate cleanly and back up the stream.
+        if label == "state/spaces/main/events.jsonl" {
+            let original_stream = fs::read(&outside).unwrap();
+            fs::remove_file(&link_path).unwrap();
+            fs::rename(&outside, &link_path).unwrap();
+            let migrated = migrate(dir.path(), "backup").await;
+            assert_eq!(migrated["success"], true, "ordinary stream: {migrated}");
+            assert!(
+                migrated["data"]["migrated"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| {
+                        entry["shape"] == "event"
+                            && entry["file"] == "state/spaces/main/events.jsonl"
+                    }),
+                "ordinary stream migrated: {migrated}"
+            );
+            assert_eq!(
+                fs::read(dir.path().join("backup/state/spaces/main/events.jsonl")).unwrap(),
+                original_stream,
+                "ordinary stream backed up"
+            );
+        }
+    }
+}
+
 /// A cursor the host keeps that is still version 0 after the rest moved (a cursor file put back
 /// from before, or a version 5 stream line an earlier umbel wrote) is refused naming the
 /// migrator, which then moves it alone; once moved, a second run is a no-op.
