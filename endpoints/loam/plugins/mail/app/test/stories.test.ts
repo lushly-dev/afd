@@ -33,7 +33,7 @@ const story = (id: number, extra: Record<string, unknown> = {}) => ({
 	...extra,
 });
 
-const member = (message: number, account: number) => ({
+const member = (message: number, account: number | null) => ({
 	message,
 	thread: message,
 	account,
@@ -426,14 +426,18 @@ describe('V5: unsubscribing from a member (5.3)', () => {
 		return { ...run, view, row: view.members.find((each) => each.message === 1) };
 	}
 
-	it('reads the preview, shows it, and calls the held mail-unsubscribe with its digest', async () => {
+	it('reads the preview, shows it, and calls the held mail-unsubscribe with its digest and account', async () => {
 		const { named, view, row } = await unsubscribed({
 			'mail-unsubscribe': [
 				ok({ outbound: 4, message: 1, account: 1, method: 'one-click', state: 'sent' }),
 			],
 		});
-		expect(named('mail-unsubscribe-show')[0]?.input).toEqual({ message: 1 });
-		expect(named('mail-unsubscribe')[0]?.input).toEqual({ message: 1, digest: UNSUB });
+		expect(named('mail-unsubscribe-show')[0]?.input).toEqual({ message: 1, account: 1 });
+		expect(named('mail-unsubscribe')[0]?.input).toEqual({
+			message: 1,
+			digest: UNSUB,
+			account: 1,
+		});
 		expect(row?.unsubscribe).toEqual([
 			'By a one-click request to https://lists.example.com/u/41',
 			'List: news.lists.example.com',
@@ -478,6 +482,7 @@ describe('V5: unsubscribing from a member (5.3)', () => {
 				'mail-unsubscribe': [failed(code, 'Changed')],
 			});
 			expect(named('mail-unsubscribe-show'), code).toHaveLength(2);
+			expect(named('mail-unsubscribe-show')[1]?.input, code).toEqual({ message: 1, account: 1 });
 			expect(named('mail-unsubscribe'), code).toHaveLength(1);
 			expect(row?.unsubscribe[0], code).toBe(
 				'By a one-click request to https://other.example.com/u'
@@ -504,5 +509,110 @@ describe('V5: unsubscribing from a member (5.3)', () => {
 		});
 		expect(row?.note).toBe('Unsubscribe is not offered for this message');
 		expect(named('mail-unsubscribe')).toEqual([]);
+	});
+
+	it('a synthetic two-account message carries its account through preview and the held call (#4107)', async () => {
+		const digests: Record<number, string> = { 4: 'A'.repeat(43), 7: 'B'.repeat(43) };
+		const addresses: Record<number, string> = { 4: 'one@example.com', 7: 'two@example.com' };
+		const { client, named } = world({
+			'mail-story-open': [
+				ok({
+					story: story(1),
+					kindsShown: [],
+					kindsCut: false,
+					only: 'every',
+					messages: [member(2, 7)],
+					nextCursor: null,
+				}),
+			],
+			'mail-unsubscribe-show': [
+				(input) => {
+					const account = input.account;
+					if (typeof account !== 'number')
+						return failed(
+							'INVALID_INPUT',
+							'this message is shown in more than one account; pass `account`'
+						);
+					const digest = digests[account];
+					if (!digest) return failed('ACCOUNT_NOT_FOUND', 'no account has that id');
+					if (typeof input.digest === 'string' && input.digest !== digest)
+						return failed('PREVIEW_CHANGED', 'Changed');
+					return ok({
+						unsubscribe: {
+							message: input.message,
+							account: { id: account, provider: 'icloud', address: addresses[account] },
+							method: 'one-click',
+							digest,
+							content: {
+								trust: 'content',
+								target: 'https://lists.example.com/u/42',
+								listId: 'news.lists.example.com',
+								sender: { name: 'Lists', address: 'news@lists.example.com' },
+							},
+						},
+					});
+				},
+			],
+			'mail-unsubscribe': [
+				(input) => {
+					const account = input.account;
+					if (typeof account !== 'number')
+						return failed(
+							'INVALID_INPUT',
+							'this message is shown in more than one account; pass `account`'
+						);
+					if (input.digest !== digests[account]) return failed('PREVIEW_CHANGED', 'Changed');
+					return ok({
+						outbound: 9,
+						message: input.message,
+						account,
+						method: 'one-click',
+						state: 'sent',
+					});
+				},
+			],
+		});
+		const view = new StoriesView(client, memory());
+		await view.openStory(1);
+		await view.unsubscribe(2);
+		const row = view.members.find((each) => each.message === 2);
+		expect(named('mail-unsubscribe-show')[0]?.input).toEqual({ message: 2, account: 7 });
+		expect(named('mail-unsubscribe')[0]?.input).toEqual({
+			message: 2,
+			digest: digests[7],
+			account: 7,
+		});
+		expect(row?.canUnsubscribe).toBe(true);
+		expect(row?.unsubscribe).toContain('Sent from your account two@example.com');
+		expect(row?.note).toBe('Unsubscribed');
+	});
+
+	it('a member with no current account omits account on preview and held call (#4107)', async () => {
+		const { client, named } = world({
+			'mail-story-open': [
+				ok({
+					story: story(1),
+					kindsShown: [],
+					kindsCut: false,
+					only: 'every',
+					messages: [member(1, null)],
+					nextCursor: null,
+				}),
+			],
+			'mail-unsubscribe-show': [shown()],
+			'mail-unsubscribe': [
+				ok({ outbound: 5, message: 1, account: 1, method: 'one-click', state: 'sent' }),
+			],
+		});
+		const view = new StoriesView(client, memory());
+		await view.openStory(1);
+		await view.unsubscribe(1);
+		const showInput = named('mail-unsubscribe-show')[0]?.input;
+		const callInput = named('mail-unsubscribe')[0]?.input;
+		expect(showInput).toEqual({ message: 1 });
+		expect(Object.hasOwn(showInput ?? {}, 'account')).toBe(false);
+		expect(callInput).toEqual({ message: 1, digest: UNSUB });
+		expect(Object.hasOwn(callInput ?? {}, 'account')).toBe(false);
+		expect(view.members[0]?.note).toBe('Unsubscribed');
 	});
 });

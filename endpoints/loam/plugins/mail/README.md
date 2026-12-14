@@ -175,7 +175,7 @@ for the full contract.
 
    [apps.mail.commands."mail-unsubscribe"]
    expose = { agent = true, apps = true }
-   preview = { command = "mail-unsubscribe-show", input = ["message", "digest"] }
+   preview = { command = "mail-unsubscribe-show", input = ["message", "digest", "account"], optional = ["account"] }
 
    [apps.mail.commands."mail-replyset-send"]
    expose = { agent = true, apps = true }

@@ -249,10 +249,13 @@ describe('mail loam-plugin.toml', () => {
 			expect(plugin.get(command)?.expose, command).toEqual({ agent: true, apps: true });
 			expect(plugin.get(command)?.preview, command).toBeDefined();
 		}
-		// Unsubscribe keeps the table it had before the app called it: the copilot may ask, with its preview (F7g).
+		// Unsubscribe keeps the exposure it had before the app called it: the copilot may ask, with its preview.
+		// Its `account` is optional (Loam's N6): a call without it reads the preview without it (as the copilot's),
+		// and a call naming an account carries it into the preview so two-account messages can be confirmed (#4107).
 		expect(plugin.get('mail-unsubscribe')?.preview).toEqual({
 			command: 'mail-unsubscribe-show',
-			input: ['message', 'digest'],
+			input: ['message', 'digest', 'account'],
+			optional: ['account'],
 		});
 		// A decision on senders is the person's: held with its preview, and the app's alone, so the copilot is not
 		// given it (5.2, M49, A11; A-T14). Its preview is a read the copilot keeps.
