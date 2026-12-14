@@ -1,12 +1,13 @@
 /**
  * @fileoverview Output for `afd replay`: a per-entry diff summary, as text or JSON.
  *
- * Journal values are untrusted, so every one passes through `terminalText` in text mode.
+ * Journal values are untrusted, so every one passes through `terminalText` in text mode
+ * and `safeJson` in JSON mode.
  */
 
 import type { ReplayDifference, ReplayEntryReport, ReplayReport } from '@lushly-dev/afd-server';
 import chalk from 'chalk';
-import type { OutputFormat } from '../output.js';
+import { type OutputFormat, safeJson } from '../output.js';
 import { terminalText } from '../terminal.js';
 
 /** Longest value shown in a text-mode difference before it is cut. */
@@ -65,7 +66,7 @@ export function printReplayReport(
 	options: { format?: OutputFormat; verbose?: boolean } = {}
 ): void {
 	if (options.format === 'json') {
-		console.log(JSON.stringify(report, null, 2));
+		console.log(safeJson(report, 2));
 		return;
 	}
 

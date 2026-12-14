@@ -16,7 +16,7 @@ import { type JournalEntry, parseJournal } from '@lushly-dev/afd-core';
 import type { JournalReplayTarget, ReplayJournalOptions } from '@lushly-dev/afd-server';
 import chalk from 'chalk';
 import { type Command, InvalidArgumentError } from 'commander';
-import { type OutputFormat, printError } from '../output.js';
+import { type OutputFormat, printError, safeJson } from '../output.js';
 import { terminalText } from '../terminal.js';
 import { collectValues, formatOption } from './options.js';
 import { printReplayReport } from './replay-output.js';
@@ -350,7 +350,7 @@ function printSetupError(error: unknown, format: OutputFormat): void {
 	const suggestion = error instanceof ReplaySetupError ? error.suggestion : undefined;
 	if (format === 'json') {
 		console.log(
-			JSON.stringify(
+			safeJson(
 				{
 					success: false,
 					error: {
@@ -359,7 +359,6 @@ function printSetupError(error: unknown, format: OutputFormat): void {
 						suggestion: suggestion ?? 'Check the journal file, --module and --export',
 					},
 				},
-				null,
 				2
 			)
 		);

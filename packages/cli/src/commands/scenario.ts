@@ -36,6 +36,7 @@ import {
 	printSuccess,
 	printWarning,
 	progress,
+	safeJson,
 } from '../output.js';
 import { sanitizeDeep, terminalText } from '../terminal.js';
 import { CLI_VERSION } from '../version.js';
@@ -224,14 +225,16 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		const scenarios = await loadScenarios(path, cwd, spinner);
 
 		// Human output prints server text (error messages, assertion details), so
-		// the reporter gets sanitized copies. JSON output is already safe.
-		const human = !options.json;
-		const reporter = new TerminalReporter({
-			format: options.json ? 'json' : 'human',
-			verbose: options.verbose,
-			// Off with --no-color; otherwise the reporter colors only a terminal.
-			colors: options.color === false ? false : undefined,
-		});
+		// the reporter gets sanitized copies. JSON output uses `safeJson` directly
+		// so DEL and C1 control characters are escaped.
+		const reporter = options.json
+			? null
+			: new TerminalReporter({
+					format: 'human',
+					verbose: options.verbose,
+					// Off with --no-color; otherwise the reporter colors only a terminal.
+					colors: options.color === false ? false : undefined,
+				});
 
 		if (!options.server) {
 			return exitWithUsageError(
@@ -302,7 +305,7 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 			},
 			onScenarioStart: (scenario: Scenario) => {
 				current = { scenario, stepIndex: 0 };
-				if (human) {
+				if (reporter) {
 					reporter.reportScenarioStart(
 						terminalText(scenario.job),
 						terminalText(scenario.description)
@@ -312,7 +315,7 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 			onStepComplete: (step: Step, result) => {
 				if (!current) return;
 				const stepIndex = current.stepIndex++;
-				if (human) {
+				if (reporter) {
 					reporter.reportStepProgress(
 						sanitizeDeep(step),
 						sanitizeDeep(result),
@@ -354,10 +357,10 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 					afdVersion: CLI_VERSION,
 				},
 			};
-			reporter.reportTestReport(report);
+			console.log(safeJson(report, 2));
 		} else {
 			console.log();
-			reporter.reportAll(sanitizeDeep(results));
+			reporter?.reportAll(sanitizeDeep(results));
 		}
 
 		await client.disconnect();
@@ -407,7 +410,7 @@ async function validateScenariosCommand(
 
 		if (options.json) {
 			console.log(
-				JSON.stringify(
+				safeJson(
 					{
 						passed: summary.passed,
 						validCount: summary.validCount,
@@ -420,7 +423,6 @@ async function validateScenariosCommand(
 						...(summary.coverage ? { coverage: summary.coverage } : {}),
 						failureReasons: summary.failureReasons,
 					},
-					null,
 					2
 				)
 			);
@@ -565,7 +567,7 @@ async function coverageScenariosCommand(
 		spinner?.stop();
 
 		if (options.json) {
-			console.log(JSON.stringify(result, null, 2));
+			console.log(safeJson(result, 2));
 			if (!result.passed) {
 				process.exitCode = 1;
 			}

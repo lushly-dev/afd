@@ -6,8 +6,9 @@
  * in any of them can set the window title (OSC 0/2), plant a hyperlink (OSC 8),
  * write the clipboard (OSC 52), move the cursor to overwrite earlier output (CSI),
  * or reset the terminal. Text mode passes every such string through
- * {@link sanitizeForTerminal}. JSON mode needs no sanitizing: `JSON.stringify`
- * escapes control characters.
+ * {@link sanitizeForTerminal}. JSON mode prints through `safeJson`, which
+ * escapes C0, DEL and C1 control characters while preserving the exact value
+ * for `JSON.parse`.
  */
 
 const ESC = 0x1b;

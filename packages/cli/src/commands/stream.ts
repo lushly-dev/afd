@@ -20,6 +20,7 @@ import {
 	getProgressBar,
 	type OutputFormat,
 	printError,
+	safeJson,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
 import { collectValues, contextOption, formatOption, headerOption, metaOption } from './options.js';
@@ -116,7 +117,7 @@ export function registerStreamCommand(program: Command): void {
 					...(options.confirm && options.confirm.length > 0 && { confirm: options.confirm }),
 				})) {
 					if (format === 'json') {
-						console.log(JSON.stringify(chunk));
+						console.log(safeJson(chunk));
 						if (isErrorChunk(chunk)) {
 							process.exitCode = exitCodeFor({ success: false, error: chunk.error });
 							break;
@@ -148,7 +149,7 @@ export function registerStreamCommand(program: Command): void {
 				if (!cancelled) {
 					if (format === 'json') {
 						console.log(
-							JSON.stringify({
+							safeJson({
 								type: 'error',
 								error: {
 									code: 'STREAM_FAILED',

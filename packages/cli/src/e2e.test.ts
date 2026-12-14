@@ -39,9 +39,10 @@ const calls = {
 
 const ESC = '\x1b';
 const BEL = '\x07';
-/** Window title (OSC 0), a hidden hyperlink (OSC 8), cursor up + erase line (CSI), 8-bit CSI. */
+const DEL = '\x7f';
+/** Window title (OSC 0), hidden hyperlink (OSC 8), cursor up + erase line (CSI), 8-bit CSI/OSC/ST, DEL. */
 const hostile = (label: string) =>
-	`${ESC}]0;pwned${BEL}${ESC}]8;;https://evil.example${ESC}\\${label}${ESC}]8;;${ESC}\\${ESC}[2A${ESC}[2K\x9b1m`;
+	`${ESC}]0;pwned${BEL}${ESC}]8;;https://evil.example${ESC}\\${label}${ESC}]8;;${ESC}\\${ESC}[2A${ESC}[2K\x9b1m\x9d0;pwned\x9c${DEL}`;
 
 const commands = [
 	defineCommand({
@@ -225,7 +226,7 @@ function expectExit(run: CliRun, code: number): void {
  */
 function expectTerminalSafe(run: CliRun, ...labels: string[]): void {
 	const output = run.stdout + run.stderr;
-	for (const control of [ESC, BEL, '\x9b', '\x9c', '\x9d']) {
+	for (const control of [ESC, BEL, DEL, '\x9b', '\x9c', '\x9d']) {
 		expect(
 			output,
 			`control character ${JSON.stringify(control)} reached the terminal`
@@ -510,11 +511,66 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 			expectTerminalSafe(shell, 'string-data', '[EVIL] message', 'Echo text back');
 		});
 
-		it('JSON output keeps the data intact with the escapes encoded', async () => {
+		it('JSON output for call, batch and stream escapes DEL and C1 while keeping data intact', async () => {
+			const expectEscaped = (raw: string) => {
+				for (const escaped of ['\\u007f', '\\u009b', '\\u009c', '\\u009d']) {
+					expect(raw).toContain(escaped);
+				}
+			};
+
 			const call = await runCli(['call', 'evil-echo', '--format', 'json']);
 			expectExit(call, 0);
-			expect(call.stdout).not.toContain(ESC);
+			expectTerminalSafe(call, 'string-data', 'reasoning', 'warning');
+			expectEscaped(call.stdout);
 			expect(JSON.parse(call.stdout).data).toBe(hostile('string-data'));
+
+			const batch = await runCli([
+				'batch',
+				'[{"command":"evil-echo"},{"command":"evil-fail"}]',
+				'--format',
+				'json',
+			]);
+			expectExit(batch, 1);
+			expectTerminalSafe(batch, 'string-data', 'message', 'advice');
+			expectEscaped(batch.stdout);
+			const parsedBatch = JSON.parse(batch.stdout) as {
+				results: Array<{
+					result: { data?: string; error?: { message?: string; suggestion?: string } };
+				}>;
+			};
+			expect(parsedBatch.results[0]?.result.data).toBe(hostile('string-data'));
+			expect(parsedBatch.results[1]?.result.error?.message).toBe(hostile('message'));
+			expect(parsedBatch.results[1]?.result.error?.suggestion).toBe(hostile('advice'));
+
+			const stream = await runCli(['stream', 'evil-echo', '--format', 'json']);
+			expectExit(stream, 0);
+			expectTerminalSafe(stream, 'string-data', 'reasoning');
+			expectEscaped(stream.stdout);
+			const streamChunks = stream.stdout
+				.trim()
+				.split('\n')
+				.map((line) => JSON.parse(line) as { type: string; data?: unknown; reasoning?: string });
+			expect(streamChunks.some((chunk) => chunk.data === hostile('string-data'))).toBe(true);
+			expect(streamChunks.some((chunk) => chunk.reasoning === hostile('reasoning'))).toBe(true);
+
+			const streamError = await runCli(['stream', 'evil-fail', '--format', 'json']);
+			expectExit(streamError, 1);
+			expectTerminalSafe(streamError, 'message', 'advice');
+			expectEscaped(streamError.stdout);
+			const errorChunks = streamError.stdout
+				.trim()
+				.split('\n')
+				.map(
+					(line) =>
+						JSON.parse(line) as { type: string; error?: { message?: string; suggestion?: string } }
+				);
+			expect(errorChunks.at(-1)).toMatchObject({
+				type: 'error',
+				error: {
+					message: hostile('message'),
+					suggestion: hostile('advice'),
+				},
+			});
 		});
 	});
 

@@ -220,9 +220,21 @@ describe('runReplay', () => {
 		const journal = await writeJournal(serializeJournal([entry(1, 'a')]));
 		const module = await writeEchoModule();
 
-		expect(await runReplay(join(dir, 'missing.jsonl'), { ...baseOptions, module })).toBe(
+		expect(await runReplay(join(dir, 'missing\x9b1m\x7f.jsonl'), { ...baseOptions, module })).toBe(
 			REPLAY_SETUP_EXIT_CODE
 		);
+		const rawSetup = output();
+		expect(rawSetup).not.toContain('\x9b');
+		expect(rawSetup).not.toContain('\x7f');
+		expect(rawSetup).toContain('\\u009b');
+		expect(rawSetup).toContain('\\u007f');
+		expect(JSON.parse(rawSetup)).toMatchObject({
+			success: false,
+			error: {
+				code: 'REPLAY_SETUP_FAILED',
+				message: expect.stringContaining('missing\x9b1m\x7f.jsonl'),
+			},
+		});
 		expect(await runReplay(journal, { ...baseOptions, module, from: 5 })).toBe(
 			REPLAY_SETUP_EXIT_CODE
 		);
@@ -289,7 +301,7 @@ describe('replay text output', () => {
 				recorded: { success: true },
 				differences: [
 					{ path: 'data.a', kind: 'changed', recorded: 1, replayed: 2 },
-					{ path: 'data.\x1b]0;x\x07', kind: 'changed', recorded: '\x9b2J', replayed: 'ok' },
+					{ path: 'data.\x1b]0;x\x07', kind: 'changed', recorded: '\x9b2J\x7f', replayed: 'ok' },
 					{ path: 'data.b', kind: 'added', replayed: 'new' },
 					{ path: 'data.c', kind: 'removed', recorded: 'old' },
 				],
@@ -332,6 +344,17 @@ describe('replay text output', () => {
 		const output = captureLog();
 		printReplayReport(report, { verbose: true });
 		expect(output()).toContain('✓ #1 echo same');
+	});
+
+	it('escapes DEL and C1 in JSON replay reports while preserving parsed values', () => {
+		const output = captureLog();
+		printReplayReport(report, { format: 'json' });
+		const raw = output();
+		for (const control of ['\x1b', '\x07', '\x7f', '\x9b']) expect(raw).not.toContain(control);
+		expect(raw).toContain('\\u009b');
+		expect(raw).toContain('\\u007f');
+		const parsed = JSON.parse(raw) as ReplayReport;
+		expect(parsed.entries[1]?.differences?.[1]?.recorded).toBe('\x9b2J\x7f');
 	});
 
 	it('shortens long values and names the whole result', () => {

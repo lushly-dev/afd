@@ -19,6 +19,7 @@ import {
 	type OutputFormat,
 	partialBatchExitCode,
 	progress,
+	safeJson,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
 import { formatOption, headerOption } from './options.js';
@@ -141,7 +142,7 @@ export function registerBatchCommand(program: Command): void {
 
 /**
  * Print batch result in the appropriate format. Every server-provided value is
- * passed through `terminalText` in text mode.
+ * passed through `terminalText` in text mode and `safeJson` in JSON mode.
  */
 function printBatchResult<T>(
 	result: BatchResult<T>,
@@ -153,7 +154,7 @@ function printBatchResult<T>(
 	const { format = 'text', verbose = false } = options;
 
 	if (format === 'json') {
-		console.log(JSON.stringify(result, null, 2));
+		console.log(safeJson(result, 2));
 		return;
 	}
 
