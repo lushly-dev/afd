@@ -9,8 +9,8 @@ use std::time::Duration;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use umbel_store::archive::{
-    ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ChangeLogCheck, MemoryArchiveState,
-    MemoryKeyCoverage, base64url_decode,
+    ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ArchivedKindDecls, ArchivedOwn, ArchivedStanding,
+    ChangeLogCheck, MemoryArchiveState, MemoryKeyCoverage, base64url_decode,
 };
 use umbel_store::{
     AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
@@ -24,7 +24,7 @@ use super::checks::{
 use super::import_memory::{
     check_memory_change_log, insert_memory_change_item, insert_memory_item,
 };
-use super::lane::{check_own, check_standing, import_own, import_standing};
+use super::lane::{import_own, import_standing};
 use super::wrapped;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
 use crate::error::{Fail, to_i64};
@@ -244,7 +244,7 @@ pub(crate) fn import_archive_verified(
         let mut change_log = ChangeLogCheck::new();
         let mut live_memory: HashSet<String> = HashSet::new();
         let mut erased_memory: HashSet<String> = HashSet::new();
-        let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
+        let mut kind_decls = ArchivedKindDecls::new();
         let mut kinds_with_missing_standing: HashSet<(String, String)> = HashSet::new();
         let mut inserted_memory_records: HashSet<String> = HashSet::new();
         let mut max_created_rev: i64 = 0;
@@ -306,7 +306,7 @@ pub(crate) fn import_archive_verified(
                         body,
                         envelope,
                         standing,
-                        &mut seen_kind_decls,
+                        &mut kind_decls,
                         &mut kinds_with_missing_standing,
                     )?;
                     seen_records.insert(target, (rev, rec_hash, rec_access));
@@ -1167,9 +1167,7 @@ fn insert_document_item(
     own: Option<Value>,
     held: Option<String>,
 ) -> Result<(String, String, Vec<String>), Fail> {
-    if let Some(own) = &own {
-        check_own(own)?;
-    }
+    let parsed_own = own.as_ref().map(ArchivedOwn::parse).transpose()?;
     let raw_bytes = base64url_decode(&bytes)?;
     let mut obj = metadata
         .as_object()
@@ -1215,7 +1213,7 @@ fn insert_document_item(
             params![doc.id, token],
         )?;
     }
-    if let Some(own) = &own {
+    if let Some(own) = &parsed_own {
         import_own(tx, &doc.id, own)?;
     }
     if let Some(held) = &held {
@@ -1242,25 +1240,15 @@ fn insert_record_item(
     body: Value,
     envelope: Value,
     standing: Option<Value>,
-    seen_kind_decls: &mut HashMap<(String, String), ContentHash>,
+    kind_decls: &mut ArchivedKindDecls,
     kinds_with_missing_standing: &mut HashSet<(String, String)>,
 ) -> Result<(String, Vec<String>), Fail> {
     let lane = standing
-        .map(|standing| check_standing(&record_kind, &standing).map(|decl| (decl, standing)))
+        .as_ref()
+        .map(|s| ArchivedStanding::parse(&record_kind, s))
         .transpose()?;
-    if let Some((ref decl, _)) = lane {
-        let decl_hash = decl.hash();
-        let nk = (ns.clone(), record_kind.clone());
-        if let Some(prev_hash) = seen_kind_decls.get(&nk) {
-            if *prev_hash != decl_hash {
-                return Err(StoreError::invalid(format!(
-                    "archive contains conflicting declarations for record kind `{ns}/{record_kind}`"
-                ))
-                .into());
-            }
-        } else {
-            seen_kind_decls.insert(nk, decl_hash);
-        }
+    if let Some(ref parsed) = lane {
+        kind_decls.note(&ns, &parsed.decl)?;
     }
     let env: Envelope = serde_json::from_value(envelope)
         .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
@@ -1290,16 +1278,8 @@ fn insert_record_item(
             params![ns, record_kind, id, token],
         )?;
     }
-    if let Some((decl, standing)) = &lane {
-        import_standing(
-            tx,
-            &ns,
-            &id,
-            &body,
-            env.principal.as_deref(),
-            decl,
-            standing,
-        )?;
+    if let Some(standing) = &lane {
+        import_standing(tx, &ns, &id, &body, env.principal.as_deref(), standing)?;
     } else {
         kinds_with_missing_standing.insert((ns, record_kind));
     }

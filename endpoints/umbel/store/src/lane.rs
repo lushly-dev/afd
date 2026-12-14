@@ -7,7 +7,7 @@
 //! [`check_record`](crate::check_record) does. Nothing here reads a store.
 
 mod batch;
-mod bindings;
+pub(crate) mod bindings;
 mod extract;
 mod normalise;
 mod query;

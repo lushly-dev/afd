@@ -11,6 +11,7 @@
 
 mod coverage;
 mod order;
+mod standing;
 mod validate;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,10 @@ use crate::error::{Result, StoreError};
 
 pub use coverage::{CoveredMemoryKeys, KeyDescriptor, KeySupply, MemoryKeyCoverage};
 pub use order::{ArchiveOrder, ArchivedHead, ChangeLogCheck};
+pub use standing::{
+    ArchivedDecision, ArchivedEvidence, ArchivedKindDecls, ArchivedOwn, ArchivedStanding,
+    ArchivedVector, IndexedStandingPlan, StandingImportPlan, unindexed_standing_json,
+};
 
 /// The space archive format version (`schemas/space-archive.v1.json`).
 pub const ARCHIVE_VERSION: u32 = 1;

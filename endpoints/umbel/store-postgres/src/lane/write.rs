@@ -989,7 +989,6 @@ pub(crate) async fn import_lane_row(
     decl: &RecordDecl,
     id: &str,
     rev: Rev,
-    body: &Json,
     updated_at: &str,
     access: &[String],
     principal: Option<&str>,
@@ -997,9 +996,7 @@ pub(crate) async fn import_lane_row(
     created_at: &str,
     flags: &[MemoryFlag],
     affirmed_seq: Option<i64>,
-    kind_stale: bool,
-    lane_wording_hash: Option<Option<&str>>,
-    lane_match_digest: Option<Option<[u8; 32]>>,
+    extracted: &umbel_store::lane::Extracted,
 ) -> Result<i64, StoreError> {
     let s = schema.as_str();
     let hash = decl.hash();
@@ -1016,31 +1013,6 @@ pub(crate) async fn import_lane_row(
     .await
     .map_err(|e| map_pg_error(&e))?;
 
-    let mut extracted = if kind_stale {
-        extract(decl, body).unwrap_or_else(|_| umbel_store::lane::Extracted {
-            texts: [None, None, None, None],
-            keys: Vec::new(),
-            terms: Vec::new(),
-            lengths: [0; 4],
-            match_digest: None,
-            wording_hash: None,
-        })
-    } else {
-        extract(decl, body)?
-    };
-    if kind_stale {
-        if let Some(opt_wording) = lane_wording_hash {
-            extracted.wording_hash = match opt_wording {
-                Some(raw) => Some(umbel_store::ContentHash::parse(raw).map_err(|e| {
-                    StoreError::invalid(format!("archived standing `laneWordingHash`: {e}"))
-                })?),
-                None => None,
-            };
-        }
-        if let Some(opt_digest) = lane_match_digest {
-            extracted.match_digest = opt_digest;
-        }
-    }
     let lane_id = next_lane_id(tx, schema).await?;
     insert_record_lane(
         tx,
@@ -1059,7 +1031,7 @@ pub(crate) async fn import_lane_row(
             created_rev,
             created_at,
             updated_at,
-            extracted: &extracted,
+            extracted,
             flags,
             affirmed_seq,
             access,

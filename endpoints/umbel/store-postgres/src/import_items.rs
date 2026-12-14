@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
-use umbel_store::archive::{ArchiveItem, ChangeLogCheck, base64url_decode};
+use umbel_store::archive::{
+    ArchiveItem, ArchivedKindDecls, ArchivedOwn, ArchivedStanding, ChangeLogCheck, base64url_decode,
+};
 use umbel_store::{
     AccessSet, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev, StoreError,
     canonical_json, check_carried_record, check_identifier, record_target,
@@ -51,7 +53,7 @@ pub(crate) struct ItemImporter<'a> {
     lk: &'a LookupKey,
     seen_docs: HashMap<String, (Rev, String, Vec<String>)>,
     seen_records: HashMap<String, (Rev, String, Vec<String>)>,
-    seen_kind_decls: HashMap<(String, String), ContentHash>,
+    kind_decls: ArchivedKindDecls,
     kinds_with_missing_standing: HashSet<(String, String)>,
     change_log: ChangeLogCheck,
     max_graph_rev: Rev,
@@ -80,7 +82,7 @@ impl<'a> ItemImporter<'a> {
             lk,
             seen_docs: HashMap::new(),
             seen_records: HashMap::new(),
-            seen_kind_decls: HashMap::new(),
+            kind_decls: ArchivedKindDecls::new(),
             kinds_with_missing_standing: HashSet::new(),
             change_log: ChangeLogCheck::new(),
             max_graph_rev: 0,
@@ -117,9 +119,7 @@ impl<'a> ItemImporter<'a> {
                 own,
                 held,
             } => {
-                if let Some(own_val) = &own {
-                    crate::lane::archive::check_own(own_val)?;
-                }
+                let parsed_own = own.as_ref().map(ArchivedOwn::parse).transpose()?;
                 let raw_bytes = base64url_decode(&bytes)?;
                 let mut obj = metadata
                     .as_object()
@@ -144,6 +144,8 @@ impl<'a> ItemImporter<'a> {
                     &doc,
                     rev,
                     held.clone(),
+                    // The archived mark as written: export reads it back, and a verified restore
+                    // compares that re-export with the archive's digest.
                     own.clone(),
                 )?;
                 tx.execute(
@@ -177,7 +179,15 @@ impl<'a> ItemImporter<'a> {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
 
-                let standing_own = crate::lane::codec::StoredDocOwn::from_opt_value(own.as_ref())?;
+                let standing_own = parsed_own.map(|o| crate::lane::codec::StoredDocOwn {
+                    doc_hash: o.doc_hash,
+                    speaker: o.speaker,
+                    rev: o.rev,
+                    by: o.by,
+                    at: o.at,
+                    assurance: o.assurance,
+                    trace_id: o.trace_id,
+                });
                 let is_held = held.as_deref() == Some(doc.content_hash.as_str());
                 crate::lane::codec::upsert_doc_standing(
                     tx,
@@ -213,25 +223,13 @@ impl<'a> ItemImporter<'a> {
                 envelope,
                 standing,
             } => {
-                let parsed_standing = match standing {
-                    Some(standing_val) => {
-                        let decl =
-                            crate::lane::archive::check_standing(&record_kind, &standing_val)?;
-                        let decl_hash = decl.hash();
-                        let nk = (ns.clone(), record_kind.clone());
-                        if let Some(prev_hash) = self.seen_kind_decls.get(&nk) {
-                            if *prev_hash != decl_hash {
-                                return Err(StoreError::invalid(format!(
-                                    "archive contains conflicting declarations for record kind `{ns}/{record_kind}`"
-                                )));
-                            }
-                        } else {
-                            self.seen_kind_decls.insert(nk, decl_hash);
-                        }
-                        Some((decl, standing_val))
-                    }
-                    None => None,
-                };
+                let parsed_standing = standing
+                    .as_ref()
+                    .map(|standing_val| ArchivedStanding::parse(&record_kind, standing_val))
+                    .transpose()?;
+                if let Some(ref parsed) = parsed_standing {
+                    self.kind_decls.note(&ns, &parsed.decl)?;
+                }
                 let env: Envelope = serde_json::from_value(envelope)
                     .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
                 check_carried_record(&ns, &record_kind, &id, &body, &env, self.space_id)?;
@@ -280,7 +278,7 @@ impl<'a> ItemImporter<'a> {
                     .get(0);
 
                 let access_plain = canonical_access_tokens(&env.access);
-                if let Some((decl, standing_val)) = &parsed_standing {
+                if let Some(parsed) = &parsed_standing {
                     crate::lane::archive::import_standing(
                         tx,
                         self.schema,
@@ -296,8 +294,7 @@ impl<'a> ItemImporter<'a> {
                         &env.observed_at,
                         &access_plain,
                         env.principal.as_deref(),
-                        decl,
-                        standing_val,
+                        parsed,
                     )
                     .await?;
                 } else {

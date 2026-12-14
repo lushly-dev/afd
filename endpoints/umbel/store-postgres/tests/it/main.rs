@@ -36,6 +36,7 @@
 
 mod archive_keys;
 mod archive_memory_confirmation;
+mod archive_standing;
 mod archive_streaming;
 mod cache;
 mod cache_hardening;

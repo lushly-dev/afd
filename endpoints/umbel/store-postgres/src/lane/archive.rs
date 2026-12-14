@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tokio_postgres::{GenericClient, Transaction};
-use umbel_store::archive::{base64url_decode, base64url_encode};
+use umbel_store::archive::{
+    ArchivedDecision, ArchivedStanding, StandingImportPlan, base64url_encode,
+    unindexed_standing_json,
+};
 use umbel_store::lane::{RecordDecl, resolve_stale_bindings};
 use umbel_store::{MemoryFlag, Rev, StoreError};
 
@@ -22,28 +25,6 @@ use crate::lane::write::import_lane_row;
 use crate::schema::SchemaName;
 use crate::seal::{EpochKey, LookupDomain, LookupKey};
 use crate::space::{EpochKeyMap, all_epoch_lookups};
-
-fn member<'a>(object: &'a Value, name: &str) -> Result<&'a Value, StoreError> {
-    object
-        .get(name)
-        .ok_or_else(|| StoreError::invalid(format!("archived standing has no `{name}`")))
-}
-
-fn member_str<'a>(object: &'a Value, name: &str) -> Result<&'a str, StoreError> {
-    member(object, name)?
-        .as_str()
-        .ok_or_else(|| StoreError::invalid(format!("archived standing `{name}` is not a string")))
-}
-
-fn member_i64(object: &Value, name: &str) -> Result<i64, StoreError> {
-    member(object, name)?
-        .as_i64()
-        .ok_or_else(|| StoreError::invalid(format!("archived standing `{name}` is not an integer")))
-}
-
-fn optional_str<'a>(object: &'a Value, name: &str) -> Option<&'a str> {
-    object.get(name).and_then(Value::as_str)
-}
 
 /// Normalize a legacy v1 `records.sealed_meta.standing` object for snapshot export so every
 /// exported stale record carries explicit `kindStale: true`, `laneWordingHash`, `laneMatchDigest`,
@@ -91,28 +72,6 @@ pub(crate) fn normalize_legacy_standing_for_export(
     if let Some(snap_decl) = snapshot_decl_override {
         map.insert("decl".to_owned(), snap_decl.clone());
     }
-}
-
-/// Construct the canonical archived `standing` JSON for an unindexed record of a declared kind.
-/// `createdRev: 0` and `createdAt: "1970-01-01T00:00:00.000Z"` are constant placeholders ignored
-/// by import (an unindexed record has no `record_lane` row).
-pub(crate) fn unindexed_standing_json(
-    decl_val: &Value,
-    stale: bool,
-    decisions: Vec<Value>,
-) -> Value {
-    json!({
-        "decl": decl_val,
-        "kindStale": stale,
-        "unindexed": true,
-        "createdRev": 0,
-        "createdAt": "1970-01-01T00:00:00.000Z",
-        "flags": [],
-        "affirmedSeq": Value::Null,
-        "evidence": Value::Null,
-        "vectors": [],
-        "decisions": decisions,
-    })
 }
 
 /// Load all declared `(ns, kind) -> (decl_json_value, stale)` entries from `<schema>.record_kinds`.
@@ -583,104 +542,51 @@ pub(crate) async fn fetch_lane_standings_for_batch(
     Ok(out)
 }
 
-/// Validate an archived `standing` object's shape and declaration before writing anything.
-pub(crate) fn check_standing(kind: &str, standing: &Value) -> Result<RecordDecl, StoreError> {
-    let decl = RecordDecl::from_json(member(standing, "decl")?)?;
-    if decl.kind != kind {
-        return Err(StoreError::invalid(
-            "archived standing declares another kind than its record's",
-        ));
+#[allow(clippy::too_many_arguments)]
+async fn insert_archived_decisions(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+    space_id: &str,
+    epoch: u64,
+    ek: &EpochKey,
+    lk: &LookupKey,
+    ns: &str,
+    kind: &str,
+    id: &str,
+    access: &[String],
+    decisions: &[ArchivedDecision],
+) -> Result<(), StoreError> {
+    for decision in decisions {
+        let payload = StoredRecordDecision {
+            id: id.to_owned(),
+            decision: decision.decision.as_str().to_owned(),
+            wording_hash: decision.wording_hash.clone(),
+            by: decision.by.clone(),
+            at: decision.at.clone(),
+            assurance: decision.assurance.clone(),
+            trace_id: decision.trace_id.clone(),
+        };
+        insert_record_decision(
+            tx,
+            schema,
+            space_id,
+            epoch,
+            ek,
+            lk,
+            decision.seq,
+            ns,
+            kind,
+            access,
+            &payload,
+        )
+        .await?;
     }
-    member_i64(standing, "createdRev")?;
-    member_str(standing, "createdAt")?;
-    let flag_names: Vec<String> = serde_json::from_value(member(standing, "flags")?.clone())
-        .map_err(|e| StoreError::invalid(format!("archived standing `flags`: {e}")))?;
-    let _ = crate::lane::codec::strings_to_flags(&flag_names)
-        .map_err(|e| StoreError::invalid(format!("archived standing `flags`: {e}")))?;
-    if let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null()) {
-        for name in ["doc", "docHash", "rule"] {
-            member_str(evidence, name)?;
-        }
-        let _: Vec<u32> = serde_json::from_value(member(evidence, "units")?.clone())
-            .map_err(|e| StoreError::invalid(format!("archived evidence `units`: {e}")))?;
-    }
-    for name in ["vectors", "decisions"] {
-        if !member(standing, name)?.is_array() {
-            return Err(StoreError::invalid(format!(
-                "archived standing `{name}` is not an array"
-            )));
-        }
-    }
-    for vector in member(standing, "vectors")?
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        member_str(vector, "model")?;
-        base64url_decode(member_str(vector, "vector")?)?;
-    }
-    for decision in member(standing, "decisions")?
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        member_i64(decision, "seq")?;
-        let choice = member_str(decision, "decision")?;
-        if choice != "affirm" && choice != "withdraw" {
-            return Err(StoreError::invalid(
-                "an archived decision is affirm or withdraw",
-            ));
-        }
-        for name in ["wordingHash", "by", "at"] {
-            member_str(decision, name)?;
-        }
-        umbel_store::archive::archived_assurance(
-            member(decision, "assurance")?,
-            "archived decision `assurance`",
-        )?;
-    }
-    if let Some(wording_val) = standing.get("laneWordingHash")
-        && !wording_val.is_null()
-    {
-        let raw = wording_val.as_str().ok_or_else(|| {
-            StoreError::invalid("archived standing `laneWordingHash` must be a string or null")
-        })?;
-        umbel_store::ContentHash::parse(raw).map_err(|e| {
-            StoreError::invalid(format!("archived standing `laneWordingHash`: {e}"))
-        })?;
-    }
-    if let Some(digest_val) = standing.get("laneMatchDigest")
-        && !digest_val.is_null()
-    {
-        let raw = digest_val.as_str().ok_or_else(|| {
-            StoreError::invalid("archived standing `laneMatchDigest` must be a string or null")
-        })?;
-        let bytes = base64url_decode(raw)?;
-        if bytes.len() != 32 {
-            return Err(StoreError::invalid(
-                "archived standing `laneMatchDigest` must decode to 32 bytes",
-            ));
-        }
-    }
-    Ok(decl)
-}
-
-/// Validate an archived `own` mark's shape before writing anything.
-pub(crate) fn check_own(own: &Value) -> Result<(), StoreError> {
-    for name in ["docHash", "by", "at"] {
-        member_str(own, name)?;
-    }
-    member_i64(own, "rev")?;
-    umbel_store::archive::archived_assurance(
-        member(own, "assurance")?,
-        "archived own `assurance`",
-    )?;
     Ok(())
 }
 
 /// Restore a record's lane rows (`record_kinds`, `record_lane`, `record_terms`, `record_keys`,
-/// `record_charges`, `record_evidence`, `record_vectors`, `record_decisions`) inside the import
-/// transaction.
+/// `record_charges`, `record_evidence`, `record_vectors`, `record_decisions`) from its validated
+/// [`ArchivedStanding`] inside the import transaction.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn import_standing(
     tx: &Transaction<'_>,
@@ -697,210 +603,137 @@ pub(crate) async fn import_standing(
     updated_at: &str,
     access: &[String],
     principal: Option<&str>,
-    decl: &RecordDecl,
-    standing: &Value,
+    standing: &ArchivedStanding,
 ) -> Result<(), StoreError> {
-    let created_rev = Rev::try_from(member_i64(standing, "createdRev")?)
-        .map_err(|_| StoreError::invalid("archived standing `createdRev` is negative"))?;
-    let created_at = member_str(standing, "createdAt")?;
-    let flag_names: Vec<String> = serde_json::from_value(member(standing, "flags")?.clone())
-        .map_err(|e| StoreError::invalid(format!("archived standing `flags`: {e}")))?;
-    let flags: Vec<MemoryFlag> = crate::lane::codec::strings_to_flags(&flag_names)
-        .map_err(|e| StoreError::invalid(format!("archived standing `flags`: {e}")))?;
-    let affirmed_seq = standing.get("affirmedSeq").and_then(Value::as_i64);
-    let kind_stale = member(standing, "kindStale")?.as_bool() == Some(true);
-    let unindexed = standing.get("unindexed").and_then(Value::as_bool) == Some(true);
-
-    if unindexed {
-        // Restore kind declaration (preserving `stale`) and retained `record_decisions` without
-        // creating a `record_lane` row for an unindexed record. If the restored body now extracts
-        // cleanly (e.g. a legacy v1 `put_record` fixed an unindexable body without clearing
-        // `unindexed`), promote the kind to stale so `reindex_records` indexes it rather than
-        // reporting `Ready` while omitting an indexable record.
-        let effective_stale = kind_stale || umbel_store::lane::extract(decl, body).is_ok();
-        let s = schema.as_str();
-        let hash = decl.hash();
-        let decl_json = umbel_store::canonical_json(&decl.to_json());
-        tx.execute(
-            &format!(
-                "INSERT INTO {s}.record_kinds \
-                 (ns, kind, decl_hash, decl_json, stale, generation, postings, updated_rev) \
-                 VALUES ($1, $2, $3, $4, $5, 1, 0, 0) \
-                 ON CONFLICT (ns, kind) DO UPDATE SET \
-                  stale = {s}.record_kinds.stale OR EXCLUDED.stale"
-            ),
-            &[
-                &ns,
+    let decl = &standing.decl;
+    match standing.plan_import(body)? {
+        StandingImportPlan::Unindexed { effective_stale } => {
+            let s = schema.as_str();
+            let hash = decl.hash();
+            let decl_json = umbel_store::canonical_json(&decl.to_json());
+            tx.execute(
+                &format!(
+                    "INSERT INTO {s}.record_kinds \
+                     (ns, kind, decl_hash, decl_json, stale, generation, postings, updated_rev) \
+                     VALUES ($1, $2, $3, $4, $5, 1, 0, 0) \
+                     ON CONFLICT (ns, kind) DO UPDATE SET \
+                      stale = {s}.record_kinds.stale OR EXCLUDED.stale"
+                ),
+                &[
+                    &ns,
+                    &decl.kind,
+                    &hash.as_str(),
+                    &decl_json,
+                    &effective_stale,
+                ],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            insert_archived_decisions(
+                tx,
+                schema,
+                space_id,
+                epoch,
+                ek,
+                lk,
+                ns,
                 &decl.kind,
-                &hash.as_str(),
-                &decl_json,
-                &effective_stale,
-            ],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-        for decision in member(standing, "decisions")?
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let seq = member_i64(decision, "seq")?;
-            let assurance = umbel_store::archive::archived_assurance(
-                member(decision, "assurance")?,
-                "archived decision `assurance`",
-            )?;
-            let payload = StoredRecordDecision {
-                id: id.to_owned(),
-                decision: member_str(decision, "decision")?.to_owned(),
-                wording_hash: member_str(decision, "wordingHash")?.to_owned(),
-                by: member_str(decision, "by")?.to_owned(),
-                at: member_str(decision, "at")?.to_owned(),
-                assurance,
-                trace_id: optional_str(decision, "traceId").map(str::to_owned),
-            };
-            insert_record_decision(
-                tx, schema, space_id, epoch, ek, lk, seq, ns, &decl.kind, access, &payload,
+                id,
+                access,
+                &standing.decisions,
             )
             .await?;
+            Ok(())
         }
-        return Ok(());
-    }
-
-    // Always establish wording/match bindings before retaining evidence, affirmations, vectors,
-    // or scan flags (even when `kindStale: false`, so a direct restore of a legacy PostgreSQL
-    // schema-v1 backup whose `put_record` edited a body—including making it unindexable or adding
-    // scannable text—promotes the kind to stale and fails closed until `reindex_records` runs).
-    let resolved = resolve_stale_bindings(decl, body, standing)?;
-    let body_ex = umbel_store::lane::extract(decl, body).ok();
-    let wording_verified = resolved.wording_bound
-        && body_ex.as_ref().is_some_and(|ex| {
-            resolved.wording_hash.as_deref() == ex.wording_hash.as_ref().map(|h| h.as_str())
-        });
-    let match_verified = resolved.match_bound
-        && body_ex
-            .as_ref()
-            .is_some_and(|ex| resolved.match_digest == ex.match_digest);
-    let effective_kind_stale = kind_stale || body_ex.is_none() || !wording_verified;
-    let (
-        effective_affirmed_seq,
-        keep_evidence,
-        keep_vectors,
-        lane_wording_override,
-        lane_match_override,
-    ) = if effective_kind_stale {
-        let eff_aff = if resolved.wording_bound {
-            affirmed_seq
-        } else {
-            None
-        };
-        (
-            eff_aff,
-            resolved.wording_bound,
-            resolved.match_bound,
-            Some(resolved.wording_hash),
-            Some(resolved.match_digest),
-        )
-    } else {
-        (affirmed_seq, true, match_verified, None, None)
-    };
-
-    let lane = import_lane_row(
-        tx,
-        schema,
-        space_id,
-        epoch,
-        ek,
-        lk,
-        rec_uid,
-        ns,
-        decl,
-        id,
-        rev,
-        body,
-        updated_at,
-        access,
-        principal,
-        created_rev,
-        created_at,
-        &flags,
-        effective_affirmed_seq,
-        effective_kind_stale,
-        lane_wording_override.as_ref().map(|opt| opt.as_deref()),
-        lane_match_override,
-    )
-    .await?;
-
-    if effective_kind_stale {
-        let s = schema.as_str();
-        tx.execute(
-            &format!(
-                "UPDATE {s}.record_kinds SET stale = true \
-                 WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
-            ),
-            &[&ns, &decl.kind],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-    }
-
-    if keep_evidence && let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null()) {
-        let units: Vec<u32> = serde_json::from_value(member(evidence, "units")?.clone())
-            .map_err(|e| StoreError::invalid(format!("archived evidence `units`: {e}")))?;
-        let stored_ev = StoredRecordEvidence {
-            doc: member_str(evidence, "doc")?.to_owned(),
-            doc_hash: member_str(evidence, "docHash")?.to_owned(),
-            units,
-            rule: member_str(evidence, "rule")?.to_owned(),
-            speaker: optional_str(evidence, "speaker").map(str::to_owned),
-            verbatim: evidence.get("verbatim").and_then(Value::as_bool) == Some(true),
-        };
-        write_lane_evidence(
-            tx, schema, space_id, epoch, ek, lk, lane, access, &stored_ev,
-        )
-        .await?;
-    }
-
-    if keep_vectors {
-        for vector in member(standing, "vectors")?
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let model = member_str(vector, "model")?;
-            let bytes = base64url_decode(member_str(vector, "vector")?)?;
-            write_lane_vector(
-                tx, schema, space_id, epoch, ek, lk, lane, model, &bytes, access,
+        StandingImportPlan::Indexed(plan) => {
+            let lane = import_lane_row(
+                tx,
+                schema,
+                space_id,
+                epoch,
+                ek,
+                lk,
+                rec_uid,
+                ns,
+                decl,
+                id,
+                rev,
+                updated_at,
+                access,
+                principal,
+                standing.created_rev,
+                &standing.created_at,
+                &standing.flags,
+                plan.effective_affirmed_seq,
+                &plan.extracted,
             )
             .await?;
+
+            if plan.effective_kind_stale {
+                let s = schema.as_str();
+                tx.execute(
+                    &format!(
+                        "UPDATE {s}.record_kinds SET stale = true \
+                         WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
+                    ),
+                    &[&ns, &decl.kind],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            }
+
+            if plan.keep_evidence
+                && let Some(evidence) = &standing.evidence
+            {
+                let stored_ev = StoredRecordEvidence {
+                    doc: evidence.doc.clone(),
+                    doc_hash: evidence.doc_hash.clone(),
+                    units: evidence.units.clone(),
+                    rule: evidence.rule.clone(),
+                    speaker: evidence.speaker.clone(),
+                    verbatim: evidence.verbatim,
+                };
+                write_lane_evidence(
+                    tx, schema, space_id, epoch, ek, lk, lane, access, &stored_ev,
+                )
+                .await?;
+            }
+
+            if plan.keep_vectors {
+                for vector in &standing.vectors {
+                    write_lane_vector(
+                        tx,
+                        schema,
+                        space_id,
+                        epoch,
+                        ek,
+                        lk,
+                        lane,
+                        &vector.model,
+                        &vector.vector,
+                        access,
+                    )
+                    .await?;
+                }
+            }
+
+            insert_archived_decisions(
+                tx,
+                schema,
+                space_id,
+                epoch,
+                ek,
+                lk,
+                ns,
+                &decl.kind,
+                id,
+                access,
+                &standing.decisions,
+            )
+            .await?;
+            Ok(())
         }
     }
-
-    for decision in member(standing, "decisions")?
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let seq = member_i64(decision, "seq")?;
-        let assurance = umbel_store::archive::archived_assurance(
-            member(decision, "assurance")?,
-            "archived decision `assurance`",
-        )?;
-        let payload = StoredRecordDecision {
-            id: id.to_owned(),
-            decision: member_str(decision, "decision")?.to_owned(),
-            wording_hash: member_str(decision, "wordingHash")?.to_owned(),
-            by: member_str(decision, "by")?.to_owned(),
-            at: member_str(decision, "at")?.to_owned(),
-            assurance,
-            trace_id: optional_str(decision, "traceId").map(str::to_owned),
-        };
-        insert_record_decision(
-            tx, schema, space_id, epoch, ek, lk, seq, ns, &decl.kind, access, &payload,
-        )
-        .await?;
-    }
-
-    Ok(())
 }
 
 /// Materialize legacy schema-v1 `records.sealed_meta.standing` into schema-v2 lane tables during
@@ -931,38 +764,23 @@ pub(crate) async fn materialize_legacy_standing(
     standing: &Value,
 ) -> Result<(i64, bool), StoreError> {
     let epoch = head.current_epoch;
-    let legacy_decl = check_standing(&decl.kind, standing).map_err(|e| {
+    let parsed = ArchivedStanding::parse(&decl.kind, standing).map_err(|e| {
         StoreError::Corrupt(format!(
             "legacy v1 standing for `{ns}/{}/{id}`: {e}",
             decl.kind
         ))
     })?;
-    let created_rev = Rev::try_from(member_i64(standing, "createdRev")?).map_err(|_| {
-        StoreError::Corrupt("legacy v1 standing `createdRev` is negative".to_owned())
-    })?;
-    let created_at = member_str(standing, "createdAt")?;
 
-    let resolved = resolve_stale_bindings(&legacy_decl, body, standing).map_err(|e| {
-        StoreError::Corrupt(format!(
-            "legacy v1 standing bindings for `{ns}/{}/{id}`: {e}",
-            decl.kind
-        ))
-    })?;
+    let resolved = parsed.resolve_bindings(body);
     let new_wording = found.wording_hash.as_ref().map(|h| h.as_str());
 
-    let archived_affirmed_seq = standing.get("affirmedSeq").and_then(Value::as_i64);
-    let mut affirmed_wording: Option<String> = None;
+    let archived_affirmed_seq = parsed.affirmed_seq;
+    let mut affirmed_wording: Option<&str> = None;
 
     let s = schema.as_str();
-    for decision in member(standing, "decisions")?
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let seq = member_i64(decision, "seq")?;
-        let wording_hash = member_str(decision, "wordingHash")?.to_owned();
-        if archived_affirmed_seq == Some(seq) {
-            affirmed_wording = Some(wording_hash.clone());
+    for decision in &parsed.decisions {
+        if archived_affirmed_seq == Some(decision.seq) {
+            affirmed_wording = Some(decision.wording_hash.as_str());
         }
         if let Some(existing_row) = tx
             .query_opt(
@@ -970,7 +788,7 @@ pub(crate) async fn materialize_legacy_standing(
                     "SELECT {RECORD_DECISION_SELECT} FROM {s}.record_decisions \
                      WHERE seq OPERATOR(pg_catalog.=) $1"
                 ),
-                &[&seq],
+                &[&decision.seq],
             )
             .await
             .map_err(|e| map_pg_error(&e))?
@@ -981,34 +799,40 @@ pub(crate) async fn materialize_legacy_standing(
                 || existing.mirror.id != id
             {
                 return Err(StoreError::Corrupt(format!(
-                    "legacy decision seq {seq} collides with another record"
+                    "legacy decision seq {} collides with another record",
+                    decision.seq
                 )));
             }
             continue;
         }
-        let assurance = umbel_store::archive::archived_assurance(
-            member(decision, "assurance")?,
-            "legacy v1 decision `assurance`",
-        )
-        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let payload = StoredRecordDecision {
             id: id.to_owned(),
-            decision: member_str(decision, "decision")?.to_owned(),
-            wording_hash,
-            by: member_str(decision, "by")?.to_owned(),
-            at: member_str(decision, "at")?.to_owned(),
-            assurance,
-            trace_id: optional_str(decision, "traceId").map(str::to_owned),
+            decision: decision.decision.as_str().to_owned(),
+            wording_hash: decision.wording_hash.clone(),
+            by: decision.by.clone(),
+            at: decision.at.clone(),
+            assurance: decision.assurance.clone(),
+            trace_id: decision.trace_id.clone(),
         };
         insert_record_decision(
-            tx, schema, space_id, epoch, ek, lk, seq, ns, &decl.kind, access, &payload,
+            tx,
+            schema,
+            space_id,
+            epoch,
+            ek,
+            lk,
+            decision.seq,
+            ns,
+            &decl.kind,
+            access,
+            &payload,
         )
         .await?;
     }
 
     let wording_changed = (resolved.wording_bound
         && resolved.wording_hash.as_deref() != new_wording)
-        || (archived_affirmed_seq.is_some() && affirmed_wording.as_deref() != new_wording);
+        || (archived_affirmed_seq.is_some() && affirmed_wording != new_wording);
     let keep_wording_dependents = resolved.wording_bound && !wording_changed;
     // Amendment A25: preserve `affirmed_seq` whenever wording is established and unchanged, even
     // if `decl.standing` is currently false, so toggling standing back on retains the affirmation.
@@ -1033,8 +857,8 @@ pub(crate) async fn materialize_legacy_standing(
             kind: &decl.kind,
             id,
             rev,
-            created_rev,
-            created_at,
+            created_rev: parsed.created_rev,
+            created_at: &parsed.created_at,
             updated_at: observed_at,
             extracted: found,
             flags,
@@ -1044,18 +868,14 @@ pub(crate) async fn materialize_legacy_standing(
     )
     .await?;
 
-    if keep_wording_dependents
-        && let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null())
-    {
-        let units: Vec<u32> = serde_json::from_value(member(evidence, "units")?.clone())
-            .map_err(|e| StoreError::Corrupt(format!("legacy v1 evidence `units`: {e}")))?;
+    if keep_wording_dependents && let Some(evidence) = &parsed.evidence {
         let stored_ev = StoredRecordEvidence {
-            doc: member_str(evidence, "doc")?.to_owned(),
-            doc_hash: member_str(evidence, "docHash")?.to_owned(),
-            units,
-            rule: member_str(evidence, "rule")?.to_owned(),
-            speaker: optional_str(evidence, "speaker").map(str::to_owned),
-            verbatim: evidence.get("verbatim").and_then(Value::as_bool) == Some(true),
+            doc: evidence.doc.clone(),
+            doc_hash: evidence.doc_hash.clone(),
+            units: evidence.units.clone(),
+            rule: evidence.rule.clone(),
+            speaker: evidence.speaker.clone(),
+            verbatim: evidence.verbatim,
         };
         write_lane_evidence(
             tx, schema, space_id, epoch, ek, lk, lane_id, access, &stored_ev,
@@ -1104,15 +924,18 @@ pub(crate) async fn materialize_legacy_standing(
         && found.match_digest.is_some()
         && resolved.match_digest == found.match_digest
     {
-        for vector in member(standing, "vectors")?
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let model = member_str(vector, "model")?;
-            let bytes = base64url_decode(member_str(vector, "vector")?)?;
+        for vector in &parsed.vectors {
             write_lane_vector(
-                tx, schema, space_id, epoch, ek, lk, lane_id, model, &bytes, access,
+                tx,
+                schema,
+                space_id,
+                epoch,
+                ek,
+                lk,
+                lane_id,
+                &vector.model,
+                &vector.vector,
+                access,
             )
             .await?;
         }
@@ -1204,23 +1027,18 @@ pub(crate) async fn preserve_legacy_decisions_and_clear_standing(
     access: &[String],
     standing: &Value,
 ) -> Result<(), StoreError> {
-    let _ = check_standing(kind, standing).map_err(|e| {
+    let parsed = ArchivedStanding::parse(kind, standing).map_err(|e| {
         StoreError::Corrupt(format!("legacy v1 standing for `{ns}/{kind}/{id}`: {e}"))
     })?;
     let s = schema.as_str();
-    for decision in member(standing, "decisions")?
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let seq = member_i64(decision, "seq")?;
+    for decision in &parsed.decisions {
         if let Some(existing_row) = tx
             .query_opt(
                 &format!(
                     "SELECT {RECORD_DECISION_SELECT} FROM {s}.record_decisions \
                      WHERE seq OPERATOR(pg_catalog.=) $1"
                 ),
-                &[&seq],
+                &[&decision.seq],
             )
             .await
             .map_err(|e| map_pg_error(&e))?
@@ -1229,24 +1047,20 @@ pub(crate) async fn preserve_legacy_decisions_and_clear_standing(
             if existing.mirror.ns != ns || existing.mirror.kind != kind || existing.mirror.id != id
             {
                 return Err(StoreError::Corrupt(format!(
-                    "legacy decision seq {seq} collides with another record"
+                    "legacy decision seq {} collides with another record",
+                    decision.seq
                 )));
             }
             continue;
         }
-        let assurance = umbel_store::archive::archived_assurance(
-            member(decision, "assurance")?,
-            "legacy v1 decision `assurance`",
-        )
-        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let payload = StoredRecordDecision {
             id: id.to_owned(),
-            decision: member_str(decision, "decision")?.to_owned(),
-            wording_hash: member_str(decision, "wordingHash")?.to_owned(),
-            by: member_str(decision, "by")?.to_owned(),
-            at: member_str(decision, "at")?.to_owned(),
-            assurance,
-            trace_id: optional_str(decision, "traceId").map(str::to_owned),
+            decision: decision.decision.as_str().to_owned(),
+            wording_hash: decision.wording_hash.clone(),
+            by: decision.by.clone(),
+            at: decision.at.clone(),
+            assurance: decision.assurance.clone(),
+            trace_id: decision.trace_id.clone(),
         };
         insert_record_decision(
             tx,
@@ -1255,7 +1069,7 @@ pub(crate) async fn preserve_legacy_decisions_and_clear_standing(
             head.current_epoch,
             ek,
             lk,
-            seq,
+            decision.seq,
             ns,
             kind,
             access,
@@ -1264,77 +1078,4 @@ pub(crate) async fn preserve_legacy_decisions_and_clear_standing(
         .await?;
     }
     clear_record_legacy_standing(tx, schema, space_id, keys, rec_uid).await
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::{Value, json};
-    use umbel_store::{Assurance, Evidence};
-
-    use super::{check_own, check_standing};
-
-    fn declared(evidence: bool) -> Value {
-        let assurance = Assurance::declared(
-            "work",
-            "2026-12-02T08:00:00Z",
-            "c1",
-            Evidence {
-                rule: "entra-passkey".to_owned(),
-                acr_claim: "acrs".to_owned(),
-                amr: vec!["fido".to_owned()],
-            },
-        );
-        let mut value = serde_json::to_value(assurance).unwrap();
-        if !evidence {
-            value.as_object_mut().unwrap().remove("evidence");
-        }
-        value
-    }
-
-    fn standing(assurance: Value) -> Value {
-        json!({
-            "decl": { "keys": [], "kind": "note", "match": null, "standing": true, "text": ["/body"] },
-            "createdRev": 1,
-            "createdAt": "2026-12-02T08:00:00Z",
-            "flags": [],
-            "vectors": [],
-            "decisions": [{
-                "seq": 1,
-                "decision": "affirm",
-                "wordingHash": "w",
-                "by": "ada",
-                "at": "2026-12-02T08:00:00Z",
-                "assurance": assurance,
-            }],
-        })
-    }
-
-    fn own(assurance: Value) -> Value {
-        json!({ "docHash": "h", "by": "ada", "at": "2026-12-02T08:00:00Z", "rev": 1, "assurance": assurance })
-    }
-
-    // Issue #3818: serde alone restored one, and standing counted it.
-    #[test]
-    fn an_import_refuses_a_declared_assurance_without_its_evidence() {
-        check_standing("note", &standing(declared(true))).unwrap();
-        check_own(&own(declared(true))).unwrap();
-        let err = check_standing("note", &standing(declared(false))).unwrap_err();
-        assert!(
-            matches!(err, umbel_store::StoreError::Invalid(_)),
-            "{err:?}"
-        );
-        assert!(
-            err.to_string().contains("archived decision `assurance`"),
-            "{err}"
-        );
-        let err = check_own(&own(declared(false))).unwrap_err();
-        assert!(
-            matches!(err, umbel_store::StoreError::Invalid(_)),
-            "{err:?}"
-        );
-        assert!(
-            err.to_string().contains("archived own `assurance`"),
-            "{err}"
-        );
-    }
 }
