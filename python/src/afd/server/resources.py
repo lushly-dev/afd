@@ -300,11 +300,14 @@ def check_templates(templates: Sequence[ResourceTemplate]) -> None:
             or getattr(template, "annotations", None) is not None
         ):
             try:
-                _template_model(_template_to_dict(template))
+                model = _template_model(_template_to_dict(template))
             except ImportError:
-                pass
+                model = None
             except Exception as exc:
                 raise fail(f"invalid MCP resource template fields: {exc}") from exc
+            reason = _empty_metadata_string(model)
+            if reason is not None:
+                raise fail(f"invalid MCP resource template fields: {reason}")
 
 
 def check_entries(entries: Sequence[ResourceEntry]) -> None:
@@ -344,11 +347,31 @@ def check_entries(entries: Sequence[ResourceEntry]) -> None:
                 raise fail("the size must equal the length of the content's bytes")
         if entry.icons is not None or entry.annotations is not None:
             try:
-                _resource_model(_entry_to_resource_dict(entry))
+                model = _resource_model(_entry_to_resource_dict(entry))
             except ImportError:
-                pass
+                model = None
             except Exception as exc:
                 raise fail(f"invalid MCP resource fields: {exc}") from exc
+            reason = _empty_metadata_string(model)
+            if reason is not None:
+                raise fail(f"invalid MCP resource fields: {reason}")
+
+
+def _empty_metadata_string(model: Any) -> str | None:
+    """Name an empty icon ``src`` or ``annotations.lastModified`` in a validated SDK model.
+
+    An icon's ``src`` is a URI and ``lastModified`` an ISO 8601 timestamp, so neither can be
+    empty, but the MCP SDK's models accept both (#5123); C++ (``validate_icons`` and
+    ``validate_annotations``) and Rust refuse both. Reading the validated model checks the value that
+    is served, after the SDK has applied its own shape checks and coercions.
+    """
+    for index, icon in enumerate(getattr(model, "icons", None) or ()):
+        if icon.src == "":
+            return f"icons[{index}].src must be a non-empty string (a URI)"
+    annotations = getattr(model, "annotations", None)
+    if annotations is not None and annotations.last_modified == "":
+        return "annotations.lastModified must be a non-empty string (an ISO 8601 timestamp)"
+    return None
 
 
 def _description_dict(item: ResourceEntry | ResourceTemplate) -> dict[str, Any]:
