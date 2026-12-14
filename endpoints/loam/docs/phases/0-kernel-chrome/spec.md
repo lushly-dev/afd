@@ -1429,13 +1429,73 @@ documents arrive in phase 2.
 | A4 Reference index rebuild | 2,000 documents, 20,000 links | ≤ 1,000 ms | Phase 2 |
 | A5 Content indexing | 2,000 documents, 20 MB of text | ≤ 3,000 ms | Phase 2, when search lands |
 
-- **A4, raised 2026-11-29.** A4 was 500 ms. Chromium 159 (Playwright 1.65.1,
+- **A4, raised 2026-11-29 and confirmed 2026-12-14 ([#3371](https://github.com/lushly-dev/afd/issues/3371)).**
+  A4 was 500 ms. Chromium 159 (Playwright 1.65.1,
   [#901](https://github.com/lushly-dev/afd/issues/901)) took it over
   `IndexedDbAdapter` from 152, 165 and 157 ms (Chromium 156, three runs on `main`) to
   694 and 670 ms (two runs of [#3350](https://github.com/lushly-dev/afd/pull/3350)),
-  the memory figure staying 24 to 33 ms. The owner raised it to 1,000 ms;
-  [#3371](https://github.com/lushly-dev/afd/issues/3371) finds out why it slowed.
-- **Measurement.** `web`'s `test:browser` runs A1 to A3 in one measurement
+  the memory figure staying 24 to 33 ms, and the owner raised it to 1,000 ms.
+  A controlled comparison of Chromium 156.0.8078.4 and 159.0.8154.6 over three
+  interleaved trials
+  ([measurement script](measurements/a4-chromium-156-vs-159.mjs),
+  [results](measurements/results/a4-chromium-156-vs-159.json); Linux i7-4930K,
+  load average 18–27) isolated the regression to per-record value reads in
+  Chromium 159, in both incognito contexts (`browser.newContext()`) and
+  Chromium 159's SQLite backing store on disk, whereas Chromium 156's SQLite
+  store on disk and LevelDB on disk in both builds were unaffected:
+  - **Reproduction and backend controls:** incognito A4 slowed 3.79× (median
+    587.7 ms on 156 vs 2,224.5 ms on 159; second warm rebuild 622.2 vs
+    2,221.5 ms, 3.57×) while the `MemoryAdapter` control did not regress (178.8
+    vs 97.3 ms, 0.54×). Passing
+    `--disable-features=IdbSqliteBackingStore,IdbSqliteOnDiskRollout` in
+    Chromium 159 incognito brought no recovery (median 2,070.1 ms). Across four
+    rotated on-disk profiles, default LevelDB showed no regression between 156
+    and 159 (886.0 vs 735.1 ms, 0.83×). Passing
+    `--enable-features=IdbSqliteBackingStore,IdbSqliteOnDiskRollout` created a
+    single SQLite database file (verified by its 16-byte `SQLite format 3\0`
+    header) in both builds: Chromium 156's SQLite store ran in median 625.2 ms,
+    while Chromium 159's SQLite store ran in median 2,258.7 ms (3.61× slower
+    than 156 SQLite and 3.07× slower than 159 LevelDB).
+  - **Isolated operation costs:** database reopen inside the live context (2.0
+    vs 1.4 ms, 0.70×), median per `readonly` transaction across 10 single-key
+    reads (0.60 vs 0.60 ms, 1.00×), `count` (index 3.8 vs 4.0 ms; primary-key
+    range 3.6 vs 2.9 ms), `getAllKeys` over 20,000 entries (`index('table')`
+    197.9 vs 205.3 ms, 1.04×; primary-key range 165.9 vs 179.0 ms, 1.08×), row
+    unwrapping (2.5 vs 1.1 ms), JS `Map` construction (45.4 vs 34.6 ms) and
+    pure-JS `structuredClone` (20,000 calls: 166.1 vs 180.0 ms, 1.08×) did not
+    regress. Every operation that fetches 20,000 record values slowed sharply:
+    `index('table').getAll` (533.6 vs 2,245.4 ms, 4.21×), primary-key range
+    `getAll` (515.8 vs 2,189.6 ms, 4.25×), a dedicated unindexed store holding
+    raw links (479.8 vs 2,101.8 ms, 4.38×), and `openCursor` reading
+    `cursor.value.row` (index 1,333.4 vs 2,874.8 ms, 2.16×; primary-key range
+    1,174.6 vs 2,893.4 ms, 2.46×). Reading 20,000 copies of the integer `42`
+    slowed 6.85× on `getAll` (252.5 vs 1,730.5 ms) while `getAllKeys` stayed
+    fast (30.5 vs 42.3 ms); packing the same 20,000 links into 200 records of
+    100 dropped 159 `getAll` to 103.4 ms (vs 59.7 ms on 156; 18× faster than
+    20,000 individual records on 159), proving fixed per-record value-fetch
+    overhead rather than payload size, schema wrapping or index lookup.
+  - **Why 1,000 ms stays:** every tested IndexedDB read-API alternative on
+    Chromium 159 against the 22,000-record store stayed 3.29×–6.35× slower than
+    its matched Chromium 156 figure (295.2–451.5 ms): current
+    `index('table').getAll` (1,947.8 ms, 5.36×), primary-key range `getAll`
+    (1,762.8 ms, 5.39×), `durability: 'relaxed'` (a no-op on `readonly`,
+    control: 1,726.3 ms, 5.80×), `getAllRecords` on store (1,727.2 ms, 5.53×)
+    or index (1,862.7 ms, 4.97×), chunked `getAll(..., 2000)` (1,486.6 ms,
+    3.29×; 1,430.5–2,239.1 ms as host load shifted), four parallel `readonly`
+    transactions (1,874.9 ms, 6.35×) and four range `getAll` requests in one
+    transaction (1,783.7 ms, 4.93×); Part 1 cursors were slower still (+28%
+    index, +32% primary-key range against Part 1 `getAll`). Packing multiple
+    links per record would break `DataAdapter` per-record semantics
+    (`document-link-add`, `-remove`, atomic `expireLinks` deletes and parity
+    with desktop and hosted SQLite stores), and forcing LevelDB in
+    `budget.test.ts` would not test Chromium's SQLite store. Desktop Loam
+    already uses its native Rust SQLite store (phase 6 step 11d/11e), hosted
+    deployments use server-side SQLite, and in the browser `createDocumentIndex`
+    runs lazily once per session on the first `document-link-list`,
+    `document-link-add` or `document-trash-expire` call. The 1,000 ms budget
+    stays until a future Chromium release fixes the per-record value-read
+    regression; re-run the retained script to check.
+- **Measurement.** `web`'s `test:browser` runs A1 to A4 in one measurement
   file that reports and asserts, on `ubuntu-latest`, recorded with each run.
 - **Asserted on CI only (2026-12-07,
   [#4570](https://github.com/lushly-dev/afd/issues/4570),
