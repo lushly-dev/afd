@@ -1,0 +1,28 @@
+name: Dependabot auto-merge
+
+# Thin caller of dependency-upkeep.yml (#5111). `pull_request_target` runs this file and the
+# script from the base branch, never the pull request's copy, so a Dependabot change to a
+# workflow or script cannot grant itself the write token. Fork pull requests never qualify.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/dependency-upkeep.yml
+    with:
+      task: auto-merge
+      pull-request: ${{ github.event.pull_request.number }}
+      head-sha: ${{ github.event.pull_request.head.sha }}

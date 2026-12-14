@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 // A namespace import, so each test loads against an older script and fails on its own assertion.
 import * as author from './check-pr-author.mjs';
+import * as upkeepScript from './dependency-upkeep.mjs';
 
 const { approves, GUARDED_PATHS, INSTEAD, judge, LIST_PATH, listed, main, parseList } = author;
 
@@ -21,6 +22,13 @@ const MERGE_BASE = 'c'.repeat(40);
 const GROUP_HEAD = 'd'.repeat(40);
 const OTHER = 'e'.repeat(40);
 const env = { GITHUB_REPOSITORY: REPOSITORY, GITHUB_TOKEN: 'token' };
+// The only jobs besides release.yml's whose token may write pull requests (#5111).
+const UPKEEP_WRITERS = [
+	'dependabot-auto-merge.yml:policy',
+	'dependency-upkeep-weekly.yml:upkeep',
+	'dependency-upkeep.yml:auto-merge',
+	'dependency-upkeep.yml:weekly',
+];
 const repo = { id: 1, full_name: REPOSITORY };
 const fork = { id: 2, full_name: 'someone/afd' };
 
@@ -202,7 +210,7 @@ describe('check-pr-author: the list', () => {
 		assert.equal(entries.length, 1);
 	});
 
-	it('trusts GITHUB_TOKEN as an author only because release.yml alone may open pull requests', () => {
+	it('trusts GITHUB_TOKEN as an author only because the named jobs alone may write pull requests', () => {
 		// github-actions[bot] is listed for release.yml's fallback; any other workflow whose token may
 		// write pull requests could open one as that author. Read as YAML, at the workflow and each job.
 		const require = createRequire(join(here, '..', 'packages', 'testing', 'package.json'));
@@ -234,10 +242,312 @@ describe('check-pr-author: the list', () => {
 		const workflows = join(here, '..', '.github', 'workflows');
 		const files = readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name));
 		assert.ok(files.length > 10, `read ${files.length} workflows`);
-		const writers = files.filter(
-			(name) => grants(readFileSync(join(workflows, name), 'utf8')).length > 0
+		const writers = files.flatMap((name) =>
+			grants(readFileSync(join(workflows, name), 'utf8')).map((job) => `${name}:${job}`)
 		);
-		assert.deepEqual(writers, ['release.yml']);
+		// Every workflow names its token's scopes, so none inherits the repository default unseen.
+		// An empty `permissions:` (null) falls back to that default too.
+		const declared = (permissions) =>
+			(typeof permissions === 'object' && permissions !== null) ||
+			['read-all', 'write-all'].includes(permissions);
+		for (const name of files) {
+			const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
+			const jobs = Object.values(workflow?.jobs ?? {});
+			assert.ok(
+				declared(workflow?.permissions) || jobs.every((job) => declared(job?.permissions)),
+				`${name} leaves its token's permissions to the repository default`
+			);
+		}
+		// Exactly these jobs, by name: release.yml's two, and the Dependabot upkeep jobs (#5111),
+		// which the next test holds to never opening or approving a pull request.
+		assert.deepEqual(writers, [
+			...UPKEEP_WRITERS,
+			'release.yml:release',
+			'release.yml:version-prs',
+		]);
+	});
+
+	it('holds the Dependabot upkeep writers to base code, the narrowest grant and no new pull requests', () => {
+		// Every key of the three upkeep workflows is pinned, not only the run lines: a step's `if`,
+		// `env`, `shell` or a job's `container` can change what runs with the write token as surely
+		// as its command can. A change to these files changes this test, in review.
+		const require = createRequire(join(here, '..', 'packages', 'testing', 'package.json'));
+		const { parse } = require('yaml');
+		const workflows = join(here, '..', '.github', 'workflows');
+		const read = (name) => parse(readFileSync(join(workflows, name), 'utf8'));
+		const merge = { contents: 'write', 'pull-requests': 'write' };
+		const upkeep = { contents: 'read', checks: 'read', issues: 'write', 'pull-requests': 'write' };
+		const token = '${{ github.token }}';
+		// The checkout ci.yml pins, so Dependabot's actions bump moves this with it and still passes.
+		const checkoutPin = readFileSync(join(workflows, 'ci.yml'), 'utf8').match(
+			/uses: (actions\/checkout@[0-9a-f]{40})/
+		)[1];
+		const number = '${{ inputs.pull-request }}';
+		// This repository at the caller's commit (the base branch), the one script, no credential.
+		const checkout = (ref) => ({
+			uses: checkoutPin,
+			with: {
+				...ref,
+				'persist-credentials': false,
+				'sparse-checkout': 'scripts/dependency-upkeep.mjs\n',
+				'sparse-checkout-cone-mode': false,
+			},
+		});
+		const strip = (workflow) => ({ ...workflow, name: undefined });
+
+		assert.deepEqual(strip(read('dependency-upkeep.yml')), {
+			name: undefined,
+			on: {
+				workflow_call: {
+					inputs: {
+						task: { description: 'auto-merge or weekly', type: 'string', required: true },
+						'pull-request': {
+							description: 'The pull request number (auto-merge only)',
+							type: 'number',
+							default: 0,
+						},
+						'head-sha': {
+							description: 'The head the event named (auto-merge only)',
+							type: 'string',
+							default: '',
+						},
+					},
+				},
+			},
+			permissions: {},
+			jobs: {
+				'auto-merge': {
+					name: 'Auto-merge routine Dependabot update',
+					if: "inputs.task == 'auto-merge'",
+					'runs-on': 'ubuntu-latest',
+					'timeout-minutes': 5,
+					permissions: merge,
+					steps: [
+						checkout({ ref: '${{ github.sha }}' }),
+						{
+							name: 'Decide',
+							id: 'decide',
+							env: {
+								GITHUB_TOKEN: token,
+								GITHUB_REPOSITORY: '${{ github.repository }}',
+								PR_NUMBER: number,
+								HEAD_SHA: '${{ inputs.head-sha }}',
+							},
+							run: 'node scripts/dependency-upkeep.mjs auto-merge',
+						},
+						{
+							name: 'Enable auto-merge (enters the merge queue once required checks pass)',
+							if: "steps.decide.outputs.eligible == 'true'",
+							env: {
+								GH_TOKEN: token,
+								PR_NUMBER: number,
+								HEAD: '${{ steps.decide.outputs.head-sha }}',
+							},
+							run: 'gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --match-head-commit "$HEAD"',
+						},
+						{
+							name: 'Disable auto-merge unless this head was found routine',
+							if: "failure() || steps.decide.outputs.eligible != 'true'",
+							env: { GH_TOKEN: token, PR_NUMBER: number },
+							run: [
+								`armed=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest != null')`,
+								'if [ "$armed" = true ]; then',
+								'  gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto',
+								'fi',
+								'',
+							].join('\n'),
+						},
+					],
+				},
+				weekly: {
+					name: 'Weekly dependency upkeep',
+					if: "inputs.task == 'weekly'",
+					'runs-on': 'ubuntu-latest',
+					'timeout-minutes': 15,
+					concurrency: { group: 'dependency-upkeep-weekly', 'cancel-in-progress': false },
+					permissions: upkeep,
+					steps: [
+						checkout({}),
+						{
+							name: 'Recreate, close superseded, report',
+							env: {
+								GITHUB_TOKEN: token,
+								GITHUB_REPOSITORY: '${{ github.repository }}',
+								RUN_URL:
+									'${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+							},
+							run: 'node scripts/dependency-upkeep.mjs weekly',
+						},
+					],
+				},
+			},
+		});
+
+		// The callers: Dependabot's own pull requests from this repository, run from the base branch,
+		// the event's exact head handed on; and the Wednesday schedule. One job each.
+		assert.deepEqual(strip(read('dependabot-auto-merge.yml')), {
+			name: undefined,
+			on: {
+				pull_request_target: { types: ['opened', 'reopened', 'synchronize', 'ready_for_review'] },
+			},
+			permissions: {},
+			concurrency: {
+				group: 'dependabot-auto-merge-${{ github.event.pull_request.number }}',
+				'cancel-in-progress': true,
+			},
+			jobs: {
+				policy: {
+					if: "github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository",
+					permissions: merge,
+					uses: './.github/workflows/dependency-upkeep.yml',
+					with: {
+						task: 'auto-merge',
+						'pull-request': '${{ github.event.pull_request.number }}',
+						'head-sha': '${{ github.event.pull_request.head.sha }}',
+					},
+				},
+			},
+		});
+		assert.deepEqual(strip(read('dependency-upkeep-weekly.yml')), {
+			name: undefined,
+			on: { schedule: [{ cron: '23 7 * * 3' }], workflow_dispatch: null },
+			permissions: {},
+			jobs: {
+				upkeep: {
+					permissions: upkeep,
+					uses: './.github/workflows/dependency-upkeep.yml',
+					with: { task: 'weekly' },
+				},
+			},
+		});
+		// No other workflow calls the reusable one.
+		const callers = readdirSync(workflows)
+			.filter((name) => /\.ya?ml$/.test(name))
+			.filter((name) =>
+				readFileSync(join(workflows, name), 'utf8').includes('dependency-upkeep.yml')
+			);
+		assert.deepEqual(callers, ['dependabot-auto-merge.yml', 'dependency-upkeep-weekly.yml']);
+
+		// The script's reach. Its one network call is githubApi's fetch, behind allowedRequest: reads,
+		// and only the listed writes (a comment, closing a superseded pull request, the report issue),
+		// none at all for the auto-merge task. The source scan below is a tripwire for the plain ways
+		// past that call (another module, a process, the step environment), not a sandbox: the
+		// guard, the pinned workflow and the repository's token settings are what hold.
+		const script = readFileSync(join(here, 'dependency-upkeep.mjs'), 'utf8');
+		assert.deepEqual(script.match(/^import .*$/gm), [
+			"import { appendFileSync } from 'node:fs';",
+			"import { resolve } from 'node:path';",
+			"import { pathToFileURL } from 'node:url';",
+		]);
+		assert.doesNotMatch(
+			script,
+			/\bimport\(|\brequire\b|\beval\b|\bFunction\b|getBuiltinModule|child_process|\bprocess\s*(\.\s*(binding|dlopen)|\[)|\bglobal(This)?\b|\bReflect\b|\bmodule\b|\bWebSocket\b|graphql|GITHUB_(ENV|PATH|STEP_SUMMARY)|BASH_ENV/
+		);
+		assert.equal(script.match(/\bfetch\b/g)?.length, 1);
+		// The one file it writes is the step's outputs.
+		assert.deepEqual(script.match(/\bappendFileSync\b.*$/gm), [
+			"appendFileSync } from 'node:fs';",
+			'appendFileSync(env.GITHUB_OUTPUT, `${text}\\n`);',
+		]);
+		assert.deepEqual(upkeepScript.TASK_WRITES, { 'auto-merge': [], weekly: upkeepScript.WRITES });
+		assert.match(
+			script,
+			/const writes = TASK_WRITES\[task\] \?\? \[\];\s+const api = \(path, options\) =>\s+githubApi\(env\.GITHUB_REPOSITORY, env\.GITHUB_TOKEN, path, options, writes\);/
+		);
+		assert.match(
+			upkeepScript.githubApi.toString(),
+			/^async function githubApi\(repository, token, path, options = \{\}, writes = WRITES\) \{\s+if \(!allowedRequest\(options\.method, path, options\.body, writes\)\)\s+throw new Error\(\s+`refused [^`]*`\s+\);\s+const response = await fetch\(`https:\/\/api\.github\.com\/repos\/\$\{repository\}\$\{path\}`/
+		);
+		assert.deepEqual(
+			upkeepScript.WRITES.map(
+				([method, path, body]) => `${method} ${path.source}${body ? ' (body checked)' : ''}`
+			),
+			[
+				'POST ^\\/issues\\/\\d+\\/comments$ (body checked)',
+				'PATCH ^\\/pulls\\/\\d+$ (body checked)',
+				'POST ^\\/issues$',
+				'PATCH ^\\/issues\\/\\d+$ (body checked)',
+				'POST ^\\/issues\\/\\d+\\/labels$',
+			]
+		);
+	});
+
+	it('sends only the upkeep requests it lists, refusing any other before it leaves', async () => {
+		const sent = [];
+		const original = globalThis.fetch;
+		globalThis.fetch = async (url, options) => {
+			sent.push(`${options.method ?? 'GET'} ${url}`);
+			return { ok: true, status: 204 };
+		};
+		const call = (method, path, body, writes) =>
+			upkeepScript.githubApi(
+				REPOSITORY,
+				'token',
+				path,
+				{ method, body: body === undefined ? undefined : JSON.stringify(body) },
+				writes
+			);
+		try {
+			const refused = [
+				['POST', '/pulls', { title: 't', head: 'h', base: 'main' }],
+				['POST', '/pulls/1/reviews', { event: 'APPROVE' }],
+				['PUT', '/pulls/1/reviews/2/events', { event: 'APPROVE' }],
+				['PUT', '/pulls/1/merge', {}],
+				['POST', '/merges', {}],
+				['POST', '/dispatches', {}],
+				['DELETE', '/issues/1'],
+				['PATCH', '/pulls/1', { base: 'other' }],
+				['PATCH', '/pulls/1', { state: 'closed', base: 'other' }],
+				['PATCH', '/pulls/1', { state: 'open' }],
+				['POST', '/issues/1/comments/../../../pulls', {}],
+				['GET', '/../../user'],
+				// Dot segments URL parsing would resolve: %2e, a backslash.
+				['GET', '/%2e%2e/%2e%2e/user'],
+				['GET', '/.%2E/user'],
+				['GET', '/..\\..\\user'],
+				// Dependabot takes commands from comments: only recreate.
+				['POST', '/issues/1/comments', { body: '@dependabot merge' }],
+				['POST', '/issues/1/comments', { body: 'ok\n\n@Dependabot squash and merge' }],
+				// The issue endpoint takes pull requests too: no reopening, no other fields.
+				['PATCH', '/issues/1', { state: 'open' }],
+				['PATCH', '/issues/1', { title: 't', base: 'other' }],
+				['PATCH', '/issues/1', { state_reason: 'reopened' }],
+				['POST', '/issues/1/comments', { body: '@dependabot recreate\n@dependabot merge' }],
+				// A write's parameters are its body alone.
+				['PATCH', '/pulls/1?base=other', { state: 'closed' }],
+				['PATCH', '/issues/1?state=open', { title: 't' }],
+			];
+			for (const [method, path, body] of refused)
+				await assert.rejects(call(method, path, body), /refused/, `${method} ${path}`);
+			assert.deepEqual(sent, []);
+			await call('GET', '/pulls?state=open&per_page=100&page=1');
+			await call('POST', '/issues/1/comments', { body: 'b' });
+			await call('POST', '/issues/1/comments', {
+				body: '@dependabot recreate\n\n<!-- dependency-upkeep-recreate x -->',
+			});
+			await call('PATCH', '/pulls/1', { state: 'closed' });
+			await call('POST', '/issues', { title: 't', body: 'b', labels: [] });
+			// The report's update, close and duplicate close, as runWeekly sends them.
+			await call('PATCH', '/issues/2', { title: 't', body: 'b' });
+			await call('PATCH', '/issues/2', {
+				title: 't',
+				body: 'b',
+				state: 'closed',
+				state_reason: 'completed',
+			});
+			await call('PATCH', '/issues/2', { state: 'closed', state_reason: 'not_planned' });
+			await call('POST', '/issues/2/labels', { labels: ['area:ci'] });
+			assert.equal(sent.length, 9);
+			// The auto-merge task only reads.
+			await call('GET', '/pulls/1', undefined, upkeepScript.TASK_WRITES['auto-merge']);
+			await assert.rejects(
+				call('POST', '/issues/1/comments', { body: 'b' }, upkeepScript.TASK_WRITES['auto-merge']),
+				/refused/
+			);
+			assert.equal(sent.length, 10);
+		} finally {
+			globalThis.fetch = original;
+		}
 	});
 });
 

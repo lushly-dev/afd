@@ -1,0 +1,22 @@
+name: Dependency upkeep
+
+# Thin caller of dependency-upkeep.yml (#5111): Wednesdays, after Monday's Dependabot updates
+# have had two days of checks. Routine green updates do not wait for it; dependabot-auto-merge.yml
+# takes them as their events arrive.
+on:
+  schedule:
+    - cron: '23 7 * * 3'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  upkeep:
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/dependency-upkeep.yml
+    with:
+      task: weekly

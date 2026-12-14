@@ -1,3 +1,8 @@
+# Every entry: weekly on Monday, a three-day cooldown (pnpm's minimumReleaseAge matches it), and a
+# group for its minor and patch updates, so each root sends one routine pull request a week. Majors
+# keep their own pull requests, except in the named groups whose members must move together
+# (playwright, better-auth, rustcrypto). Security updates skip the cooldown. dependabot-auto-merge.yml merges a routine
+# update through the merge queue; dependency-upkeep-weekly.yml handles the rest (#5111).
 version: 2
 updates:
   - package-ecosystem: npm
@@ -10,6 +15,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     labels:
       - dependencies
@@ -64,6 +71,17 @@ updates:
           - '@playwright/test'
           - better-auth
           - '@better-auth/*'
+      # The production half of the same rule (#5111), with the same exclusions.
+      prod-deps:
+        dependency-type: production
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - playwright
+          - '@playwright/test'
+          - better-auth
+          - '@better-auth/*'
 
   - package-ecosystem: uv
     directory: /python
@@ -72,6 +90,9 @@ updates:
       prefix-development: chore(deps)
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     ignore:
@@ -80,11 +101,19 @@ updates:
       - dependency-name: mcp
         update-types:
           - version-update:semver-major
+    groups:
+      uv-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: cargo
     directory: /packages/rust
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     commit-message:
@@ -96,6 +125,11 @@ updates:
           - digest
           - hmac
           - sha2
+      # Every other minor and patch update of this root, after rustcrypto, which takes its own.
+      cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: uv
     directory: /alfred
@@ -104,16 +138,32 @@ updates:
       prefix-development: chore(deps)
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
+    groups:
+      uv-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
       - area:ci
+    groups:
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   # AFD's own Rust and Python roots outside the packages above, one entry per root, so each root's
   # minor and patch updates arrive as one pull request a week. The imported families (Botcore,
@@ -124,6 +174,9 @@ updates:
     directory: /endpoints/umbel
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     commit-message:
@@ -160,6 +213,9 @@ updates:
     directory: /endpoints/loam/packages/desktop/src-tauri
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     commit-message:
@@ -179,6 +235,9 @@ updates:
     directory: /endpoints/loam/plugins/mail/engine
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     commit-message:
@@ -193,6 +252,9 @@ updates:
     directory: /packages/examples/todo/backends/rust
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     commit-message:
@@ -210,6 +272,9 @@ updates:
       prefix-development: chore(deps)
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     groups:
@@ -225,12 +290,20 @@ updates:
       prefix: chore(deps)
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     ignore:
       - dependency-name: node
         update-types:
           - version-update:semver-major
+    groups:
+      docker-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   # First hosted preview (step R2, #3625): keep endpoints/umbel/first-party/Containerfile's pinned debian base digest current.
   - package-ecosystem: docker
@@ -239,9 +312,17 @@ updates:
       prefix: chore(deps)
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 3
     labels:
       - dependencies
     ignore:
       - dependency-name: debian
         update-types:
           - version-update:semver-major
+    groups:
+      docker-minor-patch:
+        update-types:
+          - minor
+          - patch

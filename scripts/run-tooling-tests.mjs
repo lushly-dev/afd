@@ -96,6 +96,7 @@ export const testFiles = [
 	'scripts/check-pr-author.test.mjs',
 	'scripts/push-tested.test.mjs',
 	'scripts/scheduled-failure-issue.test.mjs',
+	'scripts/dependency-upkeep.test.mjs',
 	'scripts/prune-codeql-trap-caches.test.mjs',
 	'scripts/sync-ci.test.mjs',
 	'scripts/verify-record.test.mjs',
