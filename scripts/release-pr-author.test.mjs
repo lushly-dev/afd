@@ -514,7 +514,7 @@ describe('release.yml', () => {
 		}
 	});
 
-	it("passes the App token and slug to each route's version PR step", () => {
+	it("passes the App token, slug, and client ID to each route's version PR step", () => {
 		for (const [name, route] of [
 			[MAIN_PR, 'npm-main'],
 			[PRE_PR, 'npm-prerelease'],
@@ -529,6 +529,33 @@ describe('release.yml', () => {
 				/APP_SLUG: \$\{\{ steps\.pr-token\.outputs\.token != '' && steps\.pr-token\.outputs\.app-slug \|\| '' \}\}/
 			);
 			assert.match(step, /PR_TOKEN: \$\{\{ steps\.pr-token\.outputs\.token \}\}/);
+			assert.match(step, /APP_CLIENT_ID: \$\{\{ vars\.RELEASE_TAG_APP_CLIENT_ID \}\}/);
 		}
+	});
+
+	it('warns only on unconfigured App fallback and fails after PR refreshes when configured App token creation fails (#5190)', () => {
+		const tokenStep = steps[at('Create release pull request token')].text;
+		assert.equal(
+			condition('Create release pull request token'),
+			"steps.selection.outputs.any == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID != ''"
+		);
+		assert.match(tokenStep, /^\s+continue-on-error: true$/m);
+
+		assert.equal(
+			condition('Warn when the release pull request will start no checks'),
+			"steps.selection.outputs.any == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID == ''"
+		);
+
+		const FAIL_STEP = 'Fail when configured release App token was not created';
+		assert.ok(at(MAIN_PR) < at(FAIL_STEP), 'failure step runs after npm-main PR refresh');
+		assert.ok(at(PRE_PR) < at(FAIL_STEP), 'failure step runs after npm-prerelease PR refresh');
+		assert.equal(
+			condition(FAIL_STEP),
+			"steps.selection.outputs.any == 'true' && vars.RELEASE_TAG_APP_CLIENT_ID != '' && steps.pr-token.outputs.token == ''"
+		);
+		const failStep = steps[at(FAIL_STEP)].text;
+		assert.doesNotMatch(failStep, /continue-on-error/);
+		assert.match(failStep, /::error::/);
+		assert.match(failStep, /\bexit 1\b/);
 	});
 });

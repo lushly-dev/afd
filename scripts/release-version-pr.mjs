@@ -205,6 +205,7 @@ export async function updateVersionPr({
 	readToken,
 	pushToken = '',
 	appSlug = '',
+	appClientId = '',
 	registryEvidenceFile = '',
 	versionCommand,
 	api = githubApi(),
@@ -293,10 +294,12 @@ export async function updateVersionPr({
 			candidate,
 		});
 
-		const effectiveToken = pushToken || readToken;
+		const appToken = pushToken || '';
+		const appConfigured = Boolean(appClientId);
+		const effectiveToken = appToken || readToken;
 		const pushEnv = {
 			...gitEnv,
-			...pushCredentials(pushToken, { mask: Boolean(process.env.GITHUB_ACTIONS), log }),
+			...pushCredentials(appToken, { mask: Boolean(process.env.GITHUB_ACTIONS), log }),
 		};
 		run('git', ['push', '--force', 'origin', `HEAD:refs/heads/${config.branch}`], candidate, {
 			env: pushEnv,
@@ -336,9 +339,20 @@ export async function updateVersionPr({
 			},
 			{ get: api.get, log }
 		);
+		const missingTokenMessage =
+			appConfigured && !appToken
+				? `release-version-pr (${route}): RELEASE_TAG_APP_CLIENT_ID is configured, but no release App token was created; PR #${prNumber} on ${config.branch} was ${openPr ? 'updated' : 'created'} with GITHUB_TOKEN and starts no workflows. Check RELEASE_TAG_APP_PRIVATE_KEY and the App's Contents and Pull requests write permissions, then close and reopen PR #${prNumber} to run its checks.`
+				: '';
+
 		if (problems.length > 0) {
 			for (const problem of problems) log(`::error::${problem}`);
+			if (missingTokenMessage) log(`::error::${missingTokenMessage}`);
 			throw new Error(`release-version-pr (${route}) author check failed:\n${problems.join('\n')}`);
+		}
+
+		if (missingTokenMessage) {
+			log(`::error::${missingTokenMessage}`);
+			throw new Error(missingTokenMessage);
 		}
 
 		return {
@@ -368,19 +382,24 @@ function parseArgs(args) {
 	return result;
 }
 
+export function cliOptions(args, env = process.env, cwd = process.cwd()) {
+	const opts = parseArgs(args);
+	return {
+		root: resolve(cwd),
+		route: opts.route,
+		repository: env.GITHUB_REPOSITORY,
+		base: env.GITHUB_REF_NAME || 'main',
+		readToken: env.GH_TOKEN,
+		pushToken: env.PR_TOKEN || '',
+		appSlug: env.APP_SLUG || '',
+		appClientId: env.APP_CLIENT_ID || '',
+		registryEvidenceFile: opts['registry-evidence'] || '',
+	};
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 	try {
-		const opts = parseArgs(process.argv.slice(2));
-		const result = await updateVersionPr({
-			root: resolve(process.cwd()),
-			route: opts.route,
-			repository: process.env.GITHUB_REPOSITORY,
-			base: process.env.GITHUB_REF_NAME || 'main',
-			readToken: process.env.GH_TOKEN,
-			pushToken: process.env.PR_TOKEN || '',
-			appSlug: process.env.APP_SLUG || '',
-			registryEvidenceFile: opts['registry-evidence'] || '',
-		});
+		const result = await updateVersionPr(cliOptions(process.argv.slice(2)));
 		process.stdout.write(`${JSON.stringify(result, null, '\t')}\n`);
 	} catch (error) {
 		console.error(`release-version-pr: ${error.message}`);
