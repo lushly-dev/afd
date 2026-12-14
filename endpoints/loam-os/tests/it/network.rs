@@ -537,17 +537,30 @@ async fn a_step_given_no_relay_is_not_run_and_is_the_hosts() {
 /// the frames both sides speak, a connection carried both ways, and a refusal.
 #[test]
 fn the_images_relay_carries_a_connection_to_the_proxy_and_back() {
+    struct KillOnDrop(Option<std::process::Child>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
     let relay = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("image/relay.mjs");
-    let mut child = Command::new("node")
-        .arg(&relay)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("node, to run image/relay.mjs");
+    let mut child = KillOnDrop(Some(
+        Command::new("node")
+            .arg(&relay)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node, to run image/relay.mjs"),
+    ));
+    let spawned = child.0.as_mut().unwrap();
     let io = RelayIo {
-        from_machine: Box::new(child.stdout.take().unwrap()),
-        to_machine: Box::new(child.stdin.take().unwrap()),
+        from_machine: Box::new(spawned.stdout.take().unwrap()),
+        to_machine: Box::new(spawned.stdin.take().unwrap()),
         stop: Box::new(|| {}),
         ended: Box::new(|| None),
     };
@@ -569,10 +582,20 @@ fn the_images_relay_carries_a_connection_to_the_proxy_and_back() {
             TcpStream::connect(self.0)
         }
     }
+    // A loaded Windows CI runner timed out past 30 s while starting Node for this test (#5122);
+    // neither `relay.mjs` nor `read_frame` can drop the announcement, so give this fixture
+    // headroom without weakening `Proxy::attach`'s 30 s production default.
     let proxy = Proxy::new(Arc::new(Echo(echo_at)));
     let tunnel = proxy
-        .attach(io, &["registry.npmjs.org".to_owned()])
-        .unwrap();
+        .attach_within(
+            io,
+            &["registry.npmjs.org".to_owned()],
+            std::time::Duration::from_secs(120),
+        )
+        .unwrap_or_else(|error| {
+            let exited = child.0.as_mut().and_then(|c| c.try_wait().ok().flatten());
+            panic!("{error} (relay exit status: {exited:?})");
+        });
     let port = tunnel.port();
 
     let mut allowed = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -606,7 +629,7 @@ fn the_images_relay_carries_a_connection_to_the_proxy_and_back() {
     assert_eq!(connections.allowed, 1);
     assert_eq!(connections.refused_total, 1);
     // Its standard input closed, the relay ends by itself.
-    let status = child.wait().unwrap();
+    let status = child.0.take().unwrap().wait().unwrap();
     assert!(status.success(), "{status}");
 }
 

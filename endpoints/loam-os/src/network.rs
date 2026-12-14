@@ -713,6 +713,21 @@ impl Proxy {
     /// # Errors
     /// Why there is no network: the relay did not say which port it listens on.
     pub fn attach(&self, relay: RelayIo, hosts: &[String]) -> Result<Tunnel, String> {
+        self.attach_within(relay, hosts, HELLO_TIMEOUT)
+    }
+
+    /// [`Self::attach`], waiting up to `hello_timeout` for the relay to say which port it listens
+    /// on.
+    ///
+    /// # Errors
+    /// Why there is no network: the relay did not say which port it listens on within
+    /// `hello_timeout`.
+    pub fn attach_within(
+        &self,
+        relay: RelayIo,
+        hosts: &[String],
+        hello_timeout: Duration,
+    ) -> Result<Tunnel, String> {
         let shared = Arc::new(Shared {
             writer: Mutex::new(relay.to_machine),
             queues: Mutex::new(HashMap::new()),
@@ -725,7 +740,7 @@ impl Proxy {
             ended: Mutex::new(None),
             sockets: Mutex::new(HashMap::new()),
         });
-        let (hello, port) = mpsc::sync_channel::<Result<u16, String>>(1);
+        let (hello, port) = mpsc::sync_channel::<Result<u16, String>>(0);
         let (finished, done) = mpsc::channel();
         let mut from_machine = relay.from_machine;
         let reader = Arc::clone(&shared);
@@ -751,19 +766,27 @@ impl Proxy {
                     )),
                 };
                 let ok = said.is_ok();
-                let _ = hello.send(said);
-                let lost = if ok {
+                let delivered = hello.send(said).is_ok();
+                let lost = if ok && delivered && !reader.closing() {
                     read(&reader, &mut from_machine)
                 } else {
                     None
                 };
                 let _ = finished.send(lost);
             });
-        if let Err(error) = spawned {
+        let fail = |stop: Box<dyn FnOnce() + Send>, error: String| {
+            shared.closing.store(true, Ordering::SeqCst);
             stop();
-            return Err(format!("the relay's reader did not start: {error}"));
+            *locked(&shared.writer) = Box::new(io::sink());
+            Err(error)
+        };
+        if let Err(error) = spawned {
+            drop(port);
+            return fail(stop, format!("the relay's reader did not start: {error}"));
         }
-        match port.recv_timeout(HELLO_TIMEOUT) {
+        let received = port.recv_timeout(hello_timeout);
+        drop(port);
+        match received {
             Ok(Ok(port)) => Ok(Tunnel {
                 port,
                 shared,
@@ -771,18 +794,27 @@ impl Proxy {
                 ended,
                 done,
             }),
-            Ok(Err(error)) => {
-                stop();
-                Err(error)
-            }
-            Err(_) => {
-                stop();
-                Err(format!(
-                    "the relay did not say which port it listens on within {} s",
-                    HELLO_TIMEOUT.as_secs()
-                ))
-            }
+            Ok(Err(error)) => fail(stop, error),
+            Err(mpsc::RecvTimeoutError::Timeout) => fail(
+                stop,
+                format!(
+                    "the relay did not say which port it listens on within {}",
+                    format_wait(hello_timeout)
+                ),
+            ),
+            Err(mpsc::RecvTimeoutError::Disconnected) => fail(
+                stop,
+                "the relay's reader ended before it said which port it listens on".to_owned(),
+            ),
         }
+    }
+}
+
+fn format_wait(duration: Duration) -> String {
+    if duration.subsec_nanos() == 0 {
+        format!("{} s", duration.as_secs())
+    } else {
+        format!("{} ms", duration.as_millis())
     }
 }
 
