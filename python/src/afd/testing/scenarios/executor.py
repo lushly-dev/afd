@@ -795,7 +795,8 @@ def resolve_expectation_references(
     step_outputs: list[dict[str, Any]],
 ) -> Expectation:
     """Resolve ``${{ steps[N].path }}`` references inside a step expectation
-    (``data``, ``metadata``, ``error``, ``reasoning``, ``confidence``)."""
+    (``data``, ``metadata``, ``error``, ``reasoning``, ``confidence``,
+    ``alternatives``, ``warnings``, ``sources``)."""
     return Expectation(
         success=expectation.success,
         data=(
@@ -821,6 +822,21 @@ def resolve_expectation_references(
         confidence=(
             _resolve_present(expectation.confidence, step_outputs)
             if expectation.confidence is not None
+            else None
+        ),
+        alternatives=(
+            _resolve_present(expectation.alternatives, step_outputs)
+            if expectation.alternatives is not None
+            else None
+        ),
+        warnings=(
+            _resolve_present(expectation.warnings, step_outputs)
+            if expectation.warnings is not None
+            else None
+        ),
+        sources=(
+            _resolve_present(expectation.sources, step_outputs)
+            if expectation.sources is not None
             else None
         ),
     )

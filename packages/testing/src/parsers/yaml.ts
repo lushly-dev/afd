@@ -383,7 +383,7 @@ function parseExpectation(raw: unknown, stepNum: number, field = 'expect'): Expe
 			...(recovery !== undefined && recovery !== null
 				? { recovery: recovery as Record<string, unknown> }
 				: {}),
-			...(details !== undefined && details !== null
+			...('details' in rawError
 				? { details: details as Record<string, unknown> | AssertionMatcher }
 				: {}),
 		};
@@ -417,15 +417,9 @@ function parseExpectation(raw: unknown, stepNum: number, field = 'expect'): Expe
 		error,
 		reasoning: optionalString(raw.reasoning, `Step ${stepNum} '${field}.reasoning'`),
 		confidence,
-		...(raw.alternatives !== undefined && raw.alternatives !== null
-			? { alternatives: raw.alternatives as CollectionExpectation }
-			: {}),
-		...(raw.warnings !== undefined && raw.warnings !== null
-			? { warnings: raw.warnings as CollectionExpectation }
-			: {}),
-		...(raw.sources !== undefined && raw.sources !== null
-			? { sources: raw.sources as CollectionExpectation }
-			: {}),
+		...('alternatives' in raw ? { alternatives: raw.alternatives as CollectionExpectation } : {}),
+		...('warnings' in raw ? { warnings: raw.warnings as CollectionExpectation } : {}),
+		...('sources' in raw ? { sources: raw.sources as CollectionExpectation } : {}),
 	};
 
 	const problems = findExpectationProblems(expectation, { allowStepReferences: true });

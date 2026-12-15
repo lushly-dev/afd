@@ -413,6 +413,11 @@ def _parse_expectation(
         recovery = raw_error.get("recovery")
         if recovery is not None:
             error["recovery"] = recovery
+        # Assertions on error.details (fields or matcher); explicit `details: null` / bare
+        # `details:` is preserved via _EXPLICIT_NULL so find_expectation_problems refuses it.
+        if "details" in raw_error:
+            details = raw_error["details"]
+            error["details"] = _EXPLICIT_NULL if details is None else details
 
     # Parse data assertions
     raw_data = raw.get("data")
@@ -457,6 +462,20 @@ def _parse_expectation(
         else:
             confidence = raw_confidence
 
+    # Collection result fields (`alternatives`, `warnings`, `sources`): explicit `null` / bare
+    # keys are preserved via _EXPLICIT_NULL so find_expectation_problems refuses them.
+    alternatives: Any = (
+        _EXPLICIT_NULL
+        if "alternatives" in raw and raw["alternatives"] is None
+        else raw.get("alternatives")
+    )
+    warnings: Any = (
+        _EXPLICIT_NULL if "warnings" in raw and raw["warnings"] is None else raw.get("warnings")
+    )
+    sources: Any = (
+        _EXPLICIT_NULL if "sources" in raw and raw["sources"] is None else raw.get("sources")
+    )
+
     expectation = Expectation(
         success=raw["success"],
         data=data,
@@ -464,9 +483,12 @@ def _parse_expectation(
         error=error,
         reasoning=reasoning,
         confidence=confidence,
+        alternatives=alternatives,
+        warnings=warnings,
+        sources=sources,
     )
     # Every problem is reported, in the TypeScript runner's order: data, metadata, error,
-    # recovery, then suggestion.
+    # recovery, details, suggestion, reasoning, confidence, alternatives, warnings, sources.
     problems = find_expectation_problems(expectation, allow_step_references=True)
     if problems:
         return ParseError(

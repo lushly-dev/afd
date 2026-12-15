@@ -286,4 +286,169 @@ describe('scenario step-level actor and scope vectors (spec/scenarios.json, #209
 		expect(result.outcome).toBe('pass');
 		expect(result.passedSteps).toBe(parsed.scenario.steps.length);
 	});
+
+	it('executes warnings, alternatives, sources, and error.details across step expect, follow.expect, and follow.retry', async () => {
+		const parsed = parseScenarioString(VECTORS.expectResultFields.yaml);
+		expect(parsed.success, parsed.success ? '' : parsed.error).toBe(true);
+		if (!parsed.success) return;
+
+		let prepared = false;
+		let approved = false;
+		let retriedLock = false;
+		const executor = createInProcessExecutor({
+			handler: async (command, input) => {
+				const id = String(input?.id ?? '');
+				if (command === 'seed-rich') {
+					return success(
+						{ id: 'item-42', minCount: 1 },
+						{
+							warnings: [
+								{ code: 'OUTDATED_SOURCE', message: 'Source is stale', severity: 'warning' },
+							],
+							alternatives: [
+								{ data: { text: 'Formal' }, reason: 'More formal tone', confidence: 0.8 },
+							],
+							sources: [{ type: 'document', id: 'doc-1', title: 'Guide' }],
+						}
+					);
+				}
+				if (command === 'check-refs') {
+					return success(
+						{ id },
+						{
+							warnings: [
+								{ code: 'OUTDATED_SOURCE', message: `Stale source for ${id}`, severity: 'warning' },
+							],
+							alternatives: [{ data: { text: 'Alt' }, reason: 'alt:More formal tone' }],
+							sources: [{ type: 'document', id: 'doc-1', title: 'Guide' }],
+						}
+					);
+				}
+				if (command === 'prep-rich') {
+					prepared = true;
+					return success(
+						{ ok: true },
+						{
+							warnings: [{ code: 'PREP_NOTICE', message: 'Prepared', severity: 'info' }],
+							alternatives: [{ data: {}, reason: `prep:${id}` }],
+							sources: [{ type: 'document', id: 'doc-1', title: 'Guide' }],
+						}
+					);
+				}
+				if (command === 'gated-rich') {
+					if (!prepared) {
+						return {
+							success: false,
+							error: {
+								code: 'NEEDS_PREP',
+								message: 'Run prep-rich first',
+								suggestion: 'Call prep-rich then retry',
+								details: { itemId: id, limits: { max: 5 } },
+								recovery: {
+									kind: 'call',
+									command: 'prep-rich',
+									input: { id },
+									thenRetry: true,
+								},
+							},
+							warnings: [{ code: 'OUTDATED_SOURCE', message: 'Pre-prep warning' }],
+						};
+					}
+					return success(
+						{ id },
+						{
+							warnings: [],
+							alternatives: [{ data: {}, reason: `retry:${id}` }],
+							sources: [{ type: 'document', id: 'doc-1', title: 'Guide' }],
+						}
+					);
+				}
+				if (command === 'approve-rich') {
+					approved = true;
+					return success(
+						{ approved: true },
+						{
+							sources: [{ type: 'document', id: 'doc-1', title: 'Guide' }],
+						}
+					);
+				}
+				if (command === 'escalate-rich') {
+					if (!approved) {
+						return {
+							success: false,
+							error: {
+								code: 'NEEDS_APPROVAL',
+								message: 'Approval required',
+								suggestion: 'Call approve-rich then retry',
+								details: { itemId: id },
+								recovery: {
+									kind: 'call',
+									command: 'approve-rich',
+									thenRetry: true,
+								},
+							},
+						};
+					}
+					return {
+						success: false,
+						error: {
+							code: 'QUOTA_EXCEEDED',
+							message: 'No quota left',
+							details: { itemId: id, remaining: 0 },
+						},
+						warnings: [{ code: 'QUOTA_WARNING', message: 'Quota depleted' }],
+					};
+				}
+				if (command === 'retry-details') {
+					if (!retriedLock) {
+						retriedLock = true;
+						return {
+							success: false,
+							error: {
+								code: 'TEMP_LOCKED',
+								message: 'Temporarily locked',
+								suggestion: 'Retry once',
+								details: { itemId: id },
+								recovery: { kind: 'retry' },
+							},
+						};
+					}
+					return {
+						success: false,
+						error: {
+							code: 'PERMANENT_LOCKED',
+							message: 'Permanently locked',
+							details: { itemId: id, lockedBy: 'alice' },
+						},
+						warnings: [{ code: 'LOCK_ESCALATED', message: 'Lock is permanent' }],
+					};
+				}
+				return error('COMMAND_NOT_FOUND', `Unknown command ${command}`);
+			},
+		});
+
+		const result = await executor.execute(parsed.scenario);
+		expect(result.outcome, JSON.stringify(result.stepResults, null, 2)).toBe('pass');
+		expect(result.passedSteps).toBe(parsed.scenario.steps.length);
+	});
+
+	for (const tc of VECTORS.nullResultFieldRefs) {
+		it(`whole-block null reference rejected at evaluation: ${tc.id}`, async () => {
+			const parsed = parseScenarioString(tc.yaml);
+			expect(parsed.success, parsed.success ? '' : parsed.error).toBe(true);
+			if (!parsed.success) return;
+
+			const executor = createInProcessExecutor({
+				handler: async (command) => {
+					if (command === 'seed') {
+						return success({ unset: null });
+					}
+					return error('E', 'err');
+				},
+			});
+			const result = await executor.execute(parsed.scenario);
+			expect(result.stepResults[1]?.outcome).toBe('error');
+			expect(result.stepResults[1]?.error?.type).toBe('parse_error');
+		});
+	}
 });

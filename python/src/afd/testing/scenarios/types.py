@@ -23,6 +23,11 @@ StepActor = Actor | ActorKind
 StepScope = str | dict[str, Any]
 """Step-level scope/tenant/workspace override: non-empty string or plain JSON object."""
 
+CollectionExpectation = dict[str, Any] | list[Any]
+"""Assertion on an array-valued result field (``alternatives``, ``warnings``, ``sources``):
+either an assertion matcher dict (using TypeScript matcher keys such as ``notExists``, not
+Python's legacy ``not_exists`` alias) or a list of item assertions."""
+
 # ============================================================================
 # Scenario Definition
 # ============================================================================
@@ -111,10 +116,13 @@ class Expectation:
 
     error: dict[str, Any] | None = None
     """Expected error details (for failure tests). Keys: ``code`` (equals), ``message``
-    (contains), ``suggestion``: a string the suggestion must contain or an assertion matcher, and
+    (contains), ``suggestion``: a string the suggestion must contain or an assertion matcher,
     ``recovery``: the structured recovery (``spec/recovery.md``), checked like ``data``, so each
     named field must match and others are ignored, e.g.
-    ``{"kind": "call", "command": "issue-check"}``."""
+    ``{"kind": "call", "command": "issue-check"}``, and ``details``: assertions on
+    ``result.error.details`` (field assertions checked like ``data`` or a matcher dict; uses
+    TypeScript matcher keys, so only ``notExists`` is a matcher key and ``not_exists`` names a
+    field)."""
 
     reasoning: str | None = None
     """Pattern match on reasoning field."""
@@ -125,6 +133,18 @@ class Expectation:
     metadata: dict[str, Any] | None = None
     """Assertions on ``result.metadata``, checked like ``data`` on a success or a failure: each
     named field must match, and others are ignored (e.g. ``{"idempotentReplay": True}``)."""
+
+    alternatives: CollectionExpectation | None = None
+    """Assertions on ``result.alternatives`` (matcher dict or list of item assertions; uses
+    TypeScript matcher keys, so only ``notExists`` is a matcher key)."""
+
+    warnings: CollectionExpectation | None = None
+    """Assertions on ``result.warnings`` (matcher dict or list of item assertions; uses TypeScript
+    matcher keys, so only ``notExists`` is a matcher key)."""
+
+    sources: CollectionExpectation | None = None
+    """Assertions on ``result.sources`` (matcher dict or list of item assertions; uses TypeScript
+    matcher keys, so only ``notExists`` is a matcher key)."""
 
 
 @dataclass
@@ -773,6 +793,22 @@ def find_expectation_problems(
             )
         else:
             problems.append("'error.recovery' must be an object of the recovery fields to check")
+    details = expectation.error.get("details") if isinstance(expectation.error, dict) else None
+    if details is not None:
+        if allow_step_references and is_step_reference_string(details):
+            pass
+        elif not isinstance(details, dict):
+            problems.append(
+                "'error.details' must be an object of detail assertions or a matcher object"
+            )
+        else:
+            _collect_value_problems(
+                details,
+                "error.details",
+                problems,
+                TS_MATCHER_KEYS,
+                allow_step_references=allow_step_references,
+            )
     suggestion = (
         expectation.error.get("suggestion") if isinstance(expectation.error, dict) else None
     )
@@ -801,6 +837,35 @@ def find_expectation_problems(
             or expectation.confidence > 1
         ):
             problems.append("'confidence' must be a number between 0 and 1")
+    for field_name in ("alternatives", "warnings", "sources"):
+        expected_collection = getattr(expectation, field_name)
+        if expected_collection is None:
+            continue
+        if allow_step_references and is_step_reference_string(expected_collection):
+            continue
+        if isinstance(expected_collection, list):
+            _collect_value_problems(
+                expected_collection,
+                field_name,
+                problems,
+                TS_MATCHER_KEYS,
+                allow_step_references=allow_step_references,
+            )
+        elif isinstance(expected_collection, dict):
+            before = len(problems)
+            _collect_value_problems(
+                expected_collection,
+                field_name,
+                problems,
+                TS_MATCHER_KEYS,
+                allow_step_references=allow_step_references,
+            )
+            if len(problems) == before and not is_matcher_with(
+                expected_collection, field_name, TS_MATCHER_KEYS
+            ):
+                problems.append(f"'{field_name}' must be an array or a matcher object")
+        else:
+            problems.append(f"'{field_name}' must be an array or a matcher object")
     return problems
 
 

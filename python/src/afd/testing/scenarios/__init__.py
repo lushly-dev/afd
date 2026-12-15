@@ -45,6 +45,7 @@ from afd.testing.scenarios.reporter import (
 from afd.testing.scenarios.types import (
     AssertionMatcher,
     AssertionResult,
+    CollectionExpectation,
     Expectation,
     FixtureConfig,
     FollowExpectation,
@@ -80,6 +81,7 @@ __all__ = [
     "StepActor",
     "StepScope",
     "Expectation",
+    "CollectionExpectation",
     "AssertionMatcher",
     "FixtureConfig",
     "FollowExpectation",
