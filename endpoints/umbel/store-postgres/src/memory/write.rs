@@ -1,12 +1,14 @@
 //! PostgreSQL memory store write paths: `write`, `invalidate`, and `confirm` (phase 6
 //! specification, section 4.9; phase 3 sections 4.1, 5.2, 8.2, 8.7 and 8.11).
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_postgres::Transaction;
+use umbel_store::memory::format::{encode_body_plain, receipt_from_json, receipt_to_json};
+use umbel_store::memory::rank::Columns;
 use umbel_store::memory::{
     EntryReceipt, EntryState, HOUR_MS, Invalidation, InvalidationReason, MemoryBatch,
     MemoryChangeKind, MemoryReceipt, MemoryUsage, MemoryWrite, PURGE_BEFORE_WRITE, Quota,
-    QuotaLimit, WriteRefusal, capture_key_under,
+    WriteRefusal, capture_key_under,
 };
 use umbel_store::{Authority, ContentHash, Millis, Rev, StoreError};
 
@@ -25,12 +27,11 @@ use super::codec::{
     CHANGE_SELECT, FullMemoryVersion, MARKER_CAPTURE_ERASURE, MARKER_IDEMPOTENCY, MARKER_SELECT,
     MemoryChangePayload, MemoryMarkerPayload, MemoryRecordExtra, OpenedRecordRow, OpenedVersionRow,
     RECORD_SELECT_ALIASED, StoredObservation, VERSION_SELECT_ALIASED, all_epoch_lookups,
-    build_body_plain, canonical_actor_string, encode_memory_flags, epoch_to_i64,
-    find_key_for_record, idempotency_marker_id, lookup_epoch, open_full_version, open_marker_row,
+    canonical_actor_string, encode_memory_flags, epoch_to_i64, find_key_for_record,
+    idempotency_marker_id, lookup_epoch, open_full_version, open_marker_row,
     open_memory_change_row, open_memory_record_row, open_memory_version_row, open_record_body,
     parse_version_i64, seal_memory_change_row, seal_memory_key_row, seal_memory_record_row,
-    sensitivity_str, tokenize_body_columns, upsert_erase_target_marker,
-    upsert_marker_across_epochs,
+    upsert_erase_target_marker, upsert_marker_across_epochs,
 };
 
 impl PgMemoryStore {
@@ -389,10 +390,7 @@ async fn observe_entry(
             .await
             .map_err(|e| map_pg_error(&e))?;
         let v1 = open_memory_version_row(&v1_row, 0, space_id, keys, &rk)?;
-        let until = at
-            .saturating_add(renew.ttl_ms)
-            .min(v1.mirror.recorded_at.saturating_add(renew.max_ttl_ms));
-        expires = expires.max(until);
+        expires = renew.extended_expiry(expires, v1.mirror.recorded_at, at);
     }
 
     // If this record still sits on an older epoch during rotation, move its entire unit
@@ -425,7 +423,7 @@ async fn observe_entry(
     let (body_plain_opt, existing_sealed_opt) = if rec.mirror.aad_version == AAD_VERSION_V2 {
         let body = open_record_body(space_id, &rec, &rk)?;
         (
-            Some(build_body_plain(
+            Some(encode_body_plain(
                 &body.subject,
                 &body.text,
                 &body.tags,
@@ -570,7 +568,7 @@ async fn create_entry(
     let ep = head.current_epoch;
     let canonical_access = canonical_access_tokens(entry.access.tokens());
     let rk = DataKey::generate()?;
-    let body_plain = build_body_plain(&entry.subject, &entry.text, &entry.tags, hash);
+    let body_plain = encode_body_plain(&entry.subject, &entry.text, &entry.tags, hash);
 
     // Upsert memory_partitions for (partition_id, current_epoch).
     upsert_partition(tx, s, space_id, ep, ek_cur, lk_cur, &canonical_access).await?;
@@ -641,7 +639,7 @@ async fn create_entry(
         expires_at: entry.expires_at,
         created_rev: created_rev_i64,
         stored_bytes: stored_bytes_i64,
-        sensitivity: sensitivity_str(entry.sensitivity)?,
+        sensitivity: entry.sensitivity.as_str().to_owned(),
         aad_version: AAD_VERSION_V2,
         access: canonical_access.clone(),
         meta: Some(
@@ -661,7 +659,7 @@ async fn create_entry(
     insert_sealed_memory_record(tx, s, &sealed_rec).await?;
 
     // Tokenize body for version token counts and partition-keyed `memory_terms`.
-    let cols = tokenize_body_columns(&entry.subject, &entry.tags, &entry.text);
+    let cols = Columns::of(&entry.subject, &entry.tags, &entry.text).0;
     let subject_tokens = i32::try_from(cols[0].len()).unwrap_or(i32::MAX);
     let tags_tokens = i32::try_from(cols[1].len()).unwrap_or(i32::MAX);
     let text_tokens = i32::try_from(cols[2].len()).unwrap_or(i32::MAX);
@@ -888,34 +886,7 @@ async fn check_quota_in_tx(
     )
     .await?;
 
-    if now.stored_records > q.stored_records {
-        return Err(StoreError::QuotaExceeded {
-            limit: QuotaLimit::StoredRecords,
-            retry_after_ms: None,
-        });
-    }
-    if now.stored_bytes > q.stored_bytes {
-        return Err(StoreError::QuotaExceeded {
-            limit: QuotaLimit::StoredBytes,
-            retry_after_ms: None,
-        });
-    }
-    if now.writes <= q.writes_per_hour && now.bytes <= q.bytes_per_hour {
-        return Ok(());
-    }
-    let retry = oldest_prior.map_or(1, |o| (o + HOUR_MS - batch.at).max(1));
-    let retry = Some(u64::try_from(retry).unwrap_or(1));
-    if now.writes > q.writes_per_hour {
-        Err(StoreError::QuotaExceeded {
-            limit: QuotaLimit::WritesPerHour,
-            retry_after_ms: retry,
-        })
-    } else {
-        Err(StoreError::QuotaExceeded {
-            limit: QuotaLimit::BytesPerHour,
-            retry_after_ms: retry,
-        })
-    }
+    q.check(&now, batch.at, || Ok(oldest_prior))
 }
 
 /// Compute `MemoryUsage` (and optionally the oldest `at` among prior writes with `rev < before_rev`)
@@ -991,69 +962,6 @@ pub(crate) async fn usage_and_oldest_in_tx(
         },
         oldest_prior,
     ))
-}
-
-fn receipt_to_json(receipt: &MemoryReceipt) -> String {
-    json!({
-        "entries": receipt.entries.iter().map(|e| json!({
-            "id": e.id,
-            "recordVersion": e.record_version,
-            "state": match e.state {
-                EntryState::Created => "created",
-                EntryState::Observed => "observed",
-            },
-            "expiresAt": e.expires_at,
-        })).collect::<Vec<_>>(),
-        "superseded": receipt.superseded,
-        "fromRev": receipt.from_rev,
-        "toRev": receipt.to_rev,
-    })
-    .to_string()
-}
-
-fn receipt_from_json(text: &str) -> Result<MemoryReceipt, StoreError> {
-    let corrupt = || StoreError::Corrupt("a stored receipt is unreadable".to_owned());
-    let value: Value = serde_json::from_str(text).map_err(|_| corrupt())?;
-    let rev = |key: &str| -> Result<Option<Rev>, StoreError> {
-        match &value[key] {
-            Value::Null => Ok(None),
-            v => v.as_u64().map(Some).ok_or_else(corrupt),
-        }
-    };
-    let entries = value["entries"]
-        .as_array()
-        .ok_or_else(corrupt)?
-        .iter()
-        .map(|e| {
-            Ok(EntryReceipt {
-                id: e["id"].as_str().ok_or_else(corrupt)?.to_owned(),
-                record_version: e["recordVersion"]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(corrupt)?,
-                state: match e["state"].as_str() {
-                    Some("created") => EntryState::Created,
-                    Some("observed") => EntryState::Observed,
-                    _ => return Err(corrupt()),
-                },
-                expires_at: e["expiresAt"].as_i64().ok_or_else(corrupt)?,
-            })
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    let superseded = value["superseded"]
-        .as_array()
-        .ok_or_else(corrupt)?
-        .iter()
-        .map(|s| s.as_str().map(str::to_owned).ok_or_else(corrupt))
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(MemoryReceipt {
-        entries,
-        superseded,
-        from_rev: rev("fromRev")?,
-        to_rev: rev("toRev")?,
-        replayed: false,
-        refused: None,
-    })
 }
 
 pub(crate) use super::mutate::*;

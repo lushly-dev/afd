@@ -27,7 +27,6 @@ pub(crate) mod keys;
 mod outbox;
 pub(crate) mod points;
 pub(crate) mod pool;
-mod rank;
 mod read;
 mod rows;
 pub(crate) mod schema;

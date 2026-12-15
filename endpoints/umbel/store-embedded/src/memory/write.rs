@@ -4,11 +4,12 @@
 //! before the memory transaction commits, so no live row ever lacks a key (section 5.4).
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde_json::{Value, json};
+use serde_json::json;
+use umbel_store::memory::format::{encode_body_plain, receipt_from_json, receipt_to_json};
 use umbel_store::memory::{
     EntryReceipt, EntryState, HOUR_MS, Invalidation, InvalidationReason, MemoryChangeKind,
-    MemoryReceipt, MemoryWrite, PURGE_BEFORE_WRITE, Quota, QuotaLimit, WriteRefusal,
-    capture_key_under, format_instant,
+    MemoryReceipt, MemoryWrite, PURGE_BEFORE_WRITE, Quota, WriteRefusal, capture_key_under,
+    format_instant,
 };
 use umbel_store::{Authority, ContentHash, MemoryBatch, Millis, Rev, StoreError};
 
@@ -17,8 +18,8 @@ use super::keys::{self, KeyEntry};
 use super::points;
 use super::read::usage;
 use super::rows::{
-    ChangeRow, FullVersion, access_text, body_plain, class_text, flag_texts, insert_change,
-    insert_version, record_row, sensitivity_text,
+    ChangeRow, FullVersion, access_text, class_text, flag_texts, insert_change, insert_version,
+    record_row,
 };
 use super::seal::{Part, RecordKey, Seal};
 use crate::error::{Fail, to_i64};
@@ -215,10 +216,7 @@ fn observe(
             [&id],
             |r| r.get(0),
         )?;
-        let until = at
-            .saturating_add(renew.ttl_ms)
-            .min(first.saturating_add(renew.max_ttl_ms));
-        expires = expires.max(until);
+        expires = renew.extended_expiry(expires, first, at);
         tx.execute(
             "UPDATE records SET expires = ?1 WHERE rowid = ?2",
             params![expires, rec.rowid],
@@ -277,7 +275,7 @@ fn create(
         ))
         .into());
     }
-    let body = body_plain(&entry.subject, &entry.text, &entry.tags, hash);
+    let body = encode_body_plain(&entry.subject, &entry.text, &entry.tags, hash);
     let sealed = Seal {
         space,
         id: &entry.id,
@@ -314,7 +312,7 @@ fn create(
             entry.expires_at,
             to_i64(rev)?,
             to_i64(bytes)?,
-            sensitivity_text(entry.sensitivity)?,
+            entry.sensitivity.as_str(),
             access_text(&entry.access),
             json!(entry.supersedes).to_string(),
             sealed,
@@ -478,95 +476,14 @@ fn check_quota(
     let agent = batch.entries[0].scope.agent_id();
     let since = batch.at - HOUR_MS + 1;
     let now = usage(tx, owner, agent, since)?;
-    let exceeded = |limit: QuotaLimit, retry_after_ms: Option<u64>| -> Fail {
-        StoreError::QuotaExceeded {
-            limit,
-            retry_after_ms,
-        }
-        .into()
-    };
-    if now.stored_records > q.stored_records {
-        return Err(exceeded(QuotaLimit::StoredRecords, None));
-    }
-    if now.stored_bytes > q.stored_bytes {
-        return Err(exceeded(QuotaLimit::StoredBytes, None));
-    }
-    if now.writes <= q.writes_per_hour && now.bytes <= q.bytes_per_hour {
-        return Ok(());
-    }
-    // A rate: retry when the oldest write already in the window leaves it.
-    let oldest: Option<Millis> = tx.query_row(
-        "SELECT MIN(at) FROM changes WHERE owner = ?1 AND agent IS ?2 AND at >= ?3 \
-         AND kind IN ('created', 'observed') AND rev < ?4",
-        params![owner, agent, since, to_i64(first_rev)?],
-        |r| r.get(0),
-    )?;
-    let retry = oldest.map_or(1, |o| (o + HOUR_MS - batch.at).max(1));
-    let retry = Some(u64::try_from(retry).unwrap_or(1));
-    if now.writes > q.writes_per_hour {
-        Err(exceeded(QuotaLimit::WritesPerHour, retry))
-    } else {
-        Err(exceeded(QuotaLimit::BytesPerHour, retry))
-    }
-}
-
-fn receipt_to_json(receipt: &MemoryReceipt) -> String {
-    json!({
-        "entries": receipt.entries.iter().map(|e| json!({
-            "id": e.id,
-            "recordVersion": e.record_version,
-            "state": match e.state { EntryState::Created => "created", EntryState::Observed => "observed" },
-            "expiresAt": e.expires_at,
-        })).collect::<Vec<_>>(),
-        "superseded": receipt.superseded,
-        "fromRev": receipt.from_rev,
-        "toRev": receipt.to_rev,
-    })
-    .to_string()
-}
-
-fn receipt_from_json(text: &str) -> Result<MemoryReceipt, Fail> {
-    let corrupt =
-        || -> Fail { StoreError::Corrupt("a stored receipt is unreadable".to_owned()).into() };
-    let value: Value = serde_json::from_str(text).map_err(|_| corrupt())?;
-    let rev = |key: &str| -> Result<Option<Rev>, Fail> {
-        match &value[key] {
-            Value::Null => Ok(None),
-            v => v.as_u64().map(Some).ok_or_else(corrupt),
-        }
-    };
-    let entries = value["entries"]
-        .as_array()
-        .ok_or_else(corrupt)?
-        .iter()
-        .map(|e| {
-            Ok(EntryReceipt {
-                id: e["id"].as_str().ok_or_else(corrupt)?.to_owned(),
-                record_version: e["recordVersion"]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(corrupt)?,
-                state: match e["state"].as_str() {
-                    Some("created") => EntryState::Created,
-                    Some("observed") => EntryState::Observed,
-                    _ => return Err(corrupt()),
-                },
-                expires_at: e["expiresAt"].as_i64().ok_or_else(corrupt)?,
-            })
-        })
-        .collect::<Result<Vec<_>, Fail>>()?;
-    let superseded = value["superseded"]
-        .as_array()
-        .ok_or_else(corrupt)?
-        .iter()
-        .map(|s| s.as_str().map(str::to_owned).ok_or_else(corrupt))
-        .collect::<Result<Vec<_>, Fail>>()?;
-    Ok(MemoryReceipt {
-        entries,
-        superseded,
-        from_rev: rev("fromRev")?,
-        to_rev: rev("toRev")?,
-        replayed: false,
-        refused: None,
+    q.check(&now, batch.at, || -> Result<Option<Millis>, Fail> {
+        // A rate: retry when the oldest write already in the window leaves it.
+        let oldest: Option<Millis> = tx.query_row(
+            "SELECT MIN(at) FROM changes WHERE owner = ?1 AND agent IS ?2 AND at >= ?3 \
+             AND kind IN ('created', 'observed') AND rev < ?4",
+            params![owner, agent, since, to_i64(first_rev)?],
+            |r| r.get(0),
+        )?;
+        Ok(oldest)
     })
 }

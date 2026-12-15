@@ -20,9 +20,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use umbel_store::memory::tokenizer::{token_spans, tokens};
+use umbel_store::memory::rank::{self, Columns, Corpus, Phrase, RecallRankKey};
+use umbel_store::memory::tokenizer::token_spans;
 use umbel_store::memory::{
-    MAX_RECALL_LIMIT, Occur, QueryTerm, RecallHit, RecallPage, RecallQuery, TermField, check_limit,
+    MAX_RECALL_LIMIT, Occur, RecallHit, RecallPage, RecallQuery, TermField, check_limit,
     refuse_derivation,
 };
 use umbel_store::{AccessSet, ReaderFilter, StoreError};
@@ -44,157 +45,55 @@ use super::read::{
 };
 use super::{MAX_RECALL_MATCHES, PgMemoryStore, require_provisioned};
 
-/// FTS5 BM25 constants (matching `store-embedded/src/memory/rank.rs`, phase 5 section 9.2).
-const K1: f64 = 1.2;
-const B: f64 = 0.75;
-const WEIGHTS: [f64; 3] = [3.0, 2.0, 1.0];
 const SNIPPET_MAX_TOKENS: usize = 32;
 
-/// One parsed query phrase for SQL lookup generation and host-side BM25 / confirmation.
-#[derive(Debug, Clone)]
-pub(crate) struct CompiledPhrase {
-    pub(crate) tokens: Vec<String>,
-    pub(crate) prefix: bool,
-    pub(crate) columns: [bool; 3],
-    pub(crate) field: Option<TermField>,
+/// Whether SQL `memory_terms` matching alone is only a superset and requires host-side
+/// confirmation (multi-word phrase or prefix longer than 6 indexed characters).
+fn phrase_needs_host_confirmation(phrase: &Phrase) -> bool {
+    if phrase.tokens.len() > 1 {
+        return true;
+    }
+    if phrase.prefix
+        && let Some(last) = phrase.tokens.last()
+        && last.chars().count() > MAX_INDEXED_PREFIX_CHARS
+    {
+        return true;
+    }
+    false
 }
 
-impl CompiledPhrase {
-    pub(crate) fn of(term: &QueryTerm) -> Self {
-        let columns = match term.field {
-            None => [true; 3],
-            Some(TermField::Subject) => [true, false, false],
-            Some(TermField::Tags) => [false, true, false],
-            Some(TermField::Body) => [false, false, true],
-        };
-        Self {
-            tokens: tokens(&term.text),
-            prefix: term.prefix,
-            columns,
-            field: term.field,
-        }
+/// Exact tokens (all tokens except a trailing prefix token) and optional prefix truncated to
+/// `MAX_INDEXED_PREFIX_CHARS` for SQL `memory_terms` lookup.
+fn phrase_sql_parts(phrase: &Phrase) -> (&[String], Option<String>) {
+    if phrase.tokens.is_empty() {
+        return (&[], None);
     }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tokens.is_empty()
+    if phrase.prefix {
+        let exact = &phrase.tokens[..phrase.tokens.len() - 1];
+        let last = &phrase.tokens[phrase.tokens.len() - 1];
+        let p6: String = last.chars().take(MAX_INDEXED_PREFIX_CHARS).collect();
+        (exact, Some(p6))
+    } else {
+        (&phrase.tokens[..], None)
     }
+}
 
-    /// Whether SQL `memory_terms` matching alone is only a superset and requires host-side
-    /// confirmation (multi-word phrase or prefix longer than 6 indexed characters).
-    pub(crate) fn needs_host_confirmation(&self) -> bool {
-        if self.tokens.len() > 1 {
+/// Whether `phrase` appears at least once in any of its permitted columns.
+fn phrase_matches_columns(phrase: &Phrase, cols: &Columns) -> bool {
+    for (idx, col) in cols.0.iter().enumerate() {
+        if phrase.columns[idx] && phrase.instances(col) > 0 {
             return true;
         }
-        if self.prefix
-            && let Some(last) = self.tokens.last()
-            && last.chars().count() > MAX_INDEXED_PREFIX_CHARS
-        {
-            return true;
-        }
-        false
     }
-
-    /// Exact tokens (all tokens except a trailing prefix token) and optional prefix truncated to
-    /// `MAX_INDEXED_PREFIX_CHARS` for SQL `memory_terms` lookup.
-    fn sql_parts(&self) -> (&[String], Option<String>) {
-        if self.tokens.is_empty() {
-            return (&[], None);
-        }
-        if self.prefix {
-            let exact = &self.tokens[..self.tokens.len() - 1];
-            let last = &self.tokens[self.tokens.len() - 1];
-            let p6: String = last.chars().take(MAX_INDEXED_PREFIX_CHARS).collect();
-            (exact, Some(p6))
-        } else {
-            (&self.tokens[..], None)
-        }
-    }
-
-    /// Count exact (stemmed, order-sensitive, prefix-aware) instances of this phrase in `column`.
-    pub(crate) fn instances(&self, column: &[String]) -> u64 {
-        let n = self.tokens.len();
-        if n == 0 || column.len() < n {
-            return 0;
-        }
-        let mut count = 0u64;
-        for start in 0..=column.len() - n {
-            let found = self.tokens.iter().enumerate().all(|(i, tok)| {
-                let at = &column[start + i];
-                if self.prefix && i + 1 == n {
-                    at.starts_with(tok.as_str())
-                } else {
-                    at == tok
-                }
-            });
-            if found {
-                count += 1;
-            }
-        }
-        count
-    }
-
-    /// Whether this phrase appears at least once in any of its permitted columns.
-    pub(crate) fn matches_columns(&self, cols: &[Vec<String>; 3]) -> bool {
-        for (idx, col) in cols.iter().enumerate() {
-            if self.columns[idx] && self.instances(col) > 0 {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn col_idx(&self) -> Option<i16> {
-        self.field.map(|f| match f {
-            TermField::Subject => 0,
-            TermField::Tags => 1,
-            TermField::Body => 2,
-        })
-    }
+    false
 }
 
-/// Reader-scoped BM25 corpus statistics.
-struct Corpus {
-    records: u64,
-    tokens: u64,
-    holding: Vec<u64>,
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn idf(records: u64, holding: u64) -> f64 {
-    let val = ((records as f64 - holding as f64 + 0.5) / (holding as f64 + 0.5)).ln();
-    if val <= 0.0 { 1e-6 } else { val }
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn bm25_score(phrases: &[CompiledPhrase], corpus: &Corpus, cols: &[Vec<String>; 3]) -> f64 {
-    let avg = if corpus.records == 0 {
-        0.0
-    } else {
-        corpus.tokens as f64 / corpus.records as f64
-    };
-    let len: u64 = cols.iter().map(|c| c.len() as u64).sum();
-    let length = len as f64;
-    let norm = if avg > 0.0 {
-        1.0 - B + B * length / avg
-    } else {
-        1.0
-    };
-    let mut score = 0.0;
-    for (phrase, holding) in phrases.iter().zip(&corpus.holding) {
-        let mut freq = 0.0;
-        for (c, col) in cols.iter().enumerate() {
-            if phrase.columns[c] {
-                freq += WEIGHTS[c] * phrase.instances(col) as f64;
-            }
-        }
-        score += idf(corpus.records, *holding) * (freq * (K1 + 1.0)) / (freq + K1 * norm);
-    }
-    score
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn rounded_score(score: f64) -> i64 {
-    (score * 10_000.0).round() as i64
+fn phrase_col_idx(phrase: &Phrase) -> Option<i16> {
+    phrase.field.map(|f| match f {
+        TermField::Subject => 0,
+        TermField::Tags => 1,
+        TermField::Body => 2,
+    })
 }
 
 /// Build an `EXISTS (SELECT 1 FROM {s}.memory_terms t ...)` clause for one phrase `phrase_idx`,
@@ -210,7 +109,7 @@ struct TermUnnestSpec {
 fn build_term_unnest_spec(
     schema: &str,
     chunk: &[VerifiedPartition],
-    phrases: &[CompiledPhrase],
+    phrases: &[Phrase],
     version_expr: &str,
     reader_param: &str,
 ) -> TermUnnestSpec {
@@ -219,7 +118,7 @@ fn build_term_unnest_spec(
     let mut exists_sql = Vec::with_capacity(phrases.len());
 
     for (p_idx, phrase) in phrases.iter().enumerate() {
-        let (exact_toks, prefix_opt) = phrase.sql_parts();
+        let (exact_toks, prefix_opt) = phrase_sql_parts(phrase);
         if exact_toks.is_empty() && prefix_opt.is_none() {
             exists_sql.push("FALSE".to_owned());
             continue;
@@ -229,7 +128,7 @@ fn build_term_unnest_spec(
             format!("t.record_version OPERATOR(pg_catalog.=) {version_expr}"),
             format!("t.access OPERATOR(pg_catalog.&&) {reader_param}"),
         ];
-        if let Some(cidx) = phrase.col_idx() {
+        if let Some(cidx) = phrase_col_idx(phrase) {
             conds.push(format!("t.column_idx OPERATOR(pg_catalog.=) {cidx}"));
         }
         if !exact_toks.is_empty() {
@@ -348,7 +247,7 @@ impl PgMemoryStore {
                     let mut should_phrases = Vec::new();
                     let mut must_not_phrases = Vec::new();
                     for term in q.query.terms() {
-                        let compiled = CompiledPhrase::of(term);
+                        let compiled = Phrase::of(term);
                         match term.occur {
                             Occur::Must => must_phrases.push(compiled),
                             Occur::Should => should_phrases.push(compiled),
@@ -356,11 +255,11 @@ impl PgMemoryStore {
                         }
                     }
                     let bm25_terms = q.query.phrases();
-                    let bm25_phrases: Vec<CompiledPhrase> =
-                        bm25_terms.iter().map(|t| CompiledPhrase::of(t)).collect();
+                    let bm25_phrases: Vec<Phrase> =
+                        bm25_terms.iter().map(|t| Phrase::of(t)).collect();
 
                     // Deduplicate BM25 phrases by `fts5()` string for minimal DF SQL work.
-                    let mut unique_df_phrases: Vec<CompiledPhrase> = Vec::new();
+                    let mut unique_df_phrases: Vec<Phrase> = Vec::new();
                     let mut df_index_of: Vec<Option<usize>> = Vec::with_capacity(bm25_terms.len());
                     let mut seen_expr: HashMap<String, usize> = HashMap::new();
                     for (term, phrase) in bm25_terms.iter().zip(&bm25_phrases) {
@@ -381,18 +280,18 @@ impl PgMemoryStore {
 
                     // Build candidate SQL phrases: positive terms (Must if any, else Should) plus
                     // simple single-word exact MustNot terms (safe to exclude directly in SQL).
-                    let positive_phrases: &[CompiledPhrase] = if !must_phrases.is_empty() {
+                    let positive_phrases: &[Phrase] = if !must_phrases.is_empty() {
                         &must_phrases
                     } else {
                         &should_phrases
                     };
                     let use_and_positive = !must_phrases.is_empty();
-                    let sql_excluded: Vec<&CompiledPhrase> = must_not_phrases
+                    let sql_excluded: Vec<&Phrase> = must_not_phrases
                         .iter()
-                        .filter(|p| !p.is_empty() && !p.needs_host_confirmation())
+                        .filter(|p| !p.is_empty() && !phrase_needs_host_confirmation(p))
                         .collect();
 
-                    let mut cand_phrases: Vec<CompiledPhrase> = positive_phrases.to_vec();
+                    let mut cand_phrases: Vec<Phrase> = positive_phrases.to_vec();
                     let excl_offset = cand_phrases.len();
                     for p in &sql_excluded {
                         cand_phrases.push((*p).clone());
@@ -411,12 +310,12 @@ impl PgMemoryStore {
                         OpenedRecordRow,
                         OpenedVersionRow,
                         OpenedMemoryBody,
-                        [Vec<String>; 3],
+                        Columns,
                     );
                     let mut confirmed: Vec<ConfirmedHit> = Vec::new();
                     let mut confirmed_keys: HashMap<Vec<u8>, crate::seal::DataKey> = HashMap::new();
                     let mut pending_cand_lookups: HashSet<Vec<u8>> = HashSet::new();
-                    let mut body_cache: HashMap<Vec<u8>, [Vec<String>; 3]> = HashMap::new();
+                    let mut body_cache: HashMap<Vec<u8>, Columns> = HashMap::new();
                     let mut unreadable = 0u64;
 
                     let mut corpus_records = 0u64;
@@ -426,7 +325,7 @@ impl PgMemoryStore {
                     let complex_df_indices: Vec<usize> = unique_df_phrases
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| p.needs_host_confirmation())
+                        .filter(|(_, p)| phrase_needs_host_confirmation(p))
                         .map(|(i, _)| i)
                         .collect();
                     let mut complex_df_rows = Vec::new();
@@ -437,11 +336,12 @@ impl PgMemoryStore {
                     };
                     let complex_df_fetch_limit: u64 = complex_df_cap.saturating_add(1);
 
-                    let has_host_only_filter =
-                        cand_phrases.iter().any(|p| p.needs_host_confirmation())
-                            || must_not_phrases
-                                .iter()
-                                .any(|p| !p.is_empty() && p.needs_host_confirmation());
+                    let has_host_only_filter = cand_phrases
+                        .iter()
+                        .any(phrase_needs_host_confirmation)
+                        || must_not_phrases
+                            .iter()
+                            .any(|p| !p.is_empty() && phrase_needs_host_confirmation(p));
 
                     for chunk in partitions.chunks(PARTITION_CHUNK_SIZE) {
                         // Statement 1: Candidate matching.
@@ -640,29 +540,25 @@ impl PgMemoryStore {
                                     continue;
                                 }
                                 let body = open_record_body(&space_c, &rec, rk)?;
-                                let cols = super::codec::tokenize_body_columns(
-                                    &body.subject,
-                                    &body.tags,
-                                    &body.text,
-                                );
+                                let cols = Columns::of(&body.subject, &body.tags, &body.text);
                                 if !complex_df_indices.is_empty() {
                                     body_cache.insert(rec_lookup.clone(), cols.clone());
                                 }
                                 let pos_ok = if use_and_positive {
                                     positive_phrases
                                         .iter()
-                                        .all(|p| !p.is_empty() && p.matches_columns(&cols))
+                                        .all(|p| !p.is_empty() && phrase_matches_columns(p, &cols))
                                 } else {
                                     positive_phrases
                                         .iter()
-                                        .any(|p| !p.is_empty() && p.matches_columns(&cols))
+                                        .any(|p| !p.is_empty() && phrase_matches_columns(p, &cols))
                                 };
                                 if !pos_ok {
                                     continue;
                                 }
                                 let excl_hit = must_not_phrases
                                     .iter()
-                                    .any(|p| !p.is_empty() && p.matches_columns(&cols));
+                                    .any(|p| !p.is_empty() && phrase_matches_columns(p, &cols));
                                 if excl_hit {
                                     continue;
                                 }
@@ -679,7 +575,7 @@ impl PgMemoryStore {
                         }
 
                         // Statement 2: Corpus totals + per-phrase DF counts in ONE SQL statement.
-                        let simple_df_phrases: Vec<CompiledPhrase> = unique_df_phrases
+                        let simple_df_phrases: Vec<Phrase> = unique_df_phrases
                             .iter()
                             .enumerate()
                             .filter(|(i, _)| !complex_df_indices.contains(i))
@@ -756,7 +652,7 @@ impl PgMemoryStore {
                         if !complex_df_indices.is_empty() {
                             let df_rem =
                                 complex_df_fetch_limit.saturating_sub(complex_df_rows.len() as u64);
-                            let complex_phrases: Vec<CompiledPhrase> = complex_df_indices
+                            let complex_phrases: Vec<Phrase> = complex_df_indices
                                 .iter()
                                 .map(|&i| unique_df_phrases[i].clone())
                                 .collect();
@@ -843,14 +739,10 @@ impl PgMemoryStore {
                                 };
                                 let rec = open_memory_record_row(row, 0, &space_c, keys, rk)?;
                                 let body = open_record_body(&space_c, &rec, rk)?;
-                                super::codec::tokenize_body_columns(
-                                    &body.subject,
-                                    &body.tags,
-                                    &body.text,
-                                )
+                                Columns::of(&body.subject, &body.tags, &body.text)
                             };
                             for &u_idx in &complex_df_indices {
-                                if unique_df_phrases[u_idx].matches_columns(&cols) {
+                                if phrase_matches_columns(&unique_df_phrases[u_idx], &cols) {
                                     unique_df_counts[u_idx] += 1;
                                 }
                             }
@@ -870,27 +762,37 @@ impl PgMemoryStore {
                     // Score and sort hits: (rounded_bm25 DESC, tier ASC, recorded_at DESC, id ASC).
                     let mut ranked = Vec::with_capacity(confirmed.len());
                     for (rec_lookup, rec, ver, body, cols) in confirmed {
-                        let s_val = bm25_score(&bm25_phrases, &corpus, &cols);
-                        let tier = parse_authority(&ver.mirror.authority)?.tier();
-                        ranked.push((rounded_score(s_val), tier, rec_lookup, rec, ver, body));
+                        let s_val = rank::score(&bm25_phrases, &corpus, &cols);
+                        let authority = parse_authority(&ver.mirror.authority)?;
+                        ranked.push((rank::rounded(s_val), authority, rec_lookup, rec, ver, body));
                     }
                     ranked.sort_by(|a, b| {
-                        b.0.cmp(&a.0)
-                            .then_with(|| a.1.cmp(&b.1))
-                            .then_with(|| b.4.mirror.recorded_at.cmp(&a.4.mirror.recorded_at))
-                            .then_with(|| a.3.mirror.record_id.cmp(&b.3.mirror.record_id))
+                        rank::cmp_recall_rank(
+                            RecallRankKey {
+                                score: a.0,
+                                authority: a.1,
+                                recorded_at: a.4.mirror.recorded_at,
+                                id: &a.3.mirror.record_id,
+                            },
+                            RecallRankKey {
+                                score: b.0,
+                                authority: b.1,
+                                recorded_at: b.4.mirror.recorded_at,
+                                id: &b.3.mirror.record_id,
+                            },
+                        )
                     });
 
-                    // Prepare positive body phrases + reader-scoped IDFs for FTS5-compatible snippet highlighting.
-                    let mut snippet_phrases: Vec<(&CompiledPhrase, f64)> = Vec::new();
-                    for (phrase, &df_count) in bm25_phrases.iter().zip(&corpus.holding) {
+                    // Prepare positive body phrases for FTS5-compatible snippet highlighting.
+                    let mut snippet_phrases: Vec<&Phrase> = Vec::new();
+                    for phrase in &bm25_phrases {
                         let is_excluded = must_not_phrases.iter().any(|ex| {
                             ex.tokens == phrase.tokens
                                 && ex.prefix == phrase.prefix
                                 && ex.columns == phrase.columns
                         });
                         if !is_excluded && !phrase.is_empty() && phrase.columns[2] {
-                            snippet_phrases.push((phrase, idf(corpus.records, df_count)));
+                            snippet_phrases.push(phrase);
                         }
                     }
 
@@ -1194,7 +1096,7 @@ fn fts5_snippet_score(
 ///   sentence starts a +120 (position 0) or +100 bonus when `n > SNIPPET_MAX_TOKENS`.
 /// - Strictly overlapping phrase hits coalesce while adjacent non-overlapping hits stay separate.
 /// - Any coalesced hit starting before `win_start` is skipped (`while (iter.iStart < iBestStart)`).
-pub(crate) fn build_snippet(text: &str, phrases: &[(&CompiledPhrase, f64)]) -> String {
+pub(crate) fn build_snippet(text: &str, phrases: &[&Phrase]) -> String {
     let spans = scan_token_spans(text);
     if spans.is_empty() {
         return text.to_owned();
@@ -1204,7 +1106,7 @@ pub(crate) fn build_snippet(text: &str, phrases: &[(&CompiledPhrase, f64)]) -> S
 
     let mut instances: Vec<(usize, usize, usize)> = Vec::new();
     let mut raw_intervals: Vec<(usize, usize)> = Vec::new();
-    for (ip, (phrase, _idf)) in phrases.iter().enumerate() {
+    for (ip, phrase) in phrases.iter().enumerate() {
         let plen = phrase.tokens.len();
         if plen == 0 || n < plen {
             continue;
@@ -1346,13 +1248,13 @@ mod snippet_tests {
 
     fn snippet_for(text: &str, query: &str) -> String {
         let parsed = MemoryQuery::parse(query).expect("parse query");
-        let compiled: Vec<CompiledPhrase> = parsed
+        let compiled: Vec<Phrase> = parsed
             .terms()
             .iter()
             .filter(|t| t.occur != Occur::MustNot)
-            .map(CompiledPhrase::of)
+            .map(Phrase::of)
             .collect();
-        let refs: Vec<(&CompiledPhrase, f64)> = compiled.iter().map(|p| (p, 1.0)).collect();
+        let refs: Vec<&Phrase> = compiled.iter().collect();
         build_snippet(text, &refs)
     }
 

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, params_from_iter};
+use umbel_store::memory::rank::{self, Columns, Corpus, Phrase, RecallRankKey};
 use umbel_store::memory::{
     AsOf, ClassCounts, LeftOut, MAX_MEMORY_CHANGES_LIMIT, MAX_MEMORY_LIST_LIMIT, MAX_RECALL_LIMIT,
     MAX_RECALL_MATCHES, MemoryChange, MemoryCounts, MemoryCursor, MemoryList, MemoryPage,
@@ -17,7 +18,6 @@ use umbel_store::{
 
 use super::SqliteMemoryStore;
 use super::keys::{self, Keys};
-use super::rank::{self, Columns, Corpus, Phrase};
 use super::rows::{
     RECORD_COLS, RECORD_WIDTH, RecordRow, VERSION_COLS, VersionRow, parse_change_kind,
 };
@@ -276,10 +276,20 @@ impl SqliteMemoryStore {
                     })
                     .collect();
                 ranked.sort_by(|a, b| {
-                    b.0.cmp(&a.0)
-                        .then_with(|| a.2.authority.tier().cmp(&b.2.authority.tier()))
-                        .then_with(|| b.2.recorded_at.cmp(&a.2.recorded_at))
-                        .then_with(|| a.1.id.cmp(&b.1.id))
+                    rank::cmp_recall_rank(
+                        RecallRankKey {
+                            score: a.0,
+                            authority: a.2.authority,
+                            recorded_at: a.2.recorded_at,
+                            id: &a.1.id,
+                        },
+                        RecallRankKey {
+                            score: b.0,
+                            authority: b.2.authority,
+                            recorded_at: b.2.recorded_at,
+                            id: &b.1.id,
+                        },
+                    )
                 });
 
                 // 4. The hits: each record at its version, with FTS5's snippet of its text.
