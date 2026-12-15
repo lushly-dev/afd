@@ -21,6 +21,9 @@ import { launchedScript, PYTHON } from './shell-commands.mjs';
 
 // Pytest
 
+/** Pytest's config lookup order: the first configured file wins. */
+export const PYTEST_CONFIG_FILES = ['pytest.ini', 'pyproject.toml', 'tox.ini', 'setup.cfg'];
+
 /**
  * Reads a `uv`, `pytest` or `python` command. Returns `{run}` for a pytest run, `{launch, cwd}`
  * for a Python script it starts, `{dispatch, cwd}` for another command `uv run` starts, or null.
@@ -87,11 +90,15 @@ export function claimPytest(
 ) {
 	let cfgTestpaths = null;
 	let norecursedirs = [];
-	for (const cfgName of ['pytest.ini', 'pyproject.toml', 'tox.ini']) {
+	for (const cfgName of PYTEST_CONFIG_FILES) {
 		const cfgPath = joinPosix(cwd, cfgName);
 		if (!listedSet.has(cfgPath)) continue;
 		const parsed = parsePytestConfig(readText(root, cfgPath) ?? '', cfgName);
-		if (!parsed.configured) continue;
+		// pytest always uses pytest.ini when present, even without a [pytest] section.
+		if (!parsed.configured) {
+			if (cfgName === 'pytest.ini') break;
+			continue;
+		}
 		if (parsed.norecursedirs) norecursedirs = parsed.norecursedirs;
 		if (parsed.testpaths?.length) cfgTestpaths = parsed.testpaths;
 		break;
