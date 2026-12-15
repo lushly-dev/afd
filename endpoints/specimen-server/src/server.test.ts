@@ -15,11 +15,12 @@ import type {
 	RelayPrompt,
 	ToolStrategy,
 } from '@lushly-dev/afd-server';
-import { writeCaptureSet, writeCardRecord } from '@lushly-dev/specimen';
+import { type WriteCaptureSetItem, writeCaptureSet, writeCardRecord } from '@lushly-dev/specimen';
 import {
 	CAPTURE_VERSION,
 	NORMALIZATION_VERSION,
 	type Observation,
+	type ReviewResult,
 } from '@lushly-dev/specimen/types';
 import { runCli } from '@lushly-dev/specimen-cli';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -661,6 +662,244 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		if (!unknown.error) {
 			expect(mcpResult(unknown).success).toBe(false);
 		}
+	});
+
+	describe('Screens from Jobs, Slice 2', () => {
+		const draft = 'example-keep-a-draft';
+		const notice = {
+			question: 'Should the conflict notice keep the larger padding?',
+			slug: 'notice-padding',
+			reason: "The notice read as cramped beside the editor's own padding.",
+		};
+
+		function screen(
+			id: string,
+			step: number,
+			padding = 8,
+			margin = 4,
+			gap = 2
+		): WriteCaptureSetItem {
+			const observation = makeCompareObservation(id);
+			observation.channels.elements = [
+				{
+					ref: 'root/div:1',
+					tag: 'div',
+					attributes: {},
+					state: {},
+					box: { x: 0, y: 0, width: 400, height: 40 },
+					scroll: { width: 400, height: 40, clientWidth: 400, clientHeight: 40 },
+					styles: {
+						'padding-block': `${padding}px`,
+						'margin-block-start': `${margin}px`,
+						gap: `${gap}px`,
+					},
+				},
+			];
+			return {
+				key: `${id}/${step}`,
+				id,
+				job: id.slice('example-'.length),
+				step,
+				status: 'captured',
+				observation,
+			};
+		}
+
+		async function save(label: string, entries: WriteCaptureSetItem[]) {
+			const { context, checkpoint, browser } = makeCompareObservation(draft).manifest;
+			await writeCaptureSet(root, {
+				kind: 'job',
+				label,
+				context,
+				checkpoint,
+				browser,
+				axe: true,
+				revision: 'a1b2c3d',
+				dirty: false,
+				skipped: { jobs: 0, gates: 0 },
+				entries,
+			});
+		}
+
+		async function review(url: string, after: string, ids?: string[]) {
+			const result = mcpResult(
+				await callTool(url, 'specimen-review', { before: 'main', after, ids })
+			);
+			expect(result).toMatchObject({ success: true });
+			return result.data as ReviewResult;
+		}
+
+		async function record(
+			url: string,
+			relay: FakeHumanRelay,
+			item: string,
+			action: 'accept' | 'decline',
+			details: typeof notice
+		) {
+			const args = { items: [item], chosen: 'accept', ...details };
+			const prompt = await callTool(url, 'decision-record', args, urlCaps());
+			const { requestState } = prompt.result as { requestState: string };
+			expect(requestState).toBeTruthy();
+			if (action === 'accept') relay.answer({ kind: 'approved', decisionId: 'fixture-answer' });
+			return mcpResult(
+				await callTool(url, 'decision-record', args, urlCaps(), {
+					inputResponses: { relay: { action } },
+					requestState,
+				})
+			);
+		}
+
+		it('Jobs 4, 5 and 10: shows only changed steps and counts unchanged and confirmed steps separately', async () => {
+			const relay = new FakeHumanRelay();
+			relay.confirmedBy = 'fixture-reviewer';
+			const { url } = await mountHandler({ humanRelay: relay });
+			await save('main', [screen(draft, 2), screen(draft, 4)]);
+			await save('unchanged', [screen(draft, 2), screen(draft, 4)]);
+			await save('branch', [screen(draft, 2), screen(draft, 4, 12)]);
+			expect(await review(url, 'unchanged', [draft])).toMatchObject({
+				open: [],
+				blocking: [],
+				settled: { unchanged: 2, answered: 0 },
+			});
+
+			const changed = await review(url, 'branch', [draft]);
+			expect(changed).toMatchObject({
+				open: [
+					{
+						kind: 'changed',
+						cause: { property: 'padding-block' },
+						captures: [
+							{
+								key: `${draft}/4`,
+								before: expect.stringContaining(changed.before.set),
+								after: expect.stringContaining(changed.after.set),
+							},
+						],
+					},
+				],
+				blocking: [],
+				settled: { unchanged: 1, answered: 0 },
+			});
+			const item = changed.open[0]?.item;
+			if (!item) throw new Error('Missing changed step');
+			expect(await record(url, relay, item, 'decline', notice)).toMatchObject({
+				success: false,
+				error: { code: 'CONFIRMATION_DECLINED' },
+			});
+			expect((await review(url, 'branch')).open).toEqual(changed.open);
+			const result = await record(url, relay, item, 'accept', notice);
+			expect(result).toMatchObject({
+				success: true,
+				data: { kind: 'answer', path: expect.stringMatching(/^specimens\/decisions\//) },
+			});
+			const { decision } = result.data as { decision: string };
+			expect(mcpResult(await callViaAfd(url, 'decision-get', { decision }))).toMatchObject({
+				success: true,
+				data: {
+					chosen: 'accept',
+					...notice,
+					answers: [{ item }],
+					decidedBy: { kind: 'person', channel: 'mcp-relay', id: 'fixture-reviewer' },
+				},
+			});
+			expect(await review(url, 'branch', [draft])).toMatchObject({
+				open: [],
+				blocking: [],
+				settled: { unchanged: 1, answered: 1 },
+			});
+		});
+
+		it('Job 5: a step missed after failure blocks review and cannot be answered', async () => {
+			const id = `${draft}-broken`;
+			const key = `${id}/3`;
+			await save('main', [screen(id, 3)]);
+			await save('broken', [
+				{
+					id,
+					key,
+					step: 3,
+					job: 'keep-a-draft-broken',
+					status: 'unavailable',
+					reason: 'Step 2 failed earlier.',
+				},
+			]);
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			const blocked = await review(url, 'broken', [id]);
+			expect(blocked).toMatchObject({ open: [], blocking: [{ kind: 'unavailable', ids: [key] }] });
+			const missing = `changed:deadbeef0000:deadbeef0000:${blocked.before.set}..${blocked.after.set}`;
+			expect(
+				await record(url, relay, missing, 'accept', {
+					question: "Accept the second editor's screen?",
+					slug: 'second-editor',
+					reason: 'Looks right.',
+				})
+			).toMatchObject({
+				success: false,
+				error: {
+					code: 'REVIEW_ITEM_NOT_FOUND',
+					suggestion: expect.stringContaining('specimen-review'),
+				},
+			});
+		});
+
+		it('Job 7: orders causes by size then specimen ID and accepts only the selected cause', async () => {
+			const dates = 'example-due-dates';
+			const notes = 'example-export-a-note';
+			await save('main', [
+				screen(draft, 4),
+				screen(draft, 2),
+				screen(notes, 3),
+				screen(dates, 1),
+				screen(dates, 2),
+			]);
+			await save('branch', [
+				screen(draft, 4, 12, 0),
+				screen(draft, 2, 12),
+				screen(notes, 3, 12),
+				screen(dates, 1, 12),
+				screen(dates, 2, 12),
+			]);
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			const { open } = await review(url, 'branch');
+			expect(open).toMatchObject([
+				{
+					cause: { property: 'padding-block' },
+					captures: [`${dates}/1`, `${dates}/2`, `${notes}/3`, `${draft}/2`, `${draft}/4`].map(
+						(key) => ({ key })
+					),
+				},
+				{ cause: { property: 'margin-block-start' }, captures: [{ key: `${draft}/4` }] },
+			]);
+			const padding = open[0]?.item;
+			if (!padding) throw new Error('Missing padding group');
+			expect(
+				await record(url, relay, padding, 'accept', {
+					question: 'Should notices take the larger block padding?',
+					slug: 'notice-padding-everywhere',
+					reason: 'The new padding token is intended for every notice.',
+				})
+			).toMatchObject({ success: true });
+			expect(await review(url, 'branch')).toMatchObject({
+				open: [open[1]],
+				blocking: [],
+				settled: { answered: 1 },
+			});
+
+			// The largest group sorts last by ID. The singletons sort opposite to property name.
+			await save('tied', [
+				screen(draft, 4, 12),
+				screen(draft, 2, 12),
+				screen(notes, 3, 8, 4, 6),
+				screen(dates, 1, 8, 0),
+			]);
+			expect((await review(url, 'tied')).open).toMatchObject([
+				{ ids: [`${draft}/2`, `${draft}/4`], cause: { property: 'padding-block' } },
+				{ ids: [`${dates}/1`], cause: { property: 'margin-block-start' } },
+				{ ids: [`${notes}/3`], cause: { property: 'gap' } },
+			]);
+		});
 	});
 
 	it('enforces HumanRelay host-verified confirmation on decision-record (choice + card modes) and design-release, while rejecting confirmations: off', async () => {
