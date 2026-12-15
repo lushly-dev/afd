@@ -17,6 +17,38 @@ Read this before the [proposal](skill-usage.proposal.md). Active from 2026-11-21
 
 ## Findings
 
+### First traps and effect reading, 2026-12-15 (#2738)
+
+Measured with `botcore skill-usage-effect --days 30` (`botcore` `0.15.0`) over `origin/main`
+(`2026-11-15T00:20:46Z` to `2026-12-15T00:20:46Z`, latest merged commit `2026-12-14T23:11:30Z`),
+after the 2026-11-29 `lushly-botcore` `0.12.0` rollout across all three machines cleared the
+unknown-key blocker (`docs/features/complete/disk-hygiene/STATUS.md`). Both `maintain-gates`
+traps (`unquarantined-skip` and `ungated-workflow-step`) are declared under `[[skills.traps]]`
+in `botcore.toml`.
+
+- **`unquarantined-skip` (`maintain-gates`).** 1,482 matching changes, 1 exempt
+  (`scripts/policy/test-quarantine.json`). Judged arms: `loaded` **10** changes (0 hits,
+  rate `0.0`), `missed` **82** changes (0 hits, rate `0.0`); `delta` is `null` (each arm
+  needs 20 judged changes before comparing). `unknown`: 1,389 changes, 16 hits
+  (`no_session` 1,217, `no_pull_request` 135, `opened_elsewhere` 31, `possibly_loaded` 6).
+- **`ungated-workflow-step` (`maintain-gates`).** 212 matching changes, 0 exempt. Judged
+  arms: `loaded` **5** changes (0 hits, rate `0.0`), `missed` **7** changes (0 hits,
+  rate `0.0`); `delta` is `null` (both arms below 20). `unknown`: 200 changes, 6 hits
+  (`no_session` 169, `no_pull_request` 28, `opened_elsewhere` 2, `possibly_loaded` 1).
+- **Single-machine local record.** This reading came from one machine's local record
+  (`shared: null`, collected `2026-12-14T23:42:07Z`), so changes opened on other machines
+  count under `no_session`. A reading against the shared folder will attribute more of the
+  unknown changes and populate the `loaded` and `missed` arms faster.
+- **What the 22 `unknown` hits are.** None of the 22 hits in this window are real escaped
+  mistakes: all 16 `unquarantined-skip` hits are fixture strings inside tests of the gate,
+  skill-usage-effect, parity and factory tooling (`scripts/gate-discipline.test.mjs`,
+  `test_skill_usage_effect.py`, `test_gate_outcome_pairs.py`, `test_lane_git.py`,
+  `measures-producers.test.mjs` and similar), and all 6 `ungated-workflow-step` hits are
+  advisory `continue-on-error: true` artifact-upload or bench-report steps. Also, the
+  drafted `#\[ignore\]` branch does not match Rust's `#[ignore = "…"]` form used in this
+  repository. Kept verbatim to #2738 for the initial declaration; refining the patterns or
+  exemptions can follow once multi-machine arms accumulate.
+
 ### Three machines, one record, and a checkout that is gone, 2026-11-22 (#1819, #2123)
 
 - **The Windows machine shares the folder.** Its cloud drive's desktop app was installed; the
@@ -344,7 +376,7 @@ skill for `lefthook.yml`, `ci.yml` and `scripts/check-*.mjs`), before Lushly dec
 
 - A removed checkout's skills leave the reports (#2123): merged in #2152.
 
-- Whether a loaded skill prevents the mistakes it names (#1829): `skill-usage-effect` over `[[skills.traps]]` (the owner, 2026-11-26), merged in #2795; AFD's first traps wait for #2738, a standalone issue since the epic closed.
+- Whether a loaded skill prevents the mistakes it names (#1829): `skill-usage-effect` over `[[skills.traps]]` (the owner, 2026-11-26), merged in #2795; AFD's first two `maintain-gates` traps (`unquarantined-skip`, `ungated-workflow-step`, #2738) declared in `botcore.toml` with the first 30-day reading recorded above, merged in #5240.
 
 - Judging a change whose pull request a script opened, as a fleet's merge lane does (#1887): the lane's `Factory-session:` trailer (the owner, 2026-11-26), merged in #2769.
 

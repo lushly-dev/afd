@@ -57,6 +57,20 @@ skip = [
     "triage-issues",
 ]
 
+# Checkable mistakes for `botcore skill-usage-effect` (lushly-dev/afd#1829, #2738).
+[[skills.traps]]
+id = "unquarantined-skip"
+skill = "maintain-gates"
+paths = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.mjs", "**/test_*.py", "**/*.rs"]
+added_pattern = '\b(it|test|describe)\.(skip|only)\(|@pytest\.mark\.skip\b|#\[ignore\]'
+unless_paths = ["scripts/policy/test-quarantine.json"]
+
+[[skills.traps]]
+id = "ungated-workflow-step"
+skill = "maintain-gates"
+paths = [".github/workflows/*.yml"]
+added_pattern = '^\s*continue-on-error:\s*true\b'
+
 # Per-package overrides for Python and Rust subdirectories
 [packages.python]
 coverage_paths = ["src/"]
