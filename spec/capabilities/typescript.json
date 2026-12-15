@@ -798,9 +798,12 @@
 			"evidence": ["packages/server/src/http-security.ts", "packages/server/src/mcp-modern.test.ts"]
 		},
 		"mcp.server-card": {
-			"status": "planned",
-			"note": "(Loam serves its own card; AFD parity follow-up from #4924)",
-			"evidence": ["spec/server-card.md"]
+			"status": "yes",
+			"note": "(`serverCard` option, `createServerCard`; #4955)",
+			"evidence": [
+				"packages/server/src/server-card.ts",
+				"packages/server/src/server-card-vectors.test.ts"
+			]
 		},
 		"mcp.jsonrpc-types": {
 			"status": "yes",

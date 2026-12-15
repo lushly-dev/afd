@@ -151,6 +151,6 @@ schema that emitted cards validate against.
 | Language | Status | Suite |
 | --- | --- | --- |
 | Rust | Implemented (`server` / `server-auth`) | `packages/rust/tests/server_card_vectors.rs` |
-| TypeScript | Planned (parity follow-up; Loam serves its own card until then) | — |
-| Python | Planned (parity follow-up) | — |
+| TypeScript | Implemented (`serverCard` option on `createMcpServer` / `createMcpHandler`) | `packages/server/src/server-card-vectors.test.ts` |
+| Python | Implemented (`create_server(server_card=...)`, `streamable_http_app`; under uvicorn with httptools an absolute-form target's authority is not visible to compare with `Host`) | `python/tests/test_server_card_vectors.py` |
 | C++ | N/A (no HTTP server by design) | — |

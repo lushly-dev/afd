@@ -31,6 +31,7 @@ from afd.server.resource_subscriptions_types import (
     ResourceSubscriptionConfig,
 )
 from afd.server.resources import ResourcesOption
+from afd.server.server_card import PreparedServerCard, ServerCard
 from afd.server.skills import SkillCatalog
 from afd.server.tasks import TaskOptions, TaskStore
 from afd.server.types import ContextConfig, GroupByFn, ToolStrategy
@@ -166,6 +167,21 @@ class ServerConfig:
     """Opt-in MCP resource subscriptions configuration (``spec/resource-subscriptions.md``, RS1–RS5)."""
     authorize: ResourceAuthorizer | None = None
     """Optional host authorizer hook ``(credentials) -> allow | refuse`` on protected HTTP (RS3, RS5)."""
+    server_card: ServerCard | None = None
+    """Opt-in MCP Server Card (SEP-2127, ``spec/server-card.md``), served at
+    ``<mcp-path>/server-card`` (the path of ``remote_url`` followed by ``/server-card``) by
+    ``streamable_http_app``. Off by default. It answers ``GET``, ``HEAD`` and ``OPTIONS``
+    without authorization and with ``Access-Control-Allow-Origin: *`` on that route only,
+    behind the transport security ``allowed_hosts`` (the loopback hosts when DNS rebinding
+    protection is off, so a public host must be listed) and ``max_request_body_size``. An
+    unset ``version`` is the server's own. Stdio and SSE do not serve it."""
+    prepared_server_card: PreparedServerCard | None = field(init=False, default=None, repr=False)
+    """``server_card`` with its ``version`` resolved and its bytes and ``ETag`` frozen, set at
+    construction so an invalid card fails before anything is served (SC2)."""
+
+    def __post_init__(self) -> None:
+        if self.server_card is not None:
+            self.prepared_server_card = self.server_card.prepare(self.version)
 
 
 def default_instructions(

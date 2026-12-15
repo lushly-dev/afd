@@ -26,6 +26,7 @@ import type {
 } from './resource-subscriptions-types.js';
 import type { ResourceAuthorizer, ResourcesOption } from './resources.js';
 import type { ZodCommandDefinition } from './schema.js';
+import type { ServerCardConfig } from './server-card.js';
 import type { SkillCatalog } from './skills.js';
 import type { TaskOptions, TaskStore } from './tasks.js';
 
@@ -122,6 +123,15 @@ export interface McpServerOptions {
 	 * `input` query parameter of `GET /stream`; larger input is refused with HTTP 413.
 	 */
 	maxBodyBytes?: number;
+
+	/**
+	 * Serve an MCP Server Card (SEP-2127, `spec/server-card.md`) at `<mcp-path>/server-card`, the
+	 * path of `remoteUrl` followed by `/server-card`. Off by default. The card answers `GET`,
+	 * `HEAD` and `OPTIONS` without authorization and with `Access-Control-Allow-Origin: *` on that
+	 * route only, behind `allowedHosts` and `maxBodyBytes`. An invalid card throws at construction.
+	 * HTTP only; stdio ignores it.
+	 */
+	serverCard?: ServerCardConfig;
 
 	/**
 	 * Per-request context for HTTP calls: its result is merged into the `CommandContext` of

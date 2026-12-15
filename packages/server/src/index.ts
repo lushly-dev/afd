@@ -370,6 +370,17 @@ export {
 	type McpTransport,
 	type ToolStrategy,
 } from './server.js';
+// MCP Server Card (spec/server-card.md; SEP-2127)
+export {
+	createServerCard,
+	etagMatches,
+	SERVER_CARD_CACHE_CONTROL,
+	SERVER_CARD_MEDIA_TYPE,
+	SERVER_CARD_SCHEMA_URL,
+	type ServerCard,
+	type ServerCardConfig,
+	type ServerCardRepository,
+} from './server-card.js';
 export {
 	type Skill,
 	SkillCatalog,

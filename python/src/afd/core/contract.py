@@ -39,6 +39,7 @@ PYTHON_SUPPORTED_PROFILES: Mapping[str, str] = MappingProxyType(
         "output-budgets": "1.0",
         "resource-subscriptions": "1.0",
         "resources-and-skills": "1.1",
+        "server-card": "1.0",
         "streaming": "1.0",
         "tasks": "1.1",
     }

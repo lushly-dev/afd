@@ -55,6 +55,7 @@ import type { ModernHttpLane } from './mcp-modern.js';
 import { credentialsBinding } from './principal-binding.js';
 import { requestContextValues } from './request-context.js';
 import { bindScopeView } from './scope-view.js';
+import { type PreparedServerCard, serveServerCard } from './server-card.js';
 import type { CreateRequestContext } from './server-types.js';
 import { bindTaskDispatch } from './task-dispatch.js';
 import type { TaskRuntime } from './tasks-runtime.js';
@@ -73,6 +74,14 @@ const SESSION_RETRY_AFTER_S = 60;
 /** Routes whose errors are JSON-RPC error objects rather than AFD failures. */
 const JSON_RPC_PATHS = new Set(['/message', '/rpc', '/mcp']);
 
+/** The path of `req`'s target, without its query; `undefined` when it is not origin-form. */
+function requestPath(req: IncomingMessage): string | undefined {
+	const target = req.url ?? '/';
+	if (!target.startsWith('/')) return undefined;
+	const end = target.search(/[?#]/);
+	return end < 0 ? target : target.slice(0, end);
+}
+
 export interface HttpHandlerDeps extends HttpSecurityOptions {
 	name: string;
 	version: string;
@@ -80,6 +89,11 @@ export interface HttpHandlerDeps extends HttpSecurityOptions {
 	/** Detailed error messages. It changes no Origin check and no CORS header. */
 	devMode: boolean;
 	cors: boolean;
+	/**
+	 * The opt-in MCP Server Card (`spec/server-card.md`), served at its route before CORS, Origin
+	 * and authorization checks, behind `Host` validation and the body cap.
+	 */
+	serverCard?: PreparedServerCard;
 	getToolsList: (context: CommandContext) => readonly unknown[];
 	/** The MCP router, which the 2025-era `/message` lane routes `tools/call` through. */
 	routeToolCall: ToolRouter | ToolCallFunction;
@@ -654,6 +668,12 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 	}
 
 	async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		// SC1, SC4, SC6: the card is public and readable cross-origin, so it answers before the
+		// Origin check, the `cors` option's headers and authorization, but behind Host validation.
+		if (deps.serverCard && requestPath(req) === deps.serverCard.path) {
+			await serveServerCard(req, res, deps.serverCard, { ...deps, maxBodyBytes });
+			return;
+		}
 		const url = validateHttpRequest(req, deps);
 		// Only an origin `validateHttpRequest` accepted reaches here, and it is echoed, never `*`.
 		if (cors && req.headers.origin) {
