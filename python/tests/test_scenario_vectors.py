@@ -36,6 +36,7 @@ def _to_expectation(raw: dict[str, Any]) -> Expectation:
     return Expectation(
         success=raw["success"],
         data=raw.get("data"),
+        metadata=raw.get("metadata"),
         error=raw.get("error"),
         reasoning=raw.get("reasoning"),
         confidence=raw.get("confidence"),
@@ -248,3 +249,105 @@ steps:
         assert result.outcome != "pass"
         assert result.step_results[1].outcome == "error"
         assert dispatched == ["seed"]
+
+
+@pytest.mark.asyncio
+async def test_step_meta_vector() -> None:
+    parsed = parse_scenario(VECTORS["stepMeta"]["yaml"])
+    assert isinstance(parsed, ParseSuccess), f"Failed to parse stepMeta vector: {parsed}"
+
+    seen_keys: set[str] = set()
+    retried = False
+    prepared = False
+
+    async def handler(
+        command: str,
+        input_data: dict[str, Any] | None,
+        context: CommandContext | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        nonlocal retried, prepared
+        key = context.idempotency_key if context else None
+        if command == "echo-meta":
+            replay = isinstance(key, str) and key in seen_keys
+            if isinstance(key, str):
+                seen_keys.add(key)
+            data: dict[str, Any] = {"tags": ["é", 1.0], "minConf": 0.9}
+            if meta is not None:
+                data["meta"] = meta
+            if key is not None:
+                data["key"] = key
+            metadata: dict[str, Any] = {}
+            if replay:
+                metadata["idempotentReplay"] = True
+                metadata["seenKey"] = key
+            return {"success": True, "confidence": 0.95, "data": data, "metadata": metadata}
+
+        if command == "retry-meta":
+            if not retried:
+                retried = True
+                return {
+                    "success": False,
+                    "error": {
+                        "code": "BUSY",
+                        "message": "Try again",
+                        "suggestion": "Retry the call",
+                        "recovery": {"kind": "retry"},
+                    },
+                    "metadata": {"stage": "refused"},
+                }
+            return {"success": True, "data": {"key": key, "firstKey": "k1"}}
+
+        if command == "prep-meta":
+            prepared = True
+            prep_data: dict[str, Any] = {}
+            if meta is not None:
+                prep_data["meta"] = meta
+            if key is not None:
+                prep_data["key"] = key
+            return {"success": True, "data": prep_data}
+
+        if command == "gated-meta":
+            if not prepared:
+                return {
+                    "success": False,
+                    "error": {
+                        "code": "NEEDS_PREP",
+                        "message": "Run prep-meta first",
+                        "suggestion": "Call prep-meta then retry",
+                        "recovery": {
+                            "kind": "call",
+                            "command": "prep-meta",
+                            "thenRetry": True,
+                        },
+                    },
+                }
+            return {"success": True, "data": {"key": key, "firstKey": "k1"}}
+
+        if command == "fix-meta":
+            if (input_data or {}).get("title") != "good":
+                return {
+                    "success": False,
+                    "error": {
+                        "code": "BAD_INPUT",
+                        "message": "Title must be good",
+                        "suggestion": "Use title good",
+                        "recovery": {"kind": "fix-input", "input": {"title": "good"}},
+                    },
+                }
+            fix_data: dict[str, Any] = {"title": (input_data or {}).get("title")}
+            if meta is not None:
+                fix_data["meta"] = meta
+            if key is not None:
+                fix_data["key"] = key
+            return {"success": True, "data": fix_data}
+
+        raise AssertionError(f"Unexpected command {command}")
+
+    executor = InProcessExecutor(InProcessExecutorConfig(handler=handler))
+    result = await executor.execute(parsed.scenario)
+    assert result.outcome == "pass", [
+        (s.step_id, s.outcome, s.error.message if s.error else None) for s in result.step_results
+    ]
+    assert result.passed_steps == len(parsed.scenario.steps)
+    assert result.failed_steps == 0

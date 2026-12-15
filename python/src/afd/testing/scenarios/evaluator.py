@@ -88,6 +88,16 @@ def evaluate_result(actual: dict[str, Any], expected: Expectation) -> Evaluation
             if not assertion.passed:
                 all_passed = False
 
+    # Metadata is checked on a success or a failure
+    if expected.metadata is not None:
+        metadata_assertions = _evaluate_data_assertions(
+            actual.get("metadata"), expected.metadata, "metadata"
+        )
+        for assertion in metadata_assertions:
+            assertions.append(assertion)
+            if not assertion.passed:
+                all_passed = False
+
     # If expecting failure, check error assertions
     if not expected.success and expected.error:
         actual_error = actual.get("error")
@@ -182,7 +192,9 @@ def _evaluate_data_assertions(
 
     for key, expected_value in expected.items():
         path = f"{base_path}.{key}"
-        results.extend(_evaluate_value(path, get_value_at_path(actual, key), expected_value, keys))
+        results.extend(
+            _evaluate_value(path, _lookup_value_at_path(actual, key), expected_value, keys)
+        )
 
     return results
 
@@ -301,14 +313,15 @@ def _evaluate_assertion(
 ) -> AssertionResult:
     """Evaluate a single assertion."""
     passed = _run_matcher(actual, expected, matcher, keys)
+    reported_actual = None if actual is _MISSING else actual
 
     return AssertionResult(
         path=path,
         matcher=matcher,
         passed=passed,
         expected=expected,
-        actual=actual,
-        description=describe_assertion(path, actual, expected, matcher, passed),
+        actual=reported_actual,
+        description=describe_assertion(path, reported_actual, expected, matcher, passed),
     )
 
 
@@ -345,6 +358,8 @@ def _run_matcher(
 ) -> bool:
     """Run a matcher against actual and expected values."""
     if matcher == "equals":
+        if actual is _MISSING:
+            return False
         return _deep_equal(actual, expected)
 
     elif matcher == "contains":
@@ -360,14 +375,12 @@ def _run_matcher(
         return False
 
     elif matcher == "exists":
-        if expected is True:
-            return actual is not None
-        return actual is None
+        present = actual is not None and actual is not _MISSING
+        return present if expected is True else not present
 
     elif matcher == "notExists":
-        if expected is True:
-            return actual is None
-        return actual is not None
+        absent = actual is None or actual is _MISSING
+        return absent if expected is True else not absent
 
     elif matcher == "length":
         if isinstance(actual, (list, str)):
@@ -411,26 +424,37 @@ def _run_matcher(
 
     elif matcher == "gte":
         return (
-            isinstance(actual, (int, float))
+            not isinstance(actual, bool)
+            and not isinstance(expected, bool)
+            and isinstance(actual, (int, float))
             and isinstance(expected, (int, float))
             and actual >= expected
         )
 
     elif matcher == "lte":
         return (
-            isinstance(actual, (int, float))
+            not isinstance(actual, bool)
+            and not isinstance(expected, bool)
+            and isinstance(actual, (int, float))
             and isinstance(expected, (int, float))
             and actual <= expected
         )
 
     elif matcher == "between":
         if (
-            isinstance(actual, (int, float))
+            not isinstance(actual, bool)
+            and isinstance(actual, (int, float))
             and isinstance(expected, (list, tuple))
             and len(expected) == 2
         ):
             lo, hi = expected
-            return actual >= lo and actual <= hi
+            if (
+                not isinstance(lo, bool)
+                and not isinstance(hi, bool)
+                and isinstance(lo, (int, float))
+                and isinstance(hi, (int, float))
+            ):
+                return actual >= lo and actual <= hi
         return False
 
     return False
@@ -536,22 +560,24 @@ def _matches_all_distinct(
     return all(try_assign(req_idx, set()) for req_idx in range(len(expected)))
 
 
-def get_value_at_path(obj: Any, path: str) -> Any:
-    """Get a value at a dot-notation path.
+_MISSING = object()
 
-    Supports both bracket array index syntax (``items[0].name``) and numeric
-    dot segments (``items.0.name``), matching TypeScript's ``getValueAtPath``.
-    """
+
+def _lookup_value_at_path(obj: Any, path: str) -> Any:
+    """Look up ``path`` inside ``obj``, returning :data:`_MISSING` when the path does not exist."""
     if obj is None:
-        return None
+        return _MISSING
 
     parts = path.split(".")
     current = obj
 
     for part in parts:
         if current is None:
-            return None
+            return _MISSING
         if isinstance(current, list):
+            if part == "length":
+                current = len(current)
+                continue
             if re.fullmatch(r"\d+", part):
                 index = int(part)
                 if index < len(current):
@@ -563,26 +589,38 @@ def get_value_at_path(obj: Any, path: str) -> Any:
                 if index < len(current):
                     current = current[index]
                     continue
-            return None
+            return _MISSING
         if not isinstance(current, dict):
-            return None
+            return _MISSING
 
         # Handle array index access like "items[0]" or "line-items[0]"
         array_match = re.match(r"^([^[\]]*)\[(\d+)\]$", part)
         if array_match:
             prop_name = array_match.group(1)
             index = int(array_match.group(2))
-            if not prop_name:
-                return None
-            current = current.get(prop_name)
+            if not prop_name or prop_name not in current:
+                return _MISSING
+            current = current[prop_name]
             if isinstance(current, list) and index < len(current):
                 current = current[index]
             else:
-                return None
+                return _MISSING
         else:
-            current = current.get(part)
+            if part not in current:
+                return _MISSING
+            current = current[part]
 
     return current
+
+
+def get_value_at_path(obj: Any, path: str) -> Any:
+    """Get a value at a dot-notation path.
+
+    Supports both bracket array index syntax (``items[0].name``) and numeric
+    dot segments (``items.0.name``), matching TypeScript's ``getValueAtPath``.
+    """
+    value = _lookup_value_at_path(obj, path)
+    return None if value is _MISSING else value
 
 
 def _deep_equal(a: Any, b: Any) -> bool:

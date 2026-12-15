@@ -168,8 +168,6 @@ The allowed keys are the `*_KEYS` lists in `packages/testing/src/parsers/yaml.ts
 - A step's `actor` and `scope`, and a scenario's `clock` with a step's `advanceClockMs`, apply
   only in process: `afd scenario run` and the subprocess CLI refuse them, so a job that needs
   them runs in the unit's tests.
-- Python's runner does not read `meta` or `expect.metadata`, or resolve step references in
-  `expect`, yet (#3398).
 
 When a job needs one of these, write the steps that can be written, say what is missing in a
 comment at the top of the file, and list it in the proposal. Don't drop the job.

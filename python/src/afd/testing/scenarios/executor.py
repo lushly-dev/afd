@@ -17,20 +17,28 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from afd.core.actor import Actor
 from afd.core.commands import CommandContext
 from afd.core.errors import is_command_recovery
+from afd.core.idempotency import AFD_IDEMPOTENCY_KEY_META_KEY
 from afd.core.wire import to_wire
-from afd.testing.scenarios.evaluator import evaluate_result, get_value_at_path
+from afd.testing.scenarios.evaluator import (
+    _MISSING,
+    _lookup_value_at_path,
+    evaluate_result,
+)
 from afd.testing.scenarios.types import (
+    _EXPLICIT_NULL,
     AssertionResult,
     Expectation,
     FollowExpectation,
+    InvalidExpectationError,
     Scenario,
+    ScenarioError,
     ScenarioOutcome,
     ScenarioResult,
     Step,
@@ -39,6 +47,7 @@ from afd.testing.scenarios.types import (
     StepOutcome,
     StepResult,
     create_step_error,
+    find_expectation_problems,
 )
 
 # ============================================================================
@@ -50,8 +59,15 @@ CommandHandler = Callable[..., Any]
 
 A handler that declares a ``context`` parameter also receives
 a :class:`~afd.core.CommandContext` for each step: its ``actor`` is
-``Actor(kind="test")`` unless the executor config's ``context`` sets one.
+``Actor(kind="test")`` unless the executor config's ``context`` sets one, and
+its ``idempotency_key`` is populated from ``step.meta["dev.afd/idempotencyKey"]``
+when present. A handler that declares a ``meta`` parameter also receives a fresh
+copy of the step's ``meta`` dict (or ``None`` when omitted).
 """
+
+
+class StepReferenceError(ValueError):
+    """Raised when a ``${{ steps[N].path }}`` reference cannot be resolved."""
 
 
 @dataclass
@@ -80,6 +96,14 @@ class InProcessExecutorConfig:
     """Context for every scenario step, e.g. with ``clock=fixed_clock("2026-01-01")``
     and ``random=seeded_random("abc")``. Its ``actor`` defaults to
     ``Actor(kind="test")``. Passed only to handlers that declare a ``context`` parameter."""
+
+    supports_actor_and_clock: bool = True
+    """Whether the transport honours per-step ``actor`` and ``scope`` (default ``True``).
+    Adapters over transports that cannot apply them set this to ``False`` to fail closed."""
+
+    supports_meta: bool = True
+    """Whether the transport can send a step's ``meta`` as request ``_meta`` (default ``True``).
+    Adapters over transports that cannot send ``_meta`` set this to ``False`` to fail closed."""
 
 
 @dataclass
@@ -229,19 +253,68 @@ _TEST_ACTOR = Actor(kind="test")
 """The default actor of a scenario step."""
 
 
-def _accepts_context(handler: Callable[..., Any]) -> bool:
-    """Whether ``handler`` declares a ``context`` parameter (older handlers take two arguments)."""
+def _extra_param_info(handler: Callable[..., Any], name: str) -> tuple[bool, bool]:
+    """Whether ``handler`` accepts an extra named parameter ``name`` beyond its two required
+    positional arguments ``(command, input)``, and whether that parameter has a default value."""
     try:
-        parameters = inspect.signature(handler).parameters.values()
+        parameters = list(inspect.signature(handler).parameters.values())
     except (TypeError, ValueError):
-        return False
-    # Only a named ``context``: ``**kwargs`` (and mocks) keep the two-argument call.
-    return any(
-        parameter.name == "context"
-        and parameter.kind
-        in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-        for parameter in parameters
-    )
+        return (False, False)
+    positional_seen = 0
+    for parameter in parameters:
+        if parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            if positional_seen < 2:
+                positional_seen += 1
+                continue
+            if parameter.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD and parameter.name == name:
+                return (True, parameter.default is not inspect.Parameter.empty)
+        elif parameter.kind == inspect.Parameter.KEYWORD_ONLY and parameter.name == name:
+            return (True, parameter.default is not inspect.Parameter.empty)
+    return (False, False)
+
+
+def _configuration_error(
+    scenario: Scenario,
+    *,
+    supports_actor_and_clock: bool,
+    supports_meta: bool,
+) -> ScenarioError | None:
+    """Report scenario step fields this executor cannot honour before any step runs."""
+    for index, step in enumerate(scenario.steps or []):
+        step_num = index + 1
+        if not supports_actor_and_clock and step.actor is not None:
+            return ScenarioError(
+                type="unsupported",
+                message=(
+                    f"Step {step_num} declares 'actor', which this transport cannot apply; "
+                    "run with an in-process executor instead"
+                ),
+            )
+        if not supports_actor_and_clock and step.scope is not None:
+            return ScenarioError(
+                type="unsupported",
+                message=(
+                    f"Step {step_num} declares 'scope', which this transport cannot apply; "
+                    "run with an in-process executor instead"
+                ),
+            )
+        if step.meta is not None and not isinstance(step.meta, dict):
+            return ScenarioError(
+                type="unsupported",
+                message=f"Step {step_num} 'meta' must be an object",
+            )
+        if not supports_meta and step.meta is not None:
+            return ScenarioError(
+                type="unsupported",
+                message=(
+                    f"Step {step_num} declares 'meta', which this transport cannot send; "
+                    "run with an in-process or MCP executor instead"
+                ),
+            )
+    return None
 
 
 # ============================================================================
@@ -254,15 +327,19 @@ class InProcessExecutor:
 
     Supports:
     - Step references (${{ steps[0].data.id }})
+    - Step-level ``actor``, ``scope``, and ``meta`` overrides
     - Dry run mode for validation without execution
     """
 
     def __init__(self, config: InProcessExecutorConfig) -> None:
         self._handler = config.handler
         self._context = config.context
-        self._pass_context = _accepts_context(config.handler)
+        self._pass_context, _ = _extra_param_info(config.handler, "context")
+        self._pass_meta, self._meta_has_default = _extra_param_info(config.handler, "meta")
         self._stop_on_failure = config.stop_on_failure
         self._dry_run = config.dry_run
+        self._supports_actor_and_clock = config.supports_actor_and_clock
+        self._supports_meta = config.supports_meta
         self._on_step_complete = config.on_step_complete
         self._on_scenario_start = config.on_scenario_start
         self._on_scenario_complete = config.on_scenario_complete
@@ -278,6 +355,12 @@ class InProcessExecutor:
         failed_steps = 0
         skipped_steps = 0
         should_skip_remaining = False
+        scenario_error = _configuration_error(
+            scenario,
+            supports_actor_and_clock=self._supports_actor_and_clock,
+            supports_meta=self._supports_meta,
+        )
+        skip_reason = scenario_error.message if scenario_error is not None else None
 
         if self._on_scenario_start:
             self._on_scenario_start(scenario)
@@ -285,14 +368,14 @@ class InProcessExecutor:
         for index, step in enumerate(scenario.steps):
             step_num = index + 1
 
-            if should_skip_remaining:
+            if skip_reason is not None or should_skip_remaining:
                 skipped_result = StepResult(
                     step_id=f"step-{step_num}",
                     command=step.command,
                     outcome="skip",
                     duration_ms=0,
                     assertions=[],
-                    skipped_reason="Previous step failed",
+                    skipped_reason=skip_reason or "Previous step failed",
                 )
                 step_results.append(skipped_result)
                 step_outputs.append({"success": False})
@@ -317,39 +400,53 @@ class InProcessExecutor:
                     self._on_step_complete(step, dry_run_result)
                 continue
 
-            # Resolve step references in input, actor, and scope
+            # Resolve step references in input, meta, expect, follow, actor, and scope
             try:
                 resolved_input = resolve_step_references(step.input, step_outputs)
+                resolved_meta = resolve_step_references(step.meta, step_outputs)
+                resolved_expect = resolve_expectation_references(step.expect, step_outputs)
+                resolved_follow: FollowExpectation | None = None
+                if step.follow is not None:
+                    resolved_follow = FollowExpectation(
+                        input=resolve_step_references(step.follow.input, step_outputs),
+                        expect=(
+                            resolve_expectation_references(step.follow.expect, step_outputs)
+                            if step.follow.expect is not None
+                            else None
+                        ),
+                        retry=(
+                            resolve_expectation_references(step.follow.retry, step_outputs)
+                            if step.follow.retry is not None
+                            else None
+                        ),
+                    )
                 resolved_actor = _resolve_step_actor(step.actor, step_outputs)
                 resolved_scope = _resolve_step_scope(step.scope, step_outputs)
             except ValueError as exc:
+                error_type: Literal["reference_error", "command_failed"] = (
+                    "reference_error" if isinstance(exc, StepReferenceError) else "command_failed"
+                )
                 step_result = StepResult(
                     step_id=f"step-{step_num}",
                     command=step.command,
                     outcome="error",
                     duration_ms=0,
                     assertions=[],
-                    error=create_step_error("command_failed", str(exc), cause=exc),
+                    error=create_step_error(error_type, str(exc), cause=exc),
                 )
             else:
                 # Execute the step
                 step_result = await self._execute_step(
                     Step(
                         command=step.command,
-                        expect=step.expect,
+                        expect=resolved_expect,
                         input=resolved_input,
                         description=step.description,
                         continue_on_failure=step.continue_on_failure,
-                        follow=(
-                            dataclasses.replace(
-                                step.follow,
-                                input=resolve_step_references(step.follow.input, step_outputs),
-                            )
-                            if step.follow is not None and step.follow.input is not None
-                            else step.follow
-                        ),
+                        follow=resolved_follow,
                         actor=resolved_actor,
                         scope=resolved_scope,
+                        meta=resolved_meta,
                     ),
                     step_num,
                 )
@@ -375,7 +472,11 @@ class InProcessExecutor:
         completed_at = datetime.now(UTC)
         duration_ms = (time.monotonic() - start_time) * 1000
 
-        outcome = _determine_outcome(passed_steps, failed_steps, skipped_steps)
+        outcome: ScenarioOutcome = (
+            "error"
+            if scenario_error is not None
+            else _determine_outcome(passed_steps, failed_steps, skipped_steps)
+        )
 
         result = ScenarioResult(
             scenario_path="",
@@ -389,6 +490,7 @@ class InProcessExecutor:
             skipped_steps=skipped_steps,
             started_at=started_at,
             completed_at=completed_at,
+            error=scenario_error,
         )
 
         if self._on_scenario_complete:
@@ -396,8 +498,11 @@ class InProcessExecutor:
 
         return result
 
-    def _step_context(self, step_id: str, step: Step) -> CommandContext:
-        """A fresh context for one step: the configured context, overridden by step actor/scope."""
+    def _step_context(
+        self, step_id: str, step: Step, meta: dict[str, Any] | None
+    ) -> CommandContext:
+        """A fresh context for one step: the configured context, overridden by step
+        actor, scope, and ``dev.afd/idempotencyKey`` from ``meta``."""
         base = self._context or CommandContext()
         extra = dict(base.extra)
         if step.scope is not None:
@@ -408,12 +513,18 @@ class InProcessExecutor:
             extra["scope"] = copy.deepcopy(extra["scope"])
         raw_actor = step.actor if step.actor is not None else (base.actor or _TEST_ACTOR)
         actor = Actor(kind=raw_actor) if isinstance(raw_actor, str) else copy.copy(raw_actor)
-        return dataclasses.replace(
-            base,
-            trace_id=base.trace_id or step_id,
-            extra=extra,
-            actor=actor,
-        )
+        replace_kwargs: dict[str, Any] = {
+            "trace_id": base.trace_id or step_id,
+            "extra": extra,
+            "actor": actor,
+        }
+        key = meta.get(AFD_IDEMPOTENCY_KEY_META_KEY) if meta is not None else None
+        if key is not None:
+            # As sent: the engine checks the key's form (spec/idempotency.md, K2).
+            replace_kwargs["idempotency_key"] = key
+            replace_kwargs["_idempotency_key_engine"] = None
+            replace_kwargs["_idempotency_key_delivered"] = None
+        return dataclasses.replace(base, **replace_kwargs)
 
     async def _execute_step(self, step: Step, step_num: int) -> StepResult:
         """Execute a single step in-process, and follow its refusal's recovery when asked."""
@@ -430,12 +541,13 @@ class InProcessExecutor:
         start_time = time.monotonic()
 
         try:
+            meta_copy = copy.deepcopy(step.meta) if step.meta is not None else None
+            kwargs: dict[str, Any] = {}
             if self._pass_context:
-                command_result = await self._handler(
-                    step.command, step.input, context=self._step_context(step_id, step)
-                )
-            else:
-                command_result = await self._handler(step.command, step.input)
+                kwargs["context"] = self._step_context(step_id, step, meta_copy)
+            if self._pass_meta and (meta_copy is not None or not self._meta_has_default):
+                kwargs["meta"] = meta_copy
+            command_result = await self._handler(step.command, step.input, **kwargs)
             duration_ms = (time.monotonic() - start_time) * 1000
 
             # Evaluate the wire form (camelCase keys, unset fields omitted), the
@@ -445,7 +557,20 @@ class InProcessExecutor:
             elif hasattr(command_result, "__dict__"):
                 command_result = vars(command_result)
 
-            evaluation = evaluate_result(command_result, step.expect)
+            try:
+                evaluation = evaluate_result(command_result, step.expect)
+            except InvalidExpectationError as exc:
+                return StepResult(
+                    step_id=step_id,
+                    command=step.command,
+                    outcome="error",
+                    duration_ms=duration_ms,
+                    command_result=command_result,
+                    error=create_step_error(
+                        "parse_error", f"Invalid expectation: {exc}", cause=exc
+                    ),
+                    assertions=[],
+                )
             outcome: StepOutcome = "pass" if evaluation.passed else "fail"
 
             error_info: StepError | None = None
@@ -597,6 +722,8 @@ async def follow_recovery(
                     expect=follow.retry or _SUCCEEDS,
                     actor=step.actor,
                     scope=step.scope,
+                    # Only an unchanged repeat of the refused call carries its _meta.
+                    meta=step.meta,
                 )
             )
     elif kind == "fix-input":
@@ -617,6 +744,7 @@ async def follow_recovery(
                 expect=follow.expect or _SUCCEEDS,
                 actor=step.actor,
                 scope=step.scope,
+                meta=step.meta,
             )
         )
 
@@ -638,8 +766,64 @@ async def follow_recovery(
 # Step Reference Resolution
 # ============================================================================
 
-_EXACT_REF_PATTERN = re.compile(r"^\$\{\{\s*steps\[(\d+)\]\.(.+?)\s*\}\}$")
-_EMBEDDED_REF_PATTERN = re.compile(r"\$\{\{\s*steps\[(\d+)\]\.(.+?)\s*\}\}")
+_EXACT_REF_PATTERN = re.compile(r"^\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}$")
+_EMBEDDED_REF_PATTERN = re.compile(r"\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}")
+
+
+def _resolve_present(value: Any, step_outputs: list[dict[str, Any]]) -> Any:
+    """Resolve references in a present expectation field, keeping explicit JSON ``null`` distinct
+    from an omitted field via :data:`_EXPLICIT_NULL`."""
+    resolved = _resolve_value(value, step_outputs)
+    return _EXPLICIT_NULL if resolved is None else resolved
+
+
+def _resolve_error_expectation(error: Any, step_outputs: list[dict[str, Any]]) -> Any:
+    if not isinstance(error, dict):
+        return _resolve_present(error, step_outputs)
+    resolved: dict[str, Any] = {}
+    for key, val in error.items():
+        if val is None:
+            resolved[key] = None
+        else:
+            item = _resolve_value(val, step_outputs)
+            resolved[key] = _EXPLICIT_NULL if item is None else item
+    return resolved
+
+
+def resolve_expectation_references(
+    expectation: Expectation,
+    step_outputs: list[dict[str, Any]],
+) -> Expectation:
+    """Resolve ``${{ steps[N].path }}`` references inside a step expectation
+    (``data``, ``metadata``, ``error``, ``reasoning``, ``confidence``)."""
+    return Expectation(
+        success=expectation.success,
+        data=(
+            _resolve_present(expectation.data, step_outputs)
+            if expectation.data is not None
+            else None
+        ),
+        metadata=(
+            _resolve_present(expectation.metadata, step_outputs)
+            if expectation.metadata is not None
+            else None
+        ),
+        error=(
+            _resolve_error_expectation(expectation.error, step_outputs)
+            if expectation.error is not None
+            else None
+        ),
+        reasoning=(
+            _resolve_present(expectation.reasoning, step_outputs)
+            if expectation.reasoning is not None
+            else None
+        ),
+        confidence=(
+            _resolve_present(expectation.confidence, step_outputs)
+            if expectation.confidence is not None
+            else None
+        ),
+    )
 
 
 def _resolve_step_actor(
@@ -720,6 +904,37 @@ def _resolve_value(value: Any, step_outputs: list[dict[str, Any]]) -> Any:
     return value
 
 
+def _lookup_step_reference(
+    step_outputs: list[dict[str, Any]],
+    step_index: int,
+    path: str,
+    reference: str,
+) -> Any:
+    if step_index >= len(step_outputs):
+        raise StepReferenceError(
+            f"Unresolved step reference {reference}: step {step_index} has not run "
+            "(only steps before the current one can be referenced)"
+        )
+    resolved = _lookup_value_at_path(step_outputs[step_index], path)
+    if resolved is _MISSING:
+        raise StepReferenceError(
+            f"Unresolved step reference {reference}: steps[{step_index}] has no value at '{path}'"
+        )
+    return resolved
+
+
+def _stringify_reference(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return _js_number(value)
+    if isinstance(value, (dict, list)):
+        return _js_json(value)
+    return str(value)
+
+
 def _resolve_string_references(value: str, step_outputs: list[dict[str, Any]]) -> Any:
     """Resolve step references in a string value.
 
@@ -730,9 +945,7 @@ def _resolve_string_references(value: str, step_outputs: list[dict[str, Any]]) -
     if exact_match:
         step_index = int(exact_match.group(1))
         path = exact_match.group(2)
-        if step_index < len(step_outputs):
-            return get_value_at_path(step_outputs[step_index], path)
-        return None
+        return _lookup_step_reference(step_outputs, step_index, path, value)
 
     # Check for embedded references (replace within string) - always returns string
     if _EMBEDDED_REF_PATTERN.search(value):
@@ -740,10 +953,8 @@ def _resolve_string_references(value: str, step_outputs: list[dict[str, Any]]) -
         def _replacer(m: re.Match[str]) -> str:
             step_index = int(m.group(1))
             path = m.group(2)
-            if step_index < len(step_outputs):
-                resolved = get_value_at_path(step_outputs[step_index], path)
-                return str(resolved) if resolved is not None else ""
-            return ""
+            resolved = _lookup_step_reference(step_outputs, step_index, path, m.group(0))
+            return _stringify_reference(resolved)
 
         return _EMBEDDED_REF_PATTERN.sub(_replacer, value)
 
@@ -803,23 +1014,40 @@ def validate_scenario(
                 f"Step {step_num} 'follow' needs a refusal to follow: set 'expect.success' to false"
             )
 
-        # Check for forward references, in input, actor, scope, and follow.input
-        follow_input = step.follow.input if step.follow is not None else None
-        if step.input or step.actor is not None or step.scope is not None or follow_input:
-            import json
+        if step.meta is not None and not isinstance(step.meta, dict):
+            errors.append(f"Step {step_num}: 'meta' must be an object")
 
-            actor_data = (
-                dataclasses.asdict(step.actor) if isinstance(step.actor, Actor) else step.actor
-            )
-            input_str = json.dumps([step.input, actor_data, step.scope, follow_input])
-            refs = re.findall(r"\$\{\{\s*steps\[(\d+)\]", input_str)
-            for ref_idx_str in refs:
-                ref_index = int(ref_idx_str)
-                if ref_index >= index:
-                    errors.append(
-                        f"Step {step_num}: Invalid reference to step {ref_index} "
-                        f"(can only reference earlier steps)"
-                    )
+        if step.expect is not None:
+            for problem in find_expectation_problems(step.expect, allow_step_references=True):
+                errors.append(f"Step {step_num}: {problem}")
+
+        if step.follow is not None:
+            for follow_key, follow_exp in (
+                ("expect", step.follow.expect),
+                ("retry", step.follow.retry),
+            ):
+                if follow_exp is not None:
+                    for problem in find_expectation_problems(
+                        follow_exp, allow_step_references=True
+                    ):
+                        errors.append(f"Step {step_num} 'follow.{follow_key}': {problem}")
+
+        # Check for forward references across input, meta, actor, scope, expect, and follow
+        actor_data = dataclasses.asdict(step.actor) if isinstance(step.actor, Actor) else step.actor
+        expect_data = dataclasses.asdict(step.expect) if step.expect is not None else None
+        follow_data = dataclasses.asdict(step.follow) if step.follow is not None else None
+        serialized = json.dumps(
+            [step.input, step.meta, actor_data, step.scope, expect_data, follow_data],
+            default=str,
+        )
+        refs = re.findall(r"\$\{\{\s*steps\[(\d+)\]", serialized)
+        for ref_idx_str in refs:
+            ref_index = int(ref_idx_str)
+            if ref_index >= index:
+                errors.append(
+                    f"Step {step_num}: Invalid reference to step {ref_index} "
+                    f"(can only reference earlier steps)"
+                )
 
         # Check if command is known
         if known_commands is not None and step.command not in known_commands:
