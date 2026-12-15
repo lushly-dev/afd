@@ -3184,4 +3184,42 @@ describe("violet-data-grid", () => {
     expect(cancellations).toEqual([{ rowId: "black-currant", columnId: "commonName" }]);
     expect(grid.editingCell).toBeNull();
   });
+
+  it("enables delegatesFocus on its shadow root", async () => {
+    const grid = await renderGrid();
+    expect(grid.shadowRoot?.delegatesFocus).toBe(true);
+  });
+
+  it("updates presentedRows cell selection metadata after a local sort reuses row models", async () => {
+    const grid = await renderGrid();
+    grid.sort = { columnId: "commonName", direction: "descending" };
+    await nextFrames(2);
+
+    const firstId = grid.presentedRows[0]!.id;
+    const secondId = grid.presentedRows[1]!.id;
+    expect(firstId).toBe("romanesco");
+    expect(secondId).toBe("black-currant");
+
+    grid.cellSelection = {
+      anchor: { rowId: firstId, columnId: "tracked" },
+      focus: { rowId: firstId, columnId: "commonName" },
+    };
+    await nextFrames(1);
+
+    expect(grid.presentedRows[0]!.cells[0]!.selected).toBe(true);
+    expect(grid.presentedRows[1]!.cells[0]!.selected).toBe(false);
+  });
+
+  it("reconciles activeCell before focusedSelectionRowId during presentation refresh", async () => {
+    const grid = await renderGrid({ selectionMode: "multiple" });
+    grid.activeCell = { rowId: "black-currant", columnId: "commonName" };
+    grid.focusedSelectionRowId = "romanesco";
+    await nextFrames(1);
+
+    grid.rows = [widgetRows[1]!];
+    await nextFrames(1);
+
+    expect(grid.activeCell).toEqual({ rowId: "romanesco", columnId: "tracked" });
+    expect(grid.focusedSelectionRowId).toBeNull();
+  });
 });

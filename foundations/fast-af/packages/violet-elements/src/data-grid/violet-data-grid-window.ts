@@ -1,10 +1,19 @@
-import type { VirtualItem, Virtualizer } from "@tanstack/virtual-core";
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  type VirtualItem,
+  Virtualizer,
+} from "@tanstack/virtual-core";
 
+import { isRtl } from "../foundations/violet-direction";
 import {
   DEFAULT_COLUMN_OVERSCAN,
   type FixedColumnWidthMetrics,
+  parseCssFixedLengthPx,
   resolveFixedColumnWidthsPx,
   resolveHostColumnSizing,
+  updateColumnMetricWidth,
 } from "./violet-data-grid-column-virtualization";
 import {
   decorateRowCellsRangeForInteraction,
@@ -462,4 +471,197 @@ export function focusPendingColumnTarget(options: {
   }
   target.focus();
   return "focused";
+}
+
+export function createGridVirtualizers(options: {
+  element: HTMLElement;
+  getScrollContainer: () => HTMLDivElement | null;
+  getEstimatedRowHeight: () => number;
+  getOverscanCount: () => number;
+  getRowKey: (index: number) => string | number;
+  getColumnKey: (index: number) => string | number;
+  getColumnWidth: (index: number) => number;
+  onChange: () => void;
+}): {
+  rowVirtualizer: Virtualizer<HTMLDivElement, HTMLTableRowElement>;
+  columnVirtualizer: Virtualizer<HTMLDivElement, HTMLTableCellElement>;
+} {
+  const rowVirtualizer = new Virtualizer<HTMLDivElement, HTMLTableRowElement>({
+    count: 0,
+    getScrollElement: options.getScrollContainer,
+    estimateSize: options.getEstimatedRowHeight,
+    scrollToFn: elementScroll,
+    observeElementRect,
+    observeElementOffset,
+    overscan: options.getOverscanCount() ?? 5,
+    getItemKey: options.getRowKey,
+    enabled: false,
+    onChange: options.onChange,
+  });
+  const columnVirtualizer = new Virtualizer<HTMLDivElement, HTMLTableCellElement>({
+    horizontal: true,
+    isRtl: false,
+    count: 0,
+    getScrollElement: options.getScrollContainer,
+    estimateSize: options.getColumnWidth,
+    scrollToFn: elementScroll,
+    observeElementRect,
+    observeElementOffset: (instance, cb) =>
+      observeElementOffset(instance, (offset, isScrolling) => {
+        const rtl = isRtl(options.element);
+        if (instance.options.isRtl !== rtl) {
+          instance.options.isRtl = rtl;
+          const el = instance.scrollElement;
+          if (el) {
+            cb(el.scrollLeft * (rtl ? -1 : 1), isScrolling);
+            return;
+          }
+        }
+        cb(offset, isScrolling);
+      }),
+    overscan: DEFAULT_COLUMN_OVERSCAN,
+    getItemKey: options.getColumnKey,
+    enabled: false,
+    onChange: options.onChange,
+  });
+  return { rowVirtualizer, columnVirtualizer };
+}
+
+export function isRovingCellMountedInWindow(options: {
+  rovingTarget:
+    | { kind: "selection"; rowId: string }
+    | { kind: "data"; rowId: string; columnId: string }
+    | null;
+  rowIndexById: ReadonlyMap<string, number>;
+  columnIndexById: ReadonlyMap<string, number>;
+  colStart: number;
+  colEnd: number;
+  renderedRows: readonly VioletRenderedRow[];
+}): boolean {
+  const { rovingTarget, rowIndexById, columnIndexById, colStart, colEnd, renderedRows } = options;
+  if (!rovingTarget) {
+    return false;
+  }
+  const rovingColIdx =
+    rovingTarget.kind === "data" ? columnIndexById.get(rovingTarget.columnId) : undefined;
+  const rovingColMounted =
+    rovingTarget.kind !== "data" ||
+    (rovingColIdx !== undefined && rovingColIdx >= colStart && rovingColIdx < colEnd);
+  const rovingRowIdx = rowIndexById.get(rovingTarget.rowId);
+  return Boolean(
+    rovingColMounted &&
+      rovingRowIdx !== undefined &&
+      isRowIndexInWindow(renderedRows, rovingRowIdx),
+  );
+}
+
+export function applyRenderedWindowToHost(options: {
+  host: {
+    renderedColumns: VioletPresentedColumn[];
+    renderedRows: VioletRenderedRow[];
+    horizontalPaddingStart: number;
+    horizontalPaddingEnd: number;
+    virtualTotalSize: number;
+    virtualPaddingStart: number;
+    virtualPaddingEnd: number;
+    rovingCellMounted: boolean;
+  };
+  renderedColumns: readonly VioletPresentedColumn[];
+  nextRenderedRows: readonly VioletRenderedRow[];
+  horizontalPaddingStart: number;
+  horizontalPaddingEnd: number;
+  virtualTotalSize: number;
+  virtualPaddingStart: number;
+  virtualPaddingEnd: number;
+  getRovingTarget: () =>
+    | { kind: "selection"; rowId: string }
+    | { kind: "data"; rowId: string; columnId: string }
+    | null;
+  rowIndexById: ReadonlyMap<string, number>;
+  columnIndexById: ReadonlyMap<string, number>;
+  colStart: number;
+  colEnd: number;
+}): boolean {
+  const { host } = options;
+  patchArraySlidingWindow(host.renderedColumns, options.renderedColumns);
+  if (host.horizontalPaddingStart !== options.horizontalPaddingStart) {
+    host.horizontalPaddingStart = options.horizontalPaddingStart;
+  }
+  if (host.horizontalPaddingEnd !== options.horizontalPaddingEnd) {
+    host.horizontalPaddingEnd = options.horizontalPaddingEnd;
+  }
+  if (host.virtualTotalSize !== options.virtualTotalSize) {
+    host.virtualTotalSize = options.virtualTotalSize;
+  }
+  const didSpliceRenderedRows = patchArraySlidingWindow(
+    host.renderedRows,
+    options.nextRenderedRows,
+  );
+  if (host.virtualPaddingStart !== options.virtualPaddingStart) {
+    host.virtualPaddingStart = options.virtualPaddingStart;
+  }
+  if (host.virtualPaddingEnd !== options.virtualPaddingEnd) {
+    host.virtualPaddingEnd = options.virtualPaddingEnd;
+  }
+  const nextRovingMounted = isRovingCellMountedInWindow({
+    rovingTarget: options.getRovingTarget(),
+    rowIndexById: options.rowIndexById,
+    columnIndexById: options.columnIndexById,
+    colStart: options.colStart,
+    colEnd: options.colEnd,
+    renderedRows: options.nextRenderedRows,
+  });
+  if (host.rovingCellMounted !== nextRovingMounted) {
+    host.rovingCellMounted = nextRovingMounted;
+  }
+  return didSpliceRenderedRows;
+}
+
+export function applyLiveColumnMetricWidthChange(options: {
+  columnMetrics: FixedColumnWidthMetrics | null;
+  columnIndexById: ReadonlyMap<string, number>;
+  columnId: string;
+  width: string | undefined;
+  rootFontSizePx: number;
+  columnVirtualizer: Virtualizer<HTMLDivElement, HTMLTableCellElement>;
+  syncColumnVirtualizerOptions: () => void;
+  syncRenderedRows: () => void;
+}): void {
+  if (!options.columnMetrics) return;
+  const colIndex = options.columnIndexById.get(options.columnId);
+  if (colIndex === undefined) return;
+  const parsedPx = options.width
+    ? parseCssFixedLengthPx(options.width, options.rootFontSizePx)
+    : null;
+  if (parsedPx !== null) {
+    if (updateColumnMetricWidth(options.columnMetrics, colIndex, parsedPx)) {
+      options.columnVirtualizer.measure();
+      options.syncRenderedRows();
+    }
+  } else {
+    options.syncColumnVirtualizerOptions();
+    options.syncRenderedRows();
+  }
+}
+
+export function syncRowVirtualizerAndMeasure(options: {
+  rowVirtualizer: Virtualizer<HTMLDivElement, HTMLTableRowElement>;
+  updateOptions: {
+    count: number;
+    estimateSize: () => number;
+    overscan: number;
+    enabled: boolean;
+    getItemKey: (index: number) => string | number;
+  };
+  syncColumnVirtualizerOptions: () => void;
+  syncRenderedRows: () => void;
+}): void {
+  options.rowVirtualizer.setOptions({
+    ...options.rowVirtualizer.options,
+    ...options.updateOptions,
+  });
+  options.rowVirtualizer._willUpdate();
+  options.rowVirtualizer.measure();
+  options.syncColumnVirtualizerOptions();
+  options.syncRenderedRows();
 }

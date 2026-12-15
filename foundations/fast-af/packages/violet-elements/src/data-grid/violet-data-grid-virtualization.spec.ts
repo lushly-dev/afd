@@ -5,11 +5,8 @@ import {
   handleColumnHeaderKeydownEvent,
   handleSelectionHeaderKeydownEvent,
 } from "./violet-data-grid-header-nav";
+import { buildRenderedRows, buildVirtualizerUpdateOptions } from "./violet-data-grid-render-sync";
 import { syncVirtualScrollOffsetIfStale } from "./violet-data-grid-roving-focus";
-import {
-  buildRenderedRows,
-  buildVirtualizerUpdateOptions,
-} from "./violet-data-grid-virtualization";
 
 describe("violet-data-grid-virtualization helpers", () => {
   it("builds non-virtual rendered rows from the full presented row set", () => {

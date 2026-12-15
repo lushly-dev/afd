@@ -165,3 +165,54 @@ export function locationWithinBounds(
     indices.columnIndex <= bounds.columnEnd
   );
 }
+
+export function cellIndicesFromMaps(
+  rowIndexById: ReadonlyMap<string, number>,
+  columnIndexById: ReadonlyMap<string, number>,
+  location: VioletDataGridLocationLike,
+): { rowIndex: number; columnIndex: number } | null {
+  const rowIndex = rowIndexById.get(location.rowId);
+  const columnIndex = columnIndexById.get(location.columnId);
+  return rowIndex === undefined || columnIndex === undefined ? null : { rowIndex, columnIndex };
+}
+
+export function boundsForRangeFromMaps(
+  rowIndexById: ReadonlyMap<string, number>,
+  columnIndexById: ReadonlyMap<string, number>,
+  range: VioletDataGridRangeLike | null,
+): VioletDataGridBoundsLike | null {
+  if (!range) {
+    return null;
+  }
+
+  const anchor = cellIndicesFromMaps(rowIndexById, columnIndexById, range.anchor);
+  const focus = cellIndicesFromMaps(rowIndexById, columnIndexById, range.focus);
+  if (!anchor || !focus) {
+    return null;
+  }
+
+  return {
+    rowStart: Math.min(anchor.rowIndex, focus.rowIndex),
+    rowEnd: Math.max(anchor.rowIndex, focus.rowIndex),
+    columnStart: Math.min(anchor.columnIndex, focus.columnIndex),
+    columnEnd: Math.max(anchor.columnIndex, focus.columnIndex),
+  };
+}
+
+export function locationWithinBoundsFromMaps(
+  rowIndexById: ReadonlyMap<string, number>,
+  columnIndexById: ReadonlyMap<string, number>,
+  location: VioletDataGridLocationLike,
+  bounds: VioletDataGridBoundsLike,
+): boolean {
+  const rowIndex = rowIndexById.get(location.rowId);
+  const columnIndex = columnIndexById.get(location.columnId);
+  return (
+    rowIndex !== undefined &&
+    columnIndex !== undefined &&
+    rowIndex >= bounds.rowStart &&
+    rowIndex <= bounds.rowEnd &&
+    columnIndex >= bounds.columnStart &&
+    columnIndex <= bounds.columnEnd
+  );
+}
