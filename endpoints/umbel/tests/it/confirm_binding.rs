@@ -19,6 +19,41 @@ use support::hosted::{Client, Reply, Served};
 use support::mcp::modern_meta;
 use support::oauth::{Running, Setup};
 
+/// Bounded retries for transient retryable `WORKSPACE_SHARED_TIMEOUT` responses (nothing ran,
+/// nothing was minted or spent), such as when a loaded Windows CI runner stalls past
+/// `store.lock_timeout_ms` while lazily opening `state/shared/limits.sqlite3` or `nonces.sqlite3`.
+const MAX_SHARED_TIMEOUT_ATTEMPTS: usize = 5;
+
+async fn retry_shared_timeout<T, F, Fut>(mut call: F, is_timeout: impl Fn(&T) -> bool) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let mut attempt = 1;
+    loop {
+        let value = call().await;
+        if !is_timeout(&value) || attempt >= MAX_SHARED_TIMEOUT_ATTEMPTS {
+            return value;
+        }
+        attempt += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+async fn call_through_shared_timeout<F, Fut>(call: F) -> afd::CommandResult<Value>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = afd::CommandResult<Value>>,
+{
+    retry_shared_timeout(call, |result| {
+        !result.success
+            && result.error.as_ref().is_some_and(|error| {
+                error.code == "WORKSPACE_SHARED_TIMEOUT" && error.retryable == Some(true)
+            })
+    })
+    .await
+}
+
 /// `fixture-clear` through `afd-call` from a 2026-07-28 client that can elicit, sending `token`,
 /// with the answer and state of an earlier round in `extra`.
 async fn elicited(client: &Client, token: &str, extra: Value) -> Value {
@@ -45,9 +80,26 @@ async fn elicited(client: &Client, token: &str, extra: Value) -> Value {
         ("mcp-name", tool),
         ("authorization", bearer.as_str()),
     ];
-    let reply: Reply = client
-        .send(client.request("POST", "/mcp", &headers, body.to_string()))
-        .await;
+    let payload = body.to_string();
+    let reply: Reply = retry_shared_timeout(
+        || client.send(client.request("POST", "/mcp", &headers, payload.clone())),
+        |reply| {
+            if reply.status == 503 {
+                return serde_json::from_str::<Value>(&reply.text)
+                    .ok()
+                    .is_some_and(|body| body["error"] == json!("WORKSPACE_SHARED_TIMEOUT"));
+            }
+            if reply.status != 200 {
+                return false;
+            }
+            let json = reply.json();
+            json["result"]["structuredContent"]["success"] == json!(false)
+                && json["result"]["structuredContent"]["error"]["code"]
+                    == json!("WORKSPACE_SHARED_TIMEOUT")
+                && json["result"]["structuredContent"]["error"]["retryable"] == json!(true)
+        },
+    )
+    .await;
     assert_eq!(reply.status, 200, "{}", reply.text);
     reply.json()
 }
@@ -146,9 +198,16 @@ async fn an_approval_is_bound_to_its_actor_and_spent_once_across_instances() {
     };
     let first = host(&runs);
     let second = host(&runs);
-    let held = support::call(&first, support::agent("ada"), "fixture-gated", json!({})).await;
+    let held = call_through_shared_timeout(|| {
+        support::call(&first, support::agent("ada"), "fixture-gated", json!({}))
+    })
+    .await;
     assert_eq!(held.error.unwrap().code, "APPROVAL_REQUIRED");
-    let token = tokens.lock().unwrap().pop().unwrap();
+    let token = {
+        let mut minted = tokens.lock().unwrap();
+        assert_eq!(minted.len(), 1);
+        minted.pop().unwrap()
+    };
     let present = |host: &umbel::Host, actor: &str| {
         let mut context = host.context(support::agent(actor));
         context.approval = Some(token.clone());
@@ -161,12 +220,16 @@ async fn an_approval_is_bound_to_its_actor_and_spent_once_across_instances() {
     };
     // Another actor cannot use it, on either instance.
     for instance in [&first, &second] {
-        let refused = present(instance, "bo").await;
+        let refused = call_through_shared_timeout(|| present(instance, "bo")).await;
         assert!(!refused.success);
+        assert_eq!(refused.error.unwrap().code, "APPROVAL_REQUIRED");
     }
     assert_eq!(runs.load(Ordering::SeqCst), 0);
     // Its own actor uses it once, on the second instance, and never again on the first.
-    assert!(present(&second, "ada").await.success);
-    assert!(!present(&first, "ada").await.success);
+    let ran = call_through_shared_timeout(|| present(&second, "ada")).await;
+    assert!(ran.success, "{:?}", ran.error);
+    let replayed = call_through_shared_timeout(|| present(&first, "ada")).await;
+    assert!(!replayed.success);
+    assert_eq!(replayed.error.unwrap().code, "APPROVAL_REQUIRED");
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
