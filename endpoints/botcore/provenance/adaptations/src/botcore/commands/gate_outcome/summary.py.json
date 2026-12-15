@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "e3ebf74e4be71e96d1abe2e047a9ba3dea1874a970c5d473595256904ee20f68",
+  "current_import_sha256": "c59e5c6cc952cc968ce468055b4fb5356d01d27bb4aae7713322c51ec5b82613",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482)"
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Read compact Lefthook CI summaries and reject ambiguous outcomes (#5288); Clarify both summary formats and check indentation and malformed rows (#5288)"
 }
