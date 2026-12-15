@@ -1553,3 +1553,200 @@ def test_a_command_reads_the_call_s_verified_token(tmp_path):
     answer = client.post("/cell/call", headers=auth(plain), json={"command": "scope-of"})
     assert answer.json()["data"] == {"scope": None}
     assert current_token() is None  # Nothing outlives the call.
+
+
+def test_resolve_remote_client_default_route_token_fallback_and_overrides(
+    live, tmp_path, monkeypatch
+):
+    """Non-owner routes fall back to ~/.config/<name>/<route>.token when inline/file env vars
+    are unset; explicit overrides win and bad default files fail closed (#5237)."""
+    import os
+
+    from botcore.host_client import resolve_remote_client
+
+    url, secret = live
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "gw"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "lane.token").write_text(f"{secret}\n", encoding="utf-8")
+    (cfg_dir / "session.token").write_text("   \n", encoding="utf-8")
+    (cfg_dir / "dirroute.token").mkdir()
+    (cfg_dir / "badchars.token").write_text("bct_bad\nsecret_line\n", encoding="utf-8")
+    if os.name != "nt":
+        (cfg_dir / "dangling.token").symlink_to(tmp_path / "nonexistent-target.token")
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for var in ("GW_URL", "GW_ROUTE", "GW_TOKEN", "GW_TOKEN_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GW_URL", url)
+    monkeypatch.setenv("GW_ROUTE", "lane")
+
+    # 1. Default route token resolves and authenticates against the served host.
+    resolved = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(resolved, HostClient)
+    assert resolved.route == "lane" and resolved.token == secret
+    call_res = resolved.call("who-am-i", {"note": "default-file"})
+    assert call_res["success"] is True and call_res["data"]["note"] == "default-file"
+
+    # 2. Explicit inline/file overrides win over defaults; missing explicit file fails closed.
+    monkeypatch.setenv("GW_TOKEN", "bct_inline_override")
+    inline_res = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(inline_res, HostClient) and inline_res.token == "bct_inline_override"
+    monkeypatch.delenv("GW_TOKEN", raising=False)
+
+    explicit_file = tmp_path / "explicit.token"
+    explicit_file.write_text("bct_explicit_file\n", encoding="utf-8")
+    monkeypatch.setenv("GW_TOKEN_FILE", str(explicit_file))
+    file_res = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(file_res, HostClient) and file_res.token == "bct_explicit_file"
+
+    monkeypatch.setenv("GW_TOKEN_FILE", str(tmp_path / "missing.token"))
+    missing_explicit = resolve_remote_client(
+        "gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None
+    )
+    assert isinstance(missing_explicit, dict)
+    assert missing_explicit["error"]["code"] == "TOKEN_UNREADABLE"
+    monkeypatch.delenv("GW_TOKEN_FILE", raising=False)
+
+    # 3. Missing default -> MISSING_CONFIG; empty, non-regular, dangling, or unsafe -> fail closed.
+    monkeypatch.setenv("GW_ROUTE", "foreman")
+    missing_default = resolve_remote_client(
+        "gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None
+    )
+    assert (
+        isinstance(missing_default, dict) and missing_default["error"]["code"] == "MISSING_CONFIG"
+    )
+
+    monkeypatch.setenv("GW_ROUTE", "session")
+    empty_res = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(empty_res, dict) and empty_res["error"]["code"] == "TOKEN_UNREADABLE"
+    assert "~/.config/gw/session.token" in empty_res["error"]["message"]
+    assert str(home) not in empty_res["error"]["message"]
+
+    monkeypatch.setenv("GW_ROUTE", "dirroute")
+    dir_res = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(dir_res, dict) and dir_res["error"]["code"] == "TOKEN_UNREADABLE"
+    assert "not a regular file" in dir_res["error"]["message"]
+
+    if os.name != "nt":
+        monkeypatch.setenv("GW_ROUTE", "dangling")
+        dangling_res = resolve_remote_client(
+            "gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None
+        )
+        assert isinstance(dangling_res, dict)
+        assert dangling_res["error"]["code"] == "TOKEN_UNREADABLE"
+
+    monkeypatch.setenv("GW_ROUTE", "badchars")
+    bad_chars_res = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(bad_chars_res, dict) and bad_chars_res["error"]["code"] == "INVALID_CONFIG"
+    assert "secret_line" not in json.dumps(bad_chars_res)
+
+
+def test_resolve_remote_client_owner_exclusion_and_route_validation(tmp_path, monkeypatch):
+    """Owner routes never touch disk, and invalid/control-char routes fail before lookup (#5237)."""
+    import os
+
+    from botcore.host_client import resolve_remote_client
+
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "gw"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "owner.token").write_text("bct_owner_disk_must_not_load\n", encoding="utf-8")
+    explicit_file = tmp_path / "explicit.token"
+    explicit_file.write_text("bct_explicit_owner\n", encoding="utf-8")
+
+    url = "http://127.0.0.1:8787"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for var in ("GW_URL", "GW_ROUTE", "GW_TOKEN", "GW_TOKEN_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GW_URL", url)
+
+    lstat_calls: list[object] = []
+    real_lstat = os.lstat
+
+    def spy_lstat(path, *args, **kwargs):
+        lstat_calls.append(path)
+        return real_lstat(path, *args, **kwargs)
+
+    # 1. Owner route (any case) never touches disk; explicit file still works.
+    with monkeypatch.context() as owner_patch:
+        owner_patch.setattr(os, "lstat", spy_lstat)
+        for owner_route in ("owner", "OWNER", "Owner"):
+            owner_patch.setenv("GW_ROUTE", owner_route)
+            owner_res = resolve_remote_client(
+                "gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None
+            )
+            assert isinstance(owner_res, dict), owner_route
+            assert owner_res["error"]["code"] == "MISSING_CONFIG", owner_route
+            assert "bct_owner_disk_must_not_load" not in json.dumps(owner_res)
+    assert lstat_calls == []
+
+    monkeypatch.setenv("GW_ROUTE", "owner")
+    monkeypatch.setenv("GW_TOKEN_FILE", str(explicit_file))
+    owner_explicit = resolve_remote_client(
+        "gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None
+    )
+    assert isinstance(owner_explicit, HostClient)
+    assert owner_explicit.route == "owner" and owner_explicit.token == "bct_explicit_owner"
+    monkeypatch.delenv("GW_TOKEN_FILE", raising=False)
+
+    # 2. Traversal, whitespace (incl. NBSP), and control-char routes fail INVALID_CONFIG.
+    with monkeypatch.context() as bad_patch:
+        bad_patch.setattr(os, "lstat", spy_lstat)
+        for bad_route in ("../lane", "..\\lane", "a/b", ".", "..", "lane\u00a0x", "lane\x00"):
+            bad_res = resolve_remote_client(
+                "gw", "GW", "GATEWAY_UNAVAILABLE", None, url, bad_route, None
+            )
+            assert isinstance(bad_res, dict), repr(bad_route)
+            assert bad_res["error"]["code"] == "INVALID_CONFIG", repr(bad_route)
+    assert lstat_calls == []
+
+
+def test_resolve_remote_client_uses_platform_native_home(tmp_path, monkeypatch):
+    """Default token lookup uses platform-native Path.home() and degrades cleanly when home is
+    unresolvable (#5237)."""
+    import os
+    from pathlib import Path
+
+    from botcore.host_client import resolve_remote_client
+
+    home = tmp_path / "home"
+    cfg_dir = home / ".config" / "gw"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "lane.token").write_text("bct_lane_from_fixture\n", encoding="utf-8")
+
+    for var in ("GW_URL", "GW_ROUTE", "GW_TOKEN", "GW_TOKEN_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GW_URL", "http://127.0.0.1:8787")
+    monkeypatch.setenv("GW_ROUTE", "lane")
+
+    # Resolves from the active platform-native home directory.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    from_home = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(from_home, HostClient) and from_home.token == "bct_lane_from_fixture"
+
+    # On POSIX, USERPROFILE alone is not treated as HOME (matches Node os.homedir()).
+    if os.name != "nt":
+        with monkeypatch.context() as posix_patch:
+            posix_patch.delenv("HOME", raising=False)
+            posix_patch.setenv("USERPROFILE", str(home))
+            posix_res = resolve_remote_client(
+                "gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None
+            )
+            assert not (
+                isinstance(posix_res, HostClient) and posix_res.token == "bct_lane_from_fixture"
+            )
+
+    # Unresolvable home degrades cleanly to MISSING_CONFIG without crashing.
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.setattr(
+        Path,
+        "home",
+        classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("no home"))),
+    )
+    no_home = resolve_remote_client("gw", "GW", "GATEWAY_UNAVAILABLE", None, None, None, None)
+    assert isinstance(no_home, dict) and no_home["error"]["code"] == "MISSING_CONFIG"

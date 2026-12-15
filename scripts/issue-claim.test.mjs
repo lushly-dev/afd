@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -950,6 +960,96 @@ test('resolveGatewayConfig defaults to /session, reads default token file, and f
 		);
 		assert.equal(res.ok, false, bad);
 		assert.equal(res.result.error.code, 'INVALID_CONFIG', bad);
+	}
+});
+
+test('resolveGatewayConfig excludes owner from default files, rejects empty defaults and backslash routes', () => {
+	const fakeHome = join(SCRATCH, 'gw-home-owner');
+	let reads = 0;
+	const failIfRead = () => {
+		reads += 1;
+		return 'owner-disk-token-must-not-be-read\n';
+	};
+	for (const ownerRoute of ['owner', 'OWNER', 'Owner']) {
+		const res = resolveGatewayConfig(
+			{ FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787', FACTORY_GATEWAY_ROUTE: ownerRoute },
+			failIfRead,
+			fakeHome
+		);
+		assert.equal(res.ok, false, ownerRoute);
+		assert.equal(res.result.error.code, 'MISSING_CONFIG', ownerRoute);
+		assert.doesNotMatch(res.result.error.message, /owner\.token/i);
+	}
+	assert.equal(reads, 0, 'owner route must never read an on-disk default file');
+
+	const ownerExplicit = resolveGatewayConfig(
+		{
+			FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787',
+			FACTORY_GATEWAY_ROUTE: 'owner',
+			FACTORY_GATEWAY_TOKEN_FILE: '/tmp/ephemeral-owner.token',
+		},
+		(p) => {
+			assert.equal(p, '/tmp/ephemeral-owner.token');
+			return 'ephemeral-owner-tok\n';
+		},
+		fakeHome
+	);
+	assert.equal(ownerExplicit.ok, true);
+	assert.equal(ownerExplicit.route, 'owner');
+	assert.equal(ownerExplicit.token, 'ephemeral-owner-tok');
+
+	const emptyDefault = resolveGatewayConfig(
+		{ FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787', FACTORY_GATEWAY_ROUTE: 'session' },
+		() => '  \n',
+		fakeHome
+	);
+	assert.equal(emptyDefault.ok, false);
+	assert.equal(emptyDefault.result.error.code, 'TOKEN_UNREADABLE');
+
+	for (const badRoute of ['..\\owner', 'session\x00', 'session\u00a0x']) {
+		const badRes = resolveGatewayConfig(
+			{ FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787', FACTORY_GATEWAY_ROUTE: badRoute },
+			failIfRead,
+			fakeHome
+		);
+		assert.equal(badRes.ok, false, JSON.stringify(badRoute));
+		assert.equal(badRes.result.error.code, 'INVALID_CONFIG', JSON.stringify(badRoute));
+	}
+	assert.equal(reads, 0);
+});
+
+test('resolveGatewayConfig rejects non-regular default files and dangling symlinks', () => {
+	// Real filesystem default reader rejects directories, dangling symlinks, and FIFOs without blocking.
+	const fsHome = join(SCRATCH, 'gw-home-fs');
+	const cfgDir = join(fsHome, '.config', 'factory-gateway');
+	mkdirSync(join(cfgDir, 'dirroute.token'), { recursive: true });
+	const dirRes = resolveGatewayConfig(
+		{ FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787', FACTORY_GATEWAY_ROUTE: 'dirroute' },
+		undefined,
+		fsHome
+	);
+	assert.equal(dirRes.ok, false);
+	assert.equal(dirRes.result.error.code, 'TOKEN_UNREADABLE');
+
+	if (process.platform !== 'win32') {
+		symlinkSync(join(SCRATCH, 'does-not-exist.token'), join(cfgDir, 'dangling.token'));
+		const danglingRes = resolveGatewayConfig(
+			{ FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787', FACTORY_GATEWAY_ROUTE: 'dangling' },
+			undefined,
+			fsHome
+		);
+		assert.equal(danglingRes.ok, false);
+		assert.equal(danglingRes.result.error.code, 'TOKEN_UNREADABLE');
+
+		const fifoPath = join(cfgDir, 'fiforoute.token');
+		execFileSync('mkfifo', [fifoPath]);
+		const fifoRes = resolveGatewayConfig(
+			{ FACTORY_GATEWAY_URL: 'http://127.0.0.1:8787', FACTORY_GATEWAY_ROUTE: 'fiforoute' },
+			undefined,
+			fsHome
+		);
+		assert.equal(fifoRes.ok, false);
+		assert.equal(fifoRes.result.error.code, 'TOKEN_UNREADABLE');
 	}
 });
 
