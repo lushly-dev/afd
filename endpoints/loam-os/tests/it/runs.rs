@@ -1033,3 +1033,48 @@ async fn an_empty_or_multi_line_pass_line_is_refused() {
         assert_eq!(result.error.unwrap().code, "VALIDATION_ERROR", "{line:?}");
     }
 }
+
+#[tokio::test]
+async fn warm_first_run_rebuilds_git_metadata_without_leaving_checkpoint_objects() {
+    let seeded = fixture::seed(&fixture::load("fixtures/warm.json", Some("host.json")));
+    seeded.started().await;
+    seeded.runtime.release_steps();
+    let made = ok(
+        &seeded.host,
+        "machine-create",
+        json!({
+            "repository": "example-repo",
+            "for": "fix/clean-git",
+            "checkpoint": "current",
+        }),
+    )
+    .await;
+    let id = made["machine"]["id"].as_str().unwrap().to_owned();
+    let run_id = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": PASSES,
+            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }],
+        }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = ok(&seeded.host, "run-wait", json!({ "id": run_id })).await;
+    assert_eq!(done["run"]["state"], "passed", "{done}");
+    let cmds = seeded
+        .runtime
+        .checkouts(&loam_os_host::runtime::container_name(&id));
+    assert_eq!(
+        cmds.first().map(Vec::as_slice),
+        Some(
+            ["rm", "-rf", "/loam/work/.git"]
+                .map(str::to_owned)
+                .as_slice()
+        ),
+        "warm first run must discard checkpoint .git metadata before fetching: {cmds:?}"
+    );
+}

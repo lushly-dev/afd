@@ -57,6 +57,7 @@ fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (V
             stop_unconfirmed: None,
             stop: None,
             base_branch_head: None,
+            from: None,
         })
         .unwrap();
     let (supervision, _supervisor) = crate::supervisor::supervision(Arc::default());

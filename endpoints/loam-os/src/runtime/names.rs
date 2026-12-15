@@ -25,7 +25,8 @@ pub(super) fn unlabelled_value(value: &str) -> bool {
     matches!(value.trim(), "" | "<no value>")
 }
 
-/// The value of [`LABEL`] on a repository's shared `downloads` volume, which no one machine owns.
+/// The value of [`LABEL`] on a legacy M1 repository-shared `downloads` volume (retired in M2
+/// step 4, #4876; kept only to recognize and prune pre-upgrade volumes).
 pub const CACHE_LABEL: &str = "cache";
 
 /// The label `machine-create` puts on a machine's container and its own volumes, whose value is
@@ -52,11 +53,8 @@ pub const STEP_WAIT_LABEL: &str = "dev.lushly.loam-os.step-wait";
 /// [A machine]: ../../docs/features/active/loam-os/loam-os.proposal.md#a-machine
 pub const MOUNTS: [&str; 3] = ["work", "build", "downloads"];
 
-/// The mount whose volume a repository's machines share until M2 retires it: package caches,
-/// which `machine-destroy` leaves for the repository's next machine (the proposal's
-/// [Warm starts (M2)] and job 08).
-///
-/// [Warm starts (M2)]: ../../docs/features/active/loam-os/loam-os.proposal.md#warm-starts-m2
+/// The mount whose volume was shared per repository in M1 (retired in M2 step 4, #4876: every
+/// machine now gets a private `downloads` volume removed with the machine).
 pub const SHARED_MOUNT: &str = "downloads";
 
 /// The name of a machine's container.
@@ -92,26 +90,24 @@ pub fn checkpoint_helper_name(operation: &str, id: &str) -> String {
     format!("loam-os-cp-{operation}-{id}")
 }
 
-/// The name of a repository's shared `downloads` volume in the workspace `host`: its id is in
-/// the name, so two workspaces on one runtime never share a cache. A machine's id starts `m-`,
-/// so this never names one of a machine's own.
+/// The name of a legacy M1 repository-shared `downloads` volume in the workspace `host` (retired
+/// in M2 step 4, #4876; kept to recognize and prune pre-upgrade volumes).
 pub fn cache_volume_name(repository: &str, host: &str) -> String {
     format!("loam-os-cache-{host}-{repository}")
 }
 
-/// A machine's volumes by mount: its own `work` and `build`, and its repository's shared cache in
-/// the workspace `host`.
-pub fn machine_volumes(machine: &str, repository: &str, host: &str) -> BTreeMap<String, String> {
+/// Whether `volume` is named like a legacy M1 shared `downloads` cache volume.
+#[must_use]
+pub fn is_legacy_cache_volume(volume: &str) -> bool {
+    volume.starts_with("loam-os-cache-")
+}
+
+/// A machine's volumes by mount: private `work`, `build` and `downloads` volumes owned by this
+/// machine alone (M2 step 4 retires the shared `downloads` cache).
+pub fn machine_volumes(machine: &str, _repository: &str, _host: &str) -> BTreeMap<String, String> {
     MOUNTS
         .iter()
-        .map(|mount| {
-            let name = if *mount == SHARED_MOUNT {
-                cache_volume_name(repository, host)
-            } else {
-                volume_name(machine, mount)
-            };
-            ((*mount).to_owned(), name)
-        })
+        .map(|mount| ((*mount).to_owned(), volume_name(machine, mount)))
         .collect()
 }
 

@@ -581,6 +581,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
                 stop: None,
                 log_expired: None,
                 base_branch_head: None,
+                from: None,
             };
             records.put_run(&r).unwrap();
         }
@@ -642,6 +643,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
             stop: None,
             log_expired: None,
             base_branch_head: None,
+            from: None,
         };
         records.put_run(&r).unwrap();
     }
@@ -688,6 +690,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
         stop: None,
         log_expired: None,
         base_branch_head: None,
+        from: None,
     };
     records.put_run(&active_sib).unwrap();
     let mut sib_machine = records.machine(&sibling).unwrap().unwrap();
@@ -718,31 +721,9 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
     assert_eq!(got.data.unwrap()["machine"]["runsTotal"], 0);
     assert!(reads <= 4, "machine-get did {reads} record reads");
 
-    // A conflicting policy on `id` must see `sibling`'s 1 active run and reject with
-    // `POLICY_CONFLICT` without scanning its 50 finished runs or the 120 other runs.
-    let before = records.record_reads();
-    let conflict = call(
-        &host,
-        "run-start",
-        json!({
-            "machine": id,
-            "head": head,
-            "steps": [{ "label": "install", "args": ["pnpm", "install"], "network": "registries" }],
-        }),
-    )
-    .await;
-    let reads = records.record_reads() - before;
-    assert!(!conflict.success);
-    assert_eq!(conflict.error.unwrap().code, "POLICY_CONFLICT");
-    assert!(
-        reads <= 6,
-        "conflicting run-start did {reads} record reads (should read only sibling's 1 active run)"
-    );
-
-    // `run-start` with matching policy while `sibling` is busy with 50 retained finished runs + 1
-    // running run: must read only `sibling`'s 1 active run, never scanning its 50 finished runs or
-    // the 120 other runs. The supervisor starts AFTER sampling so background polling cannot perturb
-    // the read count.
+    // `run-start` with a different network policy while `sibling` is busy with 50 retained
+    // finished runs + 1 running run: with private mounts, `POLICY_CONFLICT` is retired so the run
+    // starts, and record reads stay bounded without scanning the 170 retained runs.
     let before = records.record_reads();
     let started = ok(
         &host,
@@ -750,7 +731,7 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
         json!({
             "machine": id,
             "head": head,
-            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none" }],
+            "steps": [{ "label": "install", "args": ["pnpm", "install"], "network": "registries" }],
         }),
     )
     .await;

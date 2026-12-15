@@ -39,7 +39,8 @@ use crate::records::{
 };
 use crate::runtime::Owner;
 use crate::runtime::{
-    MachineDisk, Runtime, RuntimeError, SHARED_MOUNT, cache_volume_name, checkpoint_helper_name,
+    MachineDisk, Runtime, RuntimeError, cache_volume_name, checkpoint_helper_name,
+    is_legacy_cache_volume,
 };
 use crate::source::Source;
 use crate::supervisor::{Dirs, Job, Resume, SUPERVISOR, Supervision};
@@ -316,16 +317,24 @@ impl Recover<'_> {
         container: &str,
         kept: (RunState, Option<String>),
     ) -> Result<Verdict, RuntimeError> {
-        let volumes = machine
-            .volumes
-            .iter()
-            .filter(|(mount, _)| mount.as_str() != SHARED_MOUNT)
-            .map(|(_, volume)| volume.clone())
-            .collect();
+        let mut volumes = Vec::new();
+        let mut baselines = BTreeMap::new();
+        for (mount, volume) in &machine.volumes {
+            if is_legacy_cache_volume(volume) {
+                continue;
+            }
+            volumes.push(volume.clone());
+            if let Some(&bytes) = machine.baseline_bytes.get(mount)
+                && bytes > 0
+            {
+                baselines.insert(volume.clone(), bytes);
+            }
+        }
         let disk = MachineDisk {
             container: container.to_owned(),
             volumes,
             probe: self.config.machine.mounts.work.clone(),
+            baselines,
         };
         let limit = machine
             .limits
@@ -1248,6 +1257,7 @@ mod tests {
             stop_unconfirmed: None,
             stop: None,
             base_branch_head: None,
+            from: None,
         }
     }
 

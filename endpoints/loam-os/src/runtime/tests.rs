@@ -1053,10 +1053,7 @@ fn names_are_the_hosts_own() {
         machine_volumes("m-01", "afd", "h-0000000000000001"),
         BTreeMap::from([
             ("build".to_owned(), "loam-os-m-01-build".to_owned()),
-            (
-                "downloads".to_owned(),
-                "loam-os-cache-h-0000000000000001-afd".to_owned()
-            ),
+            ("downloads".to_owned(), "loam-os-m-01-downloads".to_owned()),
             ("work".to_owned(), "loam-os-m-01-work".to_owned()),
         ])
     );
@@ -1396,5 +1393,86 @@ esac"#,
         !foreign.calls().iter().any(|call| call.starts_with("stop ")),
         "{:?}",
         foreign.calls()
+    );
+}
+
+#[test]
+fn create_checkpoint_rejects_duplicate_mount_sizes_from_helper() {
+    let _spawning = spawning();
+    let hex = "a".repeat(64);
+    let unix = format!(
+        r#"case "$1 $2" in
+  "volume inspect") echo "h-1" ;;
+  "volume create"|"volume rm"|"rm --force") exit 0 ;;
+  "create --name") echo "helper-cid-dup" ;;
+  "start --attach") printf 'DIGEST={hex}  -\n1024\t/loam-dst/work\n2048\t/loam-dst/work\n' ;;
+  *) exit 2 ;;
+esac"#
+    );
+    let win = format!(
+        "if \"%1 %2\"==\"volume inspect\" (echo h-1& exit /b 0)\n\
+         if \"%1 %2\"==\"create --name\" (echo helper-cid-dup& exit /b 0)\n\
+         if \"%1 %2\"==\"start --attach\" (echo DIGEST={hex}  -& echo 1024 /loam-dst/work& echo 2048 /loam-dst/work& exit /b 0)\n\
+         exit /b 0"
+    );
+    let fake = script(&unix, &win);
+    let docker = runtime(&fake, 5000);
+    let err = docker
+        .create_checkpoint(&CheckpointSpec {
+            checkpoint: "c-dup".to_owned(),
+            host: "h-1".to_owned(),
+            made_by: None,
+            image: "img@sha256:0".to_owned(),
+            mounts: vec![
+                CheckpointMount {
+                    mount: "work".to_owned(),
+                    source: "loam-os-m-1-work".to_owned(),
+                    target: "loam-os-cp-c-dup-work".to_owned(),
+                },
+                CheckpointMount {
+                    mount: "build".to_owned(),
+                    source: "loam-os-m-1-build".to_owned(),
+                    target: "loam-os-cp-c-dup-build".to_owned(),
+                },
+            ],
+        })
+        .unwrap_err();
+    assert!(
+        err.message.contains("duplicate"),
+        "expected duplicate mount rejection: {err:?}"
+    );
+}
+
+#[test]
+fn colima_disk_usage_measures_volumes_with_apparent_bytes() {
+    let _spawning = spawning();
+    let fake = script(
+        r#"case "$1" in
+  container) echo 0 ;;
+  ssh) case "$5" in
+      df) printf 'Used Avail\n1000 5000\n' ;;
+      sudo) printf '1000\t/var/lib/docker/volumes/loam-os-m-1-work/_data\n' ;;
+    esac ;;
+esac"#,
+        "if \"%1\"==\"container\" (echo 0& exit /b 0)\nif \"%5\"==\"df\" (echo Used Avail& echo 1000 5000& exit /b 0)\necho 1000\t/var/lib/docker/volumes/loam-os-m-1-work/_data",
+    );
+    let colima = runtime(&fake, 5000).with_vm(Vm::Colima {
+        program: fake.path.to_string_lossy().into_owned(),
+        profile: "default".to_owned(),
+    });
+    let machine = MachineDisk {
+        container: "loam-os-m-1".to_owned(),
+        volumes: vec!["loam-os-m-1-work".to_owned()],
+        baselines: BTreeMap::from([("loam-os-m-1-work".to_owned(), 1000)]),
+        probe: "/loam/work".to_owned(),
+    };
+    let usage = colima.disk_usage(Some(&machine)).unwrap();
+    assert_eq!(usage.machine_bytes, Some(0));
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|call| call.contains("du -sxb -- /var/lib/docker/volumes/loam-os-m-1-work/_data")),
+        "expected apparent-byte `du -sxb` matching checkpoint `du -sb`: {:?}",
+        fake.calls()
     );
 }

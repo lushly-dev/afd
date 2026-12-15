@@ -88,6 +88,7 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         settling: None,
         from: None,
         checkpointing: None,
+        baseline_bytes: Default::default(),
     }
 }
 

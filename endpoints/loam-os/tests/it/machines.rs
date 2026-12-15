@@ -104,17 +104,16 @@ async fn a_machine_is_a_labelled_container_and_volumes_with_no_credential() {
     assert_eq!(
         machine["mounts"],
         json!([
-            { "name": "work", "kind": "work", "access": "read-write" },
-            { "name": "build", "kind": "build", "access": "read-write" },
-            { "name": "downloads", "kind": "cache", "access": "read-write" },
+            { "name": "work", "kind": "work", "access": "private" },
+            { "name": "build", "kind": "build", "access": "private" },
+            { "name": "downloads", "kind": "cache", "access": "private" },
         ])
     );
     // The fixture's clock, and its default time to live of 120 minutes.
     assert_eq!(machine["createdAt"], "2030-02-03T10:00:00Z");
     assert_eq!(machine["expiresAt"], "2030-02-03T12:00:00Z");
 
-    // On the runtime: the container and the machine's own two volumes carry its id, and the
-    // repository's shared cache carries the cache's label.
+    // On the runtime: the container and all three private volumes carry the machine's id.
     let container = container_name(id);
     assert_eq!(seeded.runtime.machine_of(&container).as_deref(), Some(id));
     let volumes = machine_volumes(id, "example-repo", crate::support::fixture::HOST_ID);
@@ -127,14 +126,8 @@ async fn a_machine_is_a_labelled_container_and_volumes_with_no_credential() {
         Some(id)
     );
     assert_eq!(
-        seeded
-            .runtime
-            .machine_of(&cache_volume_name(
-                "example-repo",
-                crate::support::fixture::HOST_ID
-            ))
-            .as_deref(),
-        Some("cache")
+        seeded.runtime.machine_of(&volumes["downloads"]).as_deref(),
+        Some(id)
     );
     // What the host asked for: the image by digest, the size's processors and memory, the
     // operator's mount paths and no user of the caller's.
@@ -433,16 +426,10 @@ async fn a_create_that_fails_part_way_leaves_nothing_of_the_machine() {
     .await;
     assert_eq!(error.code, "RUNTIME_UNAVAILABLE");
     assert!(error.message.contains("no such image"), "{}", error.message);
-    // The machine's own volumes went again; the repository's shared cache stays for the next.
+    // All three private volumes went again on container creation failure.
     let labelled = seeded.runtime.listed();
     assert!(labelled.containers.is_empty(), "{labelled:?}");
-    assert_eq!(
-        labelled.volumes,
-        [cache_volume_name(
-            "example-repo",
-            crate::support::fixture::HOST_ID
-        )]
-    );
+    assert!(labelled.volumes.is_empty(), "{labelled:?}");
     assert_eq!(
         seeded.records.machines().unwrap().len(),
         1,
@@ -507,12 +494,12 @@ async fn destroying_removes_the_machine_and_its_own_volumes_and_keeps_the_record
     assert_eq!(data["changed"], true);
     assert_eq!(
         data["removed"],
-        json!({ "container": true, "volumes": ["work", "build"] })
+        json!({ "container": true, "volumes": ["work", "build", "downloads"] })
     );
     assert!(data["freedGb"].as_f64().is_some());
     let labelled = seeded.runtime.listed();
     assert_eq!(labelled.containers, [container_name(&other)]);
-    // The other machine's volumes and the shared cache stay.
+    // Only the other machine's three private volumes stay.
     let mut expected: Vec<String> =
         machine_volumes(&other, "example-repo", crate::support::fixture::HOST_ID)
             .into_values()
@@ -593,6 +580,7 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         stop_unconfirmed: None,
         stop: None,
         base_branch_head: None,
+        from: None,
     }
 }
 
@@ -1154,33 +1142,29 @@ async fn a_forced_destroy_that_cannot_write_finishes_when_called_again() {
 }
 
 #[tokio::test]
-async fn the_shared_cache_outlives_the_last_machine_and_is_not_unlisted() {
+async fn destroying_the_last_machine_leaves_nothing_and_a_legacy_cache_is_unlisted() {
     let seeded = seeded();
     let id = create(&seeded.host, "fix/tokens").await["machine"]["id"].clone();
     ok(&seeded.host, "machine-destroy", json!({ "id": id })).await;
     let labelled = seeded.runtime.listed();
     assert!(labelled.containers.is_empty());
-    assert_eq!(
-        labelled.volumes,
-        [cache_volume_name(
-            "example-repo",
-            crate::support::fixture::HOST_ID
-        )]
-    );
+    assert!(labelled.volumes.is_empty(), "{labelled:?}");
     let status = ok(&seeded.host, "host-status", json!({})).await;
     assert_eq!(status["capacity"]["machines"]["active"], 0);
     assert_eq!(
         status["unlisted"],
         json!({ "containers": 0, "volumes": 0, "error": null })
     );
-    // A container that takes the cache's name is not accounted for by it.
-    seeded.runtime.hold_container(
-        &cache_volume_name("example-repo", crate::support::fixture::HOST_ID),
-        "unknown",
-        0,
-    );
+    // A leftover legacy shared cache volume is now unlisted (prunable by `host-prune`), and a
+    // container taking that name is also unlisted.
+    let legacy = cache_volume_name("example-repo", crate::support::fixture::HOST_ID);
+    seeded
+        .runtime
+        .hold_volume(&legacy, loam_os_host::runtime::CACHE_LABEL, 0);
+    seeded.runtime.hold_container(&legacy, "unknown", 0);
     let status = ok(&seeded.host, "host-status", json!({})).await;
     assert_eq!(status["unlisted"]["containers"], 1);
+    assert_eq!(status["unlisted"]["volumes"], 1);
 }
 
 #[tokio::test]
@@ -1299,4 +1283,147 @@ async fn a_minimum_of_no_free_disk_still_refuses_a_disk_used_past_its_size() {
     .await;
     assert_eq!(error.code, "HOST_FULL");
     assert_eq!(details(&error)["freeGb"], 0.0);
+}
+
+#[tokio::test]
+async fn image_override_with_current_checkpoint_matches_checkpoint_list_and_refuses_stale() {
+    use loam_os_host::records::{CheckpointRecord, CheckpointState, ImageRecord};
+    use loam_os_host::runtime::checkpoint_volumes;
+
+    const OLD_DIGEST: &str =
+        "sha256:1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d";
+    let mut fx = fixture::load("fixtures/warm.json", Some("host.json"));
+    fx["images"].as_array_mut().unwrap().push(json!({
+        "name": "alt-image",
+        "reference": format!("example-image@{OLD_DIGEST}"),
+        "digest": OLD_DIGEST,
+        "toolchain": {}
+    }));
+    fx["machines"] = json!([]);
+    fx["runs"] = json!([]);
+    fx["checkpointList"] = json!([]);
+    let seeded = fixture::seed(&fx);
+    for (id, digest, created_at) in [
+        ("c-pinned", IMAGE_DIGEST, "2030-02-03T09:00:00Z"),
+        ("c-alt", OLD_DIGEST, "2030-02-03T09:30:00Z"),
+    ] {
+        let volumes = checkpoint_volumes(id);
+        for vol in volumes.values() {
+            seeded.runtime.hold_volume(vol, id, 0);
+        }
+        seeded
+            .records
+            .put_checkpoint(&CheckpointRecord {
+                v: RECORD_VERSION,
+                id: id.to_owned(),
+                repository: "example-repo".to_owned(),
+                head: "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e".to_owned(),
+                base: "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e".to_owned(),
+                image: ImageRecord {
+                    name: "example-image".to_owned(),
+                    digest: digest.to_owned(),
+                },
+                digest: Some(format!("sha256:{}", "c".repeat(64))),
+                size_bytes: Some(0),
+                mount_bytes: Default::default(),
+                volumes,
+                machine: Some("m-main".to_owned()),
+                run: Some("r-30".to_owned()),
+                dispatch_id: Some(format!("d-{id}")),
+                created_at: Some(created_at.to_owned()),
+                state: CheckpointState::Ready,
+            })
+            .unwrap();
+    }
+    let before = seeded.runtime.listed();
+
+    let error = refused(
+        &seeded.host,
+        "machine-create",
+        json!({
+            "repository": "example-repo",
+            "for": "fix/override",
+            "image": "alt-image",
+            "checkpoint": "current",
+        }),
+    )
+    .await;
+    assert_eq!(error.code, "CHECKPOINT_STALE", "{error:?}");
+    assert_eq!(details(&error)["checkpoint"], "c-pinned");
+    assert_eq!(seeded.runtime.listed(), before);
+}
+
+#[tokio::test]
+async fn repeat_machine_create_matches_image_alias_by_digest() {
+    use loam_os_host::records::{CheckpointRecord, CheckpointState, ImageRecord};
+    use loam_os_host::runtime::checkpoint_volumes;
+
+    let mut fx = fixture::load("fixtures/warm.json", Some("host.json"));
+    fx["images"].as_array_mut().unwrap().push(json!({
+        "name": "example-image-alias",
+        "reference": format!("example-image@{IMAGE_DIGEST}"),
+        "digest": IMAGE_DIGEST,
+        "toolchain": {}
+    }));
+    fx["machines"] = json!([]);
+    fx["runs"] = json!([]);
+    fx["checkpointList"] = json!([]);
+    let seeded = fixture::seed(&fx);
+    let volumes = checkpoint_volumes("c-alias");
+    for vol in volumes.values() {
+        seeded.runtime.hold_volume(vol, "c-alias", 0);
+    }
+    seeded
+        .records
+        .put_checkpoint(&CheckpointRecord {
+            v: RECORD_VERSION,
+            id: "c-alias".to_owned(),
+            repository: "example-repo".to_owned(),
+            head: "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e".to_owned(),
+            base: "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e".to_owned(),
+            image: ImageRecord {
+                name: "example-image".to_owned(),
+                digest: IMAGE_DIGEST.to_owned(),
+            },
+            digest: Some(format!("sha256:{}", "c".repeat(64))),
+            size_bytes: Some(0),
+            mount_bytes: Default::default(),
+            volumes,
+            machine: Some("m-main".to_owned()),
+            run: Some("r-30".to_owned()),
+            dispatch_id: Some("d-c-alias".to_owned()),
+            created_at: Some("2030-02-03T09:00:00Z".to_owned()),
+            state: CheckpointState::Ready,
+        })
+        .unwrap();
+
+    let first = ok(
+        &seeded.host,
+        "machine-create",
+        json!({
+            "repository": "example-repo",
+            "for": "fix/alias",
+            "image": "example-image",
+            "checkpoint": "c-alias",
+        }),
+    )
+    .await;
+    assert_eq!(first["created"], true);
+    let id = first["machine"]["id"].as_str().unwrap().to_owned();
+    let listed = seeded.runtime.listed();
+
+    let repeat = ok(
+        &seeded.host,
+        "machine-create",
+        json!({
+            "repository": "example-repo",
+            "for": "fix/alias",
+            "image": "example-image-alias",
+            "checkpoint": "current",
+        }),
+    )
+    .await;
+    assert_eq!(repeat["created"], false, "{repeat}");
+    assert_eq!(repeat["machine"]["id"], id);
+    assert_eq!(seeded.runtime.listed(), listed);
 }

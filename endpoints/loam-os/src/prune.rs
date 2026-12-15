@@ -2,9 +2,10 @@
 //! time, removed with a record of what went (the proposal's job 16).
 //!
 //! - **Unlisted objects:** containers and volumes on the runtime that carry the host's label and
-//!   this workspace's id and that no active machine's record names, as `host-status` counts them.
-//!   A configured repository's shared cache is the host's own and is never one. What carries
-//!   another workspace's id, or none, is listed as unowned and never touched.
+//!   this workspace's id and that no active machine's or checkpoint's record names, as
+//!   `host-status` counts them (retired legacy shared cache volumes are pruned once no active
+//!   machine mounts them). What carries another workspace's id, or none, is listed as unowned and
+//!   never touched.
 //! - **Expired runs:** a run's record, with its log, outputs and bundle on the host's computer,
 //!   once it ended more than `retention.records_days` ago; and a run's log alone once it ended
 //!   more than `retention.logs_days` ago, marked on its record (`logExpired`). A log or an output

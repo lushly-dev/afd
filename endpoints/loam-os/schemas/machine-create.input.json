@@ -27,6 +27,12 @@
 			"type": "integer",
 			"minimum": 1,
 			"description": "How long the machine lives before the reaper may destroy it when idle; the host's default when absent, and at most its maximum"
+		},
+		"checkpoint": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64,
+			"description": "A checkpoint id (c-…) or `current` to start the machine from its prepared state on the base branch; omitted for a cold machine. Not kept in the journal's intent"
 		}
 	},
 	"required": ["repository", "for"],

@@ -2121,7 +2121,10 @@ impl Runtime for FakeRuntime {
                     )));
                 }
                 let size = |name: &String| state.sizes.get(name).copied().unwrap_or(0);
-                Some(size(&machine.container) + machine.volumes.iter().map(size).sum::<u64>())
+                let vol_delta = |name: &String| {
+                    size(name).saturating_sub(machine.baselines.get(name).copied().unwrap_or(0))
+                };
+                Some(size(&machine.container) + machine.volumes.iter().map(vol_delta).sum::<u64>())
             }
         };
         let machine_error = machine.and(state.machine_disk_error.clone());
@@ -2352,6 +2355,7 @@ impl Runtime for FakeRuntime {
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
         let mut total_bytes: u64 = 0;
+        let mut mount_bytes = BTreeMap::new();
         let mut sorted_mounts = spec.mounts.clone();
         sorted_mounts.sort_by(|a, b| a.mount.cmp(&b.mount));
         for mount in &sorted_mounts {
@@ -2384,12 +2388,14 @@ impl Runtime for FakeRuntime {
             if !files.is_empty() {
                 state.volume_contents.insert(mount.target.clone(), files);
             }
+            mount_bytes.insert(mount.mount.clone(), size);
             total_bytes = total_bytes.saturating_add(size);
         }
         let digest = format!("sha256:{}", loam_os_host::runtime::hex(&hasher.finalize()));
         Ok(CheckpointCreated {
             digest,
             size_bytes: total_bytes,
+            mount_bytes,
         })
     }
 
@@ -2490,6 +2496,9 @@ pub(crate) struct FakeSource {
     slow_prunes: Mutex<BTreeMap<String, Duration>>,
     /// Mirrors whose every prune fails, after the delay given.
     failing_prunes: Mutex<BTreeMap<String, Duration>>,
+    /// `(repository, ancestor, descendant)` pairs explicitly marked NOT an ancestor (for testing
+    /// warm-start cold fallback).
+    non_ancestors: Mutex<BTreeSet<(String, String, String)>>,
 }
 
 impl std::fmt::Debug for FakeSource {
@@ -2563,6 +2572,15 @@ impl FakeSource {
             .or_default()
             .commits
             .insert(commit.to_owned());
+    }
+
+    /// Record that `ancestor` is NOT an ancestor of `descendant` in `repository`.
+    pub(crate) fn set_not_ancestor(&self, repository: &str, ancestor: &str, descendant: &str) {
+        locked(&self.non_ancestors).insert((
+            repository.to_owned(),
+            ancestor.to_owned(),
+            descendant.to_owned(),
+        ));
     }
 }
 
@@ -2656,6 +2674,22 @@ impl Source for FakeSource {
 
     fn mirrored(&self) -> Result<Vec<String>, SourceError> {
         Ok(locked(&self.mirrored).keys().cloned().collect())
+    }
+
+    fn is_ancestor(
+        &self,
+        repository: &str,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, SourceError> {
+        if ancestor == descendant {
+            return Ok(true);
+        }
+        Ok(!locked(&self.non_ancestors).contains(&(
+            repository.to_owned(),
+            ancestor.to_owned(),
+            descendant.to_owned(),
+        )))
     }
 }
 

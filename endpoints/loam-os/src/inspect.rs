@@ -41,7 +41,7 @@ pub(crate) struct Inspect<'a> {
     pub(crate) disk: &'a DiskGauge,
     pub(crate) disk_wait: Duration,
     pub(crate) supervision: Option<&'a Arc<Supervision>>,
-    /// The workspace's id, in the name of its repositories' shared caches.
+    /// The workspace's id, labelling every runtime object this host owns.
     pub(crate) host: &'a str,
 }
 

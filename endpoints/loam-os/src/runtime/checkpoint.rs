@@ -2,6 +2,7 @@
 //! (`cp -a --reflink=always`) between ordinary Docker local volumes, as chosen by M2 step 1
 //! (#4873). On Podman, every checkpoint call answers that the runtime keeps no checkpoint.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::{
@@ -81,6 +82,8 @@ pub struct CheckpointCreated {
     pub digest: String,
     /// Total apparent size of the checkpoint's volumes, in bytes.
     pub size_bytes: u64,
+    /// Apparent size of each checkpoint mount (`work`, `build`, `downloads`), in bytes.
+    pub mount_bytes: BTreeMap<String, u64>,
 }
 
 fn valid_mount_name(name: &str) -> bool {
@@ -97,6 +100,7 @@ pub(super) fn parse_checkpoint_output(
 ) -> Result<CheckpointCreated, RuntimeError> {
     let mut digest: Option<String> = None;
     let mut total_bytes: u64 = 0;
+    let mut mount_bytes = BTreeMap::new();
     let mut size_lines: usize = 0;
     for raw in out.lines() {
         let line = raw.trim();
@@ -127,16 +131,24 @@ pub(super) fn parse_checkpoint_output(
                 "checkpoint helper printed an unexpected line: `{line}`"
             )));
         };
-        if !path.starts_with("/loam-dst/") {
+        let Some(mount) = path
+            .strip_prefix("/loam-dst/")
+            .filter(|m| valid_mount_name(m))
+        else {
             return Err(RuntimeError::new(format!(
                 "checkpoint helper printed an unexpected size path: `{line}`"
             )));
-        }
+        };
         let bytes = bytes_text.parse::<u64>().map_err(|_| {
             RuntimeError::new(format!(
                 "checkpoint helper printed an unreadable size: `{line}`"
             ))
         })?;
+        if mount_bytes.insert(mount.to_owned(), bytes).is_some() {
+            return Err(RuntimeError::new(format!(
+                "checkpoint helper printed duplicate size for mount `{mount}`"
+            )));
+        }
         total_bytes = total_bytes.saturating_add(bytes);
         size_lines += 1;
     }
@@ -151,6 +163,7 @@ pub(super) fn parse_checkpoint_output(
     Ok(CheckpointCreated {
         digest,
         size_bytes: total_bytes,
+        mount_bytes,
     })
 }
 
@@ -443,6 +456,14 @@ mod tests {
         let parsed = parse_checkpoint_output(&out, 3).unwrap();
         assert_eq!(parsed.digest, format!("sha256:{hex}"));
         assert_eq!(parsed.size_bytes, 3584);
+        assert_eq!(
+            parsed.mount_bytes,
+            BTreeMap::from([
+                ("work".to_owned(), 1024),
+                ("build".to_owned(), 2048),
+                ("downloads".to_owned(), 512),
+            ])
+        );
     }
 
     #[test]
@@ -453,6 +474,14 @@ mod tests {
         assert!(parse_checkpoint_output(&format!("DIGEST={hex}  -\n"), 1).is_err());
         assert!(
             parse_checkpoint_output(&format!("DIGEST={hex}  -\n1024\t/other/work\n"), 1).is_err()
+        );
+        // Duplicate mount names must be rejected rather than double-counting `size_bytes`.
+        assert!(
+            parse_checkpoint_output(
+                &format!("DIGEST={hex}  -\n1024\t/loam-dst/work\n2048\t/loam-dst/work\n"),
+                2
+            )
+            .is_err()
         );
     }
 
