@@ -715,6 +715,48 @@ const SHARED: [&str; 4] = [
     "state/shared/nonces.sqlite3",
 ];
 
+#[cfg(windows)]
+fn read_workspace_file_with_retry_hook<F: FnMut()>(
+    path: &Path,
+    mut on_retry: F,
+) -> std::io::Result<Vec<u8>> {
+    // Win32 `ERROR_LOCK_VIOLATION` (33); 80 retries * 25 ms = 2 s max wait per file.
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    const LOCK_RETRIES: usize = 80;
+    const LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
+
+    for attempt in 0..=LOCK_RETRIES {
+        match std::fs::read(path) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION) && attempt < LOCK_RETRIES =>
+            {
+                on_retry();
+                std::thread::sleep(LOCK_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("loop returns on Ok or final Err")
+}
+
+/// Read one file of a live workspace, retrying Windows `ERROR_LOCK_VIOLATION` (os error 33) for a
+/// bounded window when a running server briefly holds a mandatory byte-range lock (such as a live
+/// SQLite WAL `-shm` file during a write or checkpoint; #5241). Unlike #5062's end-of-test scans,
+/// this file scans while both `serve --http` processes stay live, so stopping the servers is not
+/// available here; skipping locked files would weaken the privacy check, so a persistent lock
+/// still returns the OS error to fail the test.
+fn read_workspace_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        read_workspace_file_with_retry_hook(path, || {})
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::read(path)
+    }
+}
+
 /// The files of [`SHARED`] that exist, and the needles found in any of them.
 fn in_shared(
     deployment: &Deployment,
@@ -725,8 +767,10 @@ fn in_shared(
     for store in SHARED {
         for suffix in ["", "-wal", "-shm"] {
             let path = deployment.path(&format!("{store}{suffix}"));
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
+            let bytes = match read_workspace_file(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => panic!("scanning {}: {error}", path.display()),
             };
             present.push(format!("{store}{suffix}"));
             for needle in needles {
@@ -739,21 +783,35 @@ fn in_shared(
     (present, found)
 }
 
-/// Every file of the workspace holding a needle, scanned again from the start when a running
-/// process removes a file during the walk (as `tests/support/person_canaries.rs` does).
-fn anywhere(deployment: &Deployment, needles: &[Vec<u8>]) -> Vec<(PathBuf, String)> {
-    fn scan(
+/// Scan every file under `root` for `needles`, restarting from `root` up to 5 times if a running
+/// process removes a file during the walk (`ErrorKind::NotFound`), and reading each file through
+/// `read_file`.
+fn try_scan_workspace_with<F>(
+    root: &Path,
+    needles: &[Vec<u8>],
+    mut read_file: F,
+) -> Result<Vec<(PathBuf, String)>, (PathBuf, std::io::Error)>
+where
+    F: FnMut(&Path) -> std::io::Result<Vec<u8>>,
+{
+    const MAX_NOT_FOUND_SCANS: usize = 5;
+
+    fn scan<F>(
         dir: &Path,
         needles: &[Vec<u8>],
+        read_file: &mut F,
         found: &mut Vec<(PathBuf, String)>,
-    ) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            let meta = std::fs::symlink_metadata(&path)?;
+    ) -> Result<(), (PathBuf, std::io::Error)>
+    where
+        F: FnMut(&Path) -> std::io::Result<Vec<u8>>,
+    {
+        for entry in std::fs::read_dir(dir).map_err(|error| (dir.to_path_buf(), error))? {
+            let path = entry.map_err(|error| (dir.to_path_buf(), error))?.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|error| (path.clone(), error))?;
             if meta.is_dir() {
-                scan(&path, needles, found)?;
+                scan(&path, needles, read_file, found)?;
             } else if meta.is_file() {
-                let bytes = std::fs::read(&path)?;
+                let bytes = read_file(&path).map_err(|error| (path.clone(), error))?;
                 for needle in needles {
                     if bytes.windows(needle.len()).any(|w| w == needle.as_slice()) {
                         found.push((path.clone(), String::from_utf8_lossy(needle).into_owned()));
@@ -763,15 +821,149 @@ fn anywhere(deployment: &Deployment, needles: &[Vec<u8>]) -> Vec<(PathBuf, Strin
         }
         Ok(())
     }
-    for _ in 0..5 {
+
+    for attempt in 1..=MAX_NOT_FOUND_SCANS {
         let mut found = Vec::new();
-        match scan(deployment.dir.path(), needles, &mut found) {
-            Ok(()) => return found,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("scanning the workspace: {error}"),
+        match scan(root, needles, &mut read_file, &mut found) {
+            Ok(()) => return Ok(found),
+            Err((_, error))
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && attempt < MAX_NOT_FOUND_SCANS => {}
+            Err(err) => return Err(err),
         }
     }
-    panic!("the workspace kept changing under the scan");
+    unreachable!("loop returns on Ok or final Err")
+}
+
+fn try_scan_workspace(
+    root: &Path,
+    needles: &[Vec<u8>],
+) -> Result<Vec<(PathBuf, String)>, (PathBuf, std::io::Error)> {
+    try_scan_workspace_with(root, needles, read_workspace_file)
+}
+
+/// Every file of the workspace holding a needle, scanned again from the start when a running
+/// process removes a file during the walk (as `tests/support/person_canaries.rs` does).
+fn anywhere(deployment: &Deployment, needles: &[Vec<u8>]) -> Vec<(PathBuf, String)> {
+    match try_scan_workspace(deployment.dir.path(), needles) {
+        Ok(found) => found,
+        Err((path, error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            panic!(
+                "the workspace kept changing under the scan ({}: {error})",
+                path.display()
+            )
+        }
+        Err((path, error)) => panic!("scanning the workspace ({}): {error}", path.display()),
+    }
+}
+
+#[test]
+fn workspace_scan_retries_transient_not_found_and_fails_when_persistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("canary.txt");
+    let canary = support::canary('n');
+    std::fs::write(&path, canary.as_bytes()).unwrap();
+    let needles = support::needles(&[canary.as_str()]);
+
+    // A transient NotFound restarts the scan from the root and still detects the canary.
+    let mut reads = 0usize;
+    let found = try_scan_workspace_with(dir.path(), &needles, |p| {
+        reads += 1;
+        if reads == 1 {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        }
+        read_workspace_file(p)
+    })
+    .unwrap();
+    assert_eq!(reads, 2);
+    assert_eq!(found, vec![(path.clone(), canary)]);
+
+    // Persistent NotFound exhausts the 5-scan bound and returns NotFound.
+    let mut persistent_reads = 0usize;
+    let (failed_path, error) = try_scan_workspace_with(dir.path(), &needles, |_| {
+        persistent_reads += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    })
+    .unwrap_err();
+    assert_eq!(persistent_reads, 5);
+    assert_eq!(failed_path, path);
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+
+    // Other unreadable errors fail on the first attempt without retrying.
+    let mut denied_reads = 0usize;
+    let (denied_path, denied_err) = try_scan_workspace_with(dir.path(), &needles, |_| {
+        denied_reads += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    })
+    .unwrap_err();
+    assert_eq!(denied_reads, 1);
+    assert_eq!(denied_path, path);
+    assert_eq!(denied_err.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[cfg(windows)]
+#[test]
+fn workspace_scan_retries_windows_lock_violation_and_fails_when_persistent() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("state").join("usage");
+    std::fs::create_dir_all(&nested).unwrap();
+    let path = nested.join("usage.sqlite3-shm");
+    let canary = support::canary('w');
+    let needles = support::needles(&[canary.as_str()]);
+
+    let mut locked = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    locked.write_all(canary.as_bytes()).unwrap();
+    locked.flush().unwrap();
+    locked.try_lock().unwrap();
+
+    // Control: a direct `std::fs::read` on the locked file reproduces Windows os error 33.
+    let direct_err = std::fs::read(&path).unwrap_err();
+    assert_eq!(
+        direct_err.raw_os_error(),
+        Some(33),
+        "expected ERROR_LOCK_VIOLATION (33), got {direct_err:?}"
+    );
+
+    // Release the lock only after the first `ERROR_LOCK_VIOLATION` is observed: bounded retry
+    // succeeds deterministically and still detects the canary once unlocked.
+    let mut held = Some(locked);
+    let mut retries = 0usize;
+    let found = try_scan_workspace_with(dir.path(), &needles, |p| {
+        read_workspace_file_with_retry_hook(p, || {
+            retries += 1;
+            if let Some(file) = held.take() {
+                file.unlock().unwrap();
+            }
+        })
+    })
+    .unwrap();
+    assert_eq!(retries, 1);
+    assert_eq!(found, vec![(path.clone(), canary)]);
+
+    // A persistently locked file exhausts the bounded retry and fails with os error 33 rather
+    // than being skipped.
+    let persistent = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    persistent.try_lock().unwrap();
+    let (failed_path, error) = try_scan_workspace(dir.path(), &needles).unwrap_err();
+    persistent.unlock().unwrap();
+    assert_eq!(failed_path, path);
+    assert_eq!(
+        error.raw_os_error(),
+        Some(33),
+        "expected ERROR_LOCK_VIOLATION (33), got {error:?}"
+    );
 }
 
 /// Poll the task `id` as `token`'s caller until it leaves `working`; its last `tasks/get`.
