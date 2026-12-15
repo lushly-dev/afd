@@ -2,8 +2,10 @@
 
 How AFD's JTBD scenario runner parses, validates, executes and evaluates scenario steps: partial
 list matching ([F1](#partial-list-matching)), unified path lookup, step-level `actor` and
-`scope` overrides ([F10](#step-level-actor-and-scope)), and a step's `_meta` with assertions on
-result metadata ([#3198](#step-meta-and-expectmetadata)).
+`scope` overrides ([F10](#step-level-actor-and-scope)), a step's `_meta` with assertions on
+result metadata ([#3198](#step-meta-and-expectmetadata)), and assertions on `warnings`,
+`alternatives`, `sources`, and `error.details`
+([#5257](#result-fields-warnings-alternatives-sources-and-errordetails)).
 
 `tooling.testing` sits outside the core wire contract (`spec/registry.json`, `outsideContract`).
 TypeScript (`@lushly-dev/afd-testing`) and Python (`afd.testing.scenarios`) implement the scenario
@@ -151,6 +153,31 @@ Both TypeScript ([#3198](https://github.com/lushly-dev/afd/issues/3198)) and Pyt
 ([#3398](https://github.com/lushly-dev/afd/issues/3398)) implement these rules and resolve step
 references in `expect`, `follow.expect`, and `follow.retry`.
 
+## Result fields (`warnings`, `alternatives`, `sources`, and `error.details`)
+
+An expectation MAY assert on the result's array-valued UX fields (`warnings`, `alternatives`,
+`sources`, on both successes and failures) and on `error.details` (when `success` is `false`):
+
+1. **`warnings`, `alternatives`, and `sources`.** Each MUST be an array of item assertions, a
+   matcher object (all keys matcher keys), or (at parse/validation time) an exact
+   `${{ steps[i]... }}` reference. Explicit `null`, bare YAML keys, non-matcher objects (including
+   `{}`), and other scalars MUST be rejected at parse time and with `InvalidExpectationError`.
+   Evaluating a missing field MUST fail collection matchers and array assertions (including `[]`),
+   while `{ notExists: true }` passes.
+2. **`error.details`.** It MUST be a plain object of field assertions (supporting dotted paths and
+   nested matchers), a matcher object, or (at parse/validation time) an exact `${{ steps[i]... }}`
+   reference. Explicit `null`, bare YAML keys, arrays, and scalars MUST be rejected. A matcher
+   object evaluates directly against `result.error.details` (so `{ notExists: true }` passes when
+   `details` is absent); field assertions require `result.error.details` to exist and fail on path
+   `error.details` when it is absent or `null`.
+3. **Step references and `follow`.** `${{ steps[i]... }}` references MUST resolve in `warnings`,
+   `alternatives`, `sources`, and `error.details` on step expectations as well as `follow.expect`
+   and `follow.retry`. A whole-block reference resolving to `null` or a wrong type MUST fail
+   validation rather than silently pass.
+
+Both TypeScript and Python ([#5257](https://github.com/lushly-dev/afd/issues/5257)) implement these
+rules.
+
 ## Conformance
 
 [`spec/scenarios.json`](./scenarios.json) is specification-authored and loaded by both TypeScript
@@ -159,16 +186,22 @@ references in `expect`, `follow.expect`, and `follow.retry`.
 
 - `matchers`: valid pass/fail cases for `containsMatch`, `containsAll` (including distinct-element
   matching and order independence), `notContainsMatch`, `every`, `minLength`, `maxLength`,
-  composed matchers, unified `items[0]` / `items.0` path lookup, and `expect.metadata` assertions
-  on success and failure;
+  composed matchers, unified `items[0]` / `items.0` path lookup, `expect.metadata` assertions
+  on success and failure, and `expect.warnings`, `expect.alternatives`, `expect.sources`, and
+  `expect.error.details`;
 - `invalidMatchers`: expectations that MUST raise `InvalidExpectationError` (including malformed
-  `expect.metadata`);
+  `expect.metadata`, `warnings`, `alternatives`, `sources`, and `error.details`);
 - `stepContext`: multi-step scenarios exercising shorthand and full `actor`, string and object
   `scope`, isolation across steps (no leakage), step references in `scope`/`actor`, and `follow`
   recovery inheritance;
 - `stepMeta`: multi-step scenarios exercising step `meta` forwarding and `context.idempotencyKey`,
   isolation across steps, step references in `meta`, `expect`, `follow.expect`, and `follow.retry`,
   `expect.metadata` on success and failure, and `follow` recovery rules (`retry` and `thenRetry`
-  repeat `meta`; recovery `call` and `fix-input` omit it); and
-- `invalidSteps`: YAML scenarios with invalid `actor`, `scope`, `meta`, or `expect.metadata` that
-  MUST fail parsing.
+  repeat `meta`; recovery `call` and `fix-input` omit it);
+- `expectResultFields`: multi-step scenarios exercising `warnings`, `alternatives`, `sources`, and
+  `error.details` across step `expect`, `follow.expect`, and `follow.retry` with step references;
+- `nullResultFieldRefs`: scenarios where whole-block references on `warnings`, `alternatives`,
+  `sources`, or `error.details` resolve to `null` and MUST error validation rather than pass; and
+- `invalidSteps`: YAML scenarios with invalid `actor`, `scope`, `meta`, `expect.metadata`,
+  `warnings`, `alternatives`, `sources`, or `error.details` (including inside `follow.expect` and
+  `follow.retry`) that MUST fail parsing.

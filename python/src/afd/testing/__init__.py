@@ -108,6 +108,7 @@ from afd.testing.mcp import (
 )
 from afd.testing.scenarios import (
     AssertionMatcher,
+    CollectionExpectation,
     Expectation,
     FollowExpectation,
     InProcessExecutor,
@@ -183,6 +184,7 @@ __all__ = [
     "StepReferenceError",
     "StepScope",
     "Expectation",
+    "CollectionExpectation",
     "FollowExpectation",
     "AssertionMatcher",
     "StepResult",

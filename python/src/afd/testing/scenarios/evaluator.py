@@ -136,6 +136,26 @@ def evaluate_result(actual: dict[str, Any], expected: Expectation) -> Evaluation
                 if not assertion.passed:
                     all_passed = False
 
+        expected_details = expected.error.get("details")
+        if expected_details is not None:
+            actual_details = error_dict.get("details", _MISSING)
+            if is_matcher_with(expected_details, "error.details", TS_MATCHER_KEYS):
+                details_assertions = _evaluate_matcher_assertions(
+                    "error.details", actual_details, expected_details, TS_MATCHER_KEYS
+                )
+            elif actual_details is None or actual_details is _MISSING:
+                details_assertions = [
+                    _evaluate_assertion("error.details", actual_details, True, "exists")
+                ]
+            else:
+                details_assertions = _evaluate_data_assertions(
+                    actual_details, expected_details, "error.details", TS_MATCHER_KEYS
+                )
+            for assertion in details_assertions:
+                assertions.append(assertion)
+                if not assertion.passed:
+                    all_passed = False
+
         expected_suggestion = expected.error.get("suggestion")
         if expected_suggestion is not None:
             actual_suggestion = error_dict.get("suggestion")
@@ -172,6 +192,19 @@ def evaluate_result(actual: dict[str, Any], expected: Expectation) -> Evaluation
         assertions.append(confidence_assertion)
         if not confidence_assertion.passed:
             all_passed = False
+
+    # Check collection result fields (alternatives, warnings, sources)
+    for field_name in ("alternatives", "warnings", "sources"):
+        expected_collection = getattr(expected, field_name)
+        if expected_collection is not None:
+            actual_collection = actual.get(field_name, _MISSING)
+            collection_assertions = _evaluate_value(
+                field_name, actual_collection, expected_collection, TS_MATCHER_KEYS
+            )
+            for assertion in collection_assertions:
+                assertions.append(assertion)
+                if not assertion.passed:
+                    all_passed = False
 
     return EvaluationResult(passed=all_passed, assertions=assertions)
 

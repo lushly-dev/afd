@@ -1,5 +1,5 @@
 {
-	"description": "Shared vectors for scenario partial list matching (F1), step-level actor/scope (F10), and step meta / expect.metadata / expect step references (#2096, #3198, #3398). Loaded by TypeScript and Python.",
+	"description": "Shared vectors for scenario partial list matching (F1), step-level actor/scope (F10), step meta / expect.metadata / expect step references (#2096, #3198, #3398), and expect.warnings / alternatives / sources / error.details (#5257). Loaded by TypeScript and Python.",
 	"matchers": [
 		{
 			"id": "containsMatch-partial-object-pass",
@@ -364,6 +364,235 @@
 				"metadata": { "flag": { "gte": 1 } }
 			},
 			"passed": false
+		},
+		{
+			"id": "warnings-containsMatch-pass",
+			"actual": {
+				"success": true,
+				"data": { "text": "draft" },
+				"warnings": [
+					{
+						"code": "OUTDATED_SOURCE",
+						"message": "Style guide is 6 months old",
+						"severity": "warning"
+					}
+				]
+			},
+			"expect": {
+				"success": true,
+				"warnings": {
+					"containsMatch": { "code": "OUTDATED_SOURCE", "message": { "contains": "6 months" } }
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "warnings-missing-containsMatch-fail",
+			"actual": {
+				"success": true,
+				"data": { "text": "draft" }
+			},
+			"expect": {
+				"success": true,
+				"warnings": {
+					"containsMatch": { "code": "OUTDATED_SOURCE" }
+				}
+			},
+			"passed": false
+		},
+		{
+			"id": "warnings-notExists-pass",
+			"actual": {
+				"success": true,
+				"data": { "text": "draft" }
+			},
+			"expect": {
+				"success": true,
+				"warnings": { "notExists": true }
+			},
+			"passed": true
+		},
+		{
+			"id": "warnings-empty-array-vs-missing-fail",
+			"actual": {
+				"success": true,
+				"data": { "text": "draft" }
+			},
+			"expect": {
+				"success": true,
+				"warnings": []
+			},
+			"passed": false
+		},
+		{
+			"id": "warnings-on-failure-pass",
+			"actual": {
+				"success": false,
+				"error": { "code": "VALIDATION_ERROR", "message": "Invalid input" },
+				"warnings": [{ "code": "PARTIAL_PARSE", "message": "Truncated preview" }]
+			},
+			"expect": {
+				"success": false,
+				"error": { "code": "VALIDATION_ERROR" },
+				"warnings": [{ "code": "PARTIAL_PARSE" }]
+			},
+			"passed": true
+		},
+		{
+			"id": "alternatives-item-assertions-pass",
+			"actual": {
+				"success": true,
+				"data": { "text": "Short draft" },
+				"alternatives": [
+					{ "data": { "text": "Formal draft" }, "reason": "More formal tone", "confidence": 0.72 },
+					{ "data": { "text": "Casual draft" }, "reason": "Friendlier tone", "confidence": 0.65 }
+				]
+			},
+			"expect": {
+				"success": true,
+				"alternatives": [
+					{ "reason": { "contains": "formal" }, "confidence": { "gte": 0.7 } },
+					{ "data": { "text": "Casual draft" } }
+				]
+			},
+			"passed": true
+		},
+		{
+			"id": "alternatives-length-mismatch-fail",
+			"actual": {
+				"success": true,
+				"data": {},
+				"alternatives": [{ "data": { "text": "Only one" }, "reason": "Single" }]
+			},
+			"expect": {
+				"success": true,
+				"alternatives": { "length": 2 }
+			},
+			"passed": false
+		},
+		{
+			"id": "sources-composed-matcher-pass",
+			"actual": {
+				"success": true,
+				"data": {},
+				"sources": [
+					{ "type": "document", "id": "guide-1", "title": "Style Guide", "relevance": 0.9 },
+					{ "type": "url", "id": "ref-2", "title": "Spec", "relevance": 0.8 }
+				]
+			},
+			"expect": {
+				"success": true,
+				"sources": {
+					"minLength": 2,
+					"containsAll": [
+						{ "type": "document", "id": "guide-1", "relevance": { "gte": 0.85 } },
+						{ "type": "url", "id": "ref-2" }
+					]
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "sources-item-mismatch-fail",
+			"actual": {
+				"success": true,
+				"data": {},
+				"sources": [{ "type": "document", "id": "guide-1" }]
+			},
+			"expect": {
+				"success": true,
+				"sources": [{ "type": "url", "id": "other" }]
+			},
+			"passed": false
+		},
+		{
+			"id": "error-details-fields-and-dotpath-pass",
+			"actual": {
+				"success": false,
+				"error": {
+					"code": "VALIDATION_ERROR",
+					"message": "Invalid input",
+					"details": {
+						"field": "title",
+						"limits": { "max": 120 },
+						"items": [{ "name": "alpha" }],
+						"retryAfterMs": 500
+					}
+				}
+			},
+			"expect": {
+				"success": false,
+				"error": {
+					"code": "VALIDATION_ERROR",
+					"details": {
+						"field": "title",
+						"limits.max": { "lte": 200 },
+						"items[0].name": "alpha",
+						"retryAfterMs": { "gte": 100 }
+					}
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "error-details-missing-fail",
+			"actual": {
+				"success": false,
+				"error": { "code": "NOT_FOUND", "message": "Missing" }
+			},
+			"expect": {
+				"success": false,
+				"error": { "code": "NOT_FOUND", "details": { "id": "abc" } }
+			},
+			"passed": false
+		},
+		{
+			"id": "error-details-matcher-notExists-pass",
+			"actual": {
+				"success": false,
+				"error": { "code": "NOT_FOUND", "message": "Missing" }
+			},
+			"expect": {
+				"success": false,
+				"error": { "code": "NOT_FOUND", "details": { "notExists": true } }
+			},
+			"passed": true
+		},
+		{
+			"id": "error-details-matcher-equals-pass",
+			"actual": {
+				"success": false,
+				"error": { "code": "LOCKED", "message": "Locked", "details": { "exists": true } }
+			},
+			"expect": {
+				"success": false,
+				"error": { "code": "LOCKED", "details": { "equals": { "exists": true } } }
+			},
+			"passed": true
+		},
+		{
+			"id": "error-details-missing-vs-null-fail",
+			"actual": {
+				"success": false,
+				"error": { "code": "E", "message": "No details" }
+			},
+			"expect": {
+				"success": false,
+				"error": { "code": "E", "details": { "equals": null } }
+			},
+			"passed": false
+		},
+		{
+			"id": "error-details-explicit-null-pass",
+			"actual": {
+				"success": false,
+				"error": { "code": "E", "message": "Null details", "details": null }
+			},
+			"expect": {
+				"success": false,
+				"error": { "code": "E", "details": { "equals": null } }
+			},
+			"passed": true
 		}
 	],
 	"invalidMatchers": [
@@ -429,6 +658,83 @@
 			"expect": {
 				"success": true,
 				"metadata": { "replay": { "exists": true, "x": 1 } }
+			}
+		},
+		{
+			"id": "warnings-string",
+			"expect": {
+				"success": true,
+				"warnings": "not-valid"
+			}
+		},
+		{
+			"id": "warnings-non-matcher-object",
+			"expect": {
+				"success": true,
+				"warnings": { "code": "W1" }
+			}
+		},
+		{
+			"id": "warnings-empty-object",
+			"expect": {
+				"success": true,
+				"warnings": {}
+			}
+		},
+		{
+			"id": "warnings-mixed-matcher-and-field",
+			"expect": {
+				"success": true,
+				"warnings": { "length": 1, "bogus": true }
+			}
+		},
+		{
+			"id": "warnings-nested-invalid-matcher",
+			"expect": {
+				"success": true,
+				"warnings": [{ "code": { "gte": "bad" } }]
+			}
+		},
+		{
+			"id": "alternatives-number",
+			"expect": {
+				"success": true,
+				"alternatives": 2
+			}
+		},
+		{
+			"id": "sources-boolean",
+			"expect": {
+				"success": true,
+				"sources": true
+			}
+		},
+		{
+			"id": "error-details-string",
+			"expect": {
+				"success": false,
+				"error": { "code": "ERR", "details": "oops" }
+			}
+		},
+		{
+			"id": "error-details-array",
+			"expect": {
+				"success": false,
+				"error": { "code": "ERR", "details": ["a"] }
+			}
+		},
+		{
+			"id": "error-details-mixed-matcher-and-field",
+			"expect": {
+				"success": false,
+				"error": { "code": "ERR", "details": { "exists": true, "field": "title" } }
+			}
+		},
+		{
+			"id": "error-details-nested-invalid-matcher",
+			"expect": {
+				"success": false,
+				"error": { "code": "ERR", "details": { "count": { "minLength": -1 } } }
 			}
 		}
 	],
@@ -496,6 +802,46 @@
 		{
 			"id": "invalid-expect-metadata-matcher",
 			"yaml": "name: bad\ndescription: bad\njob: bad-metadata\nsteps:\n  - command: ping\n    expect:\n      success: true\n      metadata: { replay: { exists: true, x: 1 } }\n"
+		},
+		{
+			"id": "invalid-expect-warnings-string",
+			"yaml": "name: bad\ndescription: bad\njob: bad-warnings\nsteps:\n  - command: ping\n    expect:\n      success: true\n      warnings: not-valid\n"
+		},
+		{
+			"id": "invalid-expect-warnings-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-warnings\nsteps:\n  - command: ping\n    expect:\n      success: true\n      warnings: null\n"
+		},
+		{
+			"id": "invalid-expect-warnings-bare",
+			"yaml": "name: bad\ndescription: bad\njob: bad-warnings\nsteps:\n  - command: ping\n    expect:\n      success: true\n      warnings:\n"
+		},
+		{
+			"id": "invalid-expect-alternatives-object",
+			"yaml": "name: bad\ndescription: bad\njob: bad-alternatives\nsteps:\n  - command: ping\n    expect:\n      success: true\n      alternatives: { reason: x }\n"
+		},
+		{
+			"id": "invalid-expect-alternatives-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-alternatives\nsteps:\n  - command: ping\n    expect:\n      success: true\n      alternatives: null\n"
+		},
+		{
+			"id": "invalid-expect-sources-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-sources\nsteps:\n  - command: ping\n    expect:\n      success: true\n      sources: null\n"
+		},
+		{
+			"id": "invalid-expect-error-details-string",
+			"yaml": "name: bad\ndescription: bad\njob: bad-details\nsteps:\n  - command: ping\n    expect:\n      success: false\n      error:\n        code: ERR\n        details: oops\n"
+		},
+		{
+			"id": "invalid-expect-error-details-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-details\nsteps:\n  - command: ping\n    expect:\n      success: false\n      error:\n        code: ERR\n        details: null\n"
+		},
+		{
+			"id": "invalid-follow-expect-warnings",
+			"yaml": "name: bad\ndescription: bad\njob: bad-follow-warnings\nsteps:\n  - command: ping\n    expect:\n      success: false\n      error: { code: BUSY }\n    follow:\n      expect:\n        success: true\n        warnings: not-valid\n"
+		},
+		{
+			"id": "invalid-follow-retry-error-details",
+			"yaml": "name: bad\ndescription: bad\njob: bad-follow-retry-details\nsteps:\n  - command: ping\n    expect:\n      success: false\n      error: { code: NEEDS_PREP }\n    follow:\n      retry:\n        success: false\n        error:\n          details: 42\n"
 		}
 	],
 	"stepContext": {
@@ -503,5 +849,26 @@
 	},
 	"stepMeta": {
 		"yaml": "name: step-meta-and-expect-refs\ndescription: Verify step meta forwarding, isolation, references in meta/expect/follow, metadata assertions, and follow retry rules\njob: step-meta-and-expect-refs\nsteps:\n  - command: echo-meta\n    meta:\n      dev.afd/idempotencyKey: k1\n      x.test/other: 2\n    expect:\n      success: true\n      data:\n        meta: { equals: { dev.afd/idempotencyKey: k1, x.test/other: 2 } }\n        key: k1\n      metadata:\n        idempotentReplay: { notExists: true }\n  - command: echo-meta\n    expect:\n      success: true\n      data:\n        meta: { notExists: true }\n        key: { notExists: true }\n  - command: echo-meta\n    meta:\n      dev.afd/idempotencyKey: \"${{ steps[0].data.key }}\"\n      x.test/tags: \"tags=${{ steps[0].data.tags }}\"\n      x.test/count: \"${{ steps[0].data.tags.length }}\"\n    expect:\n      success: true\n      confidence: \"${{ steps[0].data.minConf }}\"\n      data:\n        key: \"${{ steps[0].data.key }}\"\n        meta:\n          equals:\n            dev.afd/idempotencyKey: k1\n            x.test/tags: 'tags=[\"é\",1]'\n            x.test/count: 2\n      metadata:\n        idempotentReplay: true\n        seenKey: \"${{ steps[0].data.key }}\"\n  - command: retry-meta\n    meta:\n      dev.afd/idempotencyKey: k-retry\n    expect:\n      success: false\n      error: { code: BUSY }\n      metadata: { stage: refused }\n    follow:\n      expect:\n        success: true\n        data:\n          key: k-retry\n          firstKey: \"${{ steps[0].data.key }}\"\n  - command: gated-meta\n    meta:\n      dev.afd/idempotencyKey: k-gated\n    expect:\n      success: false\n      error: { code: NEEDS_PREP }\n    follow:\n      expect:\n        success: true\n        data:\n          meta: { notExists: true }\n          key: { notExists: true }\n      retry:\n        success: true\n        data:\n          key: k-gated\n          firstKey: \"${{ steps[0].data.key }}\"\n  - command: fix-meta\n    input: { title: bad }\n    meta:\n      dev.afd/idempotencyKey: k-fix\n    expect:\n      success: false\n      error: { code: BAD_INPUT }\n    follow:\n      expect:\n        success: true\n        data:\n          title: good\n          meta: { notExists: true }\n          key: { notExists: true }\n"
-	}
+	},
+	"expectResultFields": {
+		"yaml": "name: expect-result-fields\ndescription: Verify warnings, alternatives, sources, and error.details across step expect, follow.expect, and follow.retry with step references\njob: expect-result-fields\nsteps:\n  - command: seed-rich\n    expect:\n      success: true\n      warnings:\n        containsMatch:\n          code: OUTDATED_SOURCE\n      alternatives:\n        - reason: { contains: formal }\n          confidence: { gte: 0.7 }\n      sources:\n        - type: document\n          id: doc-1\n  - command: check-refs\n    input: { id: \"${{ steps[0].data.id }}\" }\n    expect:\n      success: true\n      warnings:\n        minLength: \"${{ steps[0].data.minCount }}\"\n        containsMatch:\n          code: \"${{ steps[0].warnings[0].code }}\"\n          message: { contains: \"${{ steps[0].data.id }}\" }\n      alternatives:\n        - reason: \"alt:${{ steps[0].alternatives[0].reason }}\"\n      sources: \"${{ steps[0].sources }}\"\n  - command: gated-rich\n    input: { id: \"${{ steps[0].data.id }}\" }\n    expect:\n      success: false\n      error:\n        code: NEEDS_PREP\n        details:\n          itemId: \"${{ steps[0].data.id }}\"\n          limits.max: { lte: 10 }\n      warnings:\n        - code: \"${{ steps[0].warnings[0].code }}\"\n    follow:\n      expect:\n        success: true\n        warnings:\n          containsMatch:\n            code: PREP_NOTICE\n        alternatives:\n          - reason: \"prep:${{ steps[0].data.id }}\"\n        sources:\n          - type: document\n            id: \"${{ steps[0].sources[0].id }}\"\n      retry:\n        success: true\n        warnings: { length: 0 }\n        alternatives:\n          - reason: \"retry:${{ steps[0].data.id }}\"\n        sources:\n          containsMatch:\n            id: \"${{ steps[0].sources[0].id }}\"\n  - command: escalate-rich\n    input: { id: \"${{ steps[0].data.id }}\" }\n    expect:\n      success: false\n      error:\n        code: NEEDS_APPROVAL\n        details:\n          itemId: \"${{ steps[0].data.id }}\"\n    follow:\n      expect:\n        success: true\n        sources:\n          - type: document\n            id: \"${{ steps[0].sources[0].id }}\"\n      retry:\n        success: false\n        error:\n          code: QUOTA_EXCEEDED\n          details:\n            itemId: \"${{ steps[0].data.id }}\"\n            remaining: 0\n        warnings:\n          - code: QUOTA_WARNING\n  - command: retry-details\n    input: { id: \"${{ steps[0].data.id }}\" }\n    expect:\n      success: false\n      error:\n        code: TEMP_LOCKED\n        details:\n          itemId: \"${{ steps[0].data.id }}\"\n    follow:\n      expect:\n        success: false\n        error:\n          code: PERMANENT_LOCKED\n          details:\n            itemId: \"${{ steps[0].data.id }}\"\n            lockedBy: alice\n        warnings:\n          containsMatch:\n            code: LOCK_ESCALATED\n"
+	},
+	"nullResultFieldRefs": [
+		{
+			"id": "null-ref-warnings",
+			"yaml": "name: null-ref-warnings\ndescription: Whole-block warnings ref resolving to null must error\njob: null-ref-warnings\nsteps:\n  - command: seed\n    expect: { success: true }\n  - command: check\n    expect:\n      success: true\n      warnings: \"${{ steps[0].data.unset }}\"\n"
+		},
+		{
+			"id": "null-ref-alternatives",
+			"yaml": "name: null-ref-alternatives\ndescription: Whole-block alternatives ref resolving to null must error\njob: null-ref-alternatives\nsteps:\n  - command: seed\n    expect: { success: true }\n  - command: check\n    expect:\n      success: true\n      alternatives: \"${{ steps[0].data.unset }}\"\n"
+		},
+		{
+			"id": "null-ref-sources",
+			"yaml": "name: null-ref-sources\ndescription: Whole-block sources ref resolving to null must error\njob: null-ref-sources\nsteps:\n  - command: seed\n    expect: { success: true }\n  - command: check\n    expect:\n      success: true\n      sources: \"${{ steps[0].data.unset }}\"\n"
+		},
+		{
+			"id": "null-ref-error-details",
+			"yaml": "name: null-ref-error-details\ndescription: Whole-block error.details ref resolving to null must error\njob: null-ref-error-details\nsteps:\n  - command: seed\n    expect: { success: true }\n  - command: check\n    expect:\n      success: false\n      error:\n        code: E\n        details: \"${{ steps[0].data.unset }}\"\n"
+		}
+	]
 }

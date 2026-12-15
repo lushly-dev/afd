@@ -27,19 +27,47 @@ from afd.testing.scenarios import (
     find_expectation_problems,
     parse_scenario,
 )
+from afd.testing.scenarios.types import _EXPLICIT_NULL
 
 VECTORS_PATH = Path(__file__).resolve().parents[2] / "spec" / "scenarios.json"
 VECTORS: dict[str, Any] = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
 
 
 def _to_expectation(raw: dict[str, Any]) -> Expectation:
+    raw_error = raw.get("error")
+    error = (
+        {k: (_EXPLICIT_NULL if v is None else v) for k, v in raw_error.items()}
+        if isinstance(raw_error, dict)
+        else (_EXPLICIT_NULL if "error" in raw and raw_error is None else raw_error)
+    )
     return Expectation(
         success=raw["success"],
-        data=raw.get("data"),
-        metadata=raw.get("metadata"),
-        error=raw.get("error"),
-        reasoning=raw.get("reasoning"),
-        confidence=raw.get("confidence"),
+        data=_EXPLICIT_NULL if "data" in raw and raw["data"] is None else raw.get("data"),
+        metadata=(
+            _EXPLICIT_NULL if "metadata" in raw and raw["metadata"] is None else raw.get("metadata")
+        ),
+        error=error,
+        reasoning=(
+            _EXPLICIT_NULL
+            if "reasoning" in raw and raw["reasoning"] is None
+            else raw.get("reasoning")
+        ),
+        confidence=(
+            _EXPLICIT_NULL
+            if "confidence" in raw and raw["confidence"] is None
+            else raw.get("confidence")
+        ),
+        alternatives=(
+            _EXPLICIT_NULL
+            if "alternatives" in raw and raw["alternatives"] is None
+            else raw.get("alternatives")
+        ),
+        warnings=(
+            _EXPLICIT_NULL if "warnings" in raw and raw["warnings"] is None else raw.get("warnings")
+        ),
+        sources=(
+            _EXPLICIT_NULL if "sources" in raw and raw["sources"] is None else raw.get("sources")
+        ),
     )
 
 
@@ -351,3 +379,173 @@ async def test_step_meta_vector() -> None:
     ]
     assert result.passed_steps == len(parsed.scenario.steps)
     assert result.failed_steps == 0
+
+
+@pytest.mark.asyncio
+async def test_expect_result_fields_vector() -> None:
+    parsed = parse_scenario(VECTORS["expectResultFields"]["yaml"])
+    assert isinstance(parsed, ParseSuccess), f"Failed to parse expectResultFields vector: {parsed}"
+
+    prepared = False
+    approved = False
+    retried_lock = False
+
+    async def handler(
+        command: str,
+        input_data: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        nonlocal prepared, approved, retried_lock
+        item_id = str((input_data or {}).get("id", ""))
+        if command == "seed-rich":
+            return {
+                "success": True,
+                "data": {"id": "item-42", "minCount": 1},
+                "warnings": [
+                    {"code": "OUTDATED_SOURCE", "message": "Source is stale", "severity": "warning"}
+                ],
+                "alternatives": [
+                    {"data": {"text": "Formal"}, "reason": "More formal tone", "confidence": 0.8}
+                ],
+                "sources": [{"type": "document", "id": "doc-1", "title": "Guide"}],
+            }
+
+        if command == "check-refs":
+            return {
+                "success": True,
+                "data": {"id": item_id},
+                "warnings": [
+                    {
+                        "code": "OUTDATED_SOURCE",
+                        "message": f"Stale source for {item_id}",
+                        "severity": "warning",
+                    }
+                ],
+                "alternatives": [{"data": {"text": "Alt"}, "reason": "alt:More formal tone"}],
+                "sources": [{"type": "document", "id": "doc-1", "title": "Guide"}],
+            }
+
+        if command == "prep-rich":
+            prepared = True
+            return {
+                "success": True,
+                "data": {"ok": True},
+                "warnings": [{"code": "PREP_NOTICE", "message": "Prepared", "severity": "info"}],
+                "alternatives": [{"data": {}, "reason": f"prep:{item_id}"}],
+                "sources": [{"type": "document", "id": "doc-1", "title": "Guide"}],
+            }
+
+        if command == "gated-rich":
+            if not prepared:
+                return {
+                    "success": False,
+                    "error": {
+                        "code": "NEEDS_PREP",
+                        "message": "Run prep-rich first",
+                        "suggestion": "Call prep-rich then retry",
+                        "details": {"itemId": item_id, "limits": {"max": 5}},
+                        "recovery": {
+                            "kind": "call",
+                            "command": "prep-rich",
+                            "input": {"id": item_id},
+                            "thenRetry": True,
+                        },
+                    },
+                    "warnings": [{"code": "OUTDATED_SOURCE", "message": "Pre-prep warning"}],
+                }
+            return {
+                "success": True,
+                "data": {"id": item_id},
+                "warnings": [],
+                "alternatives": [{"data": {}, "reason": f"retry:{item_id}"}],
+                "sources": [{"type": "document", "id": "doc-1", "title": "Guide"}],
+            }
+
+        if command == "approve-rich":
+            approved = True
+            return {
+                "success": True,
+                "data": {"approved": True},
+                "sources": [{"type": "document", "id": "doc-1", "title": "Guide"}],
+            }
+
+        if command == "escalate-rich":
+            if not approved:
+                return {
+                    "success": False,
+                    "error": {
+                        "code": "NEEDS_APPROVAL",
+                        "message": "Approval required",
+                        "suggestion": "Call approve-rich then retry",
+                        "details": {"itemId": item_id},
+                        "recovery": {
+                            "kind": "call",
+                            "command": "approve-rich",
+                            "thenRetry": True,
+                        },
+                    },
+                }
+            return {
+                "success": False,
+                "error": {
+                    "code": "QUOTA_EXCEEDED",
+                    "message": "No quota left",
+                    "details": {"itemId": item_id, "remaining": 0},
+                },
+                "warnings": [{"code": "QUOTA_WARNING", "message": "Quota depleted"}],
+            }
+
+        if command == "retry-details":
+            if not retried_lock:
+                retried_lock = True
+                return {
+                    "success": False,
+                    "error": {
+                        "code": "TEMP_LOCKED",
+                        "message": "Temporarily locked",
+                        "suggestion": "Retry once",
+                        "details": {"itemId": item_id},
+                        "recovery": {"kind": "retry"},
+                    },
+                }
+            return {
+                "success": False,
+                "error": {
+                    "code": "PERMANENT_LOCKED",
+                    "message": "Permanently locked",
+                    "details": {"itemId": item_id, "lockedBy": "alice"},
+                },
+                "warnings": [{"code": "LOCK_ESCALATED", "message": "Lock is permanent"}],
+            }
+
+        raise AssertionError(f"Unexpected command {command}")
+
+    executor = InProcessExecutor(InProcessExecutorConfig(handler=handler))
+    result = await executor.execute(parsed.scenario)
+    assert result.outcome == "pass", [
+        (s.step_id, s.outcome, s.error.message if s.error else None) for s in result.step_results
+    ]
+    assert result.passed_steps == len(parsed.scenario.steps)
+    assert result.failed_steps == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "vector",
+    VECTORS["nullResultFieldRefs"],
+    ids=[v["id"] for v in VECTORS["nullResultFieldRefs"]],
+)
+async def test_null_result_field_ref_vectors(vector: dict[str, Any]) -> None:
+    parsed = parse_scenario(vector["yaml"])
+    assert isinstance(parsed, ParseSuccess), f"Failed to parse {vector['id']}: {parsed}"
+
+    async def handler(command: str, _input: dict[str, Any] | None) -> dict[str, Any]:
+        if command == "seed":
+            return {"success": True, "data": {"unset": None}}
+        return {"success": False, "error": {"code": "E", "message": "err"}}
+
+    executor = InProcessExecutor(InProcessExecutorConfig(handler=handler))
+    result = await executor.execute(parsed.scenario)
+    step = result.step_results[1]
+    assert step.outcome == "error"
+    assert step.error is not None
+    assert step.error.type == "parse_error"
