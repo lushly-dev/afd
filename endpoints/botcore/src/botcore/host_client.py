@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TypeVar
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -37,6 +38,42 @@ def _is_pre_connect_error(reason: Any) -> bool:
     if isinstance(reason, OSError) and reason.errno in _PRE_CONNECT_ERRNOS:
         return True
     return False
+
+
+_DEFAULT_TOKEN_EXCLUDED_ROUTES = frozenset({"owner"})
+
+
+def _is_safe_segment(segment: str) -> bool:
+    """True when ``segment`` is a single safe path segment without delimiters or controls."""
+    return (
+        bool(segment)
+        and segment not in (".", "..")
+        and not any(
+            ch in "/\\?#" or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in segment
+        )
+    )
+
+
+def _default_route_token_path(name: str, route: str) -> Path | None:
+    """Default per-route token path ``~/.config/<name>/<route>.token`` for non-owner routes.
+
+    Returns ``None`` when ``name`` or ``route`` is not a single safe filename segment, when the
+    route is excluded from on-disk default files (``owner``), or when the home directory cannot
+    be resolved.
+    """
+    if (
+        not _is_safe_segment(name)
+        or not _is_safe_segment(route)
+        or ":" in name
+        or ":" in route
+        or route.lower() in _DEFAULT_TOKEN_EXCLUDED_ROUTES
+    ):
+        return None
+    try:
+        base = Path.home()
+    except (RuntimeError, OSError):
+        return None
+    return base / ".config" / name / f"{route}.token"
 
 
 def _is_token_safe(value: str) -> bool:
@@ -152,11 +189,7 @@ class HostClient:
                 "without credentials, query, or fragment"
             )
         cleaned_route = route.strip("/")
-        if (
-            not cleaned_route
-            or cleaned_route in (".", "..")
-            or any(ch in cleaned_route for ch in "/?# \t\r\n")
-        ):
+        if not _is_safe_segment(cleaned_route):
             raise ValueError("Host route must be a single path segment")
         if not _is_token_safe(token):
             raise ValueError(
@@ -254,16 +287,62 @@ def resolve_remote_client(
     route: str | None,
     token: str | None,
 ) -> HostClient | dict[str, Any]:
-    """Resolve URL, route and token from CLI options or environment variables."""
+    """Resolve URL, route and token from CLI options, environment variables, or default files.
+
+    When neither an inline token nor ``<env_prefix>_TOKEN_FILE`` is set, non-owner routes fall
+    back to ``~/.config/<name>/<route>.token`` if that file exists. The ``owner`` route never
+    reads an on-disk default file.
+    """
     import os
 
     doc_hint = f" See {setup_doc}." if setup_doc else ""
     resolved_url = (url or os.environ.get(f"{env_prefix}_URL") or "").strip()
-    resolved_route = (route or os.environ.get(f"{env_prefix}_ROUTE") or "").strip().strip("/")
+    raw_route = (route or os.environ.get(f"{env_prefix}_ROUTE") or "").strip()
+    resolved_route = raw_route.strip("/")
+    if raw_route and not _is_safe_segment(resolved_route):
+        return _error(
+            "INVALID_CONFIG",
+            f"{env_prefix}_ROUTE must be a single path segment",
+            f"Set {env_prefix}_ROUTE to a single route name.{doc_hint}",
+        )
     inline_token = (token or os.environ.get(f"{env_prefix}_TOKEN") or "").strip()
     token_file = (os.environ.get(f"{env_prefix}_TOKEN_FILE") or "").strip()
-    loaded_token, token_err_code, token_err_detail, _ = load_token(inline_token, token_file)
+    used_default_file = False
+    default_label = f"~/.config/{name}/{resolved_route}.token"
+    if inline_token or token_file:
+        loaded_token, token_err_code, token_err_detail, _ = load_token(inline_token, token_file)
+    else:
+        loaded_token, token_err_code, token_err_detail = None, "MISSING_CONFIG", "missing"
+        default_path = _default_route_token_path(name, resolved_route)
+        if default_path is not None:
+            try:
+                os.lstat(default_path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                used_default_file = True
+                token_err_code = "TOKEN_UNREADABLE"
+                token_err_detail = f"unreadable ({type(exc).__name__})"
+            else:
+                used_default_file = True
+                loaded_token, token_err_code, token_err_detail, _ = load_token(
+                    token_file=str(default_path)
+                )
     if token_err_code == "TOKEN_UNREADABLE":
+        if used_default_file:
+            if token_err_detail == "is empty":
+                return _error(
+                    "TOKEN_UNREADABLE",
+                    f"Default token file {default_label} is empty",
+                    f"Write the route's token to {default_label}, or set "
+                    f"{env_prefix}_TOKEN_FILE or {env_prefix}_TOKEN.{doc_hint}",
+                )
+            return _error(
+                "TOKEN_UNREADABLE",
+                f"Could not read default token file {default_label} ({token_err_detail})",
+                f"Check the path and permissions of {default_label}, or set "
+                f"{env_prefix}_TOKEN_FILE or {env_prefix}_TOKEN.{doc_hint}",
+            )
         if token_err_detail == "is empty":
             return _error(
                 "TOKEN_UNREADABLE",
@@ -307,6 +386,13 @@ def resolve_remote_client(
             missing=missing_vars,
         )
     if token_err_code == "INVALID_CONFIG" or not loaded_token:
+        if used_default_file:
+            return _error(
+                "INVALID_CONFIG",
+                f"Default token file {default_label} contains whitespace or non-ASCII characters",
+                f"Check {default_label}, {env_prefix}_TOKEN_FILE, or {env_prefix}_TOKEN for "
+                f"stray characters or reissue the token.{doc_hint}",
+            )
         return _error(
             "INVALID_CONFIG",
             f"{env_prefix}_TOKEN contains whitespace or non-ASCII characters",
@@ -344,7 +430,8 @@ def create_remote_cli(
 
     The URL, route and token come from ``--url``/``--route``/``--token`` or
     ``<env_prefix>_URL``, ``<env_prefix>_ROUTE`` and ``<env_prefix>_TOKEN`` (or a file named
-    by ``<env_prefix>_TOKEN_FILE``). Output is the CommandResult as JSON (except ``mcp``, which
+    by ``<env_prefix>_TOKEN_FILE``, falling back to ``~/.config/<name>/<route>.token`` for
+    non-owner routes). Output is the CommandResult as JSON (except ``mcp``, which
     serves JSON-RPC over stdio unless ``--check`` is passed); the exit code is 0 on success,
     1 on a refusal or missing configuration, and 2 when the host cannot be reached.
     """

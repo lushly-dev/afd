@@ -646,3 +646,83 @@ def test_factory_cell_leaves_the_environment_alone_outside_call(tmp_path, monkey
     monkeypatch.setattr(sys, "argv", ["factory-cell", "catalog"])
     cli.cell_cli()
     assert os.environ["FACTORY_GATEWAY_ROUTE"] == "foreman"
+
+
+def test_factory_cell_session_call_resolves_default_session_token_and_preserves_cell_binding(
+    tmp_path, monkeypatch
+):
+    """#5237: an interactive session hand-off with FACTORY_GATEWAY_ROUTE=session and unset token
+    vars resolves ~/.config/factory-gateway/session.token through GatewayBridge, while owner
+    refuses on-disk defaults and marked cells still bind /cell and refuse WRITER_MISSING."""
+    from botcore.host_client import HostClient
+
+    from botcore_factory.real_gateway import GatewayBridge
+    from botcore_factory.world import GatewayError, GatewayUnavailable
+
+    home, cell_token = _home_with_cell_token(tmp_path)
+    cfg_dir = home / ".config" / "factory-gateway"
+    (cfg_dir / "session.token").write_text("bct_default_session_tok\n", encoding="utf-8")
+    (cfg_dir / "owner.token").write_text("bct_owner_must_not_load\n", encoding="utf-8")
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("FACTORY_GATEWAY_URL", "http://127.0.0.1:8787")
+    for var in (
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+        "FACTORY_CELL",
+        "FACTORY_CELL_BRANCH",
+        "FACTORY_CELL_WRITER_FILE",
+        CELL_GATEWAY_TOKEN_FILE_ENV,
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    # Interactive session call on /session resolves ~/.config/factory-gateway/session.token.
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "session")
+    bind_cell_gateway_env(session_call=True)
+    assert os.environ["FACTORY_GATEWAY_ROUTE"] == "session"
+    assert "FACTORY_GATEWAY_TOKEN_FILE" not in os.environ
+    client = GatewayBridge(default_route="cell")._resolve()
+    assert isinstance(client, HostClient)
+    assert client.route == "session"
+    assert client.token == "bct_default_session_tok"
+
+    # Interactive session call on /owner refuses on-disk owner.token.
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "owner")
+    bind_cell_gateway_env(session_call=True)
+    with pytest.raises(GatewayUnavailable):
+        GatewayBridge(default_route="cell")._resolve()
+
+    # A marked cell still binds /cell, prefers its writer token over host cell.token, and
+    # refuses WRITER_MISSING when neither exists.
+    wt = tmp_path / "wt"
+    (wt / ".factory").mkdir(parents=True)
+    writer_token = wt / ".factory" / "cell.token"
+    writer_token.write_text("bct_cell_writer_tok\n", encoding="utf-8")
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "session")
+    bind_cell_gateway_env(session_call=True, cell=True, worktree=wt)
+    assert os.environ["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert os.environ["FACTORY_GATEWAY_TOKEN_FILE"] == str(writer_token)
+    writer_client = GatewayBridge(default_route="cell")._resolve()
+    assert isinstance(writer_client, HostClient)
+    assert writer_client.route == "cell"
+    assert writer_client.token == "bct_cell_writer_tok"
+
+    writer_token.unlink()
+    monkeypatch.delenv("FACTORY_GATEWAY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "session")
+    bind_cell_gateway_env(session_call=True, cell=True, worktree=wt)
+    assert os.environ["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert os.environ["FACTORY_GATEWAY_TOKEN_FILE"] == str(cell_token)
+    cell_client = GatewayBridge(default_route="cell")._resolve()
+    assert isinstance(cell_client, HostClient)
+    assert cell_client.route == "cell"
+    assert cell_client.token == "gw_cell_bearer_token"
+
+    cell_token.unlink()
+    monkeypatch.delenv("FACTORY_GATEWAY_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "session")
+    bind_cell_gateway_env(session_call=True, cell=True, worktree=wt)
+    with pytest.raises(GatewayError) as missing_writer:
+        GatewayBridge(default_route="cell")._resolve()
+    assert missing_writer.value.code == "WRITER_MISSING"

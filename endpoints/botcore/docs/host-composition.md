@@ -393,7 +393,8 @@ call to the verified token's actor via a fail-closed AFD context hook.
 `botcore.host_mcp_proxy.StdioMcpProxy` forwards stdio JSON-RPC to `/<route>/mcp`
 with the standard library only.
 `create_remote_cli(name, env_prefix=...)` wraps it as a click CLI reading
-`<PREFIX>_URL`, `_ROUTE` and `_TOKEN` (or `_TOKEN_FILE`); `call`, `catalog`,
+`<PREFIX>_URL`, `_ROUTE` and `_TOKEN` (or `_TOKEN_FILE`, falling back to
+`~/.config/<name>/<route>.token` for non-owner routes when neither is set); `call`, `catalog`,
 `docs`, `upload` and `mcp --check` print the result as JSON and exit 0 on
 success, 1 on a refusal or missing configuration and 2 when the server cannot be
 reached, while `mcp` runs the stdio proxy.

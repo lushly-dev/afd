@@ -19,7 +19,7 @@
  *
  * Writes (`claim` and `release`) always go through the factory gateway's `issue-claim` and
  * `issue-release` commands on `/session` (defaulting `FACTORY_GATEWAY_ROUTE` to `session` and
- * reading `FACTORY_GATEWAY_TOKEN`, `FACTORY_GATEWAY_TOKEN_FILE`, or
+ * reading `FACTORY_GATEWAY_TOKEN`, `FACTORY_GATEWAY_TOKEN_FILE`, or, for non-owner routes,
  * `~/.config/factory-gateway/<route>.token`). When the gateway is configured, ownership reads
  * use `issue-get` and `claim-list` alongside read-only `gh pr list` (with `--repo` pinned to
  * the same repository). Missing or unreachable gateway configuration fails closed (exit 1) and
@@ -38,7 +38,19 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	closeSync,
+	constants as fsConstants,
+	fstatSync,
+	linkSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -338,20 +350,50 @@ export function configuredRoute(env = process.env) {
 	return (rawRoute || DEFAULT_ROUTE).replace(/^\/+|\/+$/g, '');
 }
 
+const hasControlChar = (value) =>
+	[...value].some((ch) => {
+		const code = ch.charCodeAt(0);
+		return code < 32 || code === 127;
+	});
+
 /**
- * Resolve factory gateway URL, route (defaulting to `session`), and bearer token from env or
- * `~/.config/factory-gateway/<route>.token`. Fails closed without printing any token.
+ * Open a token file non-blockingly and verify it is a regular file before reading, so a FIFO or
+ * directory fails closed with `ENOTREG` instead of hanging or throwing a generic read error.
+ */
+function readRegularTokenFile(filePath) {
+	const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+	const fd = openSync(filePath, flags);
+	try {
+		if (!fstatSync(fd).isFile()) {
+			throw Object.assign(new Error('not a regular file'), { code: 'ENOTREG' });
+		}
+		return readFileSync(fd, 'utf8');
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * Resolve factory gateway URL, route (defaulting to `session`), and bearer token from env or,
+ * for non-owner routes, `~/.config/factory-gateway/<route>.token`. Fails closed without printing
+ * any token.
  */
 export function resolveGatewayConfig(
 	env = process.env,
-	readToken = (filePath) => readFileSync(filePath, 'utf8'),
+	readToken = readRegularTokenFile,
 	home = homedir()
 ) {
 	const docHint = ` See ${SETUP_DOC}.`;
 	const url = (env.FACTORY_GATEWAY_URL ?? '').trim().replace(/\/+$/, '');
 	const route = configuredRoute(env);
 
-	if (!route || route === '.' || route === '..' || /[/?#\s]/.test(route)) {
+	if (
+		!route ||
+		route === '.' ||
+		route === '..' ||
+		/[/?#\\\s]/.test(route) ||
+		hasControlChar(route)
+	) {
 		return {
 			ok: false,
 			result: gwError(
@@ -362,6 +404,7 @@ export function resolveGatewayConfig(
 		};
 	}
 
+	const allowDefaultFile = route.toLowerCase() !== 'owner' && !route.includes(':');
 	let token = (env.FACTORY_GATEWAY_TOKEN ?? '').trim();
 	const explicitFile = (env.FACTORY_GATEWAY_TOKEN_FILE ?? '').trim();
 	if (!token && explicitFile) {
@@ -388,12 +431,24 @@ export function resolveGatewayConfig(
 				),
 			};
 		}
-	} else if (!token) {
+	} else if (!token && allowDefaultFile) {
 		const defaultFile = join(home, '.config', 'factory-gateway', `${route}.token`);
+		let foundDefault = false;
 		try {
 			token = readToken(defaultFile).trim();
+			foundDefault = true;
 		} catch (error) {
-			if (error?.code !== 'ENOENT') {
+			let missingDefault = error?.code === 'ENOENT';
+			if (missingDefault && readToken === readRegularTokenFile) {
+				try {
+					lstatSync(defaultFile);
+					// Entry exists (dangling symlink): fail closed as unreadable rather than missing.
+					missingDefault = false;
+				} catch (statError) {
+					if (statError?.code !== 'ENOENT') missingDefault = false;
+				}
+			}
+			if (!missingDefault) {
 				const kind = error?.code || error?.name || 'ReadError';
 				return {
 					ok: false,
@@ -405,12 +460,26 @@ export function resolveGatewayConfig(
 				};
 			}
 		}
+		if (foundDefault && !token) {
+			return {
+				ok: false,
+				result: gwError(
+					'TOKEN_UNREADABLE',
+					`Default token file ~/.config/factory-gateway/${route}.token is empty`,
+					`Write the route token to ~/.config/factory-gateway/${route}.token, or set FACTORY_GATEWAY_TOKEN_FILE or FACTORY_GATEWAY_TOKEN.${docHint}`
+				),
+			};
+		}
 	}
 
 	const missing = [];
 	if (!url) missing.push('FACTORY_GATEWAY_URL');
 	if (!token)
-		missing.push(`FACTORY_GATEWAY_TOKEN_FILE (or ~/.config/factory-gateway/${route}.token)`);
+		missing.push(
+			allowDefaultFile
+				? `FACTORY_GATEWAY_TOKEN_FILE (or ~/.config/factory-gateway/${route}.token)`
+				: 'FACTORY_GATEWAY_TOKEN_FILE (or FACTORY_GATEWAY_TOKEN)'
+		);
 	if (missing.length > 0) {
 		return {
 			ok: false,
