@@ -8,6 +8,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { logicalArrowKey } from "../foundations/violet-direction";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import { VioletTreeItem } from "../tree-item/violet-tree-item";
@@ -114,7 +115,6 @@ const template = html<VioletTree>`
                 role="tree"
                 aria-label="${(x) => (x.label ? null : x.ariaLabel)}"
                 aria-labelledby="${(x) => (x.label ? x.labelId : null)}"
-                aria-describedby="${(x) => x.describedBy}"
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
             >
                 <slot
@@ -175,6 +175,11 @@ export class VioletTree extends FASTElement {
   #searchBuffer = "";
   #searchTimer = 0;
   #syncingValue = false;
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.shadowRoot?.querySelector('[role="tree"]') as HTMLElement | null,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
 
   public constructor() {
     super();
@@ -223,9 +228,11 @@ export class VioletTree extends FASTElement {
     queueMicrotask(() => {
       this.handleSlotChange();
     });
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
     this.removeEventListener("keydown", this.handleKeydown as EventListener);
     this.removeEventListener("focusin", this.handleFocusIn as EventListener);
     window.clearTimeout(this.#searchTimer);
@@ -240,6 +247,18 @@ export class VioletTree extends FASTElement {
     const match = this.#allItems().find((item) => item.resolvedValue === this.value) ?? null;
     this.#applySelection(match);
     this.#syncTreeState();
+  }
+
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
+  public errorTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
+  public invalidChanged(): void {
+    this.#describedBy.schedule();
   }
 
   public handleSlotChange(): void {

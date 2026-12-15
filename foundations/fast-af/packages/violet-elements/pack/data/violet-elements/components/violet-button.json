@@ -65,7 +65,7 @@
 				"type": "string | null"
 			},
 			{
-				"basis": "observed",
+				"basis": "declared",
 				"description": "Ids of the elements that describe the button, in the host's tree, forwarded as element references.",
 				"name": "aria-describedby",
 				"property": "ariaDescribedby",
@@ -241,6 +241,11 @@
 	"gaps": [
 		{
 			"kind": "role"
+		},
+		{
+			"kind": "unobserved",
+			"name": "aria-describedby",
+			"section": "attributes"
 		},
 		{
 			"kind": "unobserved",

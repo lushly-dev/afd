@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import "../tree-item/violet-tree-item.define";
 import "./violet-tree.define";
 import type { VioletTree } from "./violet-tree";
@@ -47,6 +51,40 @@ describe("violet-tree", () => {
     expect(tree.value).toBe("irrigation");
     expect(emittedValue).toBe("irrigation");
     expect(target?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("describes its tree by the host's aria-describedby targets and its own caption", async () => {
+    const tree = await renderTree(`
+      <violet-tree label="Operations">
+        <violet-tree-item value="propagation">Propagation</violet-tree-item>
+      </violet-tree>
+    `);
+    await assertHostDescribedByLifecycle({
+      host: tree,
+      getControls: (el) => [el.shadowRoot?.querySelector('[role="tree"]') as HTMLElement],
+      supportingText: "Choose an operations zone.",
+      errorText: "Select an active zone.",
+      axMatcher: (node) => node.role?.value === "tree" && node.name?.value === "Operations",
+    });
+  });
+
+  it("links supporting text added after connection to its tree", async () => {
+    await assertLateSupportingTextDescribedBy(
+      () => {
+        const tree = document.createElement("violet-tree") as VioletTree;
+        tree.label = "Operations";
+        const item = document.createElement("violet-tree-item");
+        item.setAttribute("value", "propagation");
+        item.textContent = "Propagation";
+        tree.append(item);
+        return tree;
+      },
+      {
+        getControls: (el) => [el.shadowRoot?.querySelector('[role="tree"]') as HTMLElement],
+        supportingText: "Choose an operations zone.",
+        axMatcher: (node) => node.role?.value === "tree" && node.name?.value === "Operations",
+      },
+    );
   });
 
   it("announces change only when the value changes, activate on every pick, and lets no item's request out (#4225)", async () => {

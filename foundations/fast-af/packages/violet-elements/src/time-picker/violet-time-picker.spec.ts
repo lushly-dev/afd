@@ -12,6 +12,10 @@ const supportsSegmentedTimeInput =
     return probe.type === "time";
   })();
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import "./violet-time-picker.define";
 import type { VioletTimePicker } from "./violet-time-picker";
 
@@ -184,7 +188,9 @@ describe("violet-time-picker", () => {
 
     it("links supporting text and the error message through aria-describedby", async () => {
       const picker = await renderTimePicker();
-      expect(getInput(picker).getAttribute("aria-describedby")).toBe(picker.supportingId);
+      expect(Array.from(getInput(picker).ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        picker.supportingId,
+      ]);
       expect(getInput(picker).getAttribute("aria-invalid")).toBe("false");
 
       const invalid = await renderTimePicker((element) => {
@@ -192,13 +198,42 @@ describe("violet-time-picker", () => {
         element.invalid = true;
       });
       expect(getInput(invalid).getAttribute("aria-invalid")).toBe("true");
-      expect(getInput(invalid).getAttribute("aria-describedby")).toBe(invalid.errorId);
+      expect(Array.from(getInput(invalid).ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        invalid.errorId,
+      ]);
       expect(invalid.shadowRoot?.getElementById(invalid.supportingId)).toBeNull();
       expect(invalid.shadowRoot?.getElementById(invalid.errorId)?.getAttribute("role")).toBe(
         "alert",
       );
       expect(invalid.shadowRoot?.getElementById(invalid.errorId)?.textContent?.trim()).toBe(
         "Outside business hours.",
+      );
+    });
+
+    it("describes its input by the host's aria-describedby targets and its own caption", async () => {
+      const picker = await renderTimePicker();
+      await assertHostDescribedByLifecycle({
+        host: picker,
+        getControls: (el) => [getInput(el)],
+        supportingText: "Choose a shift start time.",
+        errorText: "Outside business hours.",
+        axMatcher: (node) => node.role?.value === "InputTime" && node.name?.value === "Start time",
+      });
+    });
+
+    it("links supporting text added after connection to its input", async () => {
+      await assertLateSupportingTextDescribedBy(
+        () => {
+          const picker = document.createElement("violet-time-picker") as VioletTimePicker;
+          picker.label = "Start time";
+          return picker;
+        },
+        {
+          getControls: (el) => [getInput(el)],
+          supportingText: "Choose a shift start time.",
+          axMatcher: (node) =>
+            node.role?.value === "InputTime" && node.name?.value === "Start time",
+        },
       );
     });
 

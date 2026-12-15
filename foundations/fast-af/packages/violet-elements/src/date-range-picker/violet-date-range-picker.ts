@@ -24,6 +24,7 @@ import {
   type VioletControlDensity,
   violetControlDensityStyles,
 } from "../shared/control-density";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -212,7 +213,6 @@ const template = html<VioletDateRangePicker>`
                 aria-expanded="${(x) => String(x.open)}"
                 aria-controls="${(x) => x.panelId}"
                 aria-labelledby="${(x) => x.labelledBy}"
-                aria-describedby="${(x) => x.describedBy || null}"
                 aria-invalid="${(x) => (!x.disabled && x.invalid ? "true" : "false")}"
                 @click="${(x) => x.handleTriggerClick()}"
                 @keydown="${(x, c) => x.handleTriggerKeydown(c.event as KeyboardEvent)}"
@@ -314,6 +314,12 @@ export class VioletDateRangePicker extends FASTElement {
     this.#hide("light-dismiss");
   };
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
+
   public readonly triggerId: string;
   public readonly labelId: string;
   public readonly supportingId: string;
@@ -349,9 +355,11 @@ export class VioletDateRangePicker extends FASTElement {
     window.addEventListener("resize", this.#handleViewportChange);
     window.addEventListener("scroll", this.#handleViewportChange, true);
     this.#applyOpenState(false);
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
     this.#stopDialogObserver?.();
     this.#stopDialogObserver = null;
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
@@ -395,6 +403,22 @@ export class VioletDateRangePicker extends FASTElement {
 
   public openChanged(): void {
     this.#applyOpenState(true);
+  }
+
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
+  public errorTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
+  public invalidChanged(): void {
+    this.#describedBy.schedule();
+  }
+
+  public disabledChanged(): void {
+    this.#describedBy.schedule();
   }
 
   /**

@@ -21,6 +21,7 @@ import {
   syncOptionSelection,
 } from "../listbox/violet-selection-helpers";
 import type { VioletOption } from "../option/violet-option";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -240,7 +241,6 @@ const template = html<VioletCombobox>`
                     aria-expanded="false"
                     aria-controls="${(x) => x.listboxId}"
                     aria-labelledby="${(x) => (x.label ? x.labelId : null)}"
-                    aria-describedby="${(x) => x.describedBy || null}"
                     aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                     @focus="${(x) => x.handleInputFocus()}"
                     @focusout="${(x, c) => x.handleFocusOut(c.event as FocusEvent)}"
@@ -356,6 +356,12 @@ export class VioletCombobox extends FASTElement {
     }
   });
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.#input,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
+
   @observable
   declare public open: boolean;
 
@@ -443,10 +449,12 @@ export class VioletCombobox extends FASTElement {
     this.#lastCommitted = this.#committedKey();
     this.#syncFormState();
     this.#applyOpenState(false);
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
     this.#optionsObserver.disconnect();
+    this.#describedBy.disconnect();
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
@@ -868,6 +876,10 @@ export class VioletCombobox extends FASTElement {
     this.#syncFormState();
   }
 
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
   public openChanged(): void {
     this.#applyOpenState(true);
   }
@@ -1166,6 +1178,7 @@ export class VioletCombobox extends FASTElement {
     if (this.validationMessageText !== nextErrorText) {
       this.validationMessageText = nextErrorText;
       Observable.notify(this, "displayErrorText");
+      this.#describedBy.schedule();
     }
     this.#internals.ariaInvalid = invalid ? "true" : "false";
     this.#internals.setFormValue(submittedValue, submittedValue);

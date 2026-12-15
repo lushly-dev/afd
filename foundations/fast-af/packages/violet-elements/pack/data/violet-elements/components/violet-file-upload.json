@@ -22,6 +22,11 @@
 				"basis": "authored",
 				"id": "file-upload.status",
 				"text": "The selection summary is a polite status region, so each new choice is announced. Every listed file has its own remove button named \"Remove <file name>\"."
+			},
+			{
+				"basis": "authored",
+				"id": "file-upload.describedby",
+				"text": "An aria-describedby on the host is resolved in the host's root and applied to the surface and browse button ahead of the summary and active error or supporting text, with ARIA element reflection."
 			}
 		]
 	},

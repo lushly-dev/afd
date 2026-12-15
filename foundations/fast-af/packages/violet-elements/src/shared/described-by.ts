@@ -1,16 +1,19 @@
+import { type FASTElement, Updates } from "@lushly-dev/fast-element";
+
 /**
  * Describes a form control inside `host`'s shadow root by the host's `aria-describedby`
- * targets followed by the control's active `caption` (its error or supporting text).
+ * targets followed by the control's active `caption` (its error or supporting text, or
+ * multiple internal caption elements such as a file upload's status summary and caption).
  *
  * IDREFs in a host `aria-describedby` cannot cross the shadow boundary, so the ids are
  * resolved in the host's root node and assigned to the control through element reflection
- * (`ariaDescribedByElements`). Without element reflection only the internal caption is
- * linked, by an IDREF inside the shadow root; light-DOM targets cannot be referenced then.
+ * (`ariaDescribedByElements`). Without element reflection only same-root internal captions
+ * are linked, by an IDREF inside the shadow root; light-DOM targets cannot be referenced then.
  */
 export function syncHostDescribedBy(
   host: HTMLElement,
   control: HTMLElement,
-  caption: Element | null,
+  caption: Element | readonly (Element | null)[] | null,
 ): void {
   const targets: Element[] = [];
   const root = host.getRootNode() as Document | ShadowRoot;
@@ -22,8 +25,21 @@ export function syncHostDescribedBy(
     }
   }
 
-  if (caption) {
-    targets.push(caption);
+  const captions: Element[] = [];
+  if (Array.isArray(caption)) {
+    for (const item of caption) {
+      if (item && !captions.includes(item)) {
+        captions.push(item);
+      }
+    }
+  } else if (caption) {
+    captions.push(caption as Element);
+  }
+
+  for (const item of captions) {
+    if (!targets.includes(item)) {
+      targets.push(item);
+    }
   }
 
   const hasElementReflection: boolean = "ariaDescribedByElements" in control;
@@ -33,9 +49,108 @@ export function syncHostDescribedBy(
     return;
   }
 
-  if (caption) {
-    control.setAttribute("aria-describedby", caption.id);
+  const controlRoot = control.getRootNode();
+  const ids = captions
+    .filter((item) => item.id && item.getRootNode() === controlRoot)
+    .map((item) => item.id);
+  if (ids.length > 0) {
+    control.setAttribute("aria-describedby", ids.join(" "));
   } else {
     control.removeAttribute("aria-describedby");
+  }
+}
+
+/**
+ * Resolves a space-separated list of shadow-root caption ids to live elements in id-list order.
+ */
+export function resolveShadowCaptions(
+  shadowRoot: ShadowRoot | null,
+  ids: string | null | undefined,
+): Element[] {
+  if (!shadowRoot || !ids) {
+    return [];
+  }
+
+  const elements: Element[] = [];
+  for (const id of ids.split(/\s+/).filter(Boolean)) {
+    const element = shadowRoot.getElementById(id);
+    if (element && !elements.includes(element)) {
+      elements.push(element);
+    }
+  }
+  return elements;
+}
+
+/**
+ * Keeps one or more internal controls' descriptions aligned with the host's `aria-describedby`
+ * targets followed by the control's active caption(s), re-syncing on connect, host attribute
+ * changes, `focusin` (late targets), and scheduled caption updates.
+ */
+export class HostDescribedByController {
+  readonly #host: FASTElement;
+  readonly #resolveControls: () => HTMLElement | readonly (HTMLElement | null)[] | null;
+  readonly #resolveCaption: () => Element | readonly (Element | null)[] | null;
+  readonly #observer: MutationObserver;
+  readonly #handleFocusIn: () => void;
+  #scheduled = false;
+
+  public constructor(
+    host: FASTElement,
+    resolveControls: () => HTMLElement | readonly (HTMLElement | null)[] | null,
+    resolveCaption: () => Element | readonly (Element | null)[] | null,
+  ) {
+    this.#host = host;
+    this.#resolveControls = resolveControls;
+    this.#resolveCaption = resolveCaption;
+    this.#observer = new MutationObserver(() => this.schedule());
+    this.#handleFocusIn = () => this.sync();
+  }
+
+  public connect(): void {
+    this.#observer.observe(this.#host, {
+      attributes: true,
+      attributeFilter: ["aria-describedby"],
+    });
+    this.#host.addEventListener("focusin", this.#handleFocusIn);
+    this.sync();
+    this.schedule();
+  }
+
+  public disconnect(): void {
+    this.#observer.disconnect();
+    this.#host.removeEventListener("focusin", this.#handleFocusIn);
+    this.#scheduled = false;
+  }
+
+  /**
+   * The caption elements render on the next update batch, so the control's description is
+   * re-synced once that batch has landed.
+   */
+  public schedule(): void {
+    if (this.#scheduled || !this.#host.$fastController.isConnected) {
+      return;
+    }
+
+    this.#scheduled = true;
+    Updates.enqueue(() => {
+      Updates.enqueue(() => {
+        this.#scheduled = false;
+        if (!this.#host.$fastController.isConnected) {
+          return;
+        }
+        this.sync();
+      });
+    });
+  }
+
+  public sync(): void {
+    const resolved = this.#resolveControls();
+    const controls = Array.isArray(resolved) ? resolved : resolved ? [resolved] : [];
+    const caption = this.#resolveCaption();
+    for (const control of controls) {
+      if (control) {
+        syncHostDescribedBy(this.#host, control, caption);
+      }
+    }
   }
 }

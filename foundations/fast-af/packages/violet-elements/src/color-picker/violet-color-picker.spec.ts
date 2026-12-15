@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import "./violet-color-picker.define";
 import "../theme/violet-theme.define";
 import { loadVioletBuiltInTheme } from "../theme/violet-theme-runtime";
@@ -79,6 +83,35 @@ describe("violet-color-picker", () => {
       picker.metaId,
     ]);
     expect(shown.every(Boolean)).toBe(true);
+  });
+
+  it("describes its trigger by the host's aria-describedby targets and its own caption", async () => {
+    const picker = await renderPicker();
+    await assertHostDescribedByLifecycle({
+      host: picker,
+      getControls: (el) => [el.shadowRoot?.querySelector(".trigger") as HTMLButtonElement],
+      supportingText: "Choose an accent color.",
+      errorText: "Pick a contrasting color.",
+      axMatcher: (node) =>
+        node.role?.value === "button" && Boolean(node.name?.value?.startsWith("Accent color")),
+    });
+  });
+
+  it("links supporting text added after connection to its trigger", async () => {
+    await assertLateSupportingTextDescribedBy(
+      () => {
+        const picker = document.createElement("violet-color-picker") as VioletColorPicker;
+        picker.label = "Accent color";
+        picker.value = "#146ba0";
+        return picker;
+      },
+      {
+        getControls: (el) => [el.shadowRoot?.querySelector(".trigger") as HTMLButtonElement],
+        supportingText: "Choose an accent color.",
+        axMatcher: (node) =>
+          node.role?.value === "button" && Boolean(node.name?.value?.startsWith("Accent color")),
+      },
+    );
   });
 
   it("submits its selected color through form-associated state", async () => {

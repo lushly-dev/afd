@@ -18,6 +18,7 @@ import {
   type VioletControlDensity,
   violetControlDensityStyles,
 } from "../shared/control-density";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { TriggerPress } from "../shared/trigger-press";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
@@ -428,7 +429,6 @@ const template = html<VioletColorPicker>`
                 type="button"
                 ?disabled="${(x) => x.effectiveDisabled}"
                 aria-controls="${(x) => x.panelId}"
-                aria-describedby="${(x) => x.describedBy || null}"
                 aria-expanded="${(x) => x.expandedText}"
                 aria-haspopup="dialog"
                 aria-invalid="${(x) => x.ariaInvalidText}"
@@ -611,6 +611,12 @@ export class VioletColorPicker extends FASTElement {
     }
   };
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
+
   public readonly labelId: string;
   public readonly triggerId: string;
   public readonly valueId: string;
@@ -704,9 +710,11 @@ export class VioletColorPicker extends FASTElement {
     }
     window.addEventListener("resize", this.#handleViewportChange);
     window.addEventListener("scroll", this.#handleViewportChange, true);
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
     this.#cause = undefined;
@@ -753,6 +761,10 @@ export class VioletColorPicker extends FASTElement {
     if (this.$fastController.isConnected) {
       this.#syncFormState();
     }
+  }
+
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
   }
 
   public openChanged(): void {
@@ -1177,6 +1189,7 @@ export class VioletColorPicker extends FASTElement {
   }
 
   #syncFormState(): void {
+    this.#describedBy.schedule();
     this.#internals.setFormValue(this.value || null);
 
     if (this.effectiveDisabled) {
