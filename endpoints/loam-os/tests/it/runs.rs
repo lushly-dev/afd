@@ -105,13 +105,34 @@ fn set(lines: &str) -> std::collections::BTreeSet<String> {
     lines.lines().map(str::to_owned).collect()
 }
 
+fn checkout(work: &Path, bundle: &Path, head: &str, base: &str) {
+    std::fs::create_dir_all(work).unwrap();
+    let work_path = work.to_string_lossy().into_owned();
+    let bundle_path = bundle.to_string_lossy().into_owned();
+    for args in checkout_commands(&work_path, &bundle_path, head, base, "main") {
+        let output = Command::new(&args[0])
+            .args(&args[1..])
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[test]
-fn the_checkout_holds_only_what_head_and_base_reach() {
+fn the_checkout_holds_only_the_two_histories_and_base_release_tags() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("lane");
     std::fs::create_dir_all(&source).unwrap();
     git(&source, &["init", "--quiet", "--initial-branch=main"]);
-    commit(&source, "a.txt", "a");
+    let first = commit(&source, "a.txt", "a");
     let base = commit(&source, "b.txt", "b");
     // Another branch's work, which no run of this one may read.
     git(&source, &["switch", "--quiet", "-c", "fix/other"]);
@@ -123,6 +144,20 @@ fn the_checkout_holds_only_what_head_and_base_reach() {
     git(&source, &["switch", "--quiet", "main"]);
     // `main` moves on after the lane's base: the run is bound to the base it was given.
     let later = commit(&source, "later.txt", "later");
+
+    // Only the pinned base determines eligibility, even if the source branch has advanced.
+    git(&source, &["tag", "botcore-v1.0.0", &first]);
+    git(&source, &["tag", "-am", "release", "botcore-v1.1.0", &base]);
+    let annotated = git(&source, &["rev-parse", "botcore-v1.1.0"]);
+    for (name, target) in [
+        ("botcore-v1.2.0", &head),
+        ("botcore-v1.3.0", &other),
+        ("botcore-v1.4.0", &later),
+        ("botcore-vdraft", &base),
+        ("other-v1.0.0", &base),
+    ] {
+        git(&source, &["tag", name, target]);
+    }
 
     let mirror = GitMirror::new(
         dir.path().join("mirrors"),
@@ -155,29 +190,25 @@ fn the_checkout_holds_only_what_head_and_base_reach() {
 
     // What the machine runs, here in a directory standing in for its fresh `work` volume.
     let work = dir.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    let work_path = work.to_string_lossy().into_owned();
-    let bundle_path = bundle.to_string_lossy().into_owned();
-    for args in checkout_commands(&work_path, &bundle_path, &head, &base, "main") {
-        let output = Command::new(&args[0])
-            .args(&args[1..])
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    // A checkout refspec can hide an extra advertised ref, so inspect the bundle too.
+    assert_eq!(
+        set(&git(dir.path(), &["bundle", "list-heads", "run.bundle"])),
+        std::collections::BTreeSet::from([
+            format!("{head} {}", commit_ref(&head)),
+            format!("{base} {}", commit_ref(&base)),
+            format!("{first} refs/loam/releases/botcore-v1.0.0"),
+            format!("{annotated} refs/loam/releases/botcore-v1.1.0"),
+        ])
+    );
+    checkout(&work, &bundle, &head, &base);
+    assert_eq!(git(&work, &["tag"]), "botcore-v1.0.0\nbotcore-v1.1.0");
+    assert_eq!(git(&work, &["rev-parse", "botcore-v1.0.0"]), first);
+    assert_eq!(git(&work, &["rev-parse", "botcore-v1.1.0"]), annotated);
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&work, &["rev-parse", "refs/heads/main"]), base);
     assert_eq!(git(&work, &["rev-parse", "refs/remotes/origin/main"]), base);
     assert_eq!(git(&work, &["status", "--porcelain"]), "");
-    // Every object the checkout holds is one `head` or `base` reaches, and nothing else is there.
+    // The annotation is the only extra object beyond the two histories.
     let held = set(&git(
         &work,
         &[
@@ -186,11 +217,14 @@ fn the_checkout_holds_only_what_head_and_base_reach() {
             "--batch-check=%(objectname)",
         ],
     ));
-    let reached = set(&git(&source, &["rev-list", "--objects", &head, &base])
-        .lines()
-        .map(|line| line.split(' ').next().unwrap().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n"));
+    let reached = set(&git(
+        &source,
+        &["rev-list", "--objects", &head, &base, &annotated],
+    )
+    .lines()
+    .map(|line| line.split(' ').next().unwrap().to_owned())
+    .collect::<Vec<_>>()
+    .join("\n"));
     assert!(!held.is_empty());
     assert!(
         held.is_subset(&reached),
@@ -206,6 +240,21 @@ fn the_checkout_holds_only_what_head_and_base_reach() {
             .unwrap();
         assert!(!found.status.success(), "{absent} is in the checkout");
     }
+
+    // Reuse the mirror after the source removes its releases. Even with head == base
+    // and the requested branch missing, neither cached nor mirror-local tags may leak.
+    git(&source, &["tag", "-d", "botcore-v1.0.0", "botcore-v1.1.0"]);
+    git(&mirror_dir, &["tag", "botcore-v1.5.0", &base]);
+    let next = dir.path().join("next.bundle");
+    mirror.prepare("lane", &base, &base, "gone", &next).unwrap();
+    assert_eq!(
+        git(dir.path(), &["bundle", "list-heads", "next.bundle"]),
+        format!("{base} {}", commit_ref(&base))
+    );
+    let fresh = dir.path().join("fresh");
+    checkout(&fresh, &next, &base, &base);
+    assert_eq!(git(&fresh, &["tag"]), "");
+    assert_eq!(git(&fresh, &["rev-parse", "HEAD"]), base);
 }
 
 #[tokio::test]

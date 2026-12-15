@@ -3,8 +3,9 @@
 //! the scenario harness fakes this seam from a fixture's `branches` and `heads`.
 //!
 //! The mirror is never mounted in a machine. A run gets a bundle the mirror writes, holding only
-//! what the run's `head` and `base` reach, and the host checks it out inside the machine before
-//! its first step ([`checkout_commands`]), so a run cannot read another branch's commits.
+//! the histories of `head` and `base` and Botcore release tags reachable from `base`. The host
+//! checks it out inside the machine before its first step ([`checkout_commands`]), so a run
+//! cannot read another branch's commits.
 //!
 //! Every value reaches `git` as an argument of its own, never through a shell, and a commit is
 //! always a full hexadecimal id, so no caller's value can be read as an option.
@@ -72,7 +73,7 @@ pub trait Source: Send + Sync {
 
     /// Fetch `head` and `base` (full ids) and the base branch `branch` from `repository`'s
     /// source into the host's mirror, and write to `bundle` a bundle holding only what `head`
-    /// and `base` reach, under the refs [`commit_ref`] names.
+    /// and `base` reach under [`commit_ref`], plus Botcore release tags on that base history.
     ///
     /// # Errors
     /// A [`SourceError`] when the source or the mirror cannot be read or written.
@@ -151,10 +152,32 @@ pub fn is_commit_id(commit: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+// Both checkout paths initialize a fresh repository. Import only the bundle's selected
+// release refs as tags, leaving automatic tag following off.
+fn bundle_fetch(work: &str, bundle: &str, head: &str, base: &str) -> Vec<String> {
+    let head_ref = commit_ref(head);
+    let base_ref = commit_ref(base);
+    let mut fetch = vec![
+        "git",
+        "-C",
+        work,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        bundle,
+        &head_ref,
+        "refs/loam/releases/botcore-v*:refs/tags/botcore-v*",
+    ];
+    if base != head {
+        fetch.push(&base_ref);
+    }
+    fetch.into_iter().map(str::to_owned).collect()
+}
+
 /// The commands the host runs in a machine, as its user and before any step, to check out a
-/// run: a fresh repository in `work` (an empty volume), the run's two commits fetched from the
-/// bundle at `bundle`, `head` checked out detached, and the base branch `branch` and its
-/// remote-tracking ref (`origin/<branch>`) set to `base`, as the lane's slot has them. Each is an
+/// run: a fresh repository in `work` (an empty volume), the run's two commits and the base's
+/// Botcore release tags fetched from `bundle`, `head` checked out detached, with `branch` and
+/// its remote-tracking ref (`origin/<branch>`) set to `base`, as in the lane slot. Each is an
 /// argument list. Once the first step has started the host runs no `git` command there.
 ///
 /// `GIT_CONFIG_GLOBAL=/dev/null` is set on them by the caller, so nothing an earlier run wrote
@@ -169,21 +192,6 @@ pub fn checkout_commands(
     let strings = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     let local = format!("refs/heads/{branch}");
     let tracking = format!("refs/remotes/origin/{branch}");
-    let head_ref = commit_ref(head);
-    let base_ref = commit_ref(base);
-    let mut fetch = vec![
-        "git",
-        "-C",
-        work,
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        bundle,
-        &head_ref,
-    ];
-    if base != head {
-        fetch.push(&base_ref);
-    }
     vec![
         strings(&[
             "git",
@@ -193,7 +201,7 @@ pub fn checkout_commands(
             "--quiet",
             work,
         ]),
-        strings(&fetch),
+        bundle_fetch(work, bundle, head, base),
         strings(&["git", "-C", work, "checkout", "--quiet", "--detach", head]),
         strings(&["git", "-C", work, "update-ref", &local, base]),
         strings(&["git", "-C", work, "update-ref", &tracking, base]),
@@ -203,8 +211,8 @@ pub fn checkout_commands(
 /// The commands the host runs in a checkpointed machine on its first run when the checkpoint's
 /// `head` is an ancestor of (or equal to) `base` (M2 step 4): remove the checkpoint's `.git`
 /// directory so no extra commit, stash, hook or config left by the checkpoint build can survive,
-/// initialize a fresh `.git` and fetch only `head` and `base` from `bundle`, seed the index from
-/// `checkpoint_head` (which `base` reaches) and refresh tracked stat entries so unchanged tracked
+/// initialize a fresh `.git`, fetch the same commits and release tags as a cold checkout,
+/// seed the index from `checkpoint_head` (which `base` reaches) and refresh stat entries so tracked
 /// files keep their mtimes and copy-on-write extents, clean non-ignored untracked files while
 /// preserving `.gitignore`d dependencies and build outputs, check `head` out detached in place,
 /// and update both `refs/heads/<branch>` and `refs/remotes/origin/<branch>` to `base`.
@@ -220,21 +228,6 @@ pub fn warm_checkout_commands(
     let dot_git = format!("{}/.git", work.trim_end_matches('/'));
     let local = format!("refs/heads/{branch}");
     let tracking = format!("refs/remotes/origin/{branch}");
-    let head_ref = commit_ref(head);
-    let base_ref = commit_ref(base);
-    let mut fetch = vec![
-        "git",
-        "-C",
-        work,
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        bundle,
-        &head_ref,
-    ];
-    if base != head {
-        fetch.push(&base_ref);
-    }
     vec![
         strings(&["rm", "-rf", &dot_git]),
         strings(&[
@@ -245,7 +238,7 @@ pub fn warm_checkout_commands(
             "--quiet",
             work,
         ]),
-        strings(&fetch),
+        bundle_fetch(work, bundle, head, base),
         strings(&[
             "git",
             "-C",
@@ -584,9 +577,13 @@ impl Source for GitMirror {
             "--quiet",
             "--no-tags",
             "--no-write-fetch-head",
+            "--prune",
             "--",
             source,
         ];
+        // Refresh a private namespace in this same fetch, including deletions. Neither
+        // mirror-local tags nor a previous run's view of the source are authoritative.
+        args.push("+refs/tags/botcore-v*:refs/loam/releases/botcore-v*");
         args.extend(refspecs.iter().map(String::as_str));
         args.push(&branch_spec);
         if Self::git_for(&args, FETCH).is_err() {
@@ -607,6 +604,28 @@ impl Source for GitMirror {
         if base != head {
             bundling.push(&base_ref);
         }
+        // --merged tests the peeled commit against the pinned base, even when the
+        // branch has advanced. Bundle the ref itself to retain the annotation.
+        let releases = Self::git_for(
+            &[
+                "-C",
+                &mirror,
+                "for-each-ref",
+                "--merged",
+                base,
+                "--format=%(refname)",
+                "refs/loam/releases/botcore-v*",
+            ],
+            FETCH,
+        )?;
+        bundling.extend(releases.lines().filter(|name| {
+            name.strip_prefix("refs/loam/releases/botcore-v")
+                .is_some_and(|version| {
+                    version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                })
+        }));
         Self::git_for(&bundling, FETCH)?;
         Ok(Prepared { tree })
     }

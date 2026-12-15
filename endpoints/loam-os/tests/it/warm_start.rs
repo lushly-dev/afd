@@ -562,6 +562,8 @@ fn git_mirror_is_ancestor_and_real_git_warm_and_cold_checkouts() {
     git(&source, &["update-ref", "refs/lane/slot", &head]);
     git(&source, &["switch", "--quiet", "main"]);
     let later = commit(&source, "later.txt", "later-on-main");
+    git(&source, &["tag", "botcore-v1.0.0", &base]);
+    git(&source, &["tag", "botcore-v1.1.0", &head]);
 
     let mirror = GitMirror::new(
         dir.path().join("mirrors"),
@@ -598,6 +600,8 @@ fn git_mirror_is_ancestor_and_real_git_warm_and_cold_checkouts() {
         &cp_head,
         "main",
     ));
+    assert_eq!(git(&work, &["tag"]), "");
+    git(&work, &["tag", "botcore-v9.0.0", &cp_head]);
     let extra_commit = commit(&work, "build-local.txt", "checkpoint-build-commit");
     std::fs::write(work.join("b.txt"), "dirty-from-checkpoint-build").unwrap();
     git(&work, &["stash", "push", "--quiet", "-m", "build-stash"]);
@@ -626,6 +630,8 @@ fn git_mirror_is_ancestor_and_real_git_warm_and_cold_checkouts() {
         &base,
         "main",
     ));
+    assert_eq!(git(&work, &["tag"]), "botcore-v1.0.0");
+    assert_eq!(git(&work, &["rev-parse", "botcore-v1.0.0"]), base);
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&work, &["rev-parse", "refs/heads/main"]), base);
     assert_eq!(git(&work, &["rev-parse", "refs/remotes/origin/main"]), base);
@@ -688,6 +694,7 @@ fn git_mirror_is_ancestor_and_real_git_warm_and_cold_checkouts() {
         &older_base,
         "main",
     ));
+    assert_eq!(git(&cold_work, &["tag"]), "");
     assert_eq!(git(&cold_work, &["rev-parse", "HEAD"]), older_base);
     assert_eq!(
         git(&cold_work, &["rev-parse", "refs/heads/main"]),

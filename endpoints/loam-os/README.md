@@ -230,6 +230,10 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   call's dispatch id (Umbel D229), the key of its intent, so after a crash an unsettled intent
   finds its run (`records::run_of_dispatch`; the rebuild after a restart reconciles with it), even
   when two machines ran the same commits.
+- The checkout includes numeric `botcore-v*` release tags from the configured source whose
+  commits are ancestors of `base` or `base` itself. The only extra objects allowed beyond the
+  two commit histories are those tags' annotations. A release on `head` alone cannot set the
+  baseline for the skill version check.
 - The supervisor works each run on a thread of its own, one run at a time in a machine; a run
   stopped, or whose machine was destroyed, while it waited for the one before it runs nothing.
   On a machine that has run before, or on the first run of a checkpointed machine whose
@@ -240,7 +244,7 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   reaches the next run; `build` and private `downloads` stay. On the first run of a checkpointed
   machine when `from.head` is an ancestor of (or equal to) `run.base`, it keeps the cloned `work`
   volume and runs `warm_checkout_commands` in place (rebuilding `.git` cleanly from the restricted
-  bundle via `rm -rf .git`, `init`, `fetch` of only `head` and `base`, `read-tree` + `status -uno`
+  bundle via `rm -rf .git`, `init`, `fetch` of the commits and release tags, `read-tree` + `status -uno`
   to preserve unchanged tracked file mtimes and copy-on-write extents, `git clean -fd --quiet` to
   keep `.gitignore`d dependencies and build output, checking out `head` detached, and updating
   `refs/heads/<base branch>` and `refs/remotes/origin/<base branch>` to `base`). Otherwise it runs
@@ -249,11 +253,11 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   `<downloads>/uv` (leaving `PNPM_STORE_DIR` in `/loam/work`) so checkpoints carry the wheel cache
   into warm machines. It fetches `head`, `base` and the base branch from the repository's source
   into the host's bare mirror (`state/loamos/mirrors/<repository>.git`, the commits kept under
-  `refs/loam/commits/<id>`), writes a bundle of what `head` and `base` reach, copies it into the
+  `refs/loam/commits/<id>`), bundles both histories and the selected tags, copies the bundle into the
   container, and runs the checkout there as the machine's user before any step (with
   `GIT_CONFIG_GLOBAL` at `/dev/null` and `PATH` the image's system directories only). The mirror
   is never mounted. Once the first step has started, the host runs no `git` there. Tests run both
-  the cold and warm checkouts against real `git` and verify only objects `head` and `base` reach.
+  cold and warm checkouts against real `git` and check the object boundary described above.
 - Then each step, in the `work` mount, with its timeout (its own or the host's most) enforced by
   the runtime's call and by the supervisor's watch, which stops the step itself a minute past it.
   The run ends `passed`, `failed` (a step exited non-zero) or `timed-out`, naming the step in
