@@ -1,6 +1,8 @@
 //! Cross-backend behavior and edge-case fixture for memory ranking, receipt JSON round-trips,
 //! and stored format rules across `umbel-store-embedded` and `umbel-store-postgres` (#4540, D245).
 //!
+//! Also compares list windows, scope, tied cursors and purge cutoffs on both stores.
+//!
 //! Pins the pure memory rules shared in `umbel_store::memory`:
 //! - BM25 scoring with FTS5 parameters (`k1 = 1.2`, `b = 0.75`, column weights `[3.0, 2.0, 1.0]`,
 //!   IDF floor `1e-6`), column weights (`subject > tags > text`), length normalization, multi-word
@@ -727,4 +729,115 @@ fn memory_receipt_json_round_trip_and_stored_formats_match() {
         }
     );
     assert_eq!(emb_rate, pg_rate);
+}
+
+#[test]
+fn memory_selection_windows_projects_pages_and_purge_boundaries() {
+    use umbel_store::memory::ProjectMatch;
+
+    let pg_env = PgTestEnv::start();
+    let both = BothMemory::open(&pg_env, "mem-selection");
+    let rdr = reader(&["space"]);
+    let recorded = T0 + 1000;
+    let end = T0 + DAY_MS;
+    let entries = [(3, Some("blue")), (2, None), (1, Some("red"))]
+        .into_iter()
+        .map(|(n, project)| {
+            let mut entry = both.make_entry(n, OWNER, &["space"], &format!("item {n}"), "note");
+            entry.scope.project = project.map(str::to_owned);
+            if n == 2 {
+                entry.expires_at = end;
+            }
+            samples::agree(&mut entry);
+            entry
+        })
+        .collect();
+    both.write_both(plain_batch(recorded, entries));
+    let inv = Invalidate {
+        id: samples::memory_id(1),
+        at: end,
+        valid_until: end - 100,
+        by: OWNER.to_owned(),
+        reason: InvalidationReason::Outdated,
+        note: None,
+        expect_version: Some(1),
+        trace_id: None,
+    };
+    assert_eq!(
+        both.embedded
+            .invalidate(inv.clone(), &rdr)
+            .expect("invalidate"),
+        both.pg.invalidate(inv, &rdr).expect("invalidate")
+    );
+
+    let check = |q: &MemoryList, expected: &[(u64, u32)]| {
+        let page = both.embedded.list(q, &rdr).expect("list");
+        assert_eq!(page, both.pg.list(q, &rdr).expect("list"));
+        assert_eq!(page.unreadable, 0);
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|m| (m.id.clone(), m.record_version))
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|&(n, v)| (samples::memory_id(n), v))
+                .collect::<Vec<_>>()
+        );
+        page.next
+    };
+    let mut q = MemoryList {
+        scope: ScopeQuery::default(),
+        classes: vec![],
+        tags: vec![],
+        authorities: vec![],
+        push: None,
+        as_of: AsOf {
+            valid: T0,
+            recorded: recorded - 1,
+        },
+        flags: ReadFlags {
+            include_flagged: true,
+            include_expired: true,
+            now: end,
+        },
+        order: MemoryOrder::Recorded,
+        after: None,
+        limit: 1,
+    };
+    assert!(check(&q, &[]).is_none());
+    q.as_of.recorded = recorded;
+    for n in 1..=3 {
+        q.after = check(&q, &[(n, 1)]);
+        assert_eq!(q.after.is_some(), n < 3);
+    }
+    q.limit = 10;
+    q.as_of.valid = T0 - 1;
+    check(&q, &[]);
+    q.scope.project = ProjectMatch::ExactOrUnset("red".into());
+    q.as_of = AsOf::at(end - 1);
+    check(&q, &[(1, 1), (2, 1)]);
+    q.scope.project = ProjectMatch::Exact("red".into());
+    q.as_of = AsOf {
+        valid: end - 101,
+        recorded: end,
+    };
+    check(&q, &[(1, 2)]);
+    q.as_of.valid += 1;
+    check(&q, &[]);
+
+    // Expiry and the recording of the invalidation coincide. Neither is due at equality.
+    for (offset, purged) in [(0, 0), (1, 2)] {
+        let sweep = Sweep {
+            now: end + 90 * DAY_MS + offset,
+            limit: 10,
+            retention: Retention::default(),
+        };
+        let result = both.embedded.sweep(sweep).expect("sweep");
+        assert_eq!(result, both.pg.sweep(sweep).expect("sweep"));
+        assert_eq!((result.purged, result.remaining), (purged, 0));
+    }
+    q.scope = ScopeQuery::default();
+    q.as_of = AsOf::at(recorded);
+    check(&q, &[(3, 1)]);
 }

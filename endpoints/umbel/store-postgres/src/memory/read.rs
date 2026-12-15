@@ -861,13 +861,18 @@ impl PgMemoryStore {
                                 )?;
                                 let body = open_record_body(&space_c, &rec, rk)?;
                                 let meta = assemble_memory_meta(&space_c, &rec, &ver, body)?;
-                                if let Some(after) = &q.after {
-                                    let past = meta.recorded_at < after.recorded_at
-                                        || (meta.recorded_at == after.recorded_at
-                                            && meta.id > after.id);
-                                    if !past {
-                                        continue;
-                                    }
+                                // Guard against drift between SQL filters and decoded metadata.
+                                if !q.as_of.matches(
+                                    (meta.recorded_at, ver.mirror.recorded_until),
+                                    (meta.valid_from, meta.valid_until),
+                                ) || !q.scope.admits(&meta.scope) {
+                                    return Err(StoreError::Corrupt(
+                                        "memory list selection disagrees with verified metadata".into(),
+                                    ));
+                                }
+                                // SQL can bound the timestamp but cannot order encrypted ids.
+                                if q.after.as_ref().is_some_and(|after| !after.precedes(meta.recorded_at, &meta.id)) {
+                                    continue;
                                 }
                                 opened.push(meta);
                             }
