@@ -1,7 +1,7 @@
 // Violet, on the design side. The tree on this page is a real Violet store:
-// picking a colour runs token.override, Alfred's theme is node.create plus a
-// handful of overrides, and the rules, exports and comparison further down
-// read the same tree.
+// picking a colour runs violet-token-override, Alfred's theme is
+// violet-node-create plus a handful of overrides, and the rules, exports and
+// comparison further down read the same tree.
 
 import { createAlfred } from './alfred.js';
 import { initStatements } from './statements.js';
@@ -187,7 +187,7 @@ async function fillDetail(detail, row, node) {
 		steps.push(`${label(node.id)} removed it, so nothing below gets it either.`);
 		steps.push('To bring it back, start the tree over.');
 	} else {
-		const lineage = await read('token.lineage', { nodeId: node.id, tokenId: row.id });
+		const lineage = await read('violet-token-lineage', { nodeId: node.id, tokenId: row.id });
 		if (openToken !== row.id || selected !== node.id) return;
 		for (const step of lineage.data?.chain ?? []) {
 			if (!step.superseded) steps.push(LINEAGE[step.operation]?.(step) ?? step.operation);
@@ -251,7 +251,7 @@ async function write(name, input) {
 tokenList.addEventListener('input', (event) => {
 	const item = event.target.closest('[data-token]');
 	if (!item || event.target.type !== 'color') return;
-	write('token.override', {
+	write('violet-token-override', {
 		nodeId: selected,
 		tokenId: item.dataset.token,
 		value: event.target.value.toUpperCase(),
@@ -272,13 +272,13 @@ tokenList.addEventListener('click', (event) => {
 		const [step, least, most] = STEPS[tokenId] ?? [1, 0, 999];
 		const now = Number.parseInt($('code', item).textContent, 10);
 		const next = Math.min(most, Math.max(least, now + step * Number(stepper.dataset.step)));
-		if (next !== now) write('token.override', { nodeId: selected, tokenId, value: `${next}px` });
+		if (next !== now) write('violet-token-override', { nodeId: selected, tokenId, value: `${next}px` });
 		return;
 	}
 	const action = event.target.closest('[data-act]');
 	if (action) {
 		openToken = action.dataset.act === 'subtract' ? null : tokenId;
-		write(`token.${action.dataset.act}`, { nodeId: selected, tokenId });
+		write(`violet-token-${action.dataset.act}`, { nodeId: selected, tokenId });
 	}
 });
 
@@ -372,13 +372,13 @@ const intents = {
 				select('ledger-dark');
 				return { mood: 'surprise', text: 'Ledger already has a dark theme. I have selected it in the tree.' };
 			}
-			const created = await tool('node.create', { name: 'ledger-dark', type: 'theme', parentId: 'ledger' });
+			const created = await tool('violet-node-create', { name: 'ledger-dark', type: 'theme', parentId: 'ledger' });
 			if (!created.success) return stopped(created);
 			for (const [tokenId, value] of LEDGER_DARK) {
-				const changed = await tool('token.override', { nodeId: 'ledger-dark', tokenId, value });
+				const changed = await tool('violet-token-override', { nodeId: 'ledger-dark', tokenId, value });
 				if (!changed.success) return stopped(changed);
 			}
-			const checked = await tool('constraints.validate', { nodeId: 'ledger-dark' });
+			const checked = await tool('violet-constraint-validate', { nodeId: 'ledger-dark' });
 			select('ledger-dark');
 			const errors = checked.data?.summary.errors ?? 0;
 			const made = `Added Ledger dark. It holds ${LEDGER_DARK.length} values of its own and takes the rest from Ledger.`;
@@ -393,7 +393,7 @@ const intents = {
 			const fixes = [];
 			const stuck = new Set();
 			for (let round = 0; round < 6; round++) {
-				const found = await tool('analyze.violations');
+				const found = await tool('violet-analyze-violations');
 				if (!found.success) return stopped(found);
 				// Nearest the root first: a fix there often clears the nodes below.
 				const violation = found.data.violations
@@ -403,13 +403,13 @@ const intents = {
 				const { nodeId, tokenId } = violation;
 				let fixed = false;
 				for (const value of candidates(violation)) {
-					const tried = await tool('changes.impact', {
+					const tried = await tool('violet-change-impact', {
 						nodeId,
 						changes: [{ type: 'override', tokenId, value }],
 					});
 					const summary = tried.data?.summary;
 					if (!summary || summary.violationsIntroduced > 0 || summary.violationsResolved === 0) continue;
-					const applied = await tool('token.override', { nodeId, tokenId, value });
+					const applied = await tool('violet-token-override', { nodeId, tokenId, value });
 					if (!applied.success) return stopped(applied);
 					fixes.push(`${label(nodeId)} ${tokenId} is now ${value}`);
 					fixed = true;
@@ -417,7 +417,7 @@ const intents = {
 				}
 				if (!fixed) stuck.add(`${nodeId}/${tokenId}`);
 			}
-			const left = (await read('analyze.violations')).data?.summary.total ?? 0;
+			const left = (await read('violet-analyze-violations')).data?.summary.total ?? 0;
 			if (!fixes.length && !left) {
 				return { mood: 'pass', text: `Nothing to fix. Every rule passes on all ${snap.nodes.length} nodes.` };
 			}
@@ -434,7 +434,7 @@ const intents = {
 		async run() {
 			const now = snap.byId.base.tokens.find((token) => token.id === 'font.size')?.resolvedValue;
 			const value = now === '17px' ? '15px' : '17px';
-			const looked = await tool('changes.impact', {
+			const looked = await tool('violet-change-impact', {
 				nodeId: 'base',
 				changes: [{ type: 'override', tokenId: 'font.size', value }],
 			});
@@ -649,7 +649,7 @@ async function renderExport() {
 	const input = { nodeId: exportNode, format: exportFormat };
 	// A theme below the root is scoped to an attribute, so two can share a page.
 	if (exportFormat === 'css' && node.parentId) input.selector = `[data-theme="${exportNode}"]`;
-	const result = await read('export', input);
+	const result = await read('violet-node-export', input);
 	if (input.nodeId !== exportNode || input.format !== exportFormat) return;
 	exportCode.textContent = result.success ? result.data.content : result.error.message;
 	exportNote.textContent = result.success
@@ -709,7 +709,7 @@ async function renderCompare() {
 		return;
 	}
 	const [a, b] = [compareA, compareB];
-	const result = await read('tokens.compare', { nodeIds: [a, b] });
+	const result = await read('violet-token-compare', { nodeIds: [a, b] });
 	if (a !== compareA || b !== compareB) return;
 	if (!result.success) {
 		compareTable.replaceChildren();

@@ -1,7 +1,8 @@
 // A Violet prompt in the page. It takes the part of the real `violet` CLI
 // that runs commands by name (`violet call`, `violet commands`, `--schema`,
 // `--json`) and prints results the way the CLI's text output does
-// (endpoints/violet-cli/src/output.ts). The rest of the CLI writes files,
+// (endpoints/violet-cli/src/output.ts), widening the `violet commands` name
+// column to fit the longest canonical name. The rest of the CLI writes files,
 // starts servers or sets up CI, so it has nothing to do in a browser.
 
 import { escape } from './cli-format.js';
@@ -151,6 +152,7 @@ export function initVioletTerminal({ form, screen, tries, call, listCommands, in
 			print(escape(USAGE));
 		} else if (command.kind === 'commands') {
 			const commands = listCommands();
+			const width = Math.max(20, ...commands.map((item) => item.name.length));
 			print(
 				command.json
 					? escape(JSON.stringify({ success: true, data: { total: commands.length, commands } }, null, 2))
@@ -159,7 +161,7 @@ export function initVioletTerminal({ form, screen, tries, call, listCommands, in
 								'',
 								'All available commands:',
 								'',
-								...commands.map((item) => `  ${item.name.padEnd(20)} ${item.description}`),
+								...commands.map((item) => `  ${item.name.padEnd(width)}  ${item.description}`),
 								'',
 							].join('\n')
 						)

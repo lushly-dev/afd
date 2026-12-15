@@ -50,13 +50,13 @@ export async function start() {
  * tokens, the rules that apply to it and how its tokens did against them.
  */
 export async function snapshot() {
-	const graph = (await read('nodes.graph')).data;
+	const graph = (await read('violet-node-graph')).data;
 	const nodes = await Promise.all(
 		graph.nodes.map(async (node) => {
 			const [resolved, rules, checked] = await Promise.all([
-				read('tokens.resolve', { nodeId: node.id }),
-				read('constraints.list', { nodeId: node.id }),
-				read('constraints.validate', { nodeId: node.id }),
+				read('violet-token-resolve', { nodeId: node.id }),
+				read('violet-constraint-list', { nodeId: node.id }),
+				read('violet-constraint-validate', { nodeId: node.id }),
 			]);
 			const failures = (checked.data?.results ?? []).flatMap((result) =>
 				result.violations.map((violation) => ({ tokenId: result.tokenId, ...violation }))

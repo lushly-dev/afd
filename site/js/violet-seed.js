@@ -1,6 +1,7 @@
 // The token tree the Violet page starts with. Every line below becomes a real
-// Violet command (node.create, token.add, token.override, token.subtract,
-// constraints.set), run on the in-memory store when the page loads.
+// Violet command (violet-node-create, violet-token-add, violet-token-override,
+// violet-token-subtract, violet-constraint-set), run on the in-memory store
+// when the page loads.
 //
 // One rule fails on purpose: Ledger's amber is too light for white button
 // text. It gives the rules something to say, and Alfred something to fix.
@@ -116,18 +117,18 @@ export const LEDGER_DARK = [
  */
 export async function seedTree(run) {
 	const steps = [
-		...NODES.map(({ name, type, parentId }) => ['node.create', { name, type, parentId }]),
+		...NODES.map(({ name, type, parentId }) => ['violet-node-create', { name, type, parentId }]),
 		...BASE_TOKENS.map(([tokenId, value, metadata]) => [
-			'token.add',
+			'violet-token-add',
 			{ nodeId: 'base', tokenId, value, metadata },
 		]),
 		...CHANGES.map(([kind, nodeId, tokenId, value]) =>
 			kind === 'subtract'
-				? ['token.subtract', { nodeId, tokenId }]
-				: ['token.override', { nodeId, tokenId, value }]
+				? ['violet-token-subtract', { nodeId, tokenId }]
+				: ['violet-token-override', { nodeId, tokenId, value }]
 		),
-		['constraints.set', { nodeId: 'base', constraints: RULES }],
-		['constraints.set', { nodeId: 'atlas-touch', constraints: TOUCH_RULES }],
+		['violet-constraint-set', { nodeId: 'base', constraints: RULES }],
+		['violet-constraint-set', { nodeId: 'atlas-touch', constraints: TOUCH_RULES }],
 	];
 	for (const [name, input] of steps) {
 		const result = await run(name, input);

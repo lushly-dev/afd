@@ -64,7 +64,7 @@
 							</p>
 							<p class="area-lead">
 								Violet keeps a design system's tokens on one tree, where each theme stores only
-								what it changes. <span data-command-count>34</span> commands read and change that
+								what it changes. <span data-command-count>47</span> commands read and change that
 								tree, and the CLI, the MCP server and your own code all call the same ones.
 							</p>
 							<div class="opening-actions">
@@ -85,18 +85,18 @@
 							<dl>
 								<div>
 									<dt>Terminal</dt>
-									<dd><code>violet call tokens.resolve -i '{"nodeId":"atlas-dark"}'</code></dd>
+									<dd><code>violet call violet-token-resolve -i '{"nodeId":"atlas-dark"}'</code></dd>
 								</div>
 								<div>
 									<dt>Your code</dt>
 									<dd>
-										<code>registry.execute('tokens.resolve', { nodeId: 'atlas-dark' }, context)</code>
+										<code>registry.execute('violet-token-resolve', { nodeId: 'atlas-dark' }, context)</code>
 									</dd>
 								</div>
 								<div>
 									<dt>An agent</dt>
 									<dd>
-										<code>tools/call { "name": "tokens.resolve", "arguments": { "nodeId": "atlas-dark" } }</code>
+										<code>tools/call { "name": "violet-token-resolve", "arguments": { "nodeId": "atlas-dark" } }</code>
 									</dd>
 								</div>
 							</dl>
@@ -108,7 +108,7 @@
 					</div>
 					<dl class="hero-facts">
 						<div>
-							<dt><span data-command-count>34</span> commands</dt>
+							<dt><span data-command-count>47</span> commands</dt>
 							<dd>Checked input goes in, a structured result comes out. A failure says how to recover.</dd>
 						</div>
 						<div>
@@ -243,8 +243,8 @@
 								<h3>violet-server</h3>
 								<p>
 									The <code>violet-mcp</code> binary: an MCP server and a local REST API. Every
-									command is a tool except <code>validate</code> and <code>doctor</code>, which stay
-									in the CLI.
+									command is a tool except <code>violet-system-validate</code> and
+									<code>violet-system-doctor</code>, which stay in the CLI.
 								</p>
 							</article>
 						</div>
@@ -253,7 +253,7 @@
 							<article class="layer-wide">
 								<h3>violet-afd</h3>
 								<p>
-									The command registry and <span data-command-count>34</span> commands. Each takes
+									The command registry and <span data-command-count>47</span> commands. Each takes
 									validated input and returns a <code>CommandResult</code>.
 								</p>
 							</article>
@@ -311,9 +311,9 @@ import { createMemoryDatabase } from '@lushly-dev/violet-core';
 initializeCore();
 const context = { db: createMemoryDatabase(), actor: 'build' };
 
-await registry.execute('node.create', { name: 'base', type: 'root' }, context);
-await registry.execute('token.add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context);
-const css = await registry.execute('export', { nodeId: 'base', format: 'css' }, context);</code></pre>
+await registry.execute('violet-node-create', { name: 'base', type: 'root' }, context);
+await registry.execute('violet-token-add', { nodeId: 'base', tokenId: 'color.bg', value: '#FFFFFF' }, context);
+const css = await registry.execute('violet-node-export', { nodeId: 'base', format: 'css' }, context);</code></pre>
 							<div class="command-source__note">
 								The registry the terminal above is calling. Each <code>execute</code> validates its
 								input and returns a result, so a build script and an agent get the same answers.
@@ -383,10 +383,11 @@ npx violet-mcp            # MCP over stdio
 # or, from the command line you already have
 npx --no -- violet mcp start</code></pre>
 							<div class="command-source__note">
-								Every Violet command but <code>validate</code> and <code>doctor</code>, which work
-								on the machine they run on, becomes an MCP tool with the same input schema and the
-								same result as the command line. An agent that can preview a change with
-								<code>changes.impact</code> can be asked to show its work before it writes.
+								Every Violet command but <code>violet-system-validate</code> and
+								<code>violet-system-doctor</code>, which work on the machine they run on, becomes
+								an MCP tool with the same input schema and the same result as the command line. An
+								agent that can preview a change with <code>violet-change-impact</code> can be asked
+								to show its work before it writes.
 							</div>
 						</figure>
 					</div>

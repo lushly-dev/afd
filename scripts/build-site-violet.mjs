@@ -11,7 +11,7 @@
  * afd-core.js, so the site deploys without a Violet build.
  *
  * Run manually:
- *   pnpm -F @lushly-dev/afd-core -F @lushly-dev/violet-core -F @lushly-dev/violet-afd build
+ *   pnpm -F "@lushly-dev/violet-afd..." build
  *   node scripts/build-site-violet.mjs
  */
 
@@ -31,7 +31,7 @@ const entryFile = join(packageDir, '.site-entry.mjs');
 
 if (!existsSync(workerEntry)) {
 	console.error(
-		'integrations/violet-afd/dist is missing. Run: pnpm -F @lushly-dev/afd-core -F @lushly-dev/violet-core -F @lushly-dev/violet-afd build'
+		'integrations/violet-afd/dist is missing. Run: pnpm -F "@lushly-dev/violet-afd..." build'
 	);
 	process.exit(1);
 }
