@@ -243,11 +243,12 @@ impl PgMemoryStore {
                                     .to_owned(),
                             ));
                         };
-                        let cutoff = now.saturating_sub(
-                            retention.purge_after_ms(parse_class(&rec.mirror.class)?),
+                        let eligible = retention.past_purge(
+                            parse_class(&rec.mirror.class)?,
+                            rec.mirror.expires_at,
+                            ver.mirror.inv_at.map(|_| ver.mirror.recorded_at),
+                            now,
                         );
-                        let eligible = rec.mirror.expires_at < cutoff
-                            || (ver.mirror.inv_at.is_some() && ver.mirror.recorded_at < cutoff);
                         if ver.mirror.recorded_until.is_some() || !eligible {
                             return Err(StoreError::Corrupt(format!(
                                 "memory purge eligibility disagrees with verified mirror for {}",

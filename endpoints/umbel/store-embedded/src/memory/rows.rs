@@ -39,7 +39,7 @@ pub(crate) fn class_text(class: MemoryClass) -> &'static str {
     class.as_str()
 }
 
-fn parse_class(text: &str) -> Result<MemoryClass, Fail> {
+pub(super) fn parse_class(text: &str) -> Result<MemoryClass, Fail> {
     MemoryClass::parse(text).ok_or_else(|| corrupt("class"))
 }
 

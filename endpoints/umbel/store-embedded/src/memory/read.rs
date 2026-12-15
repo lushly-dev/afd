@@ -170,7 +170,25 @@ impl SqliteMemoryStore {
                         .require(&rec.id)
                         .and_then(|key| rec.meta(&self.space, key, &v))
                     {
-                        Ok(meta) => items.push(meta),
+                        Ok(meta) => {
+                            // Guard against drift in the SQL predicates after LIMIT.
+                            // Dropping a mismatch here would
+                            // silently shorten it and could lose the continuation cursor.
+                            if !query.as_of.matches(
+                                (meta.recorded_at, v.recorded_until),
+                                (meta.valid_from, meta.valid_until),
+                            ) || !query.scope.admits(&meta.scope)
+                                || query.after.as_ref().is_some_and(|after| {
+                                    !after.precedes(meta.recorded_at, &meta.id)
+                                })
+                            {
+                                return Err(StoreError::Corrupt(
+                                    "memory list selection disagrees with metadata".into(),
+                                )
+                                .into());
+                            }
+                            items.push(meta);
+                        }
                         Err(fail) if unopenable(&fail) => unreadable += 1,
                         Err(fail) => return Err(fail),
                     }

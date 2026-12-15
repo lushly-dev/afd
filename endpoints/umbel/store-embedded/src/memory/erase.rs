@@ -49,7 +49,8 @@ pub(super) fn due(now: Millis, retention: Retention) -> Sql {
             .push(" END)");
     };
     let mut sql = Sql::new(
-        "SELECT r.id FROM records r JOIN versions v ON v.id = r.id AND v.recorded_until IS NULL \
+        "SELECT r.id, r.class, r.expires, CASE WHEN v.inv_reason IS NOT NULL THEN v.recorded_at END \
+         FROM records r JOIN versions v ON v.id = r.id AND v.recorded_until IS NULL \
          WHERE ",
     );
     sql.push("(r.expires < ");
@@ -455,13 +456,24 @@ impl SqliteMemoryStore {
                     .collect();
                 let ids: Vec<String> = {
                     let mut stmt = tx.prepare(&sql.text)?;
-                    let found =
-                        stmt.query_map(params_from_iter(sql.params.iter()), |r| r.get(0))?;
-                    found
-                        .collect::<Result<Vec<String>, _>>()?
-                        .into_iter()
-                        .filter(|id| !marked.contains(id))
-                        .collect()
+                    let mut found = stmt.query(params_from_iter(sql.params.iter()))?;
+                    let mut ids = Vec::new();
+                    while let Some(row) = found.next()? {
+                        let id: String = row.get(0)?;
+                        if marked.contains(&id) {
+                            continue;
+                        }
+                        // Check the bounded SQL candidates before destroying any keys.
+                        let class = super::rows::parse_class(&row.get::<_, String>(1)?)?;
+                        if !retention.past_purge(class, row.get(2)?, row.get(3)?, now) {
+                            return Err(StoreError::Corrupt(
+                                "memory purge selection disagrees with retention".into(),
+                            )
+                            .into());
+                        }
+                        ids.push(id);
+                    }
+                    ids
                 };
                 let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
                 if !refs.is_empty() {
