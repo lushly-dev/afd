@@ -25,13 +25,28 @@ const packer = resolve('scripts/pack-umbel-release.py');
 const inventory = JSON.parse(readFileSync('scripts/release/inventory.json', 'utf8'));
 const umbelTargets = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
 const archiveWriter = `
-import base64, io, json, sys, tarfile, zipfile
+import base64, io, json, struct, sys, tarfile, zipfile, zlib
 spec = json.load(sys.stdin)
 mode = spec.get('mode', 'w:gz')
 if spec['file'].endswith(('.whl', '.zip')):
     with zipfile.ZipFile(spec['file'], 'w') as archive:
         for entry in spec['entries']:
             info = zipfile.ZipInfo(entry['name'])
+            # Preserve exact member names on Windows, where ZipInfo.__init__
+            # otherwise rewrites os.sep ("\\") to "/", and on all platforms
+            # where it truncates at NUL.
+            info.filename = entry['name']
+            if 'unicodePath' in entry:
+                crc_source = (
+                    entry['unicodePathCrcName'].encode('utf-8')
+                    if 'unicodePathCrcName' in entry
+                    else info._encodeFilenameFlags()[0]
+                )
+                up_bytes = entry['unicodePath'].encode('utf-8')
+                info.extra += (
+                    struct.pack('<HHBL', 0x7075, 5 + len(up_bytes), 1, zlib.crc32(crc_source))
+                    + up_bytes
+                )
             if entry.get('linkname'):
                 info.create_system = 3
                 info.external_attr = (0o120777 << 16)
@@ -3312,6 +3327,37 @@ test('umbel_bundle.py extract_binary_from_archive validates zip members (#5222)'
 			input: JSON.stringify({ file: zipPath, entries }),
 		});
 		assert.equal(writerRes.status, 0, writerRes.stderr);
+		const storedRes = run(python3().file, [
+			...python3().args,
+			'-c',
+			`
+import json, struct, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'r') as zf:
+    out = []
+    for info in zf.infolist():
+        unicode_paths = []
+        extra = info.extra
+        off = 0
+        while off + 4 <= len(extra):
+            tp, ln = struct.unpack_from('<HH', extra, off)
+            payload = extra[off + 4 : off + 4 + ln]
+            if tp == 0x7075 and len(payload) >= 5 and payload[0] == 1:
+                unicode_paths.append(payload[5:].decode('utf-8'))
+            off += 4 + ln
+        out.append({'orig': info.orig_filename, 'unicodePaths': unicode_paths})
+    print(json.dumps(out))
+`,
+			zipPath,
+		]);
+		assert.equal(storedRes.status, 0, storedRes.stderr);
+		assert.deepEqual(
+			JSON.parse(storedRes.stdout),
+			entries.map((entry) => ({
+				orig: entry.name,
+				unicodePaths: entry.unicodePath !== undefined ? [entry.unicodePath] : [],
+			})),
+			`zip case ${caseName} should store exact original and Unicode Path member names`
+		);
 		const digest = sha256File(zipPath);
 		writeFileSync(join(caseIn, `${winArchiveName}.sha256`), `${digest}  ${winArchiveName}\n`);
 		return run(python3().file, [
@@ -3340,7 +3386,27 @@ test('umbel_bundle.py extract_binary_from_archive validates zip members (#5222)'
 	const dosZipRes = writeCustomWinZip('dos-default', [validWinBinaryEntry]);
 	assert.equal(dosZipRes.status, 0, dosZipRes.stderr);
 
-	for (const [label, entries, expectedError] of [
+	// A zip with a valid Info-ZIP Unicode Path extra field (0x7075) still passes.
+	const unicodeZipRes = writeCustomWinZip('unicode-path-valid', [
+		validWinBinaryEntry,
+		{ name: `${winStem}/cafe.txt`, unicodePath: `${winStem}/caf\u00e9.txt`, text: 'ok' },
+	]);
+	assert.equal(unicodeZipRes.status, 0, unicodeZipRes.stderr);
+
+	// A zip with a stale 0x7075 NameCRC32 after renaming still passes per ZIP APPNOTE 4.6.9.
+	const staleUnicodeZipRes = writeCustomWinZip('unicode-path-stale-crc', [
+		validWinBinaryEntry,
+		{ name: `${winStem}/original.txt`, text: 'orig' },
+		{
+			name: `${winStem}/renamed.txt`,
+			unicodePath: `${winStem}/original.txt`,
+			unicodePathCrcName: `${winStem}/original.txt`,
+			text: 'renamed',
+		},
+	]);
+	assert.equal(staleUnicodeZipRes.status, 0, staleUnicodeZipRes.stderr);
+
+	for (const [label, entries, expectedError, expectedMember] of [
 		[
 			'parent-traversal',
 			[validWinBinaryEntry, { name: '../escape.txt', text: 'bad' }],
@@ -3352,9 +3418,75 @@ test('umbel_bundle.py extract_binary_from_archive validates zip members (#5222)'
 			/Unsafe archive member/,
 		],
 		[
+			'windows-drive-path',
+			[validWinBinaryEntry, { name: 'C:/evil.exe', text: 'bad' }],
+			/Unsafe archive member/,
+			'C:/evil.exe',
+		],
+		[
+			'windows-drive-dotslash',
+			[validWinBinaryEntry, { name: './C:/evil.exe', text: 'bad' }],
+			/Unsafe archive member/,
+			'./C:/evil.exe',
+		],
+		[
 			'backslash-path',
 			[validWinBinaryEntry, { name: `${winStem}\\evil.exe`, text: 'bad' }],
 			/Unsafe archive member/,
+			`${winStem}\\evil.exe`,
+		],
+		[
+			'nul-byte',
+			[validWinBinaryEntry, { name: `${winStem}/evil.exe\0.txt`, text: 'bad' }],
+			/Unsafe archive member/,
+			`${winStem}/evil.exe\0.txt`,
+		],
+		[
+			'unicode-path-backslash',
+			[
+				validWinBinaryEntry,
+				{ name: `${winStem}/ok.txt`, unicodePath: `${winStem}\\evil.exe`, text: 'bad' },
+			],
+			/Unsafe archive member/,
+			`${winStem}\\evil.exe`,
+		],
+		[
+			'unicode-path-nul',
+			[
+				validWinBinaryEntry,
+				{
+					name: `${winStem}/ok.txt`,
+					unicodePath: `${winStem}/ok.txt\0/../evil`,
+					text: 'bad',
+				},
+			],
+			/Unsafe archive member/,
+			`${winStem}/ok.txt\0/../evil`,
+		],
+		[
+			'unicode-path-dir-mismatch',
+			[
+				validWinBinaryEntry,
+				{
+					name: `${winStem}/trojan.exe`,
+					unicodePath: `${winStem}/dir/`,
+					text: 'bad',
+				},
+			],
+			/Unsafe archive member/,
+			`${winStem}/trojan.exe`,
+		],
+		[
+			'unicode-path-duplicate-cd',
+			[
+				validWinBinaryEntry,
+				{
+					name: validWinBinaryEntry.name,
+					unicodePath: `${winStem}/readme.txt`,
+					text: 'shadow',
+				},
+			],
+			/Duplicate archive member/,
 		],
 		[
 			'symlink',
@@ -3389,6 +3521,12 @@ test('umbel_bundle.py extract_binary_from_archive validates zip members (#5222)'
 		const res = writeCustomWinZip(label, entries);
 		assert.equal(res.status, 1, `zip case ${label} should fail, got stdout: ${res.stdout}`);
 		assert.match(res.stderr, expectedError, `zip case ${label} stderr mismatch`);
+		if (expectedMember) {
+			assert.ok(
+				res.stderr.includes(expectedMember),
+				`zip case ${label} stderr should report original unsafe member name, got: ${res.stderr}`
+			);
+		}
 	}
 });
 
@@ -3459,6 +3597,121 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 		const res = rewriteBundleAttrs(label, 'bin/umbel-first-party', createSys, extAttr);
 		assert.equal(res.status, 1, `mode case ${label} should fail, got stdout: ${res.stdout}`);
 		assert.match(res.stderr, /execute permissions/i, `mode case ${label} stderr mismatch`);
+	}
+
+	const inspectCustomBundle = (caseName, pythonPatch) => {
+		const caseDir = join(dir, `bundle-${caseName}`);
+		mkdirSync(caseDir, { recursive: true });
+		const outBundle = join(caseDir, 'umbel-0.1.0.mcpb');
+		const patched = run(python3().file, [
+			...python3().args,
+			'-c',
+			pythonPatch,
+			goodBundle,
+			outBundle,
+		]);
+		assert.equal(patched.status, 0, patched.stderr);
+		return run(python3().file, [
+			...python3().args,
+			packer,
+			'bundle-inspect',
+			'--root',
+			winRepo,
+			'--version',
+			'0.1.0',
+			'--bundle',
+			outBundle,
+		]);
+	};
+
+	const copyGoodBundlePreamble = `
+import pathlib, struct, sys, zipfile, zlib
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+`;
+
+	// An empty slash-terminated directory entry still passes inspect_bundle.
+	const emptyDirRes = inspectCustomBundle(
+		'empty-dir',
+		`${copyGoodBundlePreamble}
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+        new_info.compress_type = info.compress_type
+        new_info.create_system = info.create_system
+        new_info.external_attr = info.external_attr
+        zout.writestr(new_info, data)
+    dir_info = zipfile.ZipInfo(filename='bin/')
+    dir_info.create_system = 3
+    dir_info.external_attr = 0o040755 << 16
+    zout.writestr(dir_info, b'')
+`
+	);
+	assert.equal(emptyDirRes.status, 0, emptyDirRes.stderr);
+
+	// Disguised directory-mode file, slash-terminated directory with payload, and 0x7075 alias fail closed.
+	for (const [label, patch] of [
+		[
+			'disguised-dir-file',
+			`${copyGoodBundlePreamble}
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+        new_info.compress_type = info.compress_type
+        new_info.create_system = info.create_system
+        new_info.external_attr = info.external_attr
+        zout.writestr(new_info, data)
+    trojan = zipfile.ZipInfo(filename='bin/trojan.exe')
+    trojan.create_system = 3
+    trojan.external_attr = 0o040755 << 16
+    zout.writestr(trojan, b'payload')
+`,
+		],
+		[
+			'slash-dir-payload',
+			`${copyGoodBundlePreamble}
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+        new_info.compress_type = info.compress_type
+        new_info.create_system = info.create_system
+        new_info.external_attr = info.external_attr
+        zout.writestr(new_info, data)
+    dir_payload = zipfile.ZipInfo(filename='bin/')
+    dir_payload.create_system = 3
+    dir_payload.external_attr = 0o040755 << 16
+    zout.writestr(dir_payload, b'payload')
+`,
+		],
+		[
+			'unicode-path-alias',
+			`${copyGoodBundlePreamble}
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        if info.filename == 'LICENSE':
+            alias = zipfile.ZipInfo(filename='bin/trojan.exe', date_time=info.date_time)
+            alias.compress_type = info.compress_type
+            alias.create_system = 3
+            alias.external_attr = 0o100755 << 16
+            raw_cd = alias._encodeFilenameFlags()[0]
+            up = b'LICENSE'
+            alias.extra = struct.pack('<HHBL', 0x7075, 5 + len(up), 1, zlib.crc32(raw_cd)) + up
+            zout.writestr(alias, b'trojan-bytes')
+            continue
+        new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+        new_info.compress_type = info.compress_type
+        new_info.create_system = info.create_system
+        new_info.external_attr = info.external_attr
+        zout.writestr(new_info, data)
+`,
+		],
+	]) {
+		const res = inspectCustomBundle(label, patch);
+		assert.equal(res.status, 1, `bundle case ${label} should fail, got stdout: ${res.stdout}`);
+		assert.match(res.stderr, /Unsafe bundle member/, `bundle case ${label} stderr mismatch`);
 	}
 });
 

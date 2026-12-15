@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import struct
 import tarfile
 import urllib.parse
 import zipfile
+import zlib
 
 import umbel_targets
 
@@ -77,17 +79,88 @@ def _safe_tar_members(members: list[tarfile.TarInfo]) -> None:
             raise ValueError(f"Archive contains a link or special file: {name}")
 
 
-def _safe_zip_members(members: list[zipfile.ZipInfo], *, label: str = "archive") -> None:
+def _unicode_path_extra_names(member: zipfile.ZipInfo) -> list[str]:
+    """Return raw UTF-8 names from valid Info-ZIP Unicode Path extra fields (0x7075)
+    before zipfile._sanitize_filename() rewrites separators or truncates at NUL.
+    Fields whose NameCRC32 does not match the central-directory filename bytes are
+    stale per ZIP APPNOTE 4.6.9 and ignored (matching zipfile.ZipInfo._decodeExtra)."""
+    extra = getattr(member, "extra", b"")
+    if not extra:
+        return []
+    orig_name = getattr(member, "orig_filename", member.filename)
+    encoding = "utf-8" if (getattr(member, "flag_bits", 0) & 0x800) else "cp437"
+    try:
+        orig_crc = zlib.crc32(orig_name.encode(encoding))
+    except UnicodeEncodeError:
+        orig_crc = None
+    names: list[str] = []
+    offset = 0
+    total = len(extra)
+    while offset + 4 <= total:
+        header_id, data_len = struct.unpack_from("<HH", extra, offset)
+        end = offset + 4 + data_len
+        if end > total:
+            raise ValueError(f"Corrupt ZIP extra field 0x{header_id:04x}")
+        if header_id == 0x7075:
+            payload = extra[offset + 4 : end]
+            if len(payload) < 5:
+                raise ValueError("Corrupt ZIP Unicode Path extra field (0x7075)")
+            version, name_crc = struct.unpack_from("<BL", payload, 0)
+            if version == 1 and orig_crc is not None and name_crc == orig_crc:
+                try:
+                    unicode_name = payload[5:].decode("utf-8")
+                except UnicodeDecodeError as err:
+                    raise ValueError(
+                        "Corrupt ZIP Unicode Path extra field (0x7075): invalid UTF-8"
+                    ) from err
+                names.append(unicode_name)
+        offset = end
+    return names
+
+
+def _safe_zip_members(
+    members: list[zipfile.ZipInfo],
+    *,
+    label: str = "archive",
+    allow_unicode_alias: bool = True,
+) -> None:
     seen: set[str] = set()
     for member in members:
+        # zipfile._sanitize_filename() rewrites os.sep ("\\") to "/" on Windows and
+        # truncates at NUL on all platforms during both ZipInfo.__init__ and
+        # ZipInfo._decodeExtra (0x7075). Validate raw central-directory, Unicode
+        # Path extra-field, and sanitized names, and deduplicate across all of them.
+        orig_name = getattr(member, "orig_filename", member.filename)
         name = member.filename
-        path = PurePosixPath(name)
-        if not name or path.is_absolute() or ".." in path.parts or "\\" in name:
-            raise ValueError(f"Unsafe {label} member: {name}")
-        canonical = str(path)
-        if canonical in seen:
-            raise ValueError(f"Duplicate {label} member: {name}")
-        seen.add(canonical)
+        extra_names = _unicode_path_extra_names(member)
+        candidates: list[str] = []
+        for candidate in (orig_name, *extra_names, name):
+            if candidate not in candidates:
+                candidates.append(candidate)
+        member_canonicals: list[str] = []
+        for candidate in candidates:
+            candidate_path = PurePosixPath(candidate)
+            canonical = str(candidate_path)
+            if (
+                not candidate
+                or candidate_path.is_absolute()
+                or bool(PureWindowsPath(candidate).drive)
+                or bool(PureWindowsPath(canonical).drive)
+                or ".." in candidate_path.parts
+                or "\\" in candidate
+                or "\x00" in candidate
+            ):
+                raise ValueError(f"Unsafe {label} member: {candidate}")
+            if canonical not in member_canonicals:
+                member_canonicals.append(canonical)
+        if len({candidate.endswith("/") for candidate in candidates}) > 1:
+            raise ValueError(f"Unsafe {label} member: {orig_name}")
+        if not allow_unicode_alias and len(member_canonicals) > 1:
+            raise ValueError(f"Unsafe {label} member: {orig_name}")
+        for canonical in member_canonicals:
+            if canonical in seen:
+                raise ValueError(f"Duplicate {label} member: {name}")
+        seen.update(member_canonicals)
         unix_type = (member.external_attr >> 16) & 0o170000
         if unix_type not in (0, 0o100000, 0o040000):
             raise ValueError(f"{label.capitalize()} contains a link or special file: {name}")
@@ -565,9 +638,16 @@ def inspect_bundle(
     members_info: dict[str, zipfile.ZipInfo] = {}
     with zipfile.ZipFile(bundle_path, "r") as zf:
         members = zf.infolist()
-        _safe_zip_members(members, label="bundle")
+        _safe_zip_members(members, label="bundle", allow_unicode_alias=False)
         for info in members:
-            if info.is_dir() or ((info.external_attr >> 16) & 0o170000) == 0o040000:
+            is_dir_name = info.is_dir()
+            unix_type = (info.external_attr >> 16) & 0o170000
+            if is_dir_name or unix_type == 0o040000:
+                if not is_dir_name or unix_type not in (0, 0o040000) or info.file_size != 0:
+                    raise ValueError(f"Unsafe bundle member: {info.filename}")
+                with zf.open(info, "r") as fh:
+                    if fh.read(1):
+                        raise ValueError(f"Unsafe bundle member: {info.filename}")
                 continue
             canonical = str(PurePosixPath(info.filename))
             members_data[canonical] = zf.read(info)
