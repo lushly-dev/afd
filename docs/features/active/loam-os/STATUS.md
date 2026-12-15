@@ -673,6 +673,18 @@ product bug.
 
 ## M1 measurements
 
+### 2026-12-15 · Botcore release tags in validation checkouts
+
+In progress on `t3/preserve-botcore-v-tags` ([#5284](https://github.com/lushly-dev/afd/issues/5284)).
+At pinned base `3e4e209f`, the original bundle lacked tags. In a fresh local checkout made by
+`GitMirror::prepare` and `checkout_commands`, the corrected bundle preserved `botcore-v0.25.0`
+as annotated object `4ecd28c4` pointing to `99718028`. Running `node scripts/check-skill-versions.mjs`
+passed there and rejected an edit to `agent-config` at unchanged version 2.1.0. The real Git test
+in [runs.rs](../../../../endpoints/loam-os/tests/it/runs.rs) checks the object boundary and
+reuse after source tags disappear. [Warm checkout](../../../../endpoints/loam-os/tests/it/warm_start.rs)
+uses the same fetch and replaces checkpoint tags. IT owns deployment after landing. Factory Manager owns
+verification on a fresh deployed machine.
+
 ### 2026-11-30: validate under none on a Linux machine
 
 Measured for [#3251](https://github.com/lushly-dev/afd/issues/3251), after
