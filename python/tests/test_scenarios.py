@@ -23,6 +23,7 @@ from afd.testing.scenarios import (
     ScenarioResult,
     Step,
     StepError,
+    StepReferenceError,
     StepResult,
     # Reporter
     TerminalReporter,
@@ -888,6 +889,70 @@ class TestStepReferences:
         outputs = [{"success": True, "data": {"id": 1}}]
         result = resolve_step_references({"ids": ["${{ steps[0].data.id }}"]}, outputs)
         assert result["ids"] == [1]
+
+    def test_resolve_hyphenated_and_dot_array_paths(self):
+        outputs = [
+            {
+                "success": True,
+                "data": {
+                    "line-items": [{"name": "Alpha"}, {"name": "Beta"}],
+                    "matrix": [["x", "y"]],
+                    "nullable": [None],
+                    "not-an-array": {"0": {"name": "Object Entry"}},
+                },
+            }
+        ]
+        result = resolve_step_references(
+            {
+                "bracket": "${{ steps[0].data.line-items[0].name }}",
+                "dot": "${{ steps[0].data.line-items.1.name }}",
+                "bare": "${{ steps[0].data.line-items.[0].name }}",
+                "nested": "${{ steps[0].data.matrix[0].[1] }}",
+                "length": "${{ steps[0].data.line-items.length }}",
+                "nullItem": "${{ steps[0].data.nullable[0] }}",
+                "dictNumericKey": "${{ steps[0].data.not-an-array.0.name }}",
+            },
+            outputs,
+        )
+        assert result == {
+            "bracket": "Alpha",
+            "dot": "Beta",
+            "bare": "Alpha",
+            "nested": "y",
+            "length": 2,
+            "nullItem": None,
+            "dictNumericKey": "Object Entry",
+        }
+
+    @pytest.mark.parametrize(
+        "ref",
+        [
+            "${{ steps[0].data.line-items[99].name }}",
+            "${{ steps[0].data.line-items.99.name }}",
+            "${{ steps[0].data.line-items.[99].name }}",
+            "${{ steps[0].data.line-items[-1].name }}",
+            "${{ steps[0].data.line-items.-1.name }}",
+            "${{ steps[0].data.line-items[foo].name }}",
+            "${{ steps[0].data.line-items[0].missing }}",
+            "${{ steps[0].data.missing-items[0].name }}",
+            "${{ steps[0].data.not-an-array[0].name }}",
+            "${{ steps[0].data.[0] }}",
+            "${{ steps[0].data.nullable[0].name }}",
+        ],
+    )
+    def test_unresolved_array_paths_raise(self, ref: str):
+        outputs = [
+            {
+                "success": True,
+                "data": {
+                    "line-items": [{"name": "Alpha"}],
+                    "nullable": [None],
+                    "not-an-array": {"0": {"name": "Object Entry"}},
+                },
+            }
+        ]
+        with pytest.raises(StepReferenceError):
+            resolve_step_references({"value": ref}, outputs)
 
 
 # ============================================================================

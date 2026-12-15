@@ -81,6 +81,24 @@ describe('Evaluator', () => {
 
 				expect(result.passed).toBe(true);
 			});
+
+			it('should treat inherited prototype properties as missing', () => {
+				const actual: CommandResult<unknown> = {
+					success: true,
+					data: { items: ['a'] },
+				};
+				const expected: Expectation = {
+					success: true,
+					data: {
+						toString: { notExists: true },
+						'items.push': { notExists: true },
+					},
+				};
+
+				const result = evaluateResult(actual, expected);
+
+				expect(result.passed).toBe(true);
+			});
 		});
 
 		describe('arrays holding objects', () => {

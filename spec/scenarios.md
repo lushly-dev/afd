@@ -45,9 +45,9 @@ keys with existing matchers (`equals`, `contains`, `matches`, `exists`, `notExis
    `containsAll` MUST reject non-arrays as `InvalidExpectationError`. On strings, `length`,
    `minLength`, and `maxLength` count **Unicode scalar values (code points)**, so `"🌱"` has
    length `1` in every language.
-4. **Unified path lookup.** Dotted data paths MUST resolve both bracket array indexes
-   (`items[0].name`, `line-items[0].name`) and numeric dot segments (`items.0.name`,
-   `line-items.0.name`) identically.
+4. **Unified path lookup.** Dotted data paths in both expectations and step references MUST resolve
+   bracket array indexes (`items[0].name`, `line-items[0].name`, `items.[0].name`), numeric dot
+   segments (`items.0.name`, `line-items.0.name`), and array `.length` identically.
 
 ## Step-level `actor` and `scope`
 
@@ -198,6 +198,9 @@ rules.
   isolation across steps, step references in `meta`, `expect`, `follow.expect`, and `follow.retry`,
   `expect.metadata` on success and failure, and `follow` recovery rules (`retry` and `thenRetry`
   repeat `meta`; recovery `call` and `fix-input` omit it);
+- `stepReferences`: multi-step scenario exercising hyphenated bracket array indexes, numeric dot
+  segments, bare bracket segments, nested array lookups, and array `.length` in step references
+  across `input` and `expect`;
 - `expectResultFields`: multi-step scenarios exercising `warnings`, `alternatives`, `sources`, and
   `error.details` across step `expect`, `follow.expect`, and `follow.retry` with step references;
 - `nullResultFieldRefs`: scenarios where whole-block references on `warnings`, `alternatives`,

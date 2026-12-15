@@ -21,9 +21,15 @@ const EXACT_REFERENCE = /^\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}$/;
 const EMBEDDED_REFERENCE = /\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}/g;
 
 /**
- * Get a value at a dot-notation path, with `name[index]` array access.
+ * Get a value at a dot-notation path, supporting bracket array indexes
+ * (`items[0].name`, `line-items[0].name`, `items.[0].name`), numeric dot
+ * segments (`items.0.name`, `line-items.0.name`), and array `.length`.
  */
 export function getValueAtPath(obj: unknown, path: string): unknown {
+	if (obj === null || obj === undefined) {
+		return undefined;
+	}
+
 	let current: unknown = obj;
 
 	for (const part of path.split('.')) {
@@ -31,14 +37,38 @@ export function getValueAtPath(obj: unknown, path: string): unknown {
 			return undefined;
 		}
 
-		const arrayMatch = part.match(/^(\w+)\[(\d+)\]$/);
-		if (arrayMatch?.[1] !== undefined && arrayMatch[2] !== undefined) {
-			const list = (current as Record<string, unknown>)[arrayMatch[1]];
+		if (Array.isArray(current)) {
+			if (part === 'length') {
+				current = current.length;
+				continue;
+			}
+			if (/^\d+$/.test(part)) {
+				current = current[Number.parseInt(part, 10)];
+				continue;
+			}
+			const bracketOnly = /^\[(\d+)\]$/.exec(part);
+			if (bracketOnly?.[1] !== undefined) {
+				current = current[Number.parseInt(bracketOnly[1], 10)];
+				continue;
+			}
+			return undefined;
+		}
+
+		const bracketMatch = /^([^[\]]*)\[(\d+)\]$/.exec(part);
+		if (bracketMatch?.[2] !== undefined) {
+			const prop = bracketMatch[1];
+			if (!prop || !Object.hasOwn(current, prop)) {
+				return undefined;
+			}
+			const list = (current as Record<string, unknown>)[prop];
 			if (!Array.isArray(list)) {
 				return undefined;
 			}
-			current = list[Number.parseInt(arrayMatch[2], 10)];
+			current = list[Number.parseInt(bracketMatch[2], 10)];
 		} else {
+			if (!Object.hasOwn(current, part)) {
+				return undefined;
+			}
 			current = (current as Record<string, unknown>)[part];
 		}
 	}

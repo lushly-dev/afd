@@ -25,7 +25,16 @@ describe('Step Reference Resolution', () => {
 		const stepResults: Array<CommandResult<unknown>> = [
 			{ success: true, data: { id: 'todo-1', title: 'First Todo' } },
 			{ success: true, data: { id: 'todo-2', title: 'Second Todo', count: 42 } },
-			{ success: true, data: { items: [{ name: 'Item A' }, { name: 'Item B' }] } },
+			{
+				success: true,
+				data: {
+					items: [{ name: 'Item A' }, { name: 'Item B' }],
+					'line-items': [{ name: 'Alpha' }, { name: 'Beta' }],
+					matrix: [['x', 'y']],
+					nullable: [null],
+					'not-an-array': { '0': { name: 'Object Entry' } },
+				},
+			},
 		];
 
 		describe('exact match references', () => {
@@ -118,9 +127,62 @@ describe('Step Reference Resolution', () => {
 				expect(result).toBe('Item B');
 			});
 
-			it('throws for an out-of-bounds index', () => {
-				const input = '${{ steps[2].data.items[99].name }}';
-				expect(() => resolveStepReferences(input, stepResults)).toThrow(StepReferenceError);
+			it('resolves hyphenated property bracket array access', () => {
+				expect(resolveStepReferences('${{ steps[2].data.line-items[0].name }}', stepResults)).toBe(
+					'Alpha'
+				);
+				expect(resolveStepReferences('${{ steps[2].data.line-items[1].name }}', stepResults)).toBe(
+					'Beta'
+				);
+				expect(
+					resolveStepReferences('First: ${{ steps[2].data.line-items[0].name }}', stepResults)
+				).toBe('First: Alpha');
+			});
+
+			it('resolves numeric dot segments and bare bracket segments', () => {
+				expect(resolveStepReferences('${{ steps[2].data.line-items.0.name }}', stepResults)).toBe(
+					'Alpha'
+				);
+				expect(resolveStepReferences('${{ steps[2].data.line-items.1.name }}', stepResults)).toBe(
+					'Beta'
+				);
+				expect(resolveStepReferences('${{ steps[2].data.line-items.[0].name }}', stepResults)).toBe(
+					'Alpha'
+				);
+				expect(resolveStepReferences('${{ steps[2].data.matrix[0].[1] }}', stepResults)).toBe('y');
+				expect(resolveStepReferences('${{ steps[2].data.matrix.0.1 }}', stepResults)).toBe('y');
+				expect(resolveStepReferences('${{ steps[2].data.line-items.length }}', stepResults)).toBe(
+					2
+				);
+			});
+
+			it('resolves null element directly but throws when traversing through null', () => {
+				expect(resolveStepReferences('${{ steps[2].data.nullable[0] }}', stepResults)).toBeNull();
+				expect(() =>
+					resolveStepReferences('${{ steps[2].data.nullable[0].name }}', stepResults)
+				).toThrow(StepReferenceError);
+			});
+
+			it('throws for unresolved array and object paths', () => {
+				const unresolved = [
+					'${{ steps[2].data.items[99].name }}',
+					'${{ steps[2].data.line-items[99].name }}',
+					'${{ steps[2].data.line-items.99.name }}',
+					'${{ steps[2].data.line-items.[99].name }}',
+					'${{ steps[2].data.line-items[-1].name }}',
+					'${{ steps[2].data.line-items.-1.name }}',
+					'${{ steps[2].data.line-items[foo].name }}',
+					'${{ steps[2].data.line-items[0].missing }}',
+					'${{ steps[2].data.missing-items[0].name }}',
+					'${{ steps[2].data.not-an-array[0].name }}',
+					'${{ steps[2].data.[0] }}',
+					'${{ steps[2].data.line-items.push }}',
+					'${{ steps[2].data.toString }}',
+					'${{ steps[2].data.constructor }}',
+				];
+				for (const ref of unresolved) {
+					expect(() => resolveStepReferences(ref, stepResults), ref).toThrow(StepReferenceError);
+				}
 			});
 		});
 
@@ -229,9 +291,35 @@ describe('Step Reference Resolution', () => {
 		});
 
 		it('handles array access on non-array returns undefined', () => {
-			const obj = { data: { items: 'not an array' } };
-			const result = getValueAtPath(obj, 'data.items[0]');
-			expect(result).toBeUndefined();
+			const obj = { data: { items: 'not an array', 'not-an-array': { '0': { name: 'nope' } } } };
+			expect(getValueAtPath(obj, 'data.items[0]')).toBeUndefined();
+			expect(getValueAtPath(obj, 'data.not-an-array[0].name')).toBeUndefined();
+			expect(getValueAtPath(obj, 'data.not-an-array.0.name')).toBe('nope');
+		});
+
+		it('resolves hyphenated bracket, numeric dot, and bare bracket array paths', () => {
+			const obj = {
+				'line-items': [{ name: 'alpha' }, { name: 'beta' }],
+				matrix: [['x', 'y']],
+			};
+			expect(getValueAtPath(obj, 'line-items[0].name')).toBe('alpha');
+			expect(getValueAtPath(obj, 'line-items.1.name')).toBe('beta');
+			expect(getValueAtPath(obj, 'line-items.[0].name')).toBe('alpha');
+			expect(getValueAtPath(obj, 'matrix[0].[1]')).toBe('y');
+			expect(getValueAtPath(obj, 'matrix.0.1')).toBe('y');
+			expect(getValueAtPath(obj, 'line-items.length')).toBe(2);
+			expect(getValueAtPath([{ name: 'root' }], '[0].name')).toBe('root');
+			expect(getValueAtPath([{ name: 'root' }], '0.name')).toBe('root');
+		});
+
+		it('returns undefined for prototype properties and invalid array segments', () => {
+			const obj = { 'line-items': [{ name: 'alpha' }] };
+			expect(getValueAtPath(obj, 'toString')).toBeUndefined();
+			expect(getValueAtPath(obj, 'constructor')).toBeUndefined();
+			expect(getValueAtPath(obj, 'line-items.push')).toBeUndefined();
+			expect(getValueAtPath(obj, 'line-items[-1].name')).toBeUndefined();
+			expect(getValueAtPath(obj, 'line-items[foo].name')).toBeUndefined();
+			expect(getValueAtPath(obj, '[0]')).toBeUndefined();
 		});
 	});
 });

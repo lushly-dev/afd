@@ -870,5 +870,8 @@
 			"id": "null-ref-error-details",
 			"yaml": "name: null-ref-error-details\ndescription: Whole-block error.details ref resolving to null must error\njob: null-ref-error-details\nsteps:\n  - command: seed\n    expect: { success: true }\n  - command: check\n    expect:\n      success: false\n      error:\n        code: E\n        details: \"${{ steps[0].data.unset }}\"\n"
 		}
-	]
+	],
+	"stepReferences": {
+		"yaml": "name: step-reference-array-paths\ndescription: Verify step references resolve hyphenated bracket array indexes, numeric dot segments, and bare bracket indexes identically across input and expect\njob: step-reference-array-paths\nsteps:\n  - command: seed-order\n    expect:\n      success: true\n  - command: echo-order\n    input:\n      first: \"${{ steps[0].data.line-items[0].name }}\"\n      second: \"${{ steps[0].data.line-items.1.name }}\"\n      bareBracket: \"${{ steps[0].data.line-items.[0].name }}\"\n      nested: \"${{ steps[0].data.matrix[0].[1] }}\"\n      count: \"${{ steps[0].data.line-items.length }}\"\n      summary: \"${{ steps[0].data.line-items[0].name }} / ${{ steps[0].data.line-items.1.name }}\"\n    expect:\n      success: true\n      data:\n        first: \"${{ steps[0].data.line-items[0].name }}\"\n        second: \"${{ steps[0].data.line-items.1.name }}\"\n        bareBracket: alpha\n        nested: y\n        count: 2\n        summary: \"alpha / beta\"\n"
+	}
 }

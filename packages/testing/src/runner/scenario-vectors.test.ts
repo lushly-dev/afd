@@ -451,4 +451,29 @@ describe('scenario step-level actor and scope vectors (spec/scenarios.json, #209
 			expect(result.stepResults[1]?.error?.type).toBe('parse_error');
 		});
 	}
+
+	it('resolves hyphenated bracket, numeric dot, and bare bracket array paths in step references', async () => {
+		const parsed = parseScenarioString(VECTORS.stepReferences.yaml);
+		expect(parsed.success).toBe(true);
+		if (!parsed.success) return;
+
+		const executor = createInProcessExecutor({
+			handler: async (command, input) => {
+				if (command === 'seed-order') {
+					return success({
+						'line-items': [{ name: 'alpha' }, { name: 'beta' }],
+						matrix: [['x', 'y']],
+					});
+				}
+				if (command === 'echo-order') {
+					return success(input ?? {});
+				}
+				return error('COMMAND_NOT_FOUND', `Unknown command ${command}`);
+			},
+		});
+
+		const result = await executor.execute(parsed.scenario);
+		expect(result.outcome).toBe('pass');
+		expect(result.passedSteps).toBe(parsed.scenario.steps.length);
+	});
 });

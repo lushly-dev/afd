@@ -14,6 +14,7 @@ import {
 } from '../types/matchers.js';
 import type { AssertionResult, StepError } from '../types/report.js';
 import type { AssertionMatcher, Expectation } from '../types/scenario.js';
+import { getValueAtPath } from './step-references.js';
 
 // ============================================================================
 // Evaluation Result Types
@@ -600,44 +601,6 @@ function describeAssertion(
  */
 function valueLength(value: string | unknown[]): number {
 	return typeof value === 'string' ? [...value].length : value.length;
-}
-
-/**
- * Get a value at a dot-notation path (supporting both `items[0].name` and `items.0.name`).
- */
-function getValueAtPath(obj: unknown, path: string): unknown {
-	if (obj === null || obj === undefined) {
-		return undefined;
-	}
-
-	const parts = path.split('.');
-	let current: unknown = obj;
-
-	for (const part of parts) {
-		if (current === null || current === undefined || typeof current !== 'object') {
-			return undefined;
-		}
-		const bracketMatch = /^([^[\]]*)\[(\d+)\]$/.exec(part);
-		if (bracketMatch) {
-			const [, prop, idxStr] = bracketMatch;
-			if (prop) {
-				current = (current as Record<string, unknown>)[prop];
-				if (current === null || current === undefined || typeof current !== 'object') {
-					return undefined;
-				}
-			}
-			if (!Array.isArray(current)) {
-				return undefined;
-			}
-			current = current[Number(idxStr)];
-		} else if (Array.isArray(current) && /^\d+$/.test(part)) {
-			current = current[Number(part)];
-		} else {
-			current = (current as Record<string, unknown>)[part];
-		}
-	}
-
-	return current;
 }
 
 /**
