@@ -70,8 +70,8 @@
 			},
 			"expected": {
 				"files": 4,
-				"claimed": 2,
-				"runners": 2,
+				"claimed": 3,
+				"runners": 3,
 				"exempted": 0,
 				"languages": {
 					"JavaScript": 0,
@@ -80,8 +80,7 @@
 					"Rust": 0
 				},
 				"issues": [
-					"a/scripts/test_tool.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
-					"d/t/test_d.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+					"a/scripts/test_tool.py (Python): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
 				]
 			}
 		},

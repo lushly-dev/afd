@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "b25d47df4152fd786397a453af412fba3754615e8fa11e46d66a05bfdb255091",
+  "current_import_sha256": "bb364f17a78980ad90d71456c3778594565e3e71ec57057b03c6fcbf17f89475",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Split check-test-discovery.mjs's per-runner analyzers into discovery-js.mjs and discovery-native.mjs, pinned by per-runner output fixtures, with no change in what it reports (lushly-dev/afd#4911)"
+  "import_reason": "Split check-test-discovery.mjs's per-runner analyzers into discovery-js.mjs and discovery-native.mjs, pinned by per-runner output fixtures, with no change in what it reports (lushly-dev/afd#4911); Read pytest [tool:pytest] settings from setup.cfg in config precedence order and activate setup.cfg in no-CI discovery only when [tool:pytest] is configured (lushly-dev/afd#5252); Review fixes (#5252): split INI lists on whitespace only, treat empty pytest.ini as winning, restrict [tool:pytest] to setup.cfg and [pytest] to .ini, and require a closing bracket for INI section terminators"
 }

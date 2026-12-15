@@ -73,6 +73,7 @@ import {
 	claimCtest,
 	claimPytest,
 	indexCargo,
+	PYTEST_CONFIG_FILES,
 	parseCargoCommand,
 	parseCtestCommand,
 	parsePytestCommand,
@@ -639,10 +640,14 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 				recordConfigRunner(activePlaywright, 'playwright', dir, base);
 			} else if (/^jest(\.[\w-]+)?\.config\.[cm]?[jt]s$|^jest\.config\.json$/.test(base)) {
 				recordConfigRunner(activeJest, 'jest', dir, base);
-			} else if (['pyproject.toml', 'pytest.ini', 'tox.ini'].includes(base)) {
+			} else if (PYTEST_CONFIG_FILES.includes(base)) {
 				const parsed = parsePytestConfig(readText(root, file) ?? '', base);
-				const hasPyUnder = testFilesByLang.Python.some((f) => under(f, dir));
-				if (parsed.configured || hasPyUnder) {
+				// Unrelated setup.cfg files (e.g. [flake8], [metadata]) activate pytest only when
+				// they carry [tool:pytest]; otherwise a root or sibling setup.cfg would claim tests.
+				if (
+					parsed.configured ||
+					(base !== 'setup.cfg' && testFilesByLang.Python.some((f) => under(f, dir)))
+				) {
 					const key = `${dir}|||`;
 					if (!activePytest.has(key))
 						activePytest.set(key, { cwd: dir, paths: [], ignores: [], ignoreGlobs: [] });
