@@ -1021,3 +1021,120 @@ def test_unfiltered_by_check_warns_about_unfinished_local_verify_runs(
     unfiltered = ok(report_cmd(days=7, by="check", workflow="beds.yml"))
     assert unfiltered["coverage"]["verify_runs"] == 1
     assert any("local verify runs have no end line" in w for w in unfiltered["warnings"])
+
+
+def test_lefthook_232_ci_log_keeps_the_failed_command() -> None:
+    # #5265, Actions job 152285186642. Only trailing padding removed.
+    log = """2026-12-15T05:29:25.8140822Z ✗ 1 failed · 31 passed · 925.56s
+2026-12-15T05:29:25.8149692Z   ✓ api-report        · 11.02s
+2026-12-15T05:29:25.8150444Z   ✓ boundaries        · 19.04s
+2026-12-15T05:29:25.8151091Z   ✓ build             · 38.62s
+2026-12-15T05:29:25.8151576Z   ✓ capabilities      · 62ms
+2026-12-15T05:29:25.8151977Z   ✓ ci-sync           · 283ms
+2026-12-15T05:29:25.8154095Z   ✓ clone-spread      · 408ms
+2026-12-15T05:29:25.8154649Z   ✓ doc-lines         · 99ms
+2026-12-15T05:29:25.8155172Z   ✓ doc-links         · 346ms
+2026-12-15T05:29:25.8155677Z   ✓ doc-scenarios     · 569ms
+2026-12-15T05:29:25.8156185Z   ✓ error-codes       · 41ms
+2026-12-15T05:29:25.8156671Z   ✓ file-size         · 292ms
+2026-12-15T05:29:25.8157200Z   ✓ gate-decisions    · 503ms
+2026-12-15T05:29:25.8157691Z   ✓ lint              · 7.78s
+2026-12-15T05:29:25.8158205Z   ✓ manifest-breaks   · 143ms
+2026-12-15T05:29:25.8158712Z   ✓ maturity          · 81ms
+2026-12-15T05:29:25.8159230Z   ✓ orphan-files      · 119ms
+2026-12-15T05:29:25.8159841Z   ✓ portability       · 1.38s
+2026-12-15T05:29:25.8160384Z   ✓ process           · 453ms
+2026-12-15T05:29:25.8160916Z   ✓ release-tracks    · 178ms
+2026-12-15T05:29:25.8161450Z   ✓ site              · 44ms
+2026-12-15T05:29:25.8162194Z   ✓ skills            · 107ms
+2026-12-15T05:29:25.8162779Z   ✓ spec-registry     · 63ms
+2026-12-15T05:29:25.8163330Z   ✓ tailnet-literals  · 2.38s
+2026-12-15T05:29:25.8163843Z   ✓ test              · 602.67s
+2026-12-15T05:29:25.8164394Z   ✓ test-configs      · 98ms
+2026-12-15T05:29:25.8164734Z   ✓ test-discovery    · 2.54s
+2026-12-15T05:29:25.8165070Z   ✓ test-quarantine   · 1.84s
+2026-12-15T05:29:25.8165396Z   ✓ typecheck         · 47.16s
+2026-12-15T05:29:25.8166113Z   ✓ vector-drift      · 838ms
+2026-12-15T05:29:25.8166463Z   ✓ versions          · 95ms
+2026-12-15T05:29:25.8166782Z   ✓ violet-prefix     · 312ms
+2026-12-15T05:29:25.8167106Z   ✗ tooling-tests     · 185.99s
+"""
+    (read,) = summary.read_steps(log, [("api-report", "capabilities", "tooling-tests")])
+    assert read == summary.Read(
+        "read",
+        [
+            ["api-report", "passed", 11.02],
+            ["capabilities", "passed", 0.06],
+            ["tooling-tests", "failed", 185.99],
+        ],
+        29,
+    )
+
+
+def test_compact_diagnostics_and_named_skips_keep_step_alignment() -> None:
+    log = "\n".join(
+        f"{STAMP} {line}"
+        for line in [
+            "\x1b[32m○ 2 skipped · <1ms\x1b[0m",
+            "  ○ lint · condition",
+            "  ○ build",
+            "✗ 2 failed · 1 passed · 1 skipped · 8ms",
+            "  ✗ build  · 15ms · line one",
+            "      ✓ 1 passed · 2ms",
+            "        ✓ test · 2ms",
+            "  ✗ test · ends with ·",
+            "  ✓ lint · <1ms",
+        ]
+    )
+    assert summary.read_steps(log, [("lint", "build"), ("lint", "test", "build")]) == [
+        summary.Read("read", []),
+        summary.Read(
+            "read", [["build", "failed", 0.02], ["test", "failed", None], ["lint", "passed", 0]]
+        ),
+    ]
+
+
+def test_legacy_plain_marks_and_unique_failure_text() -> None:
+    log = "summary: (done in 1.00 seconds)\n✓ lint (0.50 seconds)\n✗ build: fix: error"
+    assert summary.read_steps(log, [("lint", "build")]) == [
+        summary.Read("read", [["lint", "passed", 0.5], ["build", "failed", None]])
+    ]
+    for names in [("build", "build: fix"), ("lint", "build", "build: fix")]:
+        assert summary.read_steps(log, [names]) == [summary.Read("mismatch", [])]
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "○ 2 skipped · <1ms\n  ○ lint",
+        "○ 1 skipped · <1ms\n  ○ lint\n  ○ lint",
+        "✗ 1 failed · 1 passed · 8ms\n  ✓ lint · 5ms\n  ✗ test ·",
+        "✓ 1 passed · 8ms\n  ✓ lint · 5ms · extra",
+        "○ 1 skipped · <1ms\n  ○ foreign",
+        "✓ 2 passed · 8ms\n  ✓ lint · 8ms",
+        "✗ 1 failed · 1 passed · 8ms\n  ✓ lint · 8ms",
+        "✓ 1 passed · 8ms\n  ✓ lint · 8ms\n  ✗",
+        "✓ 1 passed · 8ms\n  ✓ lint · 8ms\n  ○ · reason",
+        "✓ 1 passed · 8ms\n  ✓ lint · bad",
+        "✓ 1 passed · 8ms\n  ✓ lint · 999999.999s",
+        "✓ 1 passed · 1 skipped · 8ms\n  ✓ lint · 8ms\n  ○ lint",
+        "✓ 1 passed · 8ms\n  ✓ lint · 8ms\n○ 1 skipped · <1ms",
+        "summary: (done in 1 seconds)\n✓ lint (1 seconds)\n✗ lint: failure",
+        f"✓ 1 passed · 8ms\n  ✓ lint · {'9' * 308}s",
+        f"summary: (done in 1 seconds)\n✔ lint ({'9' * 308} seconds)",
+    ],
+)
+def test_ambiguous_hook_output_never_records_a_pass(log: str) -> None:
+    assert summary.read_steps(log, [("lint",)]) == [summary.Read("mismatch", [])]
+
+
+@pytest.mark.parametrize(
+    ("header", "row"),
+    [
+        ("✓ 1 passed · 8ms", "  ✓ lint · 8ms"),
+        ("summary: (done in 1 seconds)", "  ✔ lint (1 seconds)"),
+    ],
+)
+def test_indented_headers_are_command_output(header: str, row: str) -> None:
+    log = f"{STAMP}   {header}\n{STAMP} {row}"
+    assert summary.read_steps(log, [("lint",)]) == [summary.Read("no-summary", [])]

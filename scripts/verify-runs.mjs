@@ -426,7 +426,8 @@ function parseSummaries(output) {
 /**
  * Each closing summary Lefthook wrote in `output` (2.2 `summary: (done in ...)` or 2.3 compact
  * summary): `[command, 'passed' | 'failed', seconds | null]` lines. Botcore's CI log collector
- * (`summary.py`) reads the same 2.2 shape; its 2.3 compact support is tracked as a follow-up.
+ * (`summary.py`) strips GitHub Actions timestamps, reads both formats and rejects durations
+ * that exceed the Botcore record limit.
  */
 export function summaries(output) {
 	return parseSummaries(output)
