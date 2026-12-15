@@ -22,15 +22,11 @@ import {
 	type ServerAccountExportSliceV1,
 	type ServerKernel,
 } from '@lushly-dev/loam-identity';
-import {
-	isServerCommandCall,
-	type ProjectV1,
-	SERVER_NOTIFICATION_ID,
-	type ServerCallAnswerV1,
-} from '@lushly-dev/loam-kernel';
+import type { ProjectV1, ServerCallAnswerV1 } from '@lushly-dev/loam-kernel';
 import { collectPersonExport, purgePersonStore } from '@lushly-dev/loam-kernel/account-data';
 import { decideAccess, type MembershipV1 } from '@lushly-dev/loam-kernel/mounted';
 import { settleRemovedMember } from '@lushly-dev/loam-kernel/team-server';
+import { isServerCommandCall, SERVER_NOTIFICATION_ID } from '@lushly-dev/loam-kernel/trust-records';
 import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { readBody, single, tooLarge } from './body.js';
 import { INERT_POLICY } from './headers.js';

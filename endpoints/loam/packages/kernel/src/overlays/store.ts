@@ -25,12 +25,9 @@ import type {
 	ToastInputV1,
 } from '@lushly-dev/loam-sdk';
 
-import { SHELL_OWNER } from './owner.js';
+import { SHELL_OWNER, TOAST_CAP } from './owner.js';
 
-export { SHELL_OWNER };
-
-/** Most toasts on screen; a further one dismisses the oldest. */
-export const TOAST_CAP = 5;
+export { SHELL_OWNER, TOAST_CAP };
 
 /** How many closed overlays still answer `waitOverlay`, so one that closes first is not lost. */
 const CLOSED_KEPT = 64;

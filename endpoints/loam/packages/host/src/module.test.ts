@@ -14,7 +14,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedTestPeople, TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
-import { AUTOMATION_SERVER_COMMANDS, TEAM_SERVER_COMMANDS } from '@lushly-dev/loam-kernel';
+import {
+	AUTOMATION_SERVER_COMMANDS,
+	TEAM_SERVER_COMMANDS,
+} from '@lushly-dev/loam-kernel/trust-records';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { restrictAcls } from './acl.js';
 import { runBootstrap, withBootstrapProvider } from './bootstrap.js';
