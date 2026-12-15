@@ -10,8 +10,12 @@
 
 mod checks;
 mod erase;
+/// Engine-independent stored formats for memory bodies, versions, and idempotency receipts.
+pub mod format;
 mod instant;
 mod query;
+/// Memory recall BM25 ranking and tie-breaking order (phase 5 section 9.2, D125).
+pub mod rank;
 mod store_trait;
 /// The memory tokenizer: FTS5's `porter unicode61 remove_diacritics 2`, ported (section 9.2).
 pub mod tokenizer;
@@ -26,6 +30,7 @@ use crate::admin::KeyEpochStatus;
 use crate::canonical::ContentHash;
 use crate::document::Rev;
 use crate::envelope::{Actor, Authority, Envelope, Origin, Sensitivity};
+use crate::error::StoreError;
 
 pub use checks::{
     capture_key_under, capture_session_prefix, check_label, check_limit, check_memory_id,
@@ -157,6 +162,9 @@ pub enum InvalidationReason {
 }
 
 impl InvalidationReason {
+    /// Every invalidation reason.
+    pub const ALL: [Self; 4] = [Self::Wrong, Self::Outdated, Self::Duplicate, Self::Other];
+
     /// The wire spelling.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -166,6 +174,12 @@ impl InvalidationReason {
             Self::Duplicate => "duplicate",
             Self::Other => "other",
         }
+    }
+
+    /// The invalidation reason spelled `text`, or `None`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == text)
     }
 }
 
@@ -337,6 +351,23 @@ pub struct Renew {
     pub max_ttl_ms: Millis,
 }
 
+impl Renew {
+    /// Compute the renewed expiry: the later of `current_expires` and
+    /// `min(at + ttl_ms, first_recorded_at + max_ttl_ms)` (section 8.2).
+    #[must_use]
+    pub fn extended_expiry(
+        self,
+        current_expires: Millis,
+        first_recorded_at: Millis,
+        at: Millis,
+    ) -> Millis {
+        let until = at
+            .saturating_add(self.ttl_ms)
+            .min(first_recorded_at.saturating_add(self.max_ttl_ms));
+        current_expires.max(until)
+    }
+}
+
 /// One record to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryWrite {
@@ -396,6 +427,60 @@ impl Quota {
             bytes_per_hour: u64::MAX,
             stored_records: u64::MAX,
             stored_bytes: u64::MAX,
+        }
+    }
+
+    /// Check storage caps (`stored_records`, then `stored_bytes`) and hourly rate caps
+    /// (`writes_per_hour`, then `bytes_per_hour`) against `usage` (section 8.11).
+    ///
+    /// `oldest_prior` is invoked only when a rate cap is exceeded, so a backend that queries the
+    /// oldest prior write inside the 1-hour window avoids that query on normal writes.
+    ///
+    /// # Errors
+    /// [`StoreError::QuotaExceeded`] (converted into `E`) with `retry_after_ms: None` for storage
+    /// limits and `Some(ms)` (at least `1`) for rate limits, or any error returned by
+    /// `oldest_prior`.
+    pub fn check<E>(
+        &self,
+        usage: &MemoryUsage,
+        at: Millis,
+        oldest_prior: impl FnOnce() -> Result<Option<Millis>, E>,
+    ) -> Result<(), E>
+    where
+        E: From<StoreError>,
+    {
+        if usage.stored_records > self.stored_records {
+            return Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::StoredRecords,
+                retry_after_ms: None,
+            }
+            .into());
+        }
+        if usage.stored_bytes > self.stored_bytes {
+            return Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::StoredBytes,
+                retry_after_ms: None,
+            }
+            .into());
+        }
+        if usage.writes <= self.writes_per_hour && usage.bytes <= self.bytes_per_hour {
+            return Ok(());
+        }
+        let oldest = oldest_prior()?;
+        let retry = oldest.map_or(1, |o| o.saturating_add(HOUR_MS).saturating_sub(at).max(1));
+        let retry = Some(u64::try_from(retry).unwrap_or(1));
+        if usage.writes > self.writes_per_hour {
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::WritesPerHour,
+                retry_after_ms: retry,
+            }
+            .into())
+        } else {
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::BytesPerHour,
+                retry_after_ms: retry,
+            }
+            .into())
         }
     }
 }
@@ -1049,6 +1134,37 @@ pub enum MemoryChangeKind {
     Purged,
 }
 
+impl MemoryChangeKind {
+    /// Every change kind.
+    pub const ALL: [Self; 6] = [
+        Self::Created,
+        Self::Observed,
+        Self::Invalidated,
+        Self::Confirmed,
+        Self::Erased,
+        Self::Purged,
+    ];
+
+    /// The wire spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Observed => "observed",
+            Self::Invalidated => "invalidated",
+            Self::Confirmed => "confirmed",
+            Self::Erased => "erased",
+            Self::Purged => "purged",
+        }
+    }
+
+    /// The change kind spelled `text`, or `None`.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == text)
+    }
+}
+
 /// One memory revision. No text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryChange {
@@ -1115,5 +1231,124 @@ impl MemoryCounts {
             .values()
             .map(|c| c.live + c.flagged + c.not_yet_valid + c.invalidated + c.expired)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_wire_enums_round_trip_and_reject_unknown() {
+        for r in InvalidationReason::ALL {
+            assert_eq!(InvalidationReason::parse(r.as_str()), Some(r));
+        }
+        assert_eq!(InvalidationReason::parse("unknown"), None);
+
+        for k in MemoryChangeKind::ALL {
+            assert_eq!(MemoryChangeKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(MemoryChangeKind::parse("unknown"), None);
+
+        for s in Sensitivity::ALL {
+            assert_eq!(Sensitivity::parse(s.as_str()), Some(s));
+            assert_eq!(
+                serde_json::to_value(s).unwrap(),
+                serde_json::Value::String(s.as_str().to_owned())
+            );
+        }
+        assert_eq!(Sensitivity::parse("unknown"), None);
+    }
+
+    #[test]
+    fn renew_caps_at_max_ttl_and_never_shortens_expiry() {
+        let renew = Renew {
+            ttl_ms: 30 * DAY_MS,
+            max_ttl_ms: 20 * DAY_MS,
+        };
+        // Capped by first_recorded_at + max_ttl_ms.
+        assert_eq!(
+            renew.extended_expiry(10 * DAY_MS, 0, 5 * DAY_MS),
+            20 * DAY_MS
+        );
+        // Never shortens an expiry already past the cap.
+        assert_eq!(
+            renew.extended_expiry(25 * DAY_MS, 0, 5 * DAY_MS),
+            25 * DAY_MS
+        );
+    }
+
+    #[test]
+    fn quota_checks_storage_then_rate_and_retry_floor() {
+        let quota = Quota {
+            writes_per_hour: 2,
+            bytes_per_hour: 100,
+            stored_records: 5,
+            stored_bytes: 500,
+        };
+        let ok = MemoryUsage {
+            stored_records: 5,
+            stored_bytes: 500,
+            writes: 2,
+            bytes: 100,
+        };
+        // Under limits: oldest_prior closure must not be called.
+        assert_eq!(
+            quota.check::<StoreError>(&ok, 10_000, || panic!("should not query oldest")),
+            Ok(())
+        );
+
+        // Storage checked in order: stored_records before stored_bytes, without querying oldest.
+        let over_both_storage = MemoryUsage {
+            stored_records: 6,
+            stored_bytes: 600,
+            ..ok
+        };
+        assert_eq!(
+            quota.check::<StoreError>(&over_both_storage, 10_000, || {
+                panic!("should not query oldest")
+            }),
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::StoredRecords,
+                retry_after_ms: None,
+            })
+        );
+        let over_bytes = MemoryUsage {
+            stored_bytes: 501,
+            ..ok
+        };
+        assert_eq!(
+            quota.check::<StoreError>(&over_bytes, 10_000, || panic!("should not query oldest")),
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::StoredBytes,
+                retry_after_ms: None,
+            })
+        );
+
+        // Rate checked in order: writes_per_hour before bytes_per_hour, retry floored at 1 ms.
+        let over_writes = MemoryUsage { writes: 3, ..ok };
+        assert_eq!(
+            quota.check::<StoreError>(&over_writes, 20_000, || Ok(Some(10_000))),
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::WritesPerHour,
+                retry_after_ms: Some(u64::try_from(HOUR_MS - 10_000).unwrap()),
+            })
+        );
+        // Missing or expired oldest_prior floors retry_after_ms at 1.
+        let over_rate_bytes = MemoryUsage { bytes: 101, ..ok };
+        assert_eq!(
+            quota.check::<StoreError>(&over_rate_bytes, 20_000, || Ok(None)),
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::BytesPerHour,
+                retry_after_ms: Some(1),
+            })
+        );
+        assert_eq!(
+            quota.check::<StoreError>(&over_rate_bytes, 20_000 + HOUR_MS, || Ok(Some(10_000))),
+            Err(StoreError::QuotaExceeded {
+                limit: QuotaLimit::BytesPerHour,
+                retry_after_ms: Some(1),
+            })
+        );
     }
 }

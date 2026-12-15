@@ -67,6 +67,7 @@ mod lane_regressions;
 mod limits_async_commit;
 mod limits_window;
 mod memory_lookup;
+mod memory_ranking_formats;
 mod migrate;
 mod move_core_guards;
 mod move_pass18;

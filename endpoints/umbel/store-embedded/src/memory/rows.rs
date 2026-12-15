@@ -2,13 +2,16 @@
 //! [`super::seal`], and the version and change rows every writer inserts.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde_json::{Value, json};
+use serde_json::json;
+use umbel_store::memory::format::{
+    StoredBody, decode_body_plain, merge_version_envelope, split_version_envelope,
+};
 use umbel_store::memory::{
     Invalidation, InvalidationReason, MemoryChangeKind, MemoryMeta, MemoryScope, Observations,
 };
 use umbel_store::{
-    AccessSet, Actor, Authority, ContentHash, Envelope, MemoryClass, MemoryFlag, MemoryRecord,
-    Millis, Rev, Sensitivity, StoreError,
+    AccessSet, Actor, Authority, Envelope, MemoryClass, MemoryFlag, MemoryRecord, Millis, Rev,
+    Sensitivity, StoreError,
 };
 
 use super::seal::{Part, RecordKey, Seal};
@@ -48,64 +51,24 @@ fn parse_flags(text: &str) -> Result<Vec<MemoryFlag>, Fail> {
     let names: Vec<String> = json_text(text, "flag list")?;
     names
         .iter()
-        .map(|name| match name.as_str() {
-            "hidden-text" => Ok(MemoryFlag::HiddenText),
-            "instruction-like" => Ok(MemoryFlag::InstructionLike),
-            _ => Err(corrupt("flag")),
-        })
+        .map(|name| MemoryFlag::parse(name).ok_or_else(|| corrupt("flag")))
         .collect()
 }
 
-pub(crate) fn sensitivity_text(sensitivity: Sensitivity) -> Result<String, Fail> {
-    match serde_json::to_value(sensitivity) {
-        Ok(Value::String(text)) => Ok(text),
-        _ => Err(corrupt("sensitivity")),
-    }
-}
-
 fn parse_sensitivity(text: &str) -> Result<Sensitivity, Fail> {
-    serde_json::from_value(Value::String(text.to_owned())).map_err(|_| corrupt("sensitivity"))
+    Sensitivity::parse(text).ok_or_else(|| corrupt("sensitivity"))
 }
 
 fn parse_authority(text: &str) -> Result<Authority, Fail> {
     Authority::parse(text).ok_or_else(|| corrupt("authority"))
 }
 
-pub(crate) fn reason_text(reason: InvalidationReason) -> &'static str {
-    reason.as_str()
-}
-
 fn parse_reason(text: &str) -> Result<InvalidationReason, Fail> {
-    match text {
-        "wrong" => Ok(InvalidationReason::Wrong),
-        "outdated" => Ok(InvalidationReason::Outdated),
-        "duplicate" => Ok(InvalidationReason::Duplicate),
-        "other" => Ok(InvalidationReason::Other),
-        _ => Err(corrupt("invalidation reason")),
-    }
-}
-
-pub(crate) fn change_kind_text(kind: MemoryChangeKind) -> &'static str {
-    match kind {
-        MemoryChangeKind::Created => "created",
-        MemoryChangeKind::Observed => "observed",
-        MemoryChangeKind::Invalidated => "invalidated",
-        MemoryChangeKind::Confirmed => "confirmed",
-        MemoryChangeKind::Erased => "erased",
-        MemoryChangeKind::Purged => "purged",
-    }
+    InvalidationReason::parse(text).ok_or_else(|| corrupt("invalidation reason"))
 }
 
 pub(crate) fn parse_change_kind(text: &str) -> Result<MemoryChangeKind, Fail> {
-    Ok(match text {
-        "created" => MemoryChangeKind::Created,
-        "observed" => MemoryChangeKind::Observed,
-        "invalidated" => MemoryChangeKind::Invalidated,
-        "confirmed" => MemoryChangeKind::Confirmed,
-        "erased" => MemoryChangeKind::Erased,
-        "purged" => MemoryChangeKind::Purged,
-        _ => return Err(corrupt("change kind")),
-    })
+    MemoryChangeKind::parse(text).ok_or_else(|| corrupt("change kind"))
 }
 
 /// The access set as stored in `records.access`: its sorted tokens as a JSON array, so equal sets
@@ -162,28 +125,9 @@ impl RecordRow {
     }
 
     /// Open the body under the record's key.
-    pub(crate) fn body(&self, space: &str, key: &RecordKey) -> Result<Body, Fail> {
+    pub(crate) fn body(&self, space: &str, key: &RecordKey) -> Result<StoredBody, Fail> {
         let plain = self.seal(space, Part::Body).open(key, &self.sealed)?;
-        let invalid = || -> Fail {
-            StoreError::SealInvalid {
-                id: self.id.clone(),
-            }
-            .into()
-        };
-        let value: Value = serde_json::from_slice(&plain).map_err(|_| invalid())?;
-        let text = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(invalid);
-        let tags = value["tags"]
-            .as_array()
-            .ok_or_else(invalid)?
-            .iter()
-            .map(|t| t.as_str().map(str::to_owned).ok_or_else(invalid))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Body {
-            subject: text("subject")?,
-            text: text("text")?,
-            tags,
-            content_hash: ContentHash::parse(&text("contentHash")?).map_err(|_| invalid())?,
-        })
+        Ok(decode_body_plain(&self.id, &plain)?)
     }
 
     /// Open a version row of this record under the record's key.
@@ -193,32 +137,15 @@ impl RecordRow {
         key: &RecordKey,
         row: VersionRow,
     ) -> Result<FullVersion, Fail> {
-        let sealed = match &row.sealed {
-            Some(blob) => {
-                let plain = self
-                    .seal(space, Part::Version(row.number))
-                    .open(key, blob)?;
-                Some(
-                    serde_json::from_slice::<Value>(&plain).map_err(|_| -> Fail {
-                        StoreError::SealInvalid {
-                            id: self.id.clone(),
-                        }
-                        .into()
-                    })?,
-                )
-            }
+        let sealed_plain = match &row.sealed {
+            Some(blob) => Some(
+                self.seal(space, Part::Version(row.number))
+                    .open(key, blob)?,
+            ),
             None => None,
         };
-        let mut envelope: Envelope = json_text(&row.envelope, "envelope")?;
-        let mut note = None;
-        if let Some(sealed) = sealed {
-            envelope.sources = sealed_field(&sealed, "sources")?;
-            envelope.derived_from = sealed_field(&sealed, "derivedFrom")?;
-            envelope.constraints = sealed_field(&sealed, "constraints")?;
-            envelope.generated = sealed_field(&sealed, "generated")?;
-            envelope.content_hash = sealed_field(&sealed, "contentHash")?;
-            note = sealed_field(&sealed, "note")?;
-        }
+        let clear: Envelope = json_text(&row.envelope, "envelope")?;
+        let (envelope, note) = merge_version_envelope(&self.id, &clear, sealed_plain.as_deref())?;
         let invalidation = match (row.inv_at, row.inv_by, row.inv_reason) {
             (Some(at), Some(by), Some(reason)) => Some(Invalidation {
                 at,
@@ -344,31 +271,6 @@ impl RecordRow {
     }
 }
 
-fn sealed_field<T: serde::de::DeserializeOwned>(sealed: &Value, key: &str) -> Result<T, Fail> {
-    serde_json::from_value(sealed.get(key).cloned().unwrap_or(Value::Null))
-        .map_err(|_| corrupt("sealed envelope field"))
-}
-
-/// The opened body.
-pub(crate) struct Body {
-    pub(crate) subject: String,
-    pub(crate) text: String,
-    pub(crate) tags: Vec<String>,
-    pub(crate) content_hash: ContentHash,
-}
-
-/// The body as sealed: subject, text, tags and content hash.
-pub(crate) fn body_plain(
-    subject: &str,
-    text: &str,
-    tags: &[String],
-    hash: &ContentHash,
-) -> Vec<u8> {
-    json!({"subject": subject, "text": text, "tags": tags, "contentHash": hash.as_str()})
-        .to_string()
-        .into_bytes()
-}
-
 /// One `versions` row, its sealed part still closed.
 pub(crate) struct VersionRow {
     pub(crate) number: u32,
@@ -436,30 +338,21 @@ pub(crate) fn insert_version(
     key: &RecordKey,
     v: &FullVersion,
 ) -> Result<(), Fail> {
-    let mut clear = v.envelope.clone();
-    let sealed_fields = json!({
-        "sources": clear.sources.take(),
-        "derivedFrom": clear.derived_from.take(),
-        "constraints": clear.constraints.take(),
-        "generated": clear.generated.take(),
-        "contentHash": clear.content_hash.take(),
-        "note": v.invalidation.as_ref().and_then(|i| i.note.clone()),
-    });
-    let all_null = sealed_fields
-        .as_object()
-        .is_some_and(|o| o.values().all(Value::is_null));
-    let sealed = if all_null {
-        None
-    } else {
-        Some(
+    let (clear, sealed_plain) = split_version_envelope(
+        &v.envelope,
+        v.invalidation.as_ref().and_then(|i| i.note.as_deref()),
+    );
+    let sealed = match sealed_plain {
+        None => None,
+        Some(plain) => Some(
             Seal {
                 space,
                 id,
                 owner,
                 part: Part::Version(v.number),
             }
-            .seal(key, sealed_fields.to_string().as_bytes())?,
-        )
+            .seal(key, &plain)?,
+        ),
     };
     let envelope = serde_json::to_string(&clear).map_err(|_| corrupt("envelope"))?;
     let authority = v.authority()?;
@@ -477,7 +370,7 @@ pub(crate) fn insert_version(
             authority.as_str(),
             v.invalidation.as_ref().map(|i| i.at),
             v.invalidation.as_ref().map(|i| i.by.clone()),
-            v.invalidation.as_ref().map(|i| reason_text(i.reason)),
+            v.invalidation.as_ref().map(|i| i.reason.as_str()),
             v.superseded_by,
             envelope,
             sealed,
@@ -533,7 +426,7 @@ pub(crate) fn insert_change(conn: &Connection, change: &ChangeRow<'_>) -> Result
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             rev_i,
-            change_kind_text(change.kind),
+            change.kind.as_str(),
             change.id,
             change.record_version,
             change.trace_id,

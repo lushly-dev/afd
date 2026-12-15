@@ -6,13 +6,15 @@ use std::collections::BTreeSet;
 
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio_postgres::Row;
-use umbel_store::memory::{Invalidation, InvalidationReason, MemoryChangeKind, tokenizer::tokens};
+use umbel_store::memory::format::merge_version_envelope;
+use umbel_store::memory::rank::Columns;
+use umbel_store::memory::{Invalidation, InvalidationReason, MemoryChangeKind};
 use umbel_store::{
-    Actor, Authority, ContentHash, Envelope, MemoryClass, MemoryFlag, Millis, Rev, Sensitivity,
-    StoreError, canonical_json,
+    Actor, Authority, Envelope, MemoryClass, MemoryFlag, Millis, Rev, Sensitivity, StoreError,
+    canonical_json,
 };
 use zeroize::Zeroizing;
 
@@ -132,13 +134,9 @@ pub(crate) struct MemoryVersionExtra {
 }
 
 /// Opened D82 body payload (`memory_records.sealed_record`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OpenedMemoryBody {
-    pub(crate) subject: String,
-    pub(crate) text: String,
-    pub(crate) tags: Vec<String>,
-    pub(crate) content_hash: ContentHash,
-}
+pub(crate) use umbel_store::memory::format::{
+    StoredBody as OpenedMemoryBody, decode_body_plain as parse_body_plain, split_version_envelope,
+};
 
 /// Full opened version of a memory record.
 #[derive(Debug, Clone)]
@@ -334,54 +332,22 @@ pub(crate) fn parse_authority(s: &str) -> Result<Authority, StoreError> {
 }
 
 pub(crate) fn parse_sensitivity(s: &str) -> Result<Sensitivity, StoreError> {
-    serde_json::from_value(Value::String(s.to_owned()))
-        .map_err(|_| StoreError::Corrupt(format!("unknown memory sensitivity `{s}`")))
-}
-
-pub(crate) fn sensitivity_str(s: Sensitivity) -> Result<String, StoreError> {
-    match serde_json::to_value(s) {
-        Ok(Value::String(text)) => Ok(text),
-        _ => Err(StoreError::Corrupt(
-            "failed to serialize sensitivity".to_owned(),
-        )),
-    }
+    Sensitivity::parse(s)
+        .ok_or_else(|| StoreError::Corrupt(format!("unknown memory sensitivity `{s}`")))
 }
 
 pub(crate) fn parse_reason(s: &str) -> Result<InvalidationReason, StoreError> {
-    match s {
-        "wrong" => Ok(InvalidationReason::Wrong),
-        "outdated" => Ok(InvalidationReason::Outdated),
-        "duplicate" => Ok(InvalidationReason::Duplicate),
-        "other" => Ok(InvalidationReason::Other),
-        other => Err(StoreError::Corrupt(format!(
-            "unknown memory invalidation reason `{other}`"
-        ))),
-    }
+    InvalidationReason::parse(s)
+        .ok_or_else(|| StoreError::Corrupt(format!("unknown memory invalidation reason `{s}`")))
 }
 
 pub(crate) fn change_kind_str(kind: MemoryChangeKind) -> &'static str {
-    match kind {
-        MemoryChangeKind::Created => "created",
-        MemoryChangeKind::Observed => "observed",
-        MemoryChangeKind::Invalidated => "invalidated",
-        MemoryChangeKind::Confirmed => "confirmed",
-        MemoryChangeKind::Erased => "erased",
-        MemoryChangeKind::Purged => "purged",
-    }
+    kind.as_str()
 }
 
 pub(crate) fn parse_change_kind(s: &str) -> Result<MemoryChangeKind, StoreError> {
-    match s {
-        "created" => Ok(MemoryChangeKind::Created),
-        "observed" => Ok(MemoryChangeKind::Observed),
-        "invalidated" => Ok(MemoryChangeKind::Invalidated),
-        "confirmed" => Ok(MemoryChangeKind::Confirmed),
-        "erased" => Ok(MemoryChangeKind::Erased),
-        "purged" => Ok(MemoryChangeKind::Purged),
-        other => Err(StoreError::Corrupt(format!(
-            "unknown memory change kind `{other}`"
-        ))),
-    }
+    MemoryChangeKind::parse(s)
+        .ok_or_else(|| StoreError::Corrupt(format!("unknown memory change kind `{s}`")))
 }
 
 pub(crate) fn canonical_actor_string(actor: Option<&Actor>) -> Result<Option<String>, StoreError> {
@@ -590,82 +556,12 @@ pub(crate) fn tokenize_body_columns(
     tags: &[String],
     text: &str,
 ) -> [Vec<String>; 3] {
-    [tokens(subject), tokens(&tags.join(" ")), tokens(text)]
+    Columns::of(subject, tags, text).0
 }
 
 // ---------------------------------------------------------------------------
-// D82 body & version plaintext builders / parsers
+// D82 version plaintext merger
 // ---------------------------------------------------------------------------
-
-pub(crate) fn build_body_plain(
-    subject: &str,
-    text: &str,
-    tags: &[String],
-    hash: &ContentHash,
-) -> Vec<u8> {
-    json!({
-        "subject": subject,
-        "text": text,
-        "tags": tags,
-        "contentHash": hash.as_str(),
-    })
-    .to_string()
-    .into_bytes()
-}
-
-pub(crate) fn parse_body_plain(id: &str, plain: &[u8]) -> Result<OpenedMemoryBody, StoreError> {
-    let invalid = || StoreError::SealInvalid { id: id.to_owned() };
-    let value: Value = serde_json::from_slice(plain).map_err(|_| invalid())?;
-    let text_field = |k: &str| value[k].as_str().map(str::to_owned).ok_or_else(invalid);
-    let tags = value["tags"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|t| t.as_str().map(str::to_owned).ok_or_else(invalid))
-        .collect::<Result<Vec<_>, _>>()?;
-    let content_hash = ContentHash::parse(&text_field("contentHash")?).map_err(|_| invalid())?;
-    Ok(OpenedMemoryBody {
-        subject: text_field("subject")?,
-        text: text_field("text")?,
-        tags,
-        content_hash,
-    })
-}
-
-/// Split a full `Envelope` + optional `Invalidation.note` into `(clear_envelope, Option<sealed_json>)`
-/// matching D82 / embedded `insert_version`.
-pub(crate) fn split_version_envelope(
-    envelope: &Envelope,
-    note: Option<&str>,
-) -> (Envelope, Option<Vec<u8>>) {
-    let mut clear = envelope.clone();
-    let sealed_fields = json!({
-        "sources": clear.sources.take(),
-        "derivedFrom": clear.derived_from.take(),
-        "constraints": clear.constraints.take(),
-        "generated": clear.generated.take(),
-        "contentHash": clear.content_hash.take(),
-        "note": note,
-    });
-    let all_null = sealed_fields
-        .as_object()
-        .is_some_and(|o| o.values().all(Value::is_null));
-    let sealed = if all_null {
-        None
-    } else {
-        Some(sealed_fields.to_string().into_bytes())
-    };
-    (clear, sealed)
-}
-
-fn sealed_field<T: serde::de::DeserializeOwned>(
-    sealed: &Value,
-    key: &str,
-    id: &str,
-) -> Result<T, StoreError> {
-    serde_json::from_value(sealed.get(key).cloned().unwrap_or(Value::Null))
-        .map_err(|_| StoreError::SealInvalid { id: id.to_owned() })
-}
 
 pub(crate) fn merge_version_sealed(
     id: &str,
@@ -673,18 +569,7 @@ pub(crate) fn merge_version_sealed(
     mirror: &MemoryVersionMirror,
     sealed_plain: Option<&[u8]>,
 ) -> Result<FullMemoryVersion, StoreError> {
-    let mut envelope = extra.envelope.clone();
-    let mut note: Option<String> = None;
-    if let Some(plain) = sealed_plain {
-        let sealed: Value = serde_json::from_slice(plain)
-            .map_err(|_| StoreError::SealInvalid { id: id.to_owned() })?;
-        envelope.sources = sealed_field(&sealed, "sources", id)?;
-        envelope.derived_from = sealed_field(&sealed, "derivedFrom", id)?;
-        envelope.constraints = sealed_field(&sealed, "constraints", id)?;
-        envelope.generated = sealed_field(&sealed, "generated", id)?;
-        envelope.content_hash = sealed_field(&sealed, "contentHash", id)?;
-        note = sealed_field(&sealed, "note", id)?;
-    }
+    let (envelope, note) = merge_version_envelope(id, &extra.envelope, sealed_plain)?;
     let invalidation = match (mirror.inv_at, &extra.inv_by, &extra.inv_reason) {
         (Some(at), Some(by), Some(reason)) => Some(Invalidation {
             at,
