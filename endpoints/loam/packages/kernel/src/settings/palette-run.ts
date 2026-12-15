@@ -9,6 +9,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema } from '@lushly-dev/afd-server/define';
 import type { PromptInputV1 } from '@lushly-dev/loam-sdk';
 import type { ScopeV1 } from '../scope/records.js';
+import { boundedText, strictJson, textJson } from './command-shapes.js';
 import { type Fail, promptSchemaOf, REPLACES } from './confirmation-parts.js';
 import type { ConfirmationDeps } from './confirmations.js';
 
@@ -48,10 +49,10 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 	const { fail, scopeOf, consumed, ran } = shared;
 
 	const runInput = z.strictObject({
-		command: z.string().check(z.minLength(1), z.maxLength(128)),
-		prompt: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+		command: boundedText(z, 128),
+		prompt: z.optional(boundedText(z, 64)),
 		input: z.optional(z.unknown()),
-		suggestion: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+		suggestion: z.optional(boundedText(z, 64)),
 		asTask: z.optional(z.boolean()),
 	});
 	/** The input prompts opened for a suggestion (phase 5's 6.1), by overlay: their fill runs the record, once. */
@@ -98,18 +99,16 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 		mutation: true,
 		executionTime: 'instant',
 		input: runInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				command: { type: 'string', minLength: 1, maxLength: 128 },
-				prompt: { type: 'string', minLength: 1, maxLength: 64 },
+		jsonSchema: strictJson(
+			{
+				command: textJson(128),
+				prompt: textJson(64),
 				input: {},
-				suggestion: { type: 'string', minLength: 1, maxLength: 64 },
+				suggestion: textJson(64),
 				asTask: { type: 'boolean' },
 			},
-			required: ['command'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+			['command']
+		) as unknown as JsonSchema,
 		async handler(input, context) {
 			const opener = deps.openerOf(context);
 			// Human only (R8): the chain refuses the agent interface first (`HUMAN_COMMANDS`) and no port may call it;

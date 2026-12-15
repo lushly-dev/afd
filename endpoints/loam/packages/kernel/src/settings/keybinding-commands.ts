@@ -9,6 +9,7 @@ import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/de
 import type { KernelFieldContext } from '../context-fields.js';
 import type { KeybindingEntryV1, KeybindingRegistry } from '../keybindings.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+import { boundedText, outputBudget, settingRead, strictJson, textJson } from './command-shapes.js';
 
 /** What this module reads of first paint's modules, given by `late/`. */
 export type KeybindingKit = Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z'>;
@@ -22,13 +23,13 @@ export interface KeybindingCommandDeps {
 }
 
 /** `keybinding-list`'s output budget, in UTF-8 bytes (D115): at most 64 overrides, 8 chords and the apps'. */
-export const KEYBINDING_OUTPUT_BUDGET = { defaultBytes: 65_536, maxBytes: 65_536 } as const;
+export const KEYBINDING_OUTPUT_BUDGET = outputBudget(65_536);
 
 /** `keybinding-list` (8.5): read by a person and by the agent acting for them; no app, and not over MCP (R5). */
 export function createKeybindingCommands(deps: KeybindingCommandDeps): ZodCommandDefinition[] {
 	const { kit } = deps;
 	const { z } = kit;
-	const text = z.string().check(z.minLength(1), z.maxLength(128));
+	const text = boundedText(z, 128);
 	const listInput = z.strictObject({
 		command: z.optional(text),
 		target: z.optional(text),
@@ -41,19 +42,13 @@ export function createKeybindingCommands(deps: KeybindingCommandDeps): ZodComman
 		title: 'List keybindings',
 		description:
 			"The bindings in force, ordered by keys, each with its source (shell, app or you), what it shadows and whether it is active; with `all`, also the shadowed, unbound and inactive apps' ones, and `idle` on an override no chord can run. `active` decides `project` and `documentType`; focus terms (`editor`, `sidebar`, `main`) count as holding",
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				command: { type: 'string', minLength: 1, maxLength: 128 },
-				target: { type: 'string', minLength: 1, maxLength: 128 },
-				all: { type: 'boolean' },
-			},
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+		jsonSchema: strictJson({
+			command: textJson(128),
+			target: textJson(128),
+			all: { type: 'boolean' },
+		}) as unknown as JsonSchema,
 		async handler(input, context: CommandContext): Promise<CommandResult<Listed>> {
 			// An app reads no person's bindings (R5): refused in the handler too, beside the port's list.
 			if ((context as KernelFieldContext).caller !== undefined)

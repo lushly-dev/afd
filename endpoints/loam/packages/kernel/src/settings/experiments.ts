@@ -20,6 +20,15 @@ import type { DocumentKit } from '../scope/command-kit.js';
 /** The workspace store's table of the owners' enablements (5.2). */
 import { EXPERIMENT_TABLE, EXPERIMENTS_SECTION } from '../scope/phase4-records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
+import {
+	boundedText,
+	bytesOf,
+	outputBudget,
+	settingRead,
+	settingWrite,
+	strictJson,
+	textJson,
+} from './command-shapes.js';
 import { workspaceNotice, workspaceToken } from './experiment-notices.js';
 import {
 	compareSemver,
@@ -46,10 +55,10 @@ export { EXPERIMENT_TABLE, EXPERIMENTS_SECTION };
 export const EXPERIMENT_OUTPUT_BUDGETS: Readonly<
 	Record<string, { defaultBytes: number; maxBytes: number }>
 > = Object.freeze({
-	'experiment-list': { defaultBytes: 65_536, maxBytes: 65_536 },
-	'experiment-check': { defaultBytes: 1_024, maxBytes: 1_024 },
-	'experiment-enable': { defaultBytes: 1_024, maxBytes: 1_024 },
-	'experiment-disable': { defaultBytes: 1_024, maxBytes: 1_024 },
+	'experiment-list': outputBudget(65_536),
+	'experiment-check': outputBudget(1_024),
+	'experiment-enable': outputBudget(1_024),
+	'experiment-disable': outputBudget(1_024),
 });
 
 /** What this module reads of first paint's modules, given by `late/` (phase 3 specification, 13). */
@@ -175,8 +184,6 @@ interface SettleInput {
 	declared: Array<{ plugin: string; ids: string[]; version?: string }>;
 	defer?: string[];
 }
-
-const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /** The key of a person's last-told tokens in their slot (5.2), which no full id can be. */
 const TOLD_KEY = '~told';
@@ -681,18 +688,12 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		title: 'List experiments',
 		description:
 			"List the apps' experiments: what each may change, when it ends, and whether it is on for you or the workspace",
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				experiment: EXPERIMENT_JSON,
-				hidden: { type: 'boolean' },
-			},
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+		jsonSchema: strictJson({
+			experiment: EXPERIMENT_JSON,
+			hidden: { type: 'boolean' },
+		}) as unknown as JsonSchema,
 		async handler(input, context) {
 			const bad = badId(input.experiment);
 			if (bad) return bad;
@@ -755,16 +756,11 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		title: 'Check an experiment',
 		description:
 			'Whether an experiment is on for the person, and what decided it; an app checks only its own. Unknown and hidden ids answer the same',
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: checkInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { experiment: EXPERIMENT_JSON },
-			required: ['experiment'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+		jsonSchema: strictJson({ experiment: EXPERIMENT_JSON }, [
+			'experiment',
+		]) as unknown as JsonSchema,
 		async handler(input, context) {
 			const bad = badId(input.experiment);
 			if (bad) return bad;
@@ -784,15 +780,13 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		experiment: EXPERIMENT,
 		audience: z.enum(['person', 'workspace']),
 	});
-	const WRITE_JSON = {
-		type: 'object',
-		properties: {
+	const WRITE_JSON = strictJson(
+		{
 			experiment: EXPERIMENT_JSON,
 			audience: { type: 'string', enum: ['person', 'workspace'] },
 		},
-		required: ['experiment', 'audience'],
-		additionalProperties: false,
-	} as unknown as JsonSchema;
+		['experiment', 'audience']
+	) as unknown as JsonSchema;
 
 	/** The hand-off (3.2, F2): `HUMAN_REQUIRED` with the place the person turns it on, and what the call would write. */
 	const handOff = (experiment: string, level: 'person' | 'workspace') => {
@@ -903,9 +897,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		title: 'Turn an experiment on',
 		description:
 			"Turn an experiment on for yourself, or as an owner for the workspace. A person's command, after reading what it may change",
-		category: 'setting',
-		mutation: true,
-		executionTime: 'instant',
+		...settingWrite,
 		input: writeInput,
 		jsonSchema: WRITE_JSON,
 		handler: (input, context) => serial(() => write(input, true, context)),
@@ -916,9 +908,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		title: 'Turn an experiment off',
 		description:
 			"Turn an experiment off for yourself, even when the workspace has it on, or as an owner for the workspace. A person's command",
-		category: 'setting',
-		mutation: true,
-		executionTime: 'instant',
+		...settingWrite,
 		input: writeInput,
 		jsonSchema: WRITE_JSON,
 		handler: (input, context) => serial(() => write(input, false, context)),
@@ -928,9 +918,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 
 	const IDS = z.array(EXPERIMENT).check(z.maxLength(1_000));
 	const IDS_JSON = { type: 'array', maxItems: 1_000, items: EXPERIMENT_JSON };
-	const INSTANCES = z
-		.array(z.string().check(z.minLength(1), z.maxLength(128)))
-		.check(z.maxLength(100));
+	const INSTANCES = z.array(boundedText(z, 128)).check(z.maxLength(100));
 	const settleInput = z.strictObject({
 		removed: IDS,
 		changed: IDS,
@@ -939,7 +927,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		declared: z
 			.array(
 				z.strictObject({
-					plugin: z.string().check(z.minLength(1), z.maxLength(64)),
+					plugin: boundedText(z, 64),
 					ids: IDS,
 					version: z.optional(z.string().check(z.minLength(1))),
 				})
@@ -951,44 +939,38 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		name: 'experiment-settle',
 		description:
 			"Boot's own: remove experiments their apps removed, tell of changed ones once, and withdraw a held-out app's pending confirmations",
-		category: 'setting',
-		mutation: true,
-		executionTime: 'instant',
+		...settingWrite,
 		input: settleInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: strictJson(
+			{
 				removed: IDS_JSON,
 				changed: IDS_JSON,
 				tell: { type: 'boolean' },
 				withdraw: {
 					type: 'array',
 					maxItems: 100,
-					items: { type: 'string', minLength: 1, maxLength: 128 },
+					items: textJson(128),
 				},
 				declared: {
 					type: 'array',
 					maxItems: 1_000,
-					items: {
-						type: 'object',
-						properties: {
-							plugin: { type: 'string', minLength: 1, maxLength: 64 },
+					items: strictJson(
+						{
+							plugin: textJson(64),
 							ids: IDS_JSON,
 							version: { type: 'string', minLength: 1 },
 						},
-						required: ['plugin', 'ids'],
-						additionalProperties: false,
-					},
+						['plugin', 'ids']
+					),
 				},
 				defer: {
 					type: 'array',
 					maxItems: 100,
-					items: { type: 'string', minLength: 1, maxLength: 128 },
+					items: textJson(128),
 				},
 			},
-			required: ['removed', 'changed', 'tell', 'withdraw', 'declared'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+			['removed', 'changed', 'tell', 'withdraw', 'declared']
+		) as unknown as JsonSchema,
 		handler: (input, context) =>
 			serial(async () => {
 				// The ids are the journaled ones; what is held now is read from the store, which a replay holds alike.

@@ -35,6 +35,16 @@ import {
 	writeBound,
 } from './autonomy-rules.js';
 import {
+	boundedText,
+	bytesOf,
+	outputBudget,
+	settingRead,
+	settingWrite,
+	strictJson,
+	textJson,
+	undoableSettingWrite,
+} from './command-shapes.js';
+import {
 	isHumanGesture,
 	type StoredSettingV1,
 	settingRoute,
@@ -57,12 +67,10 @@ export const AUTONOMY_PAGE = { default: 100, max: 200 } as const;
 export const AUTONOMY_OUTPUT_BUDGETS: Readonly<
 	Record<string, { defaultBytes: number; maxBytes: number }>
 > = Object.freeze({
-	'autonomy-get': { defaultBytes: 65_536, maxBytes: 65_536 },
-	'autonomy-list': { defaultBytes: 65_536, maxBytes: 65_536 },
-	'autonomy-set': { defaultBytes: 4_096, maxBytes: 4_096 },
+	'autonomy-get': outputBudget(65_536),
+	'autonomy-list': outputBudget(65_536),
+	'autonomy-set': outputBudget(4_096),
 });
-
-const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /** What this module reads of first paint's modules, given by `late/` (phase 3 specification, 13). */
 export type AutonomyKit = Pick<
@@ -369,8 +377,8 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 
 	const MODE = z.enum(AUTONOMY_MODES);
 	const MODE_JSON: JsonSchema = { type: 'string', enum: [...AUTONOMY_MODES] };
-	const NAME = z.string().check(z.minLength(1), z.maxLength(128));
-	const NAME_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 128 };
+	const NAME = boundedText(z, 128);
+	const NAME_JSON: JsonSchema = textJson(128);
 
 	const one = z.strictObject({
 		command: NAME,
@@ -394,38 +402,24 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		title: 'Read the autonomy mode',
 		description:
 			'Read whether an agent acts, asks or only suggests before a command here, and why. Up to 50 at once with commands',
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: getInput,
 		jsonSchema: {
 			type: 'object',
 			oneOf: [
-				{
-					type: 'object',
-					properties: { command: NAME_JSON, instance: NAME_JSON, project: NAME_JSON },
-					required: ['command'],
-					additionalProperties: false,
-				},
-				{
-					type: 'object',
-					properties: {
+				strictJson({ command: NAME_JSON, instance: NAME_JSON, project: NAME_JSON }, ['command']),
+				strictJson(
+					{
 						commands: {
 							type: 'array',
 							minItems: 1,
 							maxItems: AUTONOMY_BULK_MAX,
-							items: {
-								type: 'object',
-								properties: { command: NAME_JSON, instance: NAME_JSON },
-								required: ['command'],
-								additionalProperties: false,
-							},
+							items: strictJson({ command: NAME_JSON, instance: NAME_JSON }, ['command']),
 						},
 						project: NAME_JSON,
 					},
-					required: ['commands'],
-					additionalProperties: false,
-				},
+					['commands']
+				),
 			],
 		} as unknown as JsonSchema,
 		async handler(input, context) {
@@ -530,7 +524,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		includeShellCommands: z.optional(z.boolean()),
 		level: z.optional(z.enum(['workspace', 'project'])),
 		project: z.optional(NAME),
-		cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(600))),
+		cursor: z.optional(boundedText(z, 600)),
 		limit: z.optional(z.int().check(z.minimum(1), z.maximum(AUTONOMY_PAGE.max))),
 	});
 	type Writable = { writable: boolean; reason?: string };
@@ -549,21 +543,15 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		title: 'List the autonomy rows',
 		description:
 			'List the autonomy rows of the workspace and the projects you may enter, a page at a time, with the ceiling and your cap',
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				includeShellCommands: { type: 'boolean' },
-				level: { type: 'string', enum: ['workspace', 'project'] },
-				project: NAME_JSON,
-				cursor: { type: 'string', minLength: 1, maxLength: 600 },
-				limit: { type: 'integer', minimum: 1, maximum: AUTONOMY_PAGE.max },
-			},
-			additionalProperties: false,
-		},
+		jsonSchema: strictJson({
+			includeShellCommands: { type: 'boolean' },
+			level: { type: 'string', enum: ['workspace', 'project'] },
+			project: NAME_JSON,
+			cursor: textJson(600),
+			limit: { type: 'integer', minimum: 1, maximum: AUTONOMY_PAGE.max },
+		}),
 		async handler(input, context) {
 			let project: ProjectV1 | undefined;
 			if (input.project !== undefined) {
@@ -658,17 +646,13 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		title: 'Set autonomy',
 		description:
 			"Set how far agents act on their own: a workspace or project row, or your own cap with level person. A person's command",
-		category: 'setting',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...undoableSettingWrite,
 		input: setInput,
 		jsonSchema: {
 			type: 'object',
 			oneOf: [
-				{
-					type: 'object',
-					properties: {
+				strictJson(
+					{
 						level: { type: 'string', enum: ['workspace', 'project'] },
 						project: NAME_JSON,
 						instance: NAME_JSON,
@@ -676,15 +660,12 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 						mode: NULLABLE_MODE_JSON,
 						ceiling: NULLABLE_MODE_JSON,
 					},
-					required: ['level'],
-					additionalProperties: false,
-				},
-				{
-					type: 'object',
-					properties: { level: { type: 'string', enum: ['person'] }, cap: NULLABLE_MODE_JSON },
-					required: ['level', 'cap'],
-					additionalProperties: false,
-				},
+					['level']
+				),
+				strictJson({ level: { type: 'string', enum: ['person'] }, cap: NULLABLE_MODE_JSON }, [
+					'level',
+					'cap',
+				]),
 			],
 		} as unknown as JsonSchema,
 		handler: (input, context) =>
@@ -862,27 +843,21 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		return orphanChanges(await readRows(), stateOf);
 	}
 
-	const IDS = z
-		.array(z.string().check(z.minLength(1), z.maxLength(512)))
-		.check(z.maxLength(10_000));
+	const IDS = z.array(boundedText(z, 512)).check(z.maxLength(10_000));
 	const settleInput = z.strictObject({ orphaned: IDS, restored: IDS });
 	const settle = kit.define<typeof settleInput, { orphaned: number; restored: number }>({
 		name: 'autonomy-settle',
 		description:
 			"Boot's own: flag the autonomy rows the apps no longer back, and unflag those backed again",
-		category: 'setting',
-		mutation: true,
-		executionTime: 'instant',
+		...settingWrite,
 		input: settleInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: strictJson(
+			{
 				orphaned: { type: 'array', maxItems: 10_000, items: { type: 'string', maxLength: 512 } },
 				restored: { type: 'array', maxItems: 10_000, items: { type: 'string', maxLength: 512 } },
 			},
-			required: ['orphaned', 'restored'],
-			additionalProperties: false,
-		},
+			['orphaned', 'restored']
+		),
 		handler: (input, context) =>
 			serial(async () => {
 				// From the journaled ids, so a replay flags the same rows whatever its apps register.

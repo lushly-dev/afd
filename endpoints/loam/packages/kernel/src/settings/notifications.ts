@@ -30,6 +30,7 @@ import type { DocumentKit } from '../scope/command-kit.js';
 /** The workspace store's table of notices (10.1), one row per notice, listed by `person`. */
 import { NOTIFICATION_TABLE } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
+import { boundedText, bytesOf, strictJson, textJson } from './command-shapes.js';
 import {
 	KERNEL_ONLY_FIELDS,
 	listedPreviewOf,
@@ -185,8 +186,6 @@ const newId = (context: CommandContext): string => {
 const newestFirst = (a: NotificationV1, b: NotificationV1): number =>
 	b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
-
 /** A confirmation waiting for the person now (R10): protected while pending, and no longer once expired. */
 const pendingConfirmation = (notice: NotificationV1, now: number): boolean =>
 	notice.kind === 'confirmation' &&
@@ -204,56 +203,38 @@ const counted = (notice: NotificationV1): boolean =>
 /** A notice's row as the store keeps it: the act's claim (`claim`) is the kernel's, never shown. */
 type StoredNotice = NotificationV1 & { claim?: string };
 
-const textJson = (maxLength: number): JsonSchema => ({ type: 'string', minLength: 1, maxLength });
-const scopeJson: JsonSchema = {
-	type: 'object',
-	properties: { workspace: textJson(128), project: textJson(128) },
-	required: ['workspace'],
-	additionalProperties: false,
-};
+const scopeJson: JsonSchema = strictJson({ workspace: textJson(128), project: textJson(128) }, [
+	'workspace',
+]);
 /** 10.1's `ResourceLinkV1`: a document's with an optional `anchor`, or an app's with an optional `route`. */
 const linkJson = {
 	anyOf: [
-		{
-			type: 'object',
-			properties: {
+		strictJson(
+			{
 				kind: { type: 'string', enum: ['document'] },
 				document: textJson(128),
 				scope: scopeJson,
 				anchor: {},
 			},
-			required: ['kind', 'document', 'scope'],
-			additionalProperties: false,
-		},
-		{
-			type: 'object',
-			properties: {
+			['kind', 'document', 'scope']
+		),
+		strictJson(
+			{
 				kind: { type: 'string', enum: ['app'] },
 				instance: textJson(64),
 				route: textJson(NOTIFICATION_ROUTE_MAX),
 				scope: scopeJson,
 			},
-			required: ['kind', 'instance', 'scope'],
-			additionalProperties: false,
-		},
+			['kind', 'instance', 'scope']
+		),
 	],
 } as unknown as JsonSchema;
 /** `{ notification }` or `{ all: true; source? }` (10.2); `all` is checked true in the handler. */
 const ONE_OR_ALL_JSON = {
 	type: 'object',
 	anyOf: [
-		{
-			type: 'object',
-			properties: { notification: textJson(64) },
-			required: ['notification'],
-			additionalProperties: false,
-		},
-		{
-			type: 'object',
-			properties: { all: { type: 'boolean' }, source: textJson(160) },
-			required: ['all'],
-			additionalProperties: false,
-		},
+		strictJson({ notification: textJson(64) }, ['notification']),
+		strictJson({ all: { type: 'boolean' }, source: textJson(160) }, ['all']),
 	],
 } as unknown as JsonSchema;
 
@@ -515,32 +496,32 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 	const linkInput = z.union([
 		z.strictObject({
 			kind: z.enum(['document']),
-			document: z.string().check(z.minLength(1), z.maxLength(128)),
+			document: boundedText(z, 128),
 			scope: z.strictObject({
-				workspace: z.string().check(z.minLength(1), z.maxLength(128)),
-				project: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+				workspace: boundedText(z, 128),
+				project: z.optional(boundedText(z, 128)),
 			}),
 			anchor: z.optional(z.unknown()),
 		}),
 		z.strictObject({
 			kind: z.enum(['app']),
-			instance: z.string().check(z.minLength(1), z.maxLength(64)),
-			route: z.optional(z.string().check(z.minLength(1), z.maxLength(NOTIFICATION_ROUTE_MAX))),
+			instance: boundedText(z, 64),
+			route: z.optional(boundedText(z, NOTIFICATION_ROUTE_MAX)),
 			scope: z.strictObject({
-				workspace: z.string().check(z.minLength(1), z.maxLength(128)),
-				project: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+				workspace: boundedText(z, 128),
+				project: z.optional(boundedText(z, 128)),
 			}),
 		}),
 	]);
 	const pushInput = z.strictObject({
-		title: z.string().check(z.minLength(1), z.maxLength(120)),
-		body: z.optional(z.string().check(z.minLength(1), z.maxLength(1000))),
+		title: boundedText(z, 120),
+		body: z.optional(boundedText(z, 1000)),
 		tone: z.optional(z.enum([...TONES])),
 		link: z.optional(linkInput),
 		action: z.optional(
 			z.strictObject({
-				command: z.string().check(z.minLength(1), z.maxLength(128)),
-				label: z.string().check(z.minLength(1), z.maxLength(40)),
+				command: boundedText(z, 128),
+				label: boundedText(z, 40),
 				input: z.optional(z.unknown()),
 			})
 		),
@@ -555,28 +536,24 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 		mutation: true,
 		executionTime: 'instant',
 		input: pushInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: strictJson(
+			{
 				title: textJson(120),
 				body: textJson(1000),
 				tone: { type: 'string', enum: [...TONES] },
 				link: linkJson,
-				action: {
-					type: 'object',
-					properties: {
+				action: strictJson(
+					{
 						command: textJson(128),
 						label: textJson(40),
 						// An object, checked in the handler: the kit's Zod has no record (10.1).
 						input: {} as JsonSchema,
 					},
-					required: ['command', 'label'],
-					additionalProperties: false,
-				},
+					['command', 'label']
+				),
 			},
-			required: ['title'],
-			additionalProperties: false,
-		},
+			['title']
+		),
 		async handler(input, context) {
 			const source = deps.sourceOf(context);
 			if (source.kind === 'none') {
@@ -632,13 +609,13 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 	// ─── notification-list ──────────────────────────────────────────────────────────
 
 	const listInput = z.strictObject({
-		cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+		cursor: z.optional(boundedText(z, 64)),
 		unread: z.optional(z.boolean()),
-		source: z.optional(z.string().check(z.minLength(1), z.maxLength(160))),
+		source: z.optional(boundedText(z, 160)),
 		kind: z.optional(z.enum(['notice', 'confirmation'])),
 		limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(NOTIFICATION_PAGE_MAX))),
 		body: z.optional(z.boolean()),
-		notification: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+		notification: z.optional(boundedText(z, 64)),
 	});
 
 	/**
@@ -703,19 +680,15 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 		mutation: false,
 		executionTime: 'instant',
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				cursor: textJson(64),
-				unread: { type: 'boolean' },
-				source: textJson(160),
-				kind: { type: 'string', enum: ['notice', 'confirmation'] },
-				limit: { type: 'integer', minimum: 1, maximum: NOTIFICATION_PAGE_MAX },
-				body: { type: 'boolean' },
-				notification: textJson(64),
-			},
-			additionalProperties: false,
-		},
+		jsonSchema: strictJson({
+			cursor: textJson(64),
+			unread: { type: 'boolean' },
+			source: textJson(160),
+			kind: { type: 'string', enum: ['notice', 'confirmation'] },
+			limit: { type: 'integer', minimum: 1, maximum: NOTIFICATION_PAGE_MAX },
+			body: { type: 'boolean' },
+			notification: textJson(64),
+		}),
 		async handler(input, context) {
 			const person = personOf(context);
 			if (person === undefined) return noPerson();
@@ -787,10 +760,10 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 	// ─── notification-read, notification-archive ───────────────────────────────────
 
 	const oneOrAll = z.union([
-		z.strictObject({ notification: z.string().check(z.minLength(1), z.maxLength(64)) }),
+		z.strictObject({ notification: boundedText(z, 64) }),
 		z.strictObject({
 			all: z.boolean(),
-			source: z.optional(z.string().check(z.minLength(1), z.maxLength(160))),
+			source: z.optional(boundedText(z, 160)),
 		}),
 	]);
 
@@ -883,7 +856,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 	// ─── notification-act ───────────────────────────────────────────────────────────
 
 	const actInput = z.strictObject({
-		notification: z.string().check(z.minLength(1), z.maxLength(64)),
+		notification: boundedText(z, 64),
 		answer: z.optional(z.enum(['confirm', 'decline'])),
 	});
 
@@ -929,15 +902,13 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 		mutation: true,
 		executionTime: 'instant',
 		input: actInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: strictJson(
+			{
 				notification: textJson(64),
 				answer: { type: 'string', enum: ['confirm', 'decline'] },
 			},
-			required: ['notification'],
-			additionalProperties: false,
-		},
+			['notification']
+		),
 		async handler(input, context) {
 			// A human command (`HUMAN_COMMANDS`): the chain refuses an agent first; refused here too, failing closed.
 			if (!deps.humanGesture(context)) {
