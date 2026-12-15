@@ -1152,11 +1152,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "2d9c2e2fba9defd19a6f3586d7f1ed7ff2f46a8fd0db9957b663ec7437b3452c",
+      "current_import_sha256": "6975d7b79bb3e781c17221e356d4fbd51fad1914274ccff4d4f7f580d6458d68",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Warm Node CPU profiling diagnostics and regression/measurement evidence; native unit remains quarantined"
+      "import_reason": "Warm Node CPU profiling diagnostics and regression/measurement evidence; native unit remains quarantined; Cover POSIX CPU profiler rejection receipts with isolated synthetic fixtures (#5235, refs #1169)"
     },
     {
       "path": "docs/features/complete/specimens/monorepo-resource-validation.md",
