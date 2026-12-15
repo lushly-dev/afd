@@ -13,12 +13,12 @@
 import type { IncomingMessage } from 'node:http';
 import { failure } from '@lushly-dev/afd-core';
 import { membershipOf } from '@lushly-dev/loam-identity';
+import type { ServerCallAnswerV1 } from '@lushly-dev/loam-kernel';
 import {
 	AUTOMATION_SERVER_COMMANDS,
 	isServerCommandCall,
-	type ServerCallAnswerV1,
 	TEAM_SERVER_COMMANDS,
-} from '@lushly-dev/loam-kernel';
+} from '@lushly-dev/loam-kernel/trust-records';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import {
 	type CopilotCall,

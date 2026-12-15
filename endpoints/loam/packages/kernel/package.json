@@ -57,6 +57,10 @@
 		"./account-data": {
 			"types": "./dist/identity/person-lifecycle.d.ts",
 			"import": "./dist/identity/person-lifecycle.js"
+		},
+		"./trust-records": {
+			"types": "./dist/trust-records.d.ts",
+			"import": "./dist/trust-records.js"
 		}
 	},
 	"scripts": {

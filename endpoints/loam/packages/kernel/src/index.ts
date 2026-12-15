@@ -113,7 +113,7 @@ export {
 	validateLayoutPatch,
 	validateLayoutState,
 } from './layout.js';
-export { SHELL_OWNER, TOAST_CAP } from './overlays/store.js';
+export { SHELL_OWNER, TOAST_CAP } from './overlays/owner.js';
 // The index's values are late-only, so they are `@lushly-dev/loam-kernel/palette`'s, out of the root's graph;
 // its types stay here.
 export type {
@@ -138,40 +138,25 @@ export type {
 	KernelPrincipalV1,
 	PrincipalInputV1,
 } from './scope/principal.js';
-export { SHELL_COMMAND_NAMES } from './shell-command-names.js';
+// `SHELL_COMMAND_NAMES` is late-only and used inside the kernel only, so it is not re-exported from the root.
 export { APPS_VIEW_STATE_ID, type MainStateV2, SCOPE_VIEW_STATE_ID } from './shell-state.js';
-// Phase 6's trust records: the routed list and the transport's shapes, for the hosts.
-export {
-	ANY_NOTIFICATION_ID,
-	AUTOMATION_INTERNAL_COMMANDS,
-	AUTOMATION_SERVER_COMMANDS,
-	canonicalJson,
-	isServerCommandCall,
-	isServerRoutedCall,
-	ROUTED_WRITES,
-	ROUTED_WRITES_V1,
-	SERVER_COMMANDS,
-	SERVER_NOTIFICATION_ID,
-	SERVER_NOTIFICATION_PREFIX,
-	type ServerCallAnswerV1,
-	type ServerCallRequestV1,
-	type ServerCallV1,
-	type ServerCommandV1,
-	TEAM_SERVER_COMMANDS,
-	type TeamVersionV1,
-	TRUST_RECORDS_MAX_BYTES,
-	type TrustRecordMigrateInputV1,
-	type TrustRecordMigrateResultV1,
-	type TrustRecordSettleInputV1,
-	type TrustRecordSnapshotV1,
-	type WorkspaceExperimentRecordV1,
+// Phase 6's trust records: runtime values are on `@lushly-dev/loam-kernel/trust-records`, out of the root's graph;
+// their types stay here.
+export type {
+	ServerCallAnswerV1,
+	ServerCallRequestV1,
+	ServerCallV1,
+	ServerCommandV1,
+	TeamVersionV1,
+	TrustRecordMigrateInputV1,
+	TrustRecordMigrateResultV1,
+	TrustRecordSettleInputV1,
+	TrustRecordSnapshotV1,
+	WorkspaceExperimentRecordV1,
 } from './trust-records.js';
+// `APP_CALLABLE_SHELL_COMMANDS*` are no longer re-exported from the root; used inside the kernel only.
 export {
 	type AgentMemberV1,
-	APP_CALLABLE_SHELL_COMMANDS,
-	APP_CALLABLE_SHELL_COMMANDS_BASE,
-	APP_CALLABLE_SHELL_COMMANDS_V3,
-	APP_CALLABLE_SHELL_COMMANDS_V4,
 	type AppBaseState,
 	type AppDetail,
 	type AppInstance,
