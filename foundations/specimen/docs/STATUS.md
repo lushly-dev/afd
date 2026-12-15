@@ -50,7 +50,7 @@ The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:s
 | [#2828](https://github.com/lushly-dev/afd/issues/2828) | Lushly claims `violet-elements` patterns as a second consumer (Patterns D3) | Deferred, blocked |
 | [#2214](https://github.com/lushly-dev/afd/issues/2214) | Design Decisions slice 2: `decision-discard` and `decision-restore` | Done 2026-12-14 ([#5205](https://github.com/lushly-dev/afd/pull/5205)): `discardDecision`/`restoreDecision` with git `revision`/`discardedAt`, `CHOSEN_VARIANT`/`EXPORT_MISSING` refusals, static export verification, CLI flags/positionals, and MCP `require-human` form elicitation |
 | [#2045](https://github.com/lushly-dev/afd/issues/2045) | Point-scoped token preview and outside diff for `specimen-impact` | Deferred, blocked |
-| [#2040](https://github.com/lushly-dev/afd/issues/2040) | Screens from Jobs slice 2: job review against Design Decisions | Deferred |
+| [#2040](https://github.com/lushly-dev/afd/issues/2040) | Screens from Jobs slice 2: job review against Design Decisions | In progress on `t3/verify-phase5b-specimen-jobs` |
 | [#1967](https://github.com/lushly-dev/afd/issues/1967) | Pointer type (coarse or fine) in the specimen context | Deferred, blocked |
 | [#1262](https://github.com/lushly-dev/afd/issues/1262) | Windows x64 native host: implemented in #1293; what is left needs an operator | Deferred |
 | [#1211](https://github.com/lushly-dev/afd/issues/1211) | Optional T09 and T10: Violet context, observed impact and lens | Deferred, needs a decision |
@@ -63,6 +63,8 @@ The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:s
 | 2026-12-07 | #3114 session | `violet-elements`' `test:stories` uses the kept pass; Lushly's queue final, the other caller #3114 names, can take it up the same way in Lushly's repository |
 
 ## Session log
+
+- **2026-12-15** ([#2040](https://github.com/lushly-dev/afd/issues/2040)) Standalone Phase 5b verification is in progress. Ran `pnpm -F @lushly-dev/specimen-server exec vitest run src/server.test.ts -t "Screens from Jobs"` against disposable job capture sets. The MCP tests cover Jobs 4, 5, 7 and 10 with a fixture HumanRelay and the server's default `require-human` policy.
 
 - **2026-12-14** ([#2214](https://github.com/lushly-dev/afd/issues/2214)): implemented Design Decisions Phase 6 (`decision-discard` and `decision-restore`, `mutation: true`, `confirmPrompt`) across `foundations/specimen`, `integrations/specimen-afd`, `endpoints/specimen-cli`, and `endpoints/specimen-server`, with git `revision`/`discardedAt` recording, static export verification, `CHOSEN_VARIANT` and `EXPORT_MISSING` refusals, CLI flag/positional support, and MCP `confirmations: 'require-human'` form elicitation. Per staff decision (keeping the `specimen-afd` major window closed), added a narrow `minor` rule in `scripts/release/api-report-diff.mjs` for strict append-only `ZodCommandDefinition` additions to `createSpecimenCommands`'s `readonly` return tuple (exact-length type assertions or fixed-arity destructuring without a rest element may error; widening to `readonly ZodCommandDefinition[]` waits for the next major). Verified with `decision-lifecycle.test.ts` (Scenario 02 6/6 and Scenario 09 5/5), `validate.test.ts`, `commands.test.ts`, `cli.test.ts`, `server.test.ts`, `api-report.test.mjs`, and an `InProcessExecutor` replay of the verbatim Scenario 02/09 YAML files.
 
