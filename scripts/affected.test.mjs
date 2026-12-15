@@ -1294,7 +1294,7 @@ test("umbel.yml's embed-onnx job fails on a CPU without AVX2 instead of passing 
 			'/proc/cpuinfo',
 			`'${cpuinfo.replaceAll('\\', '/')}'`
 		);
-		return spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8' });
+		return spawnSync(bashCommand(), ['-e', '-c', script], { encoding: 'utf8' });
 	};
 	for (const flags of ['fpu sse4_2 avx', 'fpu avx avx512f avx_vnni', '']) {
 		const result = run(flags);
