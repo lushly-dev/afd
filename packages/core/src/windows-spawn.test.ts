@@ -10,18 +10,28 @@ import {
 // SIMULATED WINDOWS PARSERS (pure functions, so the escaping is testable on Linux)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/** Characters cmd.exe acts on when they are not caret-escaped. */
+/** Characters that need protection outside quotes. Delayed expansion is disabled. */
 const CMD_SPECIAL = new Set(['"', '&', '|', '<', '>', '(', ')', '%', '!', '^']);
 
-/**
- * One cmd.exe parsing pass over a line that must contain no live special characters:
- * `^x` yields a literal `x`; any other special character fails the test.
- */
-function cmdPass(line: string): string {
+/** One cmd.exe pass. Quoted sections are literal, with carets active outside them. */
+function cmdPass(line: string, initial = true): string {
 	let out = '';
+	let quoted = false;
 	for (let i = 0; i < line.length; i++) {
 		const ch = line[i] as string;
-		if (ch === '^') {
+		if (initial && line.startsWith('%%cd:~,%', i)) {
+			// The empty CD substring expands once on the initial invocation.
+			out += '%';
+			i += '%%cd:~,%'.length - 1;
+		} else if (initial && ch === '%') {
+			// Environment expansion runs even inside a quoted batch argument.
+			throw new Error(`unescaped % at ${i} in ${line}`);
+		} else if (ch === '"') {
+			quoted = !quoted;
+			out += ch;
+		} else if (quoted) {
+			out += ch;
+		} else if (ch === '^') {
 			i++;
 			const next = line[i];
 			if (next === undefined) throw new Error(`dangling caret in ${line}`);
@@ -32,6 +42,7 @@ function cmdPass(line: string): string {
 			out += ch;
 		}
 	}
+	if (quoted) throw new Error('unbalanced quotes');
 	return out;
 }
 
@@ -81,12 +92,12 @@ function parseArgv(line: string): string[] {
 }
 
 /**
- * What a program started via `cmd.exe /d /s /c "<line>"` receives in argv. A batch file
+ * What a program started via cmd.exe receives in argv. A batch file
  * target makes cmd.exe parse the arguments a second time when it expands `%*`.
  */
 function receivedArgs(args: string[], batch: boolean): string[] {
 	let line = cmdPass(['node', ...args.map((arg) => escapeArgument(arg, batch))].join(' '));
-	if (batch) line = cmdPass(line);
+	if (batch) line = cmdPass(line, false);
 	return parseArgv(line).slice(1);
 }
 
@@ -101,7 +112,7 @@ describe('escapeArgument', () => {
 		['foo bar', '^"foo^ bar^"'],
 		['x & calc', '^"x^ ^&^ calc^"'],
 		['a|b>c<d', '^"a^|b^>c^<d^"'],
-		['%PATH%', '^"^%PATH^%^"'],
+		['%PATH%', '^"%%cd:~,%PATH%%cd:~,%^"'],
 		['!x!', '^"^!x^!^"'],
 		['^', '^"^^^"'],
 		['(a)[b]', '^"^(a^)^[b^]^"'],
@@ -123,11 +134,11 @@ describe('escapeArgument', () => {
 	});
 
 	it.each([
-		['foo', '^^^"foo^^^"'],
-		['x & calc', '^^^"x^^^ ^^^&^^^ calc^^^"'],
-		['a"b', '^^^"a\\^^^"b^^^"'],
-		['%PATH%', '^^^"^^^%PATH^^^%^^^"'],
-	])('double-escapes %j as %s', (input, expected) => {
+		['foo', '"foo"'],
+		['x & calc', '"x & calc"'],
+		['a"b', '"a""b"'],
+		['%PATH%', '"%%cd:~,%PATH%%cd:~,%"'],
+	])('quotes a batch argument %j as %s', (input, expected) => {
 		expect(escapeArgument(input, true)).toBe(expected);
 	});
 
@@ -178,7 +189,7 @@ describe('escapeArgument', () => {
 		expect(receivedArgs([arg, 'next'], true)).toEqual([arg, 'next']);
 	});
 
-	it('needs double escaping when a batch file re-parses the arguments', () => {
+	it('needs batch quoting when a batch file re-parses the arguments', () => {
 		const single = cmdPass(`node ${escapeArgument('a"&calc&"')}`);
 		// The batch file's second pass would see a live quote and a live `&`
 		expect(() => cmdPass(single)).toThrow(/unescaped/);
@@ -189,11 +200,11 @@ describe('escapeCommand', () => {
 	it.each([
 		['npm', 'npm'],
 		// portability-ok: Windows path fixture for spawn-escaping tests
-		['C:\\tools\\afd.cmd', 'C:\\tools\\afd.cmd'],
-		['node_modules/.bin/foo bar.cmd', 'node_modules/.bin/foo^ bar.cmd'],
-		['a&b|c', 'a^&b^|c'],
-		['%COMSPEC%', '^%COMSPEC^%'],
-	])('escapes %j as %s', (input, expected) => {
+		['C:\\tools\\afd.cmd', '"C:\\tools\\afd.cmd"'],
+		['node_modules/.bin/foo bar.cmd', '"node_modules/.bin/foo bar.cmd"'],
+		['a&b|c', '"a&b|c"'],
+		['%COMSPEC%', '"%%cd:~,%COMSPEC%%cd:~,%"'],
+	])('quotes %j as %s', (input, expected) => {
 		expect(escapeCommand(input)).toBe(expected);
 	});
 });
@@ -355,34 +366,58 @@ describe('prepareSpawn', () => {
 		});
 	});
 
-	it('runs a .cmd shim through cmd.exe with double-escaped arguments', () => {
+	it('runs the resolved .cmd shim with batch quoting and delayed expansion disabled', () => {
 		expect(prepareSpawn('npm', ['install', 'x & calc'], win32)).toEqual({
 			// portability-ok: Windows path fixture for spawn-escaping tests
 			command: 'C:\\Windows\\system32\\cmd.exe',
-			args: ['/d', '/s', '/c', '"npm ^^^"install^^^" ^^^"x^^^ ^^^&^^^ calc^^^""'],
+			args: [
+				'/d',
+				'/e:on',
+				'/v:off',
+				'/s',
+				'/c',
+				// portability-ok: Windows path fixture for spawn-escaping tests
+				'""C:\\Program Files\\nodejs\\npm.CMD" "install" "x & calc""',
+			],
 			windowsVerbatimArguments: true,
 		});
 	});
 
-	it('double-escapes node_modules/.bin shims and .bat files', () => {
-		expect(prepareSpawn('node_modules/.bin/afd', ['a"b'], win32).args[3]).toBe(
-			'"node_modules\\.bin\\afd ^^^"a\\^^^"b^^^""'
+	it('uses batch quoting for node_modules/.bin shims and .bat files', () => {
+		expect(prepareSpawn('node_modules/.bin/afd', ['a"b'], win32).args.at(-1)).toBe(
+			// portability-ok: Windows path fixture for spawn-escaping tests
+			'""C:\\work\\node_modules\\.bin\\afd.CMD" "a""b""'
 		);
-		expect(prepareSpawn('build', ['%PATH%'], win32).args[3]).toBe('"build ^^^"^^^%PATH^^^%^^^""');
+		expect(prepareSpawn('build', ['%PATH%'], win32).args.at(-1)).toBe(
+			// portability-ok: Windows path fixture for spawn-escaping tests
+			'""C:\\tools\\build.BAT" "%%cd:~,%PATH%%cd:~,%""'
+		);
+	});
+
+	it('resolves equivalent Windows spellings to the same batch command', () => {
+		const args = ['project name', 'ready!'];
+		const expected = prepareSpawn('npm', args, win32);
+		for (const name of ['"npm"', 'npm. ', 'npm ']) {
+			expect(prepareSpawn(name, args, win32)).toEqual(expected);
+		}
+	});
+
+	it('keeps batch quoting for an explicit shim outside the lookup path', () => {
+		expect(prepareSpawn('my tool.cmd', ['a"b'], win32).args.at(-1)).toBe('""my tool.cmd" "a""b""');
 	});
 
 	it('runs an unresolved command through cmd.exe with single-escaped arguments', () => {
 		expect(prepareSpawn('missing', ['--title=x & calc'], win32)).toEqual({
 			// portability-ok: Windows path fixture for spawn-escaping tests
 			command: 'C:\\Windows\\system32\\cmd.exe',
-			args: ['/d', '/s', '/c', '"missing ^"--title=x^ ^&^ calc^""'],
+			args: ['/d', '/e:on', '/v:off', '/s', '/c', '"missing ^"--title=x^ ^&^ calc^""'],
 			windowsVerbatimArguments: true,
 		});
 	});
 
 	it('escapes the command itself', () => {
 		// portability-ok: Windows path fixture for spawn-escaping tests
-		expect(prepareSpawn('C:/odd&dir/tool', [], win32).args[3]).toBe('"C:\\odd^&dir\\tool"');
+		expect(prepareSpawn('C:/odd&dir/tool', [], win32).args.at(-1)).toBe('""C:\\odd&dir\\tool""');
 	});
 
 	it('falls back to cmd.exe when ComSpec is not set', () => {
@@ -391,6 +426,7 @@ describe('prepareSpawn', () => {
 	});
 
 	it('rejects line breaks in arguments that would go through cmd.exe', () => {
+		expect(() => prepareSpawn('npm\n', [], win32)).toThrow(/line break/);
 		expect(() => prepareSpawn('npm', ['install', 'a\nb'], win32)).toThrow(/line break/);
 		expect(() => prepareSpawn('missing', ['a\rb'], win32)).toThrow(/line break/);
 	});

@@ -163,9 +163,15 @@ goes to `onListenerError`, or is rethrown in a microtask when none is set.
 
 ### Convex
 
-The adapter supports `@convex-dev/auth` 0.0.x (from 0.0.95) and 2.x. It takes
-a different options shape for each line. Keep to one shape for a component's
-life, because the 0.0.x shape calls `useAuthActions` as a hook.
+The adapter supports `@convex-dev/auth` 2.x and 0.0.x starting at **0.0.100**.
+If you use an older 0.0.x release, **upgrade Convex Auth and redeploy your
+Convex backend** to pick up the
+[authentication fixes](https://github.com/convex/convex-auth/security/advisories).
+Your app supplies Convex Auth. For compatibility, AFD 3.x still accepts
+0.0.95–0.0.99 as optional peers, so upgrading AFD alone won't update them.
+
+Each line takes a different options shape. Keep to one shape for a component's
+life because the 0.0.x shape calls `useAuthActions` as a hook.
 
 **2.x**, where each sign-in method has its own hook. Call the hooks for the
 methods the app offers and pass the functions they return:

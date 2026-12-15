@@ -120,10 +120,12 @@ describe('CliWrapper spawn arguments', () => {
 			'C:\\Windows\\system32\\cmd.exe',
 			[
 				'/d',
+				'/e:on',
+				'/v:off',
 				'/s',
 				'/c',
 				// portability-ok: Windows path fixture for spawn-escaping tests
-				String.raw`"C:\tools\afd.cmd ^"call^" ^"todo-create^" ^"{\^"title\^":\^"x^ ^&^ calc^ \\\^"quoted\\\^"\^"}^" ^"--connect^" ^"http://test.example/mcp^" ^"--transport^" ^"http^" ^"--format^" ^"json^""`,
+				String.raw`""C:\tools\afd.cmd" "call" "todo-create" "{""title"":""x & calc \\""quoted\\""""}" "--connect" "http://test.example/mcp" "--transport" "http" "--format" "json""`,
 			],
 			expect.objectContaining({ shell: false, windowsVerbatimArguments: true })
 		);

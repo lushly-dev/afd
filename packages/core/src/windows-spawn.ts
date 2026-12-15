@@ -1,36 +1,24 @@
 /**
- * @fileoverview Build `spawn()` arguments that are safe on Windows without `shell: true`.
+ * @fileoverview Prepare arguments for Node spawn with shell disabled.
  *
- * With `shell: true`, Node joins the arguments into one command line WITHOUT escaping,
- * so cmd.exe interprets `&`, `|`, `>`, `^`, `%` and quotes inside arguments. Dropping the
- * shell is not enough either: since the CVE-2024-27980 fix, Node refuses to spawn
- * `.cmd`/`.bat` files (e.g. `npm.cmd`, `pnpm.cmd`) without one (EINVAL).
- *
- * So on Windows we resolve the command ourselves. An `.exe`/`.com` is spawned directly.
- * Anything else (a batch file, or a command we could not resolve) runs through
- * `cmd.exe /d /s /c "<line>"` with every part of `<line>` escaped for cmd.exe, and
- * `windowsVerbatimArguments` so Node does not quote it a second time.
- *
- * Adapted from cross-spawn (https://github.com/moxystudio/node-cross-spawn,
+ * Adapted from cross-spawn 7.1.2 (https://github.com/moxystudio/node-cross-spawn,
  * lib/parse.js and lib/util/escape.js), MIT License,
  * Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio>.
- * The argument quoting follows https://qntm.org/cmd. Differences from cross-spawn 7.0.6:
- * - Backslashes are handled by a linear scan. cross-spawn's backtracking-safe regex keeps
- *   only one extra backslash for a run of two or more before a quote or the end of the
- *   argument, so `a\\"b` loses a backslash and `a\\` escapes the closing quote.
- * - Arguments are double-escaped for every `.cmd`/`.bat` target, not only
- *   `node_modules/.bin` shims: global shims such as `npm.cmd` also re-parse `%*`, and a
- *   single-escaped `"` inside an argument would end the quoting there.
- * - Arguments containing CR or LF are rejected on the cmd.exe path, since cmd.exe
- *   cannot pass them through (a line feed ends the command).
- * - No shebang detection.
+ *
+ * Node blocks direct batch launches after CVE-2024-27980. Using shell: true
+ * would concatenate arguments without escaping. Instead, pass cmd.exe a line
+ * quoted for both the initial invocation and the shim forwarding its arguments.
+ *
+ * AFD skips shebang detection and normalizes names before lookup. It runs
+ * resolved targets by path, leaves bare built-ins unquoted and takes ComSpec
+ * from the child's environment. Executables run directly.
  */
 
 import { statSync } from 'node:fs';
 import { win32 } from 'node:path';
 
 /** cmd.exe metacharacters (see http://www.robvanderwoude.com/escapechars.php). */
-const CMD_META_CHARS = /([()\][%!^"`<>&|;, *?])/g;
+const CMD_META_CHARS = /([()\][!^"`<>&|;, *?])/g;
 
 /** Targets that CreateProcess runs directly, without cmd.exe. */
 const EXECUTABLE_EXT = /\.(?:com|exe)$/i;
@@ -60,23 +48,19 @@ export interface PreparedSpawn {
 	windowsVerbatimArguments: boolean;
 }
 
-/**
- * Escape a command name for cmd.exe by caret-escaping its metacharacters.
- */
-export function escapeCommand(command: string): string {
-	return command.replace(CMD_META_CHARS, '^$1');
+// A caret cannot reliably suppress environment expansion. With extensions
+// enabled, an empty substring of CD interrupts it while preserving a literal %.
+function escapePercent(value: string): string {
+	return value.replaceAll('%', '%%cd:~,%');
 }
 
-/**
- * Quote an argument for the MSVCRT / CommandLineToArgvW parser, then caret-escape it
- * for cmd.exe.
- *
- * @param doubleEscapeMetaChars - Escape the cmd.exe metacharacters twice, for batch files
- *   whose arguments cmd.exe parses a second time.
- */
-export function escapeArgument(arg: string, doubleEscapeMetaChars = false): string {
-	// N backslashes before a quote become 2N+1 backslashes and the quote. N backslashes at
-	// the end become 2N, because the closing quote follows them. Others stay literal.
+/** Quote the path as one token. Bare names also support built-ins such as echo. */
+export function escapeCommand(command: string): string {
+	return /^[\w-]+$/.test(command) ? command : `"${escapePercent(command)}"`;
+}
+
+/** Quote for the Windows runtime, keeping quotes balanced across batch forwarding. */
+export function escapeArgument(arg: string, batch = false): string {
 	let quoted = '"';
 	let backslashes = 0;
 	for (const char of arg) {
@@ -85,7 +69,7 @@ export function escapeArgument(arg: string, doubleEscapeMetaChars = false): stri
 			continue;
 		}
 		if (char === '"') {
-			quoted += `${'\\'.repeat(backslashes * 2 + 1)}"`;
+			quoted += '\\'.repeat(backslashes * 2) + (batch ? '""' : '\\"');
 		} else {
 			quoted += `${'\\'.repeat(backslashes)}${char}`;
 		}
@@ -93,10 +77,7 @@ export function escapeArgument(arg: string, doubleEscapeMetaChars = false): stri
 	}
 	quoted += `${'\\'.repeat(backslashes * 2)}"`;
 
-	// Caret-escape the metacharacters, including the quotes, so cmd.exe never enters its
-	// own quote mode and treats every character literally.
-	const escaped = quoted.replace(CMD_META_CHARS, '^$1');
-	return doubleEscapeMetaChars ? escaped.replace(CMD_META_CHARS, '^$1') : escaped;
+	return escapePercent(batch ? quoted : quoted.replace(CMD_META_CHARS, '^$1'));
 }
 
 /** Look up an environment variable case-insensitively, as Windows does. The last match wins. */
@@ -155,15 +136,8 @@ export function resolveWindowsCommand(
 }
 
 /**
- * Prepare a command for `spawn(command, args, { shell: false, windowsVerbatimArguments })`
- * so that no argument is interpreted by a shell.
- *
- * - Not Windows: returned unchanged.
- * - Windows, resolves to `.exe`/`.com`: the resolved path, spawned directly.
- * - Windows, resolves to `.cmd`/`.bat` or not resolved: `cmd.exe /d /s /c "<line>"` with the
- *   command and every argument escaped for cmd.exe (twice for batch files).
- *
- * @throws Error if an argument that must go through cmd.exe contains CR or LF
+ * Prepare a command for Node spawn with shell disabled.
+ * @throws Error for line breaks in a command or in arguments passed through cmd.exe.
  */
 export function prepareSpawn(
 	command: string,
@@ -176,7 +150,11 @@ export function prepareSpawn(
 	}
 
 	const env = options.env ?? process.env;
-	const resolved = resolveWindowsCommand(command, {
+	// Match Windows filename handling before choosing the executable or batch path.
+	if (/[\r\n]/.test(command)) throw new Error('A Windows command cannot contain a line break');
+	const name = command.replaceAll('"', '').replace(/[.\s]+$/, '');
+	if (!name) throw new Error('Expected a Windows command name');
+	const resolved = resolveWindowsCommand(name, {
 		env,
 		cwd: options.cwd ?? process.cwd(),
 		isFile: options.isFile,
@@ -186,7 +164,8 @@ export function prepareSpawn(
 		return { command: resolved, args: [...args], windowsVerbatimArguments: false };
 	}
 
-	for (const part of [command, ...args]) {
+	const target = resolved ?? win32.normalize(name);
+	for (const part of [target, ...args]) {
 		if (/[\r\n]/.test(part)) {
 			throw new Error(
 				`Refusing to run "${command}" through cmd.exe: an argument contains a line break, which cmd.exe cannot pass safely`
@@ -194,15 +173,13 @@ export function prepareSpawn(
 		}
 	}
 
-	const doubleEscape = resolved !== undefined && BATCH_EXT.test(resolved);
-	const line = [
-		escapeCommand(win32.normalize(command)),
-		...args.map((arg) => escapeArgument(arg, doubleEscape)),
-	].join(' ');
+	const batch = BATCH_EXT.test(target);
+	const line = [escapeCommand(target), ...args.map((arg) => escapeArgument(arg, batch))].join(' ');
 
+	// Enable extensions for literal percents and disable delayed expansion for literal !.
 	return {
 		command: getEnv(env, 'COMSPEC') || 'cmd.exe',
-		args: ['/d', '/s', '/c', `"${line}"`],
+		args: ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`],
 		windowsVerbatimArguments: true,
 	};
 }
