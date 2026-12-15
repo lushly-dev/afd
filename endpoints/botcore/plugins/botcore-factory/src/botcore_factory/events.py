@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from botcore_factory.records import make
-from botcore_factory.runtime import Factory, Refusal, call, fix_input
+from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
 from botcore_factory.world import WorldError
 
 EVENT_FIELDS = (
@@ -40,6 +40,16 @@ EVENT_FIELDS = (
     "drainPendingHost",
     "target",
     "sharedAccount",
+    "sourceEvent",
+    "sendError",
+    "originalRun",
+    "attempt",
+    "pr",
+    "head",
+    "group",
+    "flake",
+    "outcome",
+    "position",
     "gatewayEventId",
     "gatewayWakes",
     "count",
@@ -200,6 +210,13 @@ def event_resolve(factory: Factory, event_id: str, note: str) -> dict[str, Any]:
                 f"No event {event_id}",
                 "lane-status lists the open events with their ids",
                 recovery=call("lane-status"),
+            )
+        if event["type"] == "queue-readmission" and event.get("outcome") == "uncertain":
+            raise Refusal(
+                "OUTCOME_UNKNOWN",
+                "The lane is still reconciling this queue request",
+                "Wait for the lane to read the queue before resolving the event",
+                recovery=EXTERNAL,
             )
         was_open = is_open(event)
         if was_open:

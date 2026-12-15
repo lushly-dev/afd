@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from botcore_factory import dials, experience, lane_machine, loam_os, wake
+from botcore_factory import dials, experience, lane_machine, lane_readmission, loam_os, wake
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
 from botcore_factory.lane_base import AT_THE_FRONT, LaneTrouble
@@ -487,6 +487,9 @@ def resume(factory: Factory) -> list[str]:
     merge queue included (the first step reads a queued one that has not merged)."""
     with factory.store.update("lane resume") as state:
         resumed = Step(factory, state)
+        receipt = lane_readmission.reconcile(resumed)
+        if receipt is not None and receipt["outcome"] == "uncertain":
+            return resumed.actions
         machine_mode = lane_machine.is_machine_mode(factory.config)
         if machine_mode:
             lane_machine.adopt_on_resume(factory, state, resumed.actions)
@@ -658,10 +661,22 @@ def _run_fixture_steps(factory: Factory, steps: int) -> dict[str, Any]:
     }
 
 
+def _readmit(factory: Factory, state: dict[str, Any], event: str) -> dict[str, Any]:
+    """One isolated step under the same locks as the loop, with no other queue work."""
+    lock, pid = host_lock(factory), os.getpid()
+    lock.acquire(pid, repository=factory.world.github.repository())
+    try:
+        receipt = lane_readmission.request(Step(factory, state), event)
+        return {"steps": 1, "running": False, "readmission": receipt}
+    finally:
+        lock.release(pid)
+
+
 def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
     factory: Factory,
     *,
     steps: int | None = None,
+    readmit_event: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
     poll: float = POLL_SECONDS,
     heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
@@ -679,6 +694,8 @@ def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
         holder, pid = lock.live_holder(), os.getpid()
         try:
             log = os.environ.get(LANE_LOG_ENV) or None
+            if readmit_event is not None:
+                return _readmit(factory, state, readmit_event)
             if holder is None:
                 lock.acquire(pid, repository=factory.world.github.repository())
                 at = _now(factory)
@@ -734,8 +751,12 @@ def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
     try:
         while True:
             try:
-                # Poll remote hand-off inbox on the first tick and every 6th tick (~30 s at 5 s).
-                step(factory, poll_inbox=(count % 6 == 0))
+                # An uncertain send deferred startup cleanup. Finish it before ordinary work.
+                if any(e.get("readmission") for e in latest_state[0]["queue"]):
+                    resume(factory)
+                else:
+                    # Poll the hand-off inbox on the first tick and every sixth tick.
+                    step(factory, poll_inbox=(count % 6 == 0))
             except StateLocked:
                 heartbeat.maybe_send(factory, latest_state[0], running=True)
                 sleep(poll)  # A command is writing the state: the next step reads it.

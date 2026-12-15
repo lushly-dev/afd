@@ -43,6 +43,7 @@ JOBS = [
     "16-see-what-waits-on-me",
     "17-replace-an-offline-host",
     "25-put-a-decided-branch-first",
+    "26-readmit-a-queue-ejection",
 ]
 
 

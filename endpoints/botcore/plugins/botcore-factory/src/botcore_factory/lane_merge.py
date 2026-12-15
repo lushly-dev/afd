@@ -1216,7 +1216,9 @@ class Merging(Advancing):
                 )
             elif reason:
                 detail += f" ({reason})"
-            if lane_attribution.attribute(self, entry, group, detail):
+            if not entry.get("originalRun") and lane_attribution.attribute(
+                self, entry, group, detail
+            ):
                 return
             self.eject(entry, "ci-failed", detail)
             return

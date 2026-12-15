@@ -88,6 +88,7 @@ from botcore_factory.lane_base import (
 )
 from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage
 from botcore_factory.lane_merge import Merging
+from botcore_factory.lane_readmission import reconcile
 from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.state import StateLocked
 from botcore_factory.validation_lock import parse_job_handle
@@ -1406,6 +1407,8 @@ def step(factory: Factory, *, poll_inbox: bool = True) -> list[str]:
     """One step of the loop; what it did."""
     with factory.store.update("lane step") as state:
         runner = Step(factory, state, poll_inbox=poll_inbox)
+        if reconcile(runner) is not None:
+            return runner.actions
         actions = runner.run()
         failed = runner.failed
         acks = list(runner._pending_gateway_acks)

@@ -191,6 +191,10 @@ class GhGitHub(GitHubRerunMixin):
     def has_gateway_events(self) -> bool:
         return True
 
+    def on_lane_route(self) -> bool:
+        """Whether the lane itself is calling the gateway."""
+        return self._gateway.route() == "lane"
+
     def repository(self) -> str:
         if self._repository is None:
             try:
@@ -833,6 +837,8 @@ class GhGitHub(GitHubRerunMixin):
                     "id": run.get("id"),
                     "name": run.get("name", ""),
                     "url": run.get("html_url", ""),
+                    "event": run.get("event"),
+                    "head": run.get("head_sha"),
                     "conclusion": run.get("conclusion"),
                     "jobs": [
                         {
