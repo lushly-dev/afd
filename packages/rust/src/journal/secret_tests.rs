@@ -616,7 +616,8 @@ async fn sessions_entry(parent: &str, redact: bool) -> (Vec<JournalEntry>, u32) 
 
 fn assert_off_tape(entry: &JournalEntry) {
     let tape = entry.tape.as_ref().expect("a truncated tape");
-    assert!(tape.clock.is_empty(), "{}: {tape:?}", entry.command);
+    // Only the parent's own two stamp readings around its handler; nothing from the secret child.
+    assert_eq!(tape.clock.len(), 2, "{}: {tape:?}", entry.command);
     assert!(tape.random.is_empty(), "{}: {tape:?}", entry.command);
     assert!(tape.truncated, "{}", entry.command);
 }
@@ -634,7 +635,8 @@ async fn a_hosts_wrapped_clock_and_random_source_leak_nothing_onto_the_parents_t
     assert_eq!(names, ["token-mint", "session-host"]);
     let own = entries[0].tape.as_ref().expect("the child's own tape");
     assert_eq!(own.random, [0.26, 0.27]);
-    assert_eq!(own.clock.len(), 1);
+    // The registry's two stamp readings around the handler plus the handler's own clock read.
+    assert_eq!(own.clock.len(), 3);
     assert!(!own.truncated);
     assert_off_tape(&entries[1]);
 }
@@ -654,7 +656,7 @@ async fn a_registry_recorded_secret_call_keeps_its_clock_and_random_reads() {
     let own = entries[0].tape.as_ref().expect("the child's own tape");
     assert_eq!(entries[0].command, "token-mint");
     assert_eq!(own.random, [0.26, 0.27]);
-    assert_eq!(own.clock.len(), 1);
+    assert_eq!(own.clock.len(), 3);
     assert!(!own.truncated);
     assert_off_tape(&entries[1]);
 }

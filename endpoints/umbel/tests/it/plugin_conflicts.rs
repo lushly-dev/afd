@@ -86,3 +86,50 @@ fn nothing_of_a_failing_instance_is_registered() {
     let list = host.registry().list();
     assert_eq!(list.iter().filter(|c| c.name == "raw-echo").count(), 1);
 }
+
+/// A raw echo plugin whose one example fails its input schema.
+fn badly_exampled() -> Raw {
+    let manifest = echo_manifest(
+        "raw",
+        "examples = [{ title = \"Bad\", input = { text = 3 } }]\n",
+    );
+    Raw::new(manifest, |_| {
+        Ok(vec![closure("raw-echo", |input, _| afd::success(input))])
+    })
+}
+
+#[test]
+fn an_optional_instance_with_an_invalid_example_fails_alone() {
+    let dir = support::workspace(&config(&[("raw", "required = false")], ""));
+    let host = seal(dir.path(), |builder| {
+        builder.with_compiled(badly_exampled())
+    })
+    .unwrap();
+    assert!(!host.registry().has("raw-echo"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let listed = runtime
+        .block_on(support::call(
+            &host,
+            support::agent("a"),
+            "plugin-list",
+            serde_json::json!({}),
+        ))
+        .data
+        .unwrap();
+    assert_eq!(listed["plugins"][0]["status"], "failed");
+    assert_eq!(listed["plugins"][0]["error"]["code"], "PLUGIN_LOAD_FAILED");
+}
+
+#[test]
+fn a_required_instance_with_an_invalid_example_fails_the_open() {
+    let dir = support::workspace(&config(&[("raw", "")], ""));
+    let error = seal(dir.path(), |builder| {
+        builder.with_compiled(badly_exampled())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.code(), "PLUGIN_LOAD_FAILED", "{error}");
+    assert!(error.message().contains("Example \"Bad\""), "{error}");
+}

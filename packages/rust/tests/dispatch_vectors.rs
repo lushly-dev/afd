@@ -1,9 +1,8 @@
 //! Single-command dispatch-order vectors (`spec/dispatch.md`, `spec/vectors/dispatch.json`).
 //!
 //! Runs every registry case through `CommandRegistry::execute` and, when the `server` feature is
-//! enabled, every MCP case through `McpServer::with_confirmations`. Known Rust gaps declared in
-//! `spec/vectors/dispatch.json`'s `gaps.rust` (`stamping`, `hooks`) are
-//! verified present and skipped until their tracking issues close.
+//! enabled, every MCP case through `McpServer::with_confirmations`. Verifies that
+//! `spec/vectors/dispatch.json`'s `gaps` lists no language.
 
 #[cfg(feature = "server")]
 mod common;
@@ -40,13 +39,6 @@ const PROFILE_CASES: [&str; 5] = [
     "mcp-confirmation-required",
     "mcp-confirmation-acknowledged",
 ];
-
-/// The features `gaps.rust` lists, each with its tracking issue.
-fn rust_gaps(vectors: &Value) -> &serde_json::Map<String, Value> {
-    spec_vectors::rust_gap(vectors)
-        .and_then(Value::as_object)
-        .expect("gaps.rust")
-}
 
 struct ScriptedHandler {
     behavior: String,
@@ -194,22 +186,13 @@ fn build_registry(
 }
 
 #[test]
-fn rust_gaps_are_documented() {
-    let vectors = vectors();
-    let gaps = rust_gaps(&vectors);
-    assert_eq!(
-        gaps.get("stamping").and_then(Value::as_str),
-        Some("https://github.com/lushly-dev/afd/issues/546")
-    );
-    assert_eq!(
-        gaps.get("hooks").and_then(Value::as_str),
-        Some("https://github.com/lushly-dev/afd/issues/546")
-    );
+fn dispatch_vectors_have_no_gaps() {
+    spec_vectors::assert_no_gaps(&vectors());
 }
 
 #[tokio::test]
 async fn registry_dispatch_vectors() {
-    run_registry_cases(&vectors(), 12).await;
+    run_registry_cases(&vectors(), 13).await;
 }
 
 #[test]
@@ -301,12 +284,11 @@ fn registry_paths_pick_members_every_element_and_keyed_elements() {
 /// Each core registry case keeps its expected result with the profiles' setup removed (#4414).
 #[tokio::test]
 async fn registry_dispatch_vectors_core_alone() {
-    run_registry_cases(&core_vectors(), 12).await;
+    run_registry_cases(&core_vectors(), 13).await;
 }
 
 /// Run the file's registry cases, at least `minimum` of them.
 async fn run_registry_cases(vectors: &Value, minimum: usize) {
-    let gaps = rust_gaps(vectors);
     let mut executed = 0;
 
     for case in spec_vectors::cases(vectors, &["cases"]) {
@@ -314,16 +296,6 @@ async fn run_registry_cases(vectors: &Value, minimum: usize) {
             continue;
         }
         let id = case["id"].as_str().unwrap();
-        if let Some(gap) = case.get("gap").and_then(Value::as_str) {
-            if let Some(issue) = gaps.get(gap) {
-                spec_vectors::skip(
-                    "registry",
-                    case,
-                    &format!("documented Rust gap {gap}, {issue}"),
-                );
-                continue;
-            }
-        }
         #[cfg(not(feature = "approval"))]
         if case.get("withApprovalMiddleware").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -331,6 +303,25 @@ async fn run_registry_cases(vectors: &Value, minimum: usize) {
 
         let hooks = Arc::new(Mutex::new(Vec::<String>::new()));
         let registry = build_registry(vectors, case, Arc::clone(&hooks));
+        let on_command_calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let on_error_calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        {
+            let calls = Arc::clone(&on_command_calls);
+            let throws = case.get("onCommandThrows").and_then(Value::as_bool) == Some(true);
+            registry.set_on_command(move |name, input, _result| {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push((name.to_string(), input.clone()));
+                if throws {
+                    panic!("onCommand hook failure");
+                }
+            });
+            let errors = Arc::clone(&on_error_calls);
+            registry.set_on_error(move |error| {
+                errors.lock().unwrap().push(error.to_string());
+            });
+        }
         let call = &case["call"];
         let mut context = CommandContext::new();
         if let Some(iface) = call.get("interface").and_then(Value::as_str) {
@@ -351,12 +342,10 @@ async fn run_registry_cases(vectors: &Value, minimum: usize) {
             }
         }
 
+        let command_name = call["command"].as_str().unwrap();
+        let raw_input = call["input"].clone();
         let result = registry
-            .execute(
-                call["command"].as_str().unwrap(),
-                call["input"].clone(),
-                Some(context),
-            )
+            .execute(command_name, raw_input.clone(), Some(context))
             .await;
 
         let expected = &case["expect"];
@@ -371,15 +360,77 @@ async fn run_registry_cases(vectors: &Value, minimum: usize) {
             .collect();
         assert_eq!(*hooks.lock().unwrap(), expected_hooks, "{id}");
 
-        // Rust stamps actorKind today; executionTimeMs/commandVersion/traceId are tracked in #546.
+        let observed_on_command = on_command_calls.lock().unwrap();
+        let observed_on_error = on_error_calls.lock().unwrap();
+        if let Some(expect_on_command) = expected.get("onCommand").and_then(Value::as_bool) {
+            assert_eq!(
+                !observed_on_command.is_empty(),
+                expect_on_command,
+                "{id}: onCommand"
+            );
+        }
+        if expected
+            .get("onCommandSeesRawInput")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            assert_eq!(
+                observed_on_command.as_slice(),
+                &[(command_name.to_string(), raw_input)],
+                "{id}: onCommand raw input"
+            );
+        }
+        if let Some(expect_on_error) = expected.get("onError").and_then(Value::as_bool) {
+            assert_eq!(
+                !observed_on_error.is_empty(),
+                expect_on_error,
+                "{id}: onError"
+            );
+        }
+
         if let Some(stamped) = expected.get("stamped").and_then(Value::as_array) {
-            if stamped.iter().any(|item| item == "actorKind") {
-                if let Some(kind) = call.get("actorKind").and_then(Value::as_str) {
-                    assert_eq!(
-                        result.metadata.as_ref().and_then(|m| m.actor_kind),
-                        Some(actor_kind_from(kind)),
-                        "{id} actorKind"
-                    );
+            let metadata = result
+                .metadata
+                .as_ref()
+                .unwrap_or_else(|| panic!("{id}: expected stamped metadata"));
+            for item in stamped {
+                match item.as_str().unwrap() {
+                    "executionTimeMs" => {
+                        let ms = metadata
+                            .execution_time_ms
+                            .unwrap_or_else(|| panic!("{id}: missing executionTimeMs"));
+                        assert!(ms >= 0.0, "{id}: negative executionTimeMs {ms}");
+                    }
+                    "commandVersion" => {
+                        let expected_version = vectors["setup"]["commands"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|c| c["name"].as_str() == Some(command_name))
+                            .and_then(|c| c["version"].as_str());
+                        assert_eq!(
+                            metadata.command_version.as_deref(),
+                            expected_version,
+                            "{id}: commandVersion"
+                        );
+                    }
+                    "traceId" => {
+                        assert_eq!(
+                            metadata.trace_id.as_deref(),
+                            call.get("traceId").and_then(Value::as_str),
+                            "{id}: traceId"
+                        );
+                    }
+                    "actorKind" => {
+                        if let Some(kind) = call.get("actorKind").and_then(Value::as_str) {
+                            assert_eq!(
+                                metadata.actor_kind,
+                                Some(actor_kind_from(kind)),
+                                "{id}: actorKind"
+                            );
+                        }
+                    }
+                    other => panic!("{id}: unknown stamped field {other}"),
                 }
             }
         }

@@ -124,7 +124,7 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         )
     };
     let total = page.items.len();
-    let (kept, fitted) = budget::fit_count(total, budget, |kept| {
+    let (kept, _fitted) = budget::fit_count(total, budget, |kept| {
         // A shortened page has a next page; its cursor is taken below.
         budget::limited(
             build(&page, kept, page.next.as_deref().or(Some(""))),
@@ -135,22 +135,29 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
     if kept == total {
         return Ok(build(&page, kept, page.next.as_deref()));
     }
-    if kept == 0 {
-        // Not one item fits: AFD's check refuses it.
-        return Ok(fitted);
-    }
     // The page again with the limit that fits, for the host's cursor after its last item.
-    let mut shorter = query.clone();
-    shorter.limit = u32::try_from(kept).unwrap_or(1);
-    page = cx
-        .record_find(&call.space, &shorter)
-        .map_err(|error| refused(&error))?;
-    let kept = page.items.len();
-    Ok(budget::limited(
-        build(&page, kept, page.next.as_deref()),
-        total - kept,
-        "ideas",
-    ))
+    // The real cursor is longer than the empty placeholder used while fitting, so step down
+    // until the page fits or one item remains. When `kept == 0` (not even one item fit with
+    // headroom), fetch one item with its real cursor rather than returning an empty page with a
+    // placeholder `""` cursor: if one item still exceeds the budget, AFD's backstop refuses it.
+    let mut target = kept.max(1);
+    loop {
+        let mut shorter = query.clone();
+        shorter.limit = u32::try_from(target).unwrap_or(1);
+        page = cx
+            .record_find(&call.space, &shorter)
+            .map_err(|error| refused(&error))?;
+        let shown = page.items.len();
+        let outcome = budget::limited(
+            build(&page, shown, page.next.as_deref()),
+            total - shown,
+            "ideas",
+        );
+        if budget::fits(&outcome, budget) || target <= 1 {
+            return Ok(outcome);
+        }
+        target -= 1;
+    }
 }
 
 /// `/statement`, the wording's one text pointer.

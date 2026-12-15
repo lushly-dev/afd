@@ -79,9 +79,12 @@
 			]
 		},
 		"command.examples-validated": {
-			"status": "no",
-			"note": "stored only",
-			"evidence": ["packages/rust/src/commands.rs"]
+			"status": "yes",
+			"note": "`register`, `register_with_schema` and `register_with_schemas` refuse an example its validator rejects, with TypeScript's message prefix; `CommandRegistry::check_examples` runs the same check without registering",
+			"evidence": [
+				"packages/rust/src/commands/registry.rs",
+				"packages/rust/tests/registry_runtime.rs"
+			]
 		},
 		"command.output-schema": {
 			"status": "yes",
@@ -109,13 +112,17 @@
 			]
 		},
 		"single.dispatch-order": {
-			"status": "partial",
-			"note": "no stamping or hooks",
+			"status": "yes",
+			"note": "the stamp is the innermost link, after the output budget check; `on_command` runs after the journal records the call",
 			"views": {
 				"dispatch-suite": "`packages/rust/tests/dispatch_vectors.rs`",
-				"dispatch-gaps": "`stamping` & `hooks` ([#546](https://github.com/lushly-dev/afd/issues/546))"
+				"dispatch-gaps": "None"
 			},
-			"evidence": ["packages/rust/src/commands.rs", "packages/rust/tests/dispatch_vectors.rs"]
+			"evidence": [
+				"packages/rust/src/commands/execute.rs",
+				"packages/rust/src/commands/chain.rs",
+				"packages/rust/tests/dispatch_vectors.rs"
+			]
 		},
 		"single.did-you-mean": {
 			"status": "yes",
@@ -145,16 +152,23 @@
 			"evidence": ["packages/rust/src/contexts.rs"]
 		},
 		"single.metadata-stamping": {
-			"status": "no",
-			"note": "([#546](https://github.com/lushly-dev/afd/issues/546))",
-			"issue": "#546",
-			"evidence": ["packages/rust/tests/dispatch_vectors.rs"]
+			"status": "yes",
+			"note": "from two `context.clock()` readings around the handler, which go on the journal tape as TypeScript's do; `commandVersion` is the command's version or none, replacing the handler's",
+			"evidence": [
+				"packages/rust/src/commands/chain.rs",
+				"packages/rust/tests/dispatch_vectors.rs",
+				"packages/rust/tests/registry_runtime.rs"
+			]
 		},
 		"single.observer-hooks": {
-			"status": "no",
-			"note": "([#546](https://github.com/lushly-dev/afd/issues/546))",
-			"issue": "#546",
-			"evidence": ["packages/rust/tests/dispatch_vectors.rs"]
+			"status": "yes",
+			"note": "`CommandRegistry::set_on_command` and `set_on_error`; `on_command` gets the input as sent and every result the chain returns, `TIMEOUT` included; a panic in middleware or the handler goes to `on_error` (`DispatchError`) instead; a panicking `on_command` is reported and never changes the result",
+			"evidence": [
+				"packages/rust/src/commands/hooks.rs",
+				"packages/rust/src/commands/execute.rs",
+				"packages/rust/tests/dispatch_vectors.rs",
+				"packages/rust/tests/registry_runtime.rs"
+			]
 		},
 		"single.exception-redaction": {
 			"status": "yes",

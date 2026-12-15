@@ -14,6 +14,7 @@ fn core_error_types_implement_standard_error_traits() {
     assert_error_type::<afd::CanonicalJsonError>();
     assert_error_type::<afd::ClockParseError>();
     assert_error_type::<afd::ContextError>();
+    assert_error_type::<afd::DispatchError>();
     assert_error_type::<afd::IdempotencyStoreError>();
     assert_error_type::<afd::JournalError>();
     assert_error_type::<afd::MiddlewareError>();
@@ -98,4 +99,63 @@ fn server_error_types_and_http_service_surface() {
 fn server_auth_error_types_implement_standard_error_traits() {
     assert_error_type::<afd::server::auth::AuthConfigError>();
     assert_error_type::<afd::server::auth::JwksLoadError>();
+}
+
+#[tokio::test]
+async fn clear_on_command_and_clear_on_error_remove_hooks() {
+    use std::sync::{Arc, Mutex};
+
+    struct HookProbe;
+
+    #[async_trait::async_trait]
+    impl afd::CommandHandler for HookProbe {
+        async fn execute(
+            &self,
+            input: serde_json::Value,
+            _context: afd::CommandContext,
+        ) -> afd::CommandResult<serde_json::Value> {
+            if input["mode"] == "panic" {
+                panic!("boom");
+            }
+            afd::success(serde_json::json!({"ok": true}))
+        }
+    }
+
+    let registry = afd::CommandRegistry::new();
+    registry
+        .register(afd::CommandDefinition::new(
+            "hook-probe",
+            "Probe hooks",
+            vec![afd::CommandParameter::optional_string("mode", "Run mode")],
+            HookProbe,
+        ))
+        .unwrap();
+
+    let commands_seen = Arc::new(Mutex::new(0usize));
+    let errors_seen = Arc::new(Mutex::new(0usize));
+    let commands_hook = Arc::clone(&commands_seen);
+    let errors_hook = Arc::clone(&errors_seen);
+    registry.set_on_command(move |_, _, _| *commands_hook.lock().unwrap() += 1);
+    registry.set_on_error(move |_| *errors_hook.lock().unwrap() += 1);
+
+    registry
+        .execute("hook-probe", serde_json::json!({}), None)
+        .await;
+    registry
+        .execute("hook-probe", serde_json::json!({"mode": "panic"}), None)
+        .await;
+    assert_eq!(*commands_seen.lock().unwrap(), 1);
+    assert_eq!(*errors_seen.lock().unwrap(), 1);
+
+    registry.clear_on_command();
+    registry.clear_on_error();
+
+    registry
+        .execute("hook-probe", serde_json::json!({}), None)
+        .await;
+    registry
+        .execute("hook-probe", serde_json::json!({"mode": "panic"}), None)
+        .await;
+    assert_eq!(*commands_seen.lock().unwrap(), 1);
+    assert_eq!(*errors_seen.lock().unwrap(), 1);
 }

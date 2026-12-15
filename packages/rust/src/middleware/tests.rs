@@ -599,12 +599,10 @@ impl CommandHandler for Reads {
 fn reads_registry(panics: bool) -> CommandRegistry {
     let registry = CommandRegistry::new();
     registry
-        .register(CommandDefinition::new(
-            "reads-run",
-            "Reads",
-            vec![],
-            Reads { panics },
-        ))
+        .register(
+            CommandDefinition::new("reads-run", "Reads", vec![], Reads { panics })
+                .with_version("2.1.0"),
+        )
         .unwrap();
     registry
 }
@@ -683,9 +681,8 @@ async fn the_built_in_middleware_leave_the_journals_tape_as_the_command_read_it(
         tapes.push(sink.entries()[0].tape.clone().expect("a tape"));
     }
     assert_eq!(
-        tapes[0].clock,
-        [1_767_225_600_000.0],
-        "one read by the command"
+        tapes[0].clock, [1_767_225_600_000.0; 3],
+        "two registry stamp reads around the command's own read"
     );
     assert_eq!(tapes[0].random.len(), 1, "one read by the command");
     assert_eq!(tapes[0], tapes[1]);
@@ -697,7 +694,10 @@ async fn a_journal_recorded_without_middleware_replays_with_them() {
     let sink = Arc::new(crate::journal::MemoryJournalSink::new());
     recorded.set_journal(crate::journal::JournalRecorder::new(sink.clone()));
     // A clock that moves, so the handler's reading on the tape differs from the call's start.
+    // A trace ID so replay's auto-trace-id middleware preserves it rather than minting a new one
+    // that the registry would stamp onto metadata.traceId.
     let context = CommandContext::new()
+        .with_trace_id("trace-replay")
         .with_clock(Stepping(Mutex::new(1_767_225_600_000), 7))
         .with_random(seeded_random("replay"));
     recorded
@@ -758,8 +758,9 @@ async fn telemetry_carries_the_actor_confidence_version_and_duration() {
     assert_eq!(event.trace_id, None, "an empty trace ID is left out");
     assert_eq!(event.input, None, "the input only when asked for");
     assert!(event.metadata.is_some());
-    // The outer layer's two readings bracket the inner layer's two and the handler's one.
-    assert_eq!(event.duration_ms, 20);
+    // The outer layer's two readings bracket the inner layer's two, the registry's two stamp
+    // readings, and the handler's one.
+    assert_eq!(event.duration_ms, 30);
     let quiet = quiet.0.lock().unwrap()[0].clone();
     assert_eq!(quiet.metadata, None);
     assert_eq!(quiet.command_version.as_deref(), Some("2.1.0"));

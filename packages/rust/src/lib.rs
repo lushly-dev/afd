@@ -198,10 +198,10 @@ pub use commands::{
     command_tool_annotations, create_command_registry, default_expose, is_exposed_to,
     validate_command_name, BoxFuture, CallGrant, CommandConfirmationMode, CommandContext,
     CommandDefinition, CommandExample, CommandHandler, CommandInterface, CommandMiddleware,
-    CommandParameter, CommandRegistry, ExecutionTime, ExposeOptions, JsonSchema, JsonSchemaType,
-    McpInputSchema, McpTool, MiddlewareNext, RegistryError, TaskSupport,
-    DEFAULT_COMMAND_TIMEOUT_MS, DEFAULT_MAX_BATCH_PARALLELISM, DEFAULT_MAX_BATCH_SIZE,
-    DEFAULT_MAX_VALIDATION_ISSUES,
+    CommandParameter, CommandRegistry, DispatchError, DispatchErrorStage, ExecutionTime,
+    ExposeOptions, JsonSchema, JsonSchemaType, McpInputSchema, McpTool, MiddlewareNext,
+    RegistryError, TagMatch, TaskSupport, DEFAULT_COMMAND_TIMEOUT_MS,
+    DEFAULT_MAX_BATCH_PARALLELISM, DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_VALIDATION_ISSUES,
 };
 
 pub use cancellation::{

@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicUsize;
 
 use afd::{Actor, ActorKind, Credentials};
 use serde_json::{Value, json};
+use support::comparable;
 use support::hosted::{PUBLIC_URL, Reply};
 use support::oauth::{Running, Setup, modern};
 
@@ -237,8 +238,9 @@ async fn space_less_commands_need_any_umbel_scope_and_a_token_without_one_gets_n
         let one = call(&running, &ghost, command, json!({})).await;
         let two = call(&running, &private, command, json!({})).await;
         assert_eq!(one.status, 200, "{}", one.text);
+        // Two calls: each has its own trace id and timing.
         let strip = |reply: &Reply| {
-            let mut value = result(reply);
+            let mut value = comparable(result(reply));
             // auth-show echoes the token's own scopes, which differ by construction.
             if command == "auth-show" {
                 value["data"]["scopes"] = Value::Null;

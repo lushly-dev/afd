@@ -437,3 +437,199 @@ async fn ask_cut_to_nothing_by_the_budget_warns_and_gives_no_reasoning() {
         1
     );
 }
+
+#[tokio::test]
+async fn tight_budget_never_returns_an_empty_page_with_a_placeholder_cursor() {
+    let fx = Fx::new();
+    let statements: Vec<String> = (0..20)
+        .map(|n| {
+            format!("Bed {n} of the allotment wants compost and a mulch of straw every autumn.")
+        })
+        .collect();
+    let refs: Vec<&str> = statements.iter().map(String::as_str).collect();
+    fx.capture(&refs).await;
+
+    // A budget between an empty page and a 1-item page + headroom must never succeed with
+    // `ideas: []` and the internal `""` placeholder cursor: it either returns at least one item
+    // with a real cursor or lets AFD's backstop refuse with `OUTPUT_BUDGET_EXCEEDED`.
+    let mut found_one_item = false;
+    let mut exported_one_item = false;
+    for ask in [350u64, 500, 650, 800, 950] {
+        let found = fx
+            .agent_with_budget("ideas-find", json!({ "order": "id", "limit": 20 }), ask)
+            .await;
+        if found["success"] == true {
+            let items = data(&found)["ideas"].as_array().unwrap();
+            assert!(
+                !items.is_empty(),
+                "ask={ask}: empty page succeeded: {found}"
+            );
+            let next = data(&found)["next"].as_str().unwrap_or("");
+            assert!(
+                !next.is_empty(),
+                "ask={ask}: placeholder cursor returned: {found}"
+            );
+            if items.len() == 1 {
+                found_one_item = true;
+            }
+        } else {
+            assert_eq!(
+                code(&found),
+                "OUTPUT_BUDGET_EXCEEDED",
+                "ask={ask}: unexpected error: {found}"
+            );
+        }
+
+        let exported = fx
+            .operator_with_budget("ideas-export", json!({}), ask)
+            .await;
+        if exported["success"] == true {
+            let items = data(&exported)["items"].as_array().unwrap();
+            assert!(
+                !items.is_empty(),
+                "ask={ask}: empty export page succeeded: {exported}"
+            );
+            let next = data(&exported)["next"].as_str().unwrap_or("");
+            assert!(
+                !next.is_empty(),
+                "ask={ask}: export returned placeholder cursor: {exported}"
+            );
+            if items.len() == 1 {
+                exported_one_item = true;
+            }
+        } else {
+            assert_eq!(
+                code(&exported),
+                "OUTPUT_BUDGET_EXCEEDED",
+                "ask={ask}: unexpected export error: {exported}"
+            );
+        }
+    }
+    assert!(
+        found_one_item,
+        "at least one tight ask must exercise the 1-item recovery path for ideas-find"
+    );
+    assert!(
+        exported_one_item,
+        "at least one tight ask must exercise the 1-item recovery path for ideas-export"
+    );
+
+    // Budgeted `ideas-export` fits within the budget, emits `RESULTS_LIMITED`, and pages to the
+    // full archive with its real cursor.
+    let first = fx
+        .operator_with_budget("ideas-export", json!({}), 4000)
+        .await;
+    assert_eq!(first["success"], true, "{first}");
+    let first_items = data(&first)["items"].as_array().unwrap();
+    assert!(!first_items.is_empty(), "{first}");
+    assert!(first.to_string().len() <= 4200, "{first}");
+    assert!(warning(&first, "RESULTS_LIMITED").is_some(), "{first}");
+    let next = data(&first)["next"].as_str().unwrap().to_owned();
+    assert!(!next.is_empty(), "{first}");
+
+    let mut total = first_items.len();
+    let mut cursor = Some(next);
+    while let Some(after) = cursor {
+        let page = fx.operator("ideas-export", json!({ "after": after })).await;
+        assert_eq!(page["success"], true, "{page}");
+        total += data(&page)["items"].as_array().unwrap().len();
+        cursor = data(&page)["next"].as_str().map(str::to_owned);
+    }
+    let full = fx.operator("ideas-export", json!({})).await;
+    assert_eq!(
+        total,
+        data(&full)["items"].as_array().unwrap().len(),
+        "paged budgeted export must cover every archive item"
+    );
+}
+
+#[tokio::test]
+async fn budgeted_export_final_page_never_drops_manifest() {
+    let fx = Fx::new();
+    let captured = fx.capture(&["Mulch every bed with straw in autumn."]).await;
+    let idea = captured[0].clone();
+    let staged = fx
+        .agent(
+            "ideas-review-stage",
+            json!({
+                "name": "Autumn review",
+                "proposals": [{
+                    "decide": "affirm",
+                    "idea": idea,
+                    "version": 1,
+                    "reason": "Checked against the autumn plan.",
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(staged["success"], true, "{staged}");
+
+    let full = fx.operator("ideas-export", json!({})).await;
+    assert_eq!(full["success"], true, "{full}");
+    let total_items = data(&full)["items"].as_array().unwrap().len();
+    assert!(total_items >= 2, "{full}");
+
+    let before_last = fx
+        .operator("ideas-export", json!({ "limit": total_items - 1 }))
+        .await;
+    assert_eq!(before_last["success"], true, "{before_last}");
+    let after = data(&before_last)["next"].as_str().unwrap().to_owned();
+
+    // Measure the unbudgeted 1-item final page (1 proposal + manifest, no `next`), stripped of
+    // `metadata` as AFD's B5 check measures it.
+    let unbudgeted_last = fx.operator("ideas-export", json!({ "after": after })).await;
+    assert_eq!(unbudgeted_last["success"], true, "{unbudgeted_last}");
+    assert_eq!(data(&unbudgeted_last)["items"].as_array().unwrap().len(), 1);
+    assert!(data(&unbudgeted_last)["manifest"].is_object());
+    let mut without_meta = unbudgeted_last.clone();
+    without_meta.as_object_mut().unwrap().remove("metadata");
+    let final_bytes = without_meta.to_string().len() as u64;
+
+    // A tight ask in `[final_bytes, final_bytes + 256)` makes `fit_count` return `kept == 0`
+    // because of `METADATA_HEADROOM`, entering the `target = kept.max(1)` re-fetch with
+    // `next == None`: the result must still carry `manifest` (never drop it silently). Below
+    // `final_bytes`, AFD's B5 backstop must refuse with `OUTPUT_BUDGET_EXCEEDED`.
+    let mut saw_manifest = false;
+    let mut saw_exceeded = false;
+    for ask in [
+        final_bytes.saturating_sub(200),
+        final_bytes.saturating_sub(50),
+        final_bytes + 64,
+        final_bytes + 128,
+    ] {
+        let page = fx
+            .operator_with_budget("ideas-export", json!({ "after": after }), ask)
+            .await;
+        if page["success"] == true {
+            assert_eq!(
+                data(&page)["items"].as_array().unwrap().len(),
+                1,
+                "ask={ask}: {page}"
+            );
+            assert!(
+                data(&page)["next"].is_null(),
+                "ask={ask}: final page must not carry next: {page}"
+            );
+            assert!(
+                data(&page)["manifest"].is_object(),
+                "ask={ask}: final page dropped manifest: {page}"
+            );
+            saw_manifest = true;
+        } else {
+            assert_eq!(
+                code(&page),
+                "OUTPUT_BUDGET_EXCEEDED",
+                "ask={ask}: unexpected error: {page}"
+            );
+            saw_exceeded = true;
+        }
+    }
+    assert!(
+        saw_manifest,
+        "at least one tight ask must succeed with the final page manifest intact"
+    );
+    assert!(
+        saw_exceeded,
+        "a budget smaller than the final item + manifest must fail with OUTPUT_BUDGET_EXCEEDED"
+    );
+}

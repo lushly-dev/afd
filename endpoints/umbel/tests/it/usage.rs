@@ -24,6 +24,7 @@ use afd::{
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use support::comparable;
 use support::hosted::{Client, PUBLIC_URL, Reply, Served};
 use umbel::{Host, HostBuilder};
 use umbel_sdk::{Cx, Outcome, Plugin};
@@ -301,15 +302,6 @@ async fn afd_call(client: &Client, token: &str, command: &str, input: Value, tas
 fn result(reply: &Reply) -> Value {
     assert_eq!(reply.status, 200, "{}", reply.text);
     reply.json()["result"]["structuredContent"].clone()
-}
-
-/// A `CommandResult` without what differs between two runs (trace id, timing).
-fn comparable(mut result: Value) -> Value {
-    if let Some(metadata) = result["metadata"].as_object_mut() {
-        metadata.remove("traceId");
-        metadata.remove("executionTimeMs");
-    }
-    result
 }
 
 // ─── The store, read from outside ────────────────────────────────────────────────────────────

@@ -56,12 +56,10 @@ impl CommandHandler for Handler {
 fn registry(handler: Handler) -> CommandRegistry {
     let registry = CommandRegistry::new();
     registry
-        .register(CommandDefinition::new(
-            "item-list",
-            "List items",
-            vec![],
-            handler,
-        ))
+        .register(
+            CommandDefinition::new("item-list", "List items", vec![], handler)
+                .with_version("1.2.0"),
+        )
         .unwrap();
     registry
 }

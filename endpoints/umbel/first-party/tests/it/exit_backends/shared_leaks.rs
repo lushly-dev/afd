@@ -644,9 +644,11 @@ fn point5_hosted_leaks_on_postgres() {
                 .login_token_for("bo", hosted::APP, "umbel:read:alpha")
                 .await;
 
-            // ── 0. Whole-reply trace-id absence (`bos_own_answers_carry_no_trace_id`) ──
+            // ── 0. Payload trace-id absence & opaque stamped metadata (`bos_own_answers_carry_no_trace_id`) ──
             // Run BEFORE `before_reading` writes any events owned by bo so `event-list` (including
-            // its raw MCP `content` text) carries zero trace ids, matching phase 5 verbatim.
+            // its raw MCP `content` text) carries zero payload trace ids and only AFD's opaque T1
+            // stamped `metadata.traceId`, matching phase 5 verbatim.
+            let mut own_traces = BTreeSet::new();
             for (cmd, input) in [
                 ("auth-show", json!({})),
                 ("memory-recall", json!({ "query": "rollout" })),
@@ -655,8 +657,25 @@ fn point5_hosted_leaks_on_postgres() {
             ] {
                 let ans = call(&client, &bo, cmd, input).await;
                 assert!(
-                    traces(&ans).is_empty(),
-                    "bo's own {cmd} whole reply leaked a trace id: {ans}"
+                    traces(&comparable(ans.clone())).is_empty(),
+                    "bo's own {cmd} payload leaked a trace id: {ans}"
+                );
+                let stamped = hosted::result(&ans)["metadata"]["traceId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("bo's own {cmd} missing stamped traceId: {ans}"))
+                    .to_owned();
+                assert!(
+                    opaque_trace(&stamped),
+                    "bo's own {cmd} stamped traceId must be opaque: {stamped}: {ans}"
+                );
+                assert_eq!(
+                    traces(&ans),
+                    vec![stamped.clone(), stamped.clone()],
+                    "bo's own {cmd} carried trace ids outside metadata.traceId: {ans}"
+                );
+                assert!(
+                    own_traces.insert(stamped),
+                    "bo's own {cmd} reused a stamped traceId: {ans}"
                 );
             }
 
@@ -1069,8 +1088,10 @@ fn point5_hosted_leaks_on_postgres() {
             );
 
             // ── 5. Traces & usage isolation on PostgreSQL @state (full `hosted_leaks::traces`) ──
-            // 5a. Bo's own answers carry no response-level trace id, and in `event-list` bo sees
-            //     zero trace ids on any event written by ada (while his own writes keep opaque ids).
+            // 5a. Bo's own answers carry only their own opaque stamped `metadata.traceId` and zero
+            //     payload trace ids, and in `event-list` bo sees zero trace ids on any event written
+            //     by ada (while his own writes keep opaque ids).
+            let mut post_traces = BTreeSet::new();
             for (cmd, input) in [
                 ("auth-show", json!({})),
                 ("memory-recall", json!({ "query": "rollout" })),
@@ -1078,15 +1099,41 @@ fn point5_hosted_leaks_on_postgres() {
             ] {
                 let ans = call(&client, &bo, cmd, input).await;
                 assert!(
-                    traces(&ans).is_empty(),
-                    "bo's own {cmd} answer leaked a trace id: {ans}"
+                    traces(&comparable(ans.clone())).is_empty(),
+                    "bo's own {cmd} payload leaked a trace id: {ans}"
+                );
+                let stamped = hosted::result(&ans)["metadata"]["traceId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("bo's own {cmd} missing stamped traceId: {ans}"))
+                    .to_owned();
+                assert!(
+                    opaque_trace(&stamped),
+                    "bo's own {cmd} stamped traceId must be opaque: {stamped}: {ans}"
+                );
+                assert_eq!(
+                    traces(&ans),
+                    vec![stamped.clone(), stamped.clone()],
+                    "bo's own {cmd} carried trace ids outside metadata.traceId: {ans}"
+                );
+                assert!(
+                    post_traces.insert(stamped),
+                    "bo's own {cmd} reused a stamped traceId: {ans}"
                 );
             }
             let bo_ev_own_check = call(&client, &bo, "event-list", json!({})).await;
             let bo_ev_meta = &bo_ev_own_check["result"]["structuredContent"]["metadata"];
+            let bo_ev_trace = bo_ev_meta["traceId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("bo's event-list missing stamped traceId: {bo_ev_own_check}"))
+                .to_owned();
             assert!(
-                traces(bo_ev_meta).is_empty(),
-                "bo's event-list metadata leaked a trace id: {bo_ev_own_check}"
+                opaque_trace(&bo_ev_trace),
+                "bo's event-list metadata traceId must be opaque: {bo_ev_own_check}"
+            );
+            assert_eq!(
+                traces(bo_ev_meta),
+                vec![bo_ev_trace],
+                "bo's event-list metadata leaked an extra trace id: {bo_ev_own_check}"
             );
             for ev in bo_ev_own_check["result"]["structuredContent"]["data"]["events"]
                 .as_array()

@@ -146,7 +146,17 @@ fn the_projection_equals_umbel_call_and_prints_one_indented_result() {
     let projected = umbel(dir.path(), &["workspace", "show"]);
     let called = umbel(dir.path(), &["call", "workspace-show"]);
     assert_eq!(projected.status.code(), Some(0));
-    assert_eq!(projected.stdout, called.stdout);
+    // Each run is its own call, with its own trace id and timing: both are stamped, and
+    // everything else is equal.
+    for output in [&projected, &called] {
+        let metadata = &stdout_json(output)["metadata"];
+        assert!(metadata["executionTimeMs"].is_number(), "{metadata}");
+        assert!(metadata["traceId"].is_string(), "{metadata}");
+    }
+    assert_eq!(
+        comparable(stdout_json(&projected)),
+        comparable(stdout_json(&called))
+    );
 
     let text = String::from_utf8(projected.stdout.clone()).unwrap();
     assert!(text.ends_with("}\n"));

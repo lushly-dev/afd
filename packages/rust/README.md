@@ -219,6 +219,22 @@ assert_eq!(request.steps[1].alias, None);
   the context, and calls `next(context)`: the layers after it and the handler see the context it
   passes. `afd::middleware` has the stock ones: `default_middleware` (trace ID, logging,
   timing), retry, rate limit, telemetry and `compose_middleware`.
+- **Result metadata.** Every result the handler returns carries `metadata` stamped as TypeScript's
+  server stamps it: `executionTimeMs` from two `context.clock()` readings around the handler (so a
+  fixed clock reports `0`, and a journal tape holds both readings), `commandVersion` (the
+  command's `with_version`, or none), `traceId` when the context has one and `actorKind`. The stamp
+  replaces `executionTimeMs` and `commandVersion` the handler set itself, and its `traceId` or
+  `actorKind` when the context supplies one. A call a check refuses before the chain, and a result
+  a middleware returns without calling `next` (a held `APPROVAL_REQUIRED`, say), get no stamp.
+- **Hooks.** `registry.set_on_command(|name, input, result| ..)` runs after each call that reached
+  the chain, with the input as sent and the result, a `TIMEOUT` included.
+  `registry.set_on_error(|error| ..)` gets a `DispatchError` when a middleware layer or the handler
+  panics (then `on_command` is not called) or when `on_command` panics; its `message` is the panic
+  payload, for host logs only. A panicking hook never changes the result.
+- **Examples and tags.** Registration refuses a command whose `with_examples` input fails its
+  validator, as TypeScript's `defineCommand` does; `CommandRegistry::check_examples` runs the same
+  check without registering. `list_by_tags(&["todo"], TagMatch::All)` (or `TagMatch::Any`) lists
+  commands by tag in registration order; no tags match nothing.
 - **Actor, clock and random.** Middleware and the handler always see a clock and a random source
   on the context: `context.clock().now()` (epoch milliseconds) and `context.random().next()` (in
   `[0, 1)`), the system ones unless the caller set `with_clock` or `with_random`. Tests and replays

@@ -95,8 +95,8 @@ invocation shape or hidden sibling items.
   registry call, `DirectClient.call`, or a trusted server context hook that sets
   `context.traceId`), a non-empty `context.traceId` supplied by the caller or host is preserved on
   `context.traceId`, recorded in the journal (`spec/journal.md`), and stamped on
-  `result.metadata.traceId` where the surface performs stage-12 metadata stamping (see stage 12
-  and `dispatch.json`'s `gaps.rust.stamping`). An empty string is treated as unset when generating.
+  `result.metadata.traceId` where the surface performs stage-12 metadata stamping (see stage 12).
+  An empty string is treated as unset when generating.
 - **T4. Separate from `dispatchId` and `idempotencyKey`.** Trace ids are correlation identifiers
   that cross the wire and enter journals and provenance; they do not replace the internal per-call
   `dispatchId` (I1–I4) or carry idempotency key derivation ([`spec/idempotency.md`](./idempotency.md),
@@ -200,6 +200,6 @@ their tracking issues and skipped by that language's suite until closed.
 | --- | --- | --- |
 | TypeScript | `packages/server/src/dispatch-vectors.test.ts` | None |
 | Python | `python/tests/test_dispatch_vectors.py` | None |
-| Rust | `packages/rust/tests/dispatch_vectors.rs` | `stamping` & `hooks` ([#546](https://github.com/lushly-dev/afd/issues/546)) |
+| Rust | `packages/rust/tests/dispatch_vectors.rs` | None |
 | C++ | `packages/cpp/tests/dispatch_vectors_test.cpp` | None |
 <!-- generated:capabilities:spec.dispatch.conformance:end -->

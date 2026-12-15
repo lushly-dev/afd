@@ -9,7 +9,7 @@
 
 mod support;
 
-use afd::{ActorKind, CommandContext, CommandInterface, canonical_json};
+use afd::{ActorKind, CommandContext, CommandInterface, canonical_json, fixed_clock};
 use serde_json::{Value, json};
 use support::parts::{PREVIEW, SEND, sent_to, world, written};
 use support::synced::Fixture;
@@ -21,16 +21,26 @@ const EVERYONE: [&str; 3] = ["ada@example.com", "bea@example.org", "cy@example.n
 fn the_whole_preview_ignores_replies() {
     let fixture = Fixture::new(world);
     let set = written(&fixture, "");
-    let plain = fixture.person(
-        PREVIEW,
-        json!({ "replyset": set.id, "revision": set.revision }),
-    );
-    assert_eq!(plain["success"], true, "{plain}");
-    for replies in [json!([set.cy]), json!(null), json!([]), json!("x")] {
-        let given = fixture.person(
+    let clock = fixed_clock(0);
+    let preview = |input| {
+        fixture.execute(
             PREVIEW,
-            json!({ "replyset": set.id, "revision": set.revision, "replies": replies }),
-        );
+            input,
+            CommandContext::new()
+                .with_interface(CommandInterface::Cli)
+                .with_actor(ActorKind::Human)
+                .with_clock(clock.clone()),
+        )
+    };
+    let plain = preview(json!({ "replyset": set.id, "revision": set.revision }));
+    assert_eq!(plain["success"], true, "{plain}");
+    assert_eq!(plain["metadata"]["executionTimeMs"], json!(0), "{plain}");
+    for replies in [json!([set.cy]), json!(null), json!([]), json!("x")] {
+        let given = preview(json!({
+            "replyset": set.id,
+            "revision": set.revision,
+            "replies": replies,
+        }));
         assert_eq!(
             canonical_json(&given).unwrap(),
             canonical_json(&plain).unwrap(),

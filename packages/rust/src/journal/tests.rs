@@ -918,19 +918,23 @@ async fn records_successes_with_their_tape() {
     assert_eq!(entry.result, result);
     assert_eq!(entry.duration_ms, 0.0);
     let tape = entry.tape.as_ref().unwrap();
-    assert_eq!(tape.clock, [1_767_225_600_000.0]);
+    // The registry reads the clock before and after the handler for `executionTimeMs`, as
+    // TypeScript's server does; the handler's own reading is between them.
+    assert_eq!(tape.clock, [1_767_225_600_000.0; 3]);
     let random = seeded_random("journal-test");
     assert_eq!(tape.random, [random.next(), random.next()]);
 }
 
 #[tokio::test]
-async fn a_call_that_reads_nothing_has_no_tape() {
+async fn a_call_whose_handler_reads_nothing_has_only_the_stamp_readings() {
     let registry = registry();
     let sink = recorded(&registry, |recorder| recorder);
     registry
         .execute("secret-quiet", json!({}), Some(context()))
         .await;
-    assert_eq!(sink.entries()[0].tape, None);
+    let tape = sink.entries()[0].tape.clone().unwrap();
+    assert_eq!(tape.clock, [1_767_225_600_000.0; 2]);
+    assert!(tape.random.is_empty());
 }
 
 #[tokio::test]
@@ -1108,7 +1112,9 @@ async fn a_replacement_replay_context_is_still_a_replay() {
     let report = replay_journal(
         &registry,
         &entries,
-        ReplayJournalOptions::default().with_context(|_, _| CommandContext::new()),
+        // The replacement keeps the trace ID, which the registry stamps on the result.
+        ReplayJournalOptions::default()
+            .with_context(|_, _| CommandContext::new().with_trace_id("trace-1")),
     )
     .await;
     assert_eq!(report.same, 1);
@@ -1174,7 +1180,7 @@ async fn a_middleware_that_replaces_the_context_cannot_detach_the_tape() {
     let expected = [random.next(), random.next()];
     for entry in &entries {
         let tape = entry.tape.as_ref().expect("a tape");
-        assert_eq!(tape.clock, [1_767_225_600_000.0], "entry {}", entry.seq);
+        assert_eq!(tape.clock, [1_767_225_600_000.0; 3], "entry {}", entry.seq);
         assert_eq!(tape.random, expected, "entry {}", entry.seq);
     }
 }
@@ -1296,7 +1302,7 @@ mod async_file_sink {
         assert_eq!(entries[0].command, "secret-ping");
         assert_eq!(
             entries[0].tape.as_ref().unwrap().clock,
-            [1_767_225_600_000.0]
+            [1_767_225_600_000.0; 3]
         );
     }
 
