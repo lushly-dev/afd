@@ -1,6 +1,23 @@
 import type { ContentTemplate } from "@lushly-dev/fast-element";
 import { safeCssValue } from "./violet-data-grid-css";
+import {
+  cellValueFor as resolveCellValue,
+  editorOptionsForColumn as resolveEditorOptionsForColumn,
+  serializeCellValue as serializeGridCellValue,
+} from "./violet-data-grid-data";
+import { decorateRowWithInteractionCache } from "./violet-data-grid-interaction";
 import { firstCellLocation as resolveFirstCellLocation } from "./violet-data-grid-navigation";
+import type {
+  VioletDataGridCellLocation,
+  VioletDataGridCellRange,
+  VioletDataGridEditorOption,
+  VioletDataGridRow,
+  VioletInteractionSnapshot,
+  VioletPresentedCell,
+  VioletPresentedColumn,
+  VioletPresentedRow,
+} from "./violet-data-grid-types";
+import { booleanCellValue as normalizeBooleanCellValue } from "./violet-data-grid-values";
 
 export interface VioletPresentationIdLike {
   id: string;
@@ -582,4 +599,176 @@ export function createPresentedRow<RowData, EditorOption>(
       createPresentedCell(row, rowLabel, column, columnIndex, options),
     ),
   };
+}
+
+export function buildLazyRowContext<EditorOption, Cell>(options: {
+  columns: VioletPresentationColumnLike<unknown>[];
+  localName: string;
+  instanceId: number;
+  isCellMode: boolean;
+  ariaKeyShortcuts: string | null;
+  sanitizeId: (value: string) => string;
+  cellValueFor: (
+    row: VioletPresentationSourceRowLike<unknown>,
+    column: VioletPresentationColumnLike<unknown>,
+  ) => unknown;
+  serializeCellValue: (
+    column: VioletPresentationColumnLike<unknown>["source"],
+    rowData: unknown,
+    rawValue: unknown,
+  ) => string;
+  cellIdFor: (rowId: string, columnId: string) => string;
+  editingErrorIdFor: (rowId: string, columnId: string) => string;
+  editorOptionsForColumn: (
+    column: VioletPresentationColumnLike<unknown>["source"],
+    rowData: unknown,
+  ) => EditorOption[];
+  decorateRowCells: (
+    presentedRow: LazyPresentedRow<unknown, EditorOption, Cell>,
+    baseCells: Cell[],
+  ) => Cell[];
+}): LazyPresentedRowContext<unknown, EditorOption, Cell> {
+  return {
+    columns: options.columns,
+    createCellOptions: (row) => ({
+      cellValueFor: options.cellValueFor,
+      serializeCellValue: options.serializeCellValue,
+      cellIdFor: options.cellIdFor,
+      cellIdPrefixForRow: `${options.localName}-cell-${options.instanceId}-${options.sanitizeId(row.id)}`,
+      editingErrorIdFor: options.editingErrorIdFor,
+      editorOptionsForColumn: options.editorOptionsForColumn,
+      cellRole: options.isCellMode ? "gridcell" : null,
+      ariaKeyShortcuts: options.isCellMode ? options.ariaKeyShortcuts : null,
+      defaultTabIndex: options.isCellMode ? "-1" : null,
+    }),
+    decorateRowCells: options.decorateRowCells,
+  };
+}
+
+export function reconcilePresentationSelectionState(
+  host: {
+    readonly focusMode: "row" | "cell";
+    readonly selectionMode: "none" | "single" | "multiple";
+    readonly presentedRows: VioletPresentationIdLike[];
+    readonly presentedColumns: VioletPresentationIdLike[];
+    activeCell: VioletDataGridCellLocation | null;
+    focusedSelectionRowId: string | null;
+    cellSelection: VioletDataGridCellRange | null;
+    fillPreview: VioletDataGridCellRange | null;
+  },
+  options: {
+    rowIndexById: ReadonlyMap<string, number>;
+    isValidLocation: (location: VioletPresentationLocationLike | null) => boolean;
+    syncEditingCell: () => void;
+  },
+): void {
+  host.activeCell = syncActiveCell({
+    focusMode: host.focusMode,
+    rows: host.presentedRows,
+    columns: host.presentedColumns,
+    activeCell: host.activeCell,
+  }) as VioletDataGridCellLocation | null;
+  if (
+    host.focusedSelectionRowId &&
+    (host.focusMode !== "cell" ||
+      host.selectionMode === "none" ||
+      !options.rowIndexById.has(host.focusedSelectionRowId))
+  ) {
+    host.focusedSelectionRowId = null;
+  }
+  host.cellSelection = syncCellSelection({
+    focusMode: host.focusMode,
+    activeCell: host.activeCell,
+    cellSelection: host.cellSelection,
+    isValidLocation: options.isValidLocation,
+  }) as VioletDataGridCellRange | null;
+  options.syncEditingCell();
+  host.fillPreview = syncFillPreview({
+    focusMode: host.focusMode,
+    fillPreview: host.fillPreview,
+    isValidLocation: options.isValidLocation,
+  }) as VioletDataGridCellRange | null;
+}
+
+export function buildPresentedRowsForGrid(options: {
+  sortedRows: readonly VioletDataGridRow[];
+  presentedColumns: VioletPresentedColumn[];
+  localName: string;
+  instanceId: number;
+  ariaKeyShortcuts: string;
+  columnRevision: number;
+  rowModelCache: WeakMap<
+    VioletDataGridRow,
+    {
+      columnRevision: number;
+      row: LazyPresentedRow<unknown, VioletDataGridEditorOption, VioletPresentedCell>;
+    }
+  >;
+  decoratedRowCache: WeakMap<
+    VioletPresentedRow,
+    { interactionRevision: number; row: VioletPresentedRow }
+  >;
+  sanitizeId: (value: string) => string;
+  cellIdFor: (rowId: string, columnId: string) => string;
+  editingErrorIdFor: (rowId: string, columnId: string) => string;
+  editingHintIdFor: (rowId: string, columnId: string) => string;
+  editingHintFor: (cell: VioletPresentedCell) => string;
+  getFocusMode: () => "row" | "cell";
+  getRowIndexById: () => ReadonlyMap<string, number>;
+  getInteractionRevision: () => number;
+  getInteractionSnapshot: () => VioletInteractionSnapshot;
+  getEditingValue: () => string;
+  getEditingError: () => string;
+}): VioletPresentedRow[] {
+  const rowContext = buildLazyRowContext<VioletDataGridEditorOption, VioletPresentedCell>({
+    columns: options.presentedColumns,
+    localName: options.localName,
+    instanceId: options.instanceId,
+    isCellMode: options.getFocusMode() === "cell",
+    ariaKeyShortcuts: options.ariaKeyShortcuts,
+    sanitizeId: options.sanitizeId,
+    cellValueFor: (rowValue, column) => resolveCellValue(rowValue, column.source),
+    serializeCellValue: (column, rowData, rawValue) =>
+      serializeGridCellValue({
+        column,
+        rowData,
+        rawValue,
+        booleanCellValue: normalizeBooleanCellValue,
+      }),
+    cellIdFor: options.cellIdFor,
+    editingErrorIdFor: options.editingErrorIdFor,
+    editorOptionsForColumn: (column, rowData) =>
+      resolveEditorOptionsForColumn<unknown, VioletDataGridEditorOption>(column, rowData),
+    decorateRowCells: (presentedRow, baseCells) => {
+      const focusMode = options.getFocusMode();
+      if (focusMode !== "cell") return baseCells;
+      const rowIndex = options.getRowIndexById().get(presentedRow.id);
+      if (rowIndex === undefined) return baseCells;
+      const decorated = decorateRowWithInteractionCache({
+        row: presentedRow as unknown as VioletPresentedRow,
+        rowIndex,
+        snapshot: options.getInteractionSnapshot(),
+        focusMode,
+        interactionRevision: options.getInteractionRevision(),
+        cache: options.decoratedRowCache,
+        baseCellsFor: (row) =>
+          row instanceof LazyPresentedRow
+            ? (row.baseCellsAll() as VioletPresentedCell[])
+            : row.cells,
+        editingValue: options.getEditingValue(),
+        editingError: options.getEditingError(),
+        editingHintFor: options.editingHintFor,
+        editingHintIdFor: options.editingHintIdFor,
+      });
+      return decorated === (presentedRow as unknown as VioletPresentedRow)
+        ? baseCells
+        : decorated.cells;
+    },
+  });
+  return buildCachedPresentedRows(
+    options.sortedRows,
+    options.columnRevision,
+    options.rowModelCache,
+    rowContext,
+  );
 }

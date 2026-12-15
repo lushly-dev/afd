@@ -1,5 +1,24 @@
 import { logicalArrowKey } from "../foundations/violet-direction";
+import type { VioletDataGrid } from "./violet-data-grid";
+import { sameEditingLocation } from "./violet-data-grid-edit-session";
+import { selectionControlRowIdFromElement } from "./violet-data-grid-focus-recovery";
+import {
+  isEditorEvent,
+  isFillHandleEvent,
+  isInteractiveCellWidgetEvent,
+  locationFromEvent,
+  locationFromTarget,
+} from "./violet-data-grid-pointer";
 import { isColumnResizeShortcut } from "./violet-data-grid-resize";
+import {
+  customCellWidgetsInCellElement,
+  findCustomCellWidgetFromTarget,
+} from "./violet-data-grid-roving-focus";
+import {
+  isEditorElement as isGridEditorElement,
+  isFillHandleTarget as isGridFillHandleTarget,
+  isInteractiveCellWidgetTarget as isGridInteractiveCellWidgetTarget,
+} from "./violet-data-grid-targets";
 import type {
   VioletDataGridCellLocation,
   VioletDataGridFocusMode,
@@ -7,6 +26,10 @@ import type {
   VioletPresentedCell,
   VioletPresentedRow,
 } from "./violet-data-grid-types";
+import {
+  opensOnSingleActiveClick as editorOpensOnSingleActiveClick,
+  booleanCellValue as normalizeBooleanCellValue,
+} from "./violet-data-grid-values";
 
 export interface GridFocusInHost {
   readonly focusMode: VioletDataGridFocusMode;
@@ -445,4 +468,209 @@ export function handleGridDoubleClickEvent(host: GridDoubleClickHost, event: Mou
   host.handleCellPointerActivate(location.rowId, location.columnId, false);
   host.startEditingCell(location);
   return false;
+}
+
+export interface GridCellEventDispatchDeps {
+  getSuppressNextGridClick(): boolean;
+  setSuppressNextGridClick(value: boolean): void;
+  getLastCellClickLocation(): VioletDataGridCellLocation | null;
+  setLastCellClickLocation(value: VioletDataGridCellLocation | null): void;
+  getLastCellClickTimestamp(): number;
+  setLastCellClickTimestamp(value: number): void;
+  getColumnIndexById(): ReadonlyMap<string, number>;
+  getScrollContainer(): HTMLDivElement | null;
+  presentedCellAt(location: VioletDataGridCellLocation | null): VioletPresentedCell | null;
+  refocusActiveEditor(): void;
+  commitEditingCellAndMove(step: -1 | 1): void;
+  startEditingCell(location: VioletDataGridCellLocation): void;
+  commitCheckboxCellToggle(location: VioletDataGridCellLocation, checked: boolean): void;
+  scheduleNativeCopyFallback(): void;
+  locationFromMouseEvent(event: MouseEvent): VioletDataGridCellLocation | null;
+}
+
+export interface GridCellFocusActions {
+  handleRowModeBodyKeydown(event: KeyboardEvent): boolean;
+  handleCustomCellWidgetKeydown(widget: HTMLElement, event: KeyboardEvent): boolean;
+  handleSelectionCellKeydown(
+    event: KeyboardEvent,
+    target: HTMLElement | null,
+    moveDomFocus: boolean,
+  ): boolean;
+  focusColumnResizer(columnId: string, returnTarget: HTMLElement | null): boolean;
+  getActiveGridCellElement(): HTMLTableCellElement | null;
+  getActiveCellElement(): HTMLTableCellElement | null;
+  columnHeaderFocusTargetFor(columnId: string): HTMLElement | null;
+  focusColumnHeader(columnId: string): boolean;
+  setFocusedSelectionRow(rowId: string): void;
+  nextCellLocationForKey(event: KeyboardEvent, key?: string): VioletDataGridCellLocation | null;
+  setActiveCell(location: VioletDataGridCellLocation, options?: { extendRange?: boolean }): void;
+  focusActiveCell(options?: { preventScroll?: boolean }): boolean;
+}
+
+export function dispatchGridFocusIn(
+  grid: VioletDataGrid,
+  setFocusedSelectionRow: (rowId: string) => void,
+  event: FocusEvent,
+): void {
+  handleGridFocusInEvent(
+    {
+      focusMode: grid.focusMode,
+      editingCell: grid.editingCell,
+      activeCell: grid.activeCell,
+      get focusedSelectionRowId() {
+        return grid.focusedSelectionRowId;
+      },
+      set focusedSelectionRowId(value) {
+        grid.focusedSelectionRowId = value;
+      },
+      get rowModeFocusRowId() {
+        return grid.rowModeFocusRowId;
+      },
+      set rowModeFocusRowId(value) {
+        grid.rowModeFocusRowId = value;
+      },
+      get rowModeFocusColumnId() {
+        return grid.rowModeFocusColumnId;
+      },
+      set rowModeFocusColumnId(value) {
+        grid.rowModeFocusColumnId = value;
+      },
+      setActiveCellDirect: (location) => {
+        grid.activeCell = location;
+      },
+      setFocusedSelectionRow,
+      sameEditingLocation,
+      selectionControlRowId: selectionControlRowIdFromElement,
+    },
+    event,
+  );
+}
+
+export function dispatchGridKeydown(
+  grid: VioletDataGrid,
+  deps: GridCellEventDispatchDeps,
+  focus: GridCellFocusActions,
+  event: KeyboardEvent,
+): boolean {
+  return handleGridKeydownEvent(
+    {
+      element: grid,
+      focusMode: grid.focusMode,
+      selectionMode: grid.selectionMode,
+      activeCell: grid.activeCell,
+      focusedSelectionRowId: grid.focusedSelectionRowId,
+      presentedRows: grid.presentedRows,
+      shadowActiveElement: grid.shadowRoot?.activeElement ?? null,
+      handleRowModeBodyKeydown: (e) => focus.handleRowModeBodyKeydown(e),
+      isEditorElement: isGridEditorElement,
+      commitActiveEdit: () => grid.commitActiveEdit(),
+      focusActiveCell: (options) => focus.focusActiveCell(options),
+      refocusActiveEditor: () => deps.refocusActiveEditor(),
+      commitEditingCellAndMove: (step) => deps.commitEditingCellAndMove(step),
+      cancelActiveEdit: () => grid.cancelActiveEdit(),
+      customCellWidgetFromTarget: findCustomCellWidgetFromTarget,
+      handleCustomCellWidgetKeydown: (widget, e) => focus.handleCustomCellWidgetKeydown(widget, e),
+      getScrollContainer: () => deps.getScrollContainer(),
+      handleSelectionCellKeydown: (e, target, move) =>
+        focus.handleSelectionCellKeydown(e, target, move),
+      focusColumnResizer: (columnId, returnTarget) =>
+        focus.focusColumnResizer(columnId, returnTarget),
+      getActiveGridCellElement: () => focus.getActiveGridCellElement(),
+      scheduleNativeCopyFallback: () => deps.scheduleNativeCopyFallback(),
+      presentedCellAt: (location) => deps.presentedCellAt(location),
+      booleanCellValue: normalizeBooleanCellValue,
+      commitCheckboxCellToggle: (location, checked) =>
+        deps.commitCheckboxCellToggle(location, checked),
+      getActiveCellElement: () => focus.getActiveCellElement(),
+      customCellWidgetsInCell: customCellWidgetsInCellElement,
+      startEditingCell: (location) => deps.startEditingCell(location),
+      columnHeaderFocusTargetFor: (columnId) => focus.columnHeaderFocusTargetFor(columnId),
+      focusColumnHeader: (columnId) => focus.focusColumnHeader(columnId),
+      columnIndexForId: (columnId) => deps.getColumnIndexById().get(columnId) ?? -1,
+      setFocusedSelectionRow: (rowId) => focus.setFocusedSelectionRow(rowId),
+      nextCellLocationForKey: (e, key) => focus.nextCellLocationForKey(e, key),
+      setActiveCell: (location, options) => focus.setActiveCell(location, options),
+    },
+    event,
+  );
+}
+
+export function dispatchGridClick(
+  grid: VioletDataGrid,
+  deps: GridCellEventDispatchDeps,
+  focus: Pick<GridCellFocusActions, "setFocusedSelectionRow" | "focusActiveCell">,
+  event: Event,
+): boolean {
+  return handleGridClickEvent(
+    {
+      focusMode: grid.focusMode,
+      get editingCell() {
+        return grid.editingCell;
+      },
+      get activeCell() {
+        return grid.activeCell;
+      },
+      get suppressNextGridClick() {
+        return deps.getSuppressNextGridClick();
+      },
+      set suppressNextGridClick(v) {
+        deps.setSuppressNextGridClick(v);
+      },
+      get lastCellClickLocation() {
+        return deps.getLastCellClickLocation();
+      },
+      set lastCellClickLocation(v) {
+        deps.setLastCellClickLocation(v);
+      },
+      get lastCellClickTimestamp() {
+        return deps.getLastCellClickTimestamp();
+      },
+      set lastCellClickTimestamp(v) {
+        deps.setLastCellClickTimestamp(v);
+      },
+      isEditorEvent,
+      isEditorElement: isGridEditorElement,
+      isInteractiveCellWidgetEvent,
+      isInteractiveCellWidgetTarget: isGridInteractiveCellWidgetTarget,
+      commitActiveEdit: () => grid.commitActiveEdit(),
+      refocusActiveEditor: () => deps.refocusActiveEditor(),
+      setFocusedSelectionRow: (rowId) => focus.setFocusedSelectionRow(rowId),
+      focusActiveCell: (options) => focus.focusActiveCell(options),
+      locationFromMouseEvent: (e) => deps.locationFromMouseEvent(e),
+      locationFromEvent,
+      locationFromTarget,
+      presentedCellAt: (loc) => deps.presentedCellAt(loc),
+      startEditingCell: (loc) => deps.startEditingCell(loc),
+      sameEditingLocation,
+      opensOnSingleActiveClick: editorOpensOnSingleActiveClick,
+      handleCellPointerActivate: (r, c, s) => grid.handleCellPointerActivate(r, c, s),
+    },
+    event,
+  );
+}
+
+export function dispatchGridDoubleClick(
+  grid: VioletDataGrid,
+  deps: GridCellEventDispatchDeps,
+  event: MouseEvent,
+): boolean {
+  return handleGridDoubleClickEvent(
+    {
+      focusMode: grid.focusMode,
+      activeCell: grid.activeCell,
+      isEditorEvent,
+      isEditorElement: isGridEditorElement,
+      isInteractiveCellWidgetEvent,
+      isInteractiveCellWidgetTarget: isGridInteractiveCellWidgetTarget,
+      isFillHandleEvent,
+      isFillHandleTarget: isGridFillHandleTarget,
+      locationFromMouseEvent: (e) => deps.locationFromMouseEvent(e),
+      locationFromEvent,
+      locationFromTarget,
+      presentedCellAt: (loc) => deps.presentedCellAt(loc),
+      handleCellPointerActivate: (r, c, ext) => grid.handleCellPointerActivate(r, c, ext),
+      startEditingCell: (loc) => deps.startEditingCell(loc),
+    },
+    event,
+  );
 }

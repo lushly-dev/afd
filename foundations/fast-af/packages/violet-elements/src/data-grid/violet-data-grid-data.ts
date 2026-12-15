@@ -258,3 +258,81 @@ function compareSortNumbers(left: SortNumber, right: SortNumber): number {
   }
   return 0;
 }
+
+export interface CachedSortedRowsEntry<RowData = unknown> {
+  rows: VioletDataGridDataRowLike<RowData>[];
+  sortColumnId: string | null;
+  sortDirection: "ascending" | "descending" | null;
+  sortMode: "local" | "external";
+  sortColumnSource: VioletDataGridDataColumnLike<RowData> | undefined;
+  result: VioletDataGridDataRowLike<RowData>[];
+}
+
+export function sortRowsCached<RowData>(options: {
+  rows: VioletDataGridDataRowLike<RowData>[] | undefined;
+  columns: { source: VioletDataGridDataColumnLike<RowData> }[];
+  columnIndexById: ReadonlyMap<string, number>;
+  sort: VioletDataGridSortLike | null;
+  sortMode: "local" | "external";
+  sortCache: SortEntryCache;
+  cached: CachedSortedRowsEntry<RowData> | null;
+}): { result: VioletDataGridDataRowLike<RowData>[]; nextCached: CachedSortedRowsEntry<RowData> } {
+  const sourceRows = options.rows ?? [];
+  const sortColumnId = options.sort?.columnId ?? null;
+  const sortDirection = options.sort?.direction ?? null;
+  const sortColumnSource = sortColumnId
+    ? options.columns[options.columnIndexById.get(sortColumnId) ?? -1]?.source
+    : undefined;
+  const cached = options.cached;
+  if (
+    cached &&
+    cached.rows === sourceRows &&
+    cached.sortColumnId === sortColumnId &&
+    cached.sortDirection === sortDirection &&
+    cached.sortMode === options.sortMode &&
+    cached.sortColumnSource === sortColumnSource
+  ) {
+    return { result: cached.result, nextCached: cached };
+  }
+
+  const result = sortRows({
+    rows: sourceRows,
+    columns: options.columns.map((column) => column.source),
+    sort: options.sort,
+    sortMode: options.sortMode,
+    sortCache: options.sortCache,
+  });
+
+  return {
+    result,
+    nextCached: {
+      rows: sourceRows,
+      sortColumnId,
+      sortDirection,
+      sortMode: options.sortMode,
+      sortColumnSource,
+      result,
+    },
+  };
+}
+
+/** A column's trimmed `editorHint` or `describe` text for a row; never part of the serialized value. */
+export function resolveColumnAccessoryText(
+  presentedColumns: readonly {
+    source: {
+      editorHint?: (row: unknown) => string | undefined;
+      describe?: (row: unknown) => string | undefined;
+    };
+  }[],
+  columnIndexById: ReadonlyMap<string, number>,
+  columnId: string,
+  rowData: unknown,
+  key: "editorHint" | "describe",
+): string {
+  const column = presentedColumns[columnIndexById.get(columnId) ?? -1]?.source;
+  if (!column || rowData === undefined) {
+    return "";
+  }
+  const text = column[key]?.(rowData);
+  return typeof text === "string" ? text.trim() : "";
+}

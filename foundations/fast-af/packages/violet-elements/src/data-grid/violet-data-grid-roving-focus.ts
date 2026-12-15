@@ -1,4 +1,10 @@
 import { logicalArrowKey } from "../foundations/violet-direction";
+import type { VioletDataGrid } from "./violet-data-grid";
+import { selectionControlRowIdFromElement } from "./violet-data-grid-focus-recovery";
+import {
+  columnHeaderFocusTargetInShadow,
+  selectionHeaderFocusTargetInShadow,
+} from "./violet-data-grid-header-nav";
 import { customCellWidgetSelector } from "./violet-data-grid-targets";
 import type {
   VioletDataGridCellLocation,
@@ -517,4 +523,222 @@ export function resolveRowModeBodyTargetState(options: {
     }
   }
   return { rowId, columnId };
+}
+
+export function rowModeInteractiveColumnsFor(
+  selectionMode: "none" | "single" | "multiple",
+  presentedColumns: readonly VioletPresentedColumn[],
+): Array<string | null> {
+  const columns: Array<string | null> = [];
+  if (selectionMode !== "none") {
+    columns.push(null);
+  }
+  for (const column of presentedColumns) {
+    if (column.source.editor === "checkbox" && column.source.editable) {
+      columns.push(column.id);
+    }
+  }
+  return columns;
+}
+
+export function applyRowModeBodyFocusTarget(options: {
+  shadowRoot: ShadowRoot | null;
+  virtualize: boolean;
+  hasColumnMetrics: boolean;
+  columnIndexById: ReadonlyMap<string, number>;
+  focusGeneration: number;
+  nextRowId: string;
+  nextColumnId: string | null;
+  nextRowIndex: number;
+  scrollToRowIndex: (rowIndex: number) => void;
+  scrollToColumnIndex: (colIndex: number) => void;
+}): { rowId: string; columnId: string | null; focusGeneration: number } | null {
+  if (!options.virtualize) {
+    focusRowModeControlInShadow(options.shadowRoot, options.nextRowId, options.nextColumnId, {
+      preventScroll: false,
+    });
+    return null;
+  }
+  const pending = {
+    rowId: options.nextRowId,
+    columnId: options.nextColumnId,
+    focusGeneration: options.focusGeneration,
+  };
+  options.scrollToRowIndex(options.nextRowIndex);
+  if (options.nextColumnId !== null && options.hasColumnMetrics) {
+    const colIndex = options.columnIndexById.get(options.nextColumnId);
+    if (colIndex !== undefined) {
+      options.scrollToColumnIndex(colIndex);
+    }
+  }
+  return focusRowModeControlInShadow(options.shadowRoot, options.nextRowId, options.nextColumnId, {
+    preventScroll: false,
+  })
+    ? null
+    : pending;
+}
+
+export type VioletRovingCellTarget =
+  | { kind: "selection"; rowId: string }
+  | { kind: "data"; rowId: string; columnId: string }
+  | null;
+
+export function resolveRovingCellTarget(options: {
+  focusMode: VioletDataGridFocusMode;
+  selectionMode: "none" | "single" | "multiple";
+  presentedRows: readonly VioletPresentedRow[];
+  rowIndexById: ReadonlyMap<string, number>;
+  focusedSelectionRowId: string | null;
+  activeCell: VioletDataGridCellLocation | null;
+  isValidCellLocation: (location: VioletDataGridCellLocation | null) => boolean;
+  firstCellLocation: () => VioletDataGridCellLocation | null;
+}): VioletRovingCellTarget {
+  if (options.focusMode !== "cell" || options.presentedRows.length === 0) {
+    return null;
+  }
+
+  if (
+    options.selectionMode !== "none" &&
+    options.focusedSelectionRowId &&
+    options.rowIndexById.has(options.focusedSelectionRowId)
+  ) {
+    return { kind: "selection", rowId: options.focusedSelectionRowId };
+  }
+
+  if (options.activeCell && options.isValidCellLocation(options.activeCell)) {
+    return {
+      kind: "data",
+      rowId: options.activeCell.rowId,
+      columnId: options.activeCell.columnId,
+    };
+  }
+
+  const first = options.firstCellLocation();
+  return first ? { kind: "data", rowId: first.rowId, columnId: first.columnId } : null;
+}
+
+export function resolveScrollContainerTabIndex(
+  focusMode: VioletDataGridFocusMode,
+  rowCount: number,
+  target: VioletRovingCellTarget,
+  rovingCellMounted: boolean,
+): string {
+  if (focusMode !== "cell" || rowCount === 0 || !target) {
+    return "-1";
+  }
+  return rovingCellMounted ? "-1" : "0";
+}
+
+export function resolveSelectionCellTabIndex(
+  focusMode: VioletDataGridFocusMode,
+  selectionMode: "none" | "single" | "multiple",
+  target: VioletRovingCellTarget,
+  rowId: string,
+): string | null {
+  if (focusMode !== "cell" || selectionMode === "none") {
+    return null;
+  }
+  return target?.kind === "selection" && target.rowId === rowId ? "0" : "-1";
+}
+
+export function resolveDataCellTabIndex(
+  focusMode: VioletDataGridFocusMode,
+  target: VioletRovingCellTarget,
+  rowId: string,
+  columnId: string,
+): string | null {
+  if (focusMode !== "cell") {
+    return null;
+  }
+  return target?.kind === "data" && target.rowId === rowId && target.columnId === columnId
+    ? "0"
+    : "-1";
+}
+
+export function dispatchSelectionCellKeydown(
+  grid: VioletDataGrid,
+  actions: {
+    getRowIndexById: () => ReadonlyMap<string, number>;
+    toggleRowSelectionFromKeyboard: (rowId: string) => void;
+    focusColumnHeader: (columnId: string) => boolean;
+    setFocusedSelectionRow: (rowId: string) => void;
+    setActiveCell: (location: VioletDataGridCellLocation) => void;
+    focusActiveCell: (options?: { preventScroll?: boolean }) => boolean;
+  },
+  event: KeyboardEvent,
+  target: HTMLElement | null,
+  moveDomFocus: boolean,
+): boolean {
+  return handleSelectionCellKeydownEvent(
+    {
+      element: grid,
+      focusedSelectionRowId: grid.focusedSelectionRowId,
+      presentedRows: grid.presentedRows,
+      presentedColumns: grid.presentedColumns,
+      rowIndexForId: (rowId) => actions.getRowIndexById().get(rowId),
+      toggleRowSelectionFromKeyboard: actions.toggleRowSelectionFromKeyboard,
+      selectionHeaderFocusTarget: () =>
+        selectionHeaderFocusTargetInShadow(
+          grid.shadowRoot,
+          grid.hasSelectAllHeaderControl,
+          grid.focusMode,
+          grid.selectionMode,
+        ),
+      columnHeaderFocusTargetFor: (columnId) =>
+        columnHeaderFocusTargetInShadow(grid.shadowRoot, columnId),
+      focusColumnHeader: actions.focusColumnHeader,
+      setFocusedSelectionRow: actions.setFocusedSelectionRow,
+      setActiveCell: actions.setActiveCell,
+      focusActiveCell: actions.focusActiveCell,
+    },
+    event,
+    target,
+    moveDomFocus,
+  );
+}
+
+export function dispatchRowModeBodyKeydown(
+  grid: VioletDataGrid,
+  actions: {
+    getRowIndexById: () => ReadonlyMap<string, number>;
+    getColumnIndexById: () => ReadonlyMap<string, number>;
+    hasColumnMetrics: () => boolean;
+    getFocusGeneration: () => number;
+    scrollToRowIndex: (index: number) => void;
+    scrollToColumnIndex: (index: number) => void;
+    setPendingRowModeFocus: (
+      pending: { rowId: string; columnId: string | null; focusGeneration: number } | null,
+    ) => void;
+  },
+  event: KeyboardEvent,
+): boolean {
+  return handleRowModeBodyKeydownEvent(
+    {
+      element: grid,
+      presentedRows: grid.presentedRows,
+      rowModeInteractiveColumns: () =>
+        rowModeInteractiveColumnsFor(grid.selectionMode, grid.presentedColumns),
+      selectionControlRowId: selectionControlRowIdFromElement,
+      rowIndexForId: (rowId) => actions.getRowIndexById().get(rowId),
+      setRowModeFocusTarget: (nextRowId, nextColumnId, nextRowIndex) => {
+        grid.rowModeFocusRowId = nextRowId;
+        grid.rowModeFocusColumnId = nextColumnId;
+        actions.setPendingRowModeFocus(
+          applyRowModeBodyFocusTarget({
+            shadowRoot: grid.shadowRoot,
+            virtualize: grid.virtualize,
+            hasColumnMetrics: actions.hasColumnMetrics(),
+            columnIndexById: actions.getColumnIndexById(),
+            focusGeneration: actions.getFocusGeneration(),
+            nextRowId,
+            nextColumnId,
+            nextRowIndex,
+            scrollToRowIndex: actions.scrollToRowIndex,
+            scrollToColumnIndex: actions.scrollToColumnIndex,
+          }),
+        );
+      },
+    },
+    event,
+  );
 }

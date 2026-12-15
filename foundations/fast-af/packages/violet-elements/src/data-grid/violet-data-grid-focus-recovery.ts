@@ -254,3 +254,87 @@ export function reapplyActiveCellFocusAfterUpdate(options: {
     current.focus({ preventScroll });
   }
 }
+
+export function resolvePendingRowModeFocusTarget(options: {
+  grid: HTMLElement;
+  ownerDocument: Document;
+  shadowRoot: ShadowRoot | null;
+  pending: { rowId: string; columnId: string | null; focusGeneration: number };
+  focusGeneration: number;
+  focusControl: (rowId: string, columnId: string | null) => boolean;
+}): "clear" | "waiting" {
+  if (
+    options.focusGeneration !== options.pending.focusGeneration ||
+    !isDocumentFocusAvailableForGrid(options.grid, options.ownerDocument)
+  ) {
+    return "clear";
+  }
+  return options.focusControl(options.pending.rowId, options.pending.columnId)
+    ? "clear"
+    : "waiting";
+}
+
+export function resolvePostRenderCellFocus(options: {
+  grid: HTMLElement;
+  ownerDocument: Document;
+  shadowRoot: ShadowRoot | null;
+  pendingGridFocus: boolean;
+  pending: PendingCellFocusRecovery;
+  focusGeneration: number;
+  gridCellFocusGeneration: number;
+  activeCell: HTMLTableCellElement | null;
+  clearPendingGridFocus: () => void;
+  parkFocusOnScrollContainer: () => void;
+}): void {
+  if (options.pendingGridFocus) {
+    if (options.activeCell) {
+      options.clearPendingGridFocus();
+      if (
+        isDocumentFocusAvailableForGrid(options.grid, options.ownerDocument) ||
+        options.shadowRoot?.activeElement
+      ) {
+        options.activeCell.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
+
+  recoverGridCellFocusAfterRender({
+    grid: options.grid,
+    ownerDocument: options.ownerDocument,
+    shadowRoot: options.shadowRoot,
+    pending: options.pending,
+    focusGeneration: options.focusGeneration,
+    gridCellFocusGeneration: options.gridCellFocusGeneration,
+    activeCell: options.activeCell,
+    parkFocusOnScrollContainer: options.parkFocusOnScrollContainer,
+  });
+}
+
+export function scrollGridLocationIntoView(options: {
+  virtualize: boolean;
+  rowIndex: number | undefined;
+  colIndex?: number | undefined;
+  hasColumnMetrics?: boolean;
+  scrollToRowIndex: (index: number) => void;
+  scrollToColumnIndex?: (index: number) => void;
+  getCellElement: () => HTMLElement | null;
+  getScrollContainer: () => HTMLDivElement | null;
+}): void {
+  if (options.rowIndex === undefined) {
+    return;
+  }
+  if (options.virtualize) {
+    options.scrollToRowIndex(options.rowIndex);
+    if (options.hasColumnMetrics && options.colIndex !== undefined && options.scrollToColumnIndex) {
+      options.scrollToColumnIndex(options.colIndex);
+    }
+  }
+  requestAnimationFrame(() => {
+    scrollCellIntoScrollContainer(
+      options.getCellElement(),
+      options.getScrollContainer(),
+      options.virtualize,
+    );
+  });
+}

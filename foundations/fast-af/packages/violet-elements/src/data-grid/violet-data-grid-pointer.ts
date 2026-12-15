@@ -1,3 +1,20 @@
+import type { VioletDataGrid } from "./violet-data-grid";
+import {
+  cellElementFromEvent,
+  cellElementFromTarget,
+  closestFromEventPath,
+} from "./violet-data-grid-events";
+import {
+  locationFromCellElement as geometryLocationFromCellElement,
+  nearestLocationForPoint as nearestGeometryLocationForPoint,
+} from "./violet-data-grid-geometry";
+import {
+  isEditorElement as isGridEditorElement,
+  isFillHandleTarget as isGridFillHandleTarget,
+  isInteractiveCellWidgetTarget as isGridInteractiveCellWidgetTarget,
+} from "./violet-data-grid-targets";
+import type { VioletDataGridCellLocation, VioletDataGridCellRange } from "./violet-data-grid-types";
+
 export interface VioletDataGridPointerSelectionSession<Location> {
   anchor: Location | null;
   pointerId: number | null;
@@ -100,5 +117,244 @@ export function releasePointerCaptureSafe(
     element.releasePointerCapture(pointerId);
   } catch {
     // Ignore release failures for synthetic pointer events.
+  }
+}
+
+export function isEditorEvent(event: Event): boolean {
+  return closestFromEventPath<HTMLElement>(event, ".cell-editor") !== null;
+}
+
+export function isInteractiveCellWidgetEvent(event: Event): boolean {
+  return event.composedPath().some((target) => isGridInteractiveCellWidgetTarget(target));
+}
+
+export function isFillHandleEvent(event: Event): boolean {
+  return closestFromEventPath<HTMLElement>(event, '[data-fill-handle="true"]') !== null;
+}
+
+export function locationFromTarget(target: EventTarget | null): VioletDataGridCellLocation | null {
+  const cell = cellElementFromTarget(target);
+  return cell ? (geometryLocationFromCellElement(cell) as VioletDataGridCellLocation | null) : null;
+}
+
+export function locationFromEvent(event: Event): VioletDataGridCellLocation | null {
+  const cell = cellElementFromEvent(event);
+  return cell ? (geometryLocationFromCellElement(cell) as VioletDataGridCellLocation | null) : null;
+}
+
+export function locationFromPointInShadow(
+  shadowRoot: ShadowRoot | null,
+  clientX: number,
+  clientY: number,
+): VioletDataGridCellLocation | null {
+  const elementAtPoint = shadowRoot?.elementFromPoint(clientX, clientY);
+  return locationFromTarget(elementAtPoint ?? null);
+}
+
+export function nearestLocationForPointInShadow(
+  shadowRoot: ShadowRoot | null,
+  clientX: number,
+  clientY: number,
+  predicate?: (location: VioletDataGridCellLocation) => boolean,
+): VioletDataGridCellLocation | null {
+  const cells = Array.from(
+    shadowRoot?.querySelectorAll("td[data-row-id][data-column-id]") ?? [],
+  ) as HTMLTableCellElement[];
+  return nearestGeometryLocationForPoint({
+    cells,
+    clientX,
+    clientY,
+    predicate,
+  }) as VioletDataGridCellLocation | null;
+}
+
+export function locationFromPointerEventInShadow(
+  shadowRoot: ShadowRoot | null,
+  event: PointerEvent,
+): VioletDataGridCellLocation | null {
+  const fromPoint = locationFromPointInShadow(shadowRoot, event.clientX, event.clientY);
+  if (fromPoint) {
+    return fromPoint;
+  }
+
+  const fromTarget = locationFromTarget(event.target);
+  if (fromTarget) {
+    return fromTarget;
+  }
+
+  return nearestLocationForPointInShadow(shadowRoot, event.clientX, event.clientY);
+}
+
+export function locationFromMouseEventInShadow(
+  shadowRoot: ShadowRoot | null,
+  event: MouseEvent,
+): VioletDataGridCellLocation | null {
+  const fromPoint = locationFromPointInShadow(shadowRoot, event.clientX, event.clientY);
+  if (fromPoint) {
+    return fromPoint;
+  }
+
+  return nearestLocationForPointInShadow(shadowRoot, event.clientX, event.clientY);
+}
+
+export function cellElementForLocationInShadow(
+  shadowRoot: ShadowRoot | null,
+  location: VioletDataGridCellLocation | null,
+): HTMLTableCellElement | null {
+  if (!location) {
+    return null;
+  }
+
+  const rowId = CSS.escape(location.rowId);
+  const columnId = CSS.escape(location.columnId);
+  return shadowRoot?.querySelector(
+    `td[data-row-id="${rowId}"][data-column-id="${columnId}"]`,
+  ) as HTMLTableCellElement | null;
+}
+
+export interface PointerSelectionControllerDeps {
+  getScrollContainer(): HTMLDivElement | null;
+  setEditorPointerId(pointerId: number): void;
+  isFillPointerEvent(pointerId: number): boolean;
+  beginFillDrag(event: PointerEvent): void;
+  handleFillPointerMove(event: PointerEvent): void;
+  handleFillPointerUp(): void;
+  endFillDrag(suppressNextClick: boolean): void;
+  setActiveCell(location: VioletDataGridCellLocation): void;
+  focusActiveCell(options?: { preventScroll?: boolean }): boolean;
+  createCellSelection(
+    anchor: VioletDataGridCellLocation,
+    focus: VioletDataGridCellLocation,
+  ): VioletDataGridCellRange | null;
+  updateInteractionState(): void;
+}
+
+export class VioletDataGridPointerController {
+  readonly #grid: VioletDataGrid;
+  readonly #deps: PointerSelectionControllerDeps;
+  #pointerSelectionSession: VioletDataGridPointerSelectionSession<VioletDataGridCellLocation> =
+    clearedPointerSelectionSession();
+  public suppressNextGridClick = false;
+  public lastCellClickLocation: VioletDataGridCellLocation | null = null;
+  public lastCellClickTimestamp = 0;
+
+  public constructor(grid: VioletDataGrid, deps: PointerSelectionControllerDeps) {
+    this.#grid = grid;
+    this.#deps = deps;
+  }
+
+  public handleGridPointerDown(event: PointerEvent): boolean {
+    if (isEditorEvent(event) || isGridEditorElement(event.target)) {
+      this.#deps.setEditorPointerId(event.pointerId);
+      return true;
+    }
+    if (
+      this.#grid.focusMode !== "cell" ||
+      event.button !== 0 ||
+      isInteractiveCellWidgetEvent(event) ||
+      isGridInteractiveCellWidgetTarget(event.target)
+    ) {
+      return true;
+    }
+
+    if (event.shiftKey) {
+      const location = locationFromEvent(event) ?? locationFromTarget(event.target);
+      if (location) {
+        // Keep browser mousedown focus from firing focusin and overwriting `activeCell`
+        // before `handleGridClick` extends the range from the previous anchor.
+        event.preventDefault();
+        return false;
+      }
+      return true;
+    }
+
+    if (isFillHandleEvent(event) || isGridFillHandleTarget(event.target)) {
+      this.#deps.beginFillDrag(event);
+      return false;
+    }
+    const location = locationFromEvent(event) ?? locationFromTarget(event.target);
+    if (!location) return true;
+
+    this.#pointerSelectionSession = beginPointerSelection(event.pointerId, location);
+    this.#deps.setActiveCell(location);
+    this.#deps.focusActiveCell({ preventScroll: true });
+    setPointerCaptureSafe(this.#deps.getScrollContainer(), event.pointerId);
+    event.preventDefault();
+    return false;
+  }
+
+  public handleGridPointerMove(event: PointerEvent): void {
+    if (this.#deps.isFillPointerEvent(event.pointerId)) {
+      this.#deps.handleFillPointerMove(event);
+      return;
+    }
+
+    const session = this.#pointerSelectionSession;
+    if (
+      this.#grid.focusMode !== "cell" ||
+      !isPointerSelectionEventForSession(session, event.pointerId)
+    ) {
+      return;
+    }
+
+    const location = locationFromPointerEventInShadow(this.#grid.shadowRoot, event);
+    if (!location) {
+      return;
+    }
+
+    const anchor = session.anchor;
+    if (!anchor) {
+      return;
+    }
+
+    const currentFocus = this.#grid.cellSelection?.focus ?? anchor;
+    if (currentFocus.rowId === location.rowId && currentFocus.columnId === location.columnId) {
+      return;
+    }
+
+    this.#pointerSelectionSession = markPointerSelectionMoved(session);
+    this.#grid.cellSelection = this.#deps.createCellSelection(anchor, location);
+    this.#deps.updateInteractionState();
+  }
+
+  public handleGridPointerUp(event: PointerEvent): void {
+    if (this.#deps.isFillPointerEvent(event.pointerId)) {
+      if (event.isTrusted && (event.clientX || event.clientY)) {
+        this.#deps.handleFillPointerMove(event);
+      }
+      this.#deps.handleFillPointerUp();
+      return;
+    }
+
+    if (!isPointerSelectionEventForSession(this.#pointerSelectionSession, event.pointerId)) {
+      return;
+    }
+
+    this.endPointerSelection(true);
+  }
+
+  public handleGridPointerCancel(event: PointerEvent): void {
+    if (this.#deps.isFillPointerEvent(event.pointerId)) {
+      this.#deps.endFillDrag(false);
+      return;
+    }
+
+    if (!isPointerSelectionEventForSession(this.#pointerSelectionSession, event.pointerId)) {
+      return;
+    }
+
+    this.endPointerSelection(false);
+  }
+
+  public endPointerSelection(suppressNextClick: boolean): void {
+    releasePointerCaptureSafe(
+      this.#deps.getScrollContainer(),
+      this.#pointerSelectionSession.pointerId,
+    );
+    this.suppressNextGridClick = pointerSelectionSuppressesNextClick(
+      this.#pointerSelectionSession,
+      suppressNextClick,
+    );
+    this.#pointerSelectionSession = clearedPointerSelectionSession();
   }
 }

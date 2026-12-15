@@ -1,4 +1,4 @@
-import type { VioletGanttDate, VioletGanttTime } from "./violet-gantt";
+import type { VioletGanttDate, VioletGanttTime } from "./violet-gantt.types";
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MILLISECONDS_PER_DAY = 86_400_000;

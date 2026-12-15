@@ -5,8 +5,12 @@ import {
   rangeEdgeForCell as computeRangeEdgeForCell,
 } from "./violet-data-grid-cell-state";
 import type {
+  VioletDataGridBounds,
+  VioletDataGridCellLocation,
+  VioletDataGridCellRange,
   VioletInteractionSnapshot,
   VioletPresentedCell,
+  VioletPresentedColumn,
   VioletPresentedRow,
   VioletRenderedRow,
 } from "./violet-data-grid-types";
@@ -301,3 +305,96 @@ export const patchRenderedRows: (
   current: VioletRenderedRow[],
   next: readonly VioletRenderedRow[],
 ) => boolean = patchArraySlidingWindow;
+
+export function decorateRowWithInteractionCache<RowData>(options: {
+  row: VioletPresentedRow<RowData>;
+  rowIndex: number;
+  snapshot: VioletInteractionSnapshot;
+  focusMode: string;
+  interactionRevision: number;
+  cache: WeakMap<VioletPresentedRow, { interactionRevision: number; row: VioletPresentedRow }>;
+  baseCellsFor: (row: VioletPresentedRow<RowData>) => VioletPresentedCell[];
+  editingValue: string;
+  editingError: string;
+  editingHintFor: (cell: VioletPresentedCell) => string;
+  editingHintIdFor: (rowId: string, columnId: string) => string;
+}): VioletPresentedRow<RowData> {
+  if (
+    options.focusMode !== "cell" ||
+    !rowNeedsInteractionDecoration(options.row.id, options.rowIndex, options.snapshot)
+  ) {
+    return options.row;
+  }
+
+  const cached = options.cache.get(options.row as VioletPresentedRow);
+  if (cached && cached.interactionRevision === options.interactionRevision) {
+    return cached.row as VioletPresentedRow<RowData>;
+  }
+
+  const decoratedRow = decorateRowCellsForInteraction(
+    options.row,
+    options.baseCellsFor(options.row),
+    options.rowIndex,
+    options.snapshot,
+    {
+      editingValue: options.editingValue,
+      editingError: options.editingError,
+      editingHintFor: options.editingHintFor,
+      editingHintIdFor: options.editingHintIdFor,
+    },
+  );
+  options.cache.set(options.row as VioletPresentedRow, {
+    interactionRevision: options.interactionRevision,
+    row: decoratedRow as VioletPresentedRow,
+  });
+  return decoratedRow;
+}
+
+export function computeGridInteractionSnapshot(options: {
+  focusMode: string;
+  selectionBounds: VioletDataGridBounds | null;
+  rovingTarget:
+    | { kind: "selection"; rowId: string }
+    | { kind: "data"; rowId: string; columnId: string }
+    | null;
+  fillRange: VioletDataGridCellRange | null;
+  fillPreview: VioletDataGridCellRange | null;
+  fillSessionSourceRange: VioletDataGridCellRange | null;
+  currentFillSourceBounds: () => VioletDataGridBounds | null;
+  boundsForRange: (range: VioletDataGridCellRange | null) => VioletDataGridBounds | null;
+  locationForIndices: (rowIndex: number, columnIndex: number) => VioletDataGridCellLocation | null;
+  hasCellSelection: boolean;
+  activeCell: VioletDataGridCellLocation | null;
+  focusedSelectionRowId: string | null;
+  editingCell: VioletDataGridCellLocation | null;
+  presentedColumns: readonly VioletPresentedColumn[];
+  hasRows: boolean;
+  activeCellDescribeId: string;
+  activeCellDescribeText: string;
+}): VioletInteractionSnapshot {
+  const isCellMode = options.focusMode === "cell";
+  const rangeBounds = options.fillRange ? options.boundsForRange(options.fillRange) : null;
+  const fillBounds = options.fillRange ? (options.selectionBounds ?? rangeBounds) : null;
+  return buildInteractionSnapshot({
+    isCellMode,
+    selectionBounds: options.selectionBounds,
+    fillPreviewBounds: options.fillPreview ? options.boundsForRange(options.fillPreview) : null,
+    fillSourceBounds: options.fillSessionSourceRange
+      ? options.boundsForRange(options.fillSessionSourceRange)
+      : options.currentFillSourceBounds(),
+    hasCellSelection: options.hasCellSelection,
+    activeCell: options.focusedSelectionRowId ? null : options.activeCell,
+    editingCell: options.editingCell,
+    rovingDataTarget:
+      options.rovingTarget?.kind === "data"
+        ? { rowId: options.rovingTarget.rowId, columnId: options.rovingTarget.columnId }
+        : null,
+    rangeBounds,
+    fillCandidate: fillBounds
+      ? options.locationForIndices(fillBounds.rowEnd, fillBounds.columnEnd)
+      : null,
+    presentedColumns: options.presentedColumns,
+    hasRows: options.hasRows,
+    activeCellDescribedBy: options.activeCellDescribeText ? options.activeCellDescribeId : null,
+  });
+}

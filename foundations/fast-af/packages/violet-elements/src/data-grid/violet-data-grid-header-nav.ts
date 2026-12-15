@@ -1,76 +1,11 @@
-import { isRtl, logicalArrowKey } from "../foundations/violet-direction";
-import {
-  keyboardResizedColumnWidth as computeKeyboardResizedColumnWidth,
-  isColumnResizeShortcut,
-} from "./violet-data-grid-resize";
-import { cssLengthToPixels } from "./violet-data-grid-sizing";
+import { logicalArrowKey } from "../foundations/violet-direction";
+import type { VioletDataGrid } from "./violet-data-grid";
+import { isColumnResizeShortcut } from "./violet-data-grid-resize";
 import type {
   VioletDataGridFocusMode,
   VioletPresentedColumn,
   VioletPresentedRow,
 } from "./violet-data-grid-types";
-
-export interface ColumnResizeKeydownHost {
-  readonly element: HTMLElement;
-  returnFocusFromColumnResizer(columnId: string): void;
-  handleColumnResizeDoubleClick(columnId: string, event: Event): void;
-  resolvedColumnWidth(columnId: string): string | undefined;
-  renderedColumnWidth(columnId: string): number;
-  minimumColumnWidth(columnId: string): number;
-  applyLiveColumnWidth(columnId: string, width: string | undefined): void;
-  commitColumnWidth(columnId: string, width: string): void;
-}
-
-export function handleColumnResizeKeyDownEvent(
-  host: ColumnResizeKeydownHost,
-  columnId: string,
-  event: KeyboardEvent,
-): boolean {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    host.returnFocusFromColumnResizer(columnId);
-    return false;
-  }
-
-  if (event.key === "Tab") {
-    // Resizers are not Tab stops: Tab continues from where Ctrl+Alt+R came from.
-    host.returnFocusFromColumnResizer(columnId);
-    return true;
-  }
-
-  if (event.altKey || event.ctrlKey || event.metaKey) {
-    return true;
-  }
-
-  if (event.key === "Enter") {
-    host.handleColumnResizeDoubleClick(columnId, event);
-    return false;
-  }
-
-  // Step from the column's own width when it is absolute: a table narrower than the grid stretches its
-  // columns, so the drawn width is larger, and stepping from it would grow the column by more than a step.
-  const declared = host.resolvedColumnWidth(columnId)?.trim();
-  const declaredPixels =
-    declared && /^\d+(\.\d+)?(px|rem)$/.test(declared) ? cssLengthToPixels(declared) : null;
-  const width = computeKeyboardResizedColumnWidth({
-    key: event.key,
-    shiftKey: event.shiftKey,
-    currentWidth: declaredPixels ?? host.renderedColumnWidth(columnId),
-    minimumWidth: host.minimumColumnWidth(columnId),
-    rtl: isRtl(host.element),
-  });
-
-  if (width === null) {
-    return true;
-  }
-
-  event.preventDefault();
-  event.stopPropagation();
-  host.applyLiveColumnWidth(columnId, `${width}px`);
-  host.commitColumnWidth(columnId, `${width}px`);
-  return false;
-}
 
 export interface HeaderKeyboardHost {
   readonly element: HTMLElement;
@@ -260,4 +195,119 @@ export function handleColumnHeaderKeydownEvent(
     }
   }
   return false;
+}
+
+export function columnResizerInShadow(
+  shadowRoot: ShadowRoot | null,
+  columnId: string,
+): HTMLButtonElement | null {
+  return (
+    shadowRoot?.querySelector<HTMLButtonElement>(
+      `[data-column-resizer="${CSS.escape(columnId)}"]`,
+    ) ?? null
+  );
+}
+
+/**
+ * The element that takes focus for a column header: its sort button, or the header cell itself.
+ */
+export function columnHeaderFocusTargetInShadow(
+  shadowRoot: ShadowRoot | null,
+  columnId: string,
+): HTMLElement | null {
+  const header = shadowRoot?.querySelector<HTMLTableCellElement>(
+    `th[data-column-id="${CSS.escape(columnId)}"]`,
+  );
+  if (!header) {
+    return null;
+  }
+
+  return header.querySelector<HTMLElement>(".header-button") ?? header;
+}
+
+export function selectionHeaderFocusTargetInShadow(
+  shadowRoot: ShadowRoot | null,
+  hasSelectAllHeaderControl: boolean,
+  focusMode: VioletDataGridFocusMode,
+  selectionMode: "none" | "single" | "multiple",
+): HTMLElement | null {
+  if (hasSelectAllHeaderControl) {
+    return (
+      shadowRoot?.querySelector<HTMLElement>(
+        "th.selection-header violet-checkbox.selection-checkbox",
+      ) ?? null
+    );
+  }
+
+  if (focusMode === "cell" && selectionMode === "single") {
+    return shadowRoot?.querySelector<HTMLElement>("th.selection-header") ?? null;
+  }
+
+  return null;
+}
+
+export function focusFirstRowFromHeaderCell(options: {
+  focusMode: VioletDataGridFocusMode;
+  firstRowId: string | undefined;
+  columnId: string;
+  event: KeyboardEvent;
+  clearFocusedSelectionRow: () => void;
+  setActiveCell: (location: { rowId: string; columnId: string }) => void;
+  focusActiveCell: (opts: { preventScroll: boolean }) => boolean;
+}): boolean {
+  if (options.focusMode !== "cell" || !options.firstRowId) {
+    return true;
+  }
+  options.event.preventDefault();
+  options.clearFocusedSelectionRow();
+  options.setActiveCell({ rowId: options.firstRowId, columnId: options.columnId });
+  options.focusActiveCell({ preventScroll: true });
+  return false;
+}
+
+export function buildHeaderKeyboardHost(
+  grid: VioletDataGrid,
+  actions: {
+    focusColumnHeader: (columnId: string) => boolean;
+    focusColumnResizer: (columnId: string, returnTarget: HTMLElement | null) => boolean;
+    temporarilySuspendRovingCellTabStop: () => void;
+    setActiveCell: (location: { rowId: string; columnId: string }) => void;
+    focusActiveCell: (options?: { preventScroll?: boolean }) => boolean;
+    setFocusedSelectionRow: (rowId: string) => void;
+    syncVirtualizerScrollIfStale: () => void;
+  },
+): HeaderKeyboardHost {
+  return {
+    element: grid,
+    focusMode: grid.focusMode,
+    presentedColumns: grid.presentedColumns,
+    presentedRows: grid.presentedRows,
+    selectionHeaderFocusTarget: () =>
+      selectionHeaderFocusTargetInShadow(
+        grid.shadowRoot,
+        grid.hasSelectAllHeaderControl,
+        grid.focusMode,
+        grid.selectionMode,
+      ),
+    columnHeaderFocusTargetFor: (columnId) =>
+      columnHeaderFocusTargetInShadow(grid.shadowRoot, columnId),
+    focusColumnHeader: actions.focusColumnHeader,
+    focusColumnResizer: actions.focusColumnResizer,
+    temporarilySuspendRovingCellTabStop: actions.temporarilySuspendRovingCellTabStop,
+    focusActiveCell: actions.focusActiveCell,
+    setFocusedSelectionRow: actions.setFocusedSelectionRow,
+    focusFirstRowFromHeader: (columnId, event) =>
+      focusFirstRowFromHeaderCell({
+        focusMode: grid.focusMode,
+        firstRowId: grid.presentedRows[0]?.id,
+        columnId,
+        event,
+        clearFocusedSelectionRow: () => {
+          grid.focusedSelectionRowId = null;
+        },
+        setActiveCell: actions.setActiveCell,
+        focusActiveCell: actions.focusActiveCell,
+      }),
+    syncVirtualizerScrollIfStale: actions.syncVirtualizerScrollIfStale,
+  };
 }
