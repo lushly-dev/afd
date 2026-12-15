@@ -22,7 +22,9 @@ from afd.testing.scenarios.executor import (
     InProcessExecutor,
     InProcessExecutorConfig,
     ScenarioValidationResult,
+    StepReferenceError,
     create_in_process_executor,
+    resolve_expectation_references,
     resolve_step_references,
     validate_scenario,
 )
@@ -48,6 +50,8 @@ from afd.testing.scenarios.types import (
     FollowExpectation,
     InvalidExpectationError,
     Scenario,
+    ScenarioError,
+    ScenarioErrorType,
     ScenarioOutcome,
     ScenarioResult,
     Step,
@@ -70,6 +74,8 @@ from afd.testing.scenarios.types import (
 __all__ = [
     # Scenario types
     "Scenario",
+    "ScenarioError",
+    "ScenarioErrorType",
     "Step",
     "StepActor",
     "StepScope",
@@ -111,7 +117,9 @@ __all__ = [
     "InProcessExecutor",
     "InProcessExecutorConfig",
     "ScenarioValidationResult",
+    "StepReferenceError",
     "create_in_process_executor",
+    "resolve_expectation_references",
     "resolve_step_references",
     "validate_scenario",
     # Coverage

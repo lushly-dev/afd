@@ -204,4 +204,86 @@ describe('scenario step-level actor and scope vectors (spec/scenarios.json, #209
 			expect(calls).toEqual([]);
 		}
 	});
+
+	it('executes step meta, expect.metadata, expect/follow references, and follow retry rules', async () => {
+		const parsed = parseScenarioString(VECTORS.stepMeta.yaml);
+		expect(parsed.success).toBe(true);
+		if (!parsed.success) return;
+
+		const seenKeys = new Set<string>();
+		let retried = false;
+		let prepared = false;
+		const executor = createInProcessExecutor({
+			handler: async (command, input, context, meta) => {
+				const key = context?.idempotencyKey;
+				if (command === 'echo-meta') {
+					const replay = typeof key === 'string' && seenKeys.has(key);
+					if (typeof key === 'string') seenKeys.add(key);
+					return {
+						success: true,
+						confidence: 0.95,
+						data: {
+							...(meta !== undefined ? { meta } : {}),
+							...(key !== undefined ? { key } : {}),
+							tags: ['é', 1.0],
+							minConf: 0.9,
+						},
+						metadata: {
+							...(replay ? { idempotentReplay: true, seenKey: key } : {}),
+						},
+					};
+				}
+				if (command === 'retry-meta') {
+					if (!retried) {
+						retried = true;
+						return {
+							success: false,
+							error: {
+								code: 'BUSY',
+								message: 'Try again',
+								suggestion: 'Retry the call',
+								recovery: { kind: 'retry' },
+							},
+							metadata: { stage: 'refused' },
+						};
+					}
+					return success({ key, firstKey: 'k1' });
+				}
+				if (command === 'prep-meta') {
+					prepared = true;
+					return success({
+						...(meta !== undefined ? { meta } : {}),
+						...(key !== undefined ? { key } : {}),
+					});
+				}
+				if (command === 'gated-meta') {
+					if (!prepared) {
+						return error('NEEDS_PREP', 'Run prep-meta first', {
+							suggestion: 'Call prep-meta then retry',
+							recovery: { kind: 'call', command: 'prep-meta', thenRetry: true },
+						});
+					}
+					return success({ key, firstKey: 'k1' });
+				}
+				if (command === 'fix-meta') {
+					if (input?.title !== 'good') {
+						return error('BAD_INPUT', 'Title must be good', {
+							suggestion: 'Use title good',
+							recovery: { kind: 'fix-input', input: { title: 'good' } },
+						});
+					}
+					return success({
+						title: input.title,
+						...(meta !== undefined ? { meta } : {}),
+						...(key !== undefined ? { key } : {}),
+					});
+				}
+				return error('COMMAND_NOT_FOUND', `Unknown command ${command}`);
+			},
+		});
+
+		const result = await executor.execute(parsed.scenario);
+		expect(result.outcome).toBe('pass');
+		expect(result.passedSteps).toBe(parsed.scenario.steps.length);
+	});
 });

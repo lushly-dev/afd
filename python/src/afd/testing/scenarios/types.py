@@ -8,6 +8,7 @@ a sequence of commands with expected outcomes.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -121,6 +122,10 @@ class Expectation:
     confidence: float | None = None
     """Minimum confidence threshold."""
 
+    metadata: dict[str, Any] | None = None
+    """Assertions on ``result.metadata``, checked like ``data`` on a success or a failure: each
+    named field must match, and others are ignored (e.g. ``{"idempotentReplay": True}``)."""
+
 
 @dataclass
 class Step:
@@ -151,6 +156,12 @@ class Step:
     scope: StepScope | None = None
     """Optional tenant/workspace/project scope override for this step only (and its ``follow``
     calls), attached to ``context.extra["scope"]``."""
+
+    meta: dict[str, Any] | None = None
+    """Optional ``_meta`` values sent with this step's call, keyed by ``_meta`` key (for example
+    ``{"dev.afd/idempotencyKey": "create-1"}``). Step references resolve here as in ``input``;
+    repeated on unchanged ``retry`` / ``thenRetry`` follow-ups, omitted on recovery ``call`` and
+    ``fix-input`` follow-ups, and refused when the transport cannot send ``_meta``."""
 
 
 @dataclass
@@ -252,13 +263,32 @@ class Scenario:
 
 StepOutcome = Literal["pass", "fail", "skip", "error"]
 ScenarioOutcome = Literal["pass", "fail", "error", "partial"]
+ScenarioErrorType = Literal["timeout", "aborted", "unsupported", "fixture_failed"]
+
+
+@dataclass
+class ScenarioError:
+    """Scenario-level error (unsupported transport capability, timeout, cancellation)."""
+
+    type: ScenarioErrorType
+    """Error type classification."""
+
+    message: str
+    """Human-readable error message."""
 
 
 @dataclass
 class StepError:
     """Detailed error information from a step."""
 
-    type: Literal["command_failed", "expectation_mismatch", "timeout", "parse_error", "unknown"]
+    type: Literal[
+        "command_failed",
+        "expectation_mismatch",
+        "timeout",
+        "parse_error",
+        "reference_error",
+        "unknown",
+    ]
     """Error type classification."""
 
     message: str
@@ -373,6 +403,9 @@ class ScenarioResult:
     fixture: str | None = None
     """Fixture that was used."""
 
+    error: ScenarioError | None = None
+    """Scenario-level error, such as an unsupported transport capability."""
+
 
 @dataclass
 class TestSummary:
@@ -437,7 +470,12 @@ def calculate_summary(scenarios: list[ScenarioResult]) -> TestSummary:
 
 def create_step_error(
     error_type: Literal[
-        "command_failed", "expectation_mismatch", "timeout", "parse_error", "unknown"
+        "command_failed",
+        "expectation_mismatch",
+        "timeout",
+        "parse_error",
+        "reference_error",
+        "unknown",
     ],
     message: str,
     **kwargs: Any,
@@ -550,8 +588,24 @@ def is_matcher_with(value: Any, path: str, keys: Collection[str]) -> bool:
     return True
 
 
-def _matcher_value_problem(key: str, value: Any) -> str | None:
+_EXACT_STEP_REFERENCE = re.compile(r"^\$\{\{\s*steps\[\d+\]\.(?:(?!\}\}).)+?\s*\}\}$")
+
+_EXPLICIT_NULL = object()
+"""Sentinel distinguishing an explicit JSON ``null`` (e.g. a resolved whole-block reference)
+from an omitted optional field on :class:`Expectation`."""
+
+
+def is_step_reference_string(value: Any) -> bool:
+    """Whether ``value`` is an exact ``${{ steps[N].path }}`` step reference string."""
+    return isinstance(value, str) and bool(_EXACT_STEP_REFERENCE.match(value))
+
+
+def _matcher_value_problem(
+    key: str, value: Any, *, allow_step_references: bool = False
+) -> str | None:
     """What is wrong with one matcher's value, as the TypeScript runner judges it."""
+    if allow_step_references and is_step_reference_string(value):
+        return None
     if key == "contains":
         return None if isinstance(value, str) else "expects a string"
     if key == "matches":
@@ -571,13 +625,14 @@ def _matcher_value_problem(key: str, value: Any) -> str | None:
     if key in ("gte", "lte"):
         return None if _is_finite_number(value) else "expects a number"
     if key == "between":
-        ok = (
-            isinstance(value, (list, tuple))
-            and len(value) == 2
-            and _is_finite_number(value[0])
-            and _is_finite_number(value[1])
-            and value[0] <= value[1]
-        )
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            return "expects [min, max] with min <= max"
+        lo, hi = value
+        if allow_step_references and (is_step_reference_string(lo) or is_step_reference_string(hi)):
+            lo_ok = _is_finite_number(lo) or is_step_reference_string(lo)
+            hi_ok = _is_finite_number(hi) or is_step_reference_string(hi)
+            return None if lo_ok and hi_ok else "expects [min, max] with min <= max"
+        ok = _is_finite_number(lo) and _is_finite_number(hi) and lo <= hi
         return None if ok else "expects [min, max] with min <= max"
     return None  # equals, includes, containsMatch, notContainsMatch, every take any value
 
@@ -587,13 +642,26 @@ def _collect_problems(
     base_path: str,
     problems: list[str],
     keys: Collection[str] = _MATCHER_KEYS,
+    *,
+    allow_step_references: bool = False,
 ) -> None:
     for key, value in expected.items():
-        _collect_value_problems(value, f"{base_path}.{key}", problems, keys)
+        _collect_value_problems(
+            value,
+            f"{base_path}.{key}",
+            problems,
+            keys,
+            allow_step_references=allow_step_references,
+        )
 
 
 def _collect_value_problems(
-    value: Any, path: str, problems: list[str], keys: Collection[str] = _MATCHER_KEYS
+    value: Any,
+    path: str,
+    problems: list[str],
+    keys: Collection[str] = _MATCHER_KEYS,
+    *,
+    allow_step_references: bool = False,
 ) -> None:
     try:
         matcher = is_matcher_with(value, path, keys)
@@ -602,51 +670,137 @@ def _collect_value_problems(
         return
     if matcher:
         for matcher_key, matcher_value in value.items():
-            problem = _matcher_value_problem(matcher_key, matcher_value)
+            problem = _matcher_value_problem(
+                matcher_key, matcher_value, allow_step_references=allow_step_references
+            )
             if problem:
                 problems.append(f"Invalid assertion at {path}: '{matcher_key}' {problem}")
             elif matcher_key in ("containsMatch", "notContainsMatch", "every"):
-                _collect_value_problems(matcher_value, f"{path}.{matcher_key}", problems, keys)
+                _collect_value_problems(
+                    matcher_value,
+                    f"{path}.{matcher_key}",
+                    problems,
+                    keys,
+                    allow_step_references=allow_step_references,
+                )
             elif matcher_key == "containsAll" and isinstance(matcher_value, list):
                 for index, item in enumerate(matcher_value):
-                    _collect_value_problems(item, f"{path}.containsAll[{index}]", problems, keys)
+                    _collect_value_problems(
+                        item,
+                        f"{path}.containsAll[{index}]",
+                        problems,
+                        keys,
+                        allow_step_references=allow_step_references,
+                    )
     elif isinstance(value, list):
         # Items of an array that holds objects are evaluated item by item, so check them too.
         for index, item in enumerate(value):
-            _collect_value_problems(item, f"{path}[{index}]", problems, keys)
+            _collect_value_problems(
+                item,
+                f"{path}[{index}]",
+                problems,
+                keys,
+                allow_step_references=allow_step_references,
+            )
     elif isinstance(value, dict):
-        _collect_problems(value, path, problems, keys)
+        _collect_problems(value, path, problems, keys, allow_step_references=allow_step_references)
 
 
-def find_expectation_problems(expectation: Expectation) -> list[str]:
+def find_expectation_problems(
+    expectation: Expectation, *, allow_step_references: bool = False
+) -> list[str]:
     """List every problem in an expectation that would otherwise be silently
-    ignored (empty when valid): malformed data assertions, ``data`` assertions on
-    an expected failure, and ``error`` assertions on an expected success."""
+    ignored (empty when valid): malformed data/metadata assertions, ``data`` assertions on
+    an expected failure, and ``error`` assertions on an expected success.
+
+    When ``allow_step_references`` is true (parse / static validation time), exact
+    ``${{ steps[i]... }}`` strings are accepted for typed matcher values and assertion
+    blocks because they resolve to typed values before :func:`evaluate_result` runs."""
     problems: list[str] = []
     if expectation.data is not None:
-        if expectation.success:
-            _collect_problems(expectation.data, "data", problems)
-        else:
+        if not expectation.success:
             problems.append("'data' assertions are only checked when 'success' is true")
+        elif allow_step_references and is_step_reference_string(expectation.data):
+            pass
+        elif not isinstance(expectation.data, dict):
+            problems.append("'data' must be an object")
+        else:
+            _collect_problems(
+                expectation.data,
+                "data",
+                problems,
+                allow_step_references=allow_step_references,
+            )
+    if expectation.metadata is not None:
+        if allow_step_references and is_step_reference_string(expectation.metadata):
+            pass
+        elif not isinstance(expectation.metadata, dict):
+            problems.append("'metadata' must be an object")
+        else:
+            _collect_problems(
+                expectation.metadata,
+                "metadata",
+                problems,
+                allow_step_references=allow_step_references,
+            )
     if expectation.error is not None and expectation.success:
         problems.append("'error' assertions are only checked when 'success' is false")
-    recovery = expectation.error.get("recovery") if expectation.error else None
+    if expectation.error is not None:
+        if not isinstance(expectation.error, dict):
+            problems.append("'error' must be an object")
+        else:
+            if expectation.error.get("code") is not None and not isinstance(
+                expectation.error.get("code"), str
+            ):
+                problems.append("'error.code' must be a string")
+            if expectation.error.get("message") is not None and not isinstance(
+                expectation.error.get("message"), str
+            ):
+                problems.append("'error.message' must be a string")
+    recovery = expectation.error.get("recovery") if isinstance(expectation.error, dict) else None
     if recovery is not None:
-        if isinstance(recovery, dict):
+        if allow_step_references and is_step_reference_string(recovery):
+            pass
+        elif isinstance(recovery, dict):
             # The top of a recovery holds its fields, never a matcher, and its matcher keys are
             # the TypeScript runner's, so both runners read a recovery assertion alike.
-            _collect_problems(recovery, "error.recovery", problems, TS_MATCHER_KEYS)
+            _collect_problems(
+                recovery,
+                "error.recovery",
+                problems,
+                TS_MATCHER_KEYS,
+                allow_step_references=allow_step_references,
+            )
         else:
             problems.append("'error.recovery' must be an object of the recovery fields to check")
-    suggestion = expectation.error.get("suggestion") if expectation.error else None
+    suggestion = (
+        expectation.error.get("suggestion") if isinstance(expectation.error, dict) else None
+    )
     if suggestion is not None and not isinstance(suggestion, str):
         before = len(problems)
         # With the TypeScript runner's matcher keys, so both runners read a suggestion alike.
-        _collect_problems({"suggestion": suggestion}, "error", problems, TS_MATCHER_KEYS)
+        _collect_problems(
+            {"suggestion": suggestion},
+            "error",
+            problems,
+            TS_MATCHER_KEYS,
+            allow_step_references=allow_step_references,
+        )
         if len(problems) == before and not is_matcher_with(
             suggestion, "error.suggestion", TS_MATCHER_KEYS
         ):
             problems.append("'error.suggestion' must be a string or a matcher object")
+    if expectation.reasoning is not None and not isinstance(expectation.reasoning, str):
+        problems.append("'reasoning' must be a string")
+    if expectation.confidence is not None:
+        if allow_step_references and is_step_reference_string(expectation.confidence):
+            pass
+        elif (
+            not _is_finite_number(expectation.confidence)
+            or expectation.confidence < 0
+            or expectation.confidence > 1
+        ):
+            problems.append("'confidence' must be a number between 0 and 1")
     return problems
 
 

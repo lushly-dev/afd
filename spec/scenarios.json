@@ -1,5 +1,5 @@
 {
-	"description": "Shared vectors for scenario partial list matching (F1) and step-level actor/scope (F10) (spec/scenarios.md, #2096). Loaded by TypeScript and Python.",
+	"description": "Shared vectors for scenario partial list matching (F1), step-level actor/scope (F10), and step meta / expect.metadata / expect step references (#2096, #3198, #3398). Loaded by TypeScript and Python.",
 	"matchers": [
 		{
 			"id": "containsMatch-partial-object-pass",
@@ -259,6 +259,111 @@
 				"data": { "glyph": { "minLength": 1, "maxLength": 1, "length": 1 } }
 			},
 			"passed": true
+		},
+		{
+			"id": "metadata-fields-partial-pass",
+			"actual": {
+				"success": true,
+				"data": { "id": "t1" },
+				"metadata": { "idempotentReplay": true, "traceId": "abc" }
+			},
+			"expect": {
+				"success": true,
+				"metadata": { "idempotentReplay": true }
+			},
+			"passed": true
+		},
+		{
+			"id": "metadata-missing-fail",
+			"actual": {
+				"success": true,
+				"data": {}
+			},
+			"expect": {
+				"success": true,
+				"metadata": { "idempotentReplay": true }
+			},
+			"passed": false
+		},
+		{
+			"id": "metadata-notExists-pass",
+			"actual": {
+				"success": true,
+				"data": { "id": "t1" },
+				"metadata": { "traceId": "abc" }
+			},
+			"expect": {
+				"success": true,
+				"metadata": { "idempotentReplay": { "notExists": true } }
+			},
+			"passed": true
+		},
+		{
+			"id": "metadata-on-failure-matcher-pass",
+			"actual": {
+				"success": false,
+				"error": { "code": "BUSY", "message": "Busy" },
+				"metadata": { "traceId": "abc", "nested": { "stage": "gate" } }
+			},
+			"expect": {
+				"success": false,
+				"metadata": {
+					"traceId": { "exists": true },
+					"nested.stage": "gate"
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "metadata-on-failure-matcher-fail",
+			"actual": {
+				"success": false,
+				"error": { "code": "BUSY", "message": "Busy" },
+				"metadata": { "traceId": "abc" }
+			},
+			"expect": {
+				"success": false,
+				"metadata": { "idempotentReplay": { "exists": true } }
+			},
+			"passed": false
+		},
+		{
+			"id": "metadata-missing-vs-null-fail",
+			"actual": {
+				"success": true,
+				"data": {}
+			},
+			"expect": {
+				"success": true,
+				"metadata": { "neverSent": null }
+			},
+			"passed": false
+		},
+		{
+			"id": "metadata-explicit-null-pass",
+			"actual": {
+				"success": true,
+				"data": {},
+				"metadata": { "explicitNull": null }
+			},
+			"expect": {
+				"success": true,
+				"metadata": { "explicitNull": null }
+			},
+			"passed": true
+		},
+		{
+			"id": "metadata-boolean-not-number-fail",
+			"actual": {
+				"success": true,
+				"data": {},
+				"metadata": { "flag": true }
+			},
+			"expect": {
+				"success": true,
+				"metadata": { "flag": { "gte": 1 } }
+			},
+			"passed": false
 		}
 	],
 	"invalidMatchers": [
@@ -311,6 +416,20 @@
 					}
 				}
 			}
+		},
+		{
+			"id": "metadata-not-object",
+			"expect": {
+				"success": true,
+				"metadata": "yes"
+			}
+		},
+		{
+			"id": "metadata-mixed-matcher-and-field",
+			"expect": {
+				"success": true,
+				"metadata": { "replay": { "exists": true, "x": 1 } }
+			}
 		}
 	],
 	"invalidSteps": [
@@ -345,9 +464,44 @@
 		{
 			"id": "invalid-scope-number",
 			"yaml": "name: bad\ndescription: bad\njob: bad-scope\nsteps:\n  - command: ping\n    scope: 42\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-meta-string",
+			"yaml": "name: bad\ndescription: bad\njob: bad-meta\nsteps:\n  - command: ping\n    meta: k1\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-meta-array",
+			"yaml": "name: bad\ndescription: bad\njob: bad-meta\nsteps:\n  - command: ping\n    meta: [k1]\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-meta-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-meta\nsteps:\n  - command: ping\n    meta: null\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-meta-bare",
+			"yaml": "name: bad\ndescription: bad\njob: bad-meta\nsteps:\n  - command: ping\n    meta:\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-expect-metadata-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-metadata\nsteps:\n  - command: ping\n    expect:\n      success: true\n      metadata: null\n"
+		},
+		{
+			"id": "invalid-expect-metadata-bare",
+			"yaml": "name: bad\ndescription: bad\njob: bad-metadata\nsteps:\n  - command: ping\n    expect:\n      success: true\n      metadata:\n"
+		},
+		{
+			"id": "invalid-expect-metadata-boolean",
+			"yaml": "name: bad\ndescription: bad\njob: bad-metadata\nsteps:\n  - command: ping\n    expect:\n      success: true\n      metadata: true\n"
+		},
+		{
+			"id": "invalid-expect-metadata-matcher",
+			"yaml": "name: bad\ndescription: bad\njob: bad-metadata\nsteps:\n  - command: ping\n    expect:\n      success: true\n      metadata: { replay: { exists: true, x: 1 } }\n"
 		}
 	],
 	"stepContext": {
 		"yaml": "name: step-actor-and-scope\ndescription: Verify step-level actor and scope override, isolation, references, and recovery inheritance\njob: step-actor-scope\nsteps:\n  - command: echo-context\n    expect:\n      success: true\n      data:\n        actor: { kind: test }\n        scope: { notExists: true }\n  - command: echo-context\n    actor: human\n    scope: workspace:personal\n    expect:\n      success: true\n      data:\n        actor: { kind: human }\n        scope: workspace:personal\n  - command: echo-context\n    actor:\n      kind: agent\n      id: agent-1\n      label: Planner\n      onBehalfOf: user-alice\n    scope:\n      workspace: team-a\n      inheritedFrom: \"${{ steps[1].data.scope }}\"\n    expect:\n      success: true\n      data:\n        actor: { kind: agent, id: agent-1, label: Planner, onBehalfOf: user-alice }\n        scope: { workspace: team-a, inheritedFrom: workspace:personal }\n  - command: echo-context\n    expect:\n      success: true\n      data:\n        actor: { kind: test }\n        scope: { notExists: true }\n  - command: gated-action\n    actor: { kind: service, id: svc-1 }\n    scope: { workspace: prod }\n    expect:\n      success: false\n      error: { code: NEEDS_PREP }\n    follow:\n      expect:\n        success: true\n        data:\n          actor: { kind: service, id: svc-1 }\n          scope: { workspace: prod }\n      retry:\n        success: true\n        data:\n          actor: { kind: service, id: svc-1 }\n          scope: { workspace: prod }\n"
+	},
+	"stepMeta": {
+		"yaml": "name: step-meta-and-expect-refs\ndescription: Verify step meta forwarding, isolation, references in meta/expect/follow, metadata assertions, and follow retry rules\njob: step-meta-and-expect-refs\nsteps:\n  - command: echo-meta\n    meta:\n      dev.afd/idempotencyKey: k1\n      x.test/other: 2\n    expect:\n      success: true\n      data:\n        meta: { equals: { dev.afd/idempotencyKey: k1, x.test/other: 2 } }\n        key: k1\n      metadata:\n        idempotentReplay: { notExists: true }\n  - command: echo-meta\n    expect:\n      success: true\n      data:\n        meta: { notExists: true }\n        key: { notExists: true }\n  - command: echo-meta\n    meta:\n      dev.afd/idempotencyKey: \"${{ steps[0].data.key }}\"\n      x.test/tags: \"tags=${{ steps[0].data.tags }}\"\n      x.test/count: \"${{ steps[0].data.tags.length }}\"\n    expect:\n      success: true\n      confidence: \"${{ steps[0].data.minConf }}\"\n      data:\n        key: \"${{ steps[0].data.key }}\"\n        meta:\n          equals:\n            dev.afd/idempotencyKey: k1\n            x.test/tags: 'tags=[\"é\",1]'\n            x.test/count: 2\n      metadata:\n        idempotentReplay: true\n        seenKey: \"${{ steps[0].data.key }}\"\n  - command: retry-meta\n    meta:\n      dev.afd/idempotencyKey: k-retry\n    expect:\n      success: false\n      error: { code: BUSY }\n      metadata: { stage: refused }\n    follow:\n      expect:\n        success: true\n        data:\n          key: k-retry\n          firstKey: \"${{ steps[0].data.key }}\"\n  - command: gated-meta\n    meta:\n      dev.afd/idempotencyKey: k-gated\n    expect:\n      success: false\n      error: { code: NEEDS_PREP }\n    follow:\n      expect:\n        success: true\n        data:\n          meta: { notExists: true }\n          key: { notExists: true }\n      retry:\n        success: true\n        data:\n          key: k-gated\n          firstKey: \"${{ steps[0].data.key }}\"\n  - command: fix-meta\n    input: { title: bad }\n    meta:\n      dev.afd/idempotencyKey: k-fix\n    expect:\n      success: false\n      error: { code: BAD_INPUT }\n    follow:\n      expect:\n        success: true\n        data:\n          title: good\n          meta: { notExists: true }\n          key: { notExists: true }\n"
 	}
 }

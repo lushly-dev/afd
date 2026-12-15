@@ -147,9 +147,9 @@ steps:
    named field matches, matchers and dotted paths allowed, other fields ignored) against
    `result.metadata`, on a success or a failure. A malformed assertion MUST fail parsing.
 
-TypeScript implements these rules ([#3198](https://github.com/lushly-dev/afd/issues/3198)). Python
-does not yet ([#3398](https://github.com/lushly-dev/afd/issues/3398)), so `spec/scenarios.json`
-holds no vectors for them.
+Both TypeScript ([#3198](https://github.com/lushly-dev/afd/issues/3198)) and Python
+([#3398](https://github.com/lushly-dev/afd/issues/3398)) implement these rules and resolve step
+references in `expect`, `follow.expect`, and `follow.retry`.
 
 ## Conformance
 
@@ -159,9 +159,16 @@ holds no vectors for them.
 
 - `matchers`: valid pass/fail cases for `containsMatch`, `containsAll` (including distinct-element
   matching and order independence), `notContainsMatch`, `every`, `minLength`, `maxLength`,
-  composed matchers, and unified `items[0]` / `items.0` path lookup;
-- `invalidMatchers`: expectations that MUST raise `InvalidExpectationError`;
+  composed matchers, unified `items[0]` / `items.0` path lookup, and `expect.metadata` assertions
+  on success and failure;
+- `invalidMatchers`: expectations that MUST raise `InvalidExpectationError` (including malformed
+  `expect.metadata`);
 - `stepContext`: multi-step scenarios exercising shorthand and full `actor`, string and object
   `scope`, isolation across steps (no leakage), step references in `scope`/`actor`, and `follow`
-  recovery inheritance; and
-- `invalidSteps`: YAML scenarios with invalid `actor` or `scope` that MUST fail parsing.
+  recovery inheritance;
+- `stepMeta`: multi-step scenarios exercising step `meta` forwarding and `context.idempotencyKey`,
+  isolation across steps, step references in `meta`, `expect`, `follow.expect`, and `follow.retry`,
+  `expect.metadata` on success and failure, and `follow` recovery rules (`retry` and `thenRetry`
+  repeat `meta`; recovery `call` and `fix-input` omit it); and
+- `invalidSteps`: YAML scenarios with invalid `actor`, `scope`, `meta`, or `expect.metadata` that
+  MUST fail parsing.

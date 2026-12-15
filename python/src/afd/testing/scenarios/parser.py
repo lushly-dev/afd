@@ -15,6 +15,7 @@ import yaml
 
 from afd.core.actor import ACTOR_KINDS, Actor, is_actor_kind
 from afd.testing.scenarios.types import (
+    _EXPLICIT_NULL,
     Expectation,
     FixtureConfig,
     FollowExpectation,
@@ -23,6 +24,7 @@ from afd.testing.scenarios.types import (
     StepScope,
     Verification,
     find_expectation_problems,
+    is_step_reference_string,
 )
 
 # ============================================================================
@@ -227,6 +229,19 @@ def _parse_steps(raw: list[Any], file_path: str) -> list[Step] | ParseError:
         if isinstance(scope, ParseError):
             return scope
 
+        # meta (optional): plain JSON object keyed by _meta key; `meta: null` or bare `meta:`
+        # is refused rather than silently dropped.
+        step_meta: dict[str, Any] | None = None
+        if "meta" in item:
+            raw_meta = item["meta"]
+            if not isinstance(raw_meta, dict):
+                return ParseError(
+                    success=False,
+                    error=f"Step {step_num} 'meta' must be an object",
+                    path=file_path,
+                )
+            step_meta = raw_meta
+
         steps.append(
             Step(
                 command=command,
@@ -237,6 +252,7 @@ def _parse_steps(raw: list[Any], file_path: str) -> list[Step] | ParseError:
                 follow=follow,
                 actor=actor,
                 scope=scope,
+                meta=step_meta,
             )
         )
 
@@ -400,7 +416,11 @@ def _parse_expectation(
 
     # Parse data assertions
     raw_data = raw.get("data")
-    if raw_data is not None and not isinstance(raw_data, dict):
+    if (
+        raw_data is not None
+        and not isinstance(raw_data, dict)
+        and not is_step_reference_string(raw_data)
+    ):
         return ParseError(
             success=False,
             error=f"Step {step_num} '{field}.data' must be an object",
@@ -408,25 +428,46 @@ def _parse_expectation(
         )
     data = raw_data
 
+    # Parse metadata assertions: present means an object (or exact step reference), so
+    # `metadata: null` (or bare `metadata:`) is refused rather than dropped.
+    if "metadata" in raw and raw["metadata"] is None:
+        return ParseError(
+            success=False,
+            error=f"Step {step_num}{'' if field == 'expect' else f' {field!r}'}: 'metadata' must be an object",
+            path=file_path,
+        )
+    metadata = raw.get("metadata")
+
     # Reasoning
     reasoning = raw.get("reasoning")
     if not isinstance(reasoning, str):
         reasoning = None
 
-    # Confidence
-    confidence = raw.get("confidence")
-    confidence = None if not isinstance(confidence, (int, float)) else float(confidence)
+    # Confidence: finite number in [0, 1] or exact step reference; invalid values are passed
+    # through so find_expectation_problems reports them consistently with TypeScript.
+    confidence: Any = None
+    if "confidence" in raw:
+        raw_confidence = raw["confidence"]
+        if raw_confidence is None:
+            confidence = _EXPLICIT_NULL
+        elif is_step_reference_string(raw_confidence):
+            confidence = raw_confidence
+        elif isinstance(raw_confidence, (int, float)) and not isinstance(raw_confidence, bool):
+            confidence = float(raw_confidence)
+        else:
+            confidence = raw_confidence
 
     expectation = Expectation(
         success=raw["success"],
         data=data,
+        metadata=metadata,
         error=error,
         reasoning=reasoning,
         confidence=confidence,
     )
-    # Every problem is reported, in the TypeScript runner's order: data, then the recovery, then
-    # the suggestion.
-    problems = find_expectation_problems(expectation)
+    # Every problem is reported, in the TypeScript runner's order: data, metadata, error,
+    # recovery, then suggestion.
+    problems = find_expectation_problems(expectation, allow_step_references=True)
     if problems:
         return ParseError(
             success=False,
