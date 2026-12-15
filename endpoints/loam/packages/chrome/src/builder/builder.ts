@@ -67,223 +67,43 @@ const failed = (answer: Answer): string =>
 		.filter(Boolean)
 		.join('. ');
 
-const STYLES = `
-	:host {
-		display: block;
-		color: var(--violet-color-text-primary);
-		font-size: var(--violet-type-body-size);
-		line-height: var(--violet-type-body-line);
-	}
-	h1,
-	h2,
-	h3,
-	p,
-	ul {
-		margin: 0;
-	}
-	h1 {
-		font-size: var(--violet-type-heading-page-size);
-		line-height: var(--violet-type-heading-page-line);
-		font-weight: var(--violet-type-heading-page-weight);
-	}
-	h2 {
-		font-size: var(--violet-type-heading-section-size);
-		line-height: var(--violet-type-heading-section-line);
-		font-weight: var(--violet-type-heading-section-weight);
-		overflow-wrap: anywhere;
-	}
-	h3 {
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-		font-weight: var(--violet-type-label-weight);
-		color: var(--violet-color-text-secondary);
-	}
-	.section,
-	.list,
-	.stage,
-	.head,
-	.check,
-	form {
-		display: grid;
-		align-content: start;
-		gap: var(--violet-space-stack-group);
-	}
-	.section {
-		gap: var(--violet-space-stack-section);
-	}
-	.columns {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: start;
-		gap: var(--violet-space-layout-page);
-	}
-	.list {
-		flex: 1 1 var(--violet-shell-size-sidebar-min);
-		max-inline-size: var(--violet-shell-size-sidebar-default);
-	}
-	.stage {
-		flex: 999 1 var(--violet-shell-size-main-min);
-		min-inline-size: 0;
-	}
-	ul {
-		display: grid;
-		gap: var(--violet-space-stack-tight);
-		padding: 0;
-		list-style: none;
-	}
-	.row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--violet-space-inline-tight);
-	}
-	.meta,
-	.empty,
-	.where {
-		color: var(--violet-color-text-secondary);
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-	}
-	.status:empty {
-		display: none;
-	}
-	label {
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-		font-weight: var(--violet-type-label-weight);
-	}
-	input {
-		min-block-size: var(--violet-size-target-natural);
-		padding-inline: var(--violet-space-inline-group);
-		border: 1px solid var(--violet-color-field-border);
-		border-radius: var(--violet-radius-control);
-		background: var(--violet-color-field-background);
-		color: var(--violet-color-field-text);
-		font: inherit;
-	}
-	.item {
-		display: grid;
-		inline-size: 100%;
-		padding-block: var(--violet-space-stack-tight);
-		padding-inline: var(--violet-space-inline-group);
-		border: 0;
-		border-inline-start: var(--violet-space-inline-hairline) solid transparent;
-		border-radius: var(--violet-radius-control);
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		text-align: start;
-		cursor: pointer;
-	}
-	.item:hover {
-		background: var(--violet-color-surface-subtle);
-	}
-	.item[aria-current='page'] {
-		border-inline-start-color: var(--violet-color-control-selected-foreground);
-		background: var(--violet-color-control-selected-background);
-		color: var(--violet-color-control-selected-foreground);
-	}
-	.title {
-		overflow-wrap: anywhere;
-	}
-	/* .action, a held-back Run and their forced colors are the shell's actionButton. */
-	.finding {
-		display: grid;
-		gap: var(--violet-space-inline-hairline);
-		padding: var(--violet-space-inline-group);
-		border: 1px solid var(--violet-color-border-subtle);
-		border-inline-start: var(--violet-space-inline-hairline) solid var(--violet-color-state-warning-border);
-		border-radius: var(--violet-radius-control);
-		background: var(--violet-color-surface-card);
-		overflow-wrap: anywhere;
-	}
-	.finding[data-kind='refusal'] {
-		border-inline-start-color: var(--violet-color-state-danger-border);
-	}
-	.code {
-		font-family: var(--violet-font-family-mono);
-		font-weight: var(--violet-weight-semibold);
-	}
-	[role='tablist'] {
-		display: flex;
-		gap: var(--violet-space-inline-tight);
-		border-block-end: 1px solid var(--violet-color-border-subtle);
-	}
-	[role='tab'] {
-		min-block-size: var(--violet-size-target-natural);
-		padding-inline: var(--violet-space-inline-group);
-		border: 0;
-		border-block-end: var(--violet-space-inline-hairline) solid transparent;
-		background: transparent;
-		color: var(--violet-color-text-secondary);
-		font: inherit;
-		cursor: pointer;
-	}
-	[role='tab'][aria-selected='true'] {
-		border-block-end-color: var(--violet-color-control-selected-foreground);
-		color: var(--violet-color-text-primary);
-	}
-	.panel {
-		display: grid;
-		gap: var(--violet-space-stack-group);
-		min-block-size: var(--violet-shell-size-panel-default);
-	}
-	.surface {
-		display: block;
-		block-size: var(--violet-shell-size-main-min);
-	}
-	.files {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--violet-space-inline-tight);
-	}
-	.file[aria-pressed='true'] {
-		border-color: var(--violet-color-control-selected-foreground);
-		background: var(--violet-color-control-selected-background);
-		color: var(--violet-color-control-selected-foreground);
-	}
-	pre {
-		margin: 0;
-		padding: var(--violet-space-inline-group);
-		overflow: auto;
-		border: 1px solid var(--violet-color-border-subtle);
-		border-radius: var(--violet-radius-control);
-		background: var(--violet-color-surface-card);
-		font-family: var(--violet-font-family-mono);
-		font-size: var(--violet-type-caption-size);
-		line-height: var(--violet-type-caption-line);
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-	}
-	.action:focus-visible,
-	.item:focus-visible,
-	[role='tab']:focus-visible,
-	input:focus-visible,
-	pre:focus-visible,
-	h1:focus-visible,
-	h2:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: var(--violet-space-inline-hairline);
-	}
-	@media (forced-colors: active) {
-		.item[aria-current='page'],
-		.file[aria-pressed='true'],
-		[role='tab'][aria-selected='true'] {
-			border-color: Highlight;
-			forced-color-adjust: none;
-			background: SelectedItem;
-			color: SelectedItemText;
-		}
-		.finding {
-			border-color: CanvasText;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		* {
-			transition: none;
-		}
-	}
-`;
+// Compact per-rule CSS literals so Rolldown constant-folds them without template whitespace (#4668);
+// .action, a held-back Run and their forced colors are the shell's actionButton.
+const STYLES =
+	':host{display:block;color:var(--violet-color-text-primary);font-size:var(--violet-type-body-size);line-height:var(--violet-type-body-line)}' +
+	'h1,h2,h3,p,ul{margin:0}' +
+	'h1{font-size:var(--violet-type-heading-page-size);line-height:var(--violet-type-heading-page-line);font-weight:var(--violet-type-heading-page-weight)}' +
+	'h2{font-size:var(--violet-type-heading-section-size);line-height:var(--violet-type-heading-section-line);font-weight:var(--violet-type-heading-section-weight);overflow-wrap:anywhere}' +
+	'h3{font-size:var(--violet-type-label-size);line-height:var(--violet-type-label-line);font-weight:var(--violet-type-label-weight);color:var(--violet-color-text-secondary)}' +
+	'.section,.list,.stage,.head,.check,form{display:grid;align-content:start;gap:var(--violet-space-stack-group)}' +
+	'.section{gap:var(--violet-space-stack-section)}' +
+	'.columns{display:flex;flex-wrap:wrap;align-items:start;gap:var(--violet-space-layout-page)}' +
+	'.list{flex:1 1 var(--violet-shell-size-sidebar-min);max-inline-size:var(--violet-shell-size-sidebar-default)}' +
+	'.stage{flex:999 1 var(--violet-shell-size-main-min);min-inline-size:0}' +
+	'ul{display:grid;gap:var(--violet-space-stack-tight);padding:0;list-style:none}' +
+	'.row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--violet-space-inline-tight)}' +
+	'.meta,.empty,.where{color:var(--violet-color-text-secondary);font-size:var(--violet-type-label-size);line-height:var(--violet-type-label-line)}' +
+	'.status:empty{display:none}' +
+	'label{font-size:var(--violet-type-label-size);line-height:var(--violet-type-label-line);font-weight:var(--violet-type-label-weight)}' +
+	'input{min-block-size:var(--violet-size-target-natural);padding-inline:var(--violet-space-inline-group);border:1px solid var(--violet-color-field-border);border-radius:var(--violet-radius-control);background:var(--violet-color-field-background);color:var(--violet-color-field-text);font:inherit}' +
+	'.item{display:grid;inline-size:100%;padding-block:var(--violet-space-stack-tight);padding-inline:var(--violet-space-inline-group);border:0;border-inline-start:var(--violet-space-inline-hairline) solid transparent;border-radius:var(--violet-radius-control);background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer}' +
+	'.item:hover{background:var(--violet-color-surface-subtle)}' +
+	".item[aria-current='page']{border-inline-start-color:var(--violet-color-control-selected-foreground);background:var(--violet-color-control-selected-background);color:var(--violet-color-control-selected-foreground)}" +
+	'.title{overflow-wrap:anywhere}' +
+	'.finding{display:grid;gap:var(--violet-space-inline-hairline);padding:var(--violet-space-inline-group);border:1px solid var(--violet-color-border-subtle);border-inline-start:var(--violet-space-inline-hairline) solid var(--violet-color-state-warning-border);border-radius:var(--violet-radius-control);background:var(--violet-color-surface-card);overflow-wrap:anywhere}' +
+	".finding[data-kind='refusal']{border-inline-start-color:var(--violet-color-state-danger-border)}" +
+	'.code{font-family:var(--violet-font-family-mono);font-weight:var(--violet-weight-semibold)}' +
+	"[role='tablist']{display:flex;gap:var(--violet-space-inline-tight);border-block-end:1px solid var(--violet-color-border-subtle)}" +
+	"[role='tab']{min-block-size:var(--violet-size-target-natural);padding-inline:var(--violet-space-inline-group);border:0;border-block-end:var(--violet-space-inline-hairline) solid transparent;background:transparent;color:var(--violet-color-text-secondary);font:inherit;cursor:pointer}" +
+	"[role='tab'][aria-selected='true']{border-block-end-color:var(--violet-color-control-selected-foreground);color:var(--violet-color-text-primary)}" +
+	'.panel{display:grid;gap:var(--violet-space-stack-group);min-block-size:var(--violet-shell-size-panel-default)}' +
+	'.surface{display:block;block-size:var(--violet-shell-size-main-min)}' +
+	'.files{display:flex;flex-wrap:wrap;gap:var(--violet-space-inline-tight)}' +
+	".file[aria-pressed='true']{border-color:var(--violet-color-control-selected-foreground);background:var(--violet-color-control-selected-background);color:var(--violet-color-control-selected-foreground)}" +
+	'pre{margin:0;padding:var(--violet-space-inline-group);overflow:auto;border:1px solid var(--violet-color-border-subtle);border-radius:var(--violet-radius-control);background:var(--violet-color-surface-card);font-family:var(--violet-font-family-mono);font-size:var(--violet-type-caption-size);line-height:var(--violet-type-caption-line);white-space:pre-wrap;overflow-wrap:anywhere}' +
+	".action:focus-visible,.item:focus-visible,[role='tab']:focus-visible,input:focus-visible,pre:focus-visible,h1:focus-visible,h2:focus-visible{outline:var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);outline-offset:var(--violet-space-inline-hairline)}" +
+	"@media (forced-colors:active){.item[aria-current='page'],.file[aria-pressed='true'],[role='tab'][aria-selected='true']{border-color:Highlight;forced-color-adjust:none;background:SelectedItem;color:SelectedItemText}.finding{border-color:CanvasText}}" +
+	'@media (prefers-reduced-motion:reduce){*{transition:none}}';
 
 /** `loam-builder` (7.1, 7.2): the person's artifacts, a new app's title, and the stage of the one it shows. */
 export class LoamBuilder extends HTMLElement {
@@ -1026,17 +846,8 @@ export class LoamBuilder extends HTMLElement {
 const ELEMENT = 'loam-builder';
 
 /** Adopted by `loam-main` from this chunk, as the inbox's sheet is, so first paint does not grow. */
-const MAIN_WITH_BUILDER = `
-	:host([data-section]) .landing {
-		display: none;
-	}
-	:host([data-section][route='not-found']) .landing {
-		display: grid;
-	}
-	:host([route='not-found']) ::slotted(loam-builder) {
-		display: none;
-	}
-`;
+const MAIN_WITH_BUILDER =
+	":host([data-section]) .landing{display:none}:host([data-section][route='not-found']) .landing{display:grid}:host([route='not-found']) ::slotted(loam-builder){display:none}";
 
 /** Follow the state: show, update or remove the builder in main (7.1). */
 export async function syncBuilder(shell: LoamShell): Promise<void> {
