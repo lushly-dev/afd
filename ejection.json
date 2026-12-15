@@ -1,0 +1,10 @@
+{
+  "at": "2026-12-15T21:26:52.784044Z",
+  "attempt": 1,
+  "branch": "t3/align-memory-selection",
+  "cause": "ci-failed",
+  "detail": "A check failed on b4973a6b1ceecb8f2019e64db66420ee8254c0a9, the commit the merge queue built for PR 5296",
+  "head": "451767da8fbe49e29477bfa21ee088e33b1b4e61",
+  "laneHead": "aa3829043eb34dfefb9788e0390a7420117d833e",
+  "logPath": "attempts/t3-align-memory-selection-1.log"
+}
