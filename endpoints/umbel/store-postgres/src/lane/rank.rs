@@ -5,13 +5,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tokio_postgres::Transaction;
+use umbel_store::StoreError;
+use umbel_store::lane::ranking::{GatherPlan, ScoredCandidate, plan_gather, rank_find_page};
 use umbel_store::lane::score::{Corpus, Posting, round4, score};
 use umbel_store::lane::{
-    Cursor, FindPage, FindPlan, LaneLimits, RecordDecl, RecordFind, STAT_TERMS, StandingLabel,
+    FindPage, FindPlan, LaneLimits, RecordDecl, RecordFind, STAT_TERMS, StandingLabel,
     StandingView, TextPlan,
 };
 use umbel_store::memory::tokenizer::tokens;
-use umbel_store::{Rev, StoreError};
 
 use crate::error::map_pg_error;
 use crate::lane::codec::{OpenedRecordLane, RECORD_LANE_SELECT, open_record_lane_row};
@@ -216,100 +217,82 @@ pub(crate) async fn gather_candidates(
     counts: &BTreeMap<&str, u64>,
     bound: u64,
 ) -> Result<(Vec<i64>, bool), StoreError> {
-    let mut order: Vec<(&str, u64)> = counts
-        .iter()
-        .filter(|(_, df)| **df > 0)
-        .map(|(term, df)| (*term, *df))
-        .collect();
-    order.sort_by(|(a, a_df), (b, b_df)| {
-        a_df.cmp(b_df).then_with(|| a.as_bytes().cmp(b.as_bytes()))
-    });
-    let Some((rarest, rarest_df)) = order.first().copied() else {
-        return Ok((Vec::new(), false));
-    };
-
     let s = schema.as_str();
     let fields_i16: Vec<i16> = fields.iter().map(|&f| i16::from(f)).collect();
 
-    if rarest_df > bound {
-        let mut lookups = Vec::with_capacity(head.live_epochs.len());
-        for &ep in &head.live_epochs {
-            let (_, lk) = keys_map
-                .get(&ep)
-                .ok_or(StoreError::EpochMissing { epoch: ep })?;
-            lookups.push(lookup_value(lk, LookupDomain::LaneTerm, rarest.as_bytes()));
-        }
-        // Stream through a server-side portal so oversized rarest-term posting lists stop as soon
-        // as `bound` eligible lanes plus one overflow lane (`cut = true`) have been seen, while
-        // verifying every contributing `(field, rarest, tf)` posting before deduplicating lanes.
-        let stmt = tx
-            .prepare(&format!(
-                "SELECT field, lane, tf FROM {s}.record_terms \
-                 WHERE ns OPERATOR(pg_catalog.=) $1 \
-                   AND kind OPERATOR(pg_catalog.=) $2 \
-                   AND field OPERATOR(pg_catalog.=) ANY($3) \
-                   AND term_lookup OPERATOR(pg_catalog.=) ANY($4) \
-                   AND access OPERATOR(pg_catalog.&&) $5 \
-                 ORDER BY lane ASC, field ASC"
-            ))
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-        let portal = tx
-            .bind(&stmt, &[&ns, &kind, &fields_i16, &lookups, &reader_tokens])
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-
-        let mut lanes = Vec::new();
-        let mut seen = HashSet::new();
-        let mut lane_freqs: HashMap<i64, HashMap<(u8, String), i32>> = HashMap::new();
-        let mut cut = false;
-        const PORTAL_BATCH: i32 = 1024;
-        loop {
-            let batch = tx
-                .query_portal(&portal, PORTAL_BATCH)
+    let taken = match plan_gather(counts, bound) {
+        GatherPlan::Empty => return Ok((Vec::new(), false)),
+        GatherPlan::Capped(rarest) => {
+            let mut lookups = Vec::with_capacity(head.live_epochs.len());
+            for &ep in &head.live_epochs {
+                let (_, lk) = keys_map
+                    .get(&ep)
+                    .ok_or(StoreError::EpochMissing { epoch: ep })?;
+                lookups.push(lookup_value(lk, LookupDomain::LaneTerm, rarest.as_bytes()));
+            }
+            // Stream through a server-side portal so oversized rarest-term posting lists stop as soon
+            // as `bound` eligible lanes plus one overflow lane (`cut = true`) have been seen, while
+            // verifying every contributing `(field, rarest, tf)` posting before deduplicating lanes.
+            let stmt = tx
+                .prepare(&format!(
+                    "SELECT field, lane, tf FROM {s}.record_terms \
+                     WHERE ns OPERATOR(pg_catalog.=) $1 \
+                       AND kind OPERATOR(pg_catalog.=) $2 \
+                       AND field OPERATOR(pg_catalog.=) ANY($3) \
+                       AND term_lookup OPERATOR(pg_catalog.=) ANY($4) \
+                       AND access OPERATOR(pg_catalog.&&) $5 \
+                     ORDER BY lane ASC, field ASC"
+                ))
                 .await
                 .map_err(|e| map_pg_error(&e))?;
-            if batch.is_empty() {
-                break;
-            }
-            for row in batch {
-                let field_i16: i16 = row.get(0);
-                let lane: i64 = row.get(1);
-                let tf: i32 = row.get(2);
-                if !eligible_lanes.contains(&lane) {
-                    continue;
-                }
-                if let Some((opened_lane, _)) = counted_lanes.get(&lane) {
-                    let freqs = lane_freqs
-                        .entry(lane)
-                        .or_insert_with(|| lane_field_term_frequencies(opened_lane));
-                    verify_term_posting(lane, field_i16, rarest, tf, freqs)?;
-                }
-                if !seen.insert(lane) {
-                    continue;
-                }
-                if lanes.len() as u64 == bound {
-                    cut = true;
+            let portal = tx
+                .bind(&stmt, &[&ns, &kind, &fields_i16, &lookups, &reader_tokens])
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+
+            let mut lanes = Vec::new();
+            let mut seen = HashSet::new();
+            let mut lane_freqs: HashMap<i64, HashMap<(u8, String), i32>> = HashMap::new();
+            let mut cut = false;
+            const PORTAL_BATCH: i32 = 1024;
+            loop {
+                let batch = tx
+                    .query_portal(&portal, PORTAL_BATCH)
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                if batch.is_empty() {
                     break;
                 }
-                lanes.push(lane);
+                for row in batch {
+                    let field_i16: i16 = row.get(0);
+                    let lane: i64 = row.get(1);
+                    let tf: i32 = row.get(2);
+                    if !eligible_lanes.contains(&lane) {
+                        continue;
+                    }
+                    if let Some((opened_lane, _)) = counted_lanes.get(&lane) {
+                        let freqs = lane_freqs
+                            .entry(lane)
+                            .or_insert_with(|| lane_field_term_frequencies(opened_lane));
+                        verify_term_posting(lane, field_i16, rarest, tf, freqs)?;
+                    }
+                    if !seen.insert(lane) {
+                        continue;
+                    }
+                    if lanes.len() as u64 == bound {
+                        cut = true;
+                        break;
+                    }
+                    lanes.push(lane);
+                }
+                if cut {
+                    break;
+                }
             }
-            if cut {
-                break;
-            }
+            return Ok((lanes, cut));
         }
-        return Ok((lanes, cut));
-    }
-
-    let mut taken = Vec::new();
-    let mut sum = 0u64;
-    for (term, df) in order {
-        if !taken.is_empty() && sum + df > bound {
-            break;
-        }
-        sum += df;
-        taken.push(term);
-    }
+        GatherPlan::Terms(taken) => taken,
+    };
 
     let mut lookup_to_term: HashMap<Vec<u8>, &str> =
         HashMap::with_capacity(taken.len() * head.live_epochs.len().max(1));
@@ -366,22 +349,6 @@ pub(crate) async fn gather_candidates(
         }
     }
     Ok((lanes, false))
-}
-
-struct Scored {
-    lane: i64,
-    id: String,
-    created: Rev,
-    score: f64,
-}
-
-impl Scored {
-    fn against(&self, score: f64, created: Rev, id: &str) -> std::cmp::Ordering {
-        score
-            .total_cmp(&self.score)
-            .then_with(|| created.cmp(&self.created))
-            .then_with(|| self.id.as_bytes().cmp(id.as_bytes()))
-    }
 }
 
 /// Execute `find_records` with `FindOrder::Rank` inside a `REPEATABLE READ READ ONLY` tx.
@@ -538,31 +505,24 @@ pub(crate) async fn find_ranked_tx(
             Some(Posting { df, tf })
         });
         let length = lane_fields_length(lane, &text.fields);
-        scored.push(Scored {
-            lane: lane_id,
+        scored.push(ScoredCandidate {
+            key: lane_id,
             score: round4(score(&corpus, length, postings)),
             id: lane.mirror.id.clone(),
             created: parse_rev_i64(lane.mirror.created_rev)?,
         });
     }
 
-    scored.sort_by(|a, b| a.against(b.score, b.created, &b.id));
-    let total = query.total.then_some(scored.len() as u64);
-    if let Some(Cursor::Rank(cursor_score, cursor_created, cursor_id)) = &plan.after {
-        scored.retain(|c| c.against(*cursor_score, *cursor_created, cursor_id).is_gt());
-    }
-
-    let limit = query.limit as usize;
-    let more = scored.len() > limit;
-    scored.truncate(limit);
-    let next = more
-        .then(|| scored.last())
-        .flatten()
-        .map(|last| Cursor::Rank(last.score, last.created, last.id.clone()).encode());
+    let (total, next) = rank_find_page(
+        &mut scored,
+        plan.after.as_ref(),
+        query.limit as usize,
+        query.total,
+    );
 
     let refs: Vec<(&OpenedRecordLane, Option<StandingLabel>)> = scored
         .iter()
-        .filter_map(|c| counted_lanes.get(&c.lane).map(|(l, lbl)| (l, lbl.clone())))
+        .filter_map(|c| counted_lanes.get(&c.key).map(|(l, lbl)| (l, lbl.clone())))
         .collect();
     let mut loaded = load_lane_records(
         tx,
@@ -579,7 +539,7 @@ pub(crate) async fn find_ranked_tx(
 
     let items = scored
         .iter()
-        .filter_map(|c| loaded.remove(&c.lane))
+        .filter_map(|c| loaded.remove(&c.key))
         .collect();
 
     Ok(FindPage {

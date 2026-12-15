@@ -4,12 +4,16 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use umbel_store::lane::score::{Corpus, Posting, cosine, directed, fused, round4, score, words};
+use umbel_store::lane::ranking::{
+    MatchCandidate, MeaningCandidate, directed_query_to_record, insert_top_meaning, keep_pool,
+    query_corpus, query_own_score, rank_match_pool, score_pool_words,
+};
+use umbel_store::lane::score::{Corpus, cosine};
 use umbel_store::lane::{
     LaneLimits, MATCH_POOL, MAX_IDENTICAL, MatchHit, MatchPage, MatchResult, MatchText,
     MatchVectors, MeaningState, RecordDecl, RecordMatch, StandingLabel, StandingView,
 };
-use umbel_store::{ReaderFilter, StoreError, unit_vector};
+use umbel_store::{ReaderFilter, StoreError};
 
 use crate::error::map_pg_error;
 use crate::lane::codec::{
@@ -24,57 +28,14 @@ use crate::seal::LookupDomain;
 use crate::space::{PgSpaceContext, all_epoch_lookups, parse_rev_i64};
 use crate::tx::TxAccess;
 
-struct Pooled {
-    lane: i64,
-    id: String,
-    to_record: f64,
-    words: f64,
-    meaning: Option<f64>,
-}
-
 struct TextPrep<'a> {
     text: &'a MatchText,
     same: Vec<i64>,
     corpus: Corpus,
     asked: Vec<&'a str>,
     own: f64,
-    pool: Vec<Pooled>,
+    pool: Vec<MatchCandidate<i64>>,
     cut: bool,
-}
-
-fn keep_pool(pool: &mut Vec<Pooled>) {
-    pool.sort_by(|a, b| {
-        round4(b.to_record)
-            .total_cmp(&round4(a.to_record))
-            .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
-    });
-    pool.truncate(MATCH_POOL);
-}
-
-fn insert_top_meaning(top: &mut Vec<(i64, String, f64)>, lane: i64, id: &str, m: f64) {
-    let m4 = round4(m);
-    if top.len() == MATCH_POOL
-        && let Some((_, last_id, last_m)) = top.last()
-    {
-        let ord = m4
-            .total_cmp(&round4(*last_m))
-            .reverse()
-            .then_with(|| id.as_bytes().cmp(last_id.as_bytes()));
-        if !ord.is_lt() {
-            return;
-        }
-    }
-    let pos = top.partition_point(|(_, cur_id, cur_m)| {
-        let ord = round4(*cur_m)
-            .total_cmp(&m4)
-            .reverse()
-            .then_with(|| cur_id.as_bytes().cmp(id.as_bytes()));
-        ord.is_lt()
-    });
-    top.insert(pos, (lane, id.to_owned(), m));
-    if top.len() > MATCH_POOL {
-        top.pop();
-    }
 }
 
 fn make_hit(
@@ -117,20 +78,9 @@ pub(crate) fn match_records_impl(
     umbel_store::blocking::check()?;
     refuse_derivation(reader)?;
     let plan = query.plan(decl)?;
-    let unit_queries: Option<Vec<Vec<f32>>> = match vectors {
-        Some(mv) => {
-            mv.check(plan.texts.len())?;
-            let mut scaled = Vec::with_capacity(mv.vectors.len());
-            for raw in &mv.vectors {
-                let unit = unit_vector(raw).ok_or_else(|| {
-                    StoreError::invalid("a query vector must be finite and non-zero")
-                })?;
-                scaled.push(unit);
-            }
-            Some(scaled)
-        }
-        None => None,
-    };
+    let unit_queries: Option<Vec<Vec<f32>>> = vectors
+        .map(|mv| mv.unit_queries(plan.texts.len()))
+        .transpose()?;
 
     let ns_owned = ns.to_owned();
     let decl_owned = decl.clone();
@@ -325,10 +275,7 @@ pub(crate) fn match_records_impl(
                     )
                     .await?;
 
-                let corpus = Corpus {
-                    records: stored.records + 1,
-                    tokens: stored.tokens + u64::from(text.length),
-                };
+                let corpus = query_corpus(stored, text);
                 let asked: Vec<&str> = text.terms.iter().map(|(t, _)| t.as_str()).collect();
                 let stored_counts: BTreeMap<&str, u64> =
                     asked.iter().map(|t| (*t, counts.df0(t))).collect();
@@ -349,14 +296,7 @@ pub(crate) fn match_records_impl(
                 )
                 .await?;
 
-                let own = score(
-                    &corpus,
-                    text.length,
-                    text.terms.iter().map(|(term, tf)| Posting {
-                        df: counts.df0(term) + 1,
-                        tf: *tf,
-                    }),
-                );
+                let own = query_own_score(&corpus, text, |term| counts.df0(term));
 
                 let mut pool = Vec::with_capacity(candidate_lanes.len());
                 for lane_id in candidate_lanes {
@@ -364,18 +304,20 @@ pub(crate) fn match_records_impl(
                         continue;
                     };
                     let freqs = lane_term_frequencies(lane, &fields);
-                    let postings = asked.iter().filter_map(|term| {
-                        let tf = freqs.get(*term).copied()?;
-                        Some(Posting {
-                            df: counts.df0(term) + 1,
-                            tf,
-                        })
-                    });
                     let length = lane_fields_length(lane, &fields);
-                    pool.push(Pooled {
-                        lane: lane_id,
+                    let to_record = directed_query_to_record(
+                        &corpus,
+                        own,
+                        length,
+                        asked
+                            .iter()
+                            .filter_map(|term| freqs.get(*term).copied().map(|tf| (*term, tf))),
+                        |term| counts.df0(term),
+                    );
+                    pool.push(MatchCandidate {
+                        key: lane_id,
                         id: lane.mirror.id.clone(),
-                        to_record: directed(score(&corpus, length, postings), own),
+                        to_record,
                         words: 0.0,
                         meaning: None,
                     });
@@ -416,11 +358,11 @@ pub(crate) fn match_records_impl(
                             prep.pool
                                 .iter()
                                 .enumerate()
-                                .map(|(idx, p)| (p.lane, idx))
+                                .map(|(idx, p)| (p.key, idx))
                                 .collect()
                         })
                         .collect();
-                    let mut top_meaning: Vec<Vec<(i64, String, f64)>> = preps
+                    let mut top_meaning: Vec<Vec<MeaningCandidate<i64>>> = preps
                         .iter()
                         .map(|_| Vec::with_capacity(MATCH_POOL + 1))
                         .collect();
@@ -472,33 +414,30 @@ pub(crate) fn match_records_impl(
                         (MeaningState::Incomplete, None)
                     } else {
                         for (t, prep) in preps.iter_mut().enumerate() {
-                            for (lane_id, _, m) in top_meaning[t].drain(..) {
-                                if words_indices[t].contains_key(&lane_id) {
+                            for cand in top_meaning[t].drain(..) {
+                                if words_indices[t].contains_key(&cand.key) {
                                     continue;
                                 }
-                                let Some((lane, _)) = counted_lanes.get(&lane_id) else {
+                                let Some((lane, _)) = counted_lanes.get(&cand.key) else {
                                     continue;
                                 };
                                 let freqs = lane_term_frequencies(lane, &fields);
-                                let postings = prep.asked.iter().filter_map(|term| {
-                                    let tf = freqs.get(*term).copied()?;
-                                    Some(Posting {
-                                        df: counts.df0(term) + 1,
-                                        tf,
-                                    })
-                                });
                                 let length = lane_fields_length(lane, &fields);
-                                let to_record = if prep.asked.is_empty() {
-                                    0.0
-                                } else {
-                                    directed(score(&prep.corpus, length, postings), prep.own)
-                                };
-                                prep.pool.push(Pooled {
-                                    lane: lane_id,
+                                let to_record = directed_query_to_record(
+                                    &prep.corpus,
+                                    prep.own,
+                                    length,
+                                    prep.asked.iter().filter_map(|term| {
+                                        freqs.get(*term).copied().map(|tf| (*term, tf))
+                                    }),
+                                    |term| counts.df0(term),
+                                );
+                                prep.pool.push(MatchCandidate {
+                                    key: cand.key,
                                     id: lane.mirror.id.clone(),
                                     to_record,
                                     words: 0.0,
-                                    meaning: Some(m),
+                                    meaning: Some(cand.meaning),
                                 });
                             }
                             for pooled in &mut prep.pool {
@@ -519,10 +458,10 @@ pub(crate) fn match_records_impl(
                 let mut pooled_terms: HashMap<i64, Vec<(String, u32)>> =
                     HashMap::with_capacity(prep.pool.len());
                 for pooled in &prep.pool {
-                    if let Some((lane, _)) = counted_lanes.get(&pooled.lane) {
+                    if let Some((lane, _)) = counted_lanes.get(&pooled.key) {
                         let freqs: Vec<(String, u32)> =
                             lane_term_frequencies(lane, &fields).into_iter().collect();
-                        pooled_terms.insert(pooled.lane, freqs);
+                        pooled_terms.insert(pooled.key, freqs);
                     }
                 }
                 counts
@@ -543,64 +482,14 @@ pub(crate) fn match_records_impl(
                     )
                     .await?;
 
-                let in_text: BTreeMap<&str, u32> = prep
-                    .text
-                    .terms
-                    .iter()
-                    .map(|(term, tf)| (term.as_str(), *tf))
-                    .collect();
-
-                for pooled in &mut prep.pool {
-                    let terms = pooled_terms
-                        .get(&pooled.lane)
-                        .map_or(&[][..], Vec::as_slice);
-                    let length: u32 = terms.iter().map(|(_, tf)| *tf).sum();
-                    let df = |term: &str| counts.df0(term) + u64::from(in_text.contains_key(term));
-                    let own = score(
-                        &prep.corpus,
-                        length,
-                        terms.iter().map(|(term, tf)| Posting {
-                            df: df(term),
-                            tf: *tf,
-                        }),
-                    );
-                    let to_text = score(
-                        &prep.corpus,
-                        prep.text.length,
-                        terms.iter().filter_map(|(term, _)| {
-                            let tf = in_text.get(term.as_str()).copied()?;
-                            Some(Posting { df: df(term), tf })
-                        }),
-                    );
-                    pooled.words = words(pooled.to_record, directed(to_text, own));
-                }
-
-                let mut ranked: Vec<(&Pooled, f64, Option<f64>, f64)> = prep
-                    .pool
-                    .iter()
-                    .map(|pooled| match meaning_weight {
-                        Some(weight) => {
-                            let m = pooled.meaning.unwrap_or(0.0);
-                            (
-                                pooled,
-                                round4(pooled.words),
-                                Some(round4(m)),
-                                round4(fused(weight, m, pooled.words)),
-                            )
-                        }
-                        None => (
-                            pooled,
-                            round4(pooled.words),
-                            None,
-                            round4(fused(0.0, 0.0, pooled.words)),
-                        ),
-                    })
-                    .collect();
-                ranked.sort_by(|a, b| {
-                    b.3.total_cmp(&a.3)
-                        .then_with(|| a.0.id.as_bytes().cmp(b.0.id.as_bytes()))
-                });
-                ranked.truncate(k);
+                score_pool_words(
+                    &prep.corpus,
+                    prep.text,
+                    &mut prep.pool,
+                    |lane| pooled_terms.get(lane).map_or(&[][..], Vec::as_slice),
+                    |term| counts.df0(term),
+                );
+                let ranked = rank_match_pool(&prep.pool, meaning_weight, k);
 
                 let mut identical_hits = Vec::with_capacity(prep.same.len());
                 for lane_id in &prep.same {
@@ -609,13 +498,13 @@ pub(crate) fn match_records_impl(
                     }
                 }
                 let mut nearest_hits = Vec::with_capacity(ranked.len());
-                for (pooled, w, m, f) in ranked {
-                    if let Some((lane, label)) = counted_lanes.get(&pooled.lane) {
+                for ranked_hit in ranked {
+                    if let Some((lane, label)) = counted_lanes.get(&ranked_hit.key) {
                         nearest_hits.push(make_hit(
                             field_idx,
                             lane,
                             label.clone(),
-                            Some((w, m, f)),
+                            Some((ranked_hit.words, ranked_hit.meaning, ranked_hit.fused)),
                         )?);
                     }
                 }

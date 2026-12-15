@@ -62,6 +62,7 @@ mod keyring_round2;
 mod keyring_round5;
 mod keyring_round9;
 mod lane;
+mod lane_matching_ranking;
 mod lane_regressions;
 mod limits_async_commit;
 mod limits_window;

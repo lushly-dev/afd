@@ -15,10 +15,10 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use umbel_store::lane::ranking::{GatherPlan, ScoredCandidate, plan_gather, rank_find_page};
 use umbel_store::lane::score::{Corpus, Posting, round4, score};
 use umbel_store::lane::{
-    Cursor, FindPage, FindPlan, LaneLimits, RecordDecl, RecordFind, STAT_TERMS, StandingView,
-    TextPlan,
+    FindPage, FindPlan, LaneLimits, RecordDecl, RecordFind, STAT_TERMS, StandingView, TextPlan,
 };
 use umbel_store::{ReaderFilter, Rev, StoreError};
 
@@ -457,26 +457,6 @@ pub(super) fn counts_sql(scope: &Scope<'_>, terms: &[&str]) -> Sql {
     sql
 }
 
-/// One candidate with what the order compares.
-struct Scored {
-    lane: i64,
-    id: String,
-    created: Rev,
-    score: f64,
-}
-
-impl Scored {
-    /// This candidate's place against `(score, created, id)` in the order of a ranked page:
-    /// the score at four places descending, then the first revision descending, then the id in
-    /// the byte order of its UTF-8. `Less` when this candidate comes first.
-    fn against(&self, score: f64, created: Rev, id: &str) -> std::cmp::Ordering {
-        score
-            .total_cmp(&self.score)
-            .then_with(|| created.cmp(&self.created))
-            .then_with(|| self.id.as_bytes().cmp(id.as_bytes()))
-    }
-}
-
 /// The candidates of section 8.2's steps 1 to 3 and whether the gather was cut. Terms are taken
 /// by `df0` ascending, then by their bytes, while the sum of their `df0` stays at or under the
 /// bound, and at least one is taken; the bound is compared with `df0`, which no key filter
@@ -489,35 +469,18 @@ pub(super) fn candidates(
     counts: &BTreeMap<&str, u64>,
     bound: u64,
 ) -> Result<(Vec<i64>, bool), Fail> {
-    let mut order: Vec<(&str, u64)> = counts
-        .iter()
-        .filter(|(_, df)| **df > 0)
-        .map(|(term, df)| (*term, *df))
-        .collect();
-    order.sort_by(|(a, a_df), (b, b_df)| {
-        a_df.cmp(b_df).then_with(|| a.as_bytes().cmp(b.as_bytes()))
-    });
-    let Some((rarest, rarest_df)) = order.first().copied() else {
-        return Ok((Vec::new(), false));
-    };
-    if rarest_df > bound {
-        let mut lanes = scope.gather(keys, &[rarest], Some(bound + 1))?;
-        let cut = lanes.len() as u64 > bound;
-        if cut {
-            lanes.pop();
+    match plan_gather(counts, bound) {
+        GatherPlan::Empty => Ok((Vec::new(), false)),
+        GatherPlan::Capped(rarest) => {
+            let mut lanes = scope.gather(keys, &[rarest], Some(bound + 1))?;
+            let cut = lanes.len() as u64 > bound;
+            if cut {
+                lanes.pop();
+            }
+            Ok((lanes, cut))
         }
-        return Ok((lanes, cut));
+        GatherPlan::Terms(taken) => Ok((scope.gather(keys, &taken, None)?, false)),
     }
-    let mut taken = Vec::new();
-    let mut sum = 0u64;
-    for (term, df) in order {
-        if !taken.is_empty() && sum + df > bound {
-            break;
-        }
-        sum += df;
-        taken.push(term);
-    }
-    Ok((scope.gather(keys, &taken, None)?, false))
 }
 
 /// Section 8.2's bound, checked once a call before anything else is read, by a match and by a
@@ -587,7 +550,7 @@ pub(super) fn ranked(
     let (lanes, cut) = candidates(&scope, &plan.keys, &counts, limits.gather_postings)?;
     // Each candidate's score: `score(q, d)` from its frequencies for all of the query's terms
     // and its length in the searched fields.
-    let mut scored: Vec<Scored> = scope
+    let mut scored: Vec<ScoredCandidate<i64>> = scope
         .held(&lanes, &terms, |term| {
             counts.get(term).copied().unwrap_or(0)
         })?
@@ -599,32 +562,26 @@ pub(super) fn ranked(
                 let df = counts.get(term.as_str()).copied()?;
                 Some(Posting { df, tf: *tf })
             });
-            Scored {
-                lane: held.lane,
+            ScoredCandidate {
+                key: held.lane,
                 score: round4(score(&corpus, held.length, postings)),
                 id: held.id,
                 created: held.created,
             }
         })
         .collect();
-    scored.sort_by(|a, b| a.against(b.score, b.created, &b.id));
-    let total = query.total.then_some(scored.len() as u64);
-    if let Some(Cursor::Rank(score, created, id)) = &plan.after {
-        scored.retain(|candidate| candidate.against(*score, *created, id).is_gt());
-    }
-    let limit = query.limit as usize;
-    let more = scored.len() > limit;
-    scored.truncate(limit);
-    let next = more
-        .then(|| scored.last())
-        .flatten()
-        .map(|last| Cursor::Rank(last.score, last.created, last.id.clone()).encode());
+    let (total, next) = rank_find_page(
+        &mut scored,
+        plan.after.as_ref(),
+        query.limit as usize,
+        query.total,
+    );
     // The page's records, by lane, under the reader and the view once more.
     let mut by_lane = BTreeMap::new();
     for page in scored.chunks(LANE_BATCH) {
         let mut sql = select(RECORD_COLUMNS, ns, &decl.kind);
         sql.push(" AND l.lane IN ")
-            .bind_list(page.iter().map(|candidate| candidate.lane));
+            .bind_list(page.iter().map(|candidate| candidate.key));
         and_visible(&mut sql, decl, view, reader);
         by_lane.extend(
             records(conn, &sql, decl, view, reader)?
@@ -635,7 +592,7 @@ pub(super) fn ranked(
     Ok(FindPage {
         items: scored
             .iter()
-            .filter_map(|candidate| by_lane.remove(&candidate.lane))
+            .filter_map(|candidate| by_lane.remove(&candidate.key))
             .collect(),
         next,
         total,
