@@ -511,3 +511,34 @@ test('umbel local host suite projects the all-features umbel-sdk clippy check', 
 		'umbel local host suite runs clippy on umbel-sdk with --all-features --all-targets'
 	);
 });
+
+test('botcore-factory Linux type check runs both host and win32 mypy passes and projects both locally', () => {
+	const wfPath = join(repoRoot, '.github/workflows/botcore-factory.yml');
+	const wfText = readFileSync(wfPath, 'utf8');
+	const wf = parseWorkflow(wfText);
+	const typeCheck = wf.jobs.plugin.steps.find((step) => step.name === 'Type check');
+	assert.ok(typeCheck, 'botcore-factory.yml plugin job has a Type check step');
+	assert.equal(typeCheck.if, "runner.os == 'Linux'");
+	const commands = typeCheck.run
+		.split('\n')
+		.map((line) => line.trim())
+		.filter((line) => line && !line.startsWith('#'));
+	assert.deepEqual(commands, [
+		'uv run --frozen mypy src',
+		'uv run --frozen mypy --platform win32 src',
+	]);
+
+	const factory = SUITES.find((suite) => suite.workflow === 'botcore-factory.yml');
+	assert.ok(factory, 'botcore-factory suite exists');
+	const projected = factory.steps.filter((step) => step.origin?.step === 'Type check');
+	assert.deepEqual(
+		projected.map((step) => ({ cwd: step.cwd, run: step.run })),
+		[
+			{ cwd: 'endpoints/botcore/plugins/botcore-factory', run: 'uv run --frozen mypy src' },
+			{
+				cwd: 'endpoints/botcore/plugins/botcore-factory',
+				run: 'uv run --frozen mypy --platform win32 src',
+			},
+		]
+	);
+});

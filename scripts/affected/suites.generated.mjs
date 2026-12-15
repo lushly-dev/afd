@@ -887,6 +887,15 @@ export const SUITES = [
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
+				"run": "uv run --frozen mypy --platform win32 src",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Type check"
+				}
+			},
+			{
+				"cwd": "endpoints/botcore/plugins/botcore-factory",
 				"run": "uv run --frozen pytest -q",
 				"origin": {
 					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
