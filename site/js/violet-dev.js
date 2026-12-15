@@ -21,7 +21,7 @@ for (const node of $$('[data-command-count]')) node.textContent = String(command
 
 const tree = $('[data-vtree]');
 const treeView = createTree(tree, {
-	onSelect: (nodeId) => terminal.offer(`violet call tokens.resolve -i '{"nodeId":"${nodeId}"}'`),
+	onSelect: (nodeId) => terminal.offer(`violet call violet-token-resolve -i '{"nodeId":"${nodeId}"}'`),
 });
 
 async function refresh() {
@@ -41,19 +41,19 @@ const terminal = initVioletTerminal({
 		['List the commands', 'violet commands'],
 		[
 			'Change a colour',
-			`violet call token.override -i '{"nodeId":"atlas","tokenId":"color.brand","value":"#1144CC"}'`,
+			`violet call violet-token-override -i '{"nodeId":"atlas","tokenId":"color.brand","value":"#1144CC"}'`,
 		],
-		['Trace a value', `violet call token.lineage -i '{"nodeId":"atlas-touch","tokenId":"color.brand"}'`],
+		['Trace a value', `violet call violet-token-lineage -i '{"nodeId":"atlas-touch","tokenId":"color.brand"}'`],
 		[
 			'Preview a change',
-			`violet call changes.impact -i '{"nodeId":"base","changes":[{"type":"override","tokenId":"font.size","value":"17px"}]}'`,
+			`violet call violet-change-impact -i '{"nodeId":"base","changes":[{"type":"override","tokenId":"font.size","value":"17px"}]}'`,
 		],
-		['Check the rules', 'violet call analyze.violations'],
-		['Export a theme', `violet call export -i '{"nodeId":"atlas-dark","format":"css"}'`],
-		['Read a schema', 'violet call token.override --schema'],
+		['Check the rules', 'violet call violet-analyze-violations'],
+		['Export a theme', `violet call violet-node-export -i '{"nodeId":"atlas-dark","format":"css"}'`],
+		['Read a schema', 'violet call violet-token-override --schema'],
 		[
 			'Fail on purpose',
-			`violet --json call token.override -i '{"nodeId":"atlas-dark","tokenId":"color.accent","value":"#000000"}'`,
+			`violet --json call violet-token-override -i '{"nodeId":"atlas-dark","tokenId":"color.accent","value":"#000000"}'`,
 		],
 	],
 });
@@ -61,9 +61,9 @@ const terminal = initVioletTerminal({
 // ── Fig. 02: one result that worked and one that did not ────────────────
 
 const RESULTS = {
-	ok: ['token.lineage', { nodeId: 'atlas', tokenId: 'font.size' }],
+	ok: ['violet-token-lineage', { nodeId: 'atlas', tokenId: 'font.size' }],
 	// There is no color.accent, so this writes nothing and says what to do.
-	fail: ['token.override', { nodeId: 'atlas-dark', tokenId: 'color.accent', value: '#000000' }],
+	fail: ['violet-token-override', { nodeId: 'atlas-dark', tokenId: 'color.accent', value: '#000000' }],
 };
 
 async function renderResults() {
@@ -141,7 +141,7 @@ renderSafe();
 // ── Hero: the answer the three callers get, and the install line ────────
 
 async function renderHero() {
-	const result = await read('tokens.resolve', { nodeId: 'atlas-dark' });
+	const result = await read('violet-token-resolve', { nodeId: 'atlas-dark' });
 	if (result.success) $('[data-hero-answer]').textContent = result.reasoning;
 }
 
@@ -184,7 +184,7 @@ async function boot() {
 	terminal.clear();
 	await refresh();
 	// One command, so the screen is not blank: the tree starts with a rule failing.
-	await terminal.run('violet call analyze.violations');
+	await terminal.run('violet call violet-analyze-violations');
 }
 
 $('[data-reset-tree]').addEventListener('click', boot);
