@@ -435,6 +435,97 @@ export function plannedTools(plan) {
 }
 
 const SHELL_META = /[&|;<>"'`$%^*?[\]{}()!\r\n]/;
+const UNQUOTED_SHELL_META = /[&|;<>(){}$`*?[\]~#!]/;
+const DOUBLE_QUOTE_EXPAND = /[$`]/;
+const DOUBLE_QUOTE_ESCAPABLE = new Set(['$', '`', '"', '\\']);
+// Executables that exist as native binaries on Windows (never `.cmd`/`.bat` shims such as
+// `pnpm` or `npx`, which ENOENT under `shell: false`) and can launch directly via `execFile`.
+const DIRECT_EXECUTABLES = new Set([
+	'cargo',
+	'cmake',
+	'ctest',
+	'git',
+	'node',
+	'rustc',
+	'rustup',
+	'uv',
+]);
+
+/**
+ * Parses a single simple POSIX-quoted command into `{ file, args, hasSingleQuotes }`, or returns
+ * `null` when the command uses shell features that require a shell (operators, pipelines,
+ * redirects, expansions, globs, comments, line breaks, or unclosed quotes).
+ */
+function parsePosixSimpleCommand(run) {
+	if (typeof run !== 'string' || run.includes('\r') || run.includes('\n')) return null;
+	const tokens = [];
+	let current = '';
+	let quote = null;
+	let hasToken = false;
+	let hasSingleQuotes = false;
+
+	for (let i = 0; i < run.length; i++) {
+		const ch = run[i];
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			else current += ch;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '"') {
+				quote = null;
+				continue;
+			}
+			if (ch === '\\') {
+				if (i + 1 >= run.length) return null;
+				const next = run[i + 1];
+				if (DOUBLE_QUOTE_ESCAPABLE.has(next)) {
+					current += next;
+					i += 1;
+				} else {
+					current += '\\';
+				}
+				continue;
+			}
+			if (DOUBLE_QUOTE_EXPAND.test(ch)) return null;
+			current += ch;
+			continue;
+		}
+		if (ch === ' ' || ch === '\t') {
+			if (hasToken) {
+				tokens.push(current);
+				current = '';
+				hasToken = false;
+			}
+			continue;
+		}
+		if (ch === "'") {
+			quote = "'";
+			hasToken = true;
+			hasSingleQuotes = true;
+			continue;
+		}
+		if (ch === '"') {
+			quote = '"';
+			hasToken = true;
+			continue;
+		}
+		if (ch === '\\') {
+			if (i + 1 >= run.length) return null;
+			current += run[++i];
+			hasToken = true;
+			continue;
+		}
+		if (UNQUOTED_SHELL_META.test(ch)) return null;
+		current += ch;
+		hasToken = true;
+	}
+
+	if (quote !== null) return null;
+	if (hasToken) tokens.push(current);
+	if (tokens.length === 0) return null;
+	return { file: tokens[0], args: tokens.slice(1), hasSingleQuotes };
+}
 
 /**
  * How a verify step is launched.
@@ -447,6 +538,11 @@ const SHELL_META = /[&|;<>"'`$%^*?[\]{}()!\r\n]/;
  *   Git Bash on PATH (#2171). Simple `bash <args...>` invocations launch `bash.exe` directly via
  *   `execFileSync` (avoiding `cmd.exe` metacharacter parsing on the resolved path); compound shell
  *   lines quote the resolved executable for `cmd.exe`.
+ * - Simple POSIX single-quoted invocations of direct native executables (`cargo`, `cmake`,
+ *   `ctest`, `git`, `node`, `rustc`, `rustup`, `uv`) parse into direct `execFile` argv on all
+ *   platforms so Windows `cmd.exe` never receives POSIX single quotes as literals or strips inner
+ *   double quotes (#5247), while Windows `.cmd`/`.bat` shims (`pnpm`, `npx`) and compound shell
+ *   commands stay on the shell path.
  */
 export function stepExecution(
 	run,
@@ -471,15 +567,23 @@ export function stepExecution(
 			};
 		}
 	}
-	if (platform !== 'win32' || !/^bash(?:\s|$)/.test(run)) return { kind: 'shell', command: run };
-	const file = bash();
-	const rest = run.replace(/^bash\b/, '').trim();
-	if (!SHELL_META.test(rest)) {
-		return { kind: 'execFile', file, args: rest ? rest.split(/\s+/) : [] };
+	if (platform === 'win32' && /^bash(?:\s|$)/.test(run)) {
+		const file = bash();
+		const rest = run.replace(/^bash\b/, '').trim();
+		if (!SHELL_META.test(rest)) {
+			return { kind: 'execFile', file, args: rest ? rest.split(/\s+/) : [] };
+		}
+		if (/["%\r\n]/.test(file))
+			throw new Error(`Refusing to pass ${JSON.stringify(file)} through cmd.exe`);
+		return { kind: 'shell', command: run.replace(/^bash\b/, () => `"${file}"`) };
 	}
-	if (/["%\r\n]/.test(file))
-		throw new Error(`Refusing to pass ${JSON.stringify(file)} through cmd.exe`);
-	return { kind: 'shell', command: run.replace(/^bash\b/, () => `"${file}"`) };
+	const parsed = parsePosixSimpleCommand(run);
+	if (parsed?.hasSingleQuotes && DIRECT_EXECUTABLES.has(parsed.file)) {
+		// Resolve `node` to the running binary so Windows version-manager `.cmd` shims never ENOENT.
+		const file = parsed.file === 'node' ? process.execPath : parsed.file;
+		return { kind: 'execFile', file, args: parsed.args };
+	}
+	return { kind: 'shell', command: run };
 }
 
 /** Workspace member package names in `cwd`, from `cargo metadata --no-deps --format-version 1`. */
