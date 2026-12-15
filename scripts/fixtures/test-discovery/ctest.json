@@ -20,7 +20,7 @@
 			},
 			"expected": {
 				"files": 6,
-				"claimed": 3,
+				"claimed": 4,
 				"runners": 3,
 				"exempted": 0,
 				"languages": {
@@ -32,7 +32,6 @@
 				"issues": [
 					"ctest (nosuite): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
 					"cpp/tests/orphan_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
-					"gtest/tests/g_test.cc (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
 					"nosuite/tests/n_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
 				]
 			}
@@ -80,7 +79,7 @@
 			},
 			"expected": {
 				"files": 6,
-				"claimed": 3,
+				"claimed": 4,
 				"runners": 3,
 				"exempted": 0,
 				"languages": {
@@ -92,10 +91,114 @@
 				"issues": [
 					"ctest (nosuite): active test runner matched no tracked test file; fix its include globs or remove the dead runner.",
 					"cpp/tests/orphan_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
-					"gtest/tests/g_test.cc (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
 					"nosuite/tests/n_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
 					"scripts/policy/test-discovery.json: unrun entry \"cpp/tests/a_test.cpp\" matches 1 test file(s) already claimed by ctest (cpp) (e.g. cpp/tests/a_test.cpp); delete or narrow the exemption.",
 					"scripts/policy/test-discovery.json: unrun entry \"gtest/tests/h_test.cxx\" matches 1 test file(s) already claimed by ctest (gtest) (e.g. gtest/tests/h_test.cxx); delete or narrow the exemption."
+				]
+			}
+		},
+		{
+			"name": "CMake set() lists, chained variables, inherited and shadowed subdirectory scopes",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: proj\n        run: ctest --output-on-failure\n",
+				"proj/CMakeLists.txt": "set(UNIT_SRCS tests/u1_test.cpp tests/u2_test.cpp)\nset(SEMI_SRCS \"tests/s1_test.cc;tests/s2_test.cxx\")\nset(ALL_ROOT ${UNIT_SRCS} ${SEMI_SRCS})\nset(TEST_DIR tests)\nset(SHARED shared_test.cpp)\nset(SHADOWED tests/parent_test.cpp)\nset(CLEARED cleared_test.cpp)\nset(REASSIGNED tests/before_test.cpp)\nset(ROOT_TARGET root_t)\nfunction(helper)\n  set(SHADOWED tests/fn_local_test.cpp)\nendfunction()\nadd_subdirectory(sub1)\nadd_subdirectory(sub2)\nset(LATE late_test.cpp)\nadd_executable(unused_t ${REASSIGNED})\nset(REASSIGNED tests/after_test.cpp)\nadd_executable(${ROOT_TARGET} ${ALL_ROOT} ${SHADOWED} ${TEST_DIR}/inline_test.cpp)\ntarget_sources(${ROOT_TARGET} PRIVATE ${REASSIGNED})\nadd_test(NAME root_t COMMAND $<TARGET_FILE:${ROOT_TARGET}>)\n",
+				"proj/sub1/CMakeLists.txt": "set(SHADOWED child_test.cpp)\nset(SHADOWED parent_scope_trap_test.cpp PARENT_SCOPE)\nadd_executable(sub1_t ${SHARED} ${SHADOWED})\nadd_test(NAME sub1_t COMMAND sub1_t)\n",
+				"proj/sub2/CMakeLists.txt": "unset(CLEARED)\nset(SHADOWED)\nadd_executable(sub2_t ${SHARED} ${CLEARED} ${SHADOWED} ${LATE})\nadd_test(NAME sub2_t COMMAND sub2_t)\n",
+				"proj/tests/u1_test.cpp": "TEST_CASE(\"u1\") {}\n",
+				"proj/tests/u2_test.cpp": "TEST_CASE(\"u2\") {}\n",
+				"proj/tests/s1_test.cc": "TEST_CASE(\"s1\") {}\n",
+				"proj/tests/s2_test.cxx": "TEST_CASE(\"s2\") {}\n",
+				"proj/tests/parent_test.cpp": "TEST_CASE(\"parent\") {}\n",
+				"proj/tests/fn_local_test.cpp": "TEST_CASE(\"fn local trap\") {}\n",
+				"proj/tests/inline_test.cpp": "TEST_CASE(\"inline\") {}\n",
+				"proj/tests/before_test.cpp": "TEST_CASE(\"before\") {}\n",
+				"proj/tests/after_test.cpp": "TEST_CASE(\"after\") {}\n",
+				"proj/sub1/shared_test.cpp": "TEST_CASE(\"sub1 shared\") {}\n",
+				"proj/sub1/child_test.cpp": "TEST_CASE(\"sub1 child\") {}\n",
+				"proj/sub1/parent_scope_trap_test.cpp": "TEST_CASE(\"sub1 parent scope trap\") {}\n",
+				"proj/sub1/tests/parent_test.cpp": "TEST_CASE(\"sub1 unshadowed trap\") {}\n",
+				"proj/sub2/shared_test.cpp": "TEST_CASE(\"sub2 shared\") {}\n",
+				"proj/sub2/cleared_test.cpp": "TEST_CASE(\"sub2 cleared\") {}\n",
+				"proj/sub2/tests/parent_test.cpp": "TEST_CASE(\"sub2 unset shadowed\") {}\n",
+				"proj/sub2/late_test.cpp": "TEST_CASE(\"sub2 late\") {}\n"
+			},
+			"expected": {
+				"files": 17,
+				"claimed": 10,
+				"runners": 1,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 17,
+					"Rust": 0
+				},
+				"issues": [
+					"proj/sub1/parent_scope_trap_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"proj/sub1/tests/parent_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"proj/sub2/cleared_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"proj/sub2/late_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"proj/sub2/tests/parent_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"proj/tests/before_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"proj/tests/fn_local_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
+				]
+			}
+		},
+		{
+			"name": "computed CMake expressions stay unclaimed: file(GLOB), genex, list/string/file rewrites, cache, env, indirect and unresolved vars",
+			"files": {
+				"scripts/policy/test-discovery.json": "{\n\t\"unrun\": []\n}\n",
+				".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    steps:\n      - working-directory: computed\n        run: ctest --output-on-failure\n",
+				"computed/CMakeLists.txt": "set(KNOWN tests/known_test.cpp)\nlist(APPEND KNOWN tests/appended_test.cpp)\nfile(GLOB GLOB_SRC tests/glob_test.cpp)\nset(OVERWRITTEN tests/overwritten_test.cpp)\nfile(GLOB OVERWRITTEN tests/*_test.cpp)\nset(REMOVED_SRC tests/removed_test.cpp)\nlist(REMOVE_ITEM REMOVED_SRC tests/removed_test.cpp)\nset(FILTERED_SRC tests/filtered_test.cpp)\nlist(FILTER FILTERED_SRC EXCLUDE REGEX \"filtered\")\nset(TRANSFORMED_SRC tests/transformed_test.cpp)\nlist(TRANSFORM TRANSFORMED_SRC PREPEND gen/)\nset(STR_SRC tests/str_replaced_test.cpp)\nstring(REPLACE str_replaced other STR_SRC ${STR_SRC})\nset(FILE_STR_SRC tests/file_strings_test.cpp)\nfile(STRINGS manifest.txt FILE_STR_SRC)\nset(LOOP_SRC tests/loop_test.cpp)\nforeach(LOOP_SRC IN ITEMS x y)\nendforeach()\nset(GENEX_LIST \"$<$<BOOL:ON>:tests/g1_test.cpp;tests/g2_test.cpp;tests/g3_test.cpp>\")\nset(CACHED tests/cached_test.cpp CACHE STRING \"tests/doc_test.cpp\")\nset(TARGET_VAR REAL_SRC)\nset(REAL_SRC tests/indirect_test.cpp)\nadd_executable(t ${KNOWN} ${GLOB_SRC} ${OVERWRITTEN} ${REMOVED_SRC} ${FILTERED_SRC} ${TRANSFORMED_SRC} ${STR_SRC} ${FILE_STR_SRC} ${LOOP_SRC} $<$<BOOL:ON>:tests/genex_test.cpp> ${GENEX_LIST} ${CACHED} ${UNKNOWN_SRC} ${UNKNOWN_DIR}/../tests/escape_test.cpp $ENV{ENV_SRC} ${${TARGET_VAR}})\nadd_test(NAME t COMMAND t)\n",
+				"computed/tests/known_test.cpp": "TEST_CASE(\"known\") {}\n",
+				"computed/tests/glob_test.cpp": "TEST_CASE(\"glob\") {}\n",
+				"computed/tests/overwritten_test.cpp": "TEST_CASE(\"overwritten\") {}\n",
+				"computed/tests/removed_test.cpp": "TEST_CASE(\"removed\") {}\n",
+				"computed/tests/filtered_test.cpp": "TEST_CASE(\"filtered\") {}\n",
+				"computed/tests/transformed_test.cpp": "TEST_CASE(\"transformed\") {}\n",
+				"computed/tests/str_replaced_test.cpp": "TEST_CASE(\"str_replaced\") {}\n",
+				"computed/tests/file_strings_test.cpp": "TEST_CASE(\"file_strings\") {}\n",
+				"computed/tests/loop_test.cpp": "TEST_CASE(\"loop\") {}\n",
+				"computed/tests/genex_test.cpp": "TEST_CASE(\"genex\") {}\n",
+				"computed/tests/g1_test.cpp": "TEST_CASE(\"g1\") {}\n",
+				"computed/tests/g2_test.cpp": "TEST_CASE(\"g2\") {}\n",
+				"computed/tests/g3_test.cpp": "TEST_CASE(\"g3\") {}\n",
+				"computed/tests/cached_test.cpp": "TEST_CASE(\"cached\") {}\n",
+				"computed/tests/doc_test.cpp": "TEST_CASE(\"doc\") {}\n",
+				"computed/tests/escape_test.cpp": "TEST_CASE(\"escape\") {}\n",
+				"computed/tests/indirect_test.cpp": "TEST_CASE(\"indirect\") {}\n",
+				"computed/tests/appended_test.cpp": "TEST_CASE(\"appended\") {}\n"
+			},
+			"expected": {
+				"files": 18,
+				"claimed": 1,
+				"runners": 1,
+				"exempted": 0,
+				"languages": {
+					"JavaScript": 0,
+					"Python": 0,
+					"C++": 18,
+					"Rust": 0
+				},
+				"issues": [
+					"computed/tests/appended_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/cached_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/doc_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/escape_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/file_strings_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/filtered_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/g1_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/g2_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/g3_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/genex_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/glob_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/indirect_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/loop_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/overwritten_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/removed_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/str_replaced_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json.",
+					"computed/tests/transformed_test.cpp (C++): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under \"unrun\" in scripts/policy/test-discovery.json."
 				]
 			}
 		}

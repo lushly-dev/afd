@@ -647,6 +647,106 @@ export function parseCargoToml(text) {
 	};
 }
 
+const CMAKE_VAR_REF = /^\$\{([A-Za-z_][A-Za-z0-9_.-]*)\}$/;
+const CMAKE_NESTED_VAR = /\$\{[^}]*\$[{<]/;
+const CMAKE_INLINE_VAR = /\$\{([A-Za-z_][A-Za-z0-9_.-]*)\}/g;
+const CMAKE_MUTATING_CMDS = new Set([
+	'file',
+	'list',
+	'string',
+	'foreach',
+	'aux_source_directory',
+	'separate_arguments',
+	'get_filename_component',
+	'cmake_path',
+]);
+const CMAKE_LIST_PRESERVING_OPS = new Set([
+	'APPEND',
+	'PREPEND',
+	'INSERT',
+	'REVERSE',
+	'SORT',
+	'REMOVE_DUPLICATES',
+]);
+const CMAKE_LIST_OUTVAR_LAST_OPS = new Set(['GET', 'JOIN', 'LENGTH', 'FIND', 'SUBLIST']);
+const CMAKE_PATH_READONLY_INPUT_OPS = new Set(['GET', 'HASH', 'COMPARE']);
+
+function tokenizeCmakeArgs(body) {
+	return [...body.matchAll(/"((?:\\.|[^"\\])*)"|([^\s]+)/g)].map((m) =>
+		m[1] !== undefined
+			? { value: m[1], quoted: true }
+			: { value: m[2].replace(/^'|'$/g, ''), quoted: false }
+	);
+}
+
+const replaceCmakeInline = (str, vars) =>
+	str.replace(CMAKE_INLINE_VAR, (full, name) => {
+		const items = vars.get(name);
+		return items && items.length === 1 && !items[0].includes('$') ? items[0] : full;
+	});
+
+function expandCmakeToken({ value, quoted }, vars, inSet = false) {
+	if (!value) return [];
+	// Keep non-TARGET_FILE generator expressions whole so semicolons inside `$<...>` never split.
+	if (value.includes('$<')) {
+		return /^\$<TARGET_FILE:([^>]+)>$/i.test(value) && !CMAKE_NESTED_VAR.test(value)
+			? [replaceCmakeInline(value, vars)]
+			: [value];
+	}
+	const parts = !quoted || inSet ? value.split(';').filter(Boolean) : [value];
+	const expanded = [];
+	for (const part of parts) {
+		const exact = CMAKE_VAR_REF.exec(part);
+		if (exact) {
+			const items = vars.get(exact[1]);
+			if (!items) expanded.push(part);
+			else if (quoted && !inSet) {
+				if (items.length > 0) expanded.push(items.join(';'));
+			} else expanded.push(...items);
+			continue;
+		}
+		if (!part.includes('${') || CMAKE_NESTED_VAR.test(part)) {
+			expanded.push(part);
+			continue;
+		}
+		const replaced = replaceCmakeInline(part, vars);
+		if ((!quoted || inSet) && !replaced.includes('$'))
+			expanded.push(...replaced.split(';').filter(Boolean));
+		else expanded.push(replaced);
+	}
+	return expanded;
+}
+
+function invalidateCmakeVars(fn, rawTokens, vars) {
+	const dropBare = (tok) => {
+		if (tok && !tok.quoted && tok.value && !tok.value.includes('$')) vars.delete(tok.value);
+	};
+	if (fn === 'list') {
+		const op = rawTokens[0]?.value.toUpperCase();
+		if (!op || CMAKE_LIST_PRESERVING_OPS.has(op)) return;
+		if (CMAKE_LIST_OUTVAR_LAST_OPS.has(op)) dropBare(rawTokens.at(-1));
+		else if (op === 'POP_BACK' || op === 'POP_FRONT')
+			for (const tok of rawTokens.slice(1)) dropBare(tok);
+		else dropBare(rawTokens[1]);
+	} else if (fn === 'string' || fn === 'file') {
+		for (const tok of rawTokens.slice(1)) dropBare(tok);
+	} else if (fn === 'foreach') {
+		const inIdx = rawTokens.findIndex((t) => !t.quoted && t.value === 'IN');
+		for (const tok of rawTokens.slice(0, inIdx > 0 ? inIdx : 1)) dropBare(tok);
+	} else if (fn === 'cmake_path') {
+		const op = rawTokens[0]?.value.toUpperCase();
+		const outIdx = rawTokens.findIndex((t) => !t.quoted && t.value === 'OUTPUT_VARIABLE');
+		if (outIdx !== -1) dropBare(rawTokens[outIdx + 1]);
+		else if (op && CMAKE_PATH_READONLY_INPUT_OPS.has(op)) dropBare(rawTokens.at(-1));
+		else {
+			dropBare(rawTokens[1]);
+			if (op === 'NATIVE_PATH' || op === 'CONVERT') dropBare(rawTokens.at(-1));
+		}
+	} else {
+		for (const tok of rawTokens) dropBare(tok);
+	}
+}
+
 export function parseCmakeTestSources(root, projectDir, listedSet) {
 	let hasAddTest = false;
 	const testTargets = new Set();
@@ -659,33 +759,64 @@ export function parseCmakeTestSources(root, projectDir, listedSet) {
 		return gen ? gen[1] : token;
 	};
 
-	const visitDir = (dir) => {
+	const visitDir = (dir, inheritedVars = new Map()) => {
 		const cmakeFile = joinPosix(dir, 'CMakeLists.txt');
 		if (visited.has(cmakeFile) || !listedSet.has(cmakeFile)) return;
 		visited.add(cmakeFile);
 		const raw = readText(root, cmakeFile);
 		if (!raw) return;
+		const vars = new Map(inheritedVars);
+		let defDepth = 0;
 		const text = raw
 			.split(/\r?\n/)
 			.map((line) => line.replace(/#.*$/, ''))
 			.join('\n');
 		const pattern =
-			/\b(add_subdirectory|add_executable|add_library|target_sources|add_test|gtest_discover_tests|catch_discover_tests|doctest_discover_tests|add_dependencies|target_link_libraries)\s*\(([^()]*)\)/gi;
+			/\b(function|endfunction|macro|endmacro|set|unset|file|list|string|foreach|aux_source_directory|separate_arguments|get_filename_component|cmake_path|add_subdirectory|add_executable|add_library|target_sources|add_test|gtest_discover_tests|catch_discover_tests|doctest_discover_tests|add_dependencies|target_link_libraries)\s*\(([^()]*)\)/gi;
 		for (const match of text.matchAll(pattern)) {
 			const fn = match[1].toLowerCase();
-			const tokens = match[2]
-				.trim()
-				.split(/\s+/)
-				.map((t) => t.replace(/^["']|["']$/g, ''))
-				.filter(Boolean);
+			if (fn === 'function' || fn === 'macro') {
+				defDepth += 1;
+				continue;
+			}
+			if (fn === 'endfunction' || fn === 'endmacro') {
+				if (defDepth > 0) defDepth -= 1;
+				continue;
+			}
+			const rawTokens = tokenizeCmakeArgs(match[2]);
+			if (rawTokens.length === 0) continue;
+			if (fn === 'set' || fn === 'unset') {
+				const name = rawTokens[0].value;
+				const rest = rawTokens.slice(1);
+				if (
+					defDepth > 0 ||
+					!name ||
+					name.includes('$') ||
+					name.startsWith('ENV{') ||
+					rest.some((t) => !t.quoted && (t.value === 'CACHE' || t.value === 'PARENT_SCOPE'))
+				)
+					continue;
+				if (fn === 'unset' || rest.length === 0) vars.delete(name);
+				else
+					vars.set(
+						name,
+						rest.flatMap((t) => expandCmakeToken(t, vars, true))
+					);
+				continue;
+			}
+			if (CMAKE_MUTATING_CMDS.has(fn)) {
+				if (defDepth === 0) invalidateCmakeVars(fn, rawTokens, vars);
+				continue;
+			}
+			const tokens = rawTokens.flatMap((t) => expandCmakeToken(t, vars, false));
 			if (tokens.length === 0) continue;
 			if (fn === 'add_subdirectory' && !tokens[0].includes('$')) {
-				visitDir(joinPosix(dir, tokens[0]));
+				visitDir(joinPosix(dir, tokens[0]), vars);
 			} else if (fn === 'add_executable' || fn === 'add_library' || fn === 'target_sources') {
 				const set = targetSources.get(tokens[0]) ?? new Set();
 				targetSources.set(tokens[0], set);
 				for (const tok of tokens.slice(1)) {
-					if (CPP_TEST_FILE.test(tok)) set.add(joinPosix(dir, tok));
+					if (!tok.includes('$') && CPP_TEST_FILE.test(tok)) set.add(joinPosix(dir, tok));
 				}
 			} else if (fn === 'add_test') {
 				hasAddTest = true;
