@@ -29,12 +29,16 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params_from_iter};
 use serde_json::Value;
-use umbel_store::lane::score::{Corpus, Posting, cosine, directed, fused, round4, score, words};
+use umbel_store::lane::ranking::{
+    MatchCandidate, MeaningCandidate, directed_query_to_record, insert_top_meaning, keep_pool,
+    query_corpus, query_own_score, rank_match_pool, score_pool_words,
+};
+use umbel_store::lane::score::{Corpus, cosine};
 use umbel_store::lane::{
     LaneRecord, MATCH_POOL, MAX_IDENTICAL, MatchHit, MatchPage, MatchPlan, MatchResult, MatchText,
     MatchVectors, MeaningState, RecordDecl, RecordMatch, StandingView,
 };
-use umbel_store::{ReaderFilter, StoreError, unit_vector};
+use umbel_store::{ReaderFilter, StoreError};
 
 use super::find::{records, select};
 use super::rank::{Counts, Scope, Step4, candidates, within_bound};
@@ -156,18 +160,6 @@ impl MatchProbe {
     fn set_distinct_terms(&mut self, _: usize) {}
 }
 
-/// One pooled record with its two directed scores, unrounded, and its meaning score when served.
-struct Pooled {
-    lane: i64,
-    id: String,
-    /// `directed(q, d)`.
-    to_record: f64,
-    /// `words(q, d)`: the lower of the two directions.
-    words: f64,
-    /// `meaning(q, d)` when meaning is served.
-    meaning: Option<f64>,
-}
-
 /// One text's words-pool preparation before the optional streaming vector scan and step 6.
 struct TextPrep<'a> {
     text: &'a MatchText,
@@ -175,7 +167,7 @@ struct TextPrep<'a> {
     corpus: Corpus,
     asked: Vec<&'a str>,
     own: f64,
-    pool: Vec<Pooled>,
+    pool: Vec<MatchCandidate<i64>>,
     cut: bool,
 }
 
@@ -242,12 +234,15 @@ pub(super) fn hits_sql(scope: &Scope<'_>, lanes: &[i64]) -> Sql {
 
 /// Each pooled record's whole term list in the match field, by lane, in the terms' byte order:
 /// one statement ([`terms_sql`]).
-fn terms_of(scope: &Scope<'_>, pool: &[Pooled]) -> Result<BTreeMap<i64, Vec<(String, u32)>>, Fail> {
+fn terms_of(
+    scope: &Scope<'_>,
+    pool: &[MatchCandidate<i64>],
+) -> Result<BTreeMap<i64, Vec<(String, u32)>>, Fail> {
     let mut held: BTreeMap<i64, Vec<(String, u32)>> = BTreeMap::new();
     if pool.is_empty() {
         return Ok(held);
     }
-    let lanes: Vec<i64> = pool.iter().map(|pooled| pooled.lane).collect();
+    let lanes: Vec<i64> = pool.iter().map(|pooled| pooled.key).collect();
     let sql = terms_sql(scope, &lanes);
     let mut statement = scope.conn.prepare_cached(&sql.text)?;
     let mut rows = statement.query(params_from_iter(&sql.params))?;
@@ -257,18 +252,6 @@ fn terms_of(scope: &Scope<'_>, pool: &[Pooled]) -> Result<BTreeMap<i64, Vec<(Str
             .push((row.get(1)?, row.get(2)?));
     }
     Ok(held)
-}
-
-/// Section 8.2's step 5: keep the [`MATCH_POOL`] candidates with the highest `directed(q, d)`
-/// at four places, ties by id in the byte order of its UTF-8. The digits past the fourth place
-/// never decide, so every backend pools the same records.
-fn keep_pool(pool: &mut Vec<Pooled>) {
-    pool.sort_by(|a, b| {
-        round4(b.to_record)
-            .total_cmp(&round4(a.to_record))
-            .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
-    });
-    pool.truncate(MATCH_POOL);
 }
 
 /// Whether any eligible record with a match value lacks a vector of `model` (section 9.4).
@@ -321,34 +304,6 @@ fn has_missing_vector(
     Ok(missing)
 }
 
-/// Maintain the top-[`MATCH_POOL`] meaning candidates for one query text, ordered by
-/// `round4(meaning)` descending then `id` UTF-8 byte order ascending.
-fn insert_top_meaning(top: &mut Vec<(i64, String, f64)>, lane: i64, id: &str, m: f64) {
-    let m4 = round4(m);
-    if top.len() == MATCH_POOL
-        && let Some((_, last_id, last_m)) = top.last()
-    {
-        let ord = m4
-            .total_cmp(&round4(*last_m))
-            .reverse()
-            .then_with(|| id.as_bytes().cmp(last_id.as_bytes()));
-        if !ord.is_lt() {
-            return;
-        }
-    }
-    let pos = top.partition_point(|(_, cur_id, cur_m)| {
-        let ord = round4(*cur_m)
-            .total_cmp(&m4)
-            .reverse()
-            .then_with(|| cur_id.as_bytes().cmp(id.as_bytes()));
-        ord.is_lt()
-    });
-    top.insert(pos, (lane, id.to_owned(), m));
-    if top.len() > MATCH_POOL {
-        top.pop();
-    }
-}
-
 /// Section 8.2's steps 1 to 5 for one text: identical lookup, term counts, gather, query
 /// direction and the top-[`MATCH_POOL`] words pool.
 #[allow(clippy::too_many_arguments)]
@@ -375,10 +330,7 @@ fn prepare_words<'a>(
     probe.add_counts(t_counts);
     // The text's corpus is the stored one plus the text itself, as one more record: one more
     // record, its tokens, and one more holder of each of its terms.
-    let corpus = Corpus {
-        records: stored.records + 1,
-        tokens: stored.tokens + u64::from(text.length),
-    };
+    let corpus = query_corpus(*stored, text);
     let asked: Vec<&str> = text.terms.iter().map(|(term, _)| term.as_str()).collect();
     let stored_counts: BTreeMap<&str, u64> =
         asked.iter().map(|term| (*term, counts.df0(term))).collect();
@@ -391,27 +343,23 @@ fn prepare_words<'a>(
     // 4. The query direction, for every candidate. The text's terms are in byte order, so
     // every backend adds in one order.
     let t_qdir = probe.mark();
-    let own = score(
-        &corpus,
-        text.length,
-        text.terms.iter().map(|(term, tf)| Posting {
-            df: counts.df0(term) + 1,
-            tf: *tf,
-        }),
-    );
-    let mut pool: Vec<Pooled> = scope
+    let own = query_own_score(&corpus, text, |term| counts.df0(term));
+    let mut pool: Vec<MatchCandidate<i64>> = scope
         .held(&lanes, &asked, |term| counts.df0(term))?
         .into_iter()
         .map(|held| {
             // A candidate's terms are asked terms, distinct and in byte order, as the text's
             // are: the same additions in the same order as over the text's terms.
-            let postings = held.terms.iter().map(|(term, tf)| Posting {
-                df: counts.df0(term) + 1,
-                tf: *tf,
-            });
-            Pooled {
-                lane: held.lane,
-                to_record: directed(score(&corpus, held.length, postings), own),
+            let to_record = directed_query_to_record(
+                &corpus,
+                own,
+                held.length,
+                held.terms.iter().map(|(term, tf)| (term.as_str(), *tf)),
+                |term| counts.df0(term),
+            );
+            MatchCandidate {
+                key: held.lane,
+                to_record,
                 words: 0.0,
                 meaning: None,
                 id: held.id,
@@ -448,11 +396,11 @@ fn scan_vectors_into_pools(
             prep.pool
                 .iter()
                 .enumerate()
-                .map(|(index, pooled)| (pooled.lane, index))
+                .map(|(index, pooled)| (pooled.key, index))
                 .collect()
         })
         .collect();
-    let mut top_meaning: Vec<Vec<(i64, String, f64)>> = preps
+    let mut top_meaning: Vec<Vec<MeaningCandidate<i64>>> = preps
         .iter()
         .map(|_| Vec::with_capacity(MATCH_POOL + 1))
         .collect();
@@ -477,26 +425,24 @@ fn scan_vectors_into_pools(
     for (t, prep) in preps.iter_mut().enumerate() {
         let mut extra_lanes = Vec::new();
         let mut extra_meaning: BTreeMap<i64, f64> = BTreeMap::new();
-        for (lane, _, m) in top_meaning[t].drain(..) {
-            if !words_indices[t].contains_key(&lane) {
-                extra_lanes.push(lane);
-                extra_meaning.insert(lane, m);
+        for cand in top_meaning[t].drain(..) {
+            if !words_indices[t].contains_key(&cand.key) {
+                extra_lanes.push(cand.key);
+                extra_meaning.insert(cand.key, cand.meaning);
             }
         }
         if !extra_lanes.is_empty() {
             for held in scope.held(&extra_lanes, &prep.asked, |term| counts.df0(term))? {
-                let postings = held.terms.iter().map(|(term, tf)| Posting {
-                    df: counts.df0(term) + 1,
-                    tf: *tf,
-                });
-                let to_record = if prep.asked.is_empty() {
-                    0.0
-                } else {
-                    directed(score(&prep.corpus, held.length, postings), prep.own)
-                };
+                let to_record = directed_query_to_record(
+                    &prep.corpus,
+                    prep.own,
+                    held.length,
+                    held.terms.iter().map(|(term, tf)| (term.as_str(), *tf)),
+                    |term| counts.df0(term),
+                );
                 let m = extra_meaning.get(&held.lane).copied().unwrap_or(0.0);
-                prep.pool.push(Pooled {
-                    lane: held.lane,
+                prep.pool.push(MatchCandidate {
+                    key: held.lane,
                     to_record,
                     words: 0.0,
                     meaning: Some(m),
@@ -534,69 +480,20 @@ fn finish_text(
     )?;
     probe.add_counts(t_counts);
     let t_score = probe.mark();
-    let in_text: BTreeMap<&str, u32> = prep
-        .text
-        .terms
-        .iter()
-        .map(|(term, tf)| (term.as_str(), *tf))
-        .collect();
-    for pooled in &mut prep.pool {
-        let terms = held.get(&pooled.lane).map_or(&[][..], Vec::as_slice);
-        let length: u32 = terms.iter().map(|(_, tf)| *tf).sum();
-        // A term the text holds too has one more holder in this text's corpus.
-        let df = |term: &str| counts.df0(term) + u64::from(in_text.contains_key(term));
-        let own = score(
-            &prep.corpus,
-            length,
-            terms.iter().map(|(term, tf)| Posting {
-                df: df(term),
-                tf: *tf,
-            }),
-        );
-        let to_text = score(
-            &prep.corpus,
-            prep.text.length,
-            terms.iter().filter_map(|(term, _)| {
-                let tf = in_text.get(term.as_str()).copied()?;
-                Some(Posting { df: df(term), tf })
-            }),
-        );
-        pooled.words = words(pooled.to_record, directed(to_text, own));
-    }
-    // `fused` is computed from the unrounded scores, then every score is rounded to four decimal
-    // places. Ordering is by rounded `fused` descending, then by id in UTF-8 byte order.
-    let mut ranked: Vec<(&Pooled, f64, Option<f64>, f64)> = prep
-        .pool
-        .iter()
-        .map(|pooled| match meaning_weight {
-            Some(weight) => {
-                let m = pooled.meaning.unwrap_or(0.0);
-                (
-                    pooled,
-                    round4(pooled.words),
-                    Some(round4(m)),
-                    round4(fused(weight, m, pooled.words)),
-                )
-            }
-            None => (
-                pooled,
-                round4(pooled.words),
-                None,
-                round4(fused(0.0, 0.0, pooled.words)),
-            ),
-        })
-        .collect();
-    ranked.sort_by(|a, b| {
-        b.3.total_cmp(&a.3)
-            .then_with(|| a.0.id.as_bytes().cmp(b.0.id.as_bytes()))
-    });
-    ranked.truncate(k);
+    score_pool_words(
+        &prep.corpus,
+        prep.text,
+        &mut prep.pool,
+        |lane| held.get(lane).map_or(&[][..], Vec::as_slice),
+        |term| counts.df0(term),
+    );
+    let ranked = rank_match_pool(&prep.pool, meaning_weight, k);
     probe.add_both_directions(t_score);
     // The hits' records, by lane, under the reader, the view and the exclusions once more,
     // each with the label a read gives it.
     let t_hits = probe.mark();
     let mut lanes: Vec<i64> = prep.same.clone();
-    lanes.extend(ranked.iter().map(|(pooled, ..)| pooled.lane));
+    lanes.extend(ranked.iter().map(|ranked_hit| ranked_hit.key));
     lanes.sort_unstable();
     lanes.dedup();
     let mut by_lane: BTreeMap<i64, LaneRecord> = BTreeMap::new();
@@ -617,10 +514,14 @@ fn finish_text(
             .collect(),
         nearest: ranked
             .iter()
-            .filter_map(|(pooled, words, meaning, fused)| {
-                by_lane
-                    .get(&pooled.lane)
-                    .map(|record| hit(scope.decl, record, Some((*words, *meaning, *fused))))
+            .filter_map(|ranked_hit| {
+                by_lane.get(&ranked_hit.key).map(|record| {
+                    hit(
+                        scope.decl,
+                        record,
+                        Some((ranked_hit.words, ranked_hit.meaning, ranked_hit.fused)),
+                    )
+                })
             })
             .collect(),
         cut: prep.cut,
@@ -799,20 +700,9 @@ impl SqliteStore {
     ) -> Result<MatchPage, StoreError> {
         refuse_derivation(reader)?;
         let plan = query.plan(decl)?;
-        let unit_queries: Option<Vec<Vec<f32>>> = match vectors {
-            Some(mv) => {
-                mv.check(plan.texts.len())?;
-                let mut scaled = Vec::with_capacity(mv.vectors.len());
-                for raw in &mv.vectors {
-                    let unit = unit_vector(raw).ok_or_else(|| {
-                        StoreError::invalid("a query vector must be finite and non-zero")
-                    })?;
-                    scaled.push(unit);
-                }
-                Some(scaled)
-            }
-            None => None,
-        };
+        let unit_queries: Option<Vec<Vec<f32>>> = vectors
+            .map(|mv| mv.unit_queries(plan.texts.len()))
+            .transpose()?;
         let limits = self.lane_limits();
         let step4 = self.query_direction();
         self.pool().with(|conn| {
@@ -986,36 +876,6 @@ mod tests {
         }
     }
 
-    fn pooled(id: &str, to_record: f64) -> Pooled {
-        Pooled {
-            lane: 0,
-            id: id.to_owned(),
-            to_record,
-            words: 0.0,
-            meaning: None,
-        }
-    }
-
-    /// More candidates than the pool holds, all at one score to four places and apart past it:
-    /// the pool is the first by id, and the digits past the fourth place decide nothing.
-    #[test]
-    fn the_pool_ties_at_four_places_and_keeps_the_first_by_id() {
-        let count = MATCH_POOL + 6;
-        // The higher the id, the higher the unrounded score: by the unrounded score the pool
-        // would be the last ids, and by four places and then id it is the first.
-        let mut pool: Vec<Pooled> = (0..count)
-            .map(|i| pooled(&format!("n{i:03}"), 0.5 + 1e-7 * i as f64))
-            .collect();
-        pool.reverse();
-        // One candidate past the tie by a whole place comes first whatever its id.
-        pool.push(pooled("z", 0.5002));
-        keep_pool(&mut pool);
-        let kept: Vec<&str> = pool.iter().map(|pooled| pooled.id.as_str()).collect();
-        let mut expected = vec!["z".to_owned()];
-        expected.extend((0..MATCH_POOL - 1).map(|i| format!("n{i:03}")));
-        assert_eq!(kept, expected);
-    }
-
     #[test]
     fn a_kind_past_its_bound_is_refused_and_one_at_it_is_not() {
         let conn = database();
@@ -1047,36 +907,5 @@ mod tests {
             within_bound(&conn, "notes", "other", 0).is_ok(),
             "another kind"
         );
-    }
-
-    #[test]
-    fn insert_top_meaning_matches_full_sort_and_truncate_with_ties_at_four_places() {
-        let mut candidates: Vec<(i64, String, f64)> = (0..100usize)
-            .map(|i| {
-                // Scores tie at four decimal places (0.5000) and differ past the fourth.
-                let score = 0.5000 + (i as f64) * 1e-7;
-                (i as i64, format!("n{i:03}"), score)
-            })
-            .collect();
-        candidates.push((999, "z".to_owned(), 0.5002));
-        candidates.reverse();
-
-        let mut streamed = Vec::with_capacity(MATCH_POOL + 1);
-        for (lane, id, m) in &candidates {
-            insert_top_meaning(&mut streamed, *lane, id, *m);
-        }
-        assert_eq!(streamed.len(), MATCH_POOL);
-
-        let mut sorted = candidates;
-        sorted.sort_by(|a, b| {
-            round4(b.2)
-                .total_cmp(&round4(a.2))
-                .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
-        });
-        sorted.truncate(MATCH_POOL);
-
-        let streamed_ids: Vec<&str> = streamed.iter().map(|(_, id, _)| id.as_str()).collect();
-        let sorted_ids: Vec<&str> = sorted.iter().map(|(_, id, _)| id.as_str()).collect();
-        assert_eq!(streamed_ids, sorted_ids);
     }
 }

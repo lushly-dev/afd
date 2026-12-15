@@ -11,6 +11,7 @@ pub(crate) mod bindings;
 mod extract;
 mod normalise;
 mod query;
+pub mod ranking;
 mod reader;
 pub mod score;
 

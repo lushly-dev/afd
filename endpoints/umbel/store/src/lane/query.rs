@@ -336,6 +336,15 @@ impl super::MatchVectors {
     /// # Errors
     /// [`StoreError::Invalid`] naming the rule broken.
     pub fn check(&self, texts: usize) -> Result<()> {
+        self.unit_queries(texts).map(|_| ())
+    }
+
+    /// Validate `self` for `texts` query texts (same rules as [`Self::check`]) and return each
+    /// query vector scaled to unit length.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] naming the rule broken.
+    pub fn unit_queries(&self, texts: usize) -> Result<Vec<Vec<f32>>> {
         if !self.weight.is_finite() || !(0.0..=1.0).contains(&self.weight) {
             return Err(StoreError::invalid(
                 "meaning weight must be a finite number between 0 and 1",
@@ -348,6 +357,7 @@ impl super::MatchVectors {
             )));
         }
         let mut dim: Option<usize> = None;
+        let mut scaled = Vec::with_capacity(self.vectors.len());
         for vector in &self.vectors {
             if vector.is_empty() {
                 return Err(StoreError::invalid("a query vector must not be empty"));
@@ -361,13 +371,11 @@ impl super::MatchVectors {
             } else {
                 dim = Some(vector.len());
             }
-            if crate::embed::unit_vector(vector).is_none() {
-                return Err(StoreError::invalid(
-                    "a query vector must be finite and non-zero",
-                ));
-            }
+            let unit = crate::embed::unit_vector(vector)
+                .ok_or_else(|| StoreError::invalid("a query vector must be finite and non-zero"))?;
+            scaled.push(unit);
         }
-        Ok(())
+        Ok(scaled)
     }
 }
 
