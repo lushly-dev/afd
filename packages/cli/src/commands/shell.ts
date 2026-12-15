@@ -12,14 +12,16 @@ import {
 	callWithOAuthRetry,
 	closeClient,
 	connectWithAuth,
+	exitWithUrlUserinfoError,
 	getClient,
 	headersOrExit,
 	inferTransport,
 	isUnauthorizedError,
 	setActiveClientAuth,
 	setClient,
+	UrlUserinfoError,
 } from '../connection.js';
-import { redactUrl, stripOAuthUrlCredentials } from '../credentials.js';
+import { redactUrl, stripOAuthUrlCredentials, urlHasUserinfo } from '../credentials.js';
 import { OAuthFlowError } from '../oauth-client.js';
 import { isTokenExpiring } from '../oauth-protocol.js';
 import {
@@ -82,6 +84,9 @@ export function registerShellCommand(program: Command): void {
 		.option('--no-reconnect', 'Do not reconnect automatically when the connection drops')
 		.addOption(headerOption())
 		.action(async (options: ShellOptions) => {
+			if (options.url && urlHasUserinfo(options.url)) {
+				return exitWithUrlUserinfoError(options.url);
+			}
 			const config = getConfig();
 			const session: ShellSession = {
 				timeout: options.timeout ? Number.parseInt(options.timeout, 10) : (config.timeout ?? 30000),
@@ -285,6 +290,11 @@ async function openConnection(
 	target: { url: string; transport: CliTransport; autoReconnect: boolean },
 	save: boolean
 ): Promise<void> {
+	if (urlHasUserinfo(target.url)) {
+		const error = new UrlUserinfoError(target.url);
+		printError(error.message, error);
+		return;
+	}
 	await closeClient();
 	session.activeTarget = undefined;
 	const shownUrl = redactUrl(target.url);

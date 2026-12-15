@@ -206,6 +206,24 @@ describe('tryConnect', () => {
 		setClient(second);
 		expect(getActiveTransport()).toBeUndefined();
 	});
+
+	it('refuses a URL with embedded userinfo before creating a client', async () => {
+		const attempt = await tryConnect({ url: 'http://alice:s3cret@down.example/mcp?token=abc' });
+		expect(attempt.client).toBeNull();
+		expect(attempt.client === null && attempt.url).toBe(
+			'http://alice:s3cret@down.example/mcp?token=abc'
+		);
+		expect(attempt.client === null && attempt.error).toMatchObject({
+			code: 'INVALID_COMMAND_ARGS',
+			message: expect.stringContaining('http://***@down.example/mcp?token=***'),
+			suggestion: expect.stringContaining('--header'),
+		});
+		const message = attempt.client === null ? (attempt.error?.message ?? '') : '';
+		expect(message).not.toContain('alice');
+		expect(message).not.toContain('s3cret');
+		expect(message).not.toContain('abc');
+		expect(mocks.createClient).not.toHaveBeenCalled();
+	});
 });
 
 describe('requireClient', () => {
@@ -285,17 +303,58 @@ describe('requireClient', () => {
 		vi.mocked(client.connect).mockRejectedValue(new Error('HTTP error: 401 Unauthorized'));
 		mocks.createClient.mockReturnValue(client);
 
-		await expect(
-			requireClient({}, { url: 'http://u:pw@down.example/mcp?token=abc' })
-		).rejects.toThrow('exit 3');
+		await expect(requireClient({}, { url: 'http://down.example/mcp?token=abc' })).rejects.toThrow(
+			'exit 3'
+		);
 
 		const text = output();
-		expect(text).toContain('Could not connect to http://***@down.example/mcp?token=***');
+		expect(text).toContain('Could not connect to http://down.example/mcp?token=***');
 		expect(text).toContain('401 Unauthorized');
 		expect(text).toContain('--header');
 		expect(text).toContain('AFD_HEADERS');
-		expect(text).not.toContain('pw@');
 		expect(text).not.toContain('abc');
+	});
+
+	it('exits with INVALID_COMMAND_ARGS before connecting when explicit or saved URL has embedded userinfo', async () => {
+		vi.stubEnv('AFD_FORMAT', 'json');
+		await expect(
+			requireClient({}, { url: 'http://u:pw@down.example/mcp?token=abc', format: 'json' })
+		).rejects.toThrow('exit 2');
+
+		const explicitJson = vi.mocked(console.log).mock.calls.flat().join('');
+		expect(JSON.parse(explicitJson)).toMatchObject({
+			success: false,
+			error: {
+				code: 'INVALID_COMMAND_ARGS',
+				retryable: false,
+				message: expect.stringContaining('http://***@down.example/mcp?token=***'),
+				suggestion: expect.stringContaining('--header'),
+			},
+		});
+		expect(explicitJson).not.toContain('pw@');
+		expect(explicitJson).not.toContain('abc');
+		expect(mocks.createClient).not.toHaveBeenCalled();
+
+		vi.mocked(console.log).mockClear();
+		const saved = mocks.config.serverUrl;
+		mocks.config.serverUrl = 'http://saveduser:savedpw@down.example/mcp';
+		try {
+			await expect(requireClient({}, { format: 'json' })).rejects.toThrow('exit 2');
+		} finally {
+			mocks.config.serverUrl = saved;
+		}
+		const savedJson = vi.mocked(console.log).mock.calls.flat().join('');
+		expect(JSON.parse(savedJson)).toMatchObject({
+			success: false,
+			error: {
+				code: 'INVALID_COMMAND_ARGS',
+				message: expect.stringContaining('http://***@down.example/mcp'),
+				suggestion: expect.stringContaining('--header'),
+			},
+		});
+		expect(savedJson).not.toContain('saveduser');
+		expect(savedJson).not.toContain('savedpw');
+		expect(mocks.createClient).not.toHaveBeenCalled();
 	});
 
 	it('exits before connecting when AFD_HEADERS is malformed', async () => {

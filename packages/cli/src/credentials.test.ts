@@ -5,6 +5,7 @@ import {
 	redactUrl,
 	resolveHeaders,
 	urlHasCredentials,
+	urlHasUserinfo,
 } from './credentials.js';
 
 describe('parseHeader', () => {
@@ -83,6 +84,29 @@ describe('redactUrl', () => {
 		expect(redactUrl('//alice:pw@host/path')).toBe('//***@host/path');
 		expect(redactUrl('not a url')).toBe('not a url');
 		expect(urlHasCredentials('not a url')).toBe(false);
+	});
+});
+
+describe('urlHasUserinfo', () => {
+	it('detects username, password, or both in URL authority', () => {
+		expect(urlHasUserinfo('http://alice:s3cret@127.0.0.1:3100/mcp')).toBe(true);
+		expect(urlHasUserinfo('http://alice@127.0.0.1:3100/mcp')).toBe(true);
+		expect(urlHasUserinfo('http://:s3cret@127.0.0.1:3100/mcp')).toBe(true);
+		expect(urlHasUserinfo('https://alice:s3cret@[::1]:3100/mcp')).toBe(true);
+	});
+
+	it('returns false for normal URLs, query credentials, @ in path/query, empty userinfo, and non-URLs', () => {
+		for (const url of [
+			'http://127.0.0.1:3100/mcp',
+			'http://127.0.0.1:3100/mcp?token=abc',
+			'http://127.0.0.1:3100/@team/mcp',
+			'http://127.0.0.1:3100/mcp?email=user@example.com',
+			'http://@127.0.0.1:3100/mcp',
+			'http://:@127.0.0.1:3100/mcp',
+			'not a url',
+		]) {
+			expect(urlHasUserinfo(url)).toBe(false);
+		}
 	});
 });
 

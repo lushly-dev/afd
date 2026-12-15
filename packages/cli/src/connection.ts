@@ -22,7 +22,13 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import { type CliTransport, getConfig } from './config.js';
-import { HEADERS_ENV, hasAuthorizationHeader, redactUrl, resolveHeaders } from './credentials.js';
+import {
+	HEADERS_ENV,
+	hasAuthorizationHeader,
+	redactUrl,
+	resolveHeaders,
+	urlHasUserinfo,
+} from './credentials.js';
 import { interactiveElicitation } from './elicitation.js';
 import { OAuthFlowError, resolveOAuthBearerToken } from './oauth-client.js';
 import {
@@ -265,6 +271,9 @@ export async function connectWithAuth(
 	usedOAuth: boolean;
 	hasRefreshToken: boolean;
 }> {
+	if (urlHasUserinfo(settings.url)) {
+		throw new UrlUserinfoError(settings.url);
+	}
 	let auth = await resolveConnectionAuth(settings.url, settings.headers, {
 		...authOptions,
 		transport: settings.transport,
@@ -572,6 +581,9 @@ export async function tryConnect(options: ConnectionOptions = {}): Promise<Conne
 	const config = getConfig();
 	const url = options.url ?? config.serverUrl;
 	if (!url) return { client: null };
+	if (urlHasUserinfo(url)) {
+		return { client: null, url, error: new UrlUserinfoError(url) };
+	}
 
 	const transport =
 		options.transport ??
@@ -633,6 +645,33 @@ export interface ConnectFlags {
 	header?: string[];
 }
 
+/** Recovery suggestion when a server URL carries embedded userinfo credentials. */
+export const URL_USERINFO_SUGGESTION = `Remove embedded credentials from the URL and pass them with --header "Authorization: Basic <base64>" (or "Authorization: Bearer <token>") or ${HEADERS_ENV}`;
+
+/** Redacted error message for a server URL carrying embedded userinfo credentials. */
+export function urlUserinfoMessage(url: string): string {
+	return `Server URL ${redactUrl(url)} cannot include embedded userinfo credentials`;
+}
+
+/** Error raised when a server URL carries embedded userinfo that `fetch` refuses. */
+export class UrlUserinfoError extends Error {
+	readonly code = 'INVALID_COMMAND_ARGS' as const;
+	readonly suggestion = URL_USERINFO_SUGGESTION;
+
+	constructor(url: string) {
+		super(urlUserinfoMessage(url));
+		this.name = 'UrlUserinfoError';
+	}
+}
+
+/**
+ * Exit with `INVALID_COMMAND_ARGS` (2, or 1 without `AFD_FORMAT`) for a server URL
+ * carrying embedded userinfo, redacting the URL and suggesting `--header` / `AFD_HEADERS`.
+ */
+export function exitWithUrlUserinfoError(url: string, format?: OutputFormat): never {
+	return exitWithUsageError(urlUserinfoMessage(url), format, URL_USERINFO_SUGGESTION);
+}
+
 /**
  * Resolve `--header` and `AFD_HEADERS`, exiting with a usage error (2, or 1 without `AFD_FORMAT`) before any
  * connection is attempted if a header is malformed.
@@ -657,6 +696,9 @@ export async function requireClient(
 	flags: ConnectFlags,
 	options: Omit<ConnectionOptions, 'headers'> = {}
 ): Promise<McpClient> {
+	if (options.url && urlHasUserinfo(options.url)) {
+		return exitWithUrlUserinfoError(options.url, options.format);
+	}
 	const headers = headersOrExit(flags.header, options.format);
 	const attempt = await tryConnect({ ...options, headers });
 	if (attempt.client) return attempt.client;
@@ -673,6 +715,9 @@ export async function requireClient(
 			exitCodes().notConnected,
 			options.format
 		);
+	}
+	if (attempt.error instanceof UrlUserinfoError) {
+		return exitWithUrlUserinfoError(attempt.url, options.format);
 	}
 	const url = redactUrl(attempt.url);
 	const unauthorized = isUnauthorizedError(attempt.error);

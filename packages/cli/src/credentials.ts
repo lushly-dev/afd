@@ -160,6 +160,20 @@ export function urlHasCredentials(url: string): boolean {
 }
 
 /**
+ * Whether `url` carries embedded userinfo (`user@host` or `user:pass@host`).
+ * Fetch refuses such URLs before sending a request, so the TypeScript CLI rejects
+ * them up front as `INVALID_COMMAND_ARGS` instead of failing mid-connect.
+ */
+export function urlHasUserinfo(url: string): boolean {
+	try {
+		const parsed = new URL(url);
+		return parsed.username !== '' || parsed.password !== '';
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Strip OAuth-specific query/fragment parameters (`code`, `access_token`, `refresh_token`,
  * `id_token`, `code_verifier`, `client_secret`, `assertion`, `jwt`) from `url` before saving it
  * to `config.json` (`spec/authorization.md`, M9.5).

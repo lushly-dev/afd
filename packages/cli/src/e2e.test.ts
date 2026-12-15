@@ -941,12 +941,12 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 		expect(connect.stderr).toBe('');
 	});
 
-	it('never prints the password of a URL it could not connect to', async () => {
+	it('never prints credentials of a URL it could not connect to', async () => {
 		const closed = createServer();
 		await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
 		const port = (closed.address() as AddressInfo).port;
 		await new Promise<void>((resolve) => closed.close(() => resolve()));
-		const url = `http://user:SECRET@127.0.0.1:${port}/mcp`;
+		const url = `http://127.0.0.1:${port}/mcp?token=SECRET`;
 		for (const args of [
 			['call', 'health-ping', '--connect', url],
 			['connect', url],
@@ -955,6 +955,99 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 			const run = await runCli(args, '', piped);
 			expectExit(run, 3);
 			expect(run.stdout + run.stderr).not.toContain('SECRET');
+			expect(run.stdout + run.stderr).toContain(`http://127.0.0.1:${port}/mcp?token=***`);
+		}
+	});
+
+	it('rejects embedded userinfo up front as INVALID_COMMAND_ARGS without sending a request or persisting config (#5275)', async () => {
+		let receivedRequests = 0;
+		const spyServer = createServer((_req, res) => {
+			receivedRequests += 1;
+			res.writeHead(200);
+			res.end();
+		});
+		await new Promise<void>((resolve) => spyServer.listen(0, '127.0.0.1', resolve));
+		const port = (spyServer.address() as AddressInfo).port;
+		const badUrl = `http://alice:s3cret@127.0.0.1:${port}/mcp?token=qsecret`;
+		const redacted = `http://***@127.0.0.1:${port}/mcp?token=***`;
+
+		try {
+			// Save a valid connection first so we prove the rejected connect leaves persisted config untouched.
+			const normalUrl = `${baseUrl}/mcp`;
+			expectExit(await runCli(['connect', normalUrl], '', piped), 0);
+			const configBefore = await savedConfig();
+
+			for (const args of [
+				['connect', badUrl],
+				['call', 'health-ping', '--connect', badUrl],
+			]) {
+				const run = await runCli(args, '', piped);
+				expectExit(run, 2);
+				expect(run.stderr).toBe('');
+				expect(json(run)).toMatchObject({
+					success: false,
+					error: {
+						code: 'INVALID_COMMAND_ARGS',
+						retryable: false,
+						message: expect.stringContaining(redacted),
+						suggestion: expect.stringContaining('--header'),
+					},
+				});
+				expect(run.stdout + run.stderr).not.toContain('alice');
+				expect(run.stdout + run.stderr).not.toContain('s3cret');
+				expect(run.stdout + run.stderr).not.toContain('qsecret');
+			}
+
+			const textRun = await runCli(['connect', badUrl, '-f', 'text'], '', piped);
+			expectExit(textRun, 2);
+			expect(textRun.stdout).toBe('');
+			expect(textRun.stderr).toContain(redacted);
+			expect(textRun.stderr).toContain('--header');
+			expect(textRun.stderr).not.toContain('alice');
+			expect(textRun.stderr).not.toContain('s3cret');
+			expect(textRun.stderr).not.toContain('qsecret');
+
+			expect(receivedRequests).toBe(0);
+			expect(await savedConfig()).toEqual(configBefore);
+
+			// Hand-edited config with userinfo is also reported as INVALID_COMMAND_ARGS by status with zero requests.
+			await writeFile(
+				configFile(),
+				JSON.stringify({ serverUrl: badUrl, transport: 'streamable-http', timeout: 30000 })
+			);
+			const status = await runCli(['status'], '', piped);
+			expectExit(status, 0);
+			expect(status.stderr).toBe('');
+			expect(json(status)).toMatchObject({
+				success: true,
+				data: {
+					connected: false,
+					url: redacted,
+					transport: 'streamable-http',
+					error: {
+						code: 'INVALID_COMMAND_ARGS',
+						retryable: false,
+						message: expect.stringContaining(redacted),
+						suggestion: expect.stringContaining('--header'),
+					},
+				},
+			});
+			expect(status.stdout).not.toContain('alice');
+			expect(status.stdout).not.toContain('s3cret');
+			expect(status.stdout).not.toContain('qsecret');
+
+			const statusText = await runCli(['status', '-f', 'text'], '', piped);
+			expectExit(statusText, 0);
+			expect(statusText.stdout).toContain('Not connected');
+			expect(statusText.stderr).toContain(redacted);
+			expect(statusText.stderr).toContain('--header');
+			expect(statusText.stderr).not.toContain('Could not connect');
+			expect(statusText.stdout + statusText.stderr).not.toContain('alice');
+			expect(statusText.stdout + statusText.stderr).not.toContain('s3cret');
+			expect(statusText.stdout + statusText.stderr).not.toContain('qsecret');
+			expect(receivedRequests).toBe(0);
+		} finally {
+			await new Promise<void>((resolve) => spyServer.close(() => resolve()));
 		}
 	});
 

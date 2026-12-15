@@ -14,6 +14,7 @@ import {
 import {
 	type ConnectFlags,
 	connectWithAuth,
+	exitWithUrlUserinfoError,
 	getActiveTransport,
 	getClient,
 	headersOrExit,
@@ -21,12 +22,14 @@ import {
 	isUnauthorizedError,
 	setClient,
 	tryConnect,
+	UrlUserinfoError,
 } from '../connection.js';
 import {
 	HEADERS_ENV,
 	redactUrl,
 	stripOAuthUrlCredentials,
 	urlHasCredentials,
+	urlHasUserinfo,
 } from '../credentials.js';
 import {
 	exitCodes,
@@ -96,6 +99,9 @@ export function registerConnectCommand(program: Command): void {
 		.addOption(headerOption())
 		.addOption(formatOption())
 		.action(async (url: string, options: ConnectOptions) => {
+			if (urlHasUserinfo(url)) {
+				return exitWithUrlUserinfoError(url, options.format);
+			}
 			const headers = headersOrExit(options.header, options.format);
 			const transport = options.transport ?? inferTransport(url);
 			const timeout = Number.parseInt(options.timeout, 10);
@@ -292,7 +298,9 @@ export function registerStatusCommand(program: Command): void {
 					return;
 				}
 				if (attempt.url !== undefined) {
-					const unauthorized = isUnauthorizedError(attempt.error);
+					const userinfoError =
+						attempt.error instanceof UrlUserinfoError ? attempt.error : undefined;
+					const unauthorized = !userinfoError && isUnauthorizedError(attempt.error);
 					const detail = attempt.error?.message ? `: ${redactUrlsIn(attempt.error.message)}` : '';
 					const transport = getConfig().transport ?? inferTransport(attempt.url);
 					printResult(
@@ -300,12 +308,19 @@ export function registerStatusCommand(program: Command): void {
 							connected: false,
 							url: redactUrl(attempt.url),
 							transport,
-							error: {
-								code: unauthorized ? 'UNAUTHORIZED' : 'CONNECTION_ERROR',
-								message: `Could not connect to ${redactUrl(attempt.url)}${detail}`,
-								suggestion: connectionSuggestion(attempt.url, unauthorized, true),
-								retryable: !unauthorized,
-							},
+							error: userinfoError
+								? {
+										code: userinfoError.code,
+										message: userinfoError.message,
+										suggestion: userinfoError.suggestion,
+										retryable: false,
+									}
+								: {
+										code: unauthorized ? 'UNAUTHORIZED' : 'CONNECTION_ERROR',
+										message: `Could not connect to ${redactUrl(attempt.url)}${detail}`,
+										suggestion: connectionSuggestion(attempt.url, unauthorized, true),
+										retryable: !unauthorized,
+									},
 						}),
 						{ format: 'json' }
 					);
@@ -316,7 +331,11 @@ export function registerStatusCommand(program: Command): void {
 			}
 			printClientStatus(attempt.client);
 			if (!attempt.client && attempt.url !== undefined) {
-				printError(`Could not connect to ${redactUrl(attempt.url)}`, attempt.error);
+				if (attempt.error instanceof UrlUserinfoError) {
+					printError(attempt.error.message, attempt.error);
+				} else {
+					printError(`Could not connect to ${redactUrl(attempt.url)}`, attempt.error);
+				}
 			}
 		});
 }

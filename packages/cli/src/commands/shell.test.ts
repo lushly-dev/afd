@@ -271,7 +271,7 @@ describe('interactive shell', () => {
 
 		const { done } = await startShell();
 		await line('connect http://shell/mcp websocket');
-		await line('connect http://user:hunter2@shell/sse?token=abc123 http');
+		await line('connect http://shell/sse?token=abc123 http');
 		closeInput();
 		await done;
 
@@ -280,8 +280,7 @@ describe('interactive shell', () => {
 			expect.objectContaining({ transport: 'http', autoReconnect: true })
 		);
 		expect(printed()).toContain('Usage: connect <url> [sse|http]');
-		expect(printed()).toContain('http://***@shell/sse?token=***');
-		expect(printed()).not.toContain('hunter2');
+		expect(printed()).toContain('http://shell/sse?token=***');
 		expect(printed()).not.toContain('abc123');
 	});
 
@@ -368,5 +367,63 @@ describe('interactive shell', () => {
 		expect(console.log).toHaveBeenLastCalledWith('Goodbye!');
 		// No prompt is redrawn once the input has closed.
 		expect(mocks.readline.prompt).toHaveBeenCalledTimes(promptsBeforeRelease);
+	});
+
+	it('refuses --url and in-shell connect URLs with embedded userinfo before connecting or saving', async () => {
+		vi.stubEnv('AFD_FORMAT', 'text');
+		await createCli()
+			.exitOverride()
+			.parseAsync(['shell', '--url', 'http://alice:s3cret@127.0.0.1:3100/mcp'], { from: 'user' });
+
+		expect(process.exit).toHaveBeenCalledWith(2);
+		expect(mocks.createClient).not.toHaveBeenCalled();
+		expect(mocks.saveConnection).not.toHaveBeenCalled();
+		expect(mocks.readline.prompt).not.toHaveBeenCalled();
+		const flagOutput = printed();
+		expect(flagOutput).toContain('http://***@127.0.0.1:3100/mcp');
+		expect(flagOutput).toContain('--header');
+		expect(flagOutput).not.toContain('alice');
+		expect(flagOutput).not.toContain('s3cret');
+
+		vi.mocked(console.log).mockClear();
+		vi.mocked(console.error).mockClear();
+		const existing = connectedClient();
+		mocks.createClient.mockReturnValue(existing);
+		const { done } = await startShell('--url', 'http://auto/mcp');
+		mocks.createClient.mockClear();
+		mocks.saveConnection.mockClear();
+
+		await line('connect http://bob:pw99@127.0.0.1:3100/mcp');
+		expect(existing.disconnect).not.toHaveBeenCalled();
+		expect(mocks.createClient).not.toHaveBeenCalled();
+		expect(mocks.saveConnection).not.toHaveBeenCalled();
+		expect(getClient()).toBe(existing);
+		const shellOutput = printed();
+		expect(shellOutput).toContain('http://***@127.0.0.1:3100/mcp');
+		expect(shellOutput).toContain('--header');
+		expect(shellOutput).not.toContain('bob');
+		expect(shellOutput).not.toContain('pw99');
+
+		closeInput();
+		await done;
+
+		// A hand-edited saved config URL with userinfo prints the redacted error without exiting or connecting.
+		vi.mocked(console.log).mockClear();
+		vi.mocked(console.error).mockClear();
+		vi.mocked(process.exit).mockClear();
+		mocks.handlers.clear();
+		mocks.config = { serverUrl: 'http://savedu:savedpw@127.0.0.1:3100/mcp' };
+		const savedShell = await startShell();
+		closeInput();
+		await savedShell.done;
+
+		expect(process.exit).not.toHaveBeenCalled();
+		expect(mocks.createClient).not.toHaveBeenCalled();
+		expect(mocks.saveConnection).not.toHaveBeenCalled();
+		const savedOutput = printed();
+		expect(savedOutput).toContain('http://***@127.0.0.1:3100/mcp');
+		expect(savedOutput).toContain('--header');
+		expect(savedOutput).not.toContain('savedu');
+		expect(savedOutput).not.toContain('savedpw');
 	});
 });

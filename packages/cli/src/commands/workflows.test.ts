@@ -398,6 +398,111 @@ describe('CLI command workflows', () => {
 		expect(mocks.setClient).toHaveBeenCalledWith(null);
 	});
 
+	it('rejects connect URL with embedded userinfo before connecting or persisting (#5275)', async () => {
+		vi.stubEnv('AFD_FORMAT', 'json');
+		const existing = client();
+		mocks.getClient.mockReturnValue(existing);
+		try {
+			await run('connect', 'http://alice:s3cret@127.0.0.1:3100/mcp?token=qsecret&page=1');
+		} finally {
+			vi.unstubAllEnvs();
+		}
+
+		expect(process.exit).toHaveBeenCalledWith(2);
+		expect(mocks.createClient).not.toHaveBeenCalled();
+		expect(mocks.saveConnection).not.toHaveBeenCalled();
+		expect(existing.disconnect).not.toHaveBeenCalled();
+		expect(mocks.spinner.start).not.toHaveBeenCalled();
+		expect(console.error).not.toHaveBeenCalled();
+
+		const stdout = vi.mocked(console.log).mock.calls.flat().join('\n');
+		const parsed = JSON.parse(stdout) as {
+			success: boolean;
+			error: { code: string; message: string; suggestion: string; retryable: boolean };
+		};
+		expect(parsed).toMatchObject({
+			success: false,
+			error: {
+				code: 'INVALID_COMMAND_ARGS',
+				retryable: false,
+				message: expect.stringContaining('http://***@127.0.0.1:3100/mcp?token=***&page=1'),
+				suggestion: expect.stringContaining('--header'),
+			},
+		});
+		expect(parsed.error.suggestion).toContain('AFD_HEADERS');
+		for (const secret of ['alice', 's3cret', 'qsecret']) {
+			expect(stdout).not.toContain(secret);
+		}
+	});
+
+	it('rejects scenario --server URLs with embedded userinfo before connecting', async () => {
+		vi.stubEnv('AFD_FORMAT', 'json');
+		try {
+			await run(
+				'scenario',
+				'run',
+				'scenarios',
+				'--server',
+				'http://alice:s3cret@127.0.0.1:3100/mcp',
+				'--json'
+			);
+			expect(process.exit).toHaveBeenLastCalledWith(2);
+			const runOut = vi.mocked(console.log).mock.calls.flat().join('\n');
+			expect(JSON.parse(runOut)).toMatchObject({
+				success: false,
+				error: {
+					code: 'INVALID_COMMAND_ARGS',
+					message: expect.stringContaining('http://***@127.0.0.1:3100/mcp'),
+					suggestion: expect.stringContaining('--header'),
+				},
+			});
+			expect(runOut).not.toContain('alice');
+			expect(runOut).not.toContain('s3cret');
+
+			vi.mocked(console.log).mockClear();
+			await run(
+				'scenario',
+				'coverage',
+				'scenarios',
+				'--server',
+				'http://bob:pw99@127.0.0.1:3100/mcp',
+				'--json'
+			);
+			expect(process.exit).toHaveBeenLastCalledWith(2);
+			const covOut = vi.mocked(console.log).mock.calls.flat().join('\n');
+			expect(JSON.parse(covOut)).toMatchObject({
+				success: false,
+				error: {
+					code: 'INVALID_COMMAND_ARGS',
+					message: expect.stringContaining('http://***@127.0.0.1:3100/mcp'),
+					suggestion: expect.stringContaining('--header'),
+				},
+			});
+			expect(covOut).not.toContain('bob');
+			expect(covOut).not.toContain('pw99');
+		} finally {
+			vi.unstubAllEnvs();
+		}
+		expect(mocks.createClient).not.toHaveBeenCalled();
+	});
+
+	it('preserves normal URLs with @ in path or query parameters on connect', async () => {
+		const connected = client();
+		mocks.createClient.mockReturnValue(connected);
+
+		for (const url of [
+			'http://127.0.0.1:3100/@team/mcp',
+			'http://127.0.0.1:3100/mcp?email=user@example.com&token=qtok',
+		]) {
+			mocks.createClient.mockClear();
+			mocks.saveConnection.mockClear();
+			await run('connect', url);
+			expect(mocks.createClient).toHaveBeenCalledWith(expect.objectContaining({ url }));
+			expect(mocks.saveConnection).toHaveBeenCalledWith(expect.objectContaining({ url }));
+		}
+		expect(process.exit).not.toHaveBeenCalled();
+	});
+
 	it('runs surface and per-command validation workflows', async () => {
 		const tools = [
 			{
@@ -1059,7 +1164,7 @@ describe('CLI command workflows', () => {
 
 		await run(
 			'connect',
-			'http://alice:pw@test/sse?token=abc123',
+			'http://test/sse?token=abc123',
 			'--header',
 			'Authorization: Bearer hdr-secret'
 		);
@@ -1069,7 +1174,7 @@ describe('CLI command workflows', () => {
 		);
 		expect(JSON.stringify(mocks.saveConnection.mock.calls)).not.toContain('hdr-secret');
 		const output = vi.mocked(console.log).mock.calls.flat().join('\n');
-		expect(output).toContain('http://***@test/sse?token=***');
+		expect(output).toContain('http://test/sse?token=***');
 		expect(output).toContain('The URL contains credentials');
 		expect(output).toContain('Request headers are not saved');
 		expect(output).not.toContain('abc123');
