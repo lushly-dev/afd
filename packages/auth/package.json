@@ -77,7 +77,7 @@
 	"devDependencies": {
 		"@auth/core": "^0.41.3",
 		"@convex-dev/auth": "2.1.0",
-		"@convex-dev/auth-v0": "npm:@convex-dev/auth@0.0.96",
+		"@convex-dev/auth-v0": "npm:@convex-dev/auth@0.0.100",
 		"@better-auth/passkey": "1.7.28",
 		"@lushly-dev/afd-server": "workspace:*",
 		"@testing-library/react": "^16.3.3",

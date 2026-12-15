@@ -110,6 +110,9 @@ def load_token(
     try:
         fd = os.open(expanded, flags)
     except OSError as exc:
+        # Windows denies opening a directory before fstat can classify it.
+        if isinstance(exc, PermissionError) and os.path.isdir(expanded):
+            return None, "TOKEN_UNREADABLE", "not a regular file", None
         return None, "TOKEN_UNREADABLE", f"unreadable ({type(exc).__name__})", None
     try:
         info = os.fstat(fd)

@@ -105,7 +105,15 @@ describe('exec spawn arguments', () => {
 		expect(mockSpawn).toHaveBeenCalledWith(
 			// portability-ok: Windows path fixture for spawn-escaping tests
 			'C:\\Windows\\system32\\cmd.exe',
-			['/d', '/s', '/c', '"npm ^^^"install^^^" ^^^"x^^^ ^^^&^^^ calc^^^""'],
+			[
+				'/d',
+				'/e:on',
+				'/v:off',
+				'/s',
+				'/c',
+				// portability-ok: Windows path fixture for spawn-escaping tests
+				'""C:\\Program Files\\nodejs\\npm.CMD" "install" "x & calc""',
+			],
 			// portability-ok: Windows path fixture for spawn-escaping tests
 			expect.objectContaining({ cwd: 'C:\\repo', shell: false, windowsVerbatimArguments: true })
 		);
@@ -119,7 +127,7 @@ describe('exec spawn arguments', () => {
 		expect(mockSpawn).toHaveBeenCalledWith(
 			// portability-ok: Windows path fixture for spawn-escaping tests
 			'C:\\Windows\\system32\\cmd.exe',
-			['/d', '/s', '/c', '"missing ^"--title=^%PATH^%^ ^|^ calc^""'],
+			['/d', '/e:on', '/v:off', '/s', '/c', '"missing ^"--title=%%cd:~,%PATH%%cd:~,%^ ^|^ calc^""'],
 			expect.objectContaining({ shell: false, windowsVerbatimArguments: true })
 		);
 	});
