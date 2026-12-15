@@ -580,8 +580,32 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   goes back to the front of the queue): `{running: true, stopping: true, finishing[]}`. Stops
   only this repository's lane, and refuses `LANE_LOCKED` when the lock's process cannot be
   confirmed by its start time.
-- `lane_run(steps?)` -> the loop in the foreground, for debugging the lane itself. Refuses as
-  `lane_start` does.
+- `lane_run(steps?, readmit_event?)` runs the loop in the foreground. It has the host, lock,
+  required check and toolchain prerequisites of `lane_start`. With `readmit_event` it does
+  one isolated step for that open ejection and returns `readmission`. Only the AFD lane on
+  its lane route can send the request. Deployment and ordinary restarts select no ejections.
+  Use the event id from `lane-status` during a gap between runs. Leave an active lane alone.
+  The operation never edits a branch or PR, pushes or enables auto-merge.
+
+  The documented list has one entry, lushly-dev/afd#4647 (comment 7749777929). The Linux
+  PostgreSQL 19 Test step must show only the elapsed-time assertion in
+  `state_authority::fence_retry_bounds_lock_wait_to_verify_deadline` at 3.3 seconds or
+  more, short of the four-second lock release. PG16 and PG18 must pass. The only other
+  failure must be ci-ok reporting that same Umbel run. Missing, mixed or ambiguous evidence
+  leaves the ejection open. The original review, passing validation and pushed head,
+  PR branch, main base, removal commit, off-queue state, original closing references and
+  green required checks must still agree. A move of main that requires revalidation
+  leaves the ejection in place. The normal gateway verification, review and
+  claim checks apply to `pr-merge(enqueue_only=True)`.
+
+  Read `readmission.outcome` and `detail`. A `queue-readmission` event links the source event,
+  original run, branch and attempt to the PR, pushed head, group and flake. A refusal leaves
+  the ejection in place. The lane checkpoints the attempt and a `merge-queued` entry before
+  sending once. Even a lost reply consumes that attempt. While `uncertain`, the loop reads
+  PR status before other queue work. An unchanged off-queue read cannot prove non-delivery.
+  Read `sendError` for the original send error. Wait for a matching queue or merge receipt,
+  closure, a new removal or a confirmed head change with nothing pending. Never resend.
+  A confirmed entry follows the usual queue monitoring and landing path.
 - `lane_host_probe()` -> `record {id, name, cores, memoryGb, freeDiskGb, missing[], measured,
   suggestedSlots, probedAt}`, published to `refs/factory/hosts/<id>` on origin through the
   gateway's `ref-publish` (GATEWAY_UNAVAILABLE without one; no `git push`); `id` is the

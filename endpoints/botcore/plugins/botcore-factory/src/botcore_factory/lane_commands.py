@@ -79,13 +79,18 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         """
         return await execute(lambda: success(lane_process.lane_stop(get(), force)))
 
-    async def lane_run(steps: int | None = None) -> CommandResult[Any]:
+    async def lane_run(
+        steps: int | None = None, readmit_event: str | None = None
+    ) -> CommandResult[Any]:
         """Run the lane's loop in the foreground, for debugging the lane itself.
 
         Args:
             steps: Stop after this many steps; until asked to stop when left out.
+            readmit_event: Run only one guarded lane step for this ejection event.
         """
-        return await execute(lambda: success(lane_process.run_loop(get(), steps=steps)))
+        return await execute(
+            lambda: success(lane_process.run_loop(get(), steps=steps, readmit_event=readmit_event))
+        )
 
     async def lane_host_probe() -> CommandResult[Any]:
         """Publish this machine's readiness to refs/factory/hosts on origin."""

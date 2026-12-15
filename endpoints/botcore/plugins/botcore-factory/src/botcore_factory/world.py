@@ -353,6 +353,10 @@ class Completed:
 class GitHub(Protocol):
     """Issues with labels, assignees and comments; open PRs; repository variables."""
 
+    def on_lane_route(self) -> bool:
+        """Whether the lane itself is calling the gateway."""
+        ...
+
     def repository(self) -> str:
         """The repository as ``owner/name``."""
         ...

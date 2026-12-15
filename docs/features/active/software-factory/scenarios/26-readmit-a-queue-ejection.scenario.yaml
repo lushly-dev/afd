@@ -1,0 +1,25 @@
+name: Keep an unrelated ejection out of the merge queue
+description: A lane operator can name an ejection, but cannot supply a replacement head or cause.
+job: readmit-a-queue-ejection
+tags: [slice]
+fixture:
+  file: fixtures/fresh.json
+  overrides:
+    laneHost: workstation
+    events:
+      - { id: ev-7, type: ejected, branch: fix/parser, reason: final-failed, open: true }
+steps:
+  - description: A local validation failure cannot be retried as a queue flake
+    command: lane-run
+    input: { steps: 1, readmit_event: ev-7 }
+    expect:
+      success: true
+      data:
+        readmission: { outcome: refused, sourceEvent: ev-7 }
+  - description: The ejection still needs a repair
+    command: lane-status
+    expect:
+      success: true
+      data:
+        openEvents:
+          - { id: ev-7, type: ejected, reason: final-failed }

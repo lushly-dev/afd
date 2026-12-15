@@ -29,6 +29,19 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### One queue retry for a documented failure, 2026-12-15
+
+Issue [#5298](https://github.com/lushly-dev/afd/issues/5298), merged in [#5299](https://github.com/lushly-dev/afd/pull/5299).
+Run 26's `ev-107`
+identifies the failed group and PR through the lane's ejection detail. Match the open event
+to the cell and its latest attempt in the lane records. The enqueue supplies the original
+issues and reviewed head. The passing validation and the cell's pushed head must agree.
+Require the sole [PG19 timing failure](https://github.com/lushly-dev/afd/issues/4647#issuecomment-7749777929)
+and its matching CI verdict, then recheck the PR, review, closing references and required checks.
+Only the lane may ask `pr-merge` to enqueue that exact head. Checkpoint the branch and attempt
+with a linked event before sending. Replay and restart can only reconcile that request through
+PR status. Leave a refusal ejected. FM and the foreman retain the post-deploy check of #5296.
+
 #### Push lease survives `lane-drop` and re-register with an open gateway PR, 2026-12-12
 
 Issue [#4864](https://github.com/lushly-dev/afd/issues/4864): dropping and re-registering a branch

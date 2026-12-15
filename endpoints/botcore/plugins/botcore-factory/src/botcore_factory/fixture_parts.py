@@ -68,6 +68,10 @@ class FixtureGitHub(FixtureWriters):
     def __init__(self, store: FixtureWorld) -> None:
         self.store = store
 
+    def on_lane_route(self) -> bool:
+        """Whether the lane itself is calling the gateway."""
+        return True
+
     def repository(self) -> str:
         return self.store.data.get("repository") or "example-org/example-repo"
 
