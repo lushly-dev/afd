@@ -3,6 +3,10 @@ import { cdp, server, userEvent } from "vitest/browser";
 
 const isChromium = server.browser === "chromium";
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import "./violet-file-upload.define";
 import "../theme/violet-theme.define";
 import { loadVioletBuiltInTheme } from "../theme/violet-theme-runtime";
@@ -113,6 +117,76 @@ describe("violet-file-upload", () => {
     const root = upload.shadowRoot as ShadowRoot;
     expect(references.ariaDescribedByElements).toContain(root.getElementById(upload.summaryId));
     expect(references.ariaErrorMessageElements).toEqual([root.getElementById(upload.errorId)]);
+  });
+
+  it("describes its surface and browse button by host aria-describedby targets, summary, and caption", async () => {
+    const upload = await renderUpload();
+    const getControls = (el: VioletFileUpload): HTMLElement[] => [
+      el.shadowRoot?.querySelector(".surface") as HTMLElement,
+      el.shadowRoot
+        ?.querySelector('[part~="browse-button"]')
+        ?.shadowRoot?.querySelector("button") as HTMLButtonElement,
+    ];
+    const getLeadingCaptions = (el: VioletFileUpload): Element[] => {
+      const summary = el.shadowRoot?.getElementById(el.summaryId);
+      return summary ? [summary] : [];
+    };
+
+    await assertHostDescribedByLifecycle({
+      host: upload,
+      getControls,
+      getLeadingCaptions,
+      supportingText: "Accepted formats: PDF or PNG.",
+      errorText: "Add a valid file.",
+      axMatcher: (node) =>
+        node.role?.value === "button" && node.name?.value === "Upload field map: Browse file",
+    });
+
+    // Switching appearance swaps the browse button and summary node; host targets stay linked.
+    const dropHint = document.createElement("p");
+    dropHint.id = "dropzone-host-hint";
+    dropHint.textContent = "Filled by an agent.";
+    document.body.prepend(dropHint);
+    upload.setAttribute("aria-describedby", dropHint.id);
+    upload.supportingText = "Drop PDF or PNG.";
+    upload.appearance = "dropzone";
+    await nextFrame();
+    await nextFrame();
+
+    const summary = upload.shadowRoot?.getElementById(upload.summaryId);
+    const supporting = upload.shadowRoot?.getElementById(upload.supportingId);
+    for (const control of getControls(upload)) {
+      expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([
+        dropHint,
+        summary,
+        supporting,
+      ]);
+    }
+  });
+
+  it("links supporting text added after connection to its surface and browse button", async () => {
+    await assertLateSupportingTextDescribedBy(
+      () => {
+        const upload = document.createElement("violet-file-upload") as VioletFileUpload;
+        upload.label = "Upload field map";
+        return upload;
+      },
+      {
+        getControls: (el) => [
+          el.shadowRoot?.querySelector(".surface") as HTMLElement,
+          el.shadowRoot
+            ?.querySelector('[part~="browse-button"]')
+            ?.shadowRoot?.querySelector("button") as HTMLButtonElement,
+        ],
+        getLeadingCaptions: (el) => {
+          const summary = el.shadowRoot?.getElementById(el.summaryId);
+          return summary ? [summary] : [];
+        },
+        supportingText: "Accepted formats: PDF or PNG.",
+        axMatcher: (node) =>
+          node.role?.value === "button" && node.name?.value === "Upload field map: Browse file",
+      },
+    );
   });
 
   it("rejects files that exceed the accepted file count", async () => {

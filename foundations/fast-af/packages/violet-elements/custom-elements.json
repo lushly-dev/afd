@@ -4252,6 +4252,13 @@
             },
             {
               "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.shadowRoot?.querySelector(\".trigger\") as HTMLButtonElement | null, () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
+            },
+            {
+              "kind": "field",
               "name": "#handleViewportChange",
               "privacy": "private",
               "readonly": true
@@ -5222,6 +5229,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -6262,6 +6279,13 @@
               "default": "\"\""
             },
             {
+              "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.#input, () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
+            },
+            {
               "kind": "method",
               "name": "#detail",
               "privacy": "private",
@@ -7087,6 +7111,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -25981,6 +26015,13 @@
             },
             {
               "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.inputElement, () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
+            },
+            {
+              "kind": "field",
               "name": "#handleDocumentPointerDown",
               "privacy": "private",
               "readonly": true
@@ -26684,6 +26725,16 @@
             },
             {
               "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "toggleOpen",
               "privacy": "public",
               "return": {
@@ -26983,6 +27034,13 @@
             },
             {
               "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.shadowRoot?.querySelector(\".trigger\") as HTMLButtonElement | null, () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
+            },
+            {
+              "kind": "field",
               "name": "#handleDocumentPointerDown",
               "privacy": "private",
               "readonly": true
@@ -27102,6 +27160,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "disabledChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "displayErrorText",
               "type": {
@@ -27150,6 +27218,16 @@
               "default": "\"\"",
               "attribute": "error-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "errorTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",
@@ -27255,6 +27333,16 @@
               "default": "false",
               "attribute": "invalid",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "invalidChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -27433,6 +27521,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",
@@ -30680,6 +30778,15 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#browseControl",
+              "privacy": "private",
+              "type": {
+                "text": "HTMLButtonElement | null"
+              },
+              "readonly": true
+            },
+            {
               "kind": "method",
               "name": "#canAcceptDrop",
               "privacy": "private",
@@ -30715,6 +30822,13 @@
                 "text": "File[]"
               },
               "default": "[]"
+            },
+            {
+              "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => [this.shadowRoot?.querySelector(\".surface\") as HTMLElement | null, this.#browseControl], () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
             },
             {
               "kind": "field",
@@ -30925,6 +31039,16 @@
               "default": "\"button\"",
               "attribute": "appearance",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "appearanceChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -31662,6 +31786,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -42231,6 +42365,138 @@
       "path": "src/shared/described-by.ts",
       "declarations": [
         {
+          "kind": "class",
+          "description": "Keeps one or more internal controls' descriptions aligned with the host's `aria-describedby`\ntargets followed by the control's active caption(s), re-syncing on connect, host attribute\nchanges, `focusin` (late targets), and scheduled caption updates.",
+          "name": "HostDescribedByController",
+          "members": [
+            {
+              "kind": "field",
+              "name": "#handleFocusIn",
+              "privacy": "private",
+              "type": {
+                "text": "() => void"
+              },
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#host",
+              "privacy": "private",
+              "type": {
+                "text": "FASTElement"
+              },
+              "readonly": true,
+              "default": "host"
+            },
+            {
+              "kind": "field",
+              "name": "#observer",
+              "privacy": "private",
+              "type": {
+                "text": "MutationObserver"
+              },
+              "readonly": true,
+              "default": "new MutationObserver(() => this.schedule())"
+            },
+            {
+              "kind": "field",
+              "name": "#resolveCaption",
+              "privacy": "private",
+              "type": {
+                "text": "() => Element | readonly (Element | null)[] | null"
+              },
+              "readonly": true,
+              "default": "resolveCaption"
+            },
+            {
+              "kind": "field",
+              "name": "#resolveControls",
+              "privacy": "private",
+              "type": {
+                "text": "() => HTMLElement | readonly (HTMLElement | null)[] | null"
+              },
+              "readonly": true,
+              "default": "resolveControls"
+            },
+            {
+              "kind": "field",
+              "name": "#scheduled",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
+              "kind": "method",
+              "name": "connect",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
+              "name": "disconnect",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
+              "name": "schedule",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "The caption elements render on the next update batch, so the control's description is\nre-synced once that batch has landed."
+            },
+            {
+              "kind": "method",
+              "name": "sync",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            }
+          ],
+          "cssParts": [],
+          "slots": []
+        },
+        {
+          "kind": "function",
+          "name": "resolveShadowCaptions",
+          "return": {
+            "type": {
+              "text": "Element[]"
+            }
+          },
+          "parameters": [
+            {
+              "name": "shadowRoot",
+              "type": {
+                "text": "ShadowRoot | null"
+              }
+            },
+            {
+              "name": "ids",
+              "type": {
+                "text": "string | null | undefined"
+              }
+            }
+          ],
+          "description": "Resolves a space-separated list of shadow-root caption ids to live elements in id-list order."
+        },
+        {
           "kind": "function",
           "name": "syncHostDescribedBy",
           "return": {
@@ -42254,14 +42520,30 @@
             {
               "name": "caption",
               "type": {
-                "text": "Element | null"
+                "text": "Element | readonly (Element | null)[] | null"
               }
             }
           ],
-          "description": "Describes a form control inside `host`'s shadow root by the host's `aria-describedby`\ntargets followed by the control's active `caption` (its error or supporting text).\n\nIDREFs in a host `aria-describedby` cannot cross the shadow boundary, so the ids are\nresolved in the host's root node and assigned to the control through element reflection\n(`ariaDescribedByElements`). Without element reflection only the internal caption is\nlinked, by an IDREF inside the shadow root; light-DOM targets cannot be referenced then."
+          "description": "Describes a form control inside `host`'s shadow root by the host's `aria-describedby`\ntargets followed by the control's active `caption` (its error or supporting text, or\nmultiple internal caption elements such as a file upload's status summary and caption).\n\nIDREFs in a host `aria-describedby` cannot cross the shadow boundary, so the ids are\nresolved in the host's root node and assigned to the control through element reflection\n(`ariaDescribedByElements`). Without element reflection only same-root internal captions\nare linked, by an IDREF inside the shadow root; light-DOM targets cannot be referenced then."
         }
       ],
       "exports": [
+        {
+          "kind": "js",
+          "name": "HostDescribedByController",
+          "declaration": {
+            "name": "HostDescribedByController",
+            "module": "src/shared/described-by.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "resolveShadowCaptions",
+          "declaration": {
+            "name": "resolveShadowCaptions",
+            "module": "src/shared/described-by.ts"
+          }
+        },
         {
           "kind": "js",
           "name": "syncHostDescribedBy",
@@ -50648,6 +50930,13 @@
             },
             {
               "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.inputElement, () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
+            },
+            {
+              "kind": "field",
               "name": "#internals",
               "privacy": "private",
               "type": {
@@ -51082,6 +51371,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -52745,6 +53044,13 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.shadowRoot?.querySelector('[role=\"tree\"]') as HTMLElement | null, () => resolveShadowCaptions(this.shadowRoot, this.describedBy), )"
+            },
+            {
               "kind": "method",
               "name": "#handleTypeahead",
               "privacy": "private",
@@ -52971,6 +53277,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "errorTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "errorTextId",
               "type": {
@@ -53075,6 +53391,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "invalidChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "label",
               "type": {
@@ -53113,6 +53439,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",

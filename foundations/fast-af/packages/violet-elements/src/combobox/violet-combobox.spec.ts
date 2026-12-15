@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import "../option/violet-option.define";
 import type { VioletOption } from "../option/violet-option";
 import "../option-group/violet-option-group.define";
@@ -384,19 +388,52 @@ describe("violet-combobox", () => {
       await nextFrame();
 
       const input = getInput(combobox);
-      expect(input.getAttribute("aria-describedby")).toBe(combobox.supportingId);
+      expect(Array.from(input.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        combobox.supportingId,
+      ]);
       expect(input.getAttribute("aria-invalid")).toBe("false");
 
       combobox.invalid = true;
       combobox.errorText = "Pick a known source.";
       await nextFrame();
 
-      expect(input.getAttribute("aria-describedby")).toBe(combobox.errorId);
+      expect(Array.from(input.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        combobox.errorId,
+      ]);
       expect(input.getAttribute("aria-invalid")).toBe("true");
       expect(combobox.shadowRoot?.getElementById(combobox.supportingId)).toBeNull();
       const error = combobox.shadowRoot?.getElementById(combobox.errorId);
       expect(error?.getAttribute("role")).toBe("alert");
       expect(error?.textContent?.trim()).toBe("Pick a known source.");
+    });
+
+    // #5276: a host aria-describedby was dropped; only the combobox's own caption reached the input.
+    it("describes its input by the host's aria-describedby targets and its own caption", async () => {
+      const combobox = await renderCombobox();
+      await assertHostDescribedByLifecycle({
+        host: combobox,
+        getControls: (el) => [getInput(el)],
+        supportingText: "Where the seed came from.",
+        errorText: "Pick a known source.",
+        axMatcher: (node) => node.role?.value === "combobox" && node.name?.value === "Seed source",
+      });
+    });
+
+    it("links supporting text added after connection to its input", async () => {
+      await assertLateSupportingTextDescribedBy(
+        () => {
+          const combobox = document.createElement("violet-combobox") as VioletCombobox;
+          combobox.label = "Seed source";
+          combobox.append(createOption("Local co-op", "coop"));
+          return combobox;
+        },
+        {
+          getControls: (el) => [getInput(el)],
+          supportingText: "Where the seed came from.",
+          axMatcher: (node) =>
+            node.role?.value === "combobox" && node.name?.value === "Seed source",
+        },
+      );
     });
   });
 

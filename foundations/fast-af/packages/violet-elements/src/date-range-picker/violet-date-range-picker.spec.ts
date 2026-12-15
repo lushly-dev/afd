@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import type { VioletCalendar } from "../calendar/violet-calendar";
 import "./violet-date-range-picker.define";
 import type { VioletDateRangePicker } from "./violet-date-range-picker";
@@ -189,7 +193,9 @@ describe("violet-date-range-picker", () => {
       expect(trigger.getAttribute("aria-controls")).toBe(picker.panelId);
       // The label, then the trigger's own dates: its visible text is part of its name.
       expect(trigger.getAttribute("aria-labelledby")).toBe(`${picker.labelId} ${picker.triggerId}`);
-      expect(trigger.getAttribute("aria-describedby")).toBe(picker.supportingId);
+      expect(Array.from(trigger.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        picker.supportingId,
+      ]);
       expect(trigger.getAttribute("aria-invalid")).toBe("false");
       expect(picker.shadowRoot?.getElementById(picker.labelId)?.textContent?.trim()).toBe(
         "Harvest window",
@@ -228,11 +234,44 @@ describe("violet-date-range-picker", () => {
       });
 
       expect(getTrigger(picker).getAttribute("aria-invalid")).toBe("true");
-      expect(getTrigger(picker).getAttribute("aria-describedby")).toBe(picker.errorId);
+      expect(Array.from(getTrigger(picker).ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        picker.errorId,
+      ]);
       expect(picker.shadowRoot?.getElementById(picker.supportingId)).toBeNull();
       expect(picker.shadowRoot?.getElementById(picker.errorId)?.getAttribute("role")).toBe("alert");
       expect(picker.shadowRoot?.getElementById(picker.errorId)?.textContent?.trim()).toBe(
         "Pick dates in season.",
+      );
+    });
+
+    it("describes its trigger by the host's aria-describedby targets and its own caption", async () => {
+      const picker = await renderDateRangePicker();
+      await assertHostDescribedByLifecycle({
+        host: picker,
+        getControls: (el) => [getTrigger(el)],
+        supportingText: "Choose the planned harvest period.",
+        errorText: "Pick dates in season.",
+        axMatcher: (node) =>
+          node.role?.value === "button" && Boolean(node.name?.value?.startsWith("Harvest window")),
+      });
+    });
+
+    it("links supporting text added after connection to its trigger", async () => {
+      await assertLateSupportingTextDescribedBy(
+        () => {
+          const picker = document.createElement(
+            "violet-date-range-picker",
+          ) as VioletDateRangePicker;
+          picker.label = "Harvest window";
+          return picker;
+        },
+        {
+          getControls: (el) => [getTrigger(el)],
+          supportingText: "Choose the planned harvest period.",
+          axMatcher: (node) =>
+            node.role?.value === "button" &&
+            Boolean(node.name?.value?.startsWith("Harvest window")),
+        },
       );
     });
   });

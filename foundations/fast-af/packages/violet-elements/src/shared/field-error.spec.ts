@@ -440,11 +440,13 @@ describe("field-error rule (#1678)", () => {
 
     expect(visibleError(combobox)?.textContent?.trim()).toBe("Please choose an option.");
     expect(visibleSupporting(combobox)).toBeNull();
-    expect(
-      combobox.shadowRoot
-        ?.querySelector('input[role="combobox"]')
-        ?.getAttribute("aria-describedby"),
-    ).toBe(combobox.errorId);
+    // The combobox describes its input by element reflection (#5276).
+    const comboboxInput = combobox.shadowRoot?.querySelector(
+      'input[role="combobox"]',
+    ) as HTMLInputElement;
+    expect(Array.from(comboboxInput.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+      combobox.errorId,
+    ]);
 
     expect(visibleError(radioGroup)?.textContent?.trim()).toBe("Please select an option.");
     expect(visibleSupporting(radioGroup)).toBeNull();

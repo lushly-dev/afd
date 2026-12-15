@@ -17,6 +17,7 @@ import {
   type VioletControlDensity,
   violetControlDensityStyles,
 } from "../shared/control-density";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -176,7 +177,6 @@ const template = html<VioletTimePicker>`
                 step="${(x) => x.stepValue}"
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?required="${(x) => x.required}"
-                aria-describedby="${(x) => x.describedBy || null}"
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleCommit(c.event)}"
@@ -211,6 +211,11 @@ export class VioletTimePicker extends FASTElement {
 
   readonly #internals: ElementInternals;
   #defaultValue = "";
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.inputElement,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
 
   @observable
   declare public validationMessageText: string;
@@ -278,6 +283,12 @@ export class VioletTimePicker extends FASTElement {
     this.#syncInputElement();
     this.#defaultValue = this.value;
     this.#syncFormState();
+    this.#describedBy.connect();
+  }
+
+  public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
+    super.disconnectedCallback();
   }
 
   public get form(): HTMLFormElement | null {
@@ -344,6 +355,10 @@ export class VioletTimePicker extends FASTElement {
     this.#syncFormState();
   }
 
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
   public minChanged(): void {
     this.#syncFormState();
   }
@@ -403,6 +418,8 @@ export class VioletTimePicker extends FASTElement {
   }
 
   #syncFormState(): void {
+    this.#describedBy.schedule();
+
     if (this.effectiveDisabled) {
       this.nativeValidationMessage = "";
       this.validationMessageText = "";

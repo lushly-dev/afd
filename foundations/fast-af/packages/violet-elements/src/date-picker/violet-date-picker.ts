@@ -25,6 +25,7 @@ import {
   type VioletControlDensity,
   violetControlDensityStyles,
 } from "../shared/control-density";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -241,7 +242,6 @@ const template = html<VioletDatePicker>`
                     max="${(x) => x.max}"
                     ?disabled="${(x) => x.effectiveDisabled}"
                     ?required="${(x) => x.required}"
-                    aria-describedby="${(x) => x.describedBy || null}"
                     aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                     @input="${(x, c) => x.handleInput(c.event)}"
                     @change="${(x, c) => x.handleCommit(c.event)}"
@@ -345,6 +345,12 @@ export class VioletDatePicker extends FASTElement {
     this.#pressedInside = false;
   };
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.inputElement,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
+
   @observable
   declare public open: boolean;
 
@@ -424,9 +430,11 @@ export class VioletDatePicker extends FASTElement {
     this.#defaultValue = this.value;
     this.#syncFormState();
     this.#applyOpenState(false);
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
     this.#stopDialogObserver?.();
     this.#stopDialogObserver = null;
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
@@ -498,6 +506,10 @@ export class VioletDatePicker extends FASTElement {
 
   public errorTextChanged(): void {
     this.#syncFormState();
+  }
+
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
   }
 
   public minChanged(): void {
@@ -766,6 +778,8 @@ export class VioletDatePicker extends FASTElement {
   }
 
   #syncFormState(): void {
+    this.#describedBy.schedule();
+
     if (this.effectiveDisabled) {
       this.nativeValidationMessage = "";
       this.validationMessageText = "";

@@ -13,6 +13,10 @@ const supportsSegmentedDateInput =
     return probe.type === "date";
   })();
 
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import type { VioletCalendar } from "../calendar/violet-calendar";
 import "./violet-date-picker.define";
 import type { VioletDatePicker } from "./violet-date-picker";
@@ -228,7 +232,9 @@ describe("violet-date-picker", () => {
 
     it("links supporting and error text through aria-describedby and aria-invalid", async () => {
       const picker = await renderDatePicker();
-      expect(getInput(picker).getAttribute("aria-describedby")).toBe(picker.supportingId);
+      expect(Array.from(getInput(picker).ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        picker.supportingId,
+      ]);
       expect(getInput(picker).getAttribute("aria-invalid")).toBe("false");
 
       const invalid = await renderDatePicker((element) => {
@@ -237,13 +243,41 @@ describe("violet-date-picker", () => {
       });
       const input = getInput(invalid);
       expect(input.getAttribute("aria-invalid")).toBe("true");
-      expect(input.getAttribute("aria-describedby")).toBe(invalid.errorId);
+      expect(Array.from(input.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+        invalid.errorId,
+      ]);
       expect(invalid.shadowRoot?.getElementById(invalid.supportingId)).toBeNull();
       expect(invalid.shadowRoot?.getElementById(invalid.errorId)?.getAttribute("role")).toBe(
         "alert",
       );
       expect(invalid.shadowRoot?.getElementById(invalid.errorId)?.textContent?.trim()).toBe(
         "Pick a Monday.",
+      );
+    });
+
+    it("describes its input by the host's aria-describedby targets and its own caption", async () => {
+      const picker = await renderDatePicker();
+      await assertHostDescribedByLifecycle({
+        host: picker,
+        getControls: (el) => [getInput(el)],
+        supportingText: "Choose a weekday in season.",
+        errorText: "Pick a Monday.",
+        axMatcher: (node) => node.role?.value === "Date" && node.name?.value === "Planting date",
+      });
+    });
+
+    it("links supporting text added after connection to its input", async () => {
+      await assertLateSupportingTextDescribedBy(
+        () => {
+          const picker = document.createElement("violet-date-picker") as VioletDatePicker;
+          picker.label = "Planting date";
+          return picker;
+        },
+        {
+          getControls: (el) => [getInput(el)],
+          supportingText: "Choose a weekday in season.",
+          axMatcher: (node) => node.role?.value === "Date" && node.name?.value === "Planting date",
+        },
       );
     });
 

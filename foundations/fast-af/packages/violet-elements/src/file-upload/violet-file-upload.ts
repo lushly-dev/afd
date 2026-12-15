@@ -21,6 +21,7 @@ import {
   type VioletControlDensity,
   violetControlDensityStyles,
 } from "../shared/control-density";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -415,7 +416,6 @@ const template = html<VioletFileUpload>`
             part="surface"
             role="group"
             aria-labelledby="${(x) => (x.label ? x.labelId : null)}"
-            aria-describedby="${(x) => x.describedBy || null}"
             @dragenter="${(x, c) => x.handleDragEnter(c.event as DragEvent)}"
             @dragover="${(x, c) => x.handleDragOver(c.event as DragEvent)}"
             @dragleave="${(x, c) => x.handleDragLeave(c.event as DragEvent)}"
@@ -431,7 +431,6 @@ const template = html<VioletFileUpload>`
                             part="browse-button"
                             appearance="secondary"
                             :ariaLabel="${(x) => x.triggerAriaLabel}"
-                            :ariaDescribedby="${(x) => x.describedBy}"
                             :ariaErrormessage="${(x) => x.errorMessageId}"
                             ?disabled="${(x) => x.effectiveDisabled}"
                             @click="${(x, c) => x.handleBrowseButtonClick(c.event)}"
@@ -464,7 +463,6 @@ const template = html<VioletFileUpload>`
                                 part="browse-button"
                                 appearance="secondary"
                                 :ariaLabel="${(x) => x.triggerAriaLabel}"
-                                :ariaDescribedby="${(x) => x.describedBy}"
                                 :ariaErrormessage="${(x) => x.errorMessageId}"
                                 ?disabled="${(x) => x.effectiveDisabled}"
                                 @click="${(x, c) => x.handleBrowseButtonClick(c.event)}"
@@ -557,6 +555,11 @@ export class VioletFileUpload extends FASTElement {
   #dragDepth: number;
   #lastNativeSelectionKey: string;
   #invalidFromRejection: boolean;
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => [this.shadowRoot?.querySelector(".surface") as HTMLElement | null, this.#browseControl],
+    () => resolveShadowCaptions(this.shadowRoot, this.describedBy),
+  );
 
   declare public label: string;
   declare public supportingText: string;
@@ -636,6 +639,12 @@ export class VioletFileUpload extends FASTElement {
     this.#syncFormState();
     // The browse button renders after this, so anchor validation to it once it has.
     Updates.enqueue(() => this.#syncFormState());
+    this.#describedBy.connect();
+  }
+
+  public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
+    super.disconnectedCallback();
   }
 
   public filesChanged(): void {
@@ -663,6 +672,14 @@ export class VioletFileUpload extends FASTElement {
 
   public errorTextChanged(): void {
     this.#syncFormState();
+  }
+
+  public supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
+  public appearanceChanged(): void {
+    this.#describedBy.schedule();
   }
 
   public customValidationMessageChanged(): void {
@@ -1148,6 +1165,8 @@ export class VioletFileUpload extends FASTElement {
       return;
     }
 
+    this.#describedBy.schedule();
+
     if (this.effectiveDisabled) {
       this.#internals.ariaInvalid = "false";
       this.#internals.setValidity({});
@@ -1211,6 +1230,14 @@ export class VioletFileUpload extends FASTElement {
 
     const types = event.dataTransfer?.types;
     return types ? Array.from(types).includes("Files") : true;
+  }
+
+  get #browseControl(): HTMLButtonElement | null {
+    return (
+      (this.shadowRoot
+        ?.querySelector('[part~="browse-button"]')
+        ?.shadowRoot?.querySelector("button") as HTMLButtonElement | null | undefined) ?? null
+    );
   }
 
   #clearNativeInputValue(): void {

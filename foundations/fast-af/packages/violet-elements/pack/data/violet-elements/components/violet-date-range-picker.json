@@ -6,7 +6,13 @@
 			"violations": 0
 		},
 		"role": [],
-		"statements": []
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "date-range-picker.describedby",
+				"text": "An aria-describedby on the host is resolved against ids in the host's own root and applied to the trigger ahead of the active error message or supporting text, in browsers with ARIA element reflection."
+			}
+		]
 	},
 	"api": {
 		"attributes": [
@@ -236,9 +242,6 @@
 	"gaps": [
 		{
 			"kind": "usage"
-		},
-		{
-			"kind": "a11y-statement"
 		},
 		{
 			"kind": "role"

@@ -5,13 +5,13 @@ This is the backlog of guidance and evidence the pack does not have yet. `pnpm t
 fails when it is not the report the records give.
 
 - **Components:** 83, 74 with a guide.
-- **Statements:** 301 in component guides, 2 verified by a claim's check.
+- **Statements:** 308 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
 | No summary | 9 |
 | No usage statement | 22 |
-| No accessibility statement | 26 |
+| No accessibility statement | 25 |
 | No role, observed or authored | 50 |
 | No example that mounts again on its own | 4 |
 | An attribute no case showed set | 27 |
@@ -27,7 +27,7 @@ fails when it is not the report the records give.
 | `violet-approval-card` | role | - | - |
 | `violet-badge` | role | - | - |
 | `violet-breadcrumb` | role | - | - |
-| `violet-button` | role | `aria-keyshortcuts`, `aria-labelledby`, `aria-pressed` | - |
+| `violet-button` | role | `aria-describedby`, `aria-keyshortcuts`, `aria-labelledby`, `aria-pressed` | - |
 | `violet-calendar` | usage, a11y-statement, role | - | - |
 | `violet-card` | role | - | - |
 | `violet-carousel` | a11y-statement, role | - | - |
@@ -47,7 +47,7 @@ fails when it is not the report the records give.
 | `violet-data-grid-reference-picker` | usage, a11y-statement | - | - |
 | `violet-data-grid` | usage, a11y-statement, role | `selection-label`, `sort-mode` | - |
 | `violet-date-picker` | - | `open` | - |
-| `violet-date-range-picker` | usage, a11y-statement, role | `open` | - |
+| `violet-date-range-picker` | usage, role | `open` | - |
 | `violet-dialog` | - | `no-backdrop`, `padding` | - |
 | `violet-empty-state` | role | - | - |
 | `violet-error-notice` | role | - | - |
