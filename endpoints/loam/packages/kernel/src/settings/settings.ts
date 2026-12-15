@@ -21,6 +21,15 @@ import type { LimitKeyV1 } from '../limits.js';
 import type { PaletteIndex, PaletteItem, SettingRows } from '../palette-index.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ProjectV1 } from '../scope/records.js';
+import {
+	boundedText,
+	bytesOf,
+	outputBudget,
+	settingRead,
+	strictJson,
+	textJson,
+	undoableSettingWrite,
+} from './command-shapes.js';
 import { enforcedLimits, LIMIT_KEY_ORDER, LIMITS_SECTION_ID } from './limit-commands.js';
 import { createOverridesReader } from './setting-overrides.js';
 import {
@@ -109,15 +118,12 @@ export const APPEARANCE_LAST_ID = 'loam.appearance.last';
 export const SETTING_OUTPUT_BUDGETS: Readonly<
 	Record<string, { defaultBytes: number; maxBytes: number }>
 > = Object.freeze({
-	'setting-schema-get': { defaultBytes: 16_384, maxBytes: 16_384 },
-	'setting-list': { defaultBytes: 65_536, maxBytes: 65_536 },
-	'setting-get': { defaultBytes: 16_384, maxBytes: 16_384 },
-	'setting-set': { defaultBytes: 32_768, maxBytes: 32_768 },
-	'setting-reset': { defaultBytes: 16_384, maxBytes: 16_384 },
+	'setting-schema-get': outputBudget(16_384),
+	'setting-list': outputBudget(65_536),
+	'setting-get': outputBudget(16_384),
+	'setting-set': outputBudget(32_768),
+	'setting-reset': outputBudget(16_384),
 });
-
-/** The UTF-8 bytes of a value's JSON, as an output budget counts them. */
-const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
 /** Per-store serialization queue so multiple kernels sharing a store never interleave read-modify-write on `loam.settings`. */
 const storeQueues = new WeakMap<object, Promise<unknown>>();
@@ -731,8 +737,8 @@ export function createSettings(deps: SettingsDeps): Settings {
 
 	const LEVEL = z.enum(LEVELS);
 	const LEVEL_JSON: JsonSchema = { type: 'string', enum: [...LEVELS] };
-	const NAME = z.string().check(z.minLength(1), z.maxLength(128));
-	const NAME_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 128 };
+	const NAME = boundedText(z, 128);
+	const NAME_JSON: JsonSchema = textJson(128);
 
 	const schemaInput = z.strictObject({
 		section: z.optional(NAME),
@@ -758,15 +764,9 @@ export function createSettings(deps: SettingsDeps): Settings {
 		title: 'Settings schemas',
 		description:
 			'List the settings sections and their keys: levels, types and defaults. Name a section, and a key, to read one; outline lists each section and its keys by title, with no schema',
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: schemaInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { section: NAME_JSON, key: NAME_JSON, outline: { type: 'boolean' } },
-			additionalProperties: false,
-		},
+		jsonSchema: strictJson({ section: NAME_JSON, key: NAME_JSON, outline: { type: 'boolean' } }),
 		async handler(input, context) {
 			if (input.outline === true && input.key !== undefined) {
 				return fail(
@@ -882,15 +882,9 @@ export function createSettings(deps: SettingsDeps): Settings {
 		title: 'List settings',
 		description:
 			"List the settings' values as they resolve for you here, with where each comes from and whether you may change it",
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { section: NAME_JSON, level: LEVEL_JSON },
-			additionalProperties: false,
-		},
+		jsonSchema: strictJson({ section: NAME_JSON, level: LEVEL_JSON }),
 		async handler(input, context) {
 			let listed: KnownSectionV1[];
 			if (input.section !== undefined) {
@@ -947,16 +941,9 @@ export function createSettings(deps: SettingsDeps): Settings {
 		name: 'setting-get',
 		title: 'Read a setting',
 		description: "Read one setting's value as it resolves for you here, and where it comes from",
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: getInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { section: NAME_JSON, key: NAME_JSON },
-			required: ['section', 'key'],
-			additionalProperties: false,
-		},
+		jsonSchema: strictJson({ section: NAME_JSON, key: NAME_JSON }, ['section', 'key']),
 		async handler(input, context) {
 			const found = lookup(context, input.section, input.key);
 			if ('success' in found) return found;
@@ -994,14 +981,10 @@ export function createSettings(deps: SettingsDeps): Settings {
 		title: 'Change a setting',
 		description:
 			'Set a setting at a level: your own (person), a project, or the workspace. Name the level; pass expected, the value you read, to write only if it has not changed',
-		category: 'setting',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...undoableSettingWrite,
 		input: setInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: strictJson(
+			{
 				section: NAME_JSON,
 				key: NAME_JSON,
 				value: {},
@@ -1009,9 +992,8 @@ export function createSettings(deps: SettingsDeps): Settings {
 				expected: {},
 				migrated: { type: 'boolean' },
 			},
-			required: ['section', 'key', 'value', 'level'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+			['section', 'key', 'value', 'level']
+		) as unknown as JsonSchema,
 		handler: (input, context) => serial(() => setHandler(input, context)),
 	});
 
@@ -1129,17 +1111,12 @@ export function createSettings(deps: SettingsDeps): Settings {
 		title: 'Reset a setting',
 		description:
 			"Clear a setting's value at a level, so it reads the next level's, or its default. Name the level",
-		category: 'setting',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...undoableSettingWrite,
 		input: resetInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { section: NAME_JSON, key: NAME_JSON, level: LEVEL_JSON, expected: {} },
-			required: ['section', 'key', 'level'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+		jsonSchema: strictJson(
+			{ section: NAME_JSON, key: NAME_JSON, level: LEVEL_JSON, expected: {} },
+			['section', 'key', 'level']
+		) as unknown as JsonSchema,
 		handler: (input, context) =>
 			serial(async () => {
 				const found = lookup(context, input.section, input.key);

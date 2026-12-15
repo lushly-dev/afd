@@ -11,6 +11,7 @@ import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
+import { boundedText, strictJson, textJson } from './command-shapes.js';
 import type { ConfirmationDeps } from './confirmation-deps.js';
 import { type StoredConfirmation, stateNow } from './confirmation-parts.js';
 
@@ -155,27 +156,23 @@ export function createConfirmationGroupCommand(host: ConfirmationGroupHost): Zod
 	const activeGroups = new Set<string>();
 
 	const groupInput = z.strictObject({
-		group: z.string().check(z.minLength(1), z.maxLength(128)),
-		confirmations: z
-			.array(z.string().check(z.minLength(1), z.maxLength(64)))
-			.check(z.minLength(1), z.maxLength(20)),
+		group: boundedText(z, 128),
+		confirmations: z.array(boundedText(z, 64)).check(z.minLength(1), z.maxLength(20)),
 		answer: z.enum(['confirm', 'decline']),
 	});
-	const groupJson: JsonSchema = {
-		type: 'object',
-		properties: {
-			group: { type: 'string', minLength: 1, maxLength: 128 },
+	const groupJson: JsonSchema = strictJson(
+		{
+			group: textJson(128),
 			confirmations: {
 				type: 'array',
-				items: { type: 'string', minLength: 1, maxLength: 64 },
+				items: textJson(64),
 				minItems: 1,
 				maxItems: 20,
 			},
 			answer: { type: 'string', enum: ['confirm', 'decline'] },
 		},
-		required: ['group', 'confirmations', 'answer'],
-		additionalProperties: false,
-	};
+		['group', 'confirmations', 'answer']
+	);
 
 	return kit.define<typeof groupInput, ConfirmationGroupResultV1>({
 		name: 'confirmation-group-act',

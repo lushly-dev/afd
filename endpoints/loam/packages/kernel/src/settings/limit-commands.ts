@@ -15,6 +15,14 @@ import type { KernelLimits, LimitKeyV1, LimitValuesV1 } from '../limits.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
+import {
+	boundedText,
+	outputBudget,
+	settingRead,
+	settingWrite,
+	strictJson,
+	textJson,
+} from './command-shapes.js';
 import { isHumanGesture } from './setting-rules.js';
 
 /** The section's full id, and where its settings live (3.5). */
@@ -137,7 +145,7 @@ const INSTANCE = /^[a-z][a-z0-9]{0,31}$/;
 export const RUN_USAGE_LIMIT = 2_000;
 
 /** `limit-usage-get`'s output budget, in UTF-8 bytes (D115): a deployment's instances are few. */
-export const LIMIT_OUTPUT_BUDGET = { defaultBytes: 65_536, maxBytes: 65_536 } as const;
+export const LIMIT_OUTPUT_BUDGET = outputBudget(65_536);
 
 export function createLimitCommands(deps: LimitDeps): LimitCommands {
 	const { kit, scope } = deps;
@@ -158,7 +166,7 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 		].sort();
 
 	const usageInput = z.strictObject({
-		instance: z.optional(z.string().check(z.minLength(1), z.maxLength(32))),
+		instance: z.optional(boundedText(z, 32)),
 	});
 
 	type Usage = {
@@ -175,15 +183,9 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 		title: 'Show what each app uses of the limits',
 		description:
 			"Each app's stored bytes against loam.limits.storeBytes, and how often each limit refused it in the last hour. Owners only",
-		category: 'setting',
-		mutation: false,
-		executionTime: 'instant',
+		...settingRead,
 		input: usageInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { instance: { type: 'string', minLength: 1, maxLength: 32 } },
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+		jsonSchema: strictJson({ instance: textJson(32) }) as unknown as JsonSchema,
 		async handler(input, context: CommandContext): Promise<CommandResult<Usage>> {
 			if ((context as KernelFieldContext).caller !== undefined)
 				return fail(
@@ -255,7 +257,7 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 	const USAGE = z
 		.array(
 			z.strictObject({
-				instance: z.string().check(z.minLength(1), z.maxLength(32)),
+				instance: boundedText(z, 32),
 				used: z.int().check(z.minimum(0)),
 			})
 		)
@@ -264,30 +266,24 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 	const settle = kit.define<typeof settleInput, { settled: number }>({
 		name: 'store-usage-settle',
 		description: "Boot's own: count each app's stored bytes afresh, for loam.limits.storeBytes",
-		category: 'setting',
-		mutation: true,
-		executionTime: 'instant',
+		...settingWrite,
 		input: settleInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: strictJson(
+			{
 				usage: {
 					type: 'array',
 					maxItems: 1_000,
-					items: {
-						type: 'object',
-						properties: {
-							instance: { type: 'string', minLength: 1, maxLength: 32 },
+					items: strictJson(
+						{
+							instance: textJson(32),
 							used: { type: 'integer', minimum: 0 },
 						},
-						required: ['instance', 'used'],
-						additionalProperties: false,
-					},
+						['instance', 'used']
+					),
 				},
 			},
-			required: ['usage'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+			['usage']
+		) as unknown as JsonSchema,
 		async handler(input, context) {
 			// From the journaled counts, so a replay writes the same rows whatever its store holds.
 			await deps.apps().storeQuota?.settle(workspace(), input.usage, kit.callNow(context));
@@ -296,25 +292,21 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 	});
 
 	const noticeInput = z.strictObject({
-		instance: z.string().check(z.minLength(1), z.maxLength(32)),
+		instance: boundedText(z, 32),
 		limit: z.enum([...LIMIT_KEY_ORDER] as [LimitKeyV1, ...LimitKeyV1[]]),
 	});
 	const notice = kit.define<typeof noticeInput, { noticed: number }>({
 		name: 'limit-notice-push',
 		description: "Boot's own: tell the owners of an app's first refusal by a limit in an hour",
-		category: 'setting',
-		mutation: true,
-		executionTime: 'instant',
+		...settingWrite,
 		input: noticeInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				instance: { type: 'string', minLength: 1, maxLength: 32 },
+		jsonSchema: strictJson(
+			{
+				instance: textJson(32),
 				limit: { type: 'string', enum: [...LIMIT_KEY_ORDER] },
 			},
-			required: ['instance', 'limit'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+			['instance', 'limit']
+		) as unknown as JsonSchema,
 		async handler(input, context) {
 			return kit.success({ noticed: (await deps.notice?.(context, input)) ?? 0 });
 		},

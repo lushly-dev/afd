@@ -15,6 +15,7 @@ import type {
 } from '@lushly-dev/loam-sdk';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
+import { boundedText, strictJson, textJson } from './command-shapes.js';
 import type { ConfirmationDeps } from './confirmation-deps.js';
 import {
 	type AskedPreviewV1,
@@ -67,14 +68,9 @@ export function createConfirmationReadCommands(
 	const { kit } = deps;
 	const { z } = kit;
 	const oneInput = z.strictObject({
-		notification: z.string().check(z.minLength(1), z.maxLength(64)),
+		notification: boundedText(z, 64),
 	});
-	const oneJson: JsonSchema = {
-		type: 'object',
-		properties: { notification: { type: 'string', minLength: 1, maxLength: 64 } },
-		required: ['notification'],
-		additionalProperties: false,
-	};
+	const oneJson: JsonSchema = strictJson({ notification: textJson(64) }, ['notification']);
 
 	/** The caller's own confirmation (7.2): only the caller that raised it reads or withdraws it, its person's. */
 	async function own(
@@ -175,7 +171,7 @@ export function createConfirmationReadCommands(
 	});
 
 	const noInput = z.strictObject({});
-	const noJson: JsonSchema = { type: 'object', properties: {}, additionalProperties: false };
+	const noJson: JsonSchema = strictJson({});
 
 	/**
 	 * The caller's own outstanding confirmations (#4358, the owner's decision of 2026-12-06): by the same ownership rule
