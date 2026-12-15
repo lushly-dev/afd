@@ -519,7 +519,10 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   opts into serving a SEP-2127 MCP Server Card (`spec/server-card.md`) at `<mcp-path>/server-card`
   (`GET`, `HEAD`, `OPTIONS` with `application/mcp-server-card+json`, CORS headers, SHA-256 `ETag`
   and `304`, behind `Host` validation and the body cap; off by default; call
-  `McpHttpService::with_nested_mount` when mounted behind a prefix-stripping router). `with_instances(ServerInstances::Single | Multiple)`
+  `McpHttpService::with_nested_mount` when mounted behind a prefix-stripping router; sibling
+  public discovery routes can reuse `PublicDocument`, `reject_disallowed_host`,
+  `reject_disallowed_host_strict`, `reject_oversized_body`, `compute_etag`, `etag_matches_bytes`,
+  `apply_public_cors_headers`, and `plain_text_error` from `afd::server`). `with_instances(ServerInstances::Single | Multiple)`
   makes per-process confirmation keys (`with_confirmations_key` / `with_confirmation_key`) and
   in-memory approval nonce stores (`ApprovalMiddlewareOptions::with_nonce_store`, seen directly or
   inside `compose_middleware`) explicit: `Multiple` fails `validate()` (and every serve helper)

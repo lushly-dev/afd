@@ -8,34 +8,18 @@
 //!   with the same CORS, caching, `Host` validation, and body limits as the Server Card.
 
 #[cfg(feature = "auth")]
-use std::fmt::Write as _;
-#[cfg(feature = "auth")]
-use std::net::Ipv6Addr;
-
-#[cfg(feature = "auth")]
 use afd::server::{
-    SERVER_CARD_CACHE_CONTROL, SERVER_CARD_MEDIA_TYPE, ServerCard, ServerCardRepository,
+    PublicDocument, SERVER_CARD_MEDIA_TYPE, ServerCard, ServerCardRepository,
+    reject_disallowed_host_strict, reject_oversized_body,
 };
 #[cfg(feature = "auth")]
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 #[cfg(feature = "auth")]
 use axum::extract::Request;
 #[cfg(feature = "auth")]
-use axum::http::header::{
-    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ACCESS_CONTROL_EXPOSE_HEADERS, ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST,
-    IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
-};
-#[cfg(feature = "auth")]
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version};
-#[cfg(feature = "auth")]
 use axum::response::Response;
 #[cfg(feature = "auth")]
-use http_body_util::{BodyExt as _, LengthLimitError, Limited};
-#[cfg(feature = "auth")]
 use serde_json::json;
-#[cfg(feature = "auth")]
-use sha2::{Digest, Sha256};
 
 #[cfg(feature = "auth")]
 use crate::host::HostError;
@@ -75,13 +59,6 @@ pub(crate) const AI_CATALOG_SPEC_VERSION: &str = "0.9";
 #[cfg(feature = "auth")]
 pub(crate) const AI_CATALOG_IDENTIFIER: &str = "urn:air:lushly-dev:umbel:mcp";
 
-#[cfg(feature = "auth")]
-const CORS_ALLOW_METHODS: &str = "GET, HEAD, OPTIONS";
-#[cfg(feature = "auth")]
-const CORS_ALLOW_HEADERS: &str = "Content-Type, If-None-Match";
-#[cfg(feature = "auth")]
-const CORS_EXPOSE_HEADERS: &str = "ETag";
-
 /// Build Umbel's AFD [`ServerCard`] for `public_url` (`http.public_url`).
 ///
 /// Leaves `version` and `supportedProtocolVersions` unset so AFD's `McpServer::with_server_card`
@@ -112,10 +89,7 @@ pub(crate) fn build_server_card(public_url: &str) -> Result<ServerCard, HostErro
 #[cfg(feature = "auth")]
 #[derive(Clone)]
 pub(crate) struct AiCatalog {
-    bytes: Bytes,
-    etag: String,
-    etag_header: HeaderValue,
-    content_length: HeaderValue,
+    document: PublicDocument,
     allowed_hosts: Vec<String>,
     max_body_bytes: usize,
 }
@@ -149,412 +123,46 @@ impl AiCatalog {
             ))
         })?;
         rendered.push('\n');
-        let bytes = Bytes::from(rendered);
-        let etag = compute_etag(&bytes);
-        let etag_header = HeaderValue::from_str(&etag).map_err(|err| {
+        let document = PublicDocument::new(rendered, AI_CATALOG_MEDIA_TYPE).map_err(|err| {
             HostError::from(WorkspaceError::config_invalid(
                 "discovery.catalog",
-                format!("cannot encode AI Catalog ETag header: {err}"),
-            ))
-        })?;
-        let content_length = HeaderValue::from_str(&bytes.len().to_string()).map_err(|err| {
-            HostError::from(WorkspaceError::config_invalid(
-                "discovery.catalog",
-                format!("cannot encode AI Catalog Content-Length header: {err}"),
+                format!("cannot prepare AI Catalog document: {err}"),
             ))
         })?;
         Ok(Self {
-            bytes,
-            etag,
-            etag_header,
-            content_length,
+            document,
             allowed_hosts,
             max_body_bytes,
         })
     }
 
-    /// Serve `GET`, `HEAD`, or `OPTIONS` for `/.well-known/ai-catalog.json`, enforcing `Host`
-    /// validation and the request body size cap with the same headers and caching as the Server
-    /// Card.
+    /// Serve `GET`, `HEAD`, or `OPTIONS` for `/.well-known/ai-catalog.json`, enforcing strict
+    /// `Host` validation (failing closed on an empty `allowed_hosts` list in Umbel OAuth mode)
+    /// and the request body size cap with the same headers and caching as the Server Card.
     pub(crate) async fn handle(&self, request: Request) -> Response {
         let (parts, body) = request.into_parts();
-        if let Some(err) = reject_disallowed_host(
+        if let Some(err) = reject_disallowed_host_strict(
             parts.version,
             &parts.uri,
             &parts.headers,
             &self.allowed_hosts,
         ) {
-            return err;
+            return err.map(Body::new);
         }
-        // Drain the request body up to the configured cap using typed `LengthLimitError`
-        // (matching AFD's `reject_oversized_body` and layer 2).
-        for value in parts.headers.get_all(CONTENT_LENGTH) {
-            if let Ok(text) = value.to_str()
-                && let Ok(len) = text.trim().parse::<u64>()
-                && len > self.max_body_bytes as u64
-            {
-                return plain_error(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large\n");
-            }
+        if let Some(err) = reject_oversized_body(&parts.headers, body, self.max_body_bytes).await {
+            return err.map(Body::new);
         }
-        if let Err(err) = Limited::new(body, self.max_body_bytes).collect().await {
-            if err.is::<LengthLimitError>() {
-                return plain_error(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large\n");
-            }
-            return plain_error(
-                StatusCode::BAD_REQUEST,
-                "Bad Request: unreadable request body\n",
-            );
-        }
-        self.respond(&parts.method, &parts.headers)
+        self.document
+            .respond(&parts.method, &parts.headers)
+            .map(Body::new)
     }
-
-    fn respond(&self, method: &Method, headers: &HeaderMap) -> Response {
-        if method == Method::OPTIONS {
-            let mut response = Response::new(Body::empty());
-            *response.status_mut() = StatusCode::NO_CONTENT;
-            apply_cors_headers(response.headers_mut());
-            response.headers_mut().insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
-            );
-            response
-                .headers_mut()
-                .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            return response;
-        }
-
-        if method != Method::GET && method != Method::HEAD {
-            let mut response = Response::new(Body::from("Method Not Allowed\n"));
-            *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
-            let hdrs = response.headers_mut();
-            hdrs.insert(ALLOW, HeaderValue::from_static(CORS_ALLOW_METHODS));
-            hdrs.insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            hdrs.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            return response;
-        }
-
-        let matched = headers
-            .get_all(IF_NONE_MATCH)
-            .iter()
-            .any(|v| etag_matches_bytes(v.as_bytes(), &self.etag));
-
-        if matched {
-            let mut response = Response::new(Body::empty());
-            *response.status_mut() = StatusCode::NOT_MODIFIED;
-            let hdrs = response.headers_mut();
-            hdrs.insert(ETAG, self.etag_header.clone());
-            hdrs.insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
-            );
-            hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            apply_cors_headers(hdrs);
-            return response;
-        }
-
-        let body = if method == Method::HEAD {
-            Body::empty()
-        } else {
-            Body::from(self.bytes.clone())
-        };
-        let mut response = Response::new(body);
-        *response.status_mut() = StatusCode::OK;
-        let hdrs = response.headers_mut();
-        hdrs.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static(AI_CATALOG_MEDIA_TYPE),
-        );
-        hdrs.insert(CONTENT_LENGTH, self.content_length.clone());
-        hdrs.insert(ETAG, self.etag_header.clone());
-        hdrs.insert(
-            CACHE_CONTROL,
-            HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
-        );
-        hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        apply_cors_headers(hdrs);
-        response
-    }
-}
-
-#[cfg(feature = "auth")]
-fn apply_cors_headers(headers: &mut HeaderMap) {
-    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
-    headers.insert(
-        ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static(CORS_ALLOW_METHODS),
-    );
-    headers.insert(
-        ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static(CORS_ALLOW_HEADERS),
-    );
-    headers.insert(
-        ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static(CORS_EXPOSE_HEADERS),
-    );
-}
-
-#[cfg(feature = "auth")]
-fn compute_etag(body: &[u8]) -> String {
-    let digest = Sha256::digest(body);
-    let mut out = String::with_capacity(34);
-    out.push('"');
-    for byte in &digest[..16] {
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out.push('"');
-    out
-}
-
-/// Enforce `Host` / `:authority` validation matching AFD's Server Card rules (RFC 9112 §§3.2–3.2.2;
-/// RFC 9113 §8.3.1). Error responses carry no CORS headers.
-#[cfg(feature = "auth")]
-fn reject_disallowed_host(
-    version: Version,
-    uri: &Uri,
-    headers: &HeaderMap,
-    allowed_hosts: &[String],
-) -> Option<Response> {
-    let (host, port) = match parse_request_host(version, uri, headers) {
-        Ok(parsed) => parsed,
-        Err((status, body)) => return Some(plain_error(status, body)),
-    };
-    if allowed_hosts.is_empty() {
-        return Some(plain_error(
-            StatusCode::FORBIDDEN,
-            "Forbidden: Host header is not allowed\n",
-        ));
-    }
-    let allowed = allowed_hosts.iter().any(|entry| {
-        let Some((allowed_host, allowed_port)) = parse_allowed_host_entry(entry) else {
-            return false;
-        };
-        allowed_host == host
-            && match allowed_port {
-                Some(expected) => port == Some(expected),
-                None => true,
-            }
-    });
-    if allowed {
-        None
-    } else {
-        Some(plain_error(
-            StatusCode::FORBIDDEN,
-            "Forbidden: Host header is not allowed\n",
-        ))
-    }
-}
-
-#[cfg(feature = "auth")]
-fn parse_request_host(
-    version: Version,
-    uri: &Uri,
-    headers: &HeaderMap,
-) -> Result<(String, Option<u16>), (StatusCode, &'static str)> {
-    let mut host_headers = headers.get_all(HOST).iter();
-    let host_header = if let Some(first) = host_headers.next() {
-        if host_headers.next().is_some() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Bad Request: multiple Host headers\n",
-            ));
-        }
-        let host_str = first.to_str().map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "Bad Request: Invalid Host header encoding\n",
-            )
-        })?;
-        Some(parse_host_and_port(host_str)?)
-    } else {
-        None
-    };
-
-    let uri_authority = match uri.authority() {
-        Some(authority) => Some(parse_host_and_port(authority.as_str())?),
-        None => None,
-    };
-
-    if version == Version::HTTP_11 && host_header.is_none() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Bad Request: missing Host header\n",
-        ));
-    }
-
-    match (host_header, uri_authority) {
-        (Some(hdr), Some(auth)) => {
-            if hdr != auth {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "Bad Request: Host header does not match target authority\n",
-                ));
-            }
-            Ok(auth)
-        }
-        (Some(hdr), None) => Ok(hdr),
-        (None, Some(auth)) => Ok(auth),
-        (None, None) => Err((
-            StatusCode::BAD_REQUEST,
-            "Bad Request: missing Host header\n",
-        )),
-    }
-}
-
-#[cfg(feature = "auth")]
-fn parse_host_and_port(raw: &str) -> Result<(String, Option<u16>), (StatusCode, &'static str)> {
-    let invalid = (
-        StatusCode::BAD_REQUEST,
-        "Bad Request: Invalid Host header\n",
-    );
-    if raw.is_empty()
-        || !raw.bytes().all(|b| b.is_ascii_graphic())
-        || raw.contains(['@', '/', '?', '#'])
-    {
-        return Err(invalid);
-    }
-    let authority = axum::http::uri::Authority::try_from(raw).map_err(|_| invalid)?;
-    if authority.as_str().contains('@') {
-        return Err(invalid);
-    }
-    if raw.starts_with('[') {
-        let close = raw.find(']').ok_or(invalid)?;
-        let inner = &raw[1..close];
-        let ipv6 = inner.parse::<Ipv6Addr>().map_err(|_| invalid)?;
-        let after = &raw[close + 1..];
-        let port = match after {
-            "" => None,
-            _ => {
-                let port_str = after.strip_prefix(':').ok_or(invalid)?;
-                Some(parse_strict_port(port_str).ok_or(invalid)?)
-            }
-        };
-        return Ok((ipv6.to_string(), port));
-    }
-    if raw.contains(']') {
-        return Err(invalid);
-    }
-    match raw.split_once(':') {
-        Some((host, port_str)) => {
-            if host.is_empty() || port_str.contains(':') {
-                return Err(invalid);
-            }
-            let port = parse_strict_port(port_str).ok_or(invalid)?;
-            Ok((host.to_ascii_lowercase(), Some(port)))
-        }
-        None => Ok((raw.to_ascii_lowercase(), None)),
-    }
-}
-
-#[cfg(feature = "auth")]
-fn parse_strict_port(port_str: &str) -> Option<u16> {
-    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    port_str.parse::<u16>().ok()
-}
-
-#[cfg(feature = "auth")]
-fn parse_allowed_host_entry(entry: &str) -> Option<(String, Option<u16>)> {
-    let entry = entry.trim();
-    if entry.is_empty() {
-        return None;
-    }
-    if let Ok(ipv6) = entry.parse::<Ipv6Addr>() {
-        return Some((ipv6.to_string(), None));
-    }
-    parse_host_and_port(entry).ok()
-}
-
-#[cfg(feature = "auth")]
-fn plain_error(status: StatusCode, body: &'static str) -> Response {
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
-    let hdrs = response.headers_mut();
-    hdrs.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    hdrs.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    response
-}
-
-/// Raw-byte RFC 9110 §13.1.2 weak comparison of `If-None-Match` against `etag` (matching AFD's
-/// `card::etag_matches_bytes`), preserving valid matches even when another entity-tag in the same
-/// header carries non-ASCII `obs-text` bytes (`0x80..=0xFF`).
-#[cfg(feature = "auth")]
-fn etag_matches_bytes(if_none_match: &[u8], etag: &str) -> bool {
-    let trimmed = trim_http_ows(if_none_match);
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed == b"*" {
-        return true;
-    }
-    let target = strip_weak_prefix_bytes(etag.as_bytes());
-    if !is_quoted_etag_bytes(target) {
-        return false;
-    }
-    split_comma_outside_quotes_bytes(trimmed).any(|candidate| {
-        let candidate = trim_http_ows(candidate);
-        let bare = strip_weak_prefix_bytes(candidate);
-        is_quoted_etag_bytes(bare) && bare == target
-    })
-}
-
-#[cfg(feature = "auth")]
-fn trim_http_ows(mut bytes: &[u8]) -> &[u8] {
-    while let Some((&first, rest)) = bytes.split_first() {
-        if first.is_ascii_whitespace() {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    while let Some((&last, rest)) = bytes.split_last() {
-        if last.is_ascii_whitespace() {
-            bytes = rest;
-        } else {
-            break;
-        }
-    }
-    bytes
-}
-
-#[cfg(feature = "auth")]
-fn strip_weak_prefix_bytes(tag: &[u8]) -> &[u8] {
-    tag.strip_prefix(b"W/").unwrap_or(tag)
-}
-
-#[cfg(feature = "auth")]
-fn is_quoted_etag_bytes(tag: &[u8]) -> bool {
-    tag.len() >= 2
-        && tag[0] == b'"'
-        && tag[tag.len() - 1] == b'"'
-        && !tag[1..tag.len() - 1].contains(&b'"')
-}
-
-#[cfg(feature = "auth")]
-fn split_comma_outside_quotes_bytes(input: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut in_quotes = false;
-    input.split(move |&byte| {
-        if byte == b'"' {
-            in_quotes = !in_quotes;
-            false
-        } else {
-            byte == b',' && !in_quotes
-        }
-    })
 }
 
 #[cfg(all(test, feature = "auth"))]
 mod tests {
     use super::*;
-    use axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
+    use axum::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, HOST, IF_NONE_MATCH};
+    use axum::http::{HeaderValue, Method, StatusCode, Version};
 
     fn catalog_with_hosts(hosts: &[&str], cap: usize) -> AiCatalog {
         match AiCatalog::new(
@@ -663,7 +271,7 @@ mod tests {
 
         // Non-UTF-8 obs-text tag alongside a matching weak ETag -> 304 Not Modified.
         let mut raw_header = b"\"obs-\xff-tag\", W/".to_vec();
-        raw_header.extend_from_slice(catalog.etag.as_bytes());
+        raw_header.extend_from_slice(catalog.document.etag().as_bytes());
         let etag_val = match HeaderValue::from_bytes(&raw_header) {
             Ok(v) => v,
             Err(err) => panic!("invalid header bytes: {err}"),
@@ -693,6 +301,35 @@ mod tests {
         );
         let resp = catalog.handle(req).await;
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(resp.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_allowed_hosts_fails_closed_in_oauth_mode() {
+        let catalog = catalog_with_hosts(&[], 1024);
+
+        // Syntactically valid Host still fails closed with 403 and no CORS when allowlist is empty.
+        let req = build_request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(AI_CATALOG_PATH)
+                .header(HOST, "127.0.0.1"),
+            Body::empty(),
+        );
+        let resp = catalog.handle(req).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(resp.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+        // Missing Host on HTTP/1.1 still reports 400 before checking the empty allowlist.
+        let req = build_request(
+            Request::builder()
+                .version(Version::HTTP_11)
+                .method(Method::GET)
+                .uri(AI_CATALOG_PATH),
+            Body::empty(),
+        );
+        let resp = catalog.handle(req).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert!(resp.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
     }
 }
