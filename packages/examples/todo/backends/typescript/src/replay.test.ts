@@ -41,6 +41,12 @@ async function record(journal: MemoryJournalSink): Promise<void> {
 	expect(result.outcome).toBe('pass');
 }
 
+// Cold Node + tsx startup importing registry.ts can exceed Vitest's 5 s default under parallel
+// pnpm check (#5277). spawnSync blocks the event loop so Vitest's timeout cannot interrupt it:
+// the child timeout is the real bound, and the wider case timeout leaves room for assertions and cleanup.
+const COLD_IMPORT_CHILD_TIMEOUT_MS = 30_000;
+const COLD_IMPORT_TEST_TIMEOUT_MS = COLD_IMPORT_CHILD_TIMEOUT_MS + 5_000;
+
 beforeEach(() => {
 	setStore(new TodoStore());
 });
@@ -112,25 +118,31 @@ describe('replaying a session (job 7)', () => {
 		expect(report.entries.filter((entry) => entry.status !== 'same')).toEqual([]);
 	});
 
-	it('loads the replay module without touching the data file', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'todo-replay-'));
-		try {
-			const path = join(dir, 'todos.json');
-			const child = spawnSync(
-				process.execPath,
-				['--import', 'tsx', '--input-type=module', '-e', "await import('./src/registry.ts');"],
-				{
-					cwd: fileURLToPath(new URL('..', import.meta.url)),
-					env: { ...process.env, TODO_STORE_TYPE: 'file', TODO_STORE_PATH: path },
-					encoding: 'utf8',
-				}
-			);
-			expect(child.status, child.stderr).toBe(0);
-			expect(existsSync(path)).toBe(false);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	it(
+		'loads the replay module without touching the data file',
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), 'todo-replay-'));
+			try {
+				const path = join(dir, 'todos.json');
+				const child = spawnSync(
+					process.execPath,
+					['--import', 'tsx', '--input-type=module', '-e', "await import('./src/registry.ts');"],
+					{
+						cwd: fileURLToPath(new URL('..', import.meta.url)),
+						env: { ...process.env, TODO_STORE_TYPE: 'file', TODO_STORE_PATH: path },
+						encoding: 'utf8',
+						timeout: COLD_IMPORT_CHILD_TIMEOUT_MS,
+					}
+				);
+				expect(child.error, child.stderr || undefined).toBeUndefined();
+				expect(child.status, child.stderr).toBe(0);
+				expect(existsSync(path)).toBe(false);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+		COLD_IMPORT_TEST_TIMEOUT_MS
+	);
 
 	it('finds a session that no longer behaves the same', async () => {
 		const journal = new MemoryJournalSink();
