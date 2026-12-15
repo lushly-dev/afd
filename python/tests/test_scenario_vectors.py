@@ -549,3 +549,33 @@ async def test_null_result_field_ref_vectors(vector: dict[str, Any]) -> None:
     assert step.outcome == "error"
     assert step.error is not None
     assert step.error.type == "parse_error"
+
+
+@pytest.mark.asyncio
+async def test_step_references_vector() -> None:
+    parsed = parse_scenario(VECTORS["stepReferences"]["yaml"])
+    assert isinstance(parsed, ParseSuccess), f"Failed to parse stepReferences vector: {parsed}"
+
+    async def handler(
+        command: str,
+        input_data: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        if command == "seed-order":
+            return {
+                "success": True,
+                "data": {
+                    "line-items": [{"name": "alpha"}, {"name": "beta"}],
+                    "matrix": [["x", "y"]],
+                },
+            }
+        if command == "echo-order":
+            return {"success": True, "data": dict(input_data or {})}
+        raise AssertionError(f"Unexpected command {command}")
+
+    executor = InProcessExecutor(InProcessExecutorConfig(handler=handler))
+    result = await executor.execute(parsed.scenario)
+    assert result.outcome == "pass", [
+        (s.step_id, s.outcome, s.error.message if s.error else None) for s in result.step_results
+    ]
+    assert result.passed_steps == len(parsed.scenario.steps)
+    assert result.failed_steps == 0
