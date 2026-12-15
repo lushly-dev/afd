@@ -21,10 +21,12 @@ import type { CliTransport } from '../config.js';
 import {
 	type ConnectFlags,
 	connectWithAuth,
+	exitWithUrlUserinfoError,
 	headersOrExit,
 	inferTransport,
 	setClient,
 } from '../connection.js';
+import { urlHasUserinfo } from '../credentials.js';
 import {
 	errorFromException,
 	exitCodes,
@@ -218,6 +220,9 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 	const startTime = Date.now();
 	const cwd = process.cwd();
 	// Checked before any spinner starts, so its error is not printed under a live frame.
+	if (options.server && urlHasUserinfo(options.server)) {
+		return exitWithUrlUserinfoError(options.server, scenarioFormat(options));
+	}
 	const headers = headersOrExit(options.header);
 	const spinner = progress('Finding scenarios...', scenarioFormat(options));
 
@@ -525,6 +530,9 @@ async function coverageScenariosCommand(
 		}
 	}
 
+	if (options.server && urlHasUserinfo(options.server)) {
+		return exitWithUrlUserinfoError(options.server, scenarioFormat(options));
+	}
 	const headers = headersOrExit(options.header);
 	const cwd = process.cwd();
 	const spinner = options.json ? null : ora('Analyzing scenario coverage...').start();

@@ -898,8 +898,10 @@
 		},
 		"tooling.cli-agent-contract": {
 			"status": "yes",
-			"note": "opt-in through `AFD_FORMAT` until 4.0.0 makes it the default ([#4265](https://github.com/lushly-dev/afd/issues/4265)); `McpClientConfig.refreshToolsOnConnect`",
+			"note": "opt-in through `AFD_FORMAT` until 4.0.0 makes it the default ([#4265](https://github.com/lushly-dev/afd/issues/4265)); `McpClientConfig.refreshToolsOnConnect`; server URLs with embedded userinfo are refused up front as `INVALID_COMMAND_ARGS` ([#5275](https://github.com/lushly-dev/afd/issues/5275), see Intended differences)",
 			"evidence": [
+				"packages/cli/src/commands/connect.ts",
+				"packages/cli/src/credentials.ts",
 				"packages/cli/src/output.ts",
 				"packages/cli/src/connection.ts",
 				"packages/cli/src/e2e.test.ts"

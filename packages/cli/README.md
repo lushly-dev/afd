@@ -76,7 +76,12 @@ connection, but later commands need the header again (or `AFD_HEADERS`).
 When the CLI prints a server URL, it replaces credentials with `***`: the
 userinfo (`https://user:pass@...`) and the values of query parameters whose
 names contain `token`, `key`, `secret`, `auth`, `password`, `signature` or
-`credential`. `afd connect` warns when the URL it saves contains credentials.
+`credential`. Because `fetch` refuses URLs containing credentials, server URLs
+with embedded userinfo are rejected up front as `INVALID_COMMAND_ARGS` (exit 2
+with `AFD_FORMAT`, 1 without) with the URL redacted and a suggestion to pass
+`--header` or `AFD_HEADERS`, before any request or config write. Query-parameter
+credentials still connect and trigger `URL_CONTAINS_CREDENTIALS` when saved by
+`afd connect`.
 
 ### List Tools
 
@@ -582,10 +587,11 @@ is not `VALIDATION_ERROR`, which means the input you sent was refused.
 `afd status` answers a question, so a saved server that cannot be reached is
 not a failure: it exits 0 with `success: true` and reports the problem in
 `data`, as text mode does. `data.error` carries the same `code`
-(`CONNECTION_ERROR` or `UNAUTHORIZED`) and `retryable` that `afd connect` would
-fail with, and a `suggestion`: the same one for `UNAUTHORIZED`, and for
-`CONNECTION_ERROR` one that points to `afd connect --transport`, since `status`
-has no `--transport` option:
+(`CONNECTION_ERROR`, `UNAUTHORIZED`, or `INVALID_COMMAND_ARGS` if `config.json`
+holds a URL with embedded userinfo) and `retryable` that `afd connect` would
+fail with, and a `suggestion`: the same one for `UNAUTHORIZED` and
+`INVALID_COMMAND_ARGS`, and for `CONNECTION_ERROR` one that points to
+`afd connect --transport`, since `status` has no `--transport` option:
 
 ```json
 {
