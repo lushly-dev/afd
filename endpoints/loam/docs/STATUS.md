@@ -378,6 +378,7 @@ status changes.
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
 | 2026-11-23 | #1673's review (Opus) | A journal written from step 7 to #1673 carries `replaced` only when true, so a server's own bare `{ type: 'object' }` from that window loses its shortcut on replay, and a journaled `keybinding-list` that lists a binding of it diverges; no field tells it from step 6's ([R11](phases/4-settings/spec.md#follow-ups)) | Accepted: fails closed |
+| 2026-12-14 | [#2101](https://github.com/lushly-dev/afd/issues/2101) | Phase 4 step 8's 2026-11-19 follow-up ("A Chromium case for the cap's message on a real hosted `provider` projection") updated to reflect phase 5 step 16 ([#3372](https://github.com/lushly-dev/afd/pull/3372)): `web/test/hosted/autonomy.test.ts` verifies the writable `#autonomy-cap` and an ordinary workspace setting persist through `api/kernel/call` into `loam.sqlite` on the hosted development profile, while `web/test/browser/autonomy.test.ts` preserves the stubbed `SHARED_RECORD_UNAVAILABLE` fallback for embedders without `serverCall` ([phase 4's follow-ups](phases/4-settings/spec.md#follow-ups), [session](sessions/2026-12-14-t3-test-hosted-settings-persistence.md)) | Closed in [#5293](https://github.com/lushly-dev/afd/pull/5293) |
 
 ### Follow-ups: phase 5, bus, copilot and mounted servers
 
