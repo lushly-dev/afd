@@ -17,7 +17,7 @@ use crate::config::{CheckpointStep, Config};
 use crate::disk::DiskGauge;
 use crate::machines::gb;
 use crate::records::{CheckpointState, Records};
-use crate::runtime::{Runtime, cache_volume_name, checkpoint_helper_name};
+use crate::runtime::{Runtime, checkpoint_helper_name};
 use crate::{HOST_NAME, HOST_VERSION};
 
 /// What the records say: how many machines are active, which of them are held for a stop that was
@@ -30,24 +30,20 @@ pub(crate) struct Listed {
     pub(crate) volumes: BTreeSet<String>,
 }
 
-/// What the records and the configuration account for. A configured repository's shared cache
-/// is the host's own whether or not a machine of it is active, so it is never unlisted.
+/// What the records account for: active machines, checkpoints and active checkpoint helper
+/// containers. Legacy M1 shared cache volumes are listed only while an active legacy machine
+/// still mounts them, so `host-prune` removes them once no machine mounts them (M2 step 4).
 pub(crate) fn listed(
-    config: &Config,
+    _config: &Config,
     records: Option<&dyn Records>,
-    host: Option<&str>,
+    _host: Option<&str>,
 ) -> Result<Listed, String> {
-    // A workspace whose id cannot be had names no cache; its records still count.
-    let caches = config
-        .repositories
-        .keys()
-        .filter_map(|repository| host.map(|host| cache_volume_name(repository, host)));
     let Some(records) = records else {
         return Ok(Listed {
             active: 0,
             held: Vec::new(),
             containers: BTreeSet::new(),
-            volumes: caches.collect(),
+            volumes: BTreeSet::new(),
         });
     };
     let machines = records
@@ -93,7 +89,6 @@ pub(crate) fn listed(
                     .iter()
                     .flat_map(|checkpoint| checkpoint.volumes.values().cloned()),
             )
-            .chain(caches)
             .collect(),
     })
 }

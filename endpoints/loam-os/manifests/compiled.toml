@@ -64,7 +64,7 @@ examples = [{ title = "See what would go", input = { dryRun = true } }, { title 
 
 [[commands]]
 name = "machine-create"
-description = "Make a machine for a repository and a branch (for), on the repository's pinned image in a named size, with no credential of the host's. Asking again for the same branch returns its machine with created: false."
+description = "Make a machine for a repository and a branch (for), on the repository's pinned image in a named size with private work, build and downloads volumes and no credential of the host's. Optionally pass checkpoint ('current' or a c-... id) to start warm from a ready checkpoint. Asking again for the same branch, image digest, size and checkpoint returns its machine with created: false."
 effects = ["plugin-state", "external"]
 input_schema = "schemas/machine-create.input.json"
 category = "machine"
@@ -111,7 +111,7 @@ examples = [{ title = "Look inside a machine", input = { id = "m-0123456789" } }
 
 [[commands]]
 name = "machine-destroy"
-description = "Destroy a machine with its checkout and build output; its record and its runs' records stay. Refused while a run is active unless force is true. Destroying it again changes nothing."
+description = "Destroy a machine with its private work, build and downloads volumes; its record and its runs' records stay. Refused while a run is active unless force is true. Destroying it again changes nothing."
 effects = ["plugin-state", "external"]
 input_schema = "schemas/machine-destroy.input.json"
 category = "machine"
@@ -127,7 +127,7 @@ schema = "schemas/config.schema.json"
 
 [[commands]]
 name = "run-start"
-description = "Run steps in a machine on a commit: the host fetches head (and base, or the base branch's head) into its own mirror, checks out a fresh clone holding only those with main and origin/main at base, and runs each step as an argument list under its named network policy. Returns the run, running; read it with run-get or run-wait. A value that looks like a credential is refused."
+description = "Run steps in a machine on a commit: fetches head and base into the host's mirror, checks out head holding only those with main and origin/main at base (preserving ignored dependencies on a checkpointed machine's compatible first run, or replacing work with a fresh clone when incompatible or on later runs), and runs each step under its network policy. Returns the run, running; read it with run-get or run-wait. Secret-like values are refused."
 effects = ["plugin-state", "external"]
 input_schema = "schemas/run-start.input.json"
 category = "run"

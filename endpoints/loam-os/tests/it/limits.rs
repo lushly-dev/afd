@@ -1230,10 +1230,10 @@ async fn a_machine_past_its_quota_on_a_full_disk_is_the_branchs() {
 }
 
 #[tokio::test]
-async fn the_shared_cache_is_not_a_machines_own_disk() {
+async fn private_downloads_counts_against_a_machines_own_disk() {
     let seeded = seeded();
     let id = machine(&seeded, "fix/cache", "small").await;
-    // Other machines of the repository filled the cache past this machine's 20 GB.
+    // An unmounted legacy shared cache volume on the host does not count against this machine.
     seeded.runtime.hold_volume(
         &loam_os_host::runtime::cache_volume_name("example-repo", crate::support::fixture::HOST_ID),
         loam_os_host::runtime::CACHE_LABEL,
@@ -1241,6 +1241,22 @@ async fn the_shared_cache_is_not_a_machines_own_disk() {
     );
     let ended = run(&seeded, &id, StepScript::default()).await;
     assert_eq!(ended["state"], "passed", "{ended}");
+
+    // The machine's own private `downloads` volume DOES count against its 20 GB disk limit.
+    let downloads = loam_os_host::runtime::volume_name(&id, "downloads");
+    seeded.runtime.hold_volume(&downloads, &id, 25 * GB);
+    let over = run(
+        &seeded,
+        &id,
+        StepScript {
+            until_stopped: true,
+            ..StepScript::default()
+        },
+    )
+    .await;
+    assert_eq!(over["state"], "over-limit", "{over}");
+    assert_eq!(over["limit"], "disk", "{over}");
+    assert_eq!(over["fault"], "branch", "{over}");
 }
 
 #[tokio::test]

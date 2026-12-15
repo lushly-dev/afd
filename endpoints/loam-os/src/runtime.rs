@@ -29,7 +29,7 @@ pub use error::RuntimeError;
 pub use names::{
     CACHE_LABEL, HOST_LABEL, LABEL, MADE_BY_LABEL, MOUNTS, SHARED_MOUNT, STEP_EXITS_LABEL,
     STEP_WAIT_LABEL, cache_volume_name, checkpoint_helper_name, checkpoint_volume_name,
-    checkpoint_volumes, container_name, machine_volumes, volume_name,
+    checkpoint_volumes, container_name, is_legacy_cache_volume, machine_volumes, volume_name,
 };
 pub use names::{
     CONTAINER_FOREIGN, CONTAINER_UNOWNED, ContainerOwner, OwnedContainer, Owner, SameStop,
@@ -219,11 +219,14 @@ impl Disk {
 pub struct MachineDisk {
     /// The container's name.
     pub container: String,
-    /// Its volumes' names, the repository's shared cache among them.
+    /// Its private volumes' names (`work`, `build`, `downloads`).
     pub volumes: Vec<String>,
     /// A path inside the container on the runtime's data disk (its `work` mount), where a
     /// runtime with no virtual machine of its own reads that disk's use and free space.
     pub probe: String,
+    /// Per-volume checkpoint byte baselines subtracted per volume so `size.diskGb` counts only the
+    /// machine's own layer, not the checkpoint again (M2 step 4).
+    pub baselines: BTreeMap<String, u64>,
 }
 
 /// The runtime's data disk, measured where its containers write: inside its virtual machine

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use loam_os_host::reaper::Reaper;
 use loam_os_host::records::{FileRecords, Records};
-use loam_os_host::runtime::{CliRuntime, HOST_LABEL, LABEL, Runtime, cache_volume_name};
+use loam_os_host::runtime::{CliRuntime, HOST_LABEL, LABEL, Runtime};
 use serde_json::{Value, json};
 
 use crate::real_runtime::git;
@@ -463,8 +463,7 @@ impl Exit {
         assert!(log["lines"].to_string().contains("+ is-number"), "{log:#}");
     }
 
-    /// Destroy what is active, and see that nothing carries the workspace's id but its
-    /// repository's shared cache, which the host keeps for the next machine by design. Then the
+    /// Destroy what is active, and see that nothing carries the workspace's id anymore. Then the
     /// runtime's disk and the records, beside what they were.
     async fn close(self) {
         let active = self.ok("machine-list", json!({ "state": "active" })).await;
@@ -472,14 +471,12 @@ impl Exit {
             let input = json!({ "id": machine["id"], "force": true });
             self.ok("machine-destroy", input).await;
         }
-        let cache = cache_volume_name(REPOSITORY, &self.id);
-        assert_eq!(owned(&self.id), (vec![], vec![cache.clone()]));
+        assert_eq!(owned(&self.id), (vec![], vec![]));
         let status = self.ok("host-status", json!({})).await;
         assert_eq!(
             status["unlisted"],
             json!({ "containers": 0, "volumes": 0, "error": null })
         );
-        docker(&["volume", "rm", &cache]);
         let after = disk_bytes();
         let off = after as f64 - self.disk_before as f64;
         assert!(

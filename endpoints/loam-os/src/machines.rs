@@ -19,13 +19,16 @@ use umbel_sdk::{Cx, Outcome, failure, success};
 use crate::config::{Config, Size};
 use crate::disk::{DiskGauge, Trimmer};
 use crate::records::{
-    ActorRecord, ImageRecord, LimitsRecord, MachineRecord, MachineState, RECORD_VERSION, Records,
-    RunRecord, RunState, UsageRecord, is_record_id,
+    ActorRecord, CheckpointRecord, FromRecord, ImageRecord, LimitsRecord, MachineRecord,
+    MachineState, RECORD_VERSION, Records, RunRecord, RunState, UsageRecord, is_record_id,
 };
 use crate::runtime::{
-    CACHE_LABEL, ContainerSpec, Disk, Mount, Runtime, RuntimeError, SHARED_MOUNT, container_name,
-    machine_volumes, volume_name,
+    CloneCheckpointSpec, ContainerSpec, Mount, Runtime, RuntimeError, checkpoint_helper_name,
+    container_name, is_legacy_cache_volume, machine_volumes, volume_name,
 };
+
+mod checkpoint;
+mod destroy;
 
 /// What every refusal that points at the operator's offer tells the caller.
 const SEE_HOST_STATUS: &str = "Call host-status for the repositories, images and sizes this host offers, and ask for one of those names.";
@@ -102,6 +105,7 @@ struct CreateInput {
     image: Option<String>,
     size: Option<String>,
     ttl_minutes: Option<u32>,
+    checkpoint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,8 +322,15 @@ impl Machines<'_> {
         let mounts: Vec<Value> = if active {
             record
                 .volumes
-                .keys()
-                .map(|name| json!({ "name": name, "kind": mount_kind(name), "access": "read-write" }))
+                .iter()
+                .map(|(name, volume)| {
+                    let access = if is_legacy_cache_volume(volume) {
+                        "shared"
+                    } else {
+                        "private"
+                    };
+                    json!({ "name": name, "kind": mount_kind(name), "access": access })
+                })
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -453,12 +464,30 @@ impl Machines<'_> {
             name: image_name.to_owned(),
             digest: digest.to_owned(),
         };
+        let repo_pinned_digest = config
+            .images
+            .get(&repository.image)
+            .and_then(|image| image.digest());
+        // Validate any requested checkpoint before measuring, locking or allocating volumes.
+        let requested_cp = match input.checkpoint.as_deref() {
+            Some(requested) => Some(checkpoint::resolve(
+                self.records,
+                self.runtime.as_ref(),
+                &input.repository,
+                repo_pinned_digest,
+                &wanted,
+                requested,
+            )?),
+            None => None,
+        };
         // A repeat is answered at once, before anything is measured or held.
         let machines = self
             .records
             .machines()
             .map_err(|error| records_unreadable(&error))?;
-        if let Existing::Repeat(outcome) = self.existing(&machines, &input, &wanted, size_name)? {
+        if let Existing::Repeat(outcome) =
+            self.existing(&machines, &input, &wanted, size_name, requested_cp.as_ref())?
+        {
             return Ok(outcome);
         }
         // Measured before the lock, so no call waits behind another's measure, and for at most
@@ -473,15 +502,27 @@ impl Machines<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Read again under the lock: another call may have made or destroyed one meanwhile.
+        let requested_cp = match input.checkpoint.as_deref() {
+            Some(requested) => Some(checkpoint::resolve(
+                self.records,
+                self.runtime.as_ref(),
+                &input.repository,
+                repo_pinned_digest,
+                &wanted,
+                requested,
+            )?),
+            None => None,
+        };
         let machines = self
             .records
             .machines()
             .map_err(|error| records_unreadable(&error))?;
-        let replaced = match self.existing(&machines, &input, &wanted, size_name)? {
-            Existing::Repeat(outcome) => return Ok(outcome),
-            Existing::Broken(id) => Some(id),
-            Existing::None => None,
-        };
+        let replaced =
+            match self.existing(&machines, &input, &wanted, size_name, requested_cp.as_ref())? {
+                Existing::Repeat(outcome) => return Ok(outcome),
+                Existing::Broken(id) => Some(id),
+                Existing::None => None,
+            };
         // A held machine is refused first, before the seat, runtime and disk checks: whatever
         // else is wrong, the caller has to destroy it before anything can replace it (M1 step 8).
         if let Some(broken) = &replaced
@@ -621,7 +662,8 @@ impl Machines<'_> {
         let taken = |id: &str| {
             machines.iter().any(|machine| machine.id == id)
                 || has_container(&container_name(id))
-                || ["work", "build"]
+                || has_container(&checkpoint_helper_name("clone", id))
+                || crate::runtime::MOUNTS
                     .iter()
                     .any(|mount| has_volume(&volume_name(id, mount)))
         };
@@ -648,6 +690,7 @@ impl Machines<'_> {
             &volumes,
             &container,
             (&wanted, size),
+            requested_cp.as_ref(),
             cx.call().dispatch_id.as_deref(),
         );
         self.disk.invalidate();
@@ -667,6 +710,14 @@ impl Machines<'_> {
             return Err(refusal);
         }
         let expires = now.saturating_add(i64::from(ttl).saturating_mul(60_000));
+        let from = requested_cp.as_ref().map(|cp| FromRecord {
+            checkpoint: cp.id.clone(),
+            head: cp.head.clone(),
+        });
+        let baseline_bytes = requested_cp
+            .as_ref()
+            .map(checkpoint::baselines)
+            .unwrap_or_default();
         let record = MachineRecord {
             v: RECORD_VERSION,
             id: id.clone(),
@@ -687,7 +738,8 @@ impl Machines<'_> {
             stop_pending: false,
             last_run: None,
             settling: None,
-            from: None,
+            from,
+            baseline_bytes,
             checkpointing: None,
         };
         if let Err(error) = self.records.put_machine(&record) {
@@ -724,49 +776,56 @@ impl Machines<'_> {
         })
     }
 
-    /// Make a machine's volumes and its container, idle.
+    /// Make a machine's private volumes (fresh when cold, or cloned from `from_cp`) and its
+    /// container, idle.
     fn make(
         &self,
         id: &str,
         volumes: &BTreeMap<String, String>,
         container: &str,
         (image, size): (&ImageRecord, &Size),
+        from_cp: Option<&CheckpointRecord>,
         made_by: Option<&str>,
     ) -> Result<(), RuntimeError> {
-        let mut mounts = Vec::new();
-        for mount in crate::runtime::MOUNTS {
-            let Some(volume) = volumes.get(mount) else {
-                continue;
-            };
-            let label = if mount == SHARED_MOUNT {
-                CACHE_LABEL
-            } else {
-                id
-            };
-            // The shared cache is no one call's, so it carries no `made-by`.
-            let made_by = (mount != SHARED_MOUNT).then_some(made_by).flatten();
-            self.runtime
-                .create_volume(volume, label, self.host, made_by)?;
-            mounts.push(Mount {
-                volume: volume.clone(),
-                target: self
-                    .config
-                    .machine
-                    .mounts
-                    .path(mount)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
+        let image_ref = reference_of(self.config, image);
+        if let Some(cp) = from_cp {
+            self.runtime.clone_checkpoint(&CloneCheckpointSpec {
+                machine: id.to_owned(),
+                host: self.host.to_owned(),
+                made_by: made_by.map(str::to_owned),
+                image: image_ref.clone(),
+                mounts: checkpoint::clone_mounts(cp, volumes),
+            })?;
+        } else {
+            for mount in crate::runtime::MOUNTS {
+                let Some(volume) = volumes.get(mount) else {
+                    continue;
+                };
+                self.runtime.create_volume(volume, id, self.host, made_by)?;
+            }
         }
+        let mounts: Vec<Mount> = crate::runtime::MOUNTS
+            .iter()
+            .filter_map(|mount| {
+                Some(Mount {
+                    volume: volumes.get(*mount)?.clone(),
+                    target: self
+                        .config
+                        .machine
+                        .mounts
+                        .path(mount)
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+            })
+            .collect();
         // `volume create` keeps a volume that exists, whoever made it: another workspace's host
         // can have made one of these names since the draw looked. Only volumes this call made are
         // mounted as the machine's own.
         if let Some(dispatch) = made_by {
             let made = self.runtime.made_by(dispatch, self.host)?;
             if let Some(foreign) = volumes
-                .iter()
-                .filter(|(mount, _)| mount.as_str() != SHARED_MOUNT)
-                .map(|(_, volume)| volume)
+                .values()
                 .find(|volume| !made.volumes.contains(*volume))
             {
                 return Err(RuntimeError::new(format!(
@@ -778,7 +837,7 @@ impl Machines<'_> {
             name: container.to_owned(),
             machine: id.to_owned(),
             host: self.host.to_owned(),
-            image: reference_of(self.config, image),
+            image: image_ref,
             cpus: size.cpus,
             memory_gb: size.memory_gb,
             mounts,
@@ -787,8 +846,7 @@ impl Machines<'_> {
         })
     }
 
-    /// Remove what a create made before it failed, best effort: the shared cache stays. The
-    /// names it could not remove.
+    /// Remove what a create made before it failed, best effort. The names it could not remove.
     ///
     /// Only what carries this call's dispatch id (`made_by`, [`crate::runtime::MADE_BY_LABEL`]) is
     /// removed: a name is not enough, since an object of that name may be another workspace's
@@ -801,9 +859,8 @@ impl Machines<'_> {
         made_by: Option<&str>,
     ) -> Vec<String> {
         let own: Vec<&String> = volumes
-            .iter()
-            .filter(|(mount, _)| mount.as_str() != SHARED_MOUNT)
-            .map(|(_, volume)| volume)
+            .values()
+            .filter(|volume| !is_legacy_cache_volume(volume))
             .collect();
         let everything = || {
             std::iter::once(container.to_owned())
@@ -816,10 +873,10 @@ impl Machines<'_> {
             return everything();
         };
         let mut left = Vec::new();
-        if made.containers.iter().any(|name| name == container)
-            && self.runtime.remove_container(container, self.host).is_err()
-        {
-            left.push(container.to_owned());
+        for name in &made.containers {
+            if self.runtime.remove_container(name, self.host).is_err() {
+                left.push(name.clone());
+            }
         }
         for volume in own {
             if made.volumes.contains(volume)
@@ -953,404 +1010,15 @@ impl Machines<'_> {
         success(data)
     }
 
-    /// `machine-destroy`.
-    pub(crate) fn destroy(&self, input: Value, cx: &Cx) -> Outcome {
-        match self.try_destroy(input, cx) {
-            Ok(outcome) | Err(outcome) => outcome,
-        }
-    }
-
-    fn try_destroy(&self, input: Value, cx: &Cx) -> Result<Outcome, Outcome> {
-        let input: DestroyInput = parse(input)?;
-        if !is_record_id(&input.id) {
-            return Err(not_found(&input.id));
-        }
-        // The machine's step guard before the shared lock, as every restart of its container
-        // takes it: no restart's check that the machine is active meets a destroy midway (#3409).
-        // Only for a machine there is: an id that names none makes no guard.
-        let guard = match self.supervision {
-            Some(supervision) => match self.records.machine(&input.id) {
-                Ok(Some(_)) => Some(supervision.step_guard(&input.id)),
-                Ok(None) => return Err(not_found(&input.id)),
-                Err(error) => return Err(records_unreadable(&error)),
-            },
-            None => None,
-        };
-        let _guarded = guard.as_deref().map(|guard| {
-            guard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
-        let _held = self
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let record = match self.records.machine(&input.id) {
-            Ok(Some(record)) => record,
-            Ok(None) => return Err(not_found(&input.id)),
-            Err(error) => return Err(records_unreadable(&error)),
-        };
-        if !record.state.is_active() {
-            return Ok(success(json!({
-                "destroyed": true,
-                "changed": false,
-                "freedGb": 0,
-                "removed": { "container": false, "volumes": [] },
-            }))
-            .with_no_change());
-        }
-        let runs = self
-            .records
-            .machine_runs(&record.id)
-            .map_err(|error| records_unreadable(&error))?;
-        let running: Vec<&RunRecord> = runs
-            .iter()
-            .filter(|run| run.machine == record.id && run.state == RunState::Running)
-            .collect();
-        // A machine held for a stop that was not confirmed is busy with no run running: an
-        // operator's destroy is how its hold is released, so it needs no `force`.
-        let held_only = record.stop_pending && running.is_empty();
-        if ((record.state == MachineState::Busy && !held_only) || !running.is_empty())
-            && !input.force
-        {
-            let ids: Vec<&str> = running.iter().map(|run| run.id.as_str()).collect();
-            return Err(failure(
-                "RUN_ACTIVE",
-                &format!("machine `{}` has a run active", record.id),
-                "Stop the run with run-stop and wait for it with run-wait, then destroy the machine; or pass force: true to destroy it with the run.",
-            )
-            .with_error_details(json!({ "machineId": record.id, "runs": ids })));
-        }
-        if let Some(checkpoint) = &record.checkpointing
-            && !input.force
-        {
-            return Err(failure(
-                "CHECKPOINT_IN_PROGRESS",
-                &format!(
-                    "machine `{}` is reserved while checkpoint `{checkpoint}` is being created",
-                    record.id
-                ),
-                "Wait for checkpoint-create to finish before destroying this machine, or pass force: true to abort it.",
-            )
-            .with_retryable(true)
-            .with_error_details(json!({ "machineId": record.id, "checkpoint": checkpoint })));
-        }
-        // The reaper's own destroy, read under this lock: a machine that took a hold since its
-        // scan (a stop or a settle still to carry out, or a run the active index names, cancelled
-        // without the runtime confirming its stop) is left for a later round. An operator's
-        // destroy of such a machine goes ahead: it is how a refused stop is resolved.
-        let call = cx.call();
-        if call.actor_kind == "service"
-            && call.actor_id.as_deref() == Some(crate::reaper::REAPER)
-            && !input.force
-        {
-            let held: Vec<String> = self
-                .records
-                .active_machine_runs(&record.id)
-                .map_err(|error| records_unreadable(&error))?
-                .into_iter()
-                .map(|run| run.id)
-                .collect();
-            if record.stop_pending || record.settling.is_some() || !held.is_empty() {
-                return Err(failure(
-                    "RUN_ACTIVE",
-                    &format!(
-                        "machine `{}` holds a stop or a settle still to carry out",
-                        record.id
-                    ),
-                    "The reaper tries again at a later round, once the hold is resolved.",
-                )
-                .with_error_details(json!({ "machineId": record.id, "runs": held })));
-            }
-        }
-        let now = now_ms(cx)?;
-        let mut record = record;
-        if let Some(checkpoint) = record.checkpointing.take() {
-            // Forced destroy during checkpoint creation: persist cancellation before touching
-            // runtime objects so `checkpoint-create` cannot commit `Ready` if volume removal fails,
-            // and remove the copy helper container so it releases its source volume mounts.
-            self.records.put_machine(&record).map_err(|error| {
-                records_unwritable(&error, "the checkpoint cancellation could not be recorded")
-            })?;
-            let helper = crate::runtime::checkpoint_helper_name("create", &checkpoint);
-            let _ = self.runtime.remove_container(&helper, self.host);
-        }
-        let actor = actor(cx);
-        let removed = self.remove(&record, &running, &actor, now, input.reason.as_deref())?;
-        if let Some((code, message)) = &removed.held {
-            let answer = success(json!({
-                "destroyed": false,
-                "changed": removed.changed,
-                "freedGb": removed.freed_gb,
-                "removed": { "container": removed.container, "volumes": removed.volumes },
-            }));
-            let answer = if removed.changed {
-                naming(answer, "machine", &record.id)
-            } else {
-                answer.with_no_change()
-            };
-            return Ok(answer.with_warning(code, message));
-        }
-        Ok(naming(
-            success(json!({
-                "destroyed": true,
-                "changed": true,
-                "freedGb": removed.freed_gb,
-                "removed": { "container": removed.container, "volumes": removed.volumes },
-            })),
-            "machine",
-            &record.id,
-        ))
-    }
-
-    /// Remove a machine's container and its own volumes, end the runs it cut short, then record
-    /// it destroyed, in that order, so a repeat after any failure finishes the work: the machine
-    /// stays active in its record until everything else is done. The shared cache stays for the
-    /// repository's next machine. What was already gone is not listed.
-    fn remove(
-        &self,
-        record: &MachineRecord,
-        running: &[&RunRecord],
-        actor: &ActorRecord,
-        now: i64,
-        reason: Option<&str>,
-    ) -> Result<Removed, Outcome> {
-        // A record that names no container gives nothing to inspect or remove by: nothing of it
-        // is removed or released, and it is held, broken, for an operator (#3675).
-        // A run still running in it (a forced destroy) is held too, on its own record, and not
-        // ended: nothing of it was stopped.
-        if record.container.is_none() {
-            let mut held = record.clone();
-            held.state = MachineState::Broken;
-            held.reason = Some(unrecorded(&record.id));
-            held.stop_pending = true;
-            let mut changed = held != *record;
-            if changed {
-                self.records.put_machine(&held).map_err(|error| {
-                    records_unwritable(&error, "its record names no container and is unchanged")
-                })?;
-            }
-            for run in running {
-                let mut kept = (*run).clone();
-                kept.stop_unconfirmed = Some(true);
-                kept.stop.get_or_insert_with(|| crate::records::StopRecord {
-                    code: "STOP_UNCONFIRMED".to_owned(),
-                    message: unrecorded(&record.id),
-                });
-                if kept != **run {
-                    self.records.put_run(&kept).map_err(|error| {
-                        records_unwritable(
-                            &error,
-                            "its record names no container, and a run of it is not yet held",
-                        )
-                    })?;
-                    changed = true;
-                }
-            }
-            return Ok(Removed {
-                container: false,
-                volumes: Vec::new(),
-                freed_gb: None,
-                held: Some((CONTAINER_UNRECORDED, unrecorded(&record.id))),
-                changed,
-            });
-        }
-        // What it frees, from the host's last measure: a destroy never waits for one (src/disk.rs).
-        let sizes = self.disk.last();
-        let removed = self.remove_objects(record, sizes.as_ref());
-        self.disk.invalidate();
-        // What was removed reaches the host's own disk only after a trim in the runtime's
-        // virtual machine; it runs on a thread of its own, so the destroy does not wait for it.
-        self.trimmer.trim(Arc::clone(self.runtime));
-        let (container, volumes, freed) = removed?;
-        // Once the runtime has no container of this machine, nothing of a run whose stop it did
-        // not confirm can still run: that hold is cleared on the runs before the machine is
-        // recorded destroyed, so a failed write is finished by the destroy's repeat (#3240). A
-        // container another workspace's id or none labels is still there, and keeps it.
-        let gone = self.container_gone(record, container)?;
-        if !gone
-            && let Some(name) = &record.container
-            && (record.stop_pending
-                || self
-                    .records
-                    .active_machine_runs(&record.id)
-                    .map_err(|error| records_unreadable(&error))?
-                    .iter()
-                    .any(|run| run.stop_unconfirmed == Some(true)))
-        {
-            // A run's stop is held on a container that is still there and not this workspace's
-            // to remove: the machine is not recorded destroyed, and keeps its container's name
-            // and the hold, `broken`, so a destroy once the container is gone confirms it and
-            // finishes. Its runs stay as they are.
-            // Only an inspection that answered says whose it is: one that failed keeps the hold
-            // and the record as they are, and the destroy is the runtime's to repeat.
-            let owner = self
-                .runtime
-                .container_owner(name)
-                .map_err(|error| runtime_unavailable(self.runtime.as_ref(), &error))?
-                .owner;
-            let held = crate::recover::not_ours(name, &owner);
-            let mut broken = record.clone();
-            broken.state = MachineState::Broken;
-            broken.reason = Some(held.1.clone());
-            let wrote = broken != *record;
-            if wrote {
-                self.records.put_machine(&broken).map_err(|error| {
-                    records_unwritable(
-                        &error,
-                        "its container is still there, and its record is unchanged",
-                    )
-                })?;
-            }
-            // A repeat that finds it so, and removes nothing, changes nothing.
-            let changed = wrote || container || !volumes.is_empty();
-            return Ok(Removed {
-                container,
-                volumes,
-                freed_gb: sizes.map(|_| gb(freed)),
-                held: Some(held),
-                changed,
-            });
-        }
-        // The container is confirmed gone: the machine's hold and its runs' holds are released,
-        // before it is recorded destroyed, so a failed write is finished by the destroy's repeat.
-        if gone {
-            let held = self
-                .records
-                .active_machine_runs(&record.id)
-                .map_err(|error| records_unreadable(&error))?;
-            for mut run in held {
-                if run.stop_unconfirmed == Some(true) {
-                    run.stop_unconfirmed = None;
-                    self.records.put_run(&run).map_err(|error| {
-                        records_unwritable(
-                            &error,
-                            "the machine's container is removed, and a run's record still holds its stop as unconfirmed",
-                        )
-                    })?;
-                }
-            }
-        }
-        // A destroy that cuts runs short ends them: they did not pass.
-        for run in running {
-            if let Some(supervision) = self.supervision {
-                supervision.cancel(&run.id);
-            }
-            let mut ended = (*run).clone();
-            ended.state = RunState::Cancelled;
-            // Read before the holds were released above: the container is gone, so a hold the
-            // run took while its step ran goes too, and is not written back (#3675).
-            if gone {
-                ended.stop_unconfirmed = None;
-            }
-            ended.reason = Some("its machine was destroyed".to_owned());
-            ended.ended_at = Some(iso(now));
-            self.records.put_run(&ended).map_err(|error| {
-                records_unwritable(
-                    &error,
-                    "the machine's container and volumes are removed, and its run's record and its own still say they are active",
-                )
-            })?;
-        }
-        let mut destroyed = record.clone();
-        destroyed.state = MachineState::Destroyed;
-        destroyed.destroyed_at = Some(iso(now));
-        destroyed.destroyed_by = Some(actor.clone());
-        destroyed.reason = reason.map(str::to_owned);
-        destroyed.container = None;
-        destroyed.volumes = BTreeMap::new();
-        destroyed.stop_pending = false;
-        destroyed.settling = None;
-        destroyed.checkpointing = None;
-        self.records.put_machine(&destroyed).map_err(|error| {
-            records_unwritable(
-                &error,
-                "its container and volumes are removed and its record still says it is active",
-            )
-        })?;
-        if let Some(supervision) = self.supervision {
-            supervision.ended();
-        }
-        Ok(Removed {
-            container,
-            volumes,
-            freed_gb: sizes.map(|_| gb(freed)),
-            held: None,
-            changed: true,
-        })
-    }
-
-    /// Whether the runtime has no container of `record` left, on positive evidence only:
-    /// `removed` by this destroy, by the id its inspection answered, or an inspection by its name
-    /// that answers there is no such container. A listing by label is no such evidence: a
-    /// container with no Loam OS label at the name is in none, and is still there.
-    fn container_gone(&self, record: &MachineRecord, removed: bool) -> Result<bool, Outcome> {
-        // No name, nothing to inspect: never evidence ([`CONTAINER_UNRECORDED`]).
-        let Some(name) = &record.container else {
-            return Ok(false);
-        };
-        if removed {
-            return Ok(true);
-        }
-        match self.runtime.container_owner(name) {
-            Ok(_) => Ok(false),
-            Err(error) if error.is_missing() => Ok(true),
-            Err(error) => Err(runtime_unavailable(self.runtime.as_ref(), &error)),
-        }
-    }
-
-    /// Remove a machine's container and its own volumes: whether the container went, the
-    /// mounts whose volumes went, and the bytes `sizes` says they held.
-    fn remove_objects(
-        &self,
-        record: &MachineRecord,
-        sizes: Option<&Disk>,
-    ) -> Result<(bool, Vec<String>, u64), Outcome> {
-        let mut freed = 0_u64;
-        let mut container = false;
-        if let Some(name) = &record.container {
-            container = self
-                .runtime
-                .remove_container(name, self.host)
-                .map_err(|error| runtime_unavailable(self.runtime.as_ref(), &error))?;
-            if container {
-                freed += sizes
-                    .and_then(|disk| disk.containers.get(name))
-                    .copied()
-                    .unwrap_or(0);
-            }
-        }
-        let mut volumes = Vec::new();
-        for mount in crate::runtime::MOUNTS {
-            if mount == SHARED_MOUNT {
-                continue;
-            }
-            let Some(name) = record.volumes.get(mount) else {
-                continue;
-            };
-            if self
-                .runtime
-                .remove_volume(name, self.host)
-                .map_err(|error| runtime_unavailable(self.runtime.as_ref(), &error))?
-            {
-                freed += sizes
-                    .and_then(|disk| disk.volumes.get(name))
-                    .copied()
-                    .unwrap_or(0);
-                volumes.push(mount.to_owned());
-            }
-        }
-        Ok((container, volumes, freed))
-    }
-
-    /// What the records hold for the branch `input` names, against the image and size it asks
-    /// for.
+    /// What the records hold for the branch `input` names, against the image, size and checkpoint
+    /// it asks for.
     fn existing(
         &self,
         machines: &[MachineRecord],
         input: &CreateInput,
         wanted: &ImageRecord,
         size_name: &str,
+        checkpoint: Option<&CheckpointRecord>,
     ) -> Result<Existing, Outcome> {
         let Some(existing) = machines.iter().find(|machine| {
             machine.state.is_active()
@@ -1363,7 +1031,13 @@ impl Machines<'_> {
             // Not returned: destroyed and replaced (the proposal's A machine).
             return Ok(Existing::Broken(existing.id.clone()));
         }
-        if existing.image.as_ref() == Some(wanted) && existing.size.as_deref() == Some(size_name) {
+        let same_checkpoint = existing.from.as_ref().map(|from| from.checkpoint.as_str())
+            == checkpoint.map(|cp| cp.id.as_str());
+        let same_image = existing
+            .image
+            .as_ref()
+            .is_some_and(|image| image.digest == wanted.digest);
+        if same_image && existing.size.as_deref() == Some(size_name) && same_checkpoint {
             return Ok(Existing::Repeat(
                 success(json!({ "machine": self.view(existing), "created": false }))
                     .with_no_change(),
@@ -1373,10 +1047,16 @@ impl Machines<'_> {
             || "an unrecorded image".to_owned(),
             |image| format!("image `{}` ({})", image.name, image.digest),
         );
+        let existing_from = existing.from.as_ref().map_or_else(
+            || "cold".to_owned(),
+            |from| format!("checkpoint `{}`", from.checkpoint),
+        );
+        let wanted_from =
+            checkpoint.map_or_else(|| "cold".to_owned(), |cp| format!("checkpoint `{}`", cp.id));
         Err(failure(
             "ALREADY_EXISTS",
             &format!(
-                "branch `{}` of `{}` has machine `{}` on {has} in size `{}`, not image `{}` ({}) in size `{size_name}`",
+                "branch `{}` of `{}` has machine `{}` on {has} in size `{}` ({existing_from}), not image `{}` ({}) in size `{size_name}` ({wanted_from})",
                 input.branch,
                 input.repository,
                 existing.id,
@@ -1385,7 +1065,7 @@ impl Machines<'_> {
                 wanted.digest,
             ),
             &format!(
-                "Use machine `{}` as it is (machine-get), or machine-destroy it first and then ask again for the image and size you want.",
+                "Use machine `{}` as it is (machine-get), or machine-destroy it first and then ask again for the image, size and checkpoint you want.",
                 existing.id
             ),
         )
@@ -1393,6 +1073,7 @@ impl Machines<'_> {
             "machineId": existing.id,
             "image": existing.image.as_ref().map(|image| &image.name),
             "size": existing.size,
+            "checkpoint": existing.from.as_ref().map(|from| &from.checkpoint),
         })))
     }
 }
@@ -1452,21 +1133,6 @@ pub(crate) fn container_spec(
         user: config.machine.user.clone(),
         made_by: record.dispatch_id.clone(),
     })
-}
-
-/// What a destroy removed.
-struct Removed {
-    container: bool,
-    volumes: Vec<String>,
-    /// `None` when the runtime could not say what its objects held.
-    freed_gb: Option<f64>,
-    /// The warning's code and message when the machine was left `broken`, not destroyed: its
-    /// container is still there and not this workspace's, and a run's stop held on it needs
-    /// that container gone ([`Machines::remove`]).
-    held: Option<(&'static str, String)>,
-    /// Whether anything was removed or written: false for a repeated destroy of a machine already
-    /// held as it says.
-    changed: bool,
 }
 
 #[cfg(test)]

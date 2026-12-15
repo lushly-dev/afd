@@ -478,6 +478,16 @@ pub(crate) fn view(run: &RunRecord, machine: Option<&MachineRecord>) -> Value {
             value[key] = json!(text);
         }
     }
+    if let Some(from) = run
+        .from
+        .as_ref()
+        .or_else(|| machine.and_then(|machine| machine.from.as_ref()))
+    {
+        value["from"] = json!({
+            "checkpoint": from.checkpoint,
+            "head": from.head,
+        });
+    }
     if let Some(recovered) = run.recovered {
         value["recovered"] = json!(recovered);
     }
@@ -784,8 +794,27 @@ impl Runs<'_> {
         if !running.is_empty() {
             return Err(run_active(&machine.id, &running));
         }
-        let step_policies: Vec<&str> = input.steps.iter().map(|s| s.network.as_str()).collect();
-        crate::policy_guard::check(self.config, self.records.as_ref(), &machine, &step_policies)?;
+        // Refuse legacy pre-step-4 machines that still mount a shared `downloads` volume:
+        // destroy and recreate them so every run has private volumes (M2 step 4, #4876).
+        let all_machines = self
+            .records
+            .machines()
+            .map_err(|error| records_unreadable(&error))?;
+        if let Some(mount) = crate::checkpoints::shared_mount(&machine, &all_machines, self.host) {
+            return Err(failure(
+                "MACHINE_NOT_READY",
+                &format!(
+                    "machine `{}` still mounts a shared `{mount}` volume, which has been retired, so nothing runs in it",
+                    machine.id
+                ),
+                "Destroy it with machine-destroy, then call machine-create for a fresh machine with private volumes.",
+            )
+            .with_error_details(json!({
+                "machine": machine.id,
+                "reason": "shared-mount",
+                "mount": mount,
+            })));
+        }
         // A machine whose container the runtime no longer has (someone's own removal, or a
         // runtime that lost it) runs nothing: destroy it and make it again. One its engine's
         // restart left stopped, as a restart of the runtime's own computer leaves every one, is
@@ -912,6 +941,7 @@ impl Runs<'_> {
             stop_unconfirmed: None,
             stop: None,
             base_branch_head,
+            from: machine.from.clone(),
         };
         let mut busy = machine.clone();
         busy.state = MachineState::Busy;

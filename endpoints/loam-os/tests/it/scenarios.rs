@@ -51,8 +51,8 @@ const SCENARIOS: [(&str, usize, &[usize]); 18] = [
     ("09-refuse-what-is-not-offered", 10, &[]),
     ("10-restart-without-a-false-pass", 8, &[]),
     ("11-see-what-ran-and-who-asked", 6, &[]),
-    ("12-start-from-a-prepared-workspace", 2, &[]),
-    ("13-keep-a-branch-out-of-the-next", 2, &[6]),
+    ("12-start-from-a-prepared-workspace", 10, &[]),
+    ("13-keep-a-branch-out-of-the-next", 12, &[]),
     ("14-keep-stopping-when-the-record-is-down", 6, &[]),
     ("15-see-inside-without-touching", 6, &[]),
     ("16-clear-leftovers-and-old-records", 7, &[]),
@@ -529,17 +529,18 @@ async fn a_seeded_host_holds_the_fixtures_records_and_objects() {
         machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["m-01", "m-02", "m-expired"]
     );
-    // Each ready machine's container and its own two volumes are on the runtime, with the
-    // repository's one shared cache; the destroyed one's are not.
+    // Each ready machine's container and its own three private volumes are on the runtime; the
+    // destroyed one's are not.
     let labelled = seeded.runtime.listed();
     assert_eq!(labelled.containers, ["loam-os-m-01", "loam-os-m-02"]);
     assert_eq!(
         labelled.volumes,
         [
-            "loam-os-cache-h-0000000000000001-example-repo",
             "loam-os-m-01-build",
+            "loam-os-m-01-downloads",
             "loam-os-m-01-work",
             "loam-os-m-02-build",
+            "loam-os-m-02-downloads",
             "loam-os-m-02-work",
         ]
     );

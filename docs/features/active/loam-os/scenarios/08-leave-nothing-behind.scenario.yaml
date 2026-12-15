@@ -52,7 +52,7 @@ steps:
         changed: true
         freedGb: { gte: 0 }
         removed:
-          volumes: [work, build]
+          volumes: [work, build, downloads]
   - description: Destroying it again changes nothing
     command: machine-destroy
     input: { id: "${{ steps[0].data.machine.id }}" }

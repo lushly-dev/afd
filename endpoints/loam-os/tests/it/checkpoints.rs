@@ -53,6 +53,7 @@ fn make_checkpoint(
         },
         digest: (state == CheckpointState::Ready).then(|| format!("sha256:{}", "e".repeat(64))),
         size_bytes: (state == CheckpointState::Ready).then_some(50_000_000_000),
+        mount_bytes: Default::default(),
         volumes: checkpoint_volumes(id),
         machine: Some("m-main".to_owned()),
         run: Some("r-30".to_owned()),
@@ -993,10 +994,11 @@ async fn checkpoint_create_refuses_step_mismatches_including_env_and_pass_line()
 }
 
 #[tokio::test]
-async fn checkpoint_create_refuses_real_shared_mount_and_records_base_branch_head_on_run_start() {
-    // Real `machine-create` still mounts the shared `downloads` cache volume until M2 step 4.
-    // Even after running exact `checkpointSteps` on `main`'s head and passing, `checkpoint-create`
-    // must refuse the real machine for having a shared mount.
+async fn checkpoint_create_succeeds_for_private_machine_and_records_base_branch_head_on_run_start()
+{
+    // Real `machine-create` now allocates private `work`, `build`, and `downloads` volumes.
+    // After running exact `checkpointSteps` on `main`'s head and passing, `checkpoint-create`
+    // succeeds on the real machine.
     let seeded = warm_with(|fixture| {
         fixture["machines"] = json!([]);
         fixture["heads"]["1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"] = json!({
@@ -1051,11 +1053,24 @@ async fn checkpoint_create_refuses_real_shared_mount_and_records_base_branch_hea
         Some("1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e")
     );
 
-    // Refused specifically for the shared `downloads` mount!
-    let err = refused(
+    // Real machine has private mounts, so `checkpoint-create` succeeds.
+    let created = ok(
         &seeded.host,
         "checkpoint-create",
         json!({ "machine": machine_id }),
+    )
+    .await;
+    assert_eq!(created["created"], true);
+
+    // A legacy pre-step-4 machine mounting the retired shared `downloads` cache is still refused!
+    let legacy = warm_with(|fixture| {
+        fixture["machines"][0]["sharedDownloads"] = json!(true);
+    });
+    legacy.started().await;
+    let err = refused(
+        &legacy.host,
+        "checkpoint-create",
+        json!({ "machine": "m-main" }),
     )
     .await;
     assert_eq!(err.code, "MACHINE_NOT_READY");
@@ -1073,7 +1088,6 @@ async fn checkpoint_create_refuses_real_shared_mount_and_records_base_branch_hea
                 "repository": "example-repo",
                 "for": "main",
                 "size": "standard",
-                "privateDownloads": true,
                 "createdAt": "2030-02-03T09:00:00Z",
                 "expiresAt": "2030-02-03T11:00:00Z"
             }
@@ -1709,6 +1723,7 @@ async fn host_recover_cleans_up_interrupted_checkpoint_create_and_releases_machi
         },
         digest: None,
         size_bytes: None,
+        mount_bytes: Default::default(),
         volumes: interrupted_vols.clone(),
         machine: Some("m-main".to_owned()),
         run: Some("r-30".to_owned()),
@@ -1734,6 +1749,7 @@ async fn host_recover_cleans_up_interrupted_checkpoint_create_and_releases_machi
         },
         digest: None,
         size_bytes: None,
+        mount_bytes: Default::default(),
         volumes: damaged_vols,
         machine: Some("m-main".to_owned()),
         run: Some("r-30".to_owned()),

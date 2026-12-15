@@ -199,16 +199,16 @@ fn step_mismatch(step: &StepRecord, configured: &CheckpointStep) -> Option<&'sta
     None
 }
 
-/// The mount name on `machine` that is backed by a shared volume (either the repository's shared
-/// cache volume or a volume also listed on another active machine), if any.
-fn shared_mount<'a>(
+/// The mount name on `machine` that is backed by a shared volume (either a legacy repository
+/// shared cache volume or a volume also listed on another active machine), if any.
+pub(crate) fn shared_mount<'a>(
     machine: &'a MachineRecord,
     all_machines: &[MachineRecord],
     host: &str,
 ) -> Option<&'a str> {
     let cache = cache_volume_name(&machine.repository, host);
     for (mount, volume) in &machine.volumes {
-        if volume == &cache || volume.starts_with("loam-os-cache-") {
+        if volume == &cache || crate::runtime::is_legacy_cache_volume(volume) {
             return Some(mount.as_str());
         }
         if all_machines.iter().any(|other| {
@@ -723,6 +723,7 @@ impl Checkpoints<'_> {
                 image: image.clone(),
                 digest: None,
                 size_bytes: None,
+                mount_bytes: BTreeMap::new(),
                 volumes: target_volumes.clone(),
                 machine: Some(machine.id.clone()),
                 run: Some(run.id.clone()),
@@ -921,6 +922,7 @@ impl Checkpoints<'_> {
             image,
             digest: Some(created.digest),
             size_bytes: Some(created.size_bytes),
+            mount_bytes: created.mount_bytes,
             volumes: target_volumes.clone(),
             machine: Some(machine.id.clone()),
             run: Some(run.id.clone()),

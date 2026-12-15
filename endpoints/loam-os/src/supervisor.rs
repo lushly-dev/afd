@@ -39,7 +39,7 @@ use crate::records::{MachineRecord, OutputRecord, Records, RunRecord, RunState, 
 use crate::runtime::{
     CHECKOUT_LABEL, Copied, DiskUsage, MachineDisk, Memory, Runtime, RuntimeError, StepSpec,
 };
-use crate::source::{Source, checkout_commands};
+use crate::source::{Source, checkout_commands, warm_checkout_commands};
 
 mod checkout;
 mod hold;
@@ -649,7 +649,7 @@ pub(crate) fn bytes_of(gb: f64) -> u64 {
 }
 
 impl Meter {
-    fn new(job: &Job, container: &str, every: Duration) -> Self {
+    fn new(job: &Job, container: &str, every: Duration, work_replaced: bool) -> Self {
         let disk_gb = job.machine.limits.map(|limits| limits.disk_gb).or_else(|| {
             job.machine
                 .size
@@ -657,23 +657,46 @@ impl Meter {
                 .and_then(|size| job.config.sizes.get(size))
                 .map(|size| size.disk_gb)
         });
+        let baseline_map = job
+            .records
+            .machine(&job.machine.id)
+            .ok()
+            .flatten()
+            .map_or_else(
+                || {
+                    let mut map = job.machine.baseline_bytes.clone();
+                    if work_replaced {
+                        map.remove("work");
+                    }
+                    map
+                },
+                |record| record.baseline_bytes,
+            );
+        let mut volumes = Vec::new();
+        let mut baselines = BTreeMap::new();
+        // Count every private volume (`work`, `build`, `downloads`), skipping only legacy M1
+        // shared cache volumes if any pre-upgrade record survived. Each volume subtracts its
+        // checkpoint baseline (0 when cold or after `replace_work`) so `size.diskGb` counts only
+        // the machine's own layer (M2 step 4).
+        for (mount, volume) in &job.machine.volumes {
+            if crate::runtime::is_legacy_cache_volume(volume) {
+                continue;
+            }
+            volumes.push(volume.clone());
+            if let Some(&bytes) = baseline_map.get(mount)
+                && bytes > 0
+            {
+                baselines.insert(volume.clone(), bytes);
+            }
+        }
         Self {
             runtime: Arc::clone(&job.runtime),
             id: job.machine.id.clone(),
             machine: MachineDisk {
                 container: container.to_owned(),
-                // Its own `work` and `build`, not the repository's shared cache, which every
-                // machine of the repository writes and a destroy keeps: counting it would put one
-                // branch's fault on what others wrote (the cache's growth falls to the host's
-                // disk reserve instead).
-                volumes: job
-                    .machine
-                    .volumes
-                    .iter()
-                    .filter(|(mount, _)| mount.as_str() != crate::runtime::SHARED_MOUNT)
-                    .map(|(_, volume)| volume.clone())
-                    .collect(),
+                volumes,
                 probe: job.config.machine.mounts.work.clone(),
+                baselines,
             },
             disk_limit: disk_gb.map(bytes_of),
             every,
@@ -879,11 +902,11 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         });
     // A run taken up again was checked out by the host before (#4464).
     let checked_out = if job.resume.is_some() {
-        Ok(())
+        Ok(false)
     } else if opened.is_ok() {
         check_out(&job, supervision, &container, &mut observed)
     } else {
-        Ok(())
+        Ok(false)
     };
     if let Err(error) = opened {
         observed.host_fault(error);
@@ -919,7 +942,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         }
         refused = refusal;
     } else {
-        run_steps(&job, supervision, &container, &mut observed);
+        let work_replaced = checked_out.unwrap_or(false);
+        run_steps(&job, supervision, &container, work_replaced, &mut observed);
         if let Some(reason) = unseen(&job, supervision, &container, &observed) {
             let_go(&job, supervision, reason, observed.stop.take());
             return;
@@ -1017,8 +1041,14 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     }
 }
 
-fn run_steps(job: &Job, supervision: &Supervision, container: &str, observed: &mut Observed) {
-    let mut meter = Meter::new(job, container, supervision.measure_every);
+fn run_steps(
+    job: &Job,
+    supervision: &Supervision,
+    container: &str,
+    work_replaced: bool,
+    observed: &mut Observed,
+) {
+    let mut meter = Meter::new(job, container, supervision.measure_every, work_replaced);
     run_metered(job, supervision, &mut meter, observed);
     supervision.set_step(&job.run.id, None);
     if meter.usage != UsageRecord::default() {
@@ -1194,7 +1224,17 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             .map(crate::network::Tunnel::port)
             .or_else(|| resumed.and_then(|running| running.proxy_port))
             .unwrap_or_default();
-        let added = crate::network::host_env(port, hosts.is_empty());
+        let mut added = crate::network::host_env(port, hosts.is_empty());
+        // Keep uv's wheel cache inside the private `downloads` volume (not the container's
+        // writable layer) so checkpoints carry it into warm machines (M2 step 4, #4876).
+        // `PNPM_STORE_DIR` stays in `work` so pnpm hard-links into `node_modules`.
+        added.insert(
+            "UV_CACHE_DIR".to_owned(),
+            format!(
+                "{}/uv",
+                job.config.machine.mounts.downloads.trim_end_matches('/')
+            ),
+        );
         let mut env = step.env.clone().unwrap_or_default();
         // The host's variables win: a caller cannot point a step elsewhere, or put it online.
         env.extend(added.clone());

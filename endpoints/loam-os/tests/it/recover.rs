@@ -246,6 +246,7 @@ async fn a_create_that_stopped_before_its_record_leaves_nothing_behind_after_a_r
         { "kind": "container", "name": format!("loam-os-{id}"), "madeBy": dispatch, "owner": HOST_ID },
         { "kind": "volume", "name": format!("loam-os-{id}-work"), "madeBy": dispatch, "owner": HOST_ID },
         { "kind": "volume", "name": format!("loam-os-{id}-build"), "madeBy": dispatch, "owner": HOST_ID },
+        { "kind": "volume", "name": format!("loam-os-{id}-downloads"), "madeBy": dispatch, "owner": HOST_ID },
         { "kind": "volume", "name": format!("loam-os-cache-{HOST_ID}-example-repo") },
         { "kind": "container", "name": "loam-os-m-otherhost1", "madeBy": "another-hosts-call" },
         { "kind": "volume", "name": "loam-os-m-otherhost1-work", "madeBy": "another-hosts-call" },
@@ -280,6 +281,7 @@ async fn a_create_that_stopped_before_its_record_leaves_nothing_behind_after_a_r
         [
             "loam-os-cache-h-0000000000000001-example-repo",
             "loam-os-m-01-build",
+            "loam-os-m-01-downloads",
             "loam-os-m-01-work",
             "loam-os-m-otherhost1-work"
         ]
@@ -1046,7 +1048,7 @@ async fn a_later_start_over_the_same_intent_changes_nothing_and_says_no_restart(
 }
 
 #[tokio::test]
-async fn a_create_made_by_this_host_carries_its_call_and_the_cache_does_not() {
+async fn a_create_made_by_this_host_carries_its_call_on_all_three_private_volumes() {
     let seeded = fixture::seed(&fixture::read("host"));
     seeded.started().await;
     let id = ok(
@@ -1069,7 +1071,11 @@ async fn a_create_made_by_this_host_carries_its_call_and_the_cache_does_not() {
     assert_eq!(made.containers, [format!("loam-os-{id}")]);
     assert_eq!(
         made.volumes,
-        [format!("loam-os-{id}-build"), format!("loam-os-{id}-work")]
+        [
+            format!("loam-os-{id}-build"),
+            format!("loam-os-{id}-downloads"),
+            format!("loam-os-{id}-work"),
+        ]
     );
 }
 
@@ -2007,14 +2013,7 @@ async fn a_failed_create_removes_only_what_it_made() {
     assert_eq!(error.code, "RUNTIME_UNAVAILABLE", "{error:?}");
     let labelled = seeded.runtime.labelled(HOST_ID).unwrap();
     assert!(labelled.containers.is_empty(), "{labelled:?}");
-    assert_eq!(
-        labelled.volumes,
-        [
-            "loam-os-cache-h-0000000000000001-example-repo",
-            "loam-os-m-other-work"
-        ],
-        "{labelled:?}"
-    );
+    assert_eq!(labelled.volumes, ["loam-os-m-other-work"], "{labelled:?}");
 }
 
 #[tokio::test]

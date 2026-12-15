@@ -103,7 +103,7 @@ pub(crate) fn parse_df(out: &str) -> Option<(u64, u64)> {
     Some((used, available))
 }
 
-/// `du -sxB1 <paths>`: one `<bytes>\t<path>` line for each path it could measure.
+/// `du -sxb <paths>`: one `<bytes>\t<path>` line for each path it could measure.
 pub(crate) fn parse_du(out: &str) -> Vec<(String, u64)> {
     out.lines()
         .filter_map(|line| {
@@ -354,21 +354,25 @@ fn machine_in_vm(
         .iter()
         .map(|volume| format!("{DOCKER_ROOT}/volumes/{volume}/_data"))
         .collect();
-    // `-n`: never wait for a password the host cannot give.
-    let mut args = vec!["sudo", "-n", "du", "-sxB1", "--"];
+    // `-n`: never wait for a password the host cannot give. `-sxb` (apparent bytes, one file
+    // system) matches `CREATE_SCRIPT`'s `du -sb` and Docker `system df`, so an untouched clone
+    // with many small files starts at zero net volume charge above its checkpoint baseline.
+    let mut args = vec!["sudo", "-n", "du", "-sxb", "--"];
     args.extend(paths.iter().map(String::as_str));
     let out = runtime.in_vm(&args, timeout)?;
     let sizes = parse_du(&out);
     // Every volume measured, or the measure says which it could not: a volume left out would let
-    // what it holds pass under the limit.
+    // what it holds pass under the limit. Each volume subtracts its checkpoint baseline (0 for
+    // cold machines or a replaced `work` volume) so `size.diskGb` counts only the machine's layer.
     let mut total = layer;
-    for path in &paths {
+    for (volume, path) in machine.volumes.iter().zip(&paths) {
         let bytes = sizes
             .iter()
             .find(|(measured, _)| measured == path)
             .map(|(_, bytes)| *bytes)
             .ok_or_else(|| unreadable(&format!("`du` of {path}"), &out))?;
-        total = total.saturating_add(bytes);
+        let baseline = machine.baselines.get(volume).copied().unwrap_or(0);
+        total = total.saturating_add(bytes.saturating_sub(baseline));
     }
     Ok(total)
 }
@@ -395,7 +399,8 @@ fn machine_by_engine(
                 runtime.program
             ))
         })?;
-        total = total.saturating_add(*bytes);
+        let baseline = machine.baselines.get(volume).copied().unwrap_or(0);
+        total = total.saturating_add(bytes.saturating_sub(baseline));
     }
     Ok(total)
 }
@@ -684,6 +689,7 @@ esac"#,
                 "loam-os-cache-afd".to_owned(),
             ],
             probe: "/loam/work".to_owned(),
+            baselines: std::collections::BTreeMap::new(),
         };
         assert_eq!(
             colima.disk_usage(Some(&machine)).unwrap(),
@@ -702,7 +708,7 @@ esac"#,
             vec![
                 "ssh --profile default -- df -B1 --output=used,avail /var/lib/docker",
                 "container inspect --size --format {{.SizeRw}} loam-os-m-1",
-                "ssh --profile default -- sudo -n du -sxB1 -- /var/lib/docker/volumes/loam-os-m-1-work/_data /var/lib/docker/volumes/loam-os-cache-afd/_data",
+                "ssh --profile default -- sudo -n du -sxb -- /var/lib/docker/volumes/loam-os-m-1-work/_data /var/lib/docker/volumes/loam-os-cache-afd/_data",
                 "ssh --profile default -- sudo -n fstrim -v /var/lib/docker",
             ]
         );
@@ -732,6 +738,7 @@ esac"#,
                 "loam-os-m-1-build".to_owned(),
             ],
             probe: "/loam/work".to_owned(),
+            baselines: std::collections::BTreeMap::new(),
         };
         let measured = colima.disk_usage(Some(&machine)).unwrap();
         assert_eq!(measured.machine_bytes, None);
@@ -925,6 +932,7 @@ esac"#,
             container: "loam-os-m-1".to_owned(),
             volumes: vec!["loam-os-m-1-work".to_owned()],
             probe: "/loam/work".to_owned(),
+            baselines: std::collections::BTreeMap::new(),
         };
         assert_eq!(
             docker.disk_usage(Some(&machine)).unwrap(),
@@ -959,5 +967,87 @@ esac"#,
             calls.contains(&"top loam-os-m-1 -o pid,args".to_owned()),
             "{calls:?}"
         );
+    }
+
+    #[test]
+    fn machine_disk_subtracts_checkpoint_baselines_without_underflow() {
+        let _spawning = spawning();
+        let fake = script(
+            r#"case "$1" in
+  container) echo 1000 ;;
+  exec) printf 'Used Avail\n9000000000 51000000000\n' ;;
+  ssh) case "$5" in
+      df) printf 'Used Avail\n9000000000 51000000000\n' ;;
+      sudo) printf '25000000000\t/var/lib/docker/volumes/loam-os-m-1-work/_data\n8000000000\t/var/lib/docker/volumes/loam-os-m-1-build/_data\n7000000000\t/var/lib/docker/volumes/loam-os-m-1-downloads/_data\n' ;;
+    esac ;;
+  system) case "$3" in
+      --verbose) echo '{"Volumes":[{"Name":"loam-os-m-1-work","Labels":"dev.lushly.loam-os=m-1","Size":"25GB"},{"Name":"loam-os-m-1-build","Labels":"dev.lushly.loam-os=m-1","Size":"8GB"},{"Name":"loam-os-m-1-downloads","Labels":"dev.lushly.loam-os=m-1","Size":"7GB"}],"Containers":[]}' ;;
+      *) echo '{"Type":"Images","Size":"8GB"}' ;;
+    esac ;;
+esac"#,
+            "if \"%1\"==\"container\" (echo 1000& exit /b 0)\nif \"%1\"==\"exec\" (echo Used Avail& echo 9000000000 51000000000& exit /b 0)\nif \"%5\"==\"df\" (echo Used Avail& echo 9000000000 51000000000& exit /b 0)\nif \"%5\"==\"sudo\" (echo 25000000000\t/var/lib/docker/volumes/loam-os-m-1-work/_data& echo 8000000000\t/var/lib/docker/volumes/loam-os-m-1-build/_data& echo 7000000000\t/var/lib/docker/volumes/loam-os-m-1-downloads/_data& exit /b 0)\nif \"%3\"==\"--verbose\" (echo {\"Volumes\":[{\"Name\":\"loam-os-m-1-work\",\"Labels\":\"dev.lushly.loam-os=m-1\",\"Size\":\"25GB\"},{\"Name\":\"loam-os-m-1-build\",\"Labels\":\"dev.lushly.loam-os=m-1\",\"Size\":\"8GB\"},{\"Name\":\"loam-os-m-1-downloads\",\"Labels\":\"dev.lushly.loam-os=m-1\",\"Size\":\"7GB\"}],\"Containers\":[]}& exit /b 0)\necho {\"Type\":\"Images\",\"Size\":\"8GB\"}",
+        );
+        let docker = runtime(&fake, 5000);
+        // `work`: 25 GB - 15 GB baseline = 10 GB
+        // `build`: 8 GB - 10 GB baseline = 0 (saturating_sub)
+        // `downloads`: 7 GB - 5 GB baseline = 2 GB
+        // writable layer: 1000 bytes
+        // Total own layer = 12_000_001_000 bytes.
+        let machine = MachineDisk {
+            container: "loam-os-m-1".to_owned(),
+            volumes: vec![
+                "loam-os-m-1-work".to_owned(),
+                "loam-os-m-1-build".to_owned(),
+                "loam-os-m-1-downloads".to_owned(),
+            ],
+            baselines: std::collections::BTreeMap::from([
+                ("loam-os-m-1-work".to_owned(), 15_000_000_000),
+                ("loam-os-m-1-build".to_owned(), 10_000_000_000),
+                ("loam-os-m-1-downloads".to_owned(), 5_000_000_000),
+            ]),
+            probe: "/loam/work".to_owned(),
+        };
+        let usage = docker.disk_usage(Some(&machine)).unwrap();
+        assert_eq!(usage.machine_bytes, Some(12_000_001_000), "{usage:?}");
+
+        // Colima path (`machine_in_vm`) applies the same saturating subtraction.
+        let colima = runtime(&fake, 5000).with_vm(Vm::Colima {
+            program: fake.path.to_string_lossy().into_owned(),
+            profile: "default".to_owned(),
+        });
+        let colima_usage = colima.disk_usage(Some(&machine)).unwrap();
+        assert_eq!(
+            colima_usage.machine_bytes,
+            Some(12_000_001_000),
+            "{colima_usage:?}"
+        );
+        assert!(
+            fake.calls().contains(
+                &"ssh --profile default -- sudo -n du -sxb -- /var/lib/docker/volumes/loam-os-m-1-work/_data /var/lib/docker/volumes/loam-os-m-1-build/_data /var/lib/docker/volumes/loam-os-m-1-downloads/_data".to_owned()
+            ),
+            "{:?}",
+            fake.calls()
+        );
+        // On Linux (where GNU `du` matches both the container helper and Colima VM), verify that
+        // `du -sxb` and `du -sb` report identical byte counts on a directory of small files so an
+        // untouched clone starts at zero net volume charge.
+        #[cfg(target_os = "linux")]
+        {
+            let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas");
+            let baseline = std::process::Command::new("du")
+                .args(["-sb", "--"])
+                .arg(&schemas)
+                .output()
+                .unwrap();
+            let live = std::process::Command::new("du")
+                .args(["-sxb", "--"])
+                .arg(&schemas)
+                .output()
+                .unwrap();
+            assert!(baseline.status.success() && live.status.success());
+            let baseline_bytes = parse_du(&String::from_utf8_lossy(&baseline.stdout))[0].1;
+            let live_bytes = parse_du(&String::from_utf8_lossy(&live.stdout))[0].1;
+            assert_eq!(live_bytes.saturating_sub(baseline_bytes), 0);
+        }
     }
 }

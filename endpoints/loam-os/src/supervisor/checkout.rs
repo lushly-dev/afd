@@ -26,7 +26,7 @@ impl From<String> for CheckoutFailed {
 
 /// Replace the machine's `work` volume and its container: a later run starts from neither what
 /// the last run's code left in its checkout's git directory nor what it left in the container's
-/// own layer (its home directory's git settings among them). `build` and the shared cache stay.
+/// own layer (its home directory's git settings among them). `build` and private `downloads` stay.
 fn replace_work(
     job: &Job,
     supervision: &Supervision,
@@ -37,16 +37,12 @@ fn replace_work(
     let _guarded = locked(&guard);
     let _held = locked(&job.lifecycle);
     // A machine destroyed while this run waited for the one before it is not made again.
-    let active = job
+    let mut record = job
         .records
         .machine(&job.machine.id)
         .map_err(|error| format!("its record cannot be read: {error}"))?
-        .is_some_and(|machine| machine.state.is_active());
-    if !active {
-        return Err("the machine was destroyed before the run began"
-            .to_owned()
-            .into());
-    }
+        .filter(|machine| machine.state.is_active())
+        .ok_or_else(|| "the machine was destroyed before the run began".to_owned())?;
     let work = job
         .machine
         .volumes
@@ -74,7 +70,15 @@ fn replace_work(
         .map_err(|error| CheckoutFailed {
             reason: format!("its container was not made again: {error}"),
             refused: error.is_foreign(),
-        })
+        })?;
+    // `work` is now a fresh empty volume, so its checkpoint baseline no longer applies while
+    // `build` and `downloads` keep theirs (M2 step 4).
+    if record.baseline_bytes.remove("work").is_some() {
+        job.records
+            .put_machine(&record)
+            .map_err(|error| format!("its work baseline could not be cleared: {error}"))?;
+    }
+    Ok(())
 }
 
 /// The container this run's steps use, by the id an inspection answers now: the run's last
@@ -94,25 +98,17 @@ pub(super) fn steps_container(job: &Job, container: &str) -> Result<Option<Strin
     )
 }
 
-/// Check the run out in its machine: a fresh `work` when the machine has run before, the mirror's
-/// fetch and bundle, the bundle copied in, and the checkout commands. No step has started.
+/// Check the run out in its machine: on a checkpointed machine's first run whose checkpoint
+/// `head` is an ancestor of (or equal to) `base`, fetch into `work` and check out `head` in place
+/// preserving ignored dependencies and build outputs; on an incompatible base or any later run,
+/// replace `work` and do a fresh cold clone. Returns whether `work` was replaced. No step has
+/// started.
 pub(super) fn check_out(
     job: &Job,
     supervision: &Supervision,
     container: &str,
     observed: &mut Observed,
-) -> Result<(), CheckoutFailed> {
-    if job.replace_work {
-        replace_work(job, supervision, container).map_err(|failed| CheckoutFailed {
-            reason: format!(
-                "the machine's work volume was not replaced: {}",
-                failed.reason
-            ),
-            refused: failed.refused,
-        })?;
-    }
-    // One that cannot be inspected fails the checkout, as any runtime trouble does.
-    observed.container_id = steps_container(job, container)?;
+) -> Result<bool, CheckoutFailed> {
     let base = job
         .run
         .base
@@ -136,6 +132,50 @@ pub(super) fn check_out(
         )
         .map_err(|error| format!("the host's mirror did not fetch the run's commits: {error}"))?;
     observed.tree = Some(prepared.tree);
+    let (need_replace, warm_cp_head) = if job.replace_work {
+        (true, None)
+    } else if let Some(from) = &job.machine.from {
+        match job
+            .source
+            .is_ancestor(&job.machine.repository, &from.head, &base)
+        {
+            Ok(true) => (false, Some(from.head.as_str())),
+            Ok(false) => (true, None),
+            Err(error) => {
+                let _ = std::fs::remove_file(&bundle);
+                return Err(format!(
+                    "the host's mirror could not check whether checkpoint `{}` precedes base: {error}",
+                    from.checkpoint
+                )
+                .into());
+            }
+        }
+    } else {
+        (false, None)
+    };
+    if stopped(job, supervision) {
+        let _ = std::fs::remove_file(&bundle);
+        return Ok(false);
+    }
+    if need_replace && let Err(failed) = replace_work(job, supervision, container) {
+        let _ = std::fs::remove_file(&bundle);
+        return Err(CheckoutFailed {
+            reason: format!(
+                "the machine's work volume was not replaced: {}",
+                failed.reason
+            ),
+            refused: failed.refused,
+        });
+    }
+    // One that cannot be inspected fails the checkout, as any runtime trouble does. Read after
+    // any `replace_work` so `container_id` names the container this run's steps actually use.
+    observed.container_id = match steps_container(job, container) {
+        Ok(id) => id,
+        Err(error) => {
+            let _ = std::fs::remove_file(&bundle);
+            return Err(error.into());
+        }
+    };
     let copied = job.runtime.copy_in(container, &bundle, BUNDLE_IN_MACHINE);
     let _ = std::fs::remove_file(&bundle);
     copied
@@ -152,9 +192,21 @@ pub(super) fn check_out(
                 .to_owned(),
         ),
     ]);
-    for args in checkout_commands(&work, BUNDLE_IN_MACHINE, &job.run.head, &base, branch) {
+    let commands = if let Some(cp_head) = warm_cp_head {
+        warm_checkout_commands(
+            &work,
+            BUNDLE_IN_MACHINE,
+            cp_head,
+            &job.run.head,
+            &base,
+            branch,
+        )
+    } else {
+        checkout_commands(&work, BUNDLE_IN_MACHINE, &job.run.head, &base, branch)
+    };
+    for args in commands {
         if stopped(job, supervision) {
-            return Ok(());
+            return Ok(need_replace);
         }
         let spec = StepSpec {
             run: job.run.id.clone(),
@@ -193,14 +245,18 @@ pub(super) fn check_out(
             });
         }
         if exit.code != Some(0) {
+            let subcommand = if args.first().map(String::as_str) == Some("rm") {
+                "rm"
+            } else {
+                args.get(3).map_or("git", String::as_str)
+            };
             return Err(format!(
-                "the checkout's `{}` exited with {}",
-                args.get(3).map_or("git", String::as_str),
+                "the checkout's `{subcommand}` exited with {}",
                 exit.code
                     .map_or_else(|| "no code".to_owned(), |code| code.to_string())
             )
             .into());
         }
     }
-    Ok(())
+    Ok(need_replace)
 }

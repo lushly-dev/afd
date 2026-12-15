@@ -25,6 +25,7 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         last_run: None,
         settling: None,
         from: None,
+        baseline_bytes: BTreeMap::new(),
         checkpointing: None,
     }
 }
@@ -71,6 +72,7 @@ fn run(id: &str, state: RunState) -> RunRecord {
         stop_unconfirmed: None,
         stop: None,
         base_branch_head: None,
+        from: None,
     }
 }
 
@@ -172,10 +174,7 @@ fn a_record_is_camel_case_json_with_its_version() {
     assert_eq!(value["for"], "fix/tokens");
     assert_eq!(value["createdAt"], "2030-02-03T10:00:00Z");
     assert_eq!(value["volumes"]["work"], "loam-os-m-01-work");
-    assert_eq!(
-        value["volumes"]["downloads"],
-        "loam-os-cache-h-0000000000000001-example-repo"
-    );
+    assert_eq!(value["volumes"]["downloads"], "loam-os-m-01-downloads");
     assert!(value.get("destroyedBy").is_none());
     assert!(text.ends_with('\n'));
 }
@@ -470,6 +469,7 @@ fn checkpoint(id: &str) -> CheckpointRecord {
         },
         digest: Some(format!("sha256:{}", "c".repeat(64))),
         size_bytes: Some(50_000_000_000),
+        mount_bytes: BTreeMap::new(),
         volumes: crate::runtime::checkpoint_volumes(id),
         machine: Some("m-main".to_owned()),
         run: Some("r-30".to_owned()),

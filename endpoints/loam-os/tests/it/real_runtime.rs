@@ -255,6 +255,20 @@ async fn real_runtime() {
     assert_eq!(stopped["run"]["state"], "cancelled", "{stopped:#}");
     let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
     eprintln!("destroyed: {destroyed:#}");
+    assert_eq!(
+        destroyed["removed"],
+        json!({ "container": true, "volumes": ["work", "build", "downloads"] }),
+        "{destroyed:#}"
+    );
+    let host_id = loam_os_host::host_id::read_or_make(&host.workspace().state_dir()).unwrap();
+    let runtime = loam_os_host::runtime::CliRuntime::new(
+        "docker",
+        "docker",
+        std::time::Duration::from_secs(30),
+    );
+    let labelled = loam_os_host::runtime::Runtime::labelled(&runtime, &host_id).unwrap();
+    assert!(labelled.containers.is_empty(), "{labelled:?}");
+    assert!(labelled.volumes.is_empty(), "{labelled:?}");
 }
 
 /// The limits against the real runtime (M1 step 5), run by hand as [`real_runtime`] is:
@@ -308,17 +322,12 @@ async fn real_limits() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|mount| match mount["name"].as_str().unwrap() {
-            "downloads" => loam_os_host::runtime::cache_volume_name(
-                "trial",
-                &loam_os_host::host_id::read_or_make(&host.workspace().state_dir()).unwrap(),
-            ),
-            other => loam_os_host::runtime::volume_name(&id, other),
-        })
+        .map(|mount| loam_os_host::runtime::volume_name(&id, mount["name"].as_str().unwrap()))
         .collect();
     let disk = MachineDisk {
         container: container.clone(),
         volumes,
+        baselines: std::collections::BTreeMap::new(),
         probe: "/loam/work".to_owned(),
     };
     let started = std::time::Instant::now();
@@ -372,6 +381,15 @@ async fn real_limits() {
     eprintln!("host-status capacity: {}", status["capacity"]);
     let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
     eprintln!("destroyed: {destroyed:#}");
+    assert_eq!(
+        destroyed["removed"],
+        json!({ "container": true, "volumes": ["work", "build", "downloads"] }),
+        "{destroyed:#}"
+    );
+    let host_id = loam_os_host::host_id::read_or_make(&host.workspace().state_dir()).unwrap();
+    let labelled = runtime.labelled(&host_id).unwrap();
+    assert!(labelled.containers.is_empty(), "{labelled:?}");
+    assert!(labelled.volumes.is_empty(), "{labelled:?}");
 }
 
 /// `machine-inspect` against the real runtime (M1 step 9), run by hand on an image with the relay

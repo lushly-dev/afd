@@ -436,6 +436,7 @@ fn destroyed_machine(id: &str) -> loam_os_host::records::MachineRecord {
         settling: None,
         from: None,
         checkpointing: None,
+        baseline_bytes: BTreeMap::new(),
     }
 }
 
@@ -1819,7 +1820,7 @@ async fn a_machine_being_made_is_not_a_leftover() {
             .wait_for_a_held_create(Duration::from_secs(10))
     );
     let status = ok(&seeded.host, "host-status", json!({})).await;
-    assert_eq!(status["unlisted"]["volumes"], 2, "unrecorded yet: {status}");
+    assert_eq!(status["unlisted"]["volumes"], 3, "unrecorded yet: {status}");
     // The prune waits for the lock the make holds, then finds nothing unlisted.
     let host = Arc::clone(&seeded.host);
     let pruning =
@@ -1915,6 +1916,7 @@ async fn a_record_with_an_id_no_record_can_have_makes_no_path() {
         stop_unconfirmed: None,
         stop: None,
         base_branch_head: None,
+        from: None,
     };
     seeded.records.put_run(&bad).unwrap();
     bad.id = "r-keepme0001".to_owned();
@@ -1986,6 +1988,7 @@ fn old_run(id: &str, head: &str) -> loam_os_host::records::RunRecord {
         stop_unconfirmed: None,
         stop: None,
         base_branch_head: None,
+        from: None,
     }
 }
 
@@ -2366,41 +2369,41 @@ async fn one_plugin_installed_in_two_workspaces_labels_each_with_its_own_id() {
 }
 
 #[tokio::test]
-async fn a_volume_of_the_workspaces_name_that_is_not_its_own_is_never_mounted() {
+async fn a_machine_mounts_only_private_volumes_and_retires_unmounted_legacy_cache() {
     let seeded = seeded();
-    // What another client made under this workspace's cache name.
-    let cache = loam_os_host::runtime::cache_volume_name("example-repo", fixture::HOST_ID);
+    // A foreign workspace's legacy cache volume is never mounted or pruned by this workspace.
+    let foreign_cache =
+        loam_os_host::runtime::cache_volume_name("example-repo", "h-ffffffffffffffff");
     seeded
         .runtime
-        .hold_owned("loam-os-unrelated", &cache, "h-ffffffffffffffff", 0);
-    let refused = call(
-        &seeded.host,
-        "machine-create",
-        json!({ "repository": "example-repo", "for": "fix/foreign" }),
-    )
-    .await;
-    let error = refused.error.unwrap();
-    assert_eq!(error.code, "RUNTIME_UNAVAILABLE", "{error:?}");
-    assert!(error.message.contains("not this workspace's"), "{error:?}");
-    assert!(
-        seeded.runtime.specs().is_empty(),
-        "no container was made to mount it"
-    );
-    // Two more workspaces with the same repository on the same runtime: each makes its machine,
-    // each on a cache of its own.
+        .hold_owned("loam-os-unrelated", &foreign_cache, "h-ffffffffffffffff", 0);
+    // Two workspaces with the same repository on the same runtime: each makes its machine on a
+    // private `downloads` volume of its own, never sharing a cache volume.
     let two = sharing(&seeded.runtime, "h-0000000000000002");
     let three = sharing(&seeded.runtime, "h-0000000000000003");
-    let mut caches = BTreeSet::new();
+    let mut downloads = BTreeSet::new();
     for host in [&two, &three] {
         let id = machine(
             host,
             json!({ "repository": "example-repo", "for": "fix/shared" }),
         )
         .await;
-        caches.insert(host.records.machine(&id).unwrap().unwrap().volumes["downloads"].clone());
+        let vol = host.records.machine(&id).unwrap().unwrap().volumes["downloads"].clone();
+        assert_eq!(vol, loam_os_host::runtime::volume_name(&id, "downloads"));
+        downloads.insert(vol);
     }
-    assert_eq!(caches.len(), 2, "{caches:?}");
-    assert!(!caches.contains(&cache));
+    assert_eq!(downloads.len(), 2, "{downloads:?}");
+    assert!(!downloads.contains(&foreign_cache));
+
+    // A legacy shared cache volume carrying THIS workspace's id is retired and pruned by
+    // `host-prune` once no active machine mounts it.
+    let legacy = loam_os_host::runtime::cache_volume_name("example-repo", fixture::HOST_ID);
+    seeded
+        .runtime
+        .hold_volume(&legacy, loam_os_host::runtime::CACHE_LABEL, 1_000_000);
+    let pruned = ok(&seeded.host, "host-prune", json!({})).await;
+    assert_eq!(pruned["removed"]["orphans"], 1, "{pruned}");
+    assert!(!seeded.runtime.listed().volumes.contains(&legacy));
 }
 
 #[tokio::test]

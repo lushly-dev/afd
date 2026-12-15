@@ -114,6 +114,19 @@ pub trait Source: Send + Sync {
     /// # Errors
     /// A [`SourceError`] when the mirrors cannot be listed.
     fn mirrored(&self) -> Result<Vec<String>, SourceError>;
+
+    /// Whether `ancestor` is an ancestor of (or equal to) `descendant` in `repository`'s mirror,
+    /// after [`Self::prepare`] has fetched `descendant`: decides whether a checkpointed machine's
+    /// first run may check out in place or must fall back to a cold clone (M2 step 4).
+    ///
+    /// # Errors
+    /// A [`SourceError`] when the mirror cannot be read.
+    fn is_ancestor(
+        &self,
+        repository: &str,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, SourceError>;
 }
 
 /// Where [`commit_ref`] keeps the mirror's commits.
@@ -187,6 +200,72 @@ pub fn checkout_commands(
     ]
 }
 
+/// The commands the host runs in a checkpointed machine on its first run when the checkpoint's
+/// `head` is an ancestor of (or equal to) `base` (M2 step 4): remove the checkpoint's `.git`
+/// directory so no extra commit, stash, hook or config left by the checkpoint build can survive,
+/// initialize a fresh `.git` and fetch only `head` and `base` from `bundle`, seed the index from
+/// `checkpoint_head` (which `base` reaches) and refresh tracked stat entries so unchanged tracked
+/// files keep their mtimes and copy-on-write extents, clean non-ignored untracked files while
+/// preserving `.gitignore`d dependencies and build outputs, check `head` out detached in place,
+/// and update both `refs/heads/<branch>` and `refs/remotes/origin/<branch>` to `base`.
+pub fn warm_checkout_commands(
+    work: &str,
+    bundle: &str,
+    checkpoint_head: &str,
+    head: &str,
+    base: &str,
+    branch: &str,
+) -> Vec<Vec<String>> {
+    let strings = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let dot_git = format!("{}/.git", work.trim_end_matches('/'));
+    let local = format!("refs/heads/{branch}");
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let head_ref = commit_ref(head);
+    let base_ref = commit_ref(base);
+    let mut fetch = vec![
+        "git",
+        "-C",
+        work,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        bundle,
+        &head_ref,
+    ];
+    if base != head {
+        fetch.push(&base_ref);
+    }
+    vec![
+        strings(&["rm", "-rf", &dot_git]),
+        strings(&[
+            "git",
+            "-c",
+            "init.defaultBranch=loam-unborn",
+            "init",
+            "--quiet",
+            work,
+        ]),
+        strings(&fetch),
+        strings(&[
+            "git",
+            "-C",
+            work,
+            "update-ref",
+            "--no-deref",
+            "HEAD",
+            checkpoint_head,
+        ]),
+        strings(&["git", "-C", work, "read-tree", checkpoint_head]),
+        strings(&["git", "-C", work, "status", "--porcelain", "-uno"]),
+        strings(&["git", "-C", work, "clean", "-fd", "--quiet"]),
+        strings(&[
+            "git", "-C", work, "checkout", "--quiet", "--force", "--detach", head,
+        ]),
+        strings(&["git", "-C", work, "update-ref", &local, base]),
+        strings(&["git", "-C", work, "update-ref", &tracking, base]),
+    ]
+}
+
 /// The host's own bare mirror of each repository, under `root`, fetched from the repository's
 /// configured source (a directory on this computer in M1, the lane's own repository).
 #[derive(Debug, Clone)]
@@ -234,12 +313,14 @@ impl GitMirror {
         Self::git_with(args, None, timeout)
     }
 
-    /// `git` with `args` and, when given, `input` on its standard input, within `timeout`.
-    fn git_with(
+    /// Run `git` with `args` and optional `input` within `timeout`, returning exit status and
+    /// captured stdout/stderr so callers can distinguish specific exit codes (such as `merge-base
+    /// --is-ancestor`'s exit code 1) while still enforcing the deadline and child cleanup.
+    fn run_git(
         args: &[&str],
         input: Option<Vec<u8>>,
         timeout: Duration,
-    ) -> Result<String, SourceError> {
+    ) -> Result<(std::process::ExitStatus, String, String), SourceError> {
         let mut child = Command::new("git")
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -305,12 +386,21 @@ impl GitMirror {
         if let Some(writer) = writer {
             let _ = writer.join();
         }
-        let stdout = out.join().unwrap_or_default();
-        let stderr = err.join().unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
+        let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
+        Ok((status, stdout, stderr))
+    }
+
+    /// `git` with `args` and, when given, `input` on its standard input, within `timeout`.
+    fn git_with(
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<String, SourceError> {
+        let (status, stdout, stderr) = Self::run_git(args, input, timeout)?;
         if status.success() {
-            Ok(String::from_utf8_lossy(&stdout).into_owned())
+            Ok(stdout)
         } else {
-            let stderr = String::from_utf8_lossy(&stderr);
             let line = stderr
                 .lines()
                 .map(str::trim)
@@ -610,6 +700,69 @@ impl Source for GitMirror {
         names.sort();
         Ok(names)
     }
+
+    fn is_ancestor(
+        &self,
+        repository: &str,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, SourceError> {
+        if !is_commit_id(ancestor) || !is_commit_id(descendant) {
+            return Err(SourceError::new("a run's commits are full commit ids"));
+        }
+        if ancestor == descendant {
+            return Ok(true);
+        }
+        let _held = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mirror = self.mirror(repository);
+        if !mirror.join("HEAD").is_file() {
+            return Err(SourceError::new(format!(
+                "the host has no mirror of `{repository}`"
+            )));
+        }
+        let mirror = mirror.to_string_lossy().into_owned();
+        let descendant_obj = format!("{descendant}^{{commit}}");
+        Self::git(&["-C", &mirror, "cat-file", "-e", &descendant_obj])?;
+        let ancestor_obj = format!("{ancestor}^{{commit}}");
+        match Self::git(&["-C", &mirror, "cat-file", "-e", &ancestor_obj]) {
+            Ok(_) => {}
+            Err(error) if error.message.contains("exited with") => {
+                // `descendant` is complete in the mirror; an `ancestor` absent from it cannot be
+                // an ancestor of `descendant`.
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+        let (status, _, stderr) = Self::run_git(
+            &[
+                "-C",
+                &mirror,
+                "merge-base",
+                "--is-ancestor",
+                ancestor,
+                descendant,
+            ],
+            None,
+            ADMIT,
+        )?;
+        match status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => {
+                let line = stderr
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("");
+                Err(SourceError::new(format!(
+                    "`git merge-base --is-ancestor` exited with {status}: {line}",
+                )))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -647,5 +800,47 @@ mod tests {
         // One commit is fetched once.
         let same = checkout_commands("/w", "/b", &head, &head, "main");
         assert_eq!(same[1].iter().filter(|arg| arg.contains(&head)).count(), 1);
+    }
+
+    #[test]
+    fn warm_checkout_rebuilds_git_metadata_cleans_untracked_and_sets_base_refs() {
+        let cp = "c".repeat(40);
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let commands =
+            warm_checkout_commands("/loam/work", "/tmp/run.bundle", &cp, &head, &base, "main");
+        let joined: Vec<String> = commands.iter().map(|args| args.join(" ")).collect();
+        assert_eq!(joined.len(), 10);
+        assert_eq!(joined[0], "rm -rf /loam/work/.git");
+        assert_eq!(
+            joined[1],
+            "git -c init.defaultBranch=loam-unborn init --quiet /loam/work"
+        );
+        assert!(
+            joined[2].starts_with("git -C /loam/work fetch --quiet --no-tags /tmp/run.bundle"),
+            "{joined:?}"
+        );
+        assert_eq!(
+            joined[3],
+            format!("git -C /loam/work update-ref --no-deref HEAD {cp}")
+        );
+        assert_eq!(joined[4], format!("git -C /loam/work read-tree {cp}"));
+        assert_eq!(joined[5], "git -C /loam/work status --porcelain -uno");
+        assert_eq!(joined[6], "git -C /loam/work clean -fd --quiet");
+        assert_eq!(
+            joined[7],
+            format!("git -C /loam/work checkout --quiet --force --detach {head}")
+        );
+        assert_eq!(
+            joined[8],
+            format!("git -C /loam/work update-ref refs/heads/main {base}")
+        );
+        assert_eq!(
+            joined[9],
+            format!("git -C /loam/work update-ref refs/remotes/origin/main {base}")
+        );
+        // One commit is fetched once.
+        let same = warm_checkout_commands("/w", "/b", &cp, &head, &head, "main");
+        assert_eq!(same[2].iter().filter(|arg| arg.contains(&head)).count(), 1);
     }
 }

@@ -14,8 +14,8 @@ use loam_os_host::records::{
     MachineState, RECORD_VERSION, Records, RunRecord, RunState, StepRecord, instant_text,
 };
 use loam_os_host::runtime::{
-    CACHE_LABEL, MOUNTS, RunningStep, SHARED_MOUNT, checkpoint_volumes, container_name,
-    machine_volumes, volume_name,
+    CACHE_LABEL, MOUNTS, RunningStep, SHARED_MOUNT, cache_volume_name, checkpoint_volumes,
+    container_name, machine_volumes, volume_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -510,6 +510,7 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         stop_unconfirmed: None,
         stop: None,
         base_branch_head: text(&run["baseBranchHead"]),
+        from: run.get("from").map(parse::<FromRecord>),
     }
 }
 
@@ -879,17 +880,21 @@ fn seed_from(
         let active = state.is_active();
         let present = machine["runtime"]["present"] != json!(false);
         let container = active.then(|| container_name(&id));
-        // Warm fixtures (`warm.json`, `warm-red.json`, identified by `checkpointList`) seed fake
-        // machines with private `downloads` volumes so M2 step 3 scenarios can exercise
-        // `checkpoint-create` while real `machine-create` machines still mount the shared cache
-        // and stay refused until M2 step 4 retires it.
-        let private_downloads =
-            fixture.get("checkpointList").is_some() || machine["privateDownloads"] == json!(true);
+        // Every machine now gets private `work`, `build` and `downloads` volumes (M2 step 4); a
+        // test fixture may set `sharedDownloads: true` to seed a legacy pre-step-4 machine.
+        let shared_downloads = machine["sharedDownloads"] == json!(true);
         let volumes: BTreeMap<String, String> = if active {
-            if private_downloads {
+            if shared_downloads {
                 MOUNTS
                     .iter()
-                    .map(|mount| ((*mount).to_owned(), volume_name(&id, mount)))
+                    .map(|mount| {
+                        let name = if *mount == SHARED_MOUNT {
+                            cache_volume_name(&repository, HOST_ID)
+                        } else {
+                            volume_name(&id, mount)
+                        };
+                        ((*mount).to_owned(), name)
+                    })
                     .collect()
             } else {
                 machine_volumes(&id, &repository, HOST_ID)
@@ -948,7 +953,7 @@ fn seed_from(
                 }
             }
             for (mount, name) in &volumes {
-                let label = if mount == SHARED_MOUNT && !private_downloads {
+                let label = if mount == SHARED_MOUNT && shared_downloads {
                     CACHE_LABEL
                 } else {
                     id.as_str()
@@ -979,6 +984,7 @@ fn seed_from(
                 last_run: last_run_id,
                 settling: None,
                 from: machine.get("from").map(parse::<FromRecord>),
+                baseline_bytes: BTreeMap::new(),
                 checkpointing: text(&machine["checkpointing"]),
             })
             .unwrap();
@@ -1022,6 +1028,7 @@ fn seed_from(
                 },
                 digest: text(&cp["digest"]),
                 size_bytes: size_bytes.or(Some(0)),
+                mount_bytes: BTreeMap::new(),
                 volumes,
                 machine: text(&cp["machine"]),
                 run: text(&cp["run"]),

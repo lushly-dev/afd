@@ -87,8 +87,17 @@ machine container without restarting (`Runtime::halt`) before copying volumes, r
 `run-start`, idle `machine-destroy`, reaper and concurrent creates through copy completion
 (rolling back on copy failure and discarding on `machine-destroy --force`), and cleans up
 interrupted `Creating` checkpoints, stale reservations and unsettled intents in `host-recover`.
-Real machines still mount the shared `downloads` cache and stay refused until M2 step 4 retires
-the shared cache and adds warm machine starts
+M2 step 4 (`#4876`) adds `machine-create`'s `checkpoint` (`"current"` or a `c-…` id, validated
+before allocating volumes: `CHECKPOINT_STALE`, `NOT_FOUND` for missing/creating/foreign-repository
+checkpoints, `CHECKPOINTS_UNSUPPORTED` on Podman), retires the repository-shared `downloads` cache
+volume and `POLICY_CONFLICT` (`src/policy_guard.rs` removed), makes every mount (`work`, `build`,
+`downloads`) a private per-machine volume (`access: "private"`, removed by `machine-destroy`),
+records `from { checkpoint, head }` on machines and runs, adds the warm first-run checkout path
+(ancestor check via `Source::is_ancestor`, in-place fetch/clean/checkout keeping `.gitignore`d
+outputs, cold fallback when incompatible and on any later run), sets `UV_CACHE_DIR` into
+`/loam/downloads/uv`, subtracts per-mount checkpoint baselines in per-machine `size.diskGb`
+accounting (now counting `downloads`), refuses runs on legacy shared-mount machines
+(`MACHINE_NOT_READY`, `reason: "shared-mount"`), and prunes unmounted legacy cache volumes
 ([the M2 plan](../../docs/features/active/loam-os/m2.plan.md)).
 
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives
@@ -98,18 +107,18 @@ effect, so `plugin-show` and the doctor show it.
 
 ## Machines
 
-A machine is a container and two volumes of its own on the runtime, each labelled with the
+A machine is a container and three private volumes of its own (`work`, `build`, `downloads`) on the runtime, each labelled with the
 machine's id and its workspace's ([Clearing](#clearing)), and the record the host keeps. `src/machines.rs` holds the four commands; every
 input is a closed object, so an unknown field (a host path, an environment variable, a
 privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
 
-- `machine-create` takes `repository`, `for` (the branch), and at most an `image`, a `size` and a
-  `ttlMinutes` from what the operator configured. It checks, in order: the repository
+- `machine-create` takes `repository`, `for` (the branch), and at most an `image`, a `size`, a
+  `ttlMinutes` and a `checkpoint` (`"current"` or a `c-…` id, M2 step 4) from what the operator configured. It checks, in order: the repository
   (`REPOSITORY_NOT_ALLOWED`), the image (`IMAGE_UNKNOWN`, or `HOST_CONFIG_INVALID` for one not
-  pinned by digest), the size (`SIZE_UNKNOWN`) and the time to live against `ttl_minutes.max`
-  (`VALIDATION_ERROR`); then the branch's machine. The same image and size return it with
+  pinned by digest), the size (`SIZE_UNKNOWN`), the time to live against `ttl_minutes.max`
+  (`VALIDATION_ERROR`), and any requested `checkpoint` before allocating volumes or replacing a broken machine (`CHECKPOINTS_UNSUPPORTED` on Podman, `NOT_FOUND` for missing/non-`Ready`/foreign-repository checkpoints, `CHECKPOINT_STALE` for mismatched image digests or `"current"` with only stale checkpoints); then the branch's machine. The same image, size and resolved checkpoint return it with
   `created: false` and no event, even on a full host; another image (or the same name on a new
-  digest) or size is `ALREADY_EXISTS`, naming it in `details.machineId`; a `broken` one is
+  digest), size or checkpoint (including cold vs warm) is `ALREADY_EXISTS`, naming it in `details.machineId`; a `broken` one is
   destroyed and replaced. Then capacity: `HOST_FULL` (retryable) for the count of machines not
   destroyed, and for disk when `capacity.disk_gb` minus what the runtime's whole data disk holds
   (the host's objects, its images and everything else, [Limits](#limits)), or the disk's own free
@@ -128,10 +137,14 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   network, no capabilities but the step wrapper's two (Docker, an image that has it) and no new privileges, as `CliRuntime` always makes one, under the
   operator's `machine.user` (the image's own when unset), with the volumes at the operator's
   `machine.mounts` paths (`/loam/work`, `/loam/build` and `/loam/downloads` by default, which
-  the session image makes, owned by `agent`, so a new volume mounted there is the user's). `work` and `build` are the machine's own. `downloads`, the package
-  caches, is one volume per repository of the workspace (`loam-os-cache-<workspace id>-<repository>`, labelled `cache`), shared by
-  its machines until M2 retires it (the proposal's [Warm starts](../../docs/features/active/loam-os/loam-os.proposal.md#warm-starts-m2));
-  `host-status` counts a configured repository's cache as listed.
+  the session image makes, owned by `agent`, so a new volume mounted there is the user's). Every
+  mount (`work`, `build` and `downloads`) is a private per-machine volume (`access: "private"`,
+  `loam-os-<machine>-<mount>`), either empty (cold) or reflink-cloned from a checkpoint (warm,
+  recording `from { checkpoint, head }` and per-mount disk baselines). The pre-M2 repository-shared
+  `downloads` cache volume (`loam-os-cache-<workspace id>-<repository>`) is retired: legacy
+  machines still mounting it report `access: "shared"`, are refused by `run-start` and
+  `checkpoint-create` (`MACHINE_NOT_READY`, `reason: "shared-mount"`), and once destroyed the old
+  volume becomes unlisted and is removed by `host-prune`.
 - `machine-get` returns the machine (`credentials: []`, `network.default: none`, its mounts,
   limits and expiry), its last ten runs and `runsTotal`, and once destroyed `destroyedBy` and
   `reason`. A machine not destroyed also has `processCount`, the processes running in it beside
@@ -150,8 +163,10 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   not confirm has `held: true` ([Clearing](#clearing)).
 - `machine-list` filters by `repository`, `for` and `state` (`active` is every state but
   `destroyed`) and pages by id with `limit` and `cursor`.
-- `machine-destroy` removes the container and the machine's own volumes, keeps the shared cache
-  and the records, and says what it removed and freed. It then trims the runtime's data disk on
+- `machine-destroy` removes the container and all three of the machine's private volumes
+  (`work`, `build`, `downloads`; skipping any legacy `loam-os-cache-*` volume on pre-step-4
+  records so `host-prune` removes it once unmounted), keeps the records, and says what it removed
+  and freed (subtracting checkpoint baselines for warm machines). It then trims the runtime's data disk on
   a thread of its own ([Limits](#limits)), so the destroy does not wait for it. Again, it changes
   nothing
   (`changed: false`, no event). A machine with a run active is `RUN_ACTIVE` unless `force` is
@@ -166,8 +181,10 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   next start's rebuild ties them to the journal's unsettled `machine-create` intent and removes
   them ([Restart](#restart-and-a-journal-that-is-down)); `host-prune` removes any other
   ([Clearing](#clearing)).
-- A repository's shared cache is made again by every create and kept when it exists: Docker's
-  `volume create` does that, and Podman's is given `--ignore` (untried on a Podman host).
+- On a cold create, each private volume is made with `volume create` (Podman gets `--ignore`,
+  untried on a Podman host) and verified to carry this call's `made-by` label before starting the
+  container. On a warm create, `Runtime::clone_checkpoint` populates the three private volumes
+  from the checkpoint's volumes via XFS reflinks (`cp -a --reflink=always`).
 
 Over MCP, the first-class tools are the proposal's eight (`host-status`, `machine-create`,
 `machine-get`, `machine-destroy`, `run-start`, `run-get`, `run-wait` and `run-stop`), and
@@ -215,19 +232,28 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   when two machines ran the same commits.
 - The supervisor works each run on a thread of its own, one run at a time in a machine; a run
   stopped, or whose machine was destroyed, while it waited for the one before it runs nothing.
-  On a machine that has run before it first removes the container and the `work` volume and
-  makes both again, as `machine-create` made them, holding the lock `machine-create` and
-  `machine-destroy` hold, so a destroy never lands in the middle of the remake, so nothing a branch wrote into its checkout's git
-  directory or the container's home reaches the next run; `build` and the shared cache stay. It
-  fetches `head`, `base` and the base branch from the repository's source into the host's bare
-  mirror (`state/loamos/mirrors/<repository>.git`, the commits kept under
+  On a machine that has run before, or on the first run of a checkpointed machine whose
+  `from.head` is not an ancestor of (or equal to) `run.base`, it first removes the container and
+  the `work` volume and makes both again, holding the lock `machine-create` and `machine-destroy`
+  hold so a destroy never lands in the middle of the remake, and clears `"work"`'s checkpoint
+  baseline, so nothing a branch wrote into its checkout's git directory or the container's home
+  reaches the next run; `build` and private `downloads` stay. On the first run of a checkpointed
+  machine when `from.head` is an ancestor of (or equal to) `run.base`, it keeps the cloned `work`
+  volume and runs `warm_checkout_commands` in place (rebuilding `.git` cleanly from the restricted
+  bundle via `rm -rf .git`, `init`, `fetch` of only `head` and `base`, `read-tree` + `status -uno`
+  to preserve unchanged tracked file mtimes and copy-on-write extents, `git clean -fd --quiet` to
+  keep `.gitignore`d dependencies and build output, checking out `head` detached, and updating
+  `refs/heads/<base branch>` and `refs/remotes/origin/<base branch>` to `base`). Otherwise it runs
+  cold `checkout_commands` (`git init`, fetch, detached `head`, base refs) in the fresh `work`
+  volume. Every step's `hostEnv` also sets `UV_CACHE_DIR` to
+  `<downloads>/uv` (leaving `PNPM_STORE_DIR` in `/loam/work`) so checkpoints carry the wheel cache
+  into warm machines. It fetches `head`, `base` and the base branch from the repository's source
+  into the host's bare mirror (`state/loamos/mirrors/<repository>.git`, the commits kept under
   `refs/loam/commits/<id>`), writes a bundle of what `head` and `base` reach, copies it into the
-  container, and runs the checkout there as the machine's user before any step: `git init`, a
-  fetch from the bundle, `head` checked out detached, and the base branch and `origin/<base
-  branch>` set to `base` (`checkout_commands` in `src/source.rs`, with `GIT_CONFIG_GLOBAL` at
-  `/dev/null` and `PATH` the image's system directories only). The mirror is never mounted. Once the first step has started, the host runs no
-  `git` there. A test runs the checkout against real `git` and finds only objects `head` and
-  `base` reach.
+  container, and runs the checkout there as the machine's user before any step (with
+  `GIT_CONFIG_GLOBAL` at `/dev/null` and `PATH` the image's system directories only). The mirror
+  is never mounted. Once the first step has started, the host runs no `git` there. Tests run both
+  the cold and warm checkouts against real `git` and verify only objects `head` and `base` reach.
 - Then each step, in the `work` mount, with its timeout (its own or the host's most) enforced by
   the runtime's call and by the supervisor's watch, which stops the step itself a minute past it.
   The run ends `passed`, `failed` (a step exited non-zero) or `timed-out`, naming the step in
@@ -345,16 +371,19 @@ So the supervisor measures each machine while a step runs, every 15 s by default
 these measures in flight at a time, and once more when the step ends, on the run's own thread (a
 measure through the engine takes 6.8 s or more on the Windows machine, so each step's end costs that much):
 
-- **Disk.** A machine's disk is its container's writable layer and its own volumes, `work` and
-  `build`. Past the size's `diskGb`, found by either measure, the step is stopped from outside
-  and the run is `over-limit` with `limit: "disk"` and `fault: "branch"`, its reason naming what
-  the breaching measure found. A machine's `build` keeps what a run wrote, so a later run of a
-  machine that is past its quota is over it at once; the reason says to destroy it.
-- **The shared cache is not counted.** The repository's `downloads` volume is written by all its
-  machines and kept by a destroy, so counting it would put one branch's fault on what others
-  wrote. Its growth falls to the host's disk reserve below, so a branch that fills it is stopped
-  as the host's fault, which the lane requeues and pauses on for the operator, until M2 retires the
-  shared cache. A cell's smaller size therefore needs room only for its own `work` and `build`.
+- **Disk.** A machine's disk is its container's writable layer plus its own private volumes,
+  `work`, `build` and `downloads`. For a machine created from a checkpoint, each mount's recorded
+  checkpoint baseline (`baselineBytes`, captured from `du -sb` at `checkpoint-create` time) is
+  subtracted with saturating arithmetic (`writable_layer + Σ max(0, vol_bytes - baseline_bytes)`),
+  charging the machine only for its own layer rather than the checkpoint again and avoiding quota
+  spikes if a checkpoint is removed while the machine runs; when `replace_work` replaces `work`
+  (cold fallback or a second run), `"work"`'s baseline is cleared. (In-place delete-and-rewrite
+  inside a cloned mount is bounded by the checkpoint size and backstopped by
+  `HOST_DISK_RESERVE_BYTES`.) Past the size's `diskGb`, found by either measure, the step is
+  stopped from outside and the run is `over-limit` with `limit: "disk"` and `fault: "branch"`,
+  its reason naming what the breaching measure found. A machine's `build` and `downloads` keep
+  what a run wrote, so a later run of a machine that is past its quota is over it at once; the
+  reason says to destroy it.
 - **The host's disk.** When the runtime's data disk has under 1 GB left
   (`HOST_DISK_RESERVE_BYTES`) while the machine is within its quota, the step is stopped and the
   run is `over-limit` with `limit: "disk"`, `fault: "host"` and `reason: "host-disk-full"`, which
@@ -377,7 +406,8 @@ measure through the engine takes 6.8 s or more on the Windows machine, so each s
 Where the host measures (`src/runtime/measure.rs`):
 
 - **Colima** (`runtime.vm = { kind = "colima", profile = "default" }`): inside its virtual machine
-  through `colima ssh`, as root with `sudo -n`: `du -sx` of each volume's directory under
+  through `colima ssh`, as root with `sudo -n`: `du -sxb` (apparent bytes, matching `du -sb` at
+  checkpoint creation) of each volume's directory under
   `/var/lib/docker/volumes`, and `df` of `/var/lib/docker` for the data disk. The disk file on
   the Mac grows as machines write and shrinks only after `fstrim` (STATUS, "Disk limits and which
   disk"), so it is never what is counted, and `machine-destroy` runs
@@ -472,19 +502,12 @@ What it does not stop: a step can send what it likes to a host its policy allows
 package registry's publish endpoint with a token of its own, or another site served by the same
 CDN under that name, since the proxy does not read the TLS inside a tunnel. That is why
 `registries` lists the package registries and no GitHub host: the C++ build's dependencies are in
-the image instead (`AFD_DEPENDENCY_CACHE`, the [image's README](image/README.md)). Until M2 retires the repository's shared `downloads` volume, `run-start` refuses a concurrent run
-on another live machine of the same repository whenever any step of either run allows a different
-host set (`POLICY_CONFLICT`, retryable), including after an unconfirmed `run-stop` until the
-machine is destroyed once its container is confirmed gone, or the rebuild finds it gone
-([Held machines](#clearing); a later stop that takes does not release it), so cooperating code under a narrower
-policy cannot pass traffic through a socket or FIFO on `downloads` to a concurrent step under a
-wider one. The shared cache volume is the workspace's own, `loam-os-cache-<workspace id>-<repository>`
-(M1 step 8, [Clearing](#clearing)), so the machines that share one are that workspace's
-machines of the repository, which this guard reads from the workspace's own records; another
-workspace on the same runtime has a cache of its own. After an upgrade to step 8 the guard is
-stricter than the caches: a run held from before it (on the old `loam-os-cache-<repository>`)
-still counts, so a new machine of the repository, on the newly named cache, can be refused
-`POLICY_CONFLICT` until that machine is destroyed.
+the image instead (`AFD_DEPENDENCY_CACHE`, the [image's README](image/README.md)). Now that M2
+step 4 (`#4876`) retired the repository-shared `downloads` volume, every machine mounts only
+private volumes (`work`, `build`, `downloads`), so two machines of the same repository can run
+concurrently under different network policies and `POLICY_CONFLICT` (`#3240`) is removed. Legacy
+pre-step-4 machines that still mount a shared volume are refused by `run-start` with
+`MACHINE_NOT_READY` (`reason: "shared-mount"`), so they are destroyed and recreated privately.
 
 The tests: `src/network.rs`'s unit tests (the requests, the decision, the frames, the counts, the
 host's own addresses); `tests/it/network.rs` (each step's policy and counts through the host's
@@ -527,7 +550,7 @@ What a caller can see of a machine from outside, and what the host's record hold
   `null` with none running), the twenty busiest processes (`processes[] { pid, command,
   cpuPercent, memoryMb, elapsedSeconds }`, by processor use, then memory; each command line cut
   at 2,000 characters, as a log line is) with `processesTotal`, and `mounts[] { name, usedGb }`
-  for `work`, `build` and `downloads` (the repository's shared cache). The machine's own idle
+  for `work`, `build` and `downloads`. The machine's own idle
   processes (`docker-init` and `sleep`) are left out of both, as `machine-get`'s `processCount`
   leaves them. Refusals: `NOT_FOUND`, and `MACHINE_NOT_READY` for a machine destroyed or broken,
   whose state `details.state` names, or whose container the runtime no longer has
@@ -620,8 +643,7 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   machine's last run is that run: a machine that has taken a later run is that run's, neither held
   nor restarted for the earlier one. It is never released by what follows: no settle, no later or
   earlier stop that took, no retried `run-stop` (it answers `MACHINE_HELD` and changes nothing)
-  and no restart at the run's end, so the network guard's `POLICY_CONFLICT` on its runs stays too
-  ([Network](#network)). A process the unconfirmed stop missed may still run, and nothing short
+  and no restart at the run's end, so the machine itself stays held until destroyed. A process the unconfirmed stop missed may still run, and nothing short
   of the container's end proves it does not. Only two things release a hold, each on positive
   evidence that the container is gone: an inspection by its name that answers there is no such
   container, or its removal by the id an inspection answered. A listing filtered by the host's
@@ -667,15 +689,14 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   (`host-status`'s `unlisted`, `host-prune`), removing a container and removing a volume (a
   destroy, a create's cleanup, a run's replaced `work`, a prune) act only on what carries this id;
   what carries the host's label with another id, or with none (made before the id), is never
-  touched, and `host-prune` lists it as `unowned[] { kind, name }` with `unownedTotal`. A
-  repository's shared cache has the id in its name, so two workspaces of one repository never
-  share one, and a volume `machine-create` (or a run's replaced `work`) finds already there is
+  touched, and `host-prune` lists it as `unowned[] { kind, name }` with `unownedTotal`. Every
+  volume `machine-create` (or a run's replaced `work`) finds already there is
   used only when it carries the workspace's id: `volume create` keeps one that exists with its own
   labels, so its label is asked after. And a machine's container is made stopped (`create`, not
   `run`), every volume it holds is checked while it holds them (a volume in use cannot be removed
   and made again under its name), and it is started only when each is the workspace's; one that
   is not has the container removed unstarted. That covers `machine-create` and a run's remade
-  container, whose kept `build` and shared `downloads` it holds again (`RUNTIME_UNAVAILABLE`, or
+  container, whose kept `build` and private `downloads` it holds again (`RUNTIME_UNAVAILABLE`, or
   the run failed as the host's fault, naming the volume; a test hands a machine's kept `build` to
   another workspace between two runs). That refusal is an end the host saw: the runtime's error
   says the host refused (`RuntimeError::is_foreign`), only once the volume's label was read and
@@ -691,8 +712,8 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   operator.
 - **`host-prune`** (`dryRun?`) removes, in this order: containers, then volumes, that carry the
   host's label and that no active machine's record names, as `host-status` counts them unlisted
-  (a configured repository's shared cache is the host's own and never one, and nothing without
-  the label is looked at); each run's record, with its log, its outputs and its bundle on the
+  (retired legacy `loam-os-cache-*` volumes become unlisted and are removed once no active machine
+  mounts them, and nothing without the label is looked at); each run's record, with its log, its outputs and its bundle on the
   host's computer, once it ended more than `retention.records_days` ago; a run's log alone once it
   ended more than `retention.logs_days` ago, marked on the record (`logExpired`), after which
   `run-log` answers no lines with a `LOG_EXPIRED` warning and `run-get` has the run's steps, codes
@@ -1087,9 +1108,9 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   record now keeps as a run's does (`records::machine_of_dispatch`, `records::run_of_dispatch`).
   A `machine-create` whose machine has no record stopped between the runtime and the record, so
   what carries its dispatch id as `dev.lushly.loam-os.made-by`, which `machine-create` puts on the
-  container and the machine's own volumes (`runtime::MADE_BY_LABEL`) beside the workspace's own
+  container and all three of the machine's private volumes (`runtime::MADE_BY_LABEL`) beside the workspace's own
   label, is removed, unless a record names it: the rebuild asks for both labels, so it never
-  touches the shared cache, which carries none, nor another workspace's machines on the same
+  touches another workspace's machines on the same
   runtime, made by calls of their own host's. `machine-create` itself draws another id when
   the runtime already has an object of a drawn id's names, this workspace's or another's, mounts as the machine's own only the
   volumes its own call made (a host that made one of those names since the draw looked does not

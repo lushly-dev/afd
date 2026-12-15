@@ -223,8 +223,8 @@ pub struct MachineRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
     /// Its volumes' names on the runtime by mount (`work`, `build`, `downloads`), while it has
-    /// them. `downloads` is its repository's shared cache
-    /// ([`SHARED_MOUNT`](crate::runtime::SHARED_MOUNT)).
+    /// them. Every new machine owns private volumes for all three mounts (M2 step 4); pre-step-4
+    /// records may still name a legacy shared `downloads` cache volume.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub volumes: BTreeMap<String, String>,
     /// The dispatch id of the `machine-create` call that made it (Umbel D221, D229): the key of
@@ -251,6 +251,11 @@ pub struct MachineRecord {
     /// The checkpoint this machine was made from, when it was not cold (M2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<FromRecord>,
+    /// Per-mount byte baselines inherited from the checkpoint (`work`, `build`, `downloads`),
+    /// subtracted per mount so `size.diskGb` counts only the machine's own layer (M2 step 4).
+    /// `"work"` is removed when `replace_work` replaces `work` (cold fallback or second run).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub baseline_bytes: BTreeMap<String, u64>,
     /// The checkpoint currently being created from this machine, if any (M2 step 3): reserves the
     /// machine from the eligibility check until the copy finishes, so `run-start` is refused and
     /// the reaper and `machine-destroy`'s idle path leave it; cleared on finish or after a restart
@@ -463,6 +468,9 @@ pub struct RunRecord {
     /// caller's input. Absent on records written before M2 step 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch_head: Option<String>,
+    /// The checkpoint the run's machine started from, when it was not cold (M2 step 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<FromRecord>,
 }
 
 /// Why a stop did not go ahead.
@@ -538,6 +546,10 @@ pub struct CheckpointRecord {
     /// The checkpoint's apparent size in bytes, once copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// Apparent size in bytes of each checkpoint mount (`work`, `build`, `downloads`), used as
+    /// per-mount disk baselines for machines created from this checkpoint (M2 step 4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mount_bytes: BTreeMap<String, u64>,
     /// The checkpoint's volumes on the runtime by mount (`work`, `build`, `downloads`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub volumes: BTreeMap<String, String>,
