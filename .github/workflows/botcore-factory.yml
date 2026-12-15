@@ -143,7 +143,10 @@ jobs:
           uv run --frozen ruff check src tests
           uv run --frozen ruff format --check src tests
       - name: Type check
+        # Linux checks the host platform and cross-checks win32 so POSIX-only attributes cannot break Windows.
         if: runner.os == 'Linux'
-        run: uv run --frozen mypy src
+        run: |
+          uv run --frozen mypy src
+          uv run --frozen mypy --platform win32 src
       - name: Test (units, and the jobs through AFD's TypeScript scenario runner)
         run: uv run --frozen pytest -q
