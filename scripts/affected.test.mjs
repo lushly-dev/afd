@@ -36,7 +36,7 @@ import {
 	workflowTrigger,
 } from './affected.mjs';
 import { parseWorkflow } from './ci/parse-workflow.mjs';
-import { execTool } from './release/exec-tool.mjs';
+import { bashCommand, execTool } from './release/exec-tool.mjs';
 import { releaseTestFiles, selectToolingTests, testFiles } from './run-tooling-tests.mjs';
 
 const lockfile = ({ zod = '4.6.6', settings = 'autoInstallPeers: true', root = '2.5.14' } = {}) =>
@@ -2277,4 +2277,183 @@ test("the test run skips Vitest's on-disk module cache unless the caller chose (
 	);
 	assert.equal(scriptEnvironment('build', { PATH: '/bin' }).VITEST_FS_MODULE_CACHE, undefined);
 	assert.equal(scriptEnvironment('typecheck', { PATH: '/bin' }).VITEST_FS_MODULE_CACHE, undefined);
+});
+
+/** Whether `command` contains an unquoted POSIX single-quote delimiter (outside double quotes). */
+function hasPosixSingleQuote(command) {
+	let quote = null;
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		if (quote === '"') {
+			if (ch === '\\' && i + 1 < command.length) i += 1;
+			else if (ch === '"') quote = null;
+			continue;
+		}
+		if (ch === '\\' && i + 1 < command.length) {
+			i += 1;
+			continue;
+		}
+		if (ch === '"') quote = '"';
+		else if (ch === "'") return true;
+	}
+	return false;
+}
+
+test('stepExecution launches POSIX single-quoted cargo package steps directly as argv on Windows and POSIX (#5247)', () => {
+	const umbel = SUITES.find((suite) => suite.workflow === 'umbel.yml');
+	assert.ok(umbel, 'umbel.yml suite exists');
+	const pkgStore = umbel.steps.find(
+		(step) => step.run.startsWith('cargo package ') && step.run.includes('-p umbel-store')
+	);
+	const pkgSdk = umbel.steps.find(
+		(step) => step.run.startsWith('cargo package ') && step.run.includes('-p umbel-sdk')
+	);
+	assert.ok(pkgStore, 'umbel-store packaging step is preserved');
+	assert.ok(pkgSdk, 'umbel-sdk packaging step is preserved');
+
+	const expectedArgs = [
+		'package',
+		'--locked',
+		'--allow-dirty',
+		'--config',
+		'patch.crates-io.umbel-store.path="store"',
+		'--config',
+		'patch.crates-io.afd.path="../../packages/rust"',
+		'-p',
+		'umbel-sdk',
+		'--all-features',
+	];
+
+	for (const platform of ['win32', 'linux', 'darwin']) {
+		assert.deepEqual(
+			stepExecution(pkgSdk.run, { platform }),
+			{ kind: 'execFile', file: 'cargo', args: expectedArgs },
+			`platform=${platform}`
+		);
+	}
+
+	// Verify real OS direct-argv delivery preserves embedded double quotes verbatim without cmd.exe.
+	const direct = spawnSync(
+		process.execPath,
+		['-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', '--', ...expectedArgs],
+		{ encoding: 'utf8', shell: false }
+	);
+	assert.equal(direct.status, 0, direct.stderr);
+	assert.deepEqual(JSON.parse(direct.stdout), expectedArgs);
+
+	// Verify real POSIX shell parsing of the workflow command yields the exact same argument values.
+	const posixEcho = spawnSync(
+		bashCommand(),
+		['-c', `printf -- '%s\\0' ${pkgSdk.run.replace(/^cargo\s+/, '')}`],
+		{ encoding: 'utf8', shell: false }
+	);
+	assert.equal(posixEcho.status, 0, posixEcho.stderr);
+	assert.deepEqual(posixEcho.stdout.split('\0').slice(0, -1), expectedArgs);
+
+	// POSIX quoting edge cases for direct native executables.
+	assert.deepEqual(stepExecution('cargo test --config=\'a="b"\'', { platform: 'win32' }), {
+		kind: 'execFile',
+		file: 'cargo',
+		args: ['test', '--config=a="b"'],
+	});
+	assert.deepEqual(stepExecution("cargo test 'a'\\''b' ''", { platform: 'win32' }), {
+		kind: 'execFile',
+		file: 'cargo',
+		args: ['test', "a'b", ''],
+	});
+	assert.deepEqual(
+		stepExecution(
+			'cargo test --config \'a="1"\' --config "b=\\"2\\"" --config "c=\\\\x" --config "d=\\z"',
+			{ platform: 'win32' }
+		),
+		{
+			kind: 'execFile',
+			file: 'cargo',
+			args: [
+				'test',
+				'--config',
+				'a="1"',
+				'--config',
+				'b="2"',
+				'--config',
+				'c=\\x',
+				'--config',
+				'd=\\z',
+			],
+		}
+	);
+	assert.deepEqual(stepExecution("uv run --frozen pytest -k 'not slow'", { platform: 'win32' }), {
+		kind: 'execFile',
+		file: 'uv',
+		args: ['run', '--frozen', 'pytest', '-k', 'not slow'],
+	});
+
+	// Double-quoted commands without POSIX single-quote delimiters stay on the shell path.
+	const rustDoc =
+		"cargo doc --locked --all-features --no-deps --config \"build.rustdocflags=['-D', 'warnings']\"";
+	assert.deepEqual(stepExecution(rustDoc, { platform: 'win32' }), {
+		kind: 'shell',
+		command: rustDoc,
+	});
+
+	// Windows .cmd shims and shell-syntax commands never bypass the shell.
+	for (const shellOnly of [
+		"pnpm -F 'foo' test",
+		"npx tool 'arg'",
+		'cargo test --config \'a="b"\' && echo ok',
+		'cargo test --config \'a="b"\' | cat',
+		'cargo test --config \'a="b"\' > out.txt',
+		'cargo test --config \'a="b"\' $EXTRA',
+		'cargo test --config \'a="b"\' "$HOME"',
+		'cargo test --config \'a="b"\' `echo x`',
+		'cargo test --config \'a="b"\' *.rs',
+		'cargo test --config \'a="b"\' # comment',
+		'cargo test --config \'a="b"\'\ncargo clippy',
+		"cargo test --config 'unclosed",
+		'cargo test --config \'a="b"\' \\',
+	]) {
+		assert.deepEqual(
+			stepExecution(shellOnly, { platform: 'win32' }),
+			{ kind: 'shell', command: shellOnly },
+			shellOnly
+		);
+	}
+});
+
+test('every Windows-eligible generated suite step avoids POSIX single-quoted cmd.exe shell execution (#5247)', () => {
+	let checked = 0;
+	for (const suite of SUITES) {
+		for (const step of suite.steps) {
+			const runsOnWin =
+				!step.platform ||
+				(Array.isArray(step.platform)
+					? step.platform.includes('win32')
+					: step.platform === 'win32');
+			if (!runsOnWin) continue;
+			checked += 1;
+			const exec = stepExecution(step.run, {
+				platform: 'win32',
+				bash: () => 'Git\\bin\\bash.exe',
+				workspaceCrates: () => ['crate-a'],
+			});
+			if (exec.kind === 'shell') {
+				assert.equal(
+					hasPosixSingleQuote(exec.command),
+					false,
+					`${suite.workflow}: Windows shell step contains POSIX single quotes: ${exec.command}`
+				);
+			}
+		}
+	}
+	assert.ok(checked > 50, `checked ${checked} Windows-eligible steps`);
+});
+
+test('stepExecution resolves direct node invocations to process.execPath (#5247)', () => {
+	for (const platform of ['win32', 'linux', 'darwin']) {
+		assert.deepEqual(
+			stepExecution("node -e 'console.log(1)'", { platform }),
+			{ kind: 'execFile', file: process.execPath, args: ['-e', 'console.log(1)'] },
+			`platform=${platform}`
+		);
+	}
 });
