@@ -143,8 +143,10 @@ pub mod subscriptions;
 pub mod tasks;
 pub use approver::{ApproverPredicate, AFD_APPROVAL_META_KEY};
 pub use card::{
-    etag_matches, ServerCard, ServerCardRepository, SERVER_CARD_CACHE_CONTROL,
-    SERVER_CARD_MEDIA_TYPE, SERVER_CARD_SCHEMA_URL,
+    apply_public_cors_headers, compute_etag, etag_matches, etag_matches_bytes, plain_text_error,
+    reject_disallowed_host, reject_disallowed_host_strict, reject_oversized_body, PublicDocument,
+    ServerCard, ServerCardRepository, SERVER_CARD_CACHE_CONTROL, SERVER_CARD_MEDIA_TYPE,
+    SERVER_CARD_SCHEMA_URL,
 };
 use confirmations::Gate;
 pub use confirmations::{ConfirmationMode, AFD_CONFIRM_META_KEY};

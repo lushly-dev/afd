@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use afd::server::{
-    etag_matches, HttpOptions, McpServer, ServerCard, ServerCardRepository, ServerError,
-    ServerInstances, ToolStrategy, SERVER_CARD_CACHE_CONTROL, SERVER_CARD_MEDIA_TYPE,
-    SERVER_CARD_SCHEMA_URL,
+    apply_public_cors_headers, compute_etag, etag_matches, etag_matches_bytes, plain_text_error,
+    reject_disallowed_host, reject_disallowed_host_strict, reject_oversized_body, HttpOptions,
+    McpServer, PublicDocument, ServerCard, ServerCardRepository, ServerError, ServerInstances,
+    ToolStrategy, SERVER_CARD_CACHE_CONTROL, SERVER_CARD_MEDIA_TYPE, SERVER_CARD_SCHEMA_URL,
 };
 use afd::{
     parse_server_contract, success, CommandContext, CommandDefinition, CommandHandler,
@@ -895,4 +896,371 @@ mod authorized_tests {
             Some(expected_etag.as_str())
         );
     }
+}
+
+#[test]
+fn shared_host_helpers_cover_strict_empty_allowlist_bare_ipv6_and_ports() {
+    let allowlist = vec!["[::1]".to_owned(), "Example.Test:8443".to_owned()];
+    let rel_uri: http::Uri = "/.well-known/ai-catalog.json".parse().unwrap();
+
+    // Valid IPv6 normalization and case-insensitive port-pinned allowlist entries.
+    for host in ["[::1]", "[0:0:0:0:0:0:0:1]:9443", "example.test:8443"] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(host).unwrap(),
+        );
+        assert!(
+            reject_disallowed_host(http::Version::HTTP_11, &rel_uri, &headers, &allowlist)
+                .is_none()
+        );
+        assert!(reject_disallowed_host_strict(
+            http::Version::HTTP_11,
+            &rel_uri,
+            &headers,
+            &allowlist
+        )
+        .is_none());
+    }
+
+    // Bare (unbracketed) IPv6 allowlist entry admits bracketed IPv6 requests.
+    let bare_ipv6 = vec!["::1".to_owned()];
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::HOST,
+        http::HeaderValue::from_static("[::1]:443"),
+    );
+    assert!(
+        reject_disallowed_host_strict(http::Version::HTTP_11, &rel_uri, &headers, &bare_ipv6)
+            .is_none()
+    );
+
+    // Wrong or missing port on a port-pinned allowlist entry -> 403, no CORS.
+    for host in ["example.test:9443", "example.test"] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(host).unwrap(),
+        );
+        let err =
+            reject_disallowed_host_strict(http::Version::HTTP_11, &rel_uri, &headers, &allowlist)
+                .expect("wrong port must be rejected");
+        assert_eq!(err.status(), http::StatusCode::FORBIDDEN);
+        assert!(err.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
+
+    // Empty allowlist: `reject_disallowed_host` admits valid hosts, while
+    // `reject_disallowed_host_strict` fails closed with 403 (and still returns 400 on bad syntax).
+    let mut valid_host = http::HeaderMap::new();
+    valid_host.insert(
+        http::header::HOST,
+        http::HeaderValue::from_static("127.0.0.1"),
+    );
+    assert!(reject_disallowed_host(http::Version::HTTP_11, &rel_uri, &valid_host, &[]).is_none());
+    let strict_empty =
+        reject_disallowed_host_strict(http::Version::HTTP_11, &rel_uri, &valid_host, &[])
+            .expect("strict helper must reject empty allowlist");
+    assert_eq!(strict_empty.status(), http::StatusCode::FORBIDDEN);
+    assert!(strict_empty
+        .headers()
+        .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
+    let empty_headers = http::HeaderMap::new();
+    let missing_strict =
+        reject_disallowed_host_strict(http::Version::HTTP_11, &rel_uri, &empty_headers, &[])
+            .expect("missing Host must return 400 before empty-allowlist 403");
+    assert_eq!(missing_strict.status(), http::StatusCode::BAD_REQUEST);
+    assert!(missing_strict
+        .headers()
+        .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
+    // HTTP/2 `:authority` without Host header obeys strict empty-allowlist fail-closed rule.
+    let abs_uri: http::Uri = "https://example.test:8443/.well-known/ai-catalog.json"
+        .parse()
+        .unwrap();
+    assert!(reject_disallowed_host_strict(
+        http::Version::HTTP_2,
+        &abs_uri,
+        &empty_headers,
+        &allowlist
+    )
+    .is_none());
+    let h2_empty =
+        reject_disallowed_host_strict(http::Version::HTTP_2, &abs_uri, &empty_headers, &[])
+            .unwrap();
+    assert_eq!(h2_empty.status(), http::StatusCode::FORBIDDEN);
+
+    // Non-ASCII Host header bytes -> 400, no CORS.
+    let mut non_ascii = http::HeaderMap::new();
+    non_ascii.insert(
+        http::header::HOST,
+        http::HeaderValue::from_bytes(b"bad\xffhost").unwrap(),
+    );
+    let err =
+        reject_disallowed_host_strict(http::Version::HTTP_11, &rel_uri, &non_ascii, &allowlist)
+            .unwrap();
+    assert_eq!(err.status(), http::StatusCode::BAD_REQUEST);
+    assert!(err.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+}
+
+struct FailingBody;
+
+impl http_body::Body for FailingBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::task::Poll::Ready(Some(Err(std::io::Error::other("stream broken"))))
+    }
+}
+
+#[tokio::test]
+async fn shared_public_document_etag_cors_and_body_cap_helpers() {
+    // Strong ETag matches SHA-256 first 16 bytes lowercase hex quoted.
+    let payload = br#"{"specVersion":"0.9","entries":[]}"#;
+    let etag = compute_etag(payload);
+    let digest = Sha256::digest(payload);
+    let mut expected = String::from("\"");
+    for byte in &digest[..16] {
+        let _ = write!(&mut expected, "{byte:02x}");
+    }
+    expected.push('"');
+    assert_eq!(etag, expected);
+
+    // Raw-byte If-None-Match preserves valid matches alongside non-ASCII obs-text bytes.
+    let mut raw_header = b"\"obs-\xff-tag\", W/".to_vec();
+    raw_header.extend_from_slice(etag.as_bytes());
+    assert!(etag_matches_bytes(&raw_header, &etag));
+    assert!(!etag_matches_bytes(b"\"obs-\xff-tag\"", &etag));
+
+    // CORS helper writes the exact four public discovery headers.
+    let mut cors_headers = http::HeaderMap::new();
+    apply_public_cors_headers(&mut cors_headers);
+    assert_eq!(
+        cors_headers
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+    assert_eq!(
+        cors_headers
+            .get(ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|v| v.to_str().ok()),
+        Some("GET, HEAD, OPTIONS")
+    );
+    assert_eq!(
+        cors_headers
+            .get(ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|v| v.to_str().ok()),
+        Some("Content-Type, If-None-Match")
+    );
+    assert_eq!(
+        cors_headers
+            .get(ACCESS_CONTROL_EXPOSE_HEADERS)
+            .and_then(|v| v.to_str().ok()),
+        Some("ETag")
+    );
+
+    // plain_text_error sets text/plain, no-store, nosniff, and no CORS.
+    let err_resp = plain_text_error(http::StatusCode::FORBIDDEN, "Forbidden\n");
+    assert_eq!(err_resp.status(), http::StatusCode::FORBIDDEN);
+    assert_eq!(
+        err_resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        err_resp
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        err_resp
+            .headers()
+            .get(X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert!(err_resp
+        .headers()
+        .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
+    // PublicDocument rejects empty, whitespace-padded, and header-injected values.
+    for bad in [
+        "",
+        "   ",
+        " application/json",
+        "application/json\r\nX-Evil: 1",
+    ] {
+        assert!(
+            matches!(
+                PublicDocument::new(payload.to_vec(), bad),
+                Err(ServerError::InvalidPublicDocument(_))
+            ),
+            "PublicDocument::new must reject {bad:?}"
+        );
+    }
+    let doc = PublicDocument::new(payload.to_vec(), "application/ai-catalog+json").unwrap();
+    assert_eq!(doc.etag(), etag);
+    assert_eq!(doc.media_type(), "application/ai-catalog+json");
+    assert_eq!(doc.cache_control(), SERVER_CARD_CACHE_CONTROL);
+    assert_eq!(doc.bytes().as_ref(), payload);
+    for bad in ["", "public\r\nX-Evil: 1"] {
+        assert!(
+            matches!(
+                doc.clone().with_cache_control(bad),
+                Err(ServerError::InvalidPublicDocument(_))
+            ),
+            "with_cache_control must reject {bad:?}"
+        );
+    }
+
+    // Custom Cache-Control propagates to GET, HEAD, OPTIONS, and 304 while 405 stays no-store.
+    let custom_cc = "public, max-age=60";
+    let custom_doc = doc.with_cache_control(custom_cc).unwrap();
+    assert_eq!(custom_doc.cache_control(), custom_cc);
+
+    let empty_headers = http::HeaderMap::new();
+    let get = custom_doc.respond(&http::Method::GET, &empty_headers);
+    assert_eq!(get.status(), http::StatusCode::OK);
+    assert_eq!(
+        get.headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/ai-catalog+json")
+    );
+    assert_eq!(
+        get.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some(custom_cc)
+    );
+    assert_eq!(
+        get.headers().get(ETAG).and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        get.headers()
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+    assert_eq!(
+        get.into_body().collect().await.unwrap().to_bytes().as_ref(),
+        payload
+    );
+
+    let head = custom_doc.respond(&http::Method::HEAD, &empty_headers);
+    assert_eq!(head.status(), http::StatusCode::OK);
+    assert_eq!(
+        head.headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()),
+        Some(payload.len().to_string().as_str())
+    );
+    assert!(head
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .is_empty());
+
+    let mut obs_inm = http::HeaderMap::new();
+    obs_inm.insert(
+        http::header::IF_NONE_MATCH,
+        http::HeaderValue::from_bytes(&raw_header).unwrap(),
+    );
+    let not_mod = custom_doc.respond(&http::Method::GET, &obs_inm);
+    assert_eq!(not_mod.status(), http::StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        not_mod
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some(custom_cc)
+    );
+    assert_eq!(
+        not_mod
+            .headers()
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+
+    let opts = custom_doc.respond(&http::Method::OPTIONS, &empty_headers);
+    assert_eq!(opts.status(), http::StatusCode::NO_CONTENT);
+    assert_eq!(
+        opts.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some(custom_cc)
+    );
+    assert_eq!(
+        opts.headers()
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+
+    let post = custom_doc.respond(&http::Method::POST, &empty_headers);
+    assert_eq!(post.status(), http::StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        post.headers().get(ALLOW).and_then(|v| v.to_str().ok()),
+        Some("GET, HEAD, OPTIONS")
+    );
+    assert_eq!(
+        post.headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(post.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    // reject_oversized_body enforces Content-Length, streamed cap, and unreadable stream errors.
+    let mut big_cl = http::HeaderMap::new();
+    big_cl.insert(CONTENT_LENGTH, http::HeaderValue::from_static("64"));
+    let err = reject_oversized_body(&big_cl, Full::new(bytes::Bytes::new()), 16)
+        .await
+        .expect("Content-Length > cap must return 413");
+    assert_eq!(err.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(err.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    let unreadable = reject_oversized_body(&empty_headers, FailingBody, 16)
+        .await
+        .expect("unreadable body stream must return 400");
+    assert_eq!(unreadable.status(), http::StatusCode::BAD_REQUEST);
+    assert!(unreadable
+        .headers()
+        .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
+    assert!(
+        reject_oversized_body(&empty_headers, ChunkedBody::from_chunks(&[b"12345"]), 16)
+            .await
+            .is_none()
+    );
+}
+
+#[test]
+fn public_document_rejects_non_ascii_header_values() {
+    assert!(matches!(
+        PublicDocument::new(b"{}\n".as_slice(), "application/js\u{00f6}n"),
+        Err(ServerError::InvalidPublicDocument(_))
+    ));
+    let doc = PublicDocument::new(b"{}\n".as_slice(), "application/json").unwrap();
+    assert!(matches!(
+        doc.with_cache_control("public, max-age=\u{00f6}"),
+        Err(ServerError::InvalidPublicDocument(_))
+    ));
 }

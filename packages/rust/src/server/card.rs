@@ -1,10 +1,16 @@
-//! MCP Server Card (`spec/server-card.md`, SEP-2127, `server-card` profile `1.0`).
+//! MCP Server Card (`spec/server-card.md`, SEP-2127, `server-card` profile `1.0`) and shared
+//! public-document HTTP helpers.
 //!
 //! Opt-in and off by default. Configure a [`ServerCard`] on [`McpServer::with_server_card`] to
 //! serve `GET`, `HEAD`, and `OPTIONS` at `<mcp-path>/server-card` with
 //! `application/mcp-server-card+json`, CORS headers (`Access-Control-Allow-Origin: *`),
 //! `Cache-Control: public, max-age=3600`, a deterministic SHA-256 `ETag`, and `304 Not Modified`
 //! on matching `If-None-Match` headers.
+//!
+//! Sibling public discovery routes (such as `/.well-known/ai-catalog.json`) can reuse
+//! [`PublicDocument`], [`reject_disallowed_host`], [`reject_disallowed_host_strict`],
+//! [`reject_oversized_body`], [`compute_etag`], [`etag_matches`], [`etag_matches_bytes`],
+//! [`apply_public_cors_headers`], and [`plain_text_error`].
 //!
 //! [`McpServer::with_server_card`]: super::McpServer::with_server_card
 
@@ -458,29 +464,189 @@ impl ServerCard {
                 self.supported_protocol_versions = Some(negotiated_versions.to_vec());
             }
         }
-        let bytes = Bytes::from(self.to_bytes());
+        let document = PublicDocument::new(self.to_bytes(), SERVER_CARD_MEDIA_TYPE)?;
+        Ok(PreparedServerCard {
+            card: self,
+            document,
+        })
+    }
+}
+
+/// Pre-serialized static public HTTP document (`GET`, `HEAD`, `OPTIONS`) with a deterministic
+/// strong SHA-256 `ETag`, `304 Not Modified` handling, `Cache-Control`,
+/// `X-Content-Type-Options: nosniff`, and public read-only CORS headers.
+///
+/// Used internally by [`ServerCard`] and exported for sibling public discovery routes such as
+/// `/.well-known/ai-catalog.json`. Callers MUST enforce `Host` validation
+/// ([`reject_disallowed_host`] or [`reject_disallowed_host_strict`]) and request body caps
+/// ([`reject_oversized_body`]) before calling [`Self::respond`].
+#[derive(Debug, Clone)]
+pub struct PublicDocument {
+    bytes: Bytes,
+    media_type: HeaderValue,
+    cache_control: HeaderValue,
+    etag: String,
+    etag_header: HeaderValue,
+    content_length: HeaderValue,
+}
+
+impl PublicDocument {
+    /// Construct a pre-serialized public document with `media_type` and the default
+    /// [`SERVER_CARD_CACHE_CONTROL`] (`public, max-age=3600`) caching policy.
+    ///
+    /// # Errors
+    /// Returns [`ServerError::InvalidPublicDocument`] when `media_type` is empty, has leading or
+    /// trailing whitespace, or is not a valid HTTP header value.
+    pub fn new(bytes: impl Into<Bytes>, media_type: &str) -> Result<Self, ServerError> {
+        let media_type = parse_public_header_value("media type", media_type)?;
+        let bytes = bytes.into();
         let etag = compute_etag(&bytes);
         let etag_header = HeaderValue::from_str(&etag).expect("hex ETag is valid ASCII");
         let content_length =
             HeaderValue::from_str(&bytes.len().to_string()).expect("length is valid ASCII");
-        Ok(PreparedServerCard {
-            card: self,
+        Ok(Self {
             bytes,
+            media_type,
+            cache_control: HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
             etag,
             etag_header,
             content_length,
         })
     }
+
+    /// Override the `Cache-Control` header value sent on `200`, `204`, and `304` responses.
+    ///
+    /// # Errors
+    /// Returns [`ServerError::InvalidPublicDocument`] when `cache_control` is empty, has leading
+    /// or trailing whitespace, or is not a valid HTTP header value.
+    pub fn with_cache_control(mut self, cache_control: &str) -> Result<Self, ServerError> {
+        self.cache_control = parse_public_header_value("Cache-Control", cache_control)?;
+        Ok(self)
+    }
+
+    /// Raw document bytes returned on `200 OK` `GET` responses.
+    #[must_use]
+    pub fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+
+    /// Strong `ETag` (`"<first 32 lowercase hex chars of SHA-256>"`) of [`Self::bytes`].
+    #[must_use]
+    pub fn etag(&self) -> &str {
+        &self.etag
+    }
+
+    /// `Content-Type` header value returned on `200 OK` responses.
+    #[must_use]
+    pub fn media_type(&self) -> &str {
+        self.media_type
+            .to_str()
+            .expect("validated ASCII header value")
+    }
+
+    /// `Cache-Control` header value returned on `200`, `204`, and `304` responses.
+    #[must_use]
+    pub fn cache_control(&self) -> &str {
+        self.cache_control
+            .to_str()
+            .expect("validated ASCII header value")
+    }
+
+    /// Build the HTTP response for `method` and `headers` (`spec/server-card.md`, SC3 to SC5).
+    ///
+    /// - `OPTIONS` returns `204 No Content` with CORS headers, `Cache-Control`, and `nosniff`.
+    /// - Methods other than `GET`, `HEAD`, and `OPTIONS` return `405 Method Not Allowed` with
+    ///   `Allow: GET, HEAD, OPTIONS`, `Cache-Control: no-store`, and no CORS headers.
+    /// - `GET` and `HEAD` return `304 Not Modified` when any `If-None-Match` header matches
+    ///   [`Self::etag`] under [`etag_matches_bytes`], or `200 OK` with `Content-Type`,
+    ///   `Content-Length`, `ETag`, `Cache-Control`, `nosniff`, and CORS headers (with an empty
+    ///   body for `HEAD`).
+    ///
+    /// Callers MUST enforce `Host` validation ([`reject_disallowed_host`] or
+    /// [`reject_disallowed_host_strict`]) and request body size limits
+    /// ([`reject_oversized_body`]) before calling this.
+    #[must_use]
+    pub fn respond(&self, method: &Method, headers: &HeaderMap) -> Response<Full<Bytes>> {
+        if method == Method::OPTIONS {
+            let mut response = Response::new(Full::new(Bytes::new()));
+            *response.status_mut() = StatusCode::NO_CONTENT;
+            apply_public_cors_headers(response.headers_mut());
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, self.cache_control.clone());
+            response
+                .headers_mut()
+                .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            return response;
+        }
+
+        if method != Method::GET && method != Method::HEAD {
+            let mut response =
+                plain_text_error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+            response
+                .headers_mut()
+                .insert(ALLOW, HeaderValue::from_static(CORS_ALLOW_METHODS));
+            return response;
+        }
+
+        let matched = headers
+            .get_all(IF_NONE_MATCH)
+            .iter()
+            .any(|v| etag_matches_bytes(v.as_bytes(), &self.etag));
+
+        if matched {
+            let mut response = Response::new(Full::new(Bytes::new()));
+            *response.status_mut() = StatusCode::NOT_MODIFIED;
+            let hdrs = response.headers_mut();
+            hdrs.insert(ETAG, self.etag_header.clone());
+            hdrs.insert(CACHE_CONTROL, self.cache_control.clone());
+            hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            apply_public_cors_headers(hdrs);
+            return response;
+        }
+
+        let body = if method == Method::HEAD {
+            Bytes::new()
+        } else {
+            self.bytes.clone()
+        };
+        let mut response = Response::new(Full::new(body));
+        *response.status_mut() = StatusCode::OK;
+        let hdrs = response.headers_mut();
+        hdrs.insert(CONTENT_TYPE, self.media_type.clone());
+        hdrs.insert(CONTENT_LENGTH, self.content_length.clone());
+        hdrs.insert(ETAG, self.etag_header.clone());
+        hdrs.insert(CACHE_CONTROL, self.cache_control.clone());
+        hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        apply_public_cors_headers(hdrs);
+        response
+    }
+}
+
+fn parse_public_header_value(what: &str, value: &str) -> Result<HeaderValue, ServerError> {
+    if value.trim().is_empty() || value != value.trim() || !value.is_ascii() {
+        return Err(ServerError::InvalidPublicDocument(format!(
+            "[AFD] public document {what} {value:?} must be non-empty ASCII without leading or trailing whitespace"
+        )));
+    }
+    let header = HeaderValue::from_str(value).map_err(|err| {
+        ServerError::InvalidPublicDocument(format!(
+            "[AFD] public document {what} {value:?} is not a valid HTTP header value: {err}"
+        ))
+    })?;
+    header.to_str().map_err(|err| {
+        ServerError::InvalidPublicDocument(format!(
+            "[AFD] public document {what} {value:?} is not valid visible ASCII: {err}"
+        ))
+    })?;
+    Ok(header)
 }
 
 /// Pre-serialized [`ServerCard`] cached on [`McpServer`](super::McpServer) for HTTP serving.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedServerCard {
     card: ServerCard,
-    bytes: Bytes,
-    etag: String,
-    etag_header: HeaderValue,
-    content_length: HeaderValue,
+    document: PublicDocument,
 }
 
 impl PreparedServerCard {
@@ -498,79 +664,18 @@ impl PreparedServerCard {
     /// Build the HTTP response for `method` and `headers` (`spec/server-card.md`, SC3 to SC5).
     /// Callers MUST enforce `Host` validation ([`reject_disallowed_host`]) before calling this.
     pub(crate) fn respond(&self, method: &Method, headers: &HeaderMap) -> Response<Full<Bytes>> {
-        if method == Method::OPTIONS {
-            let mut response = Response::new(Full::new(Bytes::new()));
-            *response.status_mut() = StatusCode::NO_CONTENT;
-            apply_cors_headers(response.headers_mut());
-            response.headers_mut().insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
-            );
-            response
-                .headers_mut()
-                .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            return response;
-        }
-
-        if method != Method::GET && method != Method::HEAD {
-            let mut response =
-                Response::new(Full::new(Bytes::from_static(b"Method Not Allowed\n")));
-            *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
-            let hdrs = response.headers_mut();
-            hdrs.insert(ALLOW, HeaderValue::from_static(CORS_ALLOW_METHODS));
-            hdrs.insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            hdrs.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            return response;
-        }
-
-        let matched = headers
-            .get_all(IF_NONE_MATCH)
-            .iter()
-            .any(|v| etag_matches_bytes(v.as_bytes(), &self.etag));
-
-        if matched {
-            let mut response = Response::new(Full::new(Bytes::new()));
-            *response.status_mut() = StatusCode::NOT_MODIFIED;
-            let hdrs = response.headers_mut();
-            hdrs.insert(ETAG, self.etag_header.clone());
-            hdrs.insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
-            );
-            hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-            apply_cors_headers(hdrs);
-            return response;
-        }
-
-        let body = if method == Method::HEAD {
-            Bytes::new()
-        } else {
-            self.bytes.clone()
-        };
-        let mut response = Response::new(Full::new(body));
-        *response.status_mut() = StatusCode::OK;
-        let hdrs = response.headers_mut();
-        hdrs.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static(SERVER_CARD_MEDIA_TYPE),
-        );
-        hdrs.insert(CONTENT_LENGTH, self.content_length.clone());
-        hdrs.insert(ETAG, self.etag_header.clone());
-        hdrs.insert(
-            CACHE_CONTROL,
-            HeaderValue::from_static(SERVER_CARD_CACHE_CONTROL),
-        );
-        hdrs.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        apply_cors_headers(hdrs);
-        response
+        self.document.respond(method, headers)
     }
 }
 
-fn apply_cors_headers(headers: &mut HeaderMap) {
+/// Apply the public read-only discovery CORS headers (`spec/server-card.md`, SC4):
+/// `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, HEAD, OPTIONS`,
+/// `Access-Control-Allow-Headers: Content-Type, If-None-Match`, and
+/// `Access-Control-Expose-Headers: ETag`.
+///
+/// Only apply to public, unauthenticated read-only discovery documents (never to MCP JSON-RPC
+/// routes or error responses).
+pub fn apply_public_cors_headers(headers: &mut HeaderMap) {
     headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     headers.insert(
         ACCESS_CONTROL_ALLOW_METHODS,
@@ -586,8 +691,10 @@ fn apply_cors_headers(headers: &mut HeaderMap) {
     );
 }
 
-/// Strong ETag derived from the first 32 lowercase hex characters (128 bits) of `SHA-256(body)`.
-fn compute_etag(body: &[u8]) -> String {
+/// Compute the strong `ETag` (`"<first 32 lowercase hex chars of SHA-256>"`) of `body`
+/// (`spec/server-card.md`, SC5).
+#[must_use]
+pub fn compute_etag(body: &[u8]) -> String {
     let digest = Sha256::digest(body);
     let mut out = String::with_capacity(34);
     out.push('"');
@@ -609,9 +716,11 @@ pub fn etag_matches(if_none_match: &str, etag: &str) -> bool {
 }
 
 /// Raw-byte RFC 9110 §13.1.2 weak comparison of an `If-None-Match` header value against `etag`.
+///
 /// Preserves valid matches even when another entity-tag in the same list contains non-ASCII
 /// `obs-text` bytes (`0x80..=0xFF`, RFC 9110 §8.8.3).
-pub(crate) fn etag_matches_bytes(if_none_match: &[u8], etag: &str) -> bool {
+#[must_use]
+pub fn etag_matches_bytes(if_none_match: &[u8], etag: &str) -> bool {
     let trimmed = trim_http_ows(if_none_match);
     if trimmed.is_empty() {
         return false;
@@ -676,19 +785,55 @@ fn split_comma_outside_quotes_bytes(input: &[u8]) -> impl Iterator<Item = &[u8]>
 ///
 /// Returns `Some(400 Bad Request)` on missing, repeated, malformed, or conflicting `Host` /
 /// target authority, and `Some(403 Forbidden)` when `allowed_hosts` is non-empty and does not
-/// admit the effective host. Error responses carry no CORS headers.
-pub(crate) fn reject_disallowed_host(
+/// admit the effective host. When `allowed_hosts` is empty, any syntactically valid host is
+/// admitted (matching [`HttpOptions::allowed_hosts`](super::HttpOptions::allowed_hosts)); use
+/// [`reject_disallowed_host_strict`] to fail closed on an empty allowlist. Error responses carry
+/// no CORS headers.
+#[must_use]
+pub fn reject_disallowed_host(
     version: Version,
     uri: &Uri,
     headers: &HeaderMap,
     allowed_hosts: &[String],
 ) -> Option<Response<Full<Bytes>>> {
+    reject_disallowed_host_impl(version, uri, headers, allowed_hosts, true)
+}
+
+/// Enforce `Host` / `:authority` validation like [`reject_disallowed_host`], failing closed with
+/// `403 Forbidden` when `allowed_hosts` is empty (after syntax validation so missing, repeated,
+/// malformed, or conflicting `Host` / target authority still returns `400 Bad Request`).
+///
+/// Error responses carry no CORS headers.
+#[must_use]
+pub fn reject_disallowed_host_strict(
+    version: Version,
+    uri: &Uri,
+    headers: &HeaderMap,
+    allowed_hosts: &[String],
+) -> Option<Response<Full<Bytes>>> {
+    reject_disallowed_host_impl(version, uri, headers, allowed_hosts, false)
+}
+
+fn reject_disallowed_host_impl(
+    version: Version,
+    uri: &Uri,
+    headers: &HeaderMap,
+    allowed_hosts: &[String],
+    admit_empty_allowlist: bool,
+) -> Option<Response<Full<Bytes>>> {
     let (host, port) = match parse_request_host(version, uri, headers) {
         Ok(parsed) => parsed,
-        Err((status, body)) => return Some(plain_error(status, body)),
+        Err((status, body)) => return Some(plain_text_error(status, body)),
     };
     if allowed_hosts.is_empty() {
-        return None;
+        return if admit_empty_allowlist {
+            None
+        } else {
+            Some(plain_text_error(
+                StatusCode::FORBIDDEN,
+                "Forbidden: Host header is not allowed\n",
+            ))
+        };
     }
     let allowed = allowed_hosts.iter().any(|entry| {
         let Some((allowed_host, allowed_port)) = parse_allowed_host_entry(entry) else {
@@ -703,16 +848,21 @@ pub(crate) fn reject_disallowed_host(
     if allowed {
         None
     } else {
-        Some(plain_error(
+        Some(plain_text_error(
             StatusCode::FORBIDDEN,
             "Forbidden: Host header is not allowed\n",
         ))
     }
 }
 
-/// Enforce `max_body_bytes` on Server Card requests (`spec/server-card.md`, SC6; `spec/http.md`,
-/// H5), including streamed bodies without `Content-Length`. Error responses carry no CORS headers.
-pub(crate) async fn reject_oversized_body<B>(
+/// Enforce `max_body_bytes` on public HTTP document requests (`spec/server-card.md`, SC6;
+/// `spec/http.md`, H5), including streamed bodies without `Content-Length`.
+///
+/// Returns `Some(413 Payload Too Large)` when a `Content-Length` header or the streamed body
+/// exceeds `max_body_bytes`, `Some(400 Bad Request)` if the body stream fails to read, and
+/// `None` once the body has been drained within the limit. Error responses carry no CORS headers.
+#[must_use]
+pub async fn reject_oversized_body<B>(
     headers: &HeaderMap,
     body: B,
     max_body_bytes: usize,
@@ -725,7 +875,7 @@ where
         if let Ok(text) = value.to_str() {
             if let Ok(len) = text.trim().parse::<u64>() {
                 if len > max_body_bytes as u64 {
-                    return Some(plain_error(
+                    return Some(plain_text_error(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         "Payload Too Large\n",
                     ));
@@ -735,11 +885,11 @@ where
     }
     match Limited::new(body, max_body_bytes).collect().await {
         Ok(_) => None,
-        Err(error) if error.is::<LengthLimitError>() => Some(plain_error(
+        Err(error) if error.is::<LengthLimitError>() => Some(plain_text_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Payload Too Large\n",
         )),
-        Err(_) => Some(plain_error(
+        Err(_) => Some(plain_text_error(
             StatusCode::BAD_REQUEST,
             "Bad Request: unreadable request body\n",
         )),
@@ -866,7 +1016,10 @@ fn parse_allowed_host_entry(entry: &str) -> Option<(String, Option<u16>)> {
     parse_host_and_port(entry).ok()
 }
 
-fn plain_error(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
+/// Build a plain-text HTTP error response with `Content-Type: text/plain; charset=utf-8`,
+/// `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and no CORS headers.
+#[must_use]
+pub fn plain_text_error(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
     *response.status_mut() = status;
     let hdrs = response.headers_mut();

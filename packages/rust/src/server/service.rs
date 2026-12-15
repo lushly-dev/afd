@@ -31,6 +31,8 @@ pub enum ServerError {
     InvalidConfirmationKey(String),
     /// A configured MCP Server Card broke `spec/server-card.md` (SC2).
     InvalidServerCard(String),
+    /// A static [`PublicDocument`](super::PublicDocument) was constructed with an invalid header value.
+    InvalidPublicDocument(String),
     /// Opt-in MCP resource subscription configuration broke `spec/resource-subscriptions.md` (RS1).
     InvalidResourceSubscriptions(String),
     /// An authorization-only builder was called without [`McpServer::with_authorization`].
@@ -49,6 +51,7 @@ impl fmt::Display for ServerError {
             | Self::InvalidInstances(message)
             | Self::InvalidConfirmationKey(message)
             | Self::InvalidServerCard(message)
+            | Self::InvalidPublicDocument(message)
             | Self::InvalidResourceSubscriptions(message)
             | Self::AuthorizationNotConfigured(message)
             | Self::Transport(message) => f.write_str(message),
