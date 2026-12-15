@@ -282,6 +282,308 @@ test('readGroup says when the summary cannot be read, and every command is unkno
 	assert.deepEqual(readGroup(twice, COMMANDS), { status: 'mismatch', commands: unknown });
 });
 
+test('readGroup reads captured Lefthook 2.3.2 summaries, durations, colours, fail_text and skips', () => {
+	// Captured 2.3.2 passing group with ms/s/<1ms durations, colour escapes, skips and unknown canary
+	const passed = [
+		'› \x1b[96msync hooks: \x1b[m\x1b[90mno hooks\x1b[m',
+		'',
+		'\x1b[32m✓ 4 passed\x1b[m · \x1b[90m1 skipped\x1b[m · \x1b[90m1.26s\x1b[m',
+		'  \x1b[32m✓\x1b[m \x1b[32mlint\x1b[m      · \x1b[90m62ms\x1b[m   ',
+		'  \x1b[32m✓\x1b[m \x1b[32mbuild\x1b[m     · \x1b[90m1.20s\x1b[m  ',
+		'  \x1b[32m✓\x1b[m \x1b[32mtest\x1b[m      · \x1b[90m<1ms\x1b[m   ',
+		`  \x1b[32m✓\x1b[m \x1b[32m${CANARY}\x1b[m  · \x1b[90m5ms\x1b[m    `,
+		'',
+	].join('\n');
+	assert.deepEqual(summaries(passed), [
+		[
+			['lint', 'passed', 0.062],
+			['build', 'passed', 1.2],
+			['test', 'passed', 0],
+			[CANARY, 'passed', 0.005],
+		],
+	]);
+	assert.deepEqual(readGroup(passed, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 0.06],
+			['build', 'passed', 1.2],
+			['typecheck', 'not-run', null],
+			['test', 'passed', 0],
+		],
+	});
+
+	// Captured 2.3.2 failing group with skips enabled, fail_text containing '·', and indented failure
+	// output holding a nested 2.3.2 summary (indented command output must not create a mismatch)
+	const failedWithSkipsAndFailText = [
+		'',
+		'  ✓ 1 passed · 3ms',
+		'    ✓ lint  · 3ms',
+		`  ${CANARY}`,
+		'  ',
+		'✗ 2 failed · 1 passed · 1 skipped · 185.99s',
+		'  ○ typecheck  · by condition',
+		'  ✓ lint       · 283ms                     ',
+		'  ✗ build      · 185.70s · step 1 · step 2 ',
+		'  ✗ test       · invalid job configuration ',
+		'[ELIFECYCLE] Command failed with exit code 1.',
+	].join('\n');
+	assert.deepEqual(summaries(failedWithSkipsAndFailText), [
+		[
+			['lint', 'passed', 0.283],
+			['build', 'failed', 185.7],
+			['test', 'failed', null],
+		],
+	]);
+	assert.deepEqual(readGroup(failedWithSkipsAndFailText, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 0.28],
+			['build', 'failed', 185.7],
+			['typecheck', 'not-run', null],
+			['test', 'failed', null],
+		],
+	});
+
+	// Command names with spaces and punctuation
+	const spaced = [
+		'',
+		'✗ 1 failed · 1 passed · 10ms',
+		'  ✓ check lint  · 4ms',
+		'  ✗ run:test.1  · 5ms',
+		'',
+	].join('\n');
+	assert.deepEqual(readGroup(spaced, ['check lint', 'run:test.1', 'other']), {
+		status: 'read',
+		commands: [
+			['check lint', 'passed', 0],
+			['run:test.1', 'failed', 0.01],
+			['other', 'not-run', null],
+		],
+	});
+});
+
+test('readGroup rejects missing, incomplete or ambiguous Lefthook 2.3 and 2.2 evidence', () => {
+	const unknown = COMMANDS.map((name) => [name, 'unknown', null]);
+
+	// Missing / empty / header-only all-skipped summaries -> no-summary
+	for (const output of [
+		'\nno hooks\n',
+		'✓ 2 passed · 8ms\nno line follows\n',
+		'\n○ 2 skipped · <1ms\n',
+		'  ✓ 1 passed · 3ms\n    ✓ lint  · 3ms\n', // indented command output only, no outer header
+	]) {
+		assert.deepEqual(summaries(output), []);
+		assert.deepEqual(readGroup(output, COMMANDS), { status: 'no-summary', commands: unknown });
+	}
+
+	// Incomplete, count-mismatched, malformed, duplicate, foreign or multiple summaries -> mismatch
+	const badCases = [
+		// Truncated before failed row: must never silently mark failed command not-run
+		'✗ 1 failed · 1 passed · 8ms\n  ✓ lint  · 5ms\n',
+		// Extra row past header count
+		'✓ 1 passed · 8ms\n  ✓ lint  · 5ms\n  ✓ test  · 3ms\n',
+		// Header says failed, rows only show passed
+		'✗ 1 failed · 1 passed · 8ms\n  ✓ lint  · 5ms\n  ✓ test  · 3ms\n',
+		// Partial skipped rows (header says 2 skipped, body lists only 1)
+		'✓ 1 passed · 2 skipped · 8ms\n  ○ build  · by condition\n  ✓ lint   · 5ms\n',
+		'○ 2 skipped · <1ms\n  ○ lint  · by condition\n',
+		// Unexpected skipped row when header declares none
+		'✓ 1 passed · 8ms\n  ○ build  · by condition\n  ✓ lint   · 5ms\n',
+		// Malformed passed row missing duration or with trailing separator
+		'✓ 1 passed · 8ms\n  ✓ lint\n',
+		'✓ 1 passed · 8ms\n  ✓ lint  · banana\n',
+		'✗ 1 failed · 8ms\n  ✗ test  ·\n',
+		// Duplicate command names in 2.3 and 2.2 (must never let passed overwrite failed)
+		'✗ 1 failed · 1 passed · 8ms\n  ✗ lint  · 3ms\n  ✓ lint  · 5ms\n',
+		'✓ 1 passed · 1 skipped · 8ms\n  ○ lint  · by condition\n  ✓ lint  · 5ms\n',
+		'summary: (done in 2.00 seconds)\n🥊 lint (1.00 seconds)\n✔️ lint (1.00 seconds)\n',
+		// Multiple 2.3 summaries (back-to-back and separated)
+		'✓ 1 passed · 3ms\n  ✓ lint  · 3ms\n✓ 1 passed · 4ms\n  ✓ lint  · 4ms\n',
+		'✓ 1 passed · 3ms\n  ✓ lint  · 3ms\n\n✓ 1 passed · 4ms\n  ✓ test  · 4ms\n',
+		// Mixed 2.2 and 2.3 summaries
+		'summary: (done in 1.00 seconds)\n✔️ lint (1.00 seconds)\n✓ 1 passed · 4ms\n  ✓ lint  · 4ms\n',
+		// Valid 2.3 summary paired with truncated or header-only 2.3 summary
+		'✓ 1 passed · 3ms\n  ✓ lint  · 3ms\n✗ 1 failed · 1 passed · 8ms\n  ✓ lint  · 5ms\n',
+		'✓ 1 passed · 3ms\n  ✓ lint  · 3ms\n○ 1 skipped · <1ms\n',
+		// Valid summary naming none of the group's commands
+		'✓ 1 passed · 3ms\n  ✓ foreign  · 3ms\n',
+	];
+	for (const output of badCases) {
+		assert.deepEqual(
+			readGroup(output, COMMANDS),
+			{ status: 'mismatch', commands: unknown },
+			`expected mismatch for ${JSON.stringify(output)}`
+		);
+	}
+});
+
+test('readGroup anchors 2.2 summary headers at column 0 against indented command output', () => {
+	const unknown = COMMANDS.map((name) => [name, 'unknown', null]);
+	// Indented 2.2 summary + truncated outer 2.3 header must never yield a false pass
+	const truncatedOuter = [
+		'  summary: (done in 1.00 seconds)',
+		'  ✔️ lint (1.00 seconds)',
+		'✗ 1 failed ·',
+	].join('\n');
+	assert.deepEqual(readGroup(truncatedOuter, COMMANDS), {
+		status: 'no-summary',
+		commands: unknown,
+	});
+
+	// Indented 2.2 summary inside 2.3 failure output does not disturb the outer 2.3 summary
+	const indented22In23 = [
+		'  summary: (done in 1.00 seconds)',
+		'  ✔️ lint (1.00 seconds)',
+		'✗ 1 failed · 1 passed · 8ms',
+		'  ✓ lint  · 5ms',
+		'  ✗ test  · 3ms',
+	].join('\n');
+	assert.deepEqual(readGroup(indented22In23, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 0.01],
+			['build', 'not-run', null],
+			['typecheck', 'not-run', null],
+			['test', 'failed', 0],
+		],
+	});
+});
+
+test('readGroup reads uncoloured Lefthook 2.2.4 summaries using ✓ and ✗', () => {
+	const uncoloured22 = [
+		'',
+		'exit status 1',
+		'summary: (done in 0.01 seconds)',
+		'✓ lint (0.00 seconds)',
+		'✗ test (0.00 seconds)',
+		'✗ build',
+		'',
+	].join('\n');
+	assert.deepEqual(readGroup(uncoloured22, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 0],
+			['build', 'failed', null],
+			['typecheck', 'not-run', null],
+			['test', 'failed', 0],
+		],
+	});
+});
+
+test('readGroup resolves unambiguous 2.2.4 fail_text labels and rejects ambiguous prefixes', () => {
+	const withFailText = [
+		'summary: (done in 0.01 seconds)',
+		'✔️ lint (0.00 seconds)',
+		'🥊 build: fix type errors (0.01 seconds)',
+		'',
+	].join('\n');
+	assert.deepEqual(readGroup(withFailText, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 0],
+			['build', 'failed', 0.01],
+			['typecheck', 'not-run', null],
+			['test', 'not-run', null],
+		],
+	});
+
+	const ambiguous = 'summary: (done in 1.00 seconds)\n🥊 build: web: failed (1.00 seconds)\n';
+	assert.deepEqual(readGroup(ambiguous, ['build', 'build: web']), {
+		status: 'mismatch',
+		commands: [
+			['build', 'unknown', null],
+			['build: web', 'unknown', null],
+		],
+	});
+});
+
+test('readGroup reads 2.3.2 multiline and trailing-dot fail_text diagnostics', () => {
+	const multilineFailText = [
+		'',
+		'✗ 2 failed · 4ms',
+		'  ✗ build  · 3ms · line one',
+		'      line two         ',
+		'  ✗ test   · 1ms           ',
+		'',
+	].join('\n');
+	assert.deepEqual(readGroup(multilineFailText, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'not-run', null],
+			['build', 'failed', 0],
+			['typecheck', 'not-run', null],
+			['test', 'failed', 0],
+		],
+	});
+
+	const trailingDotFailText = [
+		'',
+		'✗ 1 failed · 1 passed · 6ms',
+		'  ✓ lint  · 2ms              ',
+		'  ✗ test  · 4ms · ends with ·',
+		'',
+	].join('\n');
+	assert.deepEqual(readGroup(trailingDotFailText, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 0],
+			['build', 'not-run', null],
+			['typecheck', 'not-run', null],
+			['test', 'failed', 0],
+		],
+	});
+});
+
+test('readGroup reads complete named all-skipped 2.3.2 summaries as not-run', () => {
+	const unknown = COMMANDS.map((name) => [name, 'unknown', null]);
+	const namedAllSkipped = [
+		'',
+		'○ 2 skipped · <1ms',
+		'  ○ lint  · by condition',
+		'  ○ test  · by condition',
+		'',
+	].join('\n');
+	assert.deepEqual(summaries(namedAllSkipped), []);
+	assert.deepEqual(readGroup(namedAllSkipped, COMMANDS), {
+		status: 'read',
+		commands: COMMANDS.map((name) => [name, 'not-run', null]),
+	});
+
+	// Foreign-only named skips or mixed with another summary -> mismatch
+	assert.deepEqual(readGroup('○ 1 skipped · <1ms\n  ○ foreign  · by condition\n', COMMANDS), {
+		status: 'mismatch',
+		commands: unknown,
+	});
+	assert.deepEqual(
+		readGroup(
+			'✓ 1 passed · 3ms\n  ✓ lint  · 3ms\n○ 1 skipped · <1ms\n  ○ test  · by condition\n',
+			COMMANDS
+		),
+		{ status: 'mismatch', commands: unknown }
+	);
+});
+
+test('readGroup rejects a truncated 2.3.2 result-prefixed line appended after complete rows', () => {
+	const unknown = COMMANDS.map((name) => [name, 'unknown', null]);
+	assert.deepEqual(readGroup('✓ 1 passed · 8ms\n  ✓ lint  · 5ms\n  ✗\n', COMMANDS), {
+		status: 'mismatch',
+		commands: unknown,
+	});
+});
+
+test('readGroup rejects finite durations that overflow to Infinity during rounding', () => {
+	const unknown = COMMANDS.map((name) => [name, 'unknown', null]);
+	const hugeSeconds = '9'.repeat(308);
+	assert.deepEqual(readGroup(`✓ 1 passed · 8ms\n  ✓ lint  · ${hugeSeconds}s\n`, COMMANDS), {
+		status: 'mismatch',
+		commands: unknown,
+	});
+	assert.deepEqual(
+		readGroup(`summary: (done in 1.00 seconds)\n✔️ lint (${hugeSeconds} seconds)\n`, COMMANDS),
+		{ status: 'mismatch', commands: unknown }
+	);
+});
+
 test('workingTree names the tree with every edit, and leaves the index and refs as they were', (t) => {
 	const { dir, git, env } = repository(t);
 	const committed = git('rev-parse', 'HEAD^{tree}');

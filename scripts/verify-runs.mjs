@@ -41,7 +41,8 @@
  *   step with its origin has a `step` line, and passed only where all of them passed.
  * - `step`, once a step ends: `index` (into the plan's `steps`), `result` (`passed`, `failed`, or
  *   `stopped` when a signal ended it), `seconds`, and for a group step `group`: `status` (`read`;
- *   `no-summary` when its output held no closing summary; `mismatch` when it held more than one)
+ *   `no-summary` when its output held no closing summary; `mismatch` when it held more than one or
+ *   incomplete/ambiguous summary evidence)
  *   and `commands`, each group command as `[name, end, seconds]` (a group that could not start is
  *   `no-summary`). With the summary read, `end` is
  *   `passed`, `failed` or `not-run` (the summary does not name it) and `seconds` is the summary's,
@@ -234,46 +235,231 @@ export function groupCommands(text, group) {
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the colour escapes are what this strips.
 const COLOUR = /\x1b\[[0-9;]*[A-Za-z]/g;
-const SUMMARY_START = /^summary: \(done in \d+(?:\.\d+)? seconds\)$/;
-const SUMMARY_LINE =
-	/^(?:(✔️?|🥊)\s+(\S(?:.*\S)?)\s+\((\d+(?:\.\d+)?) seconds\)|(🥊)\s+(\S(?:.*\S)?))$/u;
+const SUMMARY_START_22 = /^summary: \(done in \d+(?:\.\d+)? seconds\)$/;
+const SUMMARY_LINE_22 =
+	/^(?:(✔️?|✓|🥊|✗)\s+(\S(?:.*\S)?)\s+\((\d+(?:\.\d+)?) seconds\)|(🥊|✗)\s+(\S(?:.*\S)?))$/u;
 
-/**
- * Each closing summary Lefthook wrote in `output`: `[command, 'passed' | 'failed', seconds | null]`
- * lines, read as Botcore's gate outcome collector reads them in a CI log (`summary.py`).
- */
-export function summaries(output) {
-	const found = [];
+// Lefthook 2.3 compact summary header (at column 0) and 2-space-indented result rows.
+const DURATION_23_TEXT = '(?:<1ms|\\d+ms|\\d+(?:\\.\\d+)?s)';
+const DURATION_23 = new RegExp(`^${DURATION_23_TEXT}$`);
+const SUMMARY_START_23 = new RegExp(
+	`^(?:✗ ([1-9]\\d*) failed(?: · ([1-9]\\d*) passed)?(?: · ([1-9]\\d*) skipped)?|✓ ([1-9]\\d*) passed(?: · ([1-9]\\d*) skipped)?|○ ([1-9]\\d*) skipped) · ${DURATION_23_TEXT}$`,
+	'u'
+);
+const SUMMARY_ROW_PREFIX_23 = /^ {2}(✓|✗|○)(?:$|\s(.*)$)/u;
+const CONTINUATION_23 = /^ {4,}\S/;
+
+function isRoundableSeconds(seconds) {
+	return Number.isFinite(seconds) && Number.isFinite(seconds * 100);
+}
+
+function parseDuration23(token) {
+	let seconds;
+	if (token === '<1ms') seconds = 0;
+	else if (token.endsWith('ms')) seconds = Number(token.slice(0, -2)) / 1000;
+	else if (token.endsWith('s')) seconds = Number(token.slice(0, -1));
+	else return null;
+	return isRoundableSeconds(seconds) ? seconds : null;
+}
+
+function parseHeader23(line) {
+	const match = SUMMARY_START_23.exec(line);
+	if (!match) return null;
+	if (match[1]) {
+		return {
+			failed: Number(match[1]),
+			passed: match[2] ? Number(match[2]) : 0,
+			skipped: match[3] ? Number(match[3]) : 0,
+		};
+	}
+	if (match[4]) {
+		return {
+			failed: 0,
+			passed: Number(match[4]),
+			skipped: match[5] ? Number(match[5]) : 0,
+		};
+	}
+	return { failed: 0, passed: 0, skipped: Number(match[6]) };
+}
+
+function parseRow23(line) {
+	const match = SUMMARY_ROW_PREFIX_23.exec(line);
+	if (!match) return null;
+	const sign = match[1];
+	const rest = match[2] ?? '';
+	if (!rest || /^\s/.test(rest) || /^·(?:\s|$)/.test(rest)) return { malformed: true };
+	const sep = /\s+·\s+/.exec(rest);
+	if (!sep) {
+		if (/(?:^|\s)·$/.test(rest) || sign === '✓') return { malformed: true };
+		return {
+			kind: sign === '✗' ? 'failed' : 'skipped',
+			name: rest,
+			seconds: null,
+			hasExtra: false,
+		};
+	}
+	const name = rest.slice(0, sep.index);
+	const afterName = rest.slice(sep.index + sep[0].length);
+	if (!name || !afterName) return { malformed: true };
+	if (sign === '✓') {
+		if (!DURATION_23.test(afterName)) return { malformed: true };
+		const seconds = parseDuration23(afterName);
+		if (seconds === null) return { malformed: true };
+		return { kind: 'passed', name, seconds, hasExtra: false };
+	}
+	if (sign === '✗') {
+		const extraSep = /\s+·\s+/.exec(afterName);
+		const firstMeta = extraSep ? afterName.slice(0, extraSep.index) : afterName;
+		if (DURATION_23.test(firstMeta)) {
+			const seconds = parseDuration23(firstMeta);
+			if (seconds === null) return { malformed: true };
+			return { kind: 'failed', name, seconds, hasExtra: Boolean(extraSep) };
+		}
+		return { kind: 'failed', name, seconds: null, hasExtra: true };
+	}
+	return { kind: 'skipped', name, seconds: null, hasExtra: true };
+}
+
+function parseSummaries(output) {
+	const valid = [];
+	let empty = 0;
+	let invalid = 0;
 	let current = null;
+
+	const finish = () => {
+		if (!current) return;
+		const block = current;
+		current = null;
+		if (block.version === 22) {
+			if (block.invalid) invalid += 1;
+			else if (block.entries.length === 0) empty += 1;
+			else valid.push({ version: 22, entries: block.entries, skippedNames: [] });
+			return;
+		}
+		const countsMatch =
+			block.passed === block.expected.passed &&
+			block.failed === block.expected.failed &&
+			(block.skipped === 0 || block.skipped === block.expected.skipped);
+		const totalRows = block.passed + block.failed + block.skipped;
+		if (block.invalid || !countsMatch) {
+			if (!block.invalid && totalRows === 0) empty += 1;
+			else invalid += 1;
+			return;
+		}
+		if (block.entries.length === 0 && block.skippedNames.length === 0) empty += 1;
+		else valid.push({ version: 23, entries: block.entries, skippedNames: block.skippedNames });
+	};
+
 	for (const raw of output.split(/\r?\n/)) {
-		const line = raw.replace(COLOUR, '').trim();
-		if (SUMMARY_START.test(line)) {
-			current = [];
-			found.push(current);
+		const noColour = raw.replace(COLOUR, '').trimEnd();
+		const trimmed = noColour.trim();
+		if (SUMMARY_START_22.test(noColour)) {
+			finish();
+			current = { version: 22, entries: [], seen: new Set(), invalid: false };
+			continue;
+		}
+		const header23 = parseHeader23(noColour);
+		if (header23) {
+			finish();
+			current = {
+				version: 23,
+				expected: header23,
+				passed: 0,
+				failed: 0,
+				skipped: 0,
+				entries: [],
+				skippedNames: [],
+				seen: new Set(),
+				lastHadExtra: false,
+				invalid: false,
+			};
 			continue;
 		}
 		if (!current) continue;
-		const match = SUMMARY_LINE.exec(line);
-		if (!match) {
-			current = null; // the summary ended
+		if (current.version === 22) {
+			const match = SUMMARY_LINE_22.exec(trimmed);
+			if (!match) {
+				finish();
+				continue;
+			}
+			const seconds = match[1] ? Number(match[3]) : null;
+			if (seconds !== null && !isRoundableSeconds(seconds)) {
+				current.invalid = true;
+				continue;
+			}
+			const entry = match[1]
+				? [match[2], match[1] === '🥊' || match[1] === '✗' ? 'failed' : 'passed', seconds]
+				: [match[5], 'failed', null];
+			if (current.seen.has(entry[0])) current.invalid = true;
+			current.seen.add(entry[0]);
+			current.entries.push(entry);
 			continue;
 		}
-		if (match[1])
-			current.push([match[2], match[1] === '🥊' ? 'failed' : 'passed', Number(match[3])]);
-		else current.push([match[5], 'failed', null]);
+		const row = parseRow23(noColour);
+		if (!row) {
+			if (current.lastHadExtra && CONTINUATION_23.test(noColour)) continue;
+			finish();
+			continue;
+		}
+		if (row.malformed) {
+			current.lastHadExtra = false;
+			current.invalid = true;
+			continue;
+		}
+		current.lastHadExtra = row.hasExtra;
+		if (current.seen.has(row.name)) current.invalid = true;
+		current.seen.add(row.name);
+		if (row.kind === 'skipped') {
+			current.skipped += 1;
+			current.skippedNames.push(row.name);
+		} else {
+			if (row.kind === 'passed') current.passed += 1;
+			else current.failed += 1;
+			current.entries.push([row.name, row.kind, row.seconds]);
+		}
 	}
-	return found.filter((summary) => summary.length > 0);
+	finish();
+	return { valid, empty, invalid };
+}
+
+/**
+ * Each closing summary Lefthook wrote in `output` (2.2 `summary: (done in ...)` or 2.3 compact
+ * summary): `[command, 'passed' | 'failed', seconds | null]` lines. Botcore's CI log collector
+ * (`summary.py`) reads the same 2.2 shape; its 2.3 compact support is tracked as a follow-up.
+ */
+export function summaries(output) {
+	return parseSummaries(output)
+		.valid.filter((block) => block.entries.length > 0)
+		.map((block) => block.entries);
 }
 
 /** What a group step's summary says of each of the group's commands, and nothing else. */
 export function readGroup(output, commands) {
-	const found = summaries(output);
-	if (found.length !== 1)
-		return {
-			status: found.length === 0 ? 'no-summary' : 'mismatch',
-			commands: commands.map((name) => [name, 'unknown', null]),
-		};
-	const ended = new Map(found[0].map(([name, end, seconds]) => [name, [end, seconds]]));
+	const { valid, empty, invalid } = parseSummaries(output);
+	const unknown = (status) => ({
+		status,
+		commands: commands.map((name) => [name, 'unknown', null]),
+	});
+	if (valid.length !== 1 || empty > 0 || invalid > 0) {
+		return unknown(valid.length === 0 && invalid === 0 ? 'no-summary' : 'mismatch');
+	}
+	const block = valid[0];
+	const commandSet = new Set(commands);
+	const ended = new Map();
+	for (const [rawName, end, seconds] of block.entries) {
+		let name = rawName;
+		if (block.version === 22 && end === 'failed' && !commandSet.has(name)) {
+			const matches = commands.filter((cmd) => name.startsWith(`${cmd}: `));
+			if (matches.length > 1) return unknown('mismatch');
+			if (matches.length === 1) name = matches[0];
+		}
+		if (ended.has(name)) return unknown('mismatch');
+		ended.set(name, [end, seconds]);
+	}
+	const skippedSet = new Set(block.skippedNames);
+	if (commands.length > 0 && !commands.some((name) => ended.has(name) || skippedSet.has(name))) {
+		return unknown('mismatch');
+	}
 	return {
 		status: 'read',
 		commands: commands.map((name) => {
