@@ -18,6 +18,8 @@ import {
 } from '../../scenarios/mailfix-mount.js';
 import { P4_PERSON, P4_PROJECTS, p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { MOUNTED_CALL_DEADLINE_MS } from '../apps/mounted.js';
+import { HOLD_MS } from '../apps/mounted-release.js';
+import { VIEW_TASK_POLL } from '../apps/mounted-view-task.js';
 import { replayKernel } from '../testing.js';
 import type {
 	KernelEvent,
@@ -234,8 +236,85 @@ const answered = (answer: { structuredContent?: unknown }) =>
 	answer.structuredContent as {
 		success: boolean;
 		data?: Record<string, unknown>;
-		error?: { code: string; message: string; suggestion?: string };
+		error?: { code: string; message: string; suggestion?: string; retryable?: boolean };
 	};
+
+/** A promise paired with its resolver, for deterministic interleaving without sleeps. */
+function deferred<T = void>() {
+	let resolve!: (value: T | PromiseLike<T>) => void;
+	const promise = new Promise<T>((r) => {
+		resolve = r;
+	});
+	return { promise, resolve };
+}
+
+/**
+ * Spy `AbortSignal.timeout` so `activate()` routes subsequent timeout signals through Vitest's fake
+ * timers. Installing the spy before `opened()` also covers timers captured at host creation (such as
+ * `createInstanceHold`'s `HOLD_MS`); installing it after `opened()` drives only per-call deadlines.
+ */
+function prepareFakeTime() {
+	const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+	let active = false;
+	const waiters: Array<{ ms: number; resolve(): void }> = [];
+	const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+		if (!active) return realTimeout(ms);
+		const controller = new AbortController();
+		setTimeout(
+			() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
+			ms
+		);
+		for (let i = waiters.length - 1; i >= 0; i--) {
+			if (waiters[i]?.ms === ms) waiters.splice(i, 1)[0]?.resolve();
+		}
+		return controller.signal;
+	});
+	return {
+		activate() {
+			vi.useFakeTimers({
+				toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+			});
+			active = true;
+		},
+		/**
+		 * Resolves on the first `AbortSignal.timeout(ms)` armed after this call. `HOLD_MS`,
+		 * `MOUNTED_CALL_DEADLINE_MS` and `CREATE_MS` are all 60 000 ms, so callers rely on arming order:
+		 * the first 60 s timer on a confirm is `held.hold`'s `HOLD_MS`, and on a held view call is
+		 * `mounted.ts`'s `MOUNTED_CALL_DEADLINE_MS`.
+		 */
+		nextDeadline(ms: number) {
+			const gate = deferred();
+			waiters.push({ ms, resolve: () => gate.resolve() });
+			return gate.promise;
+		},
+		restore() {
+			active = false;
+			spy.mockRestore();
+			vi.useRealTimers();
+		},
+	};
+}
+
+/** Create a draft and raise one pending confirmation for `mailfix-draft-send`. */
+async function askDraftSend(
+	made: SeededKernel,
+	call: (name: unknown, input?: unknown) => Promise<{ structuredContent?: unknown }>
+): Promise<string> {
+	const draft = answered(
+		await call('mailfix-draft-create', { thread: 'thr_1', body: 'Yes, see you then.' })
+	);
+	expect(draft.success, JSON.stringify(draft.error)).toBe(true);
+	const { draft: id, revision } = draft.data as { draft: string; revision: number };
+	const asked = answered(await call('mailfix-draft-send', { draft: id, revision }));
+	expect(asked.success).toBe(false);
+	expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
+	const inbox = await made.kernel.call<{ notifications: Array<{ id: string }> }>(
+		'notification-list'
+	);
+	const notification = inbox.data?.notifications[0]?.id;
+	expect(notification).toBeTruthy();
+	return notification as string;
+}
 
 describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 	it('P5-B3: a view adds a picture, and the app imports it under an id of its own', async () => {
@@ -624,6 +703,301 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 			spy.mockRestore();
 		}
 	}, 20_000);
+
+	it('#5242: a view task leaves the hold count on creation so a confirmation can hold the instance past 60 s', async () => {
+		// Install before `opened()` so `createInstanceHold`'s `HOLD_MS` timer uses fake time too:
+		// reverting `onCreated` -> `leave()` then hits `HOLD_MS` cleanly instead of hanging.
+		const time = prepareFakeTime();
+		try {
+			const { made, call, ran } = await opened({ tasks: true });
+			const notification = await askDraftSend(made, call);
+			const transport = made.mailfix?.transport;
+			if (!transport?.callToolAsTask || !transport.getTask)
+				throw new Error('expected task-capable mailfix transport');
+			// Script the long-running task with controlled state so it stays working past 60 s of fake
+			// time without hitting the in-process fixture server's 30 s default command timeout.
+			let finished = false;
+			let createdAt = '';
+			let reads = 0;
+			const createdTasks: string[] = [];
+			const taskCreated = deferred();
+			transport.callToolAsTask = async (tool, args) => {
+				const name = tool === 'afd-call' ? String((args as { command?: string }).command) : tool;
+				createdTasks.push(name);
+				createdAt = new Date().toISOString();
+				taskCreated.resolve();
+				return {
+					task: {
+						taskId: 'task_long',
+						status: 'working' as const,
+						createdAt,
+						ttlMs: 3_600_000,
+						pollIntervalMs: 10,
+					},
+				};
+			};
+			transport.getTask = async (taskId) => {
+				reads += 1;
+				return {
+					taskId,
+					status: finished ? ('completed' as const) : ('working' as const),
+					createdAt,
+					ttlMs: 3_600_000,
+					pollIntervalMs: 10,
+					...(finished
+						? { result: { structuredContent: { success: true, data: { id: 'pic_late' } } } }
+						: {}),
+				};
+			};
+
+			time.activate();
+			const rendering = call('mailfix-picture-render', {});
+			let renderingSettled = false;
+			void rendering.then(
+				() => {
+					renderingSettled = true;
+				},
+				() => {
+					renderingSettled = true;
+				}
+			);
+			await taskCreated.promise;
+			// Advance past 60 s while the task is still working: `onCreated` already released the hold count.
+			await vi.advanceTimersByTimeAsync(MOUNTED_CALL_DEADLINE_MS + VIEW_TASK_POLL.floorMs);
+			expect(createdTasks).toEqual(['mailfix-picture-render']);
+			expect(reads).toBeGreaterThan(0);
+			expect(renderingSettled).toBe(false);
+
+			// Confirm a held send while the view task is still being polled past 60 s.
+			let previewReRead = false;
+			const throughCall = transport.callTool.bind(transport);
+			transport.callTool = async (tool, args, signal, meta) => {
+				if (
+					tool === 'afd-call' &&
+					(args as { command?: string }).command === 'mailfix-draft-show'
+				) {
+					previewReRead = true;
+				}
+				return throughCall(tool, args, signal, meta);
+			};
+			const holdArmed = time.nextDeadline(HOLD_MS);
+			const confirmed = made.kernel.call('notification-act', { notification, answer: 'confirm' });
+			// Wait until `held.hold` arms its `HOLD_MS` deadline, then flush microtasks: with
+			// `onCreated` -> `leave()`, `inflight` is 0 so the preview re-read runs immediately; if
+			// reverted, `held.hold` blocks on `drained` so we advance `HOLD_MS` to fail cleanly.
+			await holdArmed;
+			for (let i = 0; i < 10; i++) await Promise.resolve();
+			if (!previewReRead) await vi.advanceTimersByTimeAsync(HOLD_MS);
+			const confirmResult = await confirmed;
+			expect(confirmResult.success, JSON.stringify(confirmResult.error)).toBe(true);
+			expect(previewReRead).toBe(true);
+			expect(ran()).toContain('mailfix-draft-send');
+			const sent = await made.kernel.call<{ sent: unknown[] }>('mailfix-sent-list', {});
+			expect(sent.success, JSON.stringify(sent.error)).toBe(true);
+			expect(sent.data?.sent).toHaveLength(1);
+			// The view task is still polling past 60 s and completes once its work finishes.
+			expect(renderingSettled).toBe(false);
+			finished = true;
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(answered(await rendering)).toMatchObject({ success: true, data: { id: 'pic_late' } });
+			expect(createdTasks).toEqual(['mailfix-picture-render']);
+		} finally {
+			time.restore();
+		}
+	});
+
+	it('#5242: a view task timing out behind a confirmation hold answers retryable MOUNT_TIMEOUT before dispatch', async () => {
+		const { app, made, call, ran, ranAsTask } = await opened({ tasks: true });
+		const notification = await askDraftSend(made, call);
+		const transport = made.mailfix?.transport;
+		if (!transport?.callToolAsTask) throw new Error('expected task-capable mailfix transport');
+		const throughCall = transport.callTool.bind(transport);
+		const approvalEntered = deferred();
+		const releaseApproval = deferred();
+		transport.callTool = async (tool, args, signal, meta) => {
+			if (meta?.['dev.afd/approval']) {
+				approvalEntered.resolve();
+				await releaseApproval.promise;
+			}
+			return throughCall(tool, args, signal, meta);
+		};
+
+		// Installed after `opened()` and activated once the confirmation hold is already in flight, so
+		// fake time drives only the waiting view call's own 60 s deadline while the hold stays active.
+		const time = prepareFakeTime();
+		let confirmed: Promise<unknown> | undefined;
+		try {
+			confirmed = made.kernel.call('notification-act', { notification, answer: 'confirm' });
+			await approvalEntered.promise;
+			time.activate();
+
+			// Held behind the active confirmation: expires before `held.enter` returns and never dispatches.
+			const blockedDeadline = time.nextDeadline(MOUNTED_CALL_DEADLINE_MS);
+			const blocked = call('mailfix-picture-render', {});
+			await blockedDeadline;
+			await vi.advanceTimersByTimeAsync(MOUNTED_CALL_DEADLINE_MS);
+			const blockedAnswer = answered(await blocked);
+			expect(blockedAnswer.success).toBe(false);
+			expect(blockedAnswer.error).toMatchObject({
+				code: 'MOUNT_TIMEOUT',
+				retryable: true,
+			});
+			expect(ranAsTask()).toEqual([]);
+
+			// Release the confirmation hold; now a stalled `callToolAsTask` IS dispatched and non-retryable.
+			releaseApproval.resolve();
+			await confirmed;
+			expect(ran()).toContain('mailfix-draft-send');
+
+			const createEntered = deferred();
+			const neverCreate = deferred<never>();
+			transport.callToolAsTask = async () => {
+				createEntered.resolve();
+				return neverCreate.promise;
+			};
+			const stalled = call('mailfix-picture-render', {});
+			await createEntered.promise;
+			await vi.advanceTimersByTimeAsync(MOUNTED_CALL_DEADLINE_MS);
+			const stalledAnswer = answered(await stalled);
+			expect(stalledAnswer.success).toBe(false);
+			expect(stalledAnswer.error).toMatchObject({
+				code: 'MOUNT_TIMEOUT',
+				retryable: false,
+			});
+		} finally {
+			releaseApproval.resolve();
+			await confirmed?.catch(() => {});
+			app.finishRenders();
+			time.restore();
+		}
+	});
+
+	it('#5242: a view task reads through the current transport after rediscovery and ends on failure or disposal', async () => {
+		const time = prepareFakeTime();
+		let finish: (() => void) | undefined;
+		try {
+			const { app, made, call } = await opened({ tasks: true });
+			finish = app.finishRenders;
+			const mailfix = made.mailfix;
+			const first = mailfix?.transport;
+			if (!mailfix || !first?.callToolAsTask || !first.getTask)
+				throw new Error('expected task-capable mailfix transport');
+			const baseCallAsTask = first.callToolAsTask.bind(first);
+			const baseGetTask = first.getTask.bind(first);
+			let onCreatedTask: (() => void) | undefined;
+			const nextTaskCreated = () => {
+				const gate = deferred();
+				onCreatedTask = () => {
+					onCreatedTask = undefined;
+					gate.resolve();
+				};
+				return gate.promise;
+			};
+			first.callToolAsTask = async (tool, args, signal, meta) => {
+				const created = await baseCallAsTask(tool, args, signal, meta);
+				onCreatedTask?.();
+				return created;
+			};
+			const reads = { first: 0, second: 0, third: 0 };
+			const firstClose = vi.fn(async () => {});
+			const secondClose = vi.fn(async () => {});
+			const thirdClose = vi.fn(async () => {});
+			first.close = firstClose;
+			first.getTask = async (taskId, signal) => {
+				reads.first += 1;
+				return baseGetTask(taskId, signal);
+			};
+			const makeReplacement = (
+				key: 'second' | 'third',
+				close: typeof secondClose
+			): typeof first => ({
+				...first,
+				close,
+				getTask: async (taskId, signal) => {
+					reads[key] += 1;
+					return baseGetTask(taskId, signal);
+				},
+			});
+			const second = makeReplacement('second', secondClose);
+			const third = makeReplacement('third', thirdClose);
+
+			time.activate();
+			// 1. Rediscovery replaces the transport; subsequent task polls read through the new one.
+			const firstCreated = nextTaskCreated();
+			const rendering = call('mailfix-picture-render', {});
+			await firstCreated;
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(reads).toEqual({ first: 1, second: 0, third: 0 });
+
+			mailfix.transport = second;
+			const refreshed = await made.kernel.call('app-instance-refresh', { instance: 'mailfix' });
+			expect(refreshed.success, JSON.stringify(refreshed.error)).toBe(true);
+			expect(firstClose).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(reads).toEqual({ first: 1, second: 1, third: 0 });
+			app.finishRenders();
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(answered(await rendering)).toMatchObject({ success: true, data: { id: 'pic_late' } });
+			expect(reads).toEqual({ first: 1, second: 2, third: 0 });
+
+			// 2. A failed rediscovery marks the record failed; the running view task ends non-retryable.
+			const secondCreated = nextTaskCreated();
+			const failing = call('mailfix-picture-render', {});
+			await secondCreated;
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(reads.second).toBe(3);
+
+			mailfix.transport = {
+				...second,
+				close: vi.fn(async () => {}),
+				connect: async () => {
+					throw Object.assign(new Error('unreachable'), { code: 'MOUNT_UNREACHABLE' });
+				},
+			};
+			const down = await made.kernel.call('app-instance-refresh', { instance: 'mailfix' });
+			expect(down.success).toBe(false);
+			expect(down.error?.code).toBe('MOUNT_UNREACHABLE');
+			expect(secondClose).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(reads.second).toBe(3);
+			const failedAnswer = answered(await failing);
+			expect(failedAnswer.success).toBe(false);
+			expect(failedAnswer.error).toMatchObject({
+				code: 'MOUNT_TIMEOUT',
+				retryable: false,
+			});
+			app.finishRenders();
+
+			// 3. Disposing the kernel ends a running view task non-retryable without polling again.
+			mailfix.transport = third;
+			const recovered = await made.kernel.call('app-instance-refresh', { instance: 'mailfix' });
+			expect(recovered.success, JSON.stringify(recovered.error)).toBe(true);
+
+			const thirdCreated = nextTaskCreated();
+			const ending = call('mailfix-picture-render', {});
+			await thirdCreated;
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(reads.third).toBe(1);
+
+			await made.kernel.dispose();
+			expect(thirdClose).toHaveBeenCalledTimes(1);
+
+			await vi.advanceTimersByTimeAsync(VIEW_TASK_POLL.floorMs);
+			expect(reads.third).toBe(1);
+			const disposedAnswer = answered(await ending);
+			expect(disposedAnswer.success).toBe(false);
+			expect(disposedAnswer.error).toMatchObject({
+				code: 'MOUNT_TIMEOUT',
+				retryable: false,
+			});
+			app.finishRenders();
+		} finally {
+			finish?.();
+			time.restore();
+		}
+	});
 
 	it('#4893: answers nothing once its person signs out, while the shell still settles that', async () => {
 		const { app, made, slot, call, ran } = await opened({
