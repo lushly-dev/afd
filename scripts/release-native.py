@@ -10,13 +10,15 @@ from email.parser import BytesParser
 import hashlib
 import io
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import struct
 import subprocess
 import sys
 import tarfile
 import tomllib
 import zipfile
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
 import umbel_targets  # noqa: E402
@@ -165,17 +167,190 @@ def assert_metadata(data, name, version):
     require(metadata.get_all("Version") == [version], "Artifact metadata version mismatch")
 
 
+_ZIP_UNICODE_PATH_HEADER_ID = 0x7075
+_ZIP_UTF8_FLAG = 0x800
+_ZIP_LFH_STRUCT = struct.Struct("<4s2B4HL2L2H")
+_ZIP_LFH_SIGNATURE = b"PK\x03\x04"
+
+
+def _require_safe_member_name(name):
+    path = PurePosixPath(name)
+    canonical = str(path)
+    require(
+        name
+        and not path.is_absolute()
+        and not PureWindowsPath(name).drive
+        and not PureWindowsPath(canonical).drive
+        and ".." not in path.parts
+        and "\\" not in name
+        and "\x00" not in name,
+        f"Unsafe archive member: {name!r}",
+    )
+    return canonical
+
+
 def safe_members(names):
     seen = set()
     for name in names:
-        path = PurePosixPath(name)
-        require(
-            name and not path.is_absolute() and ".." not in path.parts and "\\" not in name,
-            f"Unsafe archive member: {name}",
-        )
-        canonical = str(path)
+        canonical = _require_safe_member_name(name)
         require(canonical not in seen, f"Duplicate archive member: {name}")
         seen.add(canonical)
+
+
+def _decode_zip_name(raw_name, flag_bits, label):
+    if flag_bits & _ZIP_UTF8_FLAG:
+        try:
+            return raw_name.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"Invalid UTF-8 ZIP member name in {label}") from error
+    return raw_name.decode("cp437")
+
+
+def _encode_zip_name(name, flag_bits):
+    return name.encode("utf-8" if flag_bits & _ZIP_UTF8_FLAG else "cp437")
+
+
+def _decode_unicode_path_extras(extra, raw_name, label):
+    offset = 0
+    unicode_names = []
+    while offset < len(extra):
+        require(
+            offset + 4 <= len(extra),
+            f"Malformed ZIP extra field header in {label}",
+        )
+        header_id, data_size = struct.unpack_from("<HH", extra, offset)
+        offset += 4
+        require(
+            offset + data_size <= len(extra),
+            f"Truncated ZIP extra field 0x{header_id:04x} in {label}",
+        )
+        data = extra[offset : offset + data_size]
+        offset += data_size
+        if header_id == _ZIP_UNICODE_PATH_HEADER_ID:
+            require(
+                len(data) >= 5,
+                f"Malformed ZIP Unicode Path extra field (0x7075) in {label}",
+            )
+            version, name_crc = struct.unpack_from("<BL", data, 0)
+            require(
+                version == 1,
+                f"Unsupported ZIP Unicode Path extra field (0x7075) version {version} in {label}",
+            )
+            expected_crc = zlib.crc32(raw_name) & 0xFFFFFFFF
+            require(
+                name_crc == expected_crc,
+                f"Inconsistent ZIP Unicode Path extra field (0x7075) CRC in {label}",
+            )
+            try:
+                unicode_name = data[5:].decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(
+                    f"Malformed ZIP Unicode Path extra field (0x7075) UTF-8 in {label}"
+                ) from error
+            require(
+                bool(unicode_name),
+                f"Empty ZIP Unicode Path extra field (0x7075) in {label}",
+            )
+            unicode_names.append(unicode_name)
+    require(
+        len(unicode_names) <= 1,
+        f"Duplicate ZIP Unicode Path extra field (0x7075) in {label}",
+    )
+    return unicode_names[0] if unicode_names else None
+
+
+def _validate_zip_member_metadata(member):
+    orig = member.orig_filename
+    norm = member.filename
+    canonical = _require_safe_member_name(orig)
+    _require_safe_member_name(norm)
+    raw_orig = _encode_zip_name(orig, member.flag_bits)
+    unicode_name = _decode_unicode_path_extras(
+        member.extra, raw_orig, f"central directory of {orig!r}"
+    )
+    if unicode_name is not None:
+        _require_safe_member_name(unicode_name)
+        require(
+            unicode_name == orig,
+            f"Inconsistent ZIP Unicode Path extra field (0x7075): {unicode_name!r} != {orig!r}",
+        )
+    require(
+        orig == norm,
+        f"Inconsistent ZIP member name: original {orig!r} != normalized {norm!r}",
+    )
+    return canonical, raw_orig
+
+
+def _validate_zip_local_header(fp, member, expected_name, raw_orig):
+    require(
+        member.header_offset >= 0,
+        f"Invalid ZIP local header offset for {expected_name!r}",
+    )
+    fp.seek(member.header_offset)
+    header_bytes = fp.read(_ZIP_LFH_STRUCT.size)
+    require(
+        len(header_bytes) == _ZIP_LFH_STRUCT.size,
+        f"Truncated ZIP local header for {expected_name!r}",
+    )
+    header = _ZIP_LFH_STRUCT.unpack(header_bytes)
+    require(
+        header[0] == _ZIP_LFH_SIGNATURE,
+        f"Invalid ZIP local header signature for {expected_name!r}",
+    )
+    lfh_flags = header[3]
+    lfh_name_len = header[10]
+    lfh_extra_len = header[11]
+    lfh_raw_name = fp.read(lfh_name_len)
+    require(
+        len(lfh_raw_name) == lfh_name_len,
+        f"Truncated ZIP local header filename for {expected_name!r}",
+    )
+    lfh_extra = fp.read(lfh_extra_len)
+    require(
+        len(lfh_extra) == lfh_extra_len,
+        f"Truncated ZIP local header extra field for {expected_name!r}",
+    )
+    lfh_name = _decode_zip_name(lfh_raw_name, lfh_flags, f"local header of {expected_name!r}")
+    _require_safe_member_name(lfh_name)
+    require(
+        (lfh_flags & _ZIP_UTF8_FLAG) == (member.flag_bits & _ZIP_UTF8_FLAG),
+        f"Inconsistent ZIP UTF-8 flag between central directory and local header for {expected_name!r}",
+    )
+    require(
+        lfh_raw_name == raw_orig and lfh_name == expected_name,
+        f"Inconsistent ZIP member name between central directory and local header: "
+        f"{expected_name!r} != {lfh_name!r}",
+    )
+    lfh_unicode_name = _decode_unicode_path_extras(
+        lfh_extra, lfh_raw_name, f"local header of {expected_name!r}"
+    )
+    if lfh_unicode_name is not None:
+        _require_safe_member_name(lfh_unicode_name)
+        require(
+            lfh_unicode_name == expected_name,
+            f"Inconsistent ZIP Unicode Path extra field (0x7075) in local header: "
+            f"{lfh_unicode_name!r} != {expected_name!r}",
+        )
+
+
+def safe_zip_members(members, archive=None):
+    seen = set()
+    fp = None
+    saved_pos = None
+    if archive is not None:
+        fp = archive.fp
+        require(fp is not None, "ZIP archive stream is closed")
+        saved_pos = fp.tell()
+    try:
+        for member in members:
+            canonical, raw_orig = _validate_zip_member_metadata(member)
+            require(canonical not in seen, f"Duplicate archive member: {member.orig_filename}")
+            seen.add(canonical)
+            if fp is not None:
+                _validate_zip_local_header(fp, member, member.orig_filename, raw_orig)
+    finally:
+        if fp is not None and saved_pos is not None:
+            fp.seek(saved_pos)
 
 
 def tar_contents(file):
@@ -204,7 +379,7 @@ def inspect_python(files, name, version, manifest_bytes):
     require(sdists[0].name == f"{stem}.tar.gz", "Sdist filename identity/version mismatch")
     with zipfile.ZipFile(wheels[0]) as wheel:
         members = wheel.infolist()
-        safe_members([member.filename for member in members])
+        safe_zip_members(members, wheel)
         require(not any((member.external_attr >> 16) & 0o170000 == 0o120000 for member in members),
                 "Wheel contains a symbolic link")
         expected = f"{stem}.dist-info/METADATA"
@@ -464,7 +639,7 @@ def _read_umbel_archive(archive_path, target_entry, stem):
     elif archive_format == "zip":
         with zipfile.ZipFile(archive_path, "r") as archive:
             members = archive.infolist()
-            safe_members([member.filename for member in members])
+            safe_zip_members(members, archive)
             for member in members:
                 unix_type = (member.external_attr >> 16) & 0o170000
                 require(

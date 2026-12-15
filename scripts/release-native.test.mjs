@@ -1636,6 +1636,587 @@ test('Umbel: preview maturity rejects non-preview tags and accepts direct OCI in
 	assert.equal(prRes.status, 0, prRes.stderr);
 });
 
+const rawZipWriter = `
+import base64, json, struct, sys, zlib
+
+def pack_extra_field(header_id, data):
+    return struct.pack('<HH', header_id, len(data)) + data
+
+def pack_unicode_path(spec, default_raw_name):
+    raw_for_crc = (
+        base64.b64decode(spec['crcInputB64'])
+        if 'crcInputB64' in spec
+        else default_raw_name
+    )
+    crc = spec.get('crc', zlib.crc32(raw_for_crc) & 0xFFFFFFFF)
+    version = spec.get('version', 1)
+    if 'nameB64' in spec:
+        payload_name = base64.b64decode(spec['nameB64'])
+    else:
+        payload_name = spec['name'].encode('utf-8')
+    return pack_extra_field(0x7075, struct.pack('<BL', version, crc) + payload_name)
+
+def build_extra(entry, default_raw_name, extra_key, up_key):
+    out = b''
+    if extra_key in entry:
+        out += base64.b64decode(entry[extra_key])
+    for up in entry.get(up_key, []):
+        out += pack_unicode_path(up, default_raw_name)
+    return out
+
+spec = json.load(sys.stdin)
+local_chunks = []
+central_chunks = []
+offset = 0
+for entry in spec['entries']:
+    cd_name = (
+        base64.b64decode(entry['cdNameB64'])
+        if 'cdNameB64' in entry
+        else entry['name'].encode('utf-8')
+    )
+    lfh_name = (
+        base64.b64decode(entry['lfhNameB64'])
+        if 'lfhNameB64' in entry
+        else cd_name
+    )
+    cd_flags = entry.get('cdFlags', 0)
+    lfh_flags = entry.get('lfhFlags', cd_flags)
+    cd_extra = build_extra(entry, cd_name, 'cdExtraB64', 'cdUnicodePaths')
+    if 'lfhExtraB64' in entry or 'lfhUnicodePaths' in entry:
+        lfh_extra = build_extra(entry, lfh_name, 'lfhExtraB64', 'lfhUnicodePaths')
+    else:
+        lfh_extra = cd_extra
+    data = base64.b64decode(entry['b64']) if 'b64' in entry else entry.get('text', '').encode('utf-8')
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    size = len(data)
+    create_system = entry.get('createSystem', 3)
+    if 'externalAttr' in entry:
+        external_attr = entry['externalAttr']
+    elif 'mode' in entry:
+        external_attr = ((0o100000 | entry['mode']) << 16)
+    else:
+        external_attr = 0
+    lfh = struct.pack(
+        '<4sHHHHHIIIHH',
+        b'PK\\x03\\x04',
+        20,
+        lfh_flags,
+        0,
+        0,
+        0,
+        crc,
+        size,
+        size,
+        len(lfh_name),
+        len(lfh_extra),
+    ) + lfh_name + lfh_extra + data
+    local_chunks.append(lfh)
+    cd = struct.pack(
+        '<4sHHHHHHIIIHHHHHII',
+        b'PK\\x01\\x02',
+        (create_system << 8) | 20,
+        20,
+        cd_flags,
+        0,
+        0,
+        0,
+        crc,
+        size,
+        size,
+        len(cd_name),
+        len(cd_extra),
+        0,
+        0,
+        0,
+        external_attr,
+        offset,
+    ) + cd_name + cd_extra
+    central_chunks.append(cd)
+    offset += len(lfh)
+
+cd_bytes = b''.join(central_chunks)
+eocd = struct.pack(
+    '<4sHHHHIIH',
+    b'PK\\x05\\x06',
+    0,
+    0,
+    len(central_chunks),
+    len(central_chunks),
+    len(cd_bytes),
+    offset,
+    0,
+)
+with open(spec['file'], 'wb') as fh:
+    fh.write(b''.join(local_chunks) + cd_bytes + eocd)
+`;
+
+function writeRawZip(file, entries) {
+	const result = run(python3().file, [...python3().args, '-c', rawZipWriter], {
+		input: JSON.stringify({ file, entries }),
+	});
+	assert.equal(result.status, 0, result.stderr);
+}
+
+// Benign Info-ZIP Extended Timestamp (0x5455): 9 bytes (mtime+atime) in LFH, 5 bytes (mtime) in CD.
+const benignExtTimestampCdB64 = Buffer.from([
+	0x55, 0x54, 0x05, 0x00, 0x03, 0x80, 0x16, 0x53, 0x65,
+]).toString('base64');
+const benignExtTimestampLfhB64 = Buffer.from([
+	0x55, 0x54, 0x09, 0x00, 0x03, 0x80, 0x16, 0x53, 0x65, 0x80, 0x16, 0x53, 0x65,
+]).toString('base64');
+
+test('release-native.py inspect_python validates wheel orig_filename, 0x7075 Unicode Path metadata, and local headers (#5256)', (t) => {
+	const candidate = fixture(t, 'python');
+	candidate.pythonArtifacts();
+	const wheelPath = join(candidate.artifacts, `${candidate.stem}-py3-none-any.whl`);
+	const metadataEntry = {
+		name: `${candidate.stem}.dist-info/METADATA`,
+		text: `Metadata-Version: 2.1\nName: ${tracks.python.name}\nVersion: ${candidate.version}\n`,
+		mode: 0o644,
+	};
+
+	// Positive control: valid wheel with consistent 0x7075, benign 0x5455 timestamps, and UTF-8 member passes.
+	writeRawZip(wheelPath, [
+		{
+			...metadataEntry,
+			cdExtraB64: benignExtTimestampCdB64,
+			lfhExtraB64: benignExtTimestampLfhB64,
+			cdUnicodePaths: [{ name: metadataEntry.name }],
+			lfhUnicodePaths: [{ name: metadataEntry.name }],
+		},
+		{
+			name: 'afd/__init__.py',
+			text: '# fixture\n',
+			mode: 0o644,
+			cdUnicodePaths: [{ name: 'afd/__init__.py' }],
+		},
+		{
+			name: 'afd/café.py',
+			cdFlags: 0x800,
+			text: '# utf8\n',
+			mode: 0o644,
+			cdUnicodePaths: [{ name: 'afd/café.py' }],
+		},
+	]);
+	const validRes = candidate.check(['--artifacts', candidate.artifacts]);
+	assert.equal(validRes.status, 0, validRes.stderr);
+
+	for (const [label, extraEntry, expectedRawNeedle, pattern] of [
+		[
+			'cd-nul-truncation',
+			{
+				cdNameB64: Buffer.from('afd/__init__.py\x00/../evil', 'utf8').toString('base64'),
+				text: '# bad\n',
+			},
+			Buffer.from('afd/__init__.py\x00/../evil', 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'cd-backslash',
+			{
+				cdNameB64: Buffer.from('afd\\evil.py', 'utf8').toString('base64'),
+				text: '# bad\n',
+			},
+			Buffer.from('afd\\evil.py', 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'unicode-path-nul-truncation',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: 'afd/__init__.py\x00/../evil' }],
+			},
+			Buffer.from('afd/__init__.py\x00/../evil', 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'unicode-path-backslash',
+			{
+				name: 'afd/sub.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: 'afd\\sub.py' }],
+			},
+			Buffer.from('afd\\sub.py', 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'unicode-path-inconsistent-name',
+			{
+				name: 'afd/benign.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: 'afd/__init__.py' }],
+			},
+			Buffer.from('afd/benign.py', 'utf8'),
+			/Inconsistent ZIP Unicode Path/,
+		],
+		[
+			'unicode-path-crc-mismatch',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: 'afd/__init__.py', crc: 0xdeadbeef }],
+			},
+			Buffer.from([0x75, 0x70]),
+			/Inconsistent ZIP Unicode Path.*CRC/,
+		],
+		[
+			'unicode-path-bad-version',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: 'afd/__init__.py', version: 2 }],
+			},
+			Buffer.from([0x75, 0x70]),
+			/Unsupported ZIP Unicode Path/,
+		],
+		[
+			'unicode-path-empty',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: '' }],
+			},
+			Buffer.from([0x75, 0x70]),
+			/Empty ZIP Unicode Path/,
+		],
+		[
+			'unicode-path-duplicate',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [{ name: '../evil.py' }, { name: 'afd/__init__.py' }],
+			},
+			Buffer.from('../evil.py', 'utf8'),
+			/Duplicate ZIP Unicode Path/,
+		],
+		[
+			'lfh-name-mismatch-on-unread-member',
+			{
+				name: 'afd/__init__.py',
+				lfhNameB64: Buffer.from('afd/evil.py', 'utf8').toString('base64'),
+				text: '# bad\n',
+			},
+			Buffer.from('afd/evil.py', 'utf8'),
+			/Inconsistent ZIP member name/,
+		],
+		[
+			'lfh-unicode-path-mismatch',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [],
+				lfhUnicodePaths: [{ name: 'afd/other.py' }],
+			},
+			Buffer.from('afd/other.py', 'utf8'),
+			/Inconsistent ZIP Unicode Path/,
+		],
+		[
+			'lfh-truncated-extra-header',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdExtraB64: '',
+				lfhExtraB64: Buffer.from([0x75, 0x70]).toString('base64'),
+			},
+			Buffer.from([0x75, 0x70]),
+			/Malformed ZIP extra field header/,
+		],
+		[
+			'lfh-short-unicode-path-extra',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdExtraB64: '',
+				// 0x7075 header with 3-byte payload (< 5 required for version + CRC32).
+				lfhExtraB64: Buffer.from([0x75, 0x70, 0x03, 0x00, 0x01, 0x00, 0x00]).toString('base64'),
+			},
+			Buffer.from([0x75, 0x70, 0x03, 0x00]),
+			/Malformed ZIP Unicode Path extra field/,
+		],
+		[
+			'lfh-invalid-utf8-unicode-path',
+			{
+				name: 'afd/__init__.py',
+				text: '# bad\n',
+				cdUnicodePaths: [],
+				lfhUnicodePaths: [{ nameB64: Buffer.from([0xff, 0xfe]).toString('base64') }],
+			},
+			Buffer.from([0xff, 0xfe]),
+			/Malformed ZIP Unicode Path extra field \(0x7075\) UTF-8/,
+		],
+	]) {
+		writeRawZip(wheelPath, [metadataEntry, extraEntry]);
+		const rawBytes = readFileSync(wheelPath);
+		assert.ok(
+			rawBytes.includes(expectedRawNeedle),
+			`wheel fixture ${label} must preserve raw bytes in archive`
+		);
+		rejected(candidate.check(['--artifacts', candidate.artifacts]), pattern);
+	}
+});
+
+test('release-native.py inspect_python rejects Windows drive-qualified wheel member names (#5256)', (t) => {
+	const candidate = fixture(t, 'python');
+	candidate.pythonArtifacts();
+	const wheelPath = join(candidate.artifacts, `${candidate.stem}-py3-none-any.whl`);
+	const metadataEntry = {
+		name: `${candidate.stem}.dist-info/METADATA`,
+		text: `Metadata-Version: 2.1\nName: ${tracks.python.name}\nVersion: ${candidate.version}\n`,
+		mode: 0o644,
+	};
+
+	for (const name of [
+		'C:/docs/manual.txt',
+		'C:relative.txt',
+		'./C:/docs/manual.txt',
+		'./C:relative.txt',
+	]) {
+		writeRawZip(wheelPath, [metadataEntry, { name, text: '# bad\n' }]);
+		assert.ok(readFileSync(wheelPath).includes(Buffer.from(name, 'utf8')));
+		rejected(candidate.check(['--artifacts', candidate.artifacts]), /Unsafe archive member/);
+	}
+});
+
+test('release-native.py inspect_python rejects mixed UTF-8 flag encoding across wheel headers (#5256)', (t) => {
+	const candidate = fixture(t, 'python');
+	candidate.pythonArtifacts();
+	const wheelPath = join(candidate.artifacts, `${candidate.stem}-py3-none-any.whl`);
+	const metadataEntry = {
+		name: `${candidate.stem}.dist-info/METADATA`,
+		text: `Metadata-Version: 2.1\nName: ${tracks.python.name}\nVersion: ${candidate.version}\n`,
+		mode: 0o644,
+	};
+
+	writeRawZip(wheelPath, [
+		metadataEntry,
+		{
+			// CP437 0x82 = 'é' in CD (flag_bits=0) vs UTF-8 0xc3 0xa9 in LFH (flag_bits=0x800).
+			cdNameB64: Buffer.from([
+				0x61, 0x66, 0x64, 0x2f, 0x52, 0x82, 0x73, 0x75, 0x6d, 0x82, 0x2e, 0x74, 0x78, 0x74,
+			]).toString('base64'),
+			lfhNameB64: Buffer.from('afd/Résumé.txt', 'utf8').toString('base64'),
+			cdFlags: 0,
+			lfhFlags: 0x800,
+			text: '# mixed encoding\n',
+		},
+	]);
+	assert.ok(readFileSync(wheelPath).includes(Buffer.from('afd/Résumé.txt', 'utf8')));
+	rejected(candidate.check(['--artifacts', candidate.artifacts]), /Inconsistent ZIP UTF-8 flag/);
+});
+
+test('release-native.py _read_umbel_archive validates Umbel ZIP orig_filename, 0x7075 Unicode Path metadata, and local headers (#5256)', (t) => {
+	const candidate = fixture(t, 'umbel', (_unit, _selected, targets) => {
+		targets.targets.find((entry) => entry.target === 'x86_64-pc-windows-msvc').enabled = true;
+	});
+	candidate.umbelArtifacts();
+	const winStem = `umbel-${candidate.version}-x86_64-pc-windows-msvc`;
+	const winZipName = `${winStem}.zip`;
+	const winZipPath = join(candidate.artifacts, winZipName);
+	const peB64 = fakePe32Plus().toString('base64');
+
+	const baseEntries = () => [
+		{ name: `${winStem}/umbel-first-party.exe`, b64: peB64, mode: 0o755 },
+		{ name: `${winStem}/umbel-hook.exe`, b64: peB64, mode: 0o755 },
+		{ name: `${winStem}/LICENSE`, text: 'MIT Fixture License\n', mode: 0o644 },
+		{ name: `${winStem}/README.md`, text: '# umbel\n', mode: 0o644 },
+	];
+
+	const rewriteWinZipAndChecksums = (entries) => {
+		writeRawZip(winZipPath, entries);
+		const newDigest = sha256File(winZipPath);
+		const newLine = `${newDigest}  ${winZipName}\n`;
+		writeFileSync(join(candidate.artifacts, `${winZipName}.sha256`), newLine);
+		const sumsPath = join(candidate.artifacts, 'SHA256SUMS');
+		const updatedSums = readFileSync(sumsPath, 'utf8')
+			.split('\n')
+			.map((line) => (line.endsWith(`  ${winZipName}`) ? `${newDigest}  ${winZipName}` : line))
+			.join('\n');
+		writeFileSync(sumsPath, updatedSums);
+	};
+
+	// Positive control: valid Umbel ZIP with consistent 0x7075 and benign 0x5455 timestamps passes.
+	rewriteWinZipAndChecksums(
+		baseEntries().map((entry) => ({
+			...entry,
+			cdExtraB64: benignExtTimestampCdB64,
+			lfhExtraB64: benignExtTimestampLfhB64,
+			cdUnicodePaths: [{ name: entry.name }],
+			lfhUnicodePaths: [{ name: entry.name }],
+		}))
+	);
+	const validRes = candidate.check(['--artifacts', candidate.artifacts]);
+	assert.equal(validRes.status, 0, validRes.stderr);
+
+	for (const [label, mutateEntries, expectedRawNeedle, pattern] of [
+		[
+			'cd-nul-truncation',
+			(entries) => {
+				entries[3] = {
+					cdNameB64: Buffer.from(`${winStem}/README.md\x00/../evil`, 'utf8').toString('base64'),
+					text: '# umbel\n',
+					mode: 0o644,
+				};
+			},
+			Buffer.from(`${winStem}/README.md\x00/../evil`, 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'cd-backslash',
+			(entries) => {
+				entries.push({
+					cdNameB64: Buffer.from(`${winStem}\\evil.exe`, 'utf8').toString('base64'),
+					text: 'bad',
+					mode: 0o644,
+				});
+			},
+			Buffer.from(`${winStem}\\evil.exe`, 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'unicode-path-nul-truncation',
+			(entries) => {
+				entries[3].cdUnicodePaths = [{ name: `${winStem}/README.md\x00/../evil` }];
+			},
+			Buffer.from(`${winStem}/README.md\x00/../evil`, 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'unicode-path-backslash',
+			(entries) => {
+				entries[3].cdUnicodePaths = [{ name: `${winStem}\\README.md` }];
+			},
+			Buffer.from(`${winStem}\\README.md`, 'utf8'),
+			/Unsafe archive member/,
+		],
+		[
+			'unicode-path-inconsistent-name',
+			(entries) => {
+				entries[3] = {
+					name: `${winStem}/benign.txt`,
+					text: '# umbel\n',
+					mode: 0o644,
+					cdUnicodePaths: [{ name: `${winStem}/README.md` }],
+				};
+			},
+			Buffer.from(`${winStem}/benign.txt`, 'utf8'),
+			/Inconsistent ZIP Unicode Path/,
+		],
+		[
+			'unicode-path-crc-mismatch',
+			(entries) => {
+				entries[3].cdUnicodePaths = [{ name: `${winStem}/README.md`, crc: 0x12345678 }];
+			},
+			Buffer.from([0x75, 0x70]),
+			/Inconsistent ZIP Unicode Path.*CRC/,
+		],
+		[
+			'unicode-path-bad-version',
+			(entries) => {
+				entries[3].cdUnicodePaths = [{ name: `${winStem}/README.md`, version: 2 }];
+			},
+			Buffer.from([0x75, 0x70]),
+			/Unsupported ZIP Unicode Path/,
+		],
+		[
+			'unicode-path-empty',
+			(entries) => {
+				entries[3].cdUnicodePaths = [{ name: '' }];
+			},
+			Buffer.from([0x75, 0x70]),
+			/Empty ZIP Unicode Path/,
+		],
+		[
+			'unicode-path-duplicate',
+			(entries) => {
+				entries[3].cdUnicodePaths = [{ name: '../evil.md' }, { name: `${winStem}/README.md` }];
+			},
+			Buffer.from('../evil.md', 'utf8'),
+			/Duplicate ZIP Unicode Path/,
+		],
+		[
+			'lfh-unicode-path-mismatch',
+			(entries) => {
+				entries[3].cdUnicodePaths = [];
+				entries[3].lfhUnicodePaths = [{ name: `${winStem}/other.md` }];
+			},
+			Buffer.from(`${winStem}/other.md`, 'utf8'),
+			/Inconsistent ZIP Unicode Path/,
+		],
+	]) {
+		const entries = baseEntries();
+		mutateEntries(entries);
+		rewriteWinZipAndChecksums(entries);
+		const rawBytes = readFileSync(winZipPath);
+		assert.ok(
+			rawBytes.includes(expectedRawNeedle),
+			`Umbel ZIP fixture ${label} must preserve raw bytes in archive`
+		);
+		rejected(candidate.check(['--artifacts', candidate.artifacts]), pattern);
+	}
+});
+
+test('release-native.py safe_zip_members rejects normalized filename divergence from orig_filename (#5256)', () => {
+	const result = run(python3().file, [
+		...python3().args,
+		'-c',
+		`
+import importlib.util, pathlib, struct, zipfile, zlib
+
+spec = importlib.util.spec_from_file_location('release_native', pathlib.Path(${JSON.stringify(guard)}))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+def expect_error(label, members, needle):
+    try:
+        mod.safe_zip_members(members)
+    except ValueError as err:
+        if needle not in str(err):
+            raise AssertionError(f'{label}: expected {needle!r} in {str(err)!r}')
+    else:
+        raise AssertionError(f'{label}: expected ValueError containing {needle!r}')
+
+# Simulates Windows zipfile._sanitize_filename rewriting \\\\ to / in member.filename.
+win_backslash = zipfile.ZipInfo('stem/evil.exe')
+win_backslash.orig_filename = 'stem\\\\evil.exe'
+win_backslash.filename = 'stem/evil.exe'
+expect_error('win-backslash-sanitized', [win_backslash], 'Unsafe archive member')
+
+# Simulates Windows _decodeExtra sanitizing 0x7075 backslash into forward slash so orig == filename.
+win_up_backslash = zipfile.ZipInfo('stem/ok.exe')
+win_up_backslash.orig_filename = 'stem/ok.exe'
+win_up_backslash.filename = 'stem/ok.exe'
+up_payload = struct.pack('<BL', 1, zlib.crc32(b'stem/ok.exe') & 0xFFFFFFFF) + b'stem\\\\ok.exe'
+win_up_backslash.extra = struct.pack('<HH', 0x7075, len(up_payload)) + up_payload
+expect_error('win-0x7075-backslash-sanitized', [win_up_backslash], 'Unsafe archive member')
+
+# Generic orig_filename != filename divergence fails closed.
+divergent = zipfile.ZipInfo('stem/a.txt')
+divergent.orig_filename = 'stem/a.txt'
+divergent.filename = 'stem/b.txt'
+expect_error('orig-vs-filename-divergence', [divergent], 'Inconsistent ZIP member name')
+
+# Consistent ZipInfo with matching 0x7075 passes.
+clean = zipfile.ZipInfo('stem/ok.exe')
+clean.orig_filename = 'stem/ok.exe'
+clean.filename = 'stem/ok.exe'
+clean_payload = struct.pack('<BL', 1, zlib.crc32(b'stem/ok.exe') & 0xFFFFFFFF) + b'stem/ok.exe'
+clean.extra = struct.pack('<HH', 0x7075, len(clean_payload)) + clean_payload
+mod.safe_zip_members([clean])
+
+# Passing an open in-memory ZipFile validates local headers from the same stream without reopening a path.
+import io
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, 'w') as zout:
+    zout.writestr('stem/ok.exe', b'payload')
+buf.seek(0)
+with zipfile.ZipFile(buf, 'r') as zin:
+    mod.safe_zip_members(zin.infolist(), zin)
+`,
+	]);
+	assert.equal(result.status, 0, result.stderr);
+});
+
 test('pack-umbel-release.py emits target matrix, packs multi-platform archives, assembles two-platform OCI index, checks preview monotonicity, renders notes, and inspects GHCR fail-closed', async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-pack-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
