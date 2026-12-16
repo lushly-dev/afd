@@ -46,7 +46,7 @@ const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
 function cleanupExpiredEntries() {
 	const now = Date.now();
 	for (const [key, value] of rateLimitStore.entries()) {
-		if (value.resetAt < now) {
+		if (value.resetAt <= now) {
 			rateLimitStore.delete(key);
 		}
 	}
@@ -193,6 +193,15 @@ function refuse(
 }
 
 /**
+ * Forget every in-memory window: each key's, each page visitor's and each address's. `resetDatabase()`
+ * calls it, so a test that resets storage starts with fresh budgets too (#5322). The Neon store keeps
+ * its windows in `api_rate_limits`, which goes with the database.
+ */
+export function resetRateLimits(): void {
+	rateLimitStore.clear();
+}
+
+/**
  * Reset rate limit for a key (for testing)
  */
 export function resetRateLimit(identifier: string) {
@@ -220,7 +229,8 @@ function getOrCreateInMemoryEntry(key: string, now: number) {
 	}
 
 	let entry = rateLimitStore.get(key);
-	if (!entry || entry.resetAt < now) {
+	// A window ends at resetAt, as the Neon store's does, so a client that waits out Retry-After is served.
+	if (!entry || entry.resetAt <= now) {
 		entry = { count: 0, resetAt: now + WINDOW_MS };
 		rateLimitStore.set(key, entry);
 	}
