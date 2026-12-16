@@ -1,25 +1,24 @@
 //! PostgreSQL sealed [`TaskStore`] (phase 6 specification, sections 3.1, 5.3 and 5.4).
 //!
 //! Stores durable MCP tasks in `<state>.tasks`: owner payloads, commands, spaces, reader digests,
-//! lease process names, status, status messages, results and errors live strictly inside
+//! lease process names, status, status messages, results, errors and task input (`TaskInput`:
+//! `handler_started`, `snapshot`, `question`, `answer`, `approval_refusal`) live strictly inside
 //! `sealed_body` / `sealed_mirror`, while `id_lookup`, epoch-keyed `owner_lookup` and
 //! `status_lookup`, timestamps and `lease_until_ms` are plain columns verified against
 //! `sealed_mirror` on every read.
 //!
-//! A `tasks` 1.0 store: [`TaskStore::keeps_input`] returns `false` (#4544), so a host on
-//! it never asks a person in a task. It keeps no [`TaskRecord::input`] (every record it returns
-//! holds [`TaskInput::default`]), refuses a new task that carries any, and refuses the changes
-//! only asking sends ([`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`],
-//! [`TaskUpdate::Working`], [`TaskUpdate::HandlerStarted`]).
+//! A `tasks` 1.1 store (#4544): [`TaskStore::keeps_input`] returns `true`, every [`TaskInput`]
+//! field round-trips sealed inside `sealed_body`, and [`TaskStore::update`] delegates every
+//! lifecycle transition to the shared [`TaskRecord::apply`] under a row-level `FOR UPDATE` lock.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 use umbel_store::state::{
-    DEFAULT_TASK_RETENTION_MS, StateError, StateResult, TaskAccessCheck, TaskClock,
-    TaskCreateOutcome, TaskInput, TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus,
-    TaskStore, TaskUpdate, task_lost_result,
+    DEFAULT_TASK_RETENTION_MS, StateError, StateResult, TaskAccessCheck, TaskAnswer, TaskClock,
+    TaskCreateOutcome, TaskInput, TaskLease, TaskLimits, TaskQuestion, TaskRecord, TaskRenewal,
+    TaskStatus, TaskStore, TaskUpdate, task_lost_result,
 };
 
 use crate::error::map_pg_error;
@@ -57,6 +56,61 @@ struct StoredLease {
     until_ms: i64,
 }
 
+/// Sealed wire representation of [`TaskInput`] inside `TaskBody`.
+///
+/// Encodes `snapshot: None` by omitting the `"snapshot"` key and `snapshot: Some(Value::Null)` as
+/// an explicit `"snapshot": null`, preserving the `None` vs `Some(Value::Null)` distinction that
+/// `SqliteTasks` keeps via SQL `NULL` vs TEXT `"null"`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredTaskInput {
+    #[serde(default)]
+    handler_started: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_value"
+    )]
+    snapshot: Option<Value>,
+    #[serde(default)]
+    question: Option<TaskQuestion>,
+    #[serde(default)]
+    answer: Option<TaskAnswer>,
+    #[serde(default)]
+    approval_refusal: bool,
+}
+
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
+impl From<&TaskInput> for StoredTaskInput {
+    fn from(input: &TaskInput) -> Self {
+        Self {
+            handler_started: input.handler_started,
+            snapshot: input.snapshot.clone(),
+            question: input.question.clone(),
+            answer: input.answer.clone(),
+            approval_refusal: input.approval_refusal,
+        }
+    }
+}
+
+impl From<StoredTaskInput> for TaskInput {
+    fn from(stored: StoredTaskInput) -> Self {
+        Self {
+            handler_started: stored.handler_started,
+            snapshot: stored.snapshot,
+            question: stored.question,
+            answer: stored.answer,
+            approval_refusal: stored.approval_refusal,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TaskBody {
@@ -78,6 +132,8 @@ struct TaskBody {
     lease: Option<StoredLease>,
     result: Option<Value>,
     error: Option<Value>,
+    #[serde(default)]
+    input: StoredTaskInput,
 }
 
 impl From<&TaskRecord> for TaskBody {
@@ -104,6 +160,7 @@ impl From<&TaskRecord> for TaskBody {
             }),
             result: r.result.clone(),
             error: r.error.clone(),
+            input: StoredTaskInput::from(&r.input),
         }
     }
 }
@@ -136,7 +193,7 @@ impl TryFrom<TaskBody> for TaskRecord {
             }),
             result: b.result,
             error: b.error,
-            input: TaskInput::default(),
+            input: TaskInput::from(b.input),
         })
     }
 }
@@ -592,6 +649,7 @@ async fn read_task_tx(
 }
 
 pub(super) fn apply_task_lost(row: &mut TaskRecord, now_ms: i64) {
+    let asked = row.status == TaskStatus::InputRequired || row.input.question.is_some();
     let row_ttl_ms = to_i64(row.ttl_ms);
     let elapsed = now_ms.saturating_sub(row.created_ms).max(0);
     let new_ttl_ms = elapsed
@@ -601,10 +659,32 @@ pub(super) fn apply_task_lost(row: &mut TaskRecord, now_ms: i64) {
     let new_expires_ms = row.created_ms.saturating_add(new_ttl_ms);
     row.status = TaskStatus::Completed;
     row.result = Some(task_lost_result(row.mutation));
+    if asked {
+        row.status_message = None;
+    }
+    row.input.question = None;
+    row.input.answer = None;
+    row.input.approval_refusal = false;
     row.lease = None;
     row.updated_ms = now_ms;
     row.ttl_ms = u64::try_from(new_ttl_ms).unwrap_or(1).max(1);
     row.expires_ms = new_expires_ms;
+}
+
+/// Anchor `change`'s `updated_ms` to PostgreSQL's `clock_timestamp()` in `StateClockMode::Database`
+/// while preserving caller-stamped `answer.at_ms` so [`TaskRecord::apply`] enforces both caller
+/// and database deadlines against `question.expires_ms`.
+fn stamp_db_time(change: &mut TaskUpdate, now_ms: i64) {
+    match change {
+        TaskUpdate::Progress { updated_ms, .. }
+        | TaskUpdate::InputRequested { updated_ms, .. }
+        | TaskUpdate::Working { updated_ms }
+        | TaskUpdate::HandlerStarted { updated_ms }
+        | TaskUpdate::Completed { updated_ms, .. }
+        | TaskUpdate::Failed { updated_ms, .. }
+        | TaskUpdate::Cancelled { updated_ms, .. } => *updated_ms = now_ms,
+        TaskUpdate::InputAnswered { .. } | TaskUpdate::CancelRequested => {}
+    }
 }
 
 impl PgTaskStore {
@@ -676,11 +756,6 @@ impl PgTaskStore {
     /// [`StateError`] on conflicting id or database failure.
     pub fn import_task(&self, record: &TaskRecord) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
-        if record.input != TaskInput::default() {
-            return Err(StateError::invalid(
-                "this store keeps no task input (tasks 1.0): settle or purge local tasks with task-1.1 input state before migrating to PostgreSQL",
-            ));
-        }
         let rec = record.clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
@@ -777,7 +852,7 @@ impl PgTaskStore {
 
 impl TaskStore for PgTaskStore {
     fn keeps_input(&self) -> bool {
-        false
+        true
     }
 
     fn create(
@@ -793,9 +868,12 @@ impl TaskStore for PgTaskStore {
         if record.status != TaskStatus::Working {
             return Err(StateError::invalid("a new task is working"));
         }
-        if record.input != TaskInput::default() {
+        if record.input.question.is_some()
+            || record.input.answer.is_some()
+            || record.input.approval_refusal
+        {
             return Err(StateError::invalid(
-                "this store keeps no task input (tasks 1.0): a host on it never asks in a task",
+                "a new task has asked nothing and holds no refusal",
             ));
         }
         let mut rec = record.clone();
@@ -1007,7 +1085,7 @@ impl TaskStore for PgTaskStore {
             }
 
             let until = row.lease.as_ref().map_or(i64::MIN, |l| l.until_ms);
-            if row.status != TaskStatus::Working || until > now {
+            if row.status.is_terminal() || until > now {
                 // Re-sample the clock immediately before returning (TaskStore contract; Astra B3).
                 let final_now = match self.ctx.clock_mode() {
                     StateClockMode::Database => self
@@ -1053,7 +1131,7 @@ impl TaskStore for PgTaskStore {
                     }
                     let (id_lk, _, mut cur) = locked_header.decode_body(&ctx_bg)?;
                     let settle_now = effective_now_tx(&tx, ctx_bg.clock_mode(), now).await?;
-                    if cur.status == TaskStatus::Working
+                    if !cur.status.is_terminal()
                         && !gone(&cur, settle_now)
                         && cur.lease.as_ref().map_or(i64::MIN, |l| l.until_ms) <= settle_now
                     {
@@ -1105,7 +1183,7 @@ impl TaskStore for PgTaskStore {
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
-                let Some((id_lk, mut row)) = read_task_tx(
+                let Some((id_lk, row)) = read_task_tx(
                     &tx,
                     &ctx_bg,
                     &head.live_epochs,
@@ -1123,98 +1201,19 @@ impl TaskStore for PgTaskStore {
                     }
                     StateClockMode::Caller => caller_clock.sample().await?,
                 };
-                if row.status != TaskStatus::Working {
-                    // A finished task is never changed, but the update still purges what has
-                    // gone by its clock, as the trait says and the embedded backend does (#4539
-                    // row 8).
-                    purge_tx(&tx, &ctx_bg, now_ms).await?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(false);
+                let mut change = change_owned;
+                if ctx_bg.clock_mode() == StateClockMode::Database {
+                    stamp_db_time(&mut change, now_ms);
                 }
-                let row_ttl_ms = to_i64(row.ttl_ms);
-                let db_mode = ctx_bg.clock_mode() == StateClockMode::Database;
-
-                let mut finish = |status: TaskStatus,
-                                  result: Option<Value>,
-                                  error: Option<Value>,
-                                  at: i64,
-                                  ttl_ms: Option<u64>| {
-                    let effective_at = if db_mode { now_ms } else { at };
-                    let new_ttl_ms = ttl_ms.map_or(row_ttl_ms, |ms| {
-                        to_i64(ms.clamp(1, i64::MAX as u64)).min(row_ttl_ms)
-                    });
-                    let new_expires_ms = row.created_ms.saturating_add(new_ttl_ms);
-                    row.status = status;
-                    row.result = result;
-                    row.error = error;
-                    row.updated_ms = effective_at;
-                    row.ttl_ms = u64::try_from(new_ttl_ms).unwrap_or(1).max(1);
-                    row.expires_ms = new_expires_ms;
-                    row.lease = None;
-                };
-
-                let mut changed_row = true;
-                let mut applied = true;
-                match change_owned {
-                    TaskUpdate::Progress { message: None, .. } => {
-                        changed_row = false;
-                    }
-                    // A message that names a command is kept only when it names this task's.
-                    TaskUpdate::Progress {
-                        names: Some(named), ..
-                    } if named != row.command => {
-                        changed_row = false;
-                    }
-                    TaskUpdate::Progress {
-                        message: Some(message),
-                        updated_ms,
-                        ..
-                    } => {
-                        row.status_message = Some(message);
-                        row.updated_ms = if db_mode { now_ms } else { updated_ms };
-                    }
-                    // Only a host that asks sends these, and none asks on a 1.0 store: refused,
-                    // the row left as it is.
-                    TaskUpdate::InputRequested { .. }
-                    | TaskUpdate::InputAnswered { .. }
-                    | TaskUpdate::Working { .. }
-                    | TaskUpdate::HandlerStarted { .. } => {
-                        changed_row = false;
-                        applied = false;
-                    }
-                    TaskUpdate::CancelRequested => {
-                        row.cancel_requested = true;
-                    }
-                    // No record here says its handler had not started (a host that never asks
-                    // tracks no barrier), so `unstarted_result` is never the one kept, and no
-                    // approval refusal is set apart: AFD marks one only when the host asks.
-                    TaskUpdate::Completed {
-                        result,
-                        mutation_result,
-                        updated_ms,
-                        ttl_ms,
-                        ..
-                    } => {
-                        let kept = if row.mutation {
-                            mutation_result
-                        } else {
-                            result
-                        };
-                        finish(TaskStatus::Completed, Some(kept), None, updated_ms, ttl_ms);
-                    }
-                    TaskUpdate::Failed {
-                        error,
-                        updated_ms,
-                        ttl_ms,
-                    } => finish(TaskStatus::Failed, None, Some(error), updated_ms, ttl_ms),
-                    TaskUpdate::Cancelled { updated_ms, ttl_ms } => {
-                        finish(TaskStatus::Cancelled, None, None, updated_ms, ttl_ms);
-                    }
+                let mut changed = row.clone();
+                let applied = changed.apply(&change, now_ms);
+                if applied && changed != row {
+                    write_task_tx(&tx, &ctx_bg, head.current_epoch, &id_lk, &changed, false)
+                        .await?;
                 }
-
-                if changed_row {
-                    write_task_tx(&tx, &ctx_bg, head.current_epoch, &id_lk, &row, false).await?;
-                }
+                // Even when the change is refused (e.g. a finished task), still purge what has
+                // gone by this clock, as the trait says and the embedded backend does (#4539
+                // row 8).
                 purge_tx(&tx, &ctx_bg, now_ms).await?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
                 Ok(applied)
@@ -1256,7 +1255,7 @@ impl TaskStore for PgTaskStore {
                 return Ok(false);
             };
             let now_ms = effective_now_tx(&tx, ctx_bg.clock_mode(), caller_now_ms).await?;
-            if row.status != TaskStatus::Working {
+            if row.status.is_terminal() {
                 return Ok(false);
             }
             let Some(lease) = row.lease.as_mut() else {
@@ -1291,5 +1290,142 @@ impl TaskStore for PgTaskStore {
         });
 
         res.map_err(|e| map_store_to_state(STORE, e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use umbel_store::state::{TaskAnswer, TaskQuestion};
+
+    #[test]
+    fn legacy_task_body_without_input_decodes_with_default_input() {
+        let legacy_json = json!({
+            "id": "task-legacy-00000000000000",
+            "ownerDigest": "owner-legacy",
+            "owner": { "effectivePrincipal": "human:ada" },
+            "command": "sources-sync",
+            "space": "main",
+            "readers": ["r1"],
+            "mutation": true,
+            "status": "working",
+            "statusMessage": null,
+            "createdMs": 1_000,
+            "updatedMs": 1_000,
+            "ttlMs": 60_000,
+            "expiresMs": 61_000,
+            "pollIntervalMs": 1_000,
+            "cancelRequested": false,
+            "lease": { "process": "runner-1", "untilMs": 31_000 },
+            "result": null,
+            "error": null
+        });
+        let body: TaskBody =
+            serde_json::from_value(legacy_json).expect("legacy TaskBody without input decodes");
+        let rec = TaskRecord::try_from(body).expect("converts to TaskRecord");
+        assert_eq!(rec.input, TaskInput::default());
+    }
+
+    #[test]
+    fn task_body_round_trips_full_input_and_apply_task_lost_clears_question_and_answer() {
+        let snapshot = json!({ "space": "main", "target": "secret-snap" });
+        let mut rec = TaskRecord {
+            id: "task-input-000000000000000".to_owned(),
+            owner_digest: "owner-1".to_owned(),
+            owner: json!({ "effectivePrincipal": "human:ada" }),
+            command: "sources-sync".to_owned(),
+            space: "main".to_owned(),
+            readers: vec!["r1".to_owned()],
+            mutation: true,
+            status: TaskStatus::InputRequired,
+            status_message: Some("Waiting for confirmation of 'sources-sync'".to_owned()),
+            created_ms: 1_000,
+            updated_ms: 1_100,
+            ttl_ms: 7_200_000,
+            expires_ms: 7_201_000,
+            poll_interval_ms: 1_000,
+            cancel_requested: false,
+            lease: Some(TaskLease {
+                process: "runner-1".to_owned(),
+                until_ms: 31_000,
+            }),
+            result: None,
+            error: None,
+            input: TaskInput {
+                handler_started: Some(false),
+                snapshot: Some(snapshot.clone()),
+                question: Some(TaskQuestion {
+                    key: "confirm-abc".to_owned(),
+                    expires_ms: 20_000,
+                    answered: true,
+                    body: json!({ "request": { "method": "elicitation/create" } }),
+                }),
+                answer: Some(TaskAnswer {
+                    key: "confirm-abc".to_owned(),
+                    at_ms: 1_200,
+                    response: json!({ "action": "accept" }),
+                }),
+                approval_refusal: true,
+            },
+        };
+        let bytes = serde_json::to_vec(&TaskBody::from(&rec)).expect("serialize TaskBody");
+        let decoded: TaskBody = serde_json::from_slice(&bytes).expect("deserialize TaskBody");
+        let round_tripped = TaskRecord::try_from(decoded).expect("TaskRecord::try_from");
+        assert_eq!(round_tripped, rec);
+
+        apply_task_lost(&mut rec, 40_000);
+        assert_eq!(rec.status, TaskStatus::Completed);
+        assert_eq!(rec.status_message, None);
+        assert_eq!(rec.lease, None);
+        assert_eq!(rec.result, Some(task_lost_result(true)));
+        assert_eq!(rec.input.handler_started, Some(false));
+        assert_eq!(rec.input.snapshot, Some(snapshot));
+        assert_eq!(rec.input.question, None);
+        assert_eq!(rec.input.answer, None);
+        assert!(!rec.input.approval_refusal);
+    }
+
+    #[test]
+    fn task_body_distinguishes_absent_snapshot_from_json_null_snapshot() {
+        let make = |snapshot: Option<Value>| TaskRecord {
+            id: "task-snap-null-00000000000".to_owned(),
+            owner_digest: "owner-1".to_owned(),
+            owner: json!({ "effectivePrincipal": "human:ada" }),
+            command: "sources-sync".to_owned(),
+            space: "main".to_owned(),
+            readers: vec!["r1".to_owned()],
+            mutation: false,
+            status: TaskStatus::Working,
+            status_message: None,
+            created_ms: 1_000,
+            updated_ms: 1_000,
+            ttl_ms: 60_000,
+            expires_ms: 61_000,
+            poll_interval_ms: 1_000,
+            cancel_requested: false,
+            lease: Some(TaskLease {
+                process: "runner-1".to_owned(),
+                until_ms: 31_000,
+            }),
+            result: None,
+            error: None,
+            input: TaskInput {
+                handler_started: Some(false),
+                snapshot,
+                ..TaskInput::default()
+            },
+        };
+        for snapshot in [None, Some(Value::Null), Some(json!({ "k": 1 }))] {
+            let original = make(snapshot.clone());
+            let bytes = serde_json::to_vec(&TaskBody::from(&original)).expect("serialize TaskBody");
+            let decoded: TaskBody = serde_json::from_slice(&bytes).expect("deserialize TaskBody");
+            let round_tripped = TaskRecord::try_from(decoded).expect("TaskRecord::try_from");
+            assert_eq!(
+                round_tripped.input.snapshot, snapshot,
+                "snapshot presence must round-trip losslessly"
+            );
+            assert_eq!(round_tripped, original);
+        }
     }
 }

@@ -2739,8 +2739,8 @@ async fn a_backend_that_leaves_keeps_input_at_its_default_makes_umbel_a_tasks_1_
 
 /// A plugin's gated task (manifest version 8, D241) on a store that keeps no input: the host
 /// registers it with the task its manifest declares only where tasks keep their input
-/// (`CommandDecl::served_task`), so a server on a `tasks` 1.0 store, as a shared deployment's
-/// HTTP surfaces are, is built and serves the command inline, where its manifest's own task
+/// (`CommandDecl::served_task`), so a server on a custom `tasks` 1.0 store (`keeps_input() ==
+/// false`) is built and serves the command inline, where its manifest's own task
 /// would have been refused.
 #[test]
 fn a_plugin_s_gated_task_is_served_inline_on_a_store_that_keeps_no_input() {

@@ -339,7 +339,7 @@ impl SqliteTasks {
     /// Wrap an arbitrary [`umbel_store::state::TaskStore`] (e.g. PostgreSQL `@state` in `shared`
     /// deployments) behind the same host owner/space/reader enforcement. The server built on it
     /// asks a person in a task only when `store` says it keeps input ([`Backend::keeps_input`]):
-    /// a `tasks` 1.0 backend, as PostgreSQL's is, leaves it at 1.0 and gated task commands
+    /// a custom `tasks` 1.0 backend returning `false` leaves it at 1.0 and gated task commands
     /// refused.
     #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
     pub(crate) fn from_store(

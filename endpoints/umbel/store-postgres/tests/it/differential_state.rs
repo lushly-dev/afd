@@ -17,8 +17,9 @@ use umbel_store::ActorKind;
 use umbel_store::memory::format_instant;
 use umbel_store::state::{
     LimitStore, NewDecision, NonceStore, PageAction, PageChoice, PersonActorRef, PersonChainEntry,
-    PersonDecisionFor, PersonStore, Readable, StateError, TaskInput, TaskLease, TaskLimits,
-    TaskRecord, TaskRenewal, TaskStatus, TaskStore, TaskUpdate, UsageQuery, UsageStore,
+    PersonDecisionFor, PersonStore, Readable, StateError, TaskAnswer, TaskInput, TaskLease,
+    TaskLimits, TaskQuestion, TaskRecord, TaskRenewal, TaskStatus, TaskStore, TaskUpdate,
+    UsageQuery, UsageStore,
 };
 use umbel_store_postgres::StateClockMode;
 
@@ -570,14 +571,22 @@ pub(crate) fn generate(seed: u64, count: usize) -> Vec<Op> {
             13 | 14 => {
                 task_n += 1;
                 let owner = *rng.pick(&OWNERS);
+                let mut record = task_record(
+                    &task_id(task_n),
+                    owner,
+                    rng.percent(50),
+                    now,
+                    i64::from(rng.between(2_000, 20_000)),
+                );
+                if rng.percent(50) {
+                    record.input = TaskInput {
+                        handler_started: Some(false),
+                        snapshot: Some(json!({ "space": "main", "task": record.id })),
+                        ..TaskInput::default()
+                    };
+                }
                 Op::TaskCreate {
-                    record: Box::new(task_record(
-                        &task_id(task_n),
-                        owner,
-                        rng.percent(50),
-                        now,
-                        i64::from(rng.between(2_000, 20_000)),
-                    )),
+                    record: Box::new(record),
                     // See EVICTION_TIE: at either limit the oldest finished task goes, and a tie
                     // there is row 7's.
                     limits: if evicting {
@@ -598,10 +607,12 @@ pub(crate) fn generate(seed: u64, count: usize) -> Vec<Op> {
                 owner: (*rng.pick(&OWNERS)).to_owned(),
             },
             17 => {
-                let change = match rng.below(5) {
+                let change = match rng.below(9) {
                     0 => TaskUpdate::Progress {
                         message: Some(format!("step {}", rng.below(9))),
-                        names: None,
+                        names: rng
+                            .percent(40)
+                            .then(|| (*rng.pick(&["sources-sync", "other-cmd"])).to_owned()),
                         updated_ms: now,
                     },
                     1 => TaskUpdate::CancelRequested,
@@ -609,7 +620,7 @@ pub(crate) fn generate(seed: u64, count: usize) -> Vec<Op> {
                         result: json!({ "content": [], "isError": false }),
                         mutation_result: json!({ "content": [], "isError": false, "kept": "m" }),
                         unstarted_result: json!({ "content": [], "isError": false, "kept": "u" }),
-                        approval_refusal: false,
+                        approval_refusal: rng.percent(30),
                         updated_ms: now,
                         ttl_ms: rng.percent(50).then_some(60_000),
                     },
@@ -618,10 +629,32 @@ pub(crate) fn generate(seed: u64, count: usize) -> Vec<Op> {
                         updated_ms: now,
                         ttl_ms: None,
                     },
-                    _ => TaskUpdate::Cancelled {
+                    4 => TaskUpdate::Cancelled {
                         updated_ms: now,
                         ttl_ms: None,
                     },
+                    5 => TaskUpdate::InputRequested {
+                        question: TaskQuestion {
+                            key: format!("confirm-{}", rng.below(2)),
+                            expires_ms: now + i64::from(rng.between(1_000, 15_000)),
+                            answered: false,
+                            body: json!({ "request": { "step": rng.below(4) } }),
+                        },
+                        status_message: Some(
+                            "Waiting for confirmation of 'sources-sync'".to_owned(),
+                        ),
+                        names: Some((*rng.pick(&["sources-sync", "other-cmd"])).to_owned()),
+                        updated_ms: now,
+                    },
+                    6 => TaskUpdate::InputAnswered {
+                        answer: TaskAnswer {
+                            key: format!("confirm-{}", rng.below(2)),
+                            at_ms: now + if rng.percent(25) { 20_000 } else { 0 },
+                            response: json!({ "action": "accept", "confirm": rng.percent(50) }),
+                        },
+                    },
+                    7 => TaskUpdate::Working { updated_ms: now },
+                    _ => TaskUpdate::HandlerStarted { updated_ms: now },
                 };
                 Op::TaskUpdate {
                     id: task_id(rng.between(1, task_n.max(1) + 1)),
