@@ -121,12 +121,43 @@ is not, so an agent never has to scan the code to learn what is current.
 - **Controls [#3741](https://github.com/lushly-dev/afd/issues/3741)** tracks
   [#5084](https://github.com/lushly-dev/afd/issues/5084) (forward `aria-describedby` to the select trigger).
   ([#4623](https://github.com/lushly-dev/afd/issues/4623) merged in #5114; [#4978](https://github.com/lushly-dev/afd/issues/4978) merged in #5227.)
-- **Violet Elements 1.0.0 [#5130](https://github.com/lushly-dev/afd/issues/5130)** holds
-  [#4977](https://github.com/lushly-dev/afd/issues/4977) (composite widget state and the tree expansion event detail),
-  [#4979](https://github.com/lushly-dev/afd/issues/4979) (overlay `open-change` to `toggle`) and
-  [#4980](https://github.com/lushly-dev/afd/issues/4980) (combobox `value` becomes the submitted value)
-  until the owner opens the [major window](../../../operations/platform-releases.md#major-windows).
-  Separate compatible widget declarations from the tree event rename before implementing #4977.
+- **Violet Elements 1.0.0 ([#5130](https://github.com/lushly-dev/afd/issues/5130)).** The
+  [2026-12-16 decision](../../complete/major-windows/STATUS.md#build-and-merge-exception)
+  permits building six Violet changes. [#4977](https://github.com/lushly-dev/afd/issues/4977) covers composite widget state and the tree
+  expansion event detail. Separate compatible widget declarations from the event rename.
+  [#4979](https://github.com/lushly-dev/afd/issues/4979) moves overlay `open-change` to `toggle` and [#4980](https://github.com/lushly-dev/afd/issues/4980) makes combobox `value` the submitted value.
+  The other three removals need evidence from a published compatible preview.
+  - [#5312](https://github.com/lushly-dev/afd/issues/5312) waits for [#5311](https://github.com/lushly-dev/afd/issues/5311) to ship the restored swatch sizes `compact`, `natural` and `comfortable`.
+  - [#5315](https://github.com/lushly-dev/afd/issues/5315) waits for both density and legacy size aliases to ship on date-picker, time-picker,
+    date-range-picker, file-upload and color-picker.
+  - [#2450](https://github.com/lushly-dev/afd/issues/2450) waits for the unprefixed CSS alias block to ship in a preview.
+- **Other approved builds.** The remaining 22 of the 28 changes span seven units.
+  - `afd-npm` ([#4446](https://github.com/lushly-dev/afd/issues/4446)) — [#4265](https://github.com/lushly-dev/afd/issues/4265), [#5008](https://github.com/lushly-dev/afd/issues/5008), [#5011](https://github.com/lushly-dev/afd/issues/5011), [#5012](https://github.com/lushly-dev/afd/issues/5012),
+    [#5013](https://github.com/lushly-dev/afd/issues/5013), [#5014](https://github.com/lushly-dev/afd/issues/5014), [#5015](https://github.com/lushly-dev/afd/issues/5015) and [#5337](https://github.com/lushly-dev/afd/issues/5337).
+  - `specimen-afd` ([#5310](https://github.com/lushly-dev/afd/issues/5310)) — [#5218](https://github.com/lushly-dev/afd/issues/5218) only.
+  - `violet-npm` ([#5316](https://github.com/lushly-dev/afd/issues/5316)) — [#5324](https://github.com/lushly-dev/afd/issues/5324) and [#5325](https://github.com/lushly-dev/afd/issues/5325).
+  - `fast-element` ([#5317](https://github.com/lushly-dev/afd/issues/5317)) — [#5326](https://github.com/lushly-dev/afd/issues/5326).
+  - Python (`afd-python-changes`, [#5318](https://github.com/lushly-dev/afd/issues/5318)) — [#5327](https://github.com/lushly-dev/afd/issues/5327), [#5328](https://github.com/lushly-dev/afd/issues/5328) and [#5329](https://github.com/lushly-dev/afd/issues/5329).
+  - Rust (`afd-rust-changes`, [#5319](https://github.com/lushly-dev/afd/issues/5319)) — [#5330](https://github.com/lushly-dev/afd/issues/5330), [#5331](https://github.com/lushly-dev/afd/issues/5331), [#5332](https://github.com/lushly-dev/afd/issues/5332),
+    [#5333](https://github.com/lushly-dev/afd/issues/5333), [#5334](https://github.com/lushly-dev/afd/issues/5334) and [#5335](https://github.com/lushly-dev/afd/issues/5335).
+  - C++ (`afd-cpp-changes`, [#5320](https://github.com/lushly-dev/afd/issues/5320)) — [#5336](https://github.com/lushly-dev/afd/issues/5336).
+- **Consumer checks.** Follow the [migration requirements](../../complete/major-windows/STATUS.md#migration-evidence-for-each-issue)
+  for consumer evidence, one guide per unit and the FAST provenance and upstream sync checks.
+  Before either [#5337](https://github.com/lushly-dev/afd/issues/5337) or [#5329](https://github.com/lushly-dev/afd/issues/5329) merges, migrate and verify every internal legacy MCP caller
+  on Streamable HTTP. Keep stdio and Streamable HTTP event streams. Rust has no legacy SSE server to remove.
+- **Merge and release holds.** The CEO's global freeze decision is pending. All breaking
+  implementation merges remain held, including the Python, Rust and C++ 0.x breaks.
+  Those use `minor` track fragments with **Breaking changes** entries. Apply npm preview
+  rules separately. All [major windows](../../../operations/platform-releases.md#major-windows)
+  remain closed without a gap waiver. Dispatch still holds breaking issues and
+  `pnpm check:tracks` rejects closed-window `major` fragments.
+  Do not enqueue, enable auto-merge or merge any breaking implementation PR until the
+  CEO's decision permits it, [#5308](https://github.com/lushly-dev/afd/issues/5308) enforces the exact issue, unit and fragment checks,
+  and both normal publications and updated consumer pins are verified. Verify one
+  `afd-npm` 3.x release and one non-major Violet Elements preview after [#5224](https://github.com/lushly-dev/afd/issues/5224) and [#5311](https://github.com/lushly-dev/afd/issues/5311)
+  land, both excluding the breaks. Normal reviews and checks still apply.
+  No version changes, version or release PRs, tags, release workflows or publishing are
+  authorized, including automated and prerelease paths. Each major needs separate owner approval.
 - **The fixtures can be applied only in the package's tests.** The `controls` fixture adapter
   is in `packages/view-state/src/controls/scenarios.test.ts`, so the CLI's `scenario run` has
   no adapter for them.
