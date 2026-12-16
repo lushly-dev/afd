@@ -1,0 +1,10 @@
+{
+  "at": "2026-12-16T09:00:48.593167Z",
+  "attempt": 2,
+  "branch": "t3/postgres-task-input-roundtrip",
+  "cause": "merge-failed",
+  "detail": "PR 5342 left the merge queue unmerged: manual",
+  "head": "3280f906103db503615aac76b7d2b6b8bdb707b1",
+  "laneHead": "3280f906103db503615aac76b7d2b6b8bdb707b1",
+  "logPath": "attempts/t3-postgres-task-input-roundtrip-2.log"
+}
