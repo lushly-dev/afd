@@ -1,12 +1,20 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFailed } from "vitest";
 import { server, userEvent } from "vitest/browser";
 
 import "./violet-dialog.define";
 import type { VioletDialog } from "./violet-dialog";
 
-async function settle(): Promise<void> {
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+type Trace = (step: string, open?: boolean) => void;
+
+async function settle(trace?: Trace): Promise<void> {
+  for (const frame of ["frame1", "frame2"]) {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => {
+        trace?.(frame);
+        resolve();
+      }),
+    );
+  }
 }
 
 async function fixture(type = "modal") {
@@ -192,8 +200,44 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
     return { ...parts, invoker, seen, stop };
   }
 
-  async function expectReturned(parts: Awaited<ReturnType<typeof open>>) {
-    await settle();
+  type Parts = Awaited<ReturnType<typeof open>>;
+
+  // Vitest hides output from passing tests, so include the earlier control on listener failure.
+  let control: object[] | undefined;
+
+  function traceClose(parts: Parts, path: "control" | "listener"): Trace | undefined {
+    if (server.browser !== "webkit") return;
+
+    const samples: object[] = [];
+    if (path === "control") control = samples;
+    const start = performance.now();
+    const trace: Trace = (step, open) => {
+      const active = document.activeElement;
+      samples.push({
+        ms: performance.now() - start,
+        step,
+        active: active instanceof HTMLButtonElement ? active.textContent : active?.tagName,
+        open,
+        componentOpen: parts.dialog.open,
+        nativeOpen: parts.native.open,
+      });
+    };
+    onTestFailed(() => {
+      console.log(
+        "WebKit dialog close",
+        JSON.stringify({ path, samples, control: path === "listener" ? control : undefined }),
+      );
+    });
+    parts.native.addEventListener("close", () => trace("close"), { capture: true });
+    parts.dialog.addEventListener("open-change", (event) => {
+      trace("open-change", (event as CustomEvent<{ open: boolean }>).detail.open);
+    });
+    return trace;
+  }
+
+  async function expectReturned(parts: Parts, trace?: Trace) {
+    await settle(trace);
+    trace?.("settled");
     parts.stop();
     expect(parts.native.open).toBe(false);
     expect(document.activeElement).toBe(parts.invoker);
@@ -223,8 +267,11 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
   for (const type of ["modal", "non-modal"]) {
     it(`a ${type} closed by the native dialog's close()`, async () => {
       const parts = await open(type);
+      const trace = type === "modal" ? traceClose(parts, "control") : undefined;
+      trace?.("before");
       parts.native.close();
-      await expectReturned(parts);
+      trace?.("returned");
+      await expectReturned(parts, trace);
       expect(parts.dialog.open).toBe(false);
     });
   }
@@ -292,9 +339,16 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
 
   it("restores focus before open-change, so a listener that moves focus wins", async () => {
     const parts = await open("modal");
-    parts.dialog.addEventListener("open-change", () => parts.after.focus());
+    const trace = traceClose(parts, "listener");
+    parts.dialog.addEventListener("open-change", () => {
+      parts.after.focus();
+      trace?.("listener");
+    });
+    trace?.("before");
     parts.native.close();
-    await settle();
+    trace?.("returned");
+    await settle(trace);
+    trace?.("settled");
     parts.stop();
     expect(document.activeElement).toBe(parts.after);
   });
