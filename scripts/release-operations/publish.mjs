@@ -19,6 +19,7 @@ import {
 	releaseChannel,
 } from '../release/control.mjs';
 import { tarCommand } from '../release/exec-tool.mjs';
+import { assertNoUnwindowedMajor } from '../release/major-windows.mjs';
 import { intentFile, readIntent } from './intent.mjs';
 import {
 	dependencyWaves,
@@ -242,6 +243,9 @@ export function createPublishPlan({
 	)
 		throw new Error('Selected units differ from reviewed release intent');
 	const inventory = loadInventory(root);
+	// No plan of a version past a major no window admits (#5308). A held fragment stops the version
+	// step, not an intent already issued.
+	assertNoUnwindowedMajor({ root, inventory });
 	// The units' own route and tag, unless an operator names them; a prerelease keeps its tag.
 	const channel = releaseChannel(inventory, selectedUnits);
 	route ??= channel.route;
@@ -305,6 +309,8 @@ export function validatePlan(root, plan, evidence) {
 	)
 		throw new Error('Release plan differs from reviewed intent');
 	const inventory = loadInventory(root);
+	// Read again at publication, tagging and recovery, from the tree that publishes.
+	assertNoUnwindowedMajor({ root, inventory });
 	if (sourceDigest(root, plan.exclude) !== plan.sourceDigest)
 		throw new Error('Stale release source plan');
 	const current = planRelease({

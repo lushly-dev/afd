@@ -95,13 +95,26 @@ def test_a_repair_may_not_open_a_major_window_or_unhook_its_rule():
     gate_paths = config.plugins["factory"].gate_paths
     # The window file, the rule that reads it, the script that runs the rule in the check, and the
     # inventory whose initialVersion is the baseline major of a unit with no lastMajor, and the
-    # track rule that makes a breaking entry a major from 1.0.
+    # track rule that makes a breaking entry a major from 1.0. Then the scoped major records and
+    # their approved scope, the ci-ok binding of a record to its pull request, and the version hold
+    # and publication guard the version, plan and publish steps read (#5308).
     for path in (
         "scripts/release/major-windows.json",
         "scripts/release/major-windows.mjs",
         "scripts/release-track.mjs",
         "scripts/release/inventory.json",
         "scripts/release/tracks.mjs",
+        "scripts/release/scoped-majors.json",
+        "scripts/release/scoped-majors.mjs",
+        "scripts/release/scoped-scope.mjs",
+        "scripts/scoped-major-binding.mjs",
+        "scripts/release/binding-wiring.mjs",
+        "scripts/ci/check-workflow-yaml.mjs",
+        "scripts/release/control.mjs",
+        "scripts/release-version-pr.mjs",
+        "scripts/release-operations/version.mjs",
+        "scripts/release-control.mjs",
+        "scripts/release-operations/publish.mjs",
     ):
         assert matches(path, gate_paths), path
 
