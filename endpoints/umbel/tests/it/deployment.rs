@@ -616,6 +616,16 @@ fn shared_deployment_multi_instance_startup_guards_and_doctor() {
                         ),
                     )
                     .expect("read tampered sealed_mirror");
+                let damaged_list = rt.block_on(host_a.registry().execute(
+                    "event-list",
+                    json!({"space": "main"}),
+                    Some(host_a.context(writer.clone())),
+                ));
+                assert_eq!(
+                    damaged_list.error.as_ref().map(|e| e.code.as_str()),
+                    Some("WORKSPACE_UNHEALTHY"),
+                    "event-list must report damaged shared state: {damaged_list:?}"
+                );
                 let damaged_ack = rt.block_on(host_b.registry().execute(
                     "event-ack",
                     json!({"space": "main", "cursor": cursor_b}),
@@ -636,6 +646,16 @@ fn shared_deployment_multi_instance_startup_guards_and_doctor() {
                     ),
                     "damaged sealed cursor refusal must describe corruption: {damaged_ack:?}"
                 );
+                for result in [&damaged_list, &damaged_ack] {
+                    let error = result.error.as_ref().unwrap();
+                    assert!(error.suggestion.as_deref().is_some_and(|hint| {
+                        hint.contains("operator") && !hint.contains("event-ack")
+                    }));
+                    let public = serde_json::to_string(error).unwrap();
+                    for private in ["sealed_mirror", "cursors/", "v2:", "authentication"] {
+                        assert!(!public.contains(private), "leaked {private}: {public}");
+                    }
+                }
                 let after_hex = content
                     .run_sql_socket(
                         content.superuser(),
