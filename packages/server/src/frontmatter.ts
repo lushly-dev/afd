@@ -108,7 +108,7 @@ function refuseUnquotedByteOrderMarks(document: ReturnType<typeof parseDocument>
 /** The YAML between the opening and the closing `---` line. */
 function extract(text: string): string {
 	const lines = text.split(/(?<=\n)/);
-	const isFence = (line: string) => line.replace(/[\r\n]+$/, '') === '---';
+	const isFence = (line: string) => /^---[\r\n]*$/.test(line);
 	if (!lines[0] || !isFence(lines[0])) throw new Error('SKILL.md must begin with a line ---');
 	const body: string[] = [];
 	for (const line of lines.slice(1)) {

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 const args = process.argv.slice(2);
-const [subcommand, command, input, ...options] = args;
+const [subcommand, command, ...options] = args;
+const input = options[0]?.startsWith('{') ? options.shift() : undefined;
 const formatIndex = options.indexOf('--format');
 const connectIndex = options.indexOf('--connect');
 const transportIndex = options.indexOf('--transport');
@@ -24,6 +25,17 @@ if (command === 'malformed') {
 	process.exit(0);
 }
 
+if (command === 'with-messages') {
+	const result = JSON.stringify({ success: true, data: { title: 'Use {name}' } }, null, 2);
+	console.log(`Starting\n${result}\nDone`);
+	process.exit(0);
+}
+
+if (command === 'multiple-results') {
+	console.log('{"success":true}\n{"success":false}');
+	process.exit(0);
+}
+
 if (command === 'hang') {
 	// Never answers: used to check that timeouts kill the process
 	setInterval(() => {}, 1000);
@@ -32,7 +44,7 @@ if (command === 'hang') {
 }
 
 function respond() {
-	const parsedInput = input?.startsWith('{') ? JSON.parse(input) : {};
+	const parsedInput = input ? JSON.parse(input) : {};
 	const success = command !== 'fail-command';
 	console.log(
 		JSON.stringify(
