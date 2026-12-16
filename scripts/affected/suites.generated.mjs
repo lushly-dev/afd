@@ -1630,7 +1630,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked -p umbel-testkit-pg -p umbel-store-postgres --all-targets -- -D warnings",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Clippy"
 				}
@@ -1647,7 +1647,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked -p umbel --features store-postgres --all-targets -- -D warnings",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Clippy (host with store-postgres)"
 				}
@@ -1664,7 +1664,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked -p umbel --lib --no-default-features --features store-postgres -- -D warnings",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Clippy (library only, store-postgres without store-embedded)"
 				}
@@ -1681,7 +1681,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked -p umbel-first-party --features store-postgres --all-targets -- -D warnings",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Clippy (first-party with store-postgres)"
 				}
@@ -1702,7 +1702,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --locked --no-fail-fast -p umbel-testkit-pg -p umbel-store-postgres",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test"
 				}
@@ -1719,7 +1719,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test (host backends, unit)"
 				}
@@ -1740,7 +1740,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: backup:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify::",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test (host backends)"
 				}
@@ -1762,7 +1762,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_backends:: --test-threads=1 --nocapture",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test (phase 6 backends exit, release)"
 				}
@@ -1779,7 +1779,7 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_hosted::",
 				"origin": {
-					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
 					"step": "Test (phase 5 hosted exit unchanged, release)"
 				}
