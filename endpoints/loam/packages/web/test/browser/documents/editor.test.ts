@@ -23,6 +23,7 @@ import {
 	editorView,
 	entriesOf,
 	frameViolations,
+	marksOf,
 	open,
 	replayDifferences,
 	typeInto,
@@ -2508,6 +2509,56 @@ describe('P2-D5: the editor area, native half', () => {
 			.toBe('Quick saved');
 		await opened.context.close();
 	});
+
+	it('P2-D5: a save finishes between sign-out and rendering another scope, and its mark stays cleared on sign-in', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		const signIn = () =>
+			kernelCall(page, 'auth-sign-in', {
+				method: 'credentials',
+				email: 'person@example.com',
+				password: 'x',
+			});
+		expect(await signIn()).toMatchObject({ success: true });
+		await kernelCall(page, 'project-create', { name: 'Atlas' });
+		const documentId = await createNote(page, 'Draft');
+		await open(page, documentId);
+		await typeInto(page, 't1', 'Saved');
+		await editorIdle(page);
+		expect(await dirtyOf(page)).toBe(true);
+		// Hold the shell's next read until the real save has finished and Atlas is active.
+		const changes = await page.evaluate(async () => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				readState(): Promise<unknown>;
+				editor: { lifecycle: [unknown, Map<string, { save(): Promise<void> }>] };
+				kernel: { call(name: string, input: object): Promise<unknown> };
+			};
+			const read = shell.readState.bind(shell);
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			shell.readState = () => gate.then(read);
+			try {
+				const out = await shell.kernel.call('auth-sign-out', {});
+				const frame = shell.editor.lifecycle[1].get('t1');
+				if (!frame) throw new Error('The workspace editor is missing');
+				await frame.save();
+				return [out, await shell.kernel.call('scope-set', { project: 'atlas' })];
+			} finally {
+				shell.readState = read;
+				release();
+			}
+		});
+		expect(changes).toMatchObject([{ success: true }, { success: true }]);
+		await editorIdle(page);
+		expect(await signIn()).toMatchObject({ success: true });
+		await editorIdle(page);
+		expect(await marksOf(page, [null])).toEqual([
+			{ scope: 'personal ', tab: 't1', document: documentId, dirty: false, wants: false },
+		]);
+		await opened.context.close();
+	}, 120_000);
 
 	it('P2-D5: a change of scope during an unsaved edit saves it, and the tab is clean on return', async () => {
 		const opened = await openShell(browser, site.root);

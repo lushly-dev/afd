@@ -263,7 +263,7 @@ describe('P3-E4: a session ends with no command (#854, #864)', () => {
 		expect((await tab())?.dirty).toBe(true);
 	});
 
-	describe("in `local` mode, a closed tab's mark cleared under another person is gone from every person's drafts (#3081)", () => {
+	describe('in `local` mode, the page clears a shared tab’s mark across changes of person (#3081, #5364)', () => {
 		const opened = async () => {
 			const made = await workspace({ deployment: documentsDeployment(), ports: documentsPorts() });
 			const { kernel } = made;
@@ -284,8 +284,31 @@ describe('P3-E4: a session ends with no command (#854, #864)', () => {
 				expect((await kernel.agent.call('editor-close', { tab, discard: true })).success).toBe(
 					true
 				);
-			return { kernel, tab, trash, mark, close };
+			return { kernel, tab, document, trash, mark, close };
 		};
+
+		it('an open tab saved after sign-out stays clean when Bea returns (#5364)', async () => {
+			const { kernel, tab, document, mark, trash } = await opened();
+			await mark(true);
+			await kernel.call('auth-sign-out');
+			// The shared editor still holds its draft until its leave finishes saving.
+			await mark(true);
+			expect(await trash()).toBe('EDITOR_TAB_DIRTY');
+			expect((await kernel.call('editor-dirty-set', { tab, document, dirty: false })).success).toBe(
+				true
+			);
+			await signIn(kernel, 'bea@example.com');
+			expect(await trash()).toBe('trashed');
+		});
+
+		it('an agent cannot clear the held mark of an open tab while Bea is away', async () => {
+			const { kernel, tab, document, mark, trash } = await opened();
+			await mark(true);
+			await kernel.call('auth-sign-out');
+			await kernel.agent.call('editor-dirty-set', { tab, document, dirty: false });
+			await signIn(kernel, 'bea@example.com');
+			expect(await trash()).toBe('EDITOR_TAB_DIRTY');
+		});
 
 		it('closed while Bea is signed in, its leave clears it once she has signed out, and she signs in again to no mark', async () => {
 			const { kernel, trash, mark, close } = await opened();

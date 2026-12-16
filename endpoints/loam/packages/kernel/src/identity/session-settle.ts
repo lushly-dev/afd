@@ -380,13 +380,12 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 		for (const [tab, selection] of back?.selections ?? []) selections.set(tab, selection);
 		askIfHeld();
 	};
-	// In `local` mode the records and the page's editors are everyone's, and a closed tab's mark is held only until the
-	// editor that left it saves. Its clear may come while another person is signed in: it goes from every person's held
-	// drafts too, or it would come back with them for a tab nothing can clear (#3081). In `provider` mode each person
-	// has their own records, so a tab id names a different tab for each.
+	// In `local` mode the page shares editors across sign-ins. A save can finish while its person
+	// is away, even with the tab still open in a different scope. Do not restore that mark on return.
 	if (!deps.personal)
-		deps.drafts.forget = (key) => {
-			for (const drafts of held.values()) drafts.dirty.delete(key);
+		deps.drafts.forget = (key, document) => {
+			for (const drafts of held.values())
+				if (document === undefined || drafts.dirty.get(key) === document) drafts.dirty.delete(key);
 			askIfHeld();
 		};
 	// In `provider` mode a page's editor may leave a tab while its person is away, and its clear then meets the next

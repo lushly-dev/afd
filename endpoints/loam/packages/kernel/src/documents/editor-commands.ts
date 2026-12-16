@@ -663,7 +663,14 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 				if (!input.dirty && editors.dirty(project, input.tab) && !person(context)) {
 					return unsavedTab(input.tab, open);
 				}
-				editors.setDirty(project, input.tab, input.dirty);
+				// Only the page can settle a shared editor's held mark, even when the current
+				// person has no mark and an agent's clear would otherwise be a no-op.
+				editors.setDirty(
+					project,
+					input.tab,
+					input.dirty,
+					!input.dirty && person(context) ? input.document : undefined
+				);
 				// A first edit promotes a preview tab (5.3).
 				if (input.dirty) editors.put(project, promoteTab(before, input.tab));
 				return success({ tab: input.tab, dirty: input.dirty });
