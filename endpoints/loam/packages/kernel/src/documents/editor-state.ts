@@ -438,7 +438,12 @@ export interface Editors {
 	heldElsewhere(project: string | undefined, tab: string, document?: string): boolean;
 	/** The document a marked tab shows, by its record and id; undefined when the tab holds no mark. */
 	dirtyDocument(project: string | undefined, tab: string): string | undefined;
-	setDirty(project: string | undefined, tab: string, dirty: boolean): void;
+	setDirty(
+		project: string | undefined,
+		tab: string,
+		dirty: boolean,
+		clearedDocument?: string
+	): void;
 	/** A tab of `document` holding an unsaved change, in any scope's record, and whether it is open. */
 	unsaved(document: string): { tab: string; open: boolean } | undefined;
 	/** The selection an editor reported, for the inspector; null when none. */
@@ -453,10 +458,10 @@ export interface EditorDraftsV1 {
 	dirty: Map<string, string>;
 	selections: Map<string, unknown>;
 	/**
-	 * Set by `session-settle` in `local` mode, where the records are everyone's: a closed tab's mark cleared, by its
-	 * leave's save or the person's close, goes from every person's held drafts too, so none brings it back (#3081).
+	 * In `local` mode a closed tab's clear settles all its held marks (#3081). For an open tab,
+	 * the page settles only marks of the document its shared editor cleared (#5364).
 	 */
-	forget?(key: string): void;
+	forget?(key: string, document?: string): void;
 	/**
 	 * Set by `session-settle` in `provider` mode, where each person has their own records: whether a person not signed
 	 * in holds a mark under `key` in their drafts, of `document` when it is given (#3087).
@@ -516,7 +521,7 @@ export function createEditors(viewState: ViewStateRegistry, drafts: EditorDrafts
 		heldElsewhere: (project, tab, document) =>
 			drafts.heldElsewhere?.(key(project, tab), document) ?? false,
 		dirtyDocument: (project, tab) => dirty.get(key(project, tab)),
-		setDirty(project, tab, value) {
+		setDirty(project, tab, value, clearedDocument) {
 			const record = records.get(editorStateId(project));
 			const found = record && findTab(record, tab);
 			if (value && found)
@@ -524,6 +529,7 @@ export function createEditors(viewState: ViewStateRegistry, drafts: EditorDrafts
 			else if (!value) {
 				dirty.delete(key(project, tab));
 				if (!found) drafts.forget?.(key(project, tab));
+				else if (clearedDocument !== undefined) drafts.forget?.(key(project, tab), clearedDocument);
 			}
 		},
 		unsaved(document) {

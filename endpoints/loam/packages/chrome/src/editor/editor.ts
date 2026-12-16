@@ -547,7 +547,11 @@ export class EditorController implements FrameListener {
 				// An owed clear from before a change of person is sent even to a tab read unmarked: in `provider` mode the
 				// read may be another person's tab of the same id and document, and the mark is held for the one who left
 				// it (#3087).
-				const across = since !== undefined && since !== this.#persons;
+				// In local mode a save can finish after sign-out but before the leave starts.
+				// Even a clean read then says nothing about the shared tab's held mark (#5364).
+				const across =
+					since !== undefined &&
+					(since !== this.#persons || (!this.#shell.identity && this.#persons > 0 && !tab.dirty));
 				const wants = this.#wants(scope, tab.id, tab.document);
 				if (!wants && !tab.dirty && !across) settled.add(owed);
 				if (wants && !tab.dirty) sets.push([scope, tab.id]);
