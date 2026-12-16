@@ -2,16 +2,89 @@
 
 Epic: [#4141](https://github.com/lushly-dev/afd/issues/4141), complete. File new major-window work as a standalone issue that links this file.
 
-Read this before the [proposal](./major-windows.proposal.md). A major version of a published unit
-is released because the owner decided to, with its breaking changes landed together: a `major`
-fragment is held until the unit's window is open, triage collects breaking work for that window,
-and deterministic checks keep a break from landing as a minor.
+Read this before the [proposal](./major-windows.proposal.md). The owner decides when to release a major version.
+When a break requires a major, the checks below hold its `major` fragment until the unit's
+window opens and reject a `minor` bump for that break.
 
 | Field | Value |
 | --- | --- |
 | Approved | 2026-12-04, by the owner: the window file with a 56-day minimum gap, and the nine `afd-npm` packages stay on one version |
 | Windows open | None. afd-npm's last major is 3.0.0 (2026-11-29), so its next window may open on 2027-01-24 without a waiver |
-| Last verified | 2026-12-05 |
+| Original implementation verified | 2026-12-05 |
+
+## Build and merge exception
+
+The [2026-12-16 CEO decision](https://github.com/lushly-dev/afd/issues/5307#issuecomment-7762168774)
+relayed by Chief and the Factory Orchestrator supersedes earlier lists. It approves building
+exactly 28 changes in eight units.
+**All breaking implementation merges remain on hold pending the CEO's global freeze decision.**
+This includes pre-1.0 minor breaks.
+
+- `afd-npm` ([#4446](https://github.com/lushly-dev/afd/issues/4446)) — [#4265](https://github.com/lushly-dev/afd/issues/4265), [#5008](https://github.com/lushly-dev/afd/issues/5008), [#5011](https://github.com/lushly-dev/afd/issues/5011), [#5012](https://github.com/lushly-dev/afd/issues/5012),
+  [#5013](https://github.com/lushly-dev/afd/issues/5013), [#5014](https://github.com/lushly-dev/afd/issues/5014), [#5015](https://github.com/lushly-dev/afd/issues/5015) and [#5337](https://github.com/lushly-dev/afd/issues/5337).
+- Violet Elements ([#5130](https://github.com/lushly-dev/afd/issues/5130)) — [#4977](https://github.com/lushly-dev/afd/issues/4977), [#4979](https://github.com/lushly-dev/afd/issues/4979), [#4980](https://github.com/lushly-dev/afd/issues/4980),
+  [#5312](https://github.com/lushly-dev/afd/issues/5312), [#5315](https://github.com/lushly-dev/afd/issues/5315) and [#2450](https://github.com/lushly-dev/afd/issues/2450).
+- `specimen-afd` ([#5310](https://github.com/lushly-dev/afd/issues/5310)) — [#5218](https://github.com/lushly-dev/afd/issues/5218) only.
+- `violet-npm` ([#5316](https://github.com/lushly-dev/afd/issues/5316)) — [#5324](https://github.com/lushly-dev/afd/issues/5324) and [#5325](https://github.com/lushly-dev/afd/issues/5325).
+- `fast-element` ([#5317](https://github.com/lushly-dev/afd/issues/5317)) — [#5326](https://github.com/lushly-dev/afd/issues/5326).
+- Python (`afd-python-changes`, [#5318](https://github.com/lushly-dev/afd/issues/5318)) — [#5327](https://github.com/lushly-dev/afd/issues/5327), [#5328](https://github.com/lushly-dev/afd/issues/5328) and [#5329](https://github.com/lushly-dev/afd/issues/5329).
+- Rust (`afd-rust-changes`, [#5319](https://github.com/lushly-dev/afd/issues/5319)) — [#5330](https://github.com/lushly-dev/afd/issues/5330), [#5331](https://github.com/lushly-dev/afd/issues/5331), [#5332](https://github.com/lushly-dev/afd/issues/5332),
+  [#5333](https://github.com/lushly-dev/afd/issues/5333), [#5334](https://github.com/lushly-dev/afd/issues/5334) and [#5335](https://github.com/lushly-dev/afd/issues/5335).
+- C++ (`afd-cpp-changes`, [#5320](https://github.com/lushly-dev/afd/issues/5320)) — [#5336](https://github.com/lushly-dev/afd/issues/5336).
+
+### What still blocks delivery
+
+Every unlisted break remains held. All windows remain closed without a waiver of the 56-day
+gap. Dispatch still holds breaking issues and `pnpm check:tracks` rejects closed-window
+`major` fragments. The [policy prerequisite](https://github.com/lushly-dev/afd/issues/5308#issuecomment-7762169546)
+requires an exact match on issue, unit and fragment, rejecting mixed or ambiguous plans.
+Registering an epic opens no window. Normal reviews and checks still apply.
+Window state does not establish a release freeze. A held fragment can block new version
+preparation across units without stopping existing intents, tags, retries or publications.
+Keep the [release protections](../../../operations/platform-releases.md#major-windows) independent.
+
+Do not enqueue, enable auto-merge or merge any breaking implementation PR until the CEO's
+decision permits it, [#5308](https://github.com/lushly-dev/afd/issues/5308) is enforced and all of the following have been verified.
+
+1. One normal `afd-npm` 3.x release.
+2. One non-major Violet Elements preview after [#5224](https://github.com/lushly-dev/afd/issues/5224) and the compatibility restoration
+   in [#5311](https://github.com/lushly-dev/afd/issues/5311) land. Both publications must exclude the breaks.
+3. Updated consumer pins for that preview.
+
+Before removing aliases, prove the published preview shipped the restored swatch sizes
+for [#5312](https://github.com/lushly-dev/afd/issues/5312), legacy sizes alongside density on all five controls for [#5315](https://github.com/lushly-dev/afd/issues/5315) and the
+unprefixed CSS block for [#2450](https://github.com/lushly-dev/afd/issues/2450). See [Controls](../../active/controls/STATUS.md#what-is-not-done).
+The prerequisites and supporting work in [#5311](https://github.com/lushly-dev/afd/issues/5311), [#5313](https://github.com/lushly-dev/afd/issues/5313), [#5314](https://github.com/lushly-dev/afd/issues/5314), [#5321](https://github.com/lushly-dev/afd/issues/5321) and [#5224](https://github.com/lushly-dev/afd/issues/5224) are outside
+the exception.
+
+### Migration evidence for each issue
+
+- Verify the shipped version. Use the applicable npm bump rules for previews. Below 1.0,
+  Python, Rust and C++ breaks require `minor` track fragments with a **Breaking changes**
+  entry. They need no 1.0 window. Only a necessary major may require a window.
+- In the fragment, name the affected users, packages, APIs and changed behavior. Give
+  replacements, before-and-after code and the shipped deprecation version and date, or
+  say none shipped. Supply a codemod or lint rule for mechanical changes or explain why
+  neither fits.
+- Check Lushly, Violet, Stronghold, Mechanic, Trillium, AFD examples and endpoints for
+  uses and changed defaults. List hits in the PR, migrate local consumers and link external
+  migration issues to the epic. Extend one guide per unit with each break, mitigation,
+  tooling and upgrade order. The last PR checks completeness. Coordinate the earlier
+  release notices and guide links in [#5314](https://github.com/lushly-dev/afd/issues/5314) with the release owner.
+- Before either [#5337](https://github.com/lushly-dev/afd/issues/5337) or [#5329](https://github.com/lushly-dev/afd/issues/5329) merges, migrate **all** internal legacy MCP callers to
+  Streamable HTTP and verify them. Include Umbel and the Violet service, record hits and
+  absences, link migrations and guide clients through the upgrade before server removal.
+  Keep stdio and Streamable HTTP event streams. Rust has no legacy SSE server to remove.
+  [#5335](https://github.com/lushly-dev/afd/issues/5335) retires deprecated port types and re-exports.
+- Limit [#5218](https://github.com/lushly-dev/afd/issues/5218) to the `createSpecimenCommands` readonly array return type and associated
+  report and classification cleanup. Bench methods stay unchanged.
+- For [#5326](https://github.com/lushly-dev/afd/issues/5326), record the base and reason for local divergence in
+  [FAST-AF provenance](../../../../foundations/fast-af/provenance/provenance.json).
+  Prove a clean [Microsoft upstream sync](../../../../foundations/fast-af/README.md)
+  against the pinned source, preserving unrelated adaptations. Stop if either proof is missing.
+
+No version changes, version or release PRs, tags, release workflows or publishing are
+authorized, including automated and prerelease paths. Each major needs separate owner approval.
 
 ## Done
 

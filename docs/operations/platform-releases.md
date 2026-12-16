@@ -77,6 +77,50 @@ The contract stub's version is not the contract version. `spec/VERSION` (`1.0`, 
 
 ## Major windows
 
+The [2026-12-16 CEO decision](../features/complete/major-windows/STATUS.md#build-and-merge-exception)
+relayed by Chief and the Factory Orchestrator approves building only these 28 changes
+across eight units. **All breaking implementation
+merges remain held pending the CEO's global freeze decision**, including pre-1.0 minor breaks.
+
+- `afd-npm` ([#4446](https://github.com/lushly-dev/afd/issues/4446)) — [#4265](https://github.com/lushly-dev/afd/issues/4265), [#5008](https://github.com/lushly-dev/afd/issues/5008), [#5011](https://github.com/lushly-dev/afd/issues/5011), [#5012](https://github.com/lushly-dev/afd/issues/5012),
+  [#5013](https://github.com/lushly-dev/afd/issues/5013), [#5014](https://github.com/lushly-dev/afd/issues/5014), [#5015](https://github.com/lushly-dev/afd/issues/5015) and [#5337](https://github.com/lushly-dev/afd/issues/5337).
+- Violet Elements ([#5130](https://github.com/lushly-dev/afd/issues/5130)) — [#4977](https://github.com/lushly-dev/afd/issues/4977), [#4979](https://github.com/lushly-dev/afd/issues/4979), [#4980](https://github.com/lushly-dev/afd/issues/4980),
+  [#5312](https://github.com/lushly-dev/afd/issues/5312), [#5315](https://github.com/lushly-dev/afd/issues/5315) and [#2450](https://github.com/lushly-dev/afd/issues/2450).
+- `specimen-afd` ([#5310](https://github.com/lushly-dev/afd/issues/5310)) — [#5218](https://github.com/lushly-dev/afd/issues/5218) only.
+- `violet-npm` ([#5316](https://github.com/lushly-dev/afd/issues/5316)) — [#5324](https://github.com/lushly-dev/afd/issues/5324) and [#5325](https://github.com/lushly-dev/afd/issues/5325).
+- `fast-element` ([#5317](https://github.com/lushly-dev/afd/issues/5317)) — [#5326](https://github.com/lushly-dev/afd/issues/5326).
+- Python (`afd-python-changes`, [#5318](https://github.com/lushly-dev/afd/issues/5318)) — [#5327](https://github.com/lushly-dev/afd/issues/5327), [#5328](https://github.com/lushly-dev/afd/issues/5328) and [#5329](https://github.com/lushly-dev/afd/issues/5329).
+- Rust (`afd-rust-changes`, [#5319](https://github.com/lushly-dev/afd/issues/5319)) — [#5330](https://github.com/lushly-dev/afd/issues/5330), [#5331](https://github.com/lushly-dev/afd/issues/5331), [#5332](https://github.com/lushly-dev/afd/issues/5332),
+  [#5333](https://github.com/lushly-dev/afd/issues/5333), [#5334](https://github.com/lushly-dev/afd/issues/5334) and [#5335](https://github.com/lushly-dev/afd/issues/5335).
+- C++ (`afd-cpp-changes`, [#5320](https://github.com/lushly-dev/afd/issues/5320)) — [#5336](https://github.com/lushly-dev/afd/issues/5336).
+
+All windows remain closed with no gap waiver. Dispatch still holds breaking issues and
+`pnpm check:tracks` rejects closed-window `major` fragments. For Python, Rust and C++ below
+1.0, use `minor` track fragments with **Breaking changes** entries. No 1.0 window is needed.
+Check the shipped version and apply npm preview rules separately.
+
+Do not enqueue, enable auto-merge or merge any breaking implementation PR until the CEO's
+decision permits it, [#5308](https://github.com/lushly-dev/afd/issues/5308) enforces exact issue, unit and fragment checks, and the following
+release and consumer checks pass. Reject mixed or ambiguous plans and keep normal protections.
+
+- Verify one normal `afd-npm` 3.x release and one non-major Violet Elements preview published
+  after [#5224](https://github.com/lushly-dev/afd/issues/5224) and [#5311](https://github.com/lushly-dev/afd/issues/5311) land. Both must exclude the breaks. Verify updated consumer pins
+  for that preview.
+- Before removal, confirm the published preview shipped the restored swatch sizes ([#5312](https://github.com/lushly-dev/afd/issues/5312)),
+  density and legacy sizes on all five controls ([#5315](https://github.com/lushly-dev/afd/issues/5315)) and the unprefixed CSS aliases ([#2450](https://github.com/lushly-dev/afd/issues/2450)).
+- Require [migration evidence](../features/complete/major-windows/STATUS.md#migration-evidence-for-each-issue)
+  per issue and one guide per unit. For [#5326](https://github.com/lushly-dev/afd/issues/5326) require FAST provenance and proof of a clean
+  Microsoft upstream sync or stop. Before either [#5337](https://github.com/lushly-dev/afd/issues/5337) or [#5329](https://github.com/lushly-dev/afd/issues/5329) merges, verify every internal
+  legacy MCP caller has migrated to Streamable HTTP. Keep stdio and Streamable HTTP event streams. Rust has
+  no legacy SSE server to remove.
+
+The owner hold and version checks operate independently. A held major fragment or invalid
+window entry blocks new version preparation across units, including both npm routes and
+non-npm tracks. That check alone does not stop existing intents, tags, retries or publication.
+Keep their separate protections in force. This decision authorizes no version changes,
+version or release PRs, tags, release workflows or publishing, including automated and
+prerelease paths. Each major needs separate owner approval.
+
 A major release is one decision, made by the owner, and never a side effect of a pull request. `pnpm check:tracks` refuses a `major` fragment unless its release unit's window is open in `scripts/release/major-windows.json` (`scripts/release/major-windows.mjs` holds the rules), and both version steps apply the same rule before they write anything, so a fragment that reached `main` round the check is still not versioned. A version step reads the rule whole, as the check does: one held fragment or one window entry it cannot read holds every unit and route until it is fixed, which is the state that already fails the check on `main`. A unit the file does not open is closed, and so is every unit when the file is missing or cannot be read.
 
 ```json
@@ -104,7 +148,7 @@ A major release is one decision, made by the owner, and never a side effect of a
 - **Tracks.** Python `afd`, Botcore, the Rust crate and afd-cpp keep their window and `lastMajor` on the stub's unit (`afd-python-changes`, `botcore-changes`, `afd-rust-changes`, `afd-cpp-changes`). Below 1.0 a break is a `minor`, and `major` is refused unless the owner opened a window for 1 there, which is how a track reaches 1.0.0. From 1.0, a fragment with a `### Breaking changes` entry must be `major`, so the hold sees it.
 - **A version past the last major.** A unit whose version has reached a major above its `lastMajor` fails the check unless its window is open for that major, so a version written by hand cannot stand in for a held fragment. A unit with no `lastMajor`, whether the file names it or not, is measured the same way against its baseline: the highest major among its distributions' `initialVersion` in `scripts/release/inventory.json` (fast-element's 3, Specimen's 2, a 0.x unit's 0, so 1.0 by hand fails too). The baseline has no date, so it never shortens a gap. Because it decides the check, the inventory is a factory gate path.
 - **Closing.** The version step (`pnpm version-packages`, and `pnpm version-track` for a track) replaces a spent `open` with `lastMajor`, the version and the UTC day the step ran, in the release commit. That day is the clock's whatever `--date` a track's changelog section carries, because the next gap is measured from it. The check fails a spent window left behind.
-- **With the window closed,** a breaking change ships as its compatible half: the new behaviour beside the old, the old marked deprecated, in a `minor`. A changed default ships as an opt-in, such as an option or an environment variable (#1751's `AFD_FORMAT`), with the old default kept. The removal, or the flip of the default, is filed as its own issue, labelled `breaking` under the unit's next-major epic, and lands when the window opens, together with the rest of that epic. The epic names the unit and the major it waits for, so no label per major (`version:<n>`) is kept beside it, and `dispatch`'s hold replaces `status:deferred`, which would hide the issue even once the window is open.
+- **By default, with the window closed,** a breaking change ships as its compatible half: the new behaviour beside the old, the old marked deprecated, in a `minor`. A changed default ships as an opt-in, such as an option or an environment variable (#1751's `AFD_FORMAT`), with the old default kept. The removal, or the flip of the default, is filed as its own issue, labelled `breaking` under the unit's next-major epic, and lands when the window opens, together with the rest of that epic. The epic names the unit and the major it waits for, so no label per major (`version:<n>`) is kept beside it, and `dispatch`'s hold replaces `status:deferred`, which would hide the issue even once the window is open.
 
 Opening a window is an edit to that file by the owner or on the owner's word in the current turn, as publishing is. The file, its rules and the script that runs them in the check (`scripts/release-track.mjs`) are in the factory's `gate_paths`, so a cell's repair can neither open a window nor unhook the rule. [Plan and status](../features/complete/major-windows/STATUS.md).
 
