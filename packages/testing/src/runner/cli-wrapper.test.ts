@@ -35,6 +35,25 @@ describe('CliWrapper CLI contract', () => {
 
 	it('reports malformed JSON output', async () => {
 		const result = await wrapper.execute('malformed', {});
-		expect(result).toMatchObject({ success: false, error: { type: 'parse_error' } });
+		expect(result).toMatchObject({
+			success: false,
+			error: { type: 'parse_error', message: 'not json\n' },
+		});
+	});
+
+	it('reads a multiline result between CLI messages, including braces in strings', async () => {
+		const result = await wrapper.execute('with-messages', {});
+		expect(result).toMatchObject({
+			success: true,
+			result: { success: true, data: { title: 'Use {name}' } },
+		});
+	});
+
+	it('rejects multiple results instead of picking one', async () => {
+		const result = await wrapper.execute('multiple-results', {});
+		expect(result).toMatchObject({
+			success: false,
+			error: { type: 'parse_error', message: expect.stringContaining('Failed to parse JSON') },
+		});
 	});
 });

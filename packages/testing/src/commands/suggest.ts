@@ -606,12 +606,13 @@ function mapFileToCommands(file: string): string[] {
 		commands.push(`${categoryMatch[1]}-*`);
 	}
 
-	// Pattern: commands in handler files
-	if (normalizedPath.includes('handler')) {
-		const handlerMatch = normalizedPath.match(/(\w+)-handler\.ts$/);
-		if (handlerMatch) {
-			commands.push(`${handlerMatch[1]}-*`);
-		}
+	// Only the final word before -handler.ts names the category.
+	const suffix = '-handler.ts';
+	if (normalizedPath.endsWith(suffix)) {
+		const end = normalizedPath.length - suffix.length;
+		let start = end;
+		while (start > 0 && /\w/.test(normalizedPath.charAt(start - 1))) start--;
+		if (start < end) commands.push(`${normalizedPath.slice(start, end)}-*`);
 	}
 
 	return commands;

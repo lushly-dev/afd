@@ -240,7 +240,14 @@ describe('scenario-suggest heuristics', () => {
 
 		const changed = await scenarioSuggest({
 			context: 'changed-files',
-			files: ['src/commands/todo/create-batch.ts', 'src/commands/todo.ts', 'src/todo-handler.ts'],
+			files: [
+				'src/commands/todo/create-batch.ts',
+				'src/commands/todo.ts',
+				'src/todo-handler.ts',
+				'src\\sales-order_2-handler.ts',
+				'src/-handler.ts',
+				'src/invoice-handler.ts.bak',
+			],
 			directory: dir,
 		});
 		const failed = await scenarioSuggest({ context: 'failed', directory: dir });
@@ -255,6 +262,7 @@ describe('scenario-suggest heuristics', () => {
 			'todo-create-batch',
 			'todo-*',
 			'todo-*',
+			'order_2-*',
 		]);
 		expect(failed.data?.suggestions.some((s) => s.commands?.includes('todo-update'))).toBe(true);
 		const skeletonCommands = natural.data?.suggestions.flatMap(

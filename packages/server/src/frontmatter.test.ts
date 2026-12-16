@@ -186,6 +186,8 @@ describe('parseFrontmatter', () => {
 		expect(() => parseFrontmatter('name: a\n')).toThrow('begin');
 		expect(() => parseFrontmatter('# title\n---\nname: a\n---\n')).toThrow('begin');
 		expect(() => parseFrontmatter('---\nname: a\n')).toThrow('closing');
+		expect(() => parseFrontmatter('---\nname: a\n--- \r\n')).toThrow('closing');
+		expect(() => parseFrontmatter('---\nname: a\n ---\n')).toThrow('closing');
 		expect(parseFrontmatter('---\nname: a\n---').name).toBe('a');
 	});
 });

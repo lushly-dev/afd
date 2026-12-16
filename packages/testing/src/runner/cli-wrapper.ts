@@ -274,12 +274,10 @@ export class CliWrapper {
 		stderr: string,
 		exitCode: number
 	): { success: true; result: CommandResult<unknown> } | { success: false; error: StepError } {
-		// Try to extract JSON from stdout
-		const trimmed = stdout.trim();
-
-		// Look for JSON object in output (may have non-JSON prefix/suffix)
-		const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
-		if (!jsonMatch) {
+		// Ignore surrounding CLI messages, leaving JSON.parse to validate the entire object.
+		const start = stdout.indexOf('{');
+		const end = stdout.lastIndexOf('}');
+		if (start < 0 || end < start) {
 			return {
 				success: false,
 				error: createStepError(
@@ -290,7 +288,7 @@ export class CliWrapper {
 		}
 
 		try {
-			const parsed = JSON.parse(jsonMatch[0]) as unknown;
+			const parsed = JSON.parse(stdout.slice(start, end + 1)) as unknown;
 
 			// Check if it's a CommandResult-like object
 			if (typeof parsed === 'object' && parsed !== null && 'success' in parsed) {
