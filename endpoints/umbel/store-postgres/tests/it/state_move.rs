@@ -55,8 +55,8 @@ fn keyring_move_reservations_schema_v3_grants_and_state_machine_enforced() {
     let kr_cluster = PgCluster::start().expect("start keyring cluster");
     let (ctx, kr_admin, kr_pool) = setup_move_env(&content, &kr_cluster);
 
-    // 1. Verify KEYRING_SCHEMA_VERSION == 3 and idempotent v2 -> v3 upgrade.
-    assert_eq!(KEYRING_SCHEMA_VERSION, 3);
+    // 1. Verify KEYRING_SCHEMA_VERSION == 4 and idempotent v2 -> v4 upgrade.
+    assert_eq!(KEYRING_SCHEMA_VERSION, 4);
     kr_cluster
         .run_sql_socket(
             kr_cluster.admin(),
@@ -67,8 +67,8 @@ fn keyring_move_reservations_schema_v3_grants_and_state_machine_enforced() {
         )
         .expect("downgrade keyring to v2 fixture");
     let upgraded =
-        migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("upgrade v2 -> v3");
-    assert_eq!(upgraded.version, 3);
+        migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("upgrade v2 -> v4");
+    assert_eq!(upgraded.version, 4);
     assert_eq!(upgraded.status, MigrationStatus::Upgraded { from: 2 });
 
     // 2. Class B: runtime role has ZERO direct table privileges on `umbel_keyring.move_reservations`.

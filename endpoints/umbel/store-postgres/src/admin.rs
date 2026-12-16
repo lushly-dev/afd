@@ -184,6 +184,9 @@ impl PgSpaceAdmin {
             self.ctx.schema.as_str(),
         );
         for entry in backend.list_epochs(bid, s)? {
+            if entry.state == crate::keyring::EpochState::Current {
+                backend.mark_epoch_retired(bid, s, entry.epoch)?;
+            }
             match self.ctx.keyring.destroy_epoch_key(bid, s, entry.epoch) {
                 Ok(_) | Err(StoreError::EpochMissing { .. }) => {}
                 Err(err) => return Err(err),

@@ -191,9 +191,8 @@ fn deployment_registry_guards_config_digest_version_skew_and_v1_to_v2_upgrade() 
     let report = migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("upgrade v1 -> v2");
     assert_eq!(report.version, KEYRING_SCHEMA_VERSION);
 
-    // Verify effective runtime privileges on upgraded `umbel_keyring.state_binding`: SELECT,
-    // INSERT, UPDATE on `(fence_seq, fence_nonce, bound_at)` ONLY; NO UPDATE on immutable
-    // primary-identity columns and NO DELETE.
+    // Verify effective runtime privileges on upgraded `umbel_keyring.state_binding`: SELECT ONLY
+    // (schema v4, #4010); NO direct INSERT, UPDATE on any column, or DELETE.
     let rt_user = kr_cluster.runtime().user();
     let priv_out = kr_cluster
         .run_sql_socket(
@@ -212,8 +211,8 @@ fn deployment_registry_guards_config_digest_version_skew_and_v1_to_v2_upgrade() 
         .expect("inspect state_binding grants");
     assert_eq!(
         priv_out.trim(),
-        "t|t|f|t|f|f",
-        "runtime grants on umbel_keyring.state_binding must exclude DELETE and identity UPDATE"
+        "t|f|f|f|f|f",
+        "runtime grants on umbel_keyring.state_binding must be SELECT only (v4, #4010)"
     );
 
     // Re-bind `state_binding` cleanly via admin failover helper after v1->v2 upgrade.

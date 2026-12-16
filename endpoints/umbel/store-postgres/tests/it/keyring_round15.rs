@@ -60,7 +60,7 @@ fn start_clusters(
 
 #[test]
 fn round15_454_period_finalization_lost_commit_reconciles_and_propagates_commit_unknown() {
-    let (content, content_pool, content_admin, _kr, kr_pool, clock, pg_kr) =
+    let (content, content_pool, content_admin, kr_cluster, _kr_pool, clock, pg_kr) =
         start_clusters(1_760_000_000_000);
     let keyring = Arc::new(Keyring::new(pg_kr.clone() as Arc<dyn KeyringBackend>));
     let schema = test_schema("r15-454-period-fin");
@@ -114,32 +114,22 @@ fn round15_454_period_finalization_lost_commit_reconciles_and_propagates_commit_
         .period_id;
     clock.advance_ms(31 * 86_400_000);
     // Simulate a worker crash right after epoch 2 delete committed and marked period `'destroying'`.
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            let p_i64 = i64::try_from(ep2_period).unwrap();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await.unwrap();
-                tx.execute(
-                    "DELETE FROM umbel_keyring.epoch_keys WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 2",
-                    &[&s],
-                )
-                .await
-                .unwrap();
-                tx.execute(
-                    "UPDATE umbel_keyring.period_keys SET state = 'destroying' WHERE backend_id = 'main' AND period_id = $1",
-                    &[&p_i64],
-                )
-                .await
-                .unwrap();
-                tx.commit().await.unwrap();
-                Ok(())
-            }
-        })
-        .expect("mark period destroying");
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 DELETE FROM umbel_keyring.epoch_keys \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 2; \
+                 UPDATE umbel_keyring.period_keys SET state = 'destroying' \
+                  WHERE backend_id = 'main' AND period_id = {ep2_period}; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
+        .expect("admin seeds crashed destroying period");
     pg_kr.inject_next_period_finalize_commit_fault(CommitFault::LostAckUnknown);
     let resume_err = admin
         .try_run_maintenance_cycle_with_allocation(30, 16, Duration::ZERO, None, false)

@@ -602,22 +602,21 @@ pub(crate) fn claim_state_binding_pg(
             });
         }
         let now = now_ms();
-        tx.execute(
-            "INSERT INTO umbel_keyring.state_binding \
-             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, \
-              fence_seq, fence_nonce, bound_at) \
-             VALUES (1, $1, $2, $3, $4, 1, $5, $6)",
-            &[
-                &primary_owned.system_identifier,
-                &primary_owned.database,
-                &primary_owned.endpoint,
-                &primary_owned.timeline_id,
-                &nonce_owned,
-                &now,
-            ],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
+        let _claimed: bool = tx
+            .query_one(
+                "SELECT umbel_keyring.state_binding_claim($1, $2, $3, $4, $5, $6)",
+                &[
+                    &primary_owned.system_identifier,
+                    &primary_owned.database,
+                    &primary_owned.endpoint,
+                    &primary_owned.timeline_id,
+                    &nonce_owned,
+                    &now,
+                ],
+            )
+            .await
+            .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+            .get(0);
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(())
     })
@@ -747,16 +746,40 @@ pub(crate) fn advance_state_authority_fence_pg_bounded(
                 )),
             });
         }
+        let cur_seq_i64 = i64::try_from(cur_seq)
+            .map_err(|_| StoreError::Corrupt("state authority cur_seq exceeds i64".to_owned()))?;
         if bound.fence_seq == cur_seq && !cur_owned.is_empty() && bound.fence_nonce == cur_owned {
             let now = now_ms();
-            tx.execute(
-                "UPDATE umbel_keyring.state_binding \
-                 SET fence_seq = $1, fence_nonce = $2, bound_at = $3 \
-                 WHERE id OPERATOR(pg_catalog.=) 1",
-                &[&next_seq_i64, &pend_owned, &now],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
+            let advanced_seq: i64 = tx
+                .query_one(
+                    "SELECT umbel_keyring.state_binding_advance_fence($1, $2, $3, $4, $5, $6, $7, $8)",
+                    &[
+                        &primary_owned.system_identifier,
+                        &primary_owned.database,
+                        &primary_owned.endpoint,
+                        &primary_owned.timeline_id,
+                        &cur_seq_i64,
+                        &cur_owned,
+                        &pend_owned,
+                        &now,
+                    ],
+                )
+                .await
+                .map_err(|e| {
+                    let mapped = super::pg_migrate_fns::map_keyring_fn_pg_error(&e);
+                    if let StoreError::Conflict {
+                        current: Some(ref msg),
+                    } = mapped
+                        && let Some(rest) = msg.strip_prefix("fence_mismatch:")
+                        && let Some((b_str, c_str)) = rest.split_once(':')
+                        && let (Ok(b), Ok(c)) = (b_str.parse::<u64>(), c_str.parse::<u64>())
+                    {
+                        return format_fence_mismatch_error(b, c, false);
+                    }
+                    mapped
+                })?
+                .get(0);
+            debug_assert_eq!(advanced_seq, next_seq_i64);
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             return Ok(StateAuthorityProof::new(
                 primary_owned,
@@ -1263,21 +1286,11 @@ pub(crate) fn set_epoch_state_pg(
     let epoch_i64 = i64::try_from(epoch).map_err(|_| StoreError::EpochMissing { epoch })?;
     let auth_owned = authority.cloned();
     let sql = if new_state == "current" {
-        "UPDATE umbel_keyring.epoch_keys \
-         SET state = 'current', switched_at = COALESCE(switched_at, $1) \
-         WHERE backend_id OPERATOR(pg_catalog.=) $2 \
-           AND schema_name OPERATOR(pg_catalog.=) $3 \
-           AND epoch OPERATOR(pg_catalog.=) $4"
+        "SELECT umbel_keyring.epoch_mark_current($2, $3, $4, $1)"
     } else {
         // An entry already retired keeps its timestamp; one retired now gets `$1` even if it
         // carries a stale one from an earlier retirement (#3939).
-        "UPDATE umbel_keyring.epoch_keys \
-         SET retired_at = CASE WHEN state OPERATOR(pg_catalog.=) 'retired' \
-                               THEN COALESCE(retired_at, $1) ELSE $1 END, \
-             state = 'retired' \
-         WHERE backend_id OPERATOR(pg_catalog.=) $2 \
-           AND schema_name OPERATOR(pg_catalog.=) $3 \
-           AND epoch OPERATOR(pg_catalog.=) $4"
+        "SELECT umbel_keyring.epoch_mark_retired($2, $3, $4, $1)"
     };
     pool.runtime().block_on(async move {
         let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
@@ -1292,12 +1305,13 @@ pub(crate) fn set_epoch_state_pg(
             .map_err(|e| map_pg_error(&e))?;
             assert_state_binding_proof_tx(&tx, proof).await?;
         }
-        let updated = tx
-            .execute(sql, &[&at_ms, &backend_id, &schema_name, &epoch_i64])
+        let updated: bool = tx
+            .query_one(sql, &[&at_ms, &backend_id, &schema_name, &epoch_i64])
             .await
-            .map_err(|e| map_pg_error(&e))?;
+            .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+            .get(0);
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        if updated == 0 {
+        if !updated {
             return Err(StoreError::EpochMissing { epoch });
         }
         Ok(())

@@ -90,6 +90,24 @@ pub fn carry_memory_keys_between_schemas(
     let mut old_keys: EpochKeyMap = HashMap::new();
     old_keys.insert(old_epoch, (old_ek.clone(), old_lk));
 
+    // Retire and remove the target scratch schema's initial epochs before copying source's live
+    // epoch keys so `epoch_copy_batch` never needs overwrite privileges on existing rows (#4010).
+    for &ep in &tgt_head.live_epochs {
+        target_ctx.keyring().backend().mark_epoch_retired(
+            target_ctx.backend_id(),
+            target_ctx.schema().as_str(),
+            ep,
+        )?;
+        match target_ctx.keyring().destroy_epoch_key(
+            target_ctx.backend_id(),
+            target_ctx.schema().as_str(),
+            ep,
+        ) {
+            Ok(_) | Err(StoreError::EpochMissing { .. }) => {}
+            Err(err) => return Err(err),
+        }
+    }
+
     // Copy source's live epoch keys into target's schema via the shared keyring backend.
     source_ctx.keyring().copy_epoch_keys(
         source_ctx.backend_id(),

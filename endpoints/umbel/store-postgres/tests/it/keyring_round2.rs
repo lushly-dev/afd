@@ -54,36 +54,29 @@ fn round2_epoch_auth_live_challenge_alloc_intents_root_resume_and_lost_commit() 
         .ensure_epoch_key("main", schema.as_str(), 2, 11)
         .expect("alloc ep 2 in period 11");
 
-    let p10_handle: String = kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("pool conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                let h: String = tx
-                    .query_one(
-                        "SELECT key_handle FROM umbel_keyring.period_keys \
-                         WHERE backend_id = 'main' AND period_id = 10",
-                        &[],
-                    )
-                    .await
-                    .expect("select p10")
-                    .get(0);
-                // Runtime role rewrites epoch 1's period_id to 11 without rewrapping.
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET period_id = 11 \
-                     WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 1",
-                    &[&s],
-                )
-                .await
-                .expect("tamper period_id");
-                tx.commit().await.expect("commit tamper");
-                Ok(h)
-            }
-        })
-        .expect("tamper setup");
+    // Under schema v4 (#4010), direct runtime UPDATE on `epoch_keys` is denied; seed the
+    // swapped `period_id` as admin to prove AEAD defense-in-depth still holds.
+    let p10_handle = pg_kr
+        .period_key_handle("main", 10)
+        .expect("select p10")
+        .expect("p10 present")
+        .0
+        .as_str()
+        .to_owned();
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET period_id = 11 \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 1; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
+        .expect("admin seeds swapped period_id");
 
     let tamper_err = pg_kr
         .destroy_epoch_key("main", schema.as_str(), 1)
@@ -100,25 +93,19 @@ fn round2_epoch_auth_live_challenge_alloc_intents_root_resume_and_lost_commit() 
     );
 
     // Restore period_id = 10 and verify destruction succeeds and destroys period 10.
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("pool conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET period_id = 10 \
-                     WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 1",
-                    &[&s],
-                )
-                .await
-                .expect("restore period_id");
-                tx.commit().await.expect("commit restore");
-                Ok(())
-            }
-        })
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET period_id = 10 \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 1; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
         .expect("restore period_id");
     pg_kr
         .destroy_epoch_key("main", schema.as_str(), 1)
@@ -164,25 +151,17 @@ fn round2_epoch_auth_live_challenge_alloc_intents_root_resume_and_lost_commit() 
     // 3. Blocker #336: one-way period destruction — flipping DB state back to
     //    'active' on a destroyed HSM handle must fail closed on Exact allocation.
     // -------------------------------------------------------------------------
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.period_keys SET state = 'active' \
-                     WHERE backend_id = 'main' AND period_id = 10",
-                    &[],
-                )
-                .await
-                .expect("flip p10 active");
-                tx.commit().await.expect("commit flip");
-                Ok(())
-            }
-        })
-        .expect("flip p10");
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+             UPDATE umbel_keyring.period_keys SET state = 'active' \
+              WHERE backend_id = 'main' AND period_id = 10; \
+             COMMIT;",
+        )
+        .expect("admin seeds flipped p10 active");
     let revive_err = pg_kr
         .ensure_epoch_key("main", schema.as_str(), 99, 10)
         .expect_err("cannot bind new epoch to period whose HSM handle is Destroyed");
@@ -190,25 +169,17 @@ fn round2_epoch_auth_live_challenge_alloc_intents_root_resume_and_lost_commit() 
         matches!(revive_err, StoreError::Corrupt(_)),
         "expected Corrupt on destroyed HSM period handle, got {revive_err:?}"
     );
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.period_keys SET state = 'destroyed' \
-                     WHERE backend_id = 'main' AND period_id = 10",
-                    &[],
-                )
-                .await
-                .expect("restore p10 destroyed");
-                tx.commit().await.expect("commit restore p10");
-                Ok(())
-            }
-        })
-        .expect("restore p10");
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+             UPDATE umbel_keyring.period_keys SET state = 'destroyed' \
+              WHERE backend_id = 'main' AND period_id = 10; \
+             COMMIT;",
+        )
+        .expect("admin restores p10 destroyed");
 
     // -------------------------------------------------------------------------
     // 4. Blocker #337: crash recovery destroys durable `'root_alloc'` and
@@ -842,36 +813,27 @@ fn round3_regressions_destroyed_period_tamper_ambiguous_create_retired_at_crossc
     pg_kr
         .destroy_epoch_key("main", schema.as_str(), 50)
         .expect("destroy ep 50");
-    let p501_handle: String = kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                let h: String = tx
-                    .query_one(
-                        "SELECT key_handle FROM umbel_keyring.period_keys \
-                         WHERE backend_id = 'main' AND period_id = 501",
-                        &[],
-                    )
-                    .await
-                    .expect("select p501")
-                    .get(0);
-                // Runtime role points live epoch 51 to already-destroyed period 500.
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET period_id = 500 \
-                     WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 51",
-                    &[&s],
-                )
-                .await
-                .expect("repoint ep 51 to destroyed p500");
-                tx.commit().await.expect("commit");
-                Ok(h)
-            }
-        })
-        .expect("setup destroyed period tamper");
+    let p501_handle = pg_kr
+        .period_key_handle("main", 501)
+        .expect("select p501")
+        .expect("p501 present")
+        .0
+        .as_str()
+        .to_owned();
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET period_id = 500 \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 51; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
+        .expect("admin seeds repointed ep 51 to destroyed p500");
 
     let err = pg_kr
         .destroy_epoch_key("main", schema.as_str(), 51)
@@ -887,25 +849,19 @@ fn round3_regressions_destroyed_period_tamper_ambiguous_create_retired_at_crossc
         KeyState::Active
     );
     // Restore ep 51 -> period 501 and clean it up cleanly.
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET period_id = 501 \
-                     WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 51",
-                    &[&s],
-                )
-                .await
-                .expect("restore ep 51");
-                tx.commit().await.expect("commit");
-                Ok(())
-            }
-        })
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET period_id = 501 \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 51; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
         .expect("restore ep 51");
     pg_kr
         .destroy_epoch_key("main", schema.as_str(), 51)
@@ -986,28 +942,23 @@ fn round3_regressions_destroyed_period_tamper_ambiguous_create_retired_at_crossc
     let _ = key_admin
         .rekey_on_demand(true, 30, None)
         .expect("rotate to ep 2");
-    // Runtime role backdates ONLY `umbel_keyring.epoch_keys.retired_at` for epoch 1 to 60 days ago,
-    // while `umbel_meta.epochs.retired_at` is still within the 30-day recovery window.
+    // Backdate ONLY `umbel_keyring.epoch_keys.retired_at` for epoch 1 to 60 days ago (seeded as
+    // admin since v4 #4010 revokes direct runtime UPDATE on `epoch_keys`), while
+    // `umbel_meta.epochs.retired_at` is still within the 30-day recovery window.
     let backdated = clock.now_ms() - 60 * 86_400_000;
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET retired_at = $1 \
-                     WHERE backend_id = 'main' AND schema_name = $2 AND epoch = 1",
-                    &[&backdated, &s],
-                )
-                .await
-                .expect("backdate keyring retired_at");
-                tx.commit().await.expect("commit");
-                Ok(())
-            }
-        })
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET retired_at = {backdated} \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 1; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
         .expect("backdate setup");
 
     let maint = key_admin
@@ -1190,34 +1141,24 @@ fn round4_regressions_upgrade_retired_at_destroyed_epoch_skip_active_hsm_mismatc
     let _ = pg_kr
         .ensure_epoch_key("main", schema.as_str(), 90, 900)
         .expect("alloc ep 90 in p900");
-    let p900_handle: String = kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                let h: String = tx
-                    .query_one(
-                        "SELECT key_handle FROM umbel_keyring.period_keys \
-                         WHERE backend_id = 'main' AND period_id = 900",
-                        &[],
-                    )
-                    .await
-                    .expect("select p900")
-                    .get(0);
-                tx.execute(
-                    "UPDATE umbel_keyring.period_keys SET state = 'destroyed' \
-                     WHERE backend_id = 'main' AND period_id = 900",
-                    &[],
-                )
-                .await
-                .expect("tamper p900 destroyed");
-                tx.commit().await.expect("commit");
-                Ok(h)
-            }
-        })
-        .expect("tamper p900");
+    let p900_handle = pg_kr
+        .period_key_handle("main", 900)
+        .expect("select p900")
+        .expect("p900 present")
+        .0
+        .as_str()
+        .to_owned();
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+             UPDATE umbel_keyring.period_keys SET state = 'destroyed' \
+              WHERE backend_id = 'main' AND period_id = 900; \
+             COMMIT;",
+        )
+        .expect("admin seeds tampered p900 destroyed");
     let state_err = pg_kr
         .destroy_epoch_key("main", schema.as_str(), 90)
         .expect_err("must reject deleting epoch when period_keys.state=destroyed but HSM Active");
@@ -1231,25 +1172,17 @@ fn round4_regressions_upgrade_retired_at_destroyed_epoch_skip_active_hsm_mismatc
         KeyState::Active
     );
     // Restore active and destroy cleanly.
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.period_keys SET state = 'active' \
-                     WHERE backend_id = 'main' AND period_id = 900",
-                    &[],
-                )
-                .await
-                .expect("restore p900");
-                tx.commit().await.expect("commit");
-                Ok(())
-            }
-        })
-        .expect("restore p900");
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+             UPDATE umbel_keyring.period_keys SET state = 'active' \
+              WHERE backend_id = 'main' AND period_id = 900; \
+             COMMIT;",
+        )
+        .expect("admin restores p900 active");
     pg_kr
         .destroy_epoch_key("main", schema.as_str(), 90)
         .expect("destroy ep 90");
@@ -1294,25 +1227,19 @@ fn round4_regressions_upgrade_retired_at_destroyed_epoch_skip_active_hsm_mismatc
     let _ = key_admin
         .rekey_on_demand(true, 30, None)
         .expect("rotate to ep 2");
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET retired_at = retired_at + 15 \
-                     WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 1",
-                    &[&s],
-                )
-                .await
-                .expect("add 15ms legacy upgrade drift");
-                tx.commit().await.expect("commit");
-                Ok(())
-            }
-        })
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET retired_at = retired_at + 15 \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 1; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
         .expect("legacy drift");
     // Maintenance AND `list_retired_before` both accept legacy `+15ms` drift cleanly!
     let preview = key_admin

@@ -123,22 +123,24 @@ pub(crate) fn import_long_lived_pg(
             .wrap(&root_handle, &key_owned, &long_lived_aad(&name_owned, 1))
             .map_err(|e| e.to_store_error())?;
         let now = now_ms();
-        tx.execute(
-            "INSERT INTO umbel_keyring.long_lived_keys \
-             (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
-             VALUES ($1, 1, $2, $3, $4, $4)",
-            &[&name_owned, &root_handle.as_str(), &wrapped, &now],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-        tx.execute(
-            "UPDATE umbel_keyring.state \
-             SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
-             WHERE id OPERATOR(pg_catalog.=) 1",
-            &[&now],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
+        let names = vec![name_owned.as_str()];
+        let wrapped_keys = vec![wrapped.as_slice()];
+        let no_move: Option<&str> = None;
+        let _inserted: bool = tx
+            .query_one(
+                "SELECT umbel_keyring.long_lived_insert($1, $2, $3, $4, false, $5, $6)",
+                &[
+                    &names,
+                    &root_handle.as_str(),
+                    &wrapped_keys,
+                    &now,
+                    &no_move,
+                    &no_move,
+                ],
+            )
+            .await
+            .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+            .get(0);
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(())
     })
@@ -573,25 +575,35 @@ async fn check_no_extended_orphans_tx(tx: &Transaction<'_>, base: &str) -> Resul
     Ok(())
 }
 
-async fn insert_long_lived_row_tx(
+async fn insert_long_lived_batch_tx(
     tx: &Transaction<'_>,
-    ks: &Arc<dyn KeyService>,
     root_handle: &KeyHandle,
-    name: &str,
-    plain: &[u8; KEY_BYTES],
+    names: &[String],
+    wrapped_keys: &[Vec<u8>],
     now: i64,
+    move_ctx: Option<(&str, &str)>,
 ) -> Result<(), StoreError> {
-    let wrapped = ks
-        .wrap(root_handle, plain, &long_lived_aad(name, 1))
-        .map_err(|e| e.to_store_error())?;
-    tx.execute(
-        "INSERT INTO umbel_keyring.long_lived_keys \
-         (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
-         VALUES ($1, 1, $2, $3, $4, $4)",
-        &[&name, &root_handle.as_str(), &wrapped, &now],
-    )
-    .await
-    .map_err(|e| map_pg_error(&e))?;
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let wrapped_refs: Vec<&[u8]> = wrapped_keys.iter().map(Vec::as_slice).collect();
+    let (move_id, attempt_token) = match move_ctx {
+        Some((id, tok)) => (Some(id), Some(tok)),
+        None => (None, None),
+    };
+    let _inserted: bool = tx
+        .query_one(
+            "SELECT umbel_keyring.long_lived_insert($1, $2, $3, $4, false, $5, $6)",
+            &[
+                &name_refs,
+                &root_handle.as_str(),
+                &wrapped_refs,
+                &now,
+                &move_id,
+                &attempt_token,
+            ],
+        )
+        .await
+        .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+        .get(0);
     Ok(())
 }
 
@@ -724,29 +736,47 @@ pub(crate) fn import_extended_long_lived_pg(
             KeyHandle::parse(state_row.get::<_, String>(0)).map_err(|e| e.to_store_error())?;
         let now = now_ms();
 
+        let mut batch_names = Vec::new();
+        let mut batch_wrapped = Vec::new();
         if bytes_owned.len() > KEY_BYTES {
             for (idx, chunk) in bytes_owned[KEY_BYTES..].chunks(KEY_BYTES).enumerate() {
                 let mut block = Zeroizing::new([0u8; KEY_BYTES]);
                 block[..chunk.len()].copy_from_slice(chunk);
                 let part_name = format!("{base_owned}:p{}", idx + 1);
-                insert_long_lived_row_tx(&tx, &ks, &root_handle, &part_name, &block, now).await?;
+                let wrapped = ks
+                    .wrap(&root_handle, &block, &long_lived_aad(&part_name, 1))
+                    .map_err(|e| e.to_store_error())?;
+                batch_names.push(part_name);
+                batch_wrapped.push(wrapped);
             }
             let len_block = encode_extended_len_header(&bytes_owned);
             let len_name = format!("{base_owned}:len");
-            insert_long_lived_row_tx(&tx, &ks, &root_handle, &len_name, &len_block, now).await?;
+            let wrapped = ks
+                .wrap(&root_handle, &len_block, &long_lived_aad(&len_name, 1))
+                .map_err(|e| e.to_store_error())?;
+            batch_names.push(len_name);
+            batch_wrapped.push(wrapped);
         }
         let mut first = Zeroizing::new([0u8; KEY_BYTES]);
         first.copy_from_slice(&bytes_owned[..KEY_BYTES]);
-        insert_long_lived_row_tx(&tx, &ks, &root_handle, &base_owned, &first, now).await?;
+        let wrapped_first = ks
+            .wrap(&root_handle, &first, &long_lived_aad(&base_owned, 1))
+            .map_err(|e| e.to_store_error())?;
+        batch_names.push(base_owned.clone());
+        batch_wrapped.push(wrapped_first);
 
-        tx.execute(
-            "UPDATE umbel_keyring.state \
-             SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
-             WHERE id OPERATOR(pg_catalog.=) 1",
-            &[&now],
+        let move_ctx = req_move
+            .as_ref()
+            .map(|(id, tok, _)| (id.as_str(), tok.as_str()));
+        insert_long_lived_batch_tx(
+            &tx,
+            &root_handle,
+            &batch_names,
+            &batch_wrapped,
+            now,
+            move_ctx,
         )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
+        .await?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(())
     })
@@ -814,15 +844,10 @@ pub(crate) fn get_or_create_extended_long_lived_pg(
         let mut fresh = Zeroizing::new([0u8; KEY_BYTES]);
         fill_random(&mut *fresh)?;
         let now = now_ms();
-        insert_long_lived_row_tx(&tx, &ks, &root_handle, &base_owned, &fresh, now).await?;
-        tx.execute(
-            "UPDATE umbel_keyring.state \
-             SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
-             WHERE id OPERATOR(pg_catalog.=) 1",
-            &[&now],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
+        let wrapped = ks
+            .wrap(&root_handle, &fresh, &long_lived_aad(&base_owned, 1))
+            .map_err(|e| e.to_store_error())?;
+        insert_long_lived_batch_tx(&tx, &root_handle, &[base_owned], &[wrapped], now, None).await?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(Zeroizing::new(fresh.to_vec()))
     })

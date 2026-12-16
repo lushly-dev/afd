@@ -302,7 +302,7 @@ pub fn verify_pg_keyring_pool(
                     "keyring copy schema_version table is empty".to_owned(),
                 ));
             }
-            VersionState::Version(v) if v != 2 && v != KEYRING_SCHEMA_VERSION => {
+            VersionState::Version(v) if !(2..=KEYRING_SCHEMA_VERSION).contains(&v) => {
                 return Err(StoreError::SchemaMismatch {
                     found: v,
                     supported: KEYRING_SCHEMA_VERSION,
@@ -606,7 +606,7 @@ pub fn verify_pg_keyring_dump(
     let schema_version = parsed.schema_version.ok_or_else(|| {
         StoreError::Corrupt("keyring dump is missing umbel_keyring.schema_version row".to_owned())
     })?;
-    if schema_version != 2 && schema_version != KEYRING_SCHEMA_VERSION {
+    if !(2..=KEYRING_SCHEMA_VERSION).contains(&schema_version) {
         return Err(StoreError::SchemaMismatch {
             found: schema_version,
             supported: KEYRING_SCHEMA_VERSION,

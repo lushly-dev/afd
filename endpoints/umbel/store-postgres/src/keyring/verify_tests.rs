@@ -921,6 +921,26 @@ fn move_reservations_dump_v3_and_v2_backward_compat_enforced() {
     let err_stale_open = verify_pg_keyring_dump(&v3_open_path, &ks, &naming, &expected, &ctx)
         .expect_err("stale v3 open:mv1:1 dump must fail against live sealed:mv1:2");
     assert!(matches!(err_stale_open, StoreError::Corrupt(_)));
+
+    // 4. Legacy v3 dump verifies cleanly alongside v4 (`KEYRING_SCHEMA_VERSION == 4`).
+    let legacy_v3_path = dir.path().join("legacy-v3.sql");
+    fs::write(
+        &legacy_v3_path,
+        format!(
+            "{ddl}INSERT INTO umbel_keyring.schema_version VALUES (1, 3, 100);\n\
+             {v2_rows}INSERT INTO umbel_keyring.move_reservations VALUES (1, 'open:mv1:tok1', 100, 1);\n",
+            ddl = schema_v2_ddl_with_rls(),
+        ),
+    )
+    .expect("write legacy v3 dump");
+    ctx.live_move_reservation = Some("open:mv1:1".to_owned());
+    let rep_legacy_v3 = verify_pg_keyring_dump(&legacy_v3_path, &ks, &naming, &expected, &ctx)
+        .expect("legacy v3 dump must verify cleanly under schema v4");
+    assert_eq!(rep_legacy_v3.schema_version, 3);
+    assert_eq!(
+        rep_legacy_v3.verified_move_reservation.as_deref(),
+        Some("open:mv1:1")
+    );
 }
 
 #[test]

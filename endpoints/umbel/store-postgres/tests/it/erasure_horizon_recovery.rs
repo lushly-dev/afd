@@ -442,7 +442,27 @@ fn deferred_commit_abort_reconciles_cleanly_and_pg_verify_checks_periods_roots_a
     );
 
     // (b) Live `current` epoch 1 marked `retired` in backup copy.
-    let retired_cur_sql = base_sql.replacen("'current'", "'retired'", 1);
+    // Mutate only the `INSERT INTO umbel_keyring.epoch_keys` row (avoiding `'current'` inside
+    // `CREATE FUNCTION umbel_keyring.epoch_mark_current` DDL).
+    let mut replaced_epoch_row = false;
+    let retired_cur_sql: String = base_sql
+        .split_inclusive('\n')
+        .map(|line| {
+            if !replaced_epoch_row
+                && line.starts_with("INSERT INTO umbel_keyring.epoch_keys ")
+                && line.contains("'current'")
+            {
+                replaced_epoch_row = true;
+                line.replacen("'current'", "'retired'", 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert!(
+        replaced_epoch_row,
+        "expected INSERT INTO umbel_keyring.epoch_keys with 'current'"
+    );
     assert_ne!(retired_cur_sql, base_sql);
     let retired_cur_path = tmp.path().join("retired-current.sql");
     fs::write(&retired_cur_path, &retired_cur_sql).unwrap();

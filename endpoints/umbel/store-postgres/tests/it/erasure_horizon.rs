@@ -738,7 +738,9 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     );
     let keyring_grants = format!(
         "GRANT USAGE ON SCHEMA umbel_keyring TO \"{u}\"; \
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA umbel_keyring TO \"{u}\";",
+         GRANT SELECT ON ALL TABLES IN SCHEMA umbel_keyring TO \"{u}\"; \
+         REVOKE ALL ON TABLE umbel_keyring.move_reservations FROM \"{u}\"; \
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA umbel_keyring TO \"{u}\";",
         u = restored_keyring_cluster.runtime().user(),
     );
     restore_pg_dump(
