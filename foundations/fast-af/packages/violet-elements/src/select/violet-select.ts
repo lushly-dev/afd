@@ -613,6 +613,10 @@ export class VioletSelect extends FASTElement {
       return true;
     }
 
+    if (this.open) {
+      return this.handleListboxKeydown(event);
+    }
+
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -664,13 +668,13 @@ export class VioletSelect extends FASTElement {
       }
       case "Enter":
       case " ": {
+        event.preventDefault();
         const active =
           this.#activeOption && !isOptionDisabled(this.#activeOption) ? this.#activeOption : null;
         if (!active) {
-          return true;
+          return false;
         }
 
-        event.preventDefault();
         this.#selectOption(active);
         return false;
       }
