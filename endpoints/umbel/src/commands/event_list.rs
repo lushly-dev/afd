@@ -18,7 +18,7 @@ use crate::events::{
     retired_cursor,
 };
 use crate::positions::{Kind, Presenter};
-use crate::workspace::{SpaceId, Workspace};
+use crate::workspace::{SpaceId, Workspace, codes};
 use afd::{CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult};
 use afd::{failure, success};
 use async_trait::async_trait;
@@ -62,21 +62,28 @@ fn limit_arg(input: &Value) -> Result<usize, CommandError> {
     Ok(usize::try_from(limit).unwrap_or(usize::MAX))
 }
 
-fn stored_cursor_problem(error: EventsError, seals: bool) -> CommandError {
-    match error {
-        // A stored cursor of a retired or newer version is the operator's, not the caller's to
-        // replace; a caller whose positions are sealed is told no path or position (D125).
-        error if error.is_the_operators() => error.to_caller_error(seals),
-        EventsError::Damaged(_) if seals => sealed_stored_cursor_damaged(),
-        EventsError::Damaged(message) => invalid_cursor(message).with_suggestion(STORE_ANOTHER),
-        other => other.to_caller_error(seals),
+/// Only a local cursor can be replaced by acknowledging another position. Shared storage
+/// refuses to overwrite damaged state. A sealed caller sees no path or position (D125).
+pub(crate) fn stored_cursor_problem(
+    error: EventsError,
+    seals: bool,
+    workspace: &Workspace,
+) -> CommandError {
+    let EventsError::Damaged(message) = error else {
+        return error.to_caller_error(seals);
+    };
+    let message = if seals {
+        "The cursor stored for you is damaged".to_owned()
+    } else {
+        message
+    };
+    if workspace.is_shared_deployment() {
+        CommandError::new(codes::WORKSPACE_UNHEALTHY, message)
+            .with_suggestion("Ask the workspace operator to repair the stored cursor.")
+            .with_retryable(false)
+    } else {
+        invalid_cursor(message).with_suggestion(STORE_ANOTHER)
     }
-}
-
-/// What a caller whose positions are sealed is told of its damaged stored cursor: no path, cursor
-/// or space (D125).
-pub(crate) fn sealed_stored_cursor_damaged() -> CommandError {
-    invalid_cursor("The cursor stored for you is damaged".to_owned()).with_suggestion(STORE_ANOTHER)
 }
 
 const STORE_ANOTHER: &str =
@@ -278,7 +285,7 @@ fn list(
                 &consumer,
                 &legacy_of(workspace, actor, id, effective.as_deref()),
             )
-            .map_err(|error| stored_cursor_problem(error, presenter.seals()))?,
+            .map_err(|error| stored_cursor_problem(error, presenter.seals(), workspace))?,
             None => None,
         };
         if presenter.seals() {

@@ -5,15 +5,13 @@
 //! file stores the position, as every cursor file does. A version 0 string from such a caller is
 //! refused as a malformed one is.
 
-use super::event_list::{
-    legacy_of, person_of, sealed_cursor_refused, sealed_stored_cursor_damaged,
-};
+use super::event_list::{legacy_of, person_of, sealed_cursor_refused, stored_cursor_problem};
 use super::{
     Builtin, blocking, caller, consumer_arg, consumer_property, expose_everywhere_but_the_palette,
     returns_object,
 };
 use crate::access::{Caller, reader_filter};
-use crate::events::{Cursor, EventsError, Projector, read_cursor_as, write_cursor};
+use crate::events::{Cursor, Projector, read_cursor_as, write_cursor};
 use crate::positions::{Kind, Presenter};
 use crate::workspace::Workspace;
 use afd::{CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult};
@@ -94,10 +92,7 @@ impl CommandHandler for Handler {
                     // Local file cursor: a damaged previous file is replaced so it does not block ack.
                     Cursor::zero(space.clone())
                 }
-                Err(EventsError::Damaged(_)) if seals => {
-                    return Err(sealed_stored_cursor_damaged());
-                }
-                Err(error) => return Err(error.to_caller_error(seals)),
+                Err(error) => return Err(stored_cursor_problem(error, seals, &workspace)),
             };
             let updated_at =
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
