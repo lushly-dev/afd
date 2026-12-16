@@ -30,7 +30,8 @@ use umbel_store::memory::{
 use umbel_store::state::{
     CursorActor, CursorRecord, CursorStore, EventLog, JournalAppend, LimitStore, NewDecision,
     NewLogin, NonceStore, PersonActorRef, PersonChainEntry, PersonDecisionFor, PersonStore,
-    TaskLease, TaskLimits, TaskRecord, TaskStatus, TaskStore, TaskUpdate, UsageStore,
+    TaskAnswer, TaskInput, TaskLease, TaskLimits, TaskQuestion, TaskRecord, TaskStatus, TaskStore,
+    TaskUpdate, UsageStore,
 };
 use umbel_store::{
     Actor, ActorKind, Assurance, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore,
@@ -154,6 +155,26 @@ const CANARIES: &[(&str, &str)] = &[
     ("state_task_owner", "cnry-sttown-ddeeff0011223344-norma"),
     ("state_task_result", "CNRY-STTRES-eeff001122334455-octans"),
     ("state_task_unstarted", "CNRY-STTUNS-0011223344556677-pyxis"),
+    (
+        "state_task_input_snapshot",
+        "CNRY-STTSNP-1122334455667799-pictor",
+    ),
+    (
+        "state_task_question_key",
+        "cnry-sttqkey-22334455667788aa-puppis",
+    ),
+    (
+        "state_task_question_body",
+        "CNRY-STTQBD-33445566778899bb-retic",
+    ),
+    (
+        "state_task_question_private",
+        "CNRY-STTQPR-445566778899aacc-sculptor",
+    ),
+    (
+        "state_task_answer_response",
+        "CNRY-STTANS-5566778899aabbdd-scutum",
+    ),
     (
         "state_usage_principal",
         "human:cnry-stusg-ff00112233445566-pavo",
@@ -907,6 +928,92 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
                 &|| 11_000,
             )
             .expect("complete state canary task");
+        // Task 1.1 input canaries: leave snapshot, question (key/body/privateState) and answer
+        // sealed in `sealed_body` at dump/PGDATA scan time.
+        state_stores
+            .tasks
+            .create(
+                &TaskRecord {
+                    id: "task-canary-input-00000000".to_owned(),
+                    owner_digest: canary("state_task_owner").to_owned(),
+                    owner: json!({ "effectivePrincipal": canary("state_task_owner") }),
+                    command: "sources-sync".to_owned(),
+                    space: "canary-space".to_owned(),
+                    readers: vec![canary("state_event_access").to_owned()],
+                    mutation: true,
+                    status: TaskStatus::Working,
+                    status_message: None,
+                    created_ms: 10_000,
+                    updated_ms: 10_000,
+                    ttl_ms: 3_600_000,
+                    expires_ms: 3_610_000,
+                    poll_interval_ms: 1_000,
+                    cancel_requested: false,
+                    lease: Some(TaskLease {
+                        process: "runner-canary".to_owned(),
+                        until_ms: 40_000,
+                    }),
+                    result: None,
+                    error: None,
+                    input: TaskInput {
+                        handler_started: Some(false),
+                        snapshot: Some(json!({ "secret": canary("state_task_input_snapshot") })),
+                        ..TaskInput::default()
+                    },
+                },
+                TaskLimits {
+                    max_per_owner: 10,
+                    max_total: 100,
+                },
+                &|| 10_000,
+            )
+            .expect("create state canary input task");
+        assert!(
+            state_stores
+                .tasks
+                .update(
+                    "task-canary-input-00000000",
+                    canary("state_task_owner"),
+                    &TaskUpdate::InputRequested {
+                        question: TaskQuestion {
+                            key: canary("state_task_question_key").to_owned(),
+                            expires_ms: 50_000,
+                            answered: false,
+                            body: json!({
+                                "request": { "message": canary("state_task_question_body") },
+                                "privateState": { "token": canary("state_task_question_private") },
+                            }),
+                        },
+                        status_message: Some(
+                            "Waiting for confirmation of 'sources-sync'".to_owned()
+                        ),
+                        names: Some("sources-sync".to_owned()),
+                        updated_ms: 10_100,
+                    },
+                    &|| 10_100,
+                )
+                .expect("ask state canary input task")
+        );
+        assert!(
+            state_stores
+                .tasks
+                .update(
+                    "task-canary-input-00000000",
+                    canary("state_task_owner"),
+                    &TaskUpdate::InputAnswered {
+                        answer: TaskAnswer {
+                            key: canary("state_task_question_key").to_owned(),
+                            at_ms: 10_200,
+                            response: json!({
+                                "action": "accept",
+                                "content": { "note": canary("state_task_answer_response") },
+                            }),
+                        },
+                    },
+                    &|| 10_200,
+                )
+                .expect("answer state canary input task")
+        );
 
         state_stores
             .usage

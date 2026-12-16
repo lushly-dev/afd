@@ -452,7 +452,8 @@ pub(crate) fn deployment_config_digest(
         plugin_artifact_digests(config, workspace_root, catalog, loaded_plugin_digests)?;
 
     let payload = json!({
-        "v": 10,
+        "v": 11,
+        "tasksProfile": "1.1",
         "config": config.canonical_peer_json(),
         "compiledLimits": {
             "compiledCalls": call_limits.compiled_calls,
@@ -1106,6 +1107,76 @@ key = "{key_path}"
         assert_eq!(
             d_ca_a, d_ca_a_preloaded,
             "preloaded client_ca DER bytes must be used without re-reading disk"
+        );
+    }
+
+    #[test]
+    fn deployment_config_digest_separates_tasks_1_1_peers_from_pre_4544_v10_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        write_self_signed_ca(&dir.path().join("ca.pem"), "ca-a.example.test");
+        let cfg = parse_oauth_config(dir.path(), "ca.pem", "client-alpha");
+        let defaults = crate::workspace::CallLimits::default();
+        let ids = BTreeMap::from([(
+            "pg".to_owned(),
+            VerifiedBackendIdentity {
+                system_identifier: "sys-1".to_owned(),
+                database: "db1".to_owned(),
+            },
+        )]);
+        let kr = VerifiedBackendIdentity {
+            system_identifier: "kr-1".to_owned(),
+            database: "krdb".to_owned(),
+        };
+        let current = deployment_config_digest(
+            &cfg,
+            dir.path(),
+            defaults,
+            &ids,
+            Some(&kr),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("current v11 digest");
+
+        // Pre-#4544 `tasks` 1.0 peers hashed payload `"v": 10` without `"tasksProfile"`.
+        let issuer_ca_roots =
+            serde_json::to_value(issuer_ca_root_digests(&cfg, dir.path(), None).unwrap()).unwrap();
+        let mut expected_v11_payload = json!({
+            "v": 10,
+            "config": cfg.canonical_peer_json(),
+            "compiledLimits": {
+                "compiledCalls": defaults.compiled_calls,
+                "compiledTimeoutMs": defaults.compiled_timeout_ms,
+            },
+            "backendIdentities": {
+                "pg": {
+                    "systemIdentifier": "sys-1",
+                    "database": "db1",
+                }
+            },
+            "keyringIdentity": {
+                "systemIdentifier": "kr-1",
+                "database": "krdb",
+            },
+            "gatewayKeysFingerprint": Value::Null,
+            "issuerCaRoots": issuer_ca_roots,
+            "httpTlsClientCaRoots": [],
+            "pluginArtifacts": [],
+        });
+        let legacy_v10 = sha256_prefixed(canonical_json(&expected_v11_payload).as_bytes());
+        expected_v11_payload["v"] = json!(11);
+        expected_v11_payload["tasksProfile"] = json!("1.1");
+        let expected_v11 = sha256_prefixed(canonical_json(&expected_v11_payload).as_bytes());
+        assert_eq!(
+            current, expected_v11,
+            "v11 payload must match legacy v10 payload plus only v=11 and tasksProfile=1.1"
+        );
+        assert_ne!(
+            current, legacy_v10,
+            "tasks 1.1 peers MUST compute a distinct deployment_config_digest from pre-#4544 v10 tasks 1.0 peers"
         );
     }
 }

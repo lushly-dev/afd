@@ -301,6 +301,19 @@ pub fn seed_signed_certification(
     scope: CertificationScope,
     now_ms: i64,
 ) {
+    seed_signed_certification_for_version(content, keyring, hsm, scope, now_ms, CRATE_VERSION);
+}
+
+/// Seed a valid MAC-signed certification report for an explicit backend `crate_version` (e.g.
+/// pre-#4544 `"0.1.0"` to verify upgraded binaries refuse stale certificates).
+pub fn seed_signed_certification_for_version(
+    content: &PgCluster,
+    keyring: &PgCluster,
+    hsm: &SoftHsmEnv,
+    scope: CertificationScope,
+    now_ms: i64,
+    crate_version: &str,
+) {
     let content_pool = runtime_pool(content);
     let kr_pool = runtime_pool(keyring);
     let server = content_pool.probe_server_info().expect("probe server info");
@@ -322,7 +335,7 @@ pub fn seed_signed_certification(
         backend: CertifiedBackend {
             kind: BackendKind::Postgres,
             crate_name: CRATE_NAME.to_owned(),
-            crate_version: CRATE_VERSION.to_owned(),
+            crate_version: crate_version.to_owned(),
             schema: SCHEMA_VERSION,
         },
         server: Some(server.clone()),
@@ -353,7 +366,7 @@ pub fn seed_signed_certification(
         &content_pool,
         &StoredCertification {
             crate_name: CRATE_NAME.to_owned(),
-            crate_version: CRATE_VERSION.to_owned(),
+            crate_version: crate_version.to_owned(),
             schema_version: SCHEMA_VERSION,
             server_product: server.product,
             server_major: server.major,

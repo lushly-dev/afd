@@ -537,8 +537,51 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
                     .unwrap_or_else(|| panic!("decision id in {}", mem_ask.path()))
                     .to_owned();
 
-                // ── C. Phase 5 point 6 (cross-instance task completion, foreign lookup, token
-                //        expiry) and point 7 (exact usage reconciliation in PostgreSQL @state) ──
+                // ── C. Phase 5 point 6 (tasks 1.1 capability, cross-instance task completion,
+                //        foreign lookup, token expiry) and point 7 (exact usage reconciliation in
+                //        PostgreSQL @state) ──
+                // Both instances on PostgreSQL `@state` advertise AFD `tasks` 1.1 (#4544) on
+                // both modern `server/discover` and legacy `initialize`.
+                for idx in 0..2 {
+                    let discover = rpc(
+                        &deployment.direct(idx),
+                        Some(&ada),
+                        "server/discover",
+                        None,
+                        json!({ "_meta": hosted::meta(true) }),
+                    )
+                    .await;
+                    assert_eq!(discover.status, 200, "{}", discover.text);
+                    let disc_json = discover.json();
+                    assert_eq!(
+                        disc_json["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"],
+                        json!({ "version": "1.1" }),
+                        "shared instance {idx} server/discover must advertise tasks 1.1: {disc_json}"
+                    );
+                    let init = deployment
+                        .direct(idx)
+                        .post_mcp(
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "method": "initialize",
+                                "params": {
+                                    "protocolVersion": "2025-11-25",
+                                    "capabilities": {},
+                                    "clientInfo": { "name": "test", "version": "0" },
+                                },
+                            }),
+                            Some(&ada),
+                        )
+                        .await;
+                    assert_eq!(init.status, 200, "{}", init.text);
+                    let init_json = init.json();
+                    assert_eq!(
+                        init_json["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"],
+                        json!({ "version": "1.1" }),
+                        "shared instance {idx} initialize must advertise tasks 1.1: {init_json}"
+                    );
+                }
                 // Start `knowledge-index` as a task on instance 0, poll to completion on instance 1.
                 let idx_create = rpc(
                     &deployment.direct(0),

@@ -760,7 +760,7 @@ jobs:
       - name: Test (host backends, unit)
         run: cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib
       - name: Test (host backends)
-        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: backup:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify::"
+        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: backup:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify:: deployment::shared_deployment_keeps_task_input_and_advertises_tasks_1_1 deployment::store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_shared"
       - name: Test (phase 6 backends exit, release)
         run: "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_backends:: --test-threads=1 --nocapture"
       - name: Test (phase 5 hosted exit unchanged, release)
