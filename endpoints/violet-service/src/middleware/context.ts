@@ -20,6 +20,7 @@ import { getNeonConnectionString, resolveStorageKind } from '../config.js';
 import { createNeonKeyStore } from '../storage/key-store.js';
 import { createNeonDatabase, resetNeonDatabases } from '../storage/neon.js';
 import type { ApiKeyData, Bindings, Variables } from '../types.js';
+import { resetRateLimits } from './rate-limit.js';
 
 /** In-memory database singleton for local development and tests */
 let memoryDb: Database | null = null;
@@ -64,6 +65,7 @@ async function getDatabase(env?: Bindings): Promise<Database | null> {
  * Call this between test suites to ensure isolation
  */
 export async function resetDatabase(): Promise<void> {
+	resetRateLimits();
 	memoryDb = null;
 	memorySeededKeyStores = new WeakMap<Bindings, KeyStore>();
 	memoryBootstrapSeeding = new WeakMap<Bindings, Promise<void>>();

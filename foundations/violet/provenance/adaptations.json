@@ -707,9 +707,9 @@
       "path": "endpoints/violet-service/README.md",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "9e5dd7d35e24cff9cd4195cb07b7829e237ec3965ff5144cf2b9c7f5251370d5",
+      "current_import_sha256": "46e2077e14b03d15a28ef9605b0bed8bfb4257717d0b67ba052cc9ccb7bcce47",
       "classification": "afd-authored",
-      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630); the live gate (#3714); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; document 0007 key expiry, live health migration and root-key checks, and key audit events (#3785, #3819); Hosted Violet phase B3 (#3631): the page's key, theme:read alone on a bound node with allowed origins, tokens.resolve cut to ids and values for it, the origin check and CORS for a page, a per-visitor limit under a ceiling for the key, and violet-runtime's cached copy on a 429; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #3858: a bound key's new node ids start with its node's id and '.', any other id refused with VALIDATION_ERROR",
+      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630); the live gate (#3714); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; document 0007 key expiry, live health migration and root-key checks, and key audit events (#3785, #3819); Hosted Violet phase B3 (#3631): the page's key, theme:read alone on a bound node with allowed origins, tokens.resolve cut to ids and values for it, the origin check and CORS for a page, a per-visitor limit under a ceiling for the key, and violet-runtime's cached copy on a 429; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #3858: a bound key's new node ids start with its node's id and '.', any other id refused with VALIDATION_ERROR; documents read-only migrate:check, its explicit target and credential-free failures, the migration range without a fixed last file, rate-limit windows and the offline and disposable-database tests (#5322)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -720,9 +720,22 @@
       "path": "endpoints/violet-service/scripts/migrate.ts",
       "upstream_path": "packages/api/scripts/migrate.ts",
       "upstream_sha256": "01c5832deb00ceed42c4db19e7476968ade717e7b5be3b84d9347a878565dab6",
-      "current_import_sha256": "3a36168954cbdd5ce4758f2380d1f4a4ec3e0286d1ffb50484cfff9bfc32c895",
+      "current_import_sha256": "ed13fced185888ca3419d6427efc33fa71f1816ccab51674419a7f4852a41d3a",
       "classification": "adapted",
-      "reason": "Update usage hints from packages/api to pnpm -F @lushly-dev/violet-api migrate (#3630)",
+      "reason": "Update usage hints from packages/api to pnpm -F @lushly-dev/violet-api migrate (#3630); an entry that always calls runMigrateCommand from scripts/migrate-command.ts, which tests call against explicit disposable databases (#5322)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/scripts/migrate-command.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "8b5b965b483c25dc8d92de543b96d28a910308deadfac30c825db87dba23b1f2",
+      "classification": "afd-authored",
+      "reason": "runMigrateCommand for pnpm migrate and migrate:check: the target from VIOLET_NEON_DATABASE_URL, else DATABASE_URL, printed without credentials; failures exit 1 with their code and reason (an error event's cause, a thrown string) and with the connection string and password taken out (#5322)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -837,9 +850,9 @@
       "path": "endpoints/violet-service/src/middleware/context.ts",
       "upstream_path": "packages/api/src/middleware/context.ts",
       "upstream_sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
-      "current_import_sha256": "e09dbcdd6ca26a7e51f10322c06e2e63e190205e7971b46d2275e16936df3fe5",
+      "current_import_sha256": "b19a43e2f5832d34834ca9d84bc4eaba6490d03440e1194be0360936829a12cc",
       "classification": "adapted",
-      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; preserve expiresAt when seeding memory KeyStore from API_KEY_BOOTSTRAP (#3785); #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; Hosted Violet phase A3 (#3715): command route POST /api/v1/command and GET /api/v1/commands under API-key scopes from command-policy.ts, violet --service sending commands to it with VIOLET_API_KEY or --api-key-file, writes recorded under the key's id, import.json recording an audit event per token, a suggestion on every command failure, the dev key without the root scope and INSUFFICIENT_SCOPE on scope refusals (#3785); Hosted Violet phase B2 (#3631): enforce node-bound API keys and resource scopes across commands, cascade-revoke bound keys on node.delete, redact cross-branch lineage/metadata/audit/webhook disclosures, and preserve memory-mode seeded key revocation parity; #3816: webhook events for writes made by command, from one hook the REST routes share (a journal of committed audit records delivered after the route answers); WebhookDispatcher.dispatch and its id-prefix filter removed; preserve expiresAt when seeding memory KeyStore from API_KEY_BOOTSTRAP (#3785); #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; resetDatabase() also clears the in-memory rate-limit windows, so a reset starts every budget over (#5322)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -876,9 +889,9 @@
       "path": "endpoints/violet-service/src/middleware/rate-limit.ts",
       "upstream_path": "packages/api/src/middleware/rate-limit.ts",
       "upstream_sha256": "0f5aa334f70a306093ed502edfd1cf961b471e7e74c2a0f16df9d54df8185ab8",
-      "current_import_sha256": "8b62eef1a01843cb3d92b5a5a893dfe737c5ece76dd10a29cb8f36af7e6c2cf2",
+      "current_import_sha256": "312f5a6db3ae39c20e26e2d192b2f15b7f1ced006ef0f2e510c14003f8e83a79",
       "classification": "adapted",
-      "reason": "Delegate Neon rate-limit store caching to createNeonRateLimitStore so resetNeonDatabases() does not leave a stale closed pool reference (#3630); Hosted Violet phase B3 (#3631): the page's key, theme:read alone on a bound node with allowed origins, tokens.resolve cut to ids and values for it, the origin check and CORS for a page, a per-visitor limit under a ceiling for the key, and violet-runtime's cached copy on a 429",
+      "reason": "Delegate Neon rate-limit store caching to createNeonRateLimitStore so resetNeonDatabases() does not leave a stale closed pool reference (#3630); Hosted Violet phase B3 (#3631): the page's key, theme:read alone on a bound node with allowed origins, tokens.resolve cut to ids and values for it, the origin check and CORS for a page, a per-visitor limit under a ceiling for the key, and violet-runtime's cached copy on a 429; resetRateLimits() clears every in-memory window; a memory window ends at resetAt as the Neon store's does, so a client that waits out Retry-After is served (#5322)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1292,9 +1305,9 @@
       "path": "endpoints/violet-service/vitest.config.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "f9bf484e34f6958b72f726646a8bdca26b3b02f96547e0a0573e2b61049b4285",
+      "current_import_sha256": "cdcebf68be4fa038233dd0c31e15329a849e2971462b15f02cbb183f12528c7d",
       "classification": "afd-authored",
-      "reason": "AFD-authored Vitest config loading test/neon-local.test-support.ts so violet.yml stores job runs Neon runtime path tests against postgres:17 (#3630); leaves test/live/ to vitest.live.config.ts, since those cases need a running service (#3714)",
+      "reason": "AFD-authored Vitest config loading test/neon-local.test-support.ts so violet.yml stores job runs Neon runtime path tests against postgres:17 (#3630); leaves test/live/ to vitest.live.config.ts, since those cases need a running service (#3714); loads test/offline-env.test-support.ts first, so the unit suite never reads deployment variables from the shell (#5322)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -6329,6 +6342,84 @@
       "current_import_sha256": "c1e3ce3a9873ff29ac6a8aad2b24a2d85fa7ccdb9f5fca41502cad5b0b633a0f",
       "classification": "afd-authored",
       "reason": "#3633 (Hosted Violet phase E2): whole-tree paginated violet-change-impact (limit/offset/page, scopeImpactReport, impactsEqual), protected nodes, changes:approve scope separated from write scopes, durable proposals store (Memory/SQLite/Postgres + migration 0008), six violet-proposal-* commands, direct write guards on protected nodes, and hosted command-route/PATCH policy",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/offline-env.test-support.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "e88494d6631162da50456dd49664b681b11304265dee6b925ed7b08fa2780e08",
+      "classification": "afd-authored",
+      "reason": "Vitest setup clearing the service's deployment variables (database URLs, key seeds, environment, CORS, webhook and smoke settings) before each test file, keeping the VIOLET_TEST_* disposable server and setting NODE_ENV to test (#5322)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/offline-env.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "12c2fa0dc0c06909828fbe981ff3a6edb4839f0873aef8a20400de3446c31ae9",
+      "classification": "afd-authored",
+      "reason": "Proves the offline setup loads first, clears shell values in a child process and covers every process variable src/ and scripts/ read (#5322)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/disposable-postgres.test-support.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "6a64644afb09b7a7842a7b811c92a6106af124b1aca9dc275a3359b2f5d82caf",
+      "classification": "afd-authored",
+      "reason": "Creates and drops a database per case on the VIOLET_TEST_NEON_DATABASE_URL server, closing the service's pools first; never reads DATABASE_URL (#5322)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/migrate-target.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "26771ce1c68bc9d169f9619bd1486c71dc48b706618663ead258f3ab14262512",
+      "classification": "afd-authored",
+      "reason": "migrate and migrate:check against a target and a decoy disposable database: read-only check, VIOLET_NEON_DATABASE_URL over DATABASE_URL, the user and password never printed, newer migrations named, and failure reasons read without credentials (#5322)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/rate-limit-lifecycle.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "6094ce493c40c9c9a0776ffc5f7730bc183a94b4f40d851dd28ad50886796bc1",
+      "classification": "afd-authored",
+      "reason": "Rate-limit lifecycle with a fixed clock and reset before and after each case: window fill, Retry-After, reopening at the window end, resetDatabase(), and the Neon store's rows on a disposable database (#5322)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/smoke-neon.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "5b227374f9af463927b96e970b42cba1a21c357fc6ffd22cf0bf53edb2a922c3",
+      "classification": "afd-authored",
+      "reason": "Post-deploy smoke checks against preview and production on Neon storage over disposable databases: full pass with the smoke node soft-deleted, pending migrations stop at health, production guard (#5322)",
       "candidate": {
         "path": null,
         "sha256": null,
