@@ -383,58 +383,65 @@ function withDatabaseName(connectionString: string, dbName: string): string {
 	return url.toString();
 }
 
-describe.skipIf(!baseTestNeonUrl)('a revoked key is refused (api_keys on Postgres)', () => {
-	it('refuses the next request of a key revoked with violet-key-revoke', async () => {
-		const dbName = `violet_keys_test_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
-		const admin = createNeonPostgresClient(baseTestNeonUrl as string);
-		try {
-			await admin.query(`CREATE DATABASE ${dbName}`);
-		} finally {
-			await admin.close();
-		}
-		const dbUrl = withDatabaseName(baseTestNeonUrl as string, dbName);
-
-		try {
-			await runNeonMigrations(dbUrl);
-			const rootToken = generateKeyToken();
-			const rootSeed: ApiKeySeed = {
-				token: rootToken,
-				data: { id: 'root', name: 'Root', createdAt: new Date().toISOString(), scopes: ['*'] },
-			};
-			const probe = createProbeApp({
-				ENVIRONMENT: 'production',
-				DATABASE_URL: dbUrl,
-				API_KEY_BOOTSTRAP: [rootSeed],
-			});
-			await revokeAndRetry(probe, rootToken);
-
-			// The row records the node and origins, the hash and never the token
-			const check = createNeonPostgresClient(dbUrl);
+// Allow for repeated SCRAM authentication through the local Neon proxy under load.
+describe.skipIf(!baseTestNeonUrl)(
+	'a revoked key is refused (api_keys on Postgres)',
+	{ timeout: 30_000 },
+	() => {
+		it('refuses the next request of a key revoked with violet-key-revoke', async () => {
+			const dbName = `violet_keys_test_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+			const admin = createNeonPostgresClient(baseTestNeonUrl as string);
 			try {
-				const rows = await check.query<{
-					key_id: string;
-					node_id: string | null;
-					origins: string[];
-					token_hash: string;
-					revoked_at: unknown;
-				}>('SELECT key_id, node_id, origins, token_hash, revoked_at FROM api_keys ORDER BY key_id');
-				expect(rows.map((row) => [row.key_id, row.node_id, row.origins])).toEqual([
-					['client-a-build', 'client-a', []],
-					['root', null, []],
-				]);
-				expect(rows[0]?.revoked_at).not.toBeNull();
-				expect(rows[1]?.revoked_at).toBeNull();
+				await admin.query(`CREATE DATABASE ${dbName}`);
 			} finally {
-				await check.close();
+				await admin.close();
 			}
-		} finally {
-			await resetDatabase();
-			const cleanup = createNeonPostgresClient(baseTestNeonUrl as string);
+			const dbUrl = withDatabaseName(baseTestNeonUrl as string, dbName);
+
 			try {
-				await cleanup.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+				await runNeonMigrations(dbUrl);
+				const rootToken = generateKeyToken();
+				const rootSeed: ApiKeySeed = {
+					token: rootToken,
+					data: { id: 'root', name: 'Root', createdAt: new Date().toISOString(), scopes: ['*'] },
+				};
+				const probe = createProbeApp({
+					ENVIRONMENT: 'production',
+					DATABASE_URL: dbUrl,
+					API_KEY_BOOTSTRAP: [rootSeed],
+				});
+				await revokeAndRetry(probe, rootToken);
+
+				// The row records the node and origins, the hash and never the token
+				const check = createNeonPostgresClient(dbUrl);
+				try {
+					const rows = await check.query<{
+						key_id: string;
+						node_id: string | null;
+						origins: string[];
+						token_hash: string;
+						revoked_at: unknown;
+					}>(
+						'SELECT key_id, node_id, origins, token_hash, revoked_at FROM api_keys ORDER BY key_id',
+					);
+					expect(rows.map((row) => [row.key_id, row.node_id, row.origins])).toEqual([
+						['client-a-build', 'client-a', []],
+						['root', null, []],
+					]);
+					expect(rows[0]?.revoked_at).not.toBeNull();
+					expect(rows[1]?.revoked_at).toBeNull();
+				} finally {
+					await check.close();
+				}
 			} finally {
-				await cleanup.close();
+				await resetDatabase();
+				const cleanup = createNeonPostgresClient(baseTestNeonUrl as string);
+				try {
+					await cleanup.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+				} finally {
+					await cleanup.close();
+				}
 			}
-		}
-	});
-});
+		});
+	},
+);
