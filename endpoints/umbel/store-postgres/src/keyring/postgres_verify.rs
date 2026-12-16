@@ -137,15 +137,14 @@ impl PostgresKeyring {
             }
 
             // Serialize against concurrent root rotation, host-key rotation, and epoch/long-lived
-            // inventory writers on the single state row.
+            // inventory writers on the single state row via `state_lock_for_verify()`.
             let state_row = tx
                 .query_opt(
-                    "SELECT root_key_handle, generation FROM umbel_keyring.state \
-                     WHERE id OPERATOR(pg_catalog.=) 1 FOR UPDATE",
+                    "SELECT root_key_handle, generation FROM umbel_keyring.state_lock_for_verify()",
                     &[],
                 )
                 .await
-                .map_err(|e| map_pg_error(&e))?
+                .map_err(|e| crate::keyring::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
                 .ok_or_else(|| StoreError::Corrupt("missing umbel_keyring.state row".to_owned()))?;
             let live_root: String = state_row.get(0);
             let live_gen_i64: i64 = state_row.get(1);
@@ -377,17 +376,15 @@ impl PostgresKeyring {
                 }
             }
 
-            let updated = tx
-                .execute(
-                    "UPDATE umbel_keyring.state SET last_verified_at = $1, updated_at = $2 \
-                     WHERE id OPERATOR(pg_catalog.=) 1 \
-                       AND root_key_handle OPERATOR(pg_catalog.=) $3 \
-                       AND generation OPERATOR(pg_catalog.=) $4",
+            let updated: bool = tx
+                .query_one(
+                    "SELECT umbel_keyring.state_record_backup_verified($1, $2, $3, $4)",
                     &[&verified_at_ms, &now, &expected_root, &expected_gen_i64],
                 )
                 .await
-                .map_err(|e| map_pg_error(&e))?;
-            if updated != 1 {
+                .map_err(|e| crate::keyring::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+                .get(0);
+            if !updated {
                 return Err(StoreError::Conflict {
                     current: Some(
                         "live keyring state changed while recording backup verification; take and verify a fresh keyring backup"

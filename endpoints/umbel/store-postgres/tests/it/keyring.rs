@@ -1125,11 +1125,13 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
     );
 
     // 2. `resume_pending_destructions` must NOT destroy a `destroying` period still referenced by
-    //    `epoch_keys` (Astra Blocker #3: runtime role has UPDATE on `period_keys`).
+    //    `epoch_keys`: under schema v4 (#4010), direct runtime `UPDATE` on `period_keys` is denied
+    //    at the privilege layer, and defense-in-depth still refuses a corrupted/admin-seeded
+    //    `destroying` row while `epoch_keys` references it.
     let _ = pg_kr
         .ensure_epoch_key("main", "s_ref_guard", 1, 7)
         .expect("provision epoch 1 in period 7");
-    let period_handle_raw = kr_cluster_a
+    let rt_update_err = kr_cluster_a
         .run_sql_socket(
             kr_cluster_a.runtime(),
             kr_cluster_a.database(),
@@ -1140,7 +1142,23 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
              RETURNING key_handle; \
              COMMIT;",
         )
-        .expect("runtime marks period 7 destroying");
+        .expect_err("v4 runtime role must be denied direct UPDATE on period_keys");
+    assert!(
+        rt_update_err.to_string().contains("permission denied"),
+        "expected permission denied for runtime UPDATE on period_keys, got: {rt_update_err}"
+    );
+    let period_handle_raw = kr_cluster_a
+        .run_sql_socket(
+            kr_cluster_a.admin(),
+            kr_cluster_a.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+             UPDATE umbel_keyring.period_keys SET state = 'destroying' \
+             WHERE backend_id = 'main' AND period_id = 7 \
+             RETURNING key_handle; \
+             COMMIT;",
+        )
+        .expect("admin seeds corrupted destroying period 7");
     let period_handle_str = period_handle_raw
         .lines()
         .find(|l| l.trim().starts_with("umbel-p-"))
@@ -1162,9 +1180,10 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
         "HSM period key must remain Active while still referenced by epoch_keys"
     );
 
-    // 3. `rotate_host_keys` must authenticate existing `host:*` wrap before replacing it
-    //    (Astra Blocker #4: runtime role has INSERT on `long_lived_keys`).
-    kr_cluster_a
+    // 3. `rotate_host_keys` must authenticate existing `host:*` wrap before replacing it:
+    //    under schema v4 (#4010), direct runtime `INSERT` on `long_lived_keys` is denied at the
+    //    privilege layer, and defense-in-depth still refuses an unauthenticated row seeded by admin.
+    let rt_insert_err = kr_cluster_a
         .run_sql_socket(
             kr_cluster_a.runtime(),
             kr_cluster_a.database(),
@@ -1178,7 +1197,26 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
                 root_before.as_str()
             ),
         )
-        .expect("runtime inserts bogus host:* row");
+        .expect_err("v4 runtime role must be denied direct INSERT on long_lived_keys");
+    assert!(
+        rt_insert_err.to_string().contains("permission denied"),
+        "expected permission denied for runtime INSERT on long_lived_keys, got: {rt_insert_err}"
+    );
+    kr_cluster_a
+        .run_sql_socket(
+            kr_cluster_a.admin(),
+            kr_cluster_a.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'admin', true); \
+                 INSERT INTO umbel_keyring.long_lived_keys \
+                   (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
+                 VALUES ('host:tampered', 1, '{}', '\\xdeadbeef'::bytea, 1000, 1000); \
+                 COMMIT;",
+                root_before.as_str()
+            ),
+        )
+        .expect("admin inserts bogus host:* row for defense-in-depth check");
     let auth_err = pg_kr
         .rotate_host_keys_with_partial(&kr_admin_a)
         .expect_err("host rotation must fail closed on unauthenticated host:* row");

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use umbel_store::StoreError;
 
 use crate::error::{map_pg_error, map_pool_error};
-use crate::keyring::pg_migrate::{PERIOD_KEY_PREFIX, ROOT_KEY_PREFIX};
-use crate::keyring::postgres::{PostgresKeyring, epoch_key_aad, random_label};
+use crate::keyring::pg_migrate::ROOT_KEY_PREFIX;
+use crate::keyring::postgres::{PostgresKeyring, epoch_key_aad};
 use crate::keyring::{
     DestroyEpochError, EpochAllocError, EpochAllocOutcome, FORCED_PERIOD_BASE, PeriodAllocation,
 };
@@ -17,10 +17,14 @@ use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
 };
 
+/// Scope prefix of [`period_item_lock_key`], shared with the SQL derivation in
+/// `umbel_keyring` v4 `SECURITY DEFINER` functions so the two cannot drift.
+pub(super) const PERIOD_ITEM_SCOPE_PREFIX: &str = "umbel_keyring:period_item:";
+
 pub(super) fn period_item_lock_key(backend_id: &str, period_id: i64) -> (i32, i32) {
     advisory_lock_key(
         AdvisoryNamespace::RotationLease,
-        &format!("umbel_keyring:period_item:{backend_id}:{period_id}"),
+        &format!("{PERIOD_ITEM_SCOPE_PREFIX}{backend_id}:{period_id}"),
     )
 }
 
@@ -179,12 +183,9 @@ async fn cleanup_creating_period(
                     && let Ok(tx_d) = begin_write_tx(client, TxMode::Rotation).await
                 {
                     let _ = tx_d
-                        .execute(
-                            "DELETE FROM umbel_keyring.period_keys \
-                             WHERE backend_id OPERATOR(pg_catalog.=) $1 \
-                               AND period_id OPERATOR(pg_catalog.=) $2 \
-                               AND state OPERATOR(pg_catalog.=) 'creating'",
-                            &[&backend_id, &period_i64],
+                        .query_one(
+                            "SELECT umbel_keyring.period_abort_creating($1, $2, $3)",
+                            &[&backend_id, &period_i64, &h.as_str()],
                         )
                         .await;
                     let _ = tx_d.commit().await;
@@ -454,7 +455,7 @@ impl PostgresKeyring {
                                 .query_opt(
                                     "SELECT key_handle, state FROM umbel_keyring.period_keys \
                                      WHERE backend_id OPERATOR(pg_catalog.=) $1 \
-                                       AND period_id OPERATOR(pg_catalog.=) $2 FOR UPDATE",
+                                       AND period_id OPERATOR(pg_catalog.=) $2",
                                     &[&backend_id, &period_i64],
                                 )
                                 .await
@@ -550,15 +551,10 @@ impl PostgresKeyring {
                                     // `ks.create`, while acquiring the per-period session lock
                                     // (ordered `period` -> `period_item`, strictly acyclic) so
                                     // crash recovery destroys any handle left behind if this
-                                    // process exits before Phase 2 commits.
-                                    let label =
-                                        random_label(&format!("umbel-p-{backend_id}-{period_id}"))
-                                            .map_err(known_err)?;
-                                    // Validate the derived handle BEFORE inserting the `'creating'`
-                                    // intent so an overlong or malformed `backend_id` can never
-                                    // write an unparseable row that blocks subsequent recovery.
-                                    let _ = KeyHandle::parse(&label)
-                                        .map_err(|e| known_err(e.to_store_error()))?;
+                                    // process exits before Phase 2 commits. The SQL intent
+                                    // function generates and returns the fresh `umbel-p-*` handle
+                                    // server-side so a compromised runtime role cannot choose a
+                                    // foreign HSM handle for recovery to destroy (#4010).
                                     tx.query_one(
                                         "SELECT pg_catalog.pg_advisory_lock($1, $2)",
                                         &[&pk1, &pk2],
@@ -566,28 +562,30 @@ impl PostgresKeyring {
                                     .await
                                     .map_err(|e| known_err(map_pg_error(&e)))?;
                                     let pk_ins = tx
-                                        .execute(
-                                            "INSERT INTO umbel_keyring.period_keys \
-                                             (backend_id, period_id, key_handle, state, created_at) \
-                                             VALUES ($1, $2, $3, 'creating', $4)",
-                                            &[&backend_id, &period_i64, &label, &now],
+                                        .query_one(
+                                            "SELECT umbel_keyring.period_create_intent($1, $2, $3)",
+                                            &[&backend_id, &period_i64, &now],
                                         )
                                         .await
-                                        .map_err(|e| known_err(map_pg_error(&e)));
-                                    match pk_ins {
-                                        Ok(1) => {}
-                                        Ok(n) => {
-                                            drop(tx);
-                                            unlock_session_or_discard(client, pk1, pk2).await;
-                                            return Err(known_err(StoreError::Corrupt(format!(
-                                                "period key intent expected to insert 1 row, inserted {n}"
-                                            ))));
-                                        }
+                                        .map_err(|e| {
+                                            known_err(
+                                                super::pg_migrate_fns::map_keyring_fn_pg_error(&e),
+                                            )
+                                        });
+                                    let label: String = match pk_ins {
+                                        Ok(row) => row.get(0),
                                         Err(err) => {
                                             drop(tx);
                                             unlock_session_or_discard(client, pk1, pk2).await;
                                             return Err(err);
                                         }
+                                    };
+                                    if let Err(err) = KeyHandle::parse(&label)
+                                        .map_err(|e| known_err(e.to_store_error()))
+                                    {
+                                        drop(tx);
+                                        unlock_session_or_discard(client, pk1, pk2).await;
+                                        return Err(err);
                                     }
                                     let res_xid_text = match crate::tx::current_xact_id_text(&tx).await {
                                         Ok(x) => x,
@@ -751,36 +749,21 @@ impl PostgresKeyring {
                             assert_authority_if_bound(&tx2, auth_owned.as_ref())
                                 .await
                                 .map_err(|e| (e, false))?;
-                            let n = tx2
-                                .execute(
-                                    "UPDATE umbel_keyring.period_keys \
-                                     SET key_handle = $1, state = 'active' \
-                                     WHERE backend_id OPERATOR(pg_catalog.=) $2 \
-                                       AND period_id OPERATOR(pg_catalog.=) $3 \
-                                       AND state OPERATOR(pg_catalog.=) 'creating'",
-                                    &[&handle.as_str(), &backend_id, &period_i64],
+                            if let Err(err) = tx2
+                                .query_one(
+                                    "SELECT umbel_keyring.period_activate_and_create_epoch($1, $2, $3, $4, $5, $6, $7)",
+                                    &[
+                                        &backend_id,
+                                        &period_i64,
+                                        &handle.as_str(),
+                                        &schema_name,
+                                        &epoch_i64,
+                                        &wrapped,
+                                        &now,
+                                    ],
                                 )
                                 .await
-                                .map_err(|e| (map_pg_error(&e), false))?;
-                            if n != 1 {
-                                return Err((
-                                    StoreError::Corrupt(format!(
-                                        "period key activation expected 1 row, updated {n}"
-                                    )),
-                                    false,
-                                ));
-                            }
-                            if let Err(err) =
-                                crate::keyring::postgres_admin::insert_epoch_alloc_in_tx(
-                                    &tx2,
-                                    &backend_id,
-                                    &schema_name,
-                                    epoch_i64,
-                                    period_i64,
-                                    &wrapped,
-                                    now,
-                                )
-                                .await
+                                .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))
                             {
                                 let _ = tx2.rollback().await;
                                 return Err((err, false));
@@ -1091,14 +1074,12 @@ impl PostgresKeyring {
                 if outcome.state == KeyState::Destroyed {
                     let effective_ms = outcome.destroyed_at_ms.max(now_fn_ms);
                     let tx2 = begin_write_tx(&mut client, TxMode::Rotation).await?;
-                    tx2.execute(
-                        "UPDATE umbel_keyring.pending_key_destructions \
-                         SET destroyed_at = GREATEST(created_at, $1, 0) \
-                         WHERE key_handle OPERATOR(pg_catalog.=) $2",
-                        &[&effective_ms, &h_str],
+                    tx2.query_one(
+                        "SELECT umbel_keyring.pending_destruction_mark_done($1, $2)",
+                        &[&h_str, &effective_ms],
                     )
                     .await
-                    .map_err(|e| map_pg_error(&e))?;
+                    .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?;
                     tx2.commit().await.map_err(|e| map_pg_error(&e))?;
                     Ok(true)
                 } else {
@@ -1194,7 +1175,7 @@ impl PostgresKeyring {
                             "SELECT period_id, wrapped_key FROM umbel_keyring.epoch_keys \
                              WHERE backend_id OPERATOR(pg_catalog.=) $1 \
                                AND schema_name OPERATOR(pg_catalog.=) $2 \
-                               AND epoch OPERATOR(pg_catalog.=) $3 FOR UPDATE",
+                               AND epoch OPERATOR(pg_catalog.=) $3",
                             &[&backend_id, &schema_name, &epoch_i64],
                         )
                         .await
@@ -1213,7 +1194,7 @@ impl PostgresKeyring {
                         .query_opt(
                             "SELECT key_handle, state FROM umbel_keyring.period_keys \
                              WHERE backend_id OPERATOR(pg_catalog.=) $1 \
-                               AND period_id OPERATOR(pg_catalog.=) $2 FOR UPDATE",
+                               AND period_id OPERATOR(pg_catalog.=) $2",
                             &[&backend_id, &actual_period_i64],
                         )
                         .await
@@ -1244,9 +1225,9 @@ impl PostgresKeyring {
                         Err(other) => return Err(other.to_store_error()),
                     }
                     // `ks.unwrap` just proved the HSM period handle is still `Active`. Refuse to
-                    // delete the epoch row if `period_keys.state` disagrees (e.g. runtime role
-                    // prematurely marked it `'destroyed'`), which would otherwise skip HSM
-                    // destruction when `remaining == 0`.
+                    // delete the epoch row if `period_keys.state` disagrees (e.g. an admin or
+                    // restored row prematurely marked it `'destroyed'`), which would otherwise skip
+                    // HSM destruction when `remaining == 0`.
                     if pk_state != "active" {
                         return Err(StoreError::Corrupt(format!(
                             "period ({backend_id}, {period_u64}) has state `{pk_state}` while HSM \
@@ -1254,80 +1235,47 @@ impl PostgresKeyring {
                         )));
                     }
 
-                    let deleted = tx
-                        .execute(
-                            "DELETE FROM umbel_keyring.epoch_keys \
-                             WHERE backend_id OPERATOR(pg_catalog.=) $1 \
-                               AND schema_name OPERATOR(pg_catalog.=) $2 \
-                               AND epoch OPERATOR(pg_catalog.=) $3",
-                            &[&backend_id, &schema_name, &epoch_i64],
+                    let destroy_row = match tx
+                        .query_opt(
+                            "SELECT new_generation, period_destroying, period_handle \
+                             FROM umbel_keyring.epoch_destroy($1, $2, $3, $4, $5)",
+                            &[
+                                &backend_id,
+                                &schema_name,
+                                &epoch_i64,
+                                &actual_period_i64,
+                                &now,
+                            ],
                         )
                         .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    if deleted != 1 {
-                        return Err(StoreError::EpochMissing { epoch });
-                    }
-
-                    let gen_row = tx
-                        .query_one(
-                            "UPDATE umbel_keyring.state \
-                             SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
-                             WHERE id OPERATOR(pg_catalog.=) 1 \
-                             RETURNING generation",
-                            &[&now],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let gen_i64: i64 = gen_row.get(0);
+                    {
+                        Ok(Some(r)) => r,
+                        Ok(None) => return Err(StoreError::EpochMissing { epoch }),
+                        Err(e) => {
+                            let mapped = super::pg_migrate_fns::map_keyring_fn_pg_error(&e);
+                            if matches!(
+                                mapped,
+                                StoreError::Conflict {
+                                    current: Some(ref msg)
+                                } if msg == "epoch_period_changed"
+                            ) {
+                                let _ = tx.rollback().await;
+                                return Ok(DestroyAttempt::Retry);
+                            }
+                            return Err(mapped);
+                        }
+                    };
+                    let gen_i64: i64 = destroy_row.get(0);
                     let new_gen = u64::try_from(gen_i64).map_err(|_| {
                         StoreError::Corrupt("negative keyring generation".to_owned())
                     })?;
-
-                    let remaining: i64 = tx
-                        .query_one(
-                            "SELECT pg_catalog.count(*) FROM umbel_keyring.epoch_keys \
-                             WHERE backend_id OPERATOR(pg_catalog.=) $1 \
-                               AND period_id OPERATOR(pg_catalog.=) $2",
-                            &[&backend_id, &actual_period_i64],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
-
-                    let should_destroy_hsm = if remaining == 0 {
-                        tx.execute(
-                            "UPDATE umbel_keyring.period_keys \
-                             SET state = 'destroying' \
-                             WHERE backend_id OPERATOR(pg_catalog.=) $1 \
-                               AND period_id OPERATOR(pg_catalog.=) $2 \
-                               AND state OPERATOR(pg_catalog.=) 'active'",
-                            &[&backend_id, &actual_period_i64],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                        if !pk_handle.as_str().starts_with(PERIOD_KEY_PREFIX) {
-                            return Err(StoreError::Corrupt(format!(
-                                "refusing to destroy non-period handle `{pk_handle}`"
-                            )));
-                        }
-                        let is_root: bool = tx
-                            .query_one(
-                                "SELECT EXISTS (SELECT 1 FROM umbel_keyring.state WHERE root_key_handle OPERATOR(pg_catalog.=) $1) \
-                                     OR EXISTS (SELECT 1 FROM umbel_keyring.long_lived_keys WHERE root_key_handle OPERATOR(pg_catalog.=) $1)",
-                                &[&pk_handle.as_str()],
-                            )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?
-                            .get(0);
-                        if is_root {
-                            return Err(StoreError::Corrupt(format!(
-                                "refusing to destroy active or referenced root key handle `{pk_handle}`"
-                            )));
-                        }
-                        true
-                    } else {
-                        false
-                    };
+                    let should_destroy_hsm: bool = destroy_row.get(1);
+                    let fn_handle_raw: String = destroy_row.get(2);
+                    if fn_handle_raw != pk_handle.as_str() {
+                        return Err(StoreError::Corrupt(format!(
+                            "period handle changed unexpectedly during epoch {epoch} destruction"
+                        )));
+                    }
 
                     let xid_text = crate::tx::current_xact_id_text(&tx).await?;
                     #[cfg(feature = "testkit")]
@@ -1368,17 +1316,15 @@ impl PostgresKeyring {
                                 Err(e) => return Ok(DestroyAttempt::PostDeleteFailed(e)),
                             };
                             if let Err(e) = tx2
-                                .execute(
-                                    "UPDATE umbel_keyring.period_keys \
-                                     SET state = 'destroyed', destroyed_at = GREATEST(created_at, $1) \
-                                     WHERE backend_id OPERATOR(pg_catalog.=) $2 \
-                                       AND period_id OPERATOR(pg_catalog.=) $3 \
-                                       AND state OPERATOR(pg_catalog.=) 'destroying'",
-                                    &[&effective_ms, &backend_id, &actual_period_i64],
+                                .query_one(
+                                    "SELECT umbel_keyring.period_mark_destroyed($1, $2, $3, $4)",
+                                    &[&backend_id, &actual_period_i64, &pk_handle.as_str(), &effective_ms],
                                 )
                                 .await
                             {
-                                return Ok(DestroyAttempt::PostDeleteFailed(map_pg_error(&e)));
+                                return Ok(DestroyAttempt::PostDeleteFailed(
+                                    super::pg_migrate_fns::map_keyring_fn_pg_error(&e),
+                                ));
                             }
                             let xid2_text = match crate::tx::current_xact_id_text(&tx2).await {
                                 Ok(x) => x,

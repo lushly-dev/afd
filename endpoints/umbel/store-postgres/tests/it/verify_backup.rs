@@ -475,10 +475,47 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
         .expect_err("stale state_binding snapshot must be rejected after fence_seq advances");
     assert!(matches!(err_rebound, StoreError::Conflict { .. }));
 
-    //    (e) D238 two-connection race regression: a direct runtime-role connection skipping ALL
-    //        advisory locks must still serialize at the database boundary against
-    //        `record_backup_verified_if_current` for BOTH (1) a first `INSERT` into an empty
-    //        `state_binding` table and (2) an `UPDATE` advancing `fence_seq`/`fence_nonce`.
+    //    (e) D238 two-connection race regression (#4010):
+    //        - Direct runtime-role `INSERT`/`UPDATE` on `umbel_keyring.state_binding` is refused
+    //          at the privilege layer (`42501`).
+    //        - Runtime `SECURITY DEFINER` `state_binding_claim` / `state_binding_advance_fence`
+    //          writers serialize against `record_backup_verified_if_current` on
+    //          `"umbel_keyring:root"` for BOTH (1) first claim and (2) fence advance.
+    //        - An admin connection skipping ALL advisory locks still serializes at the database
+    //          boundary against `record_backup_verified_if_current` via `ShareLock` on
+    //          `umbel_keyring.state_binding` (`lock_state_binding_shared()`).
+    for direct_stmt in [
+        "INSERT INTO umbel_keyring.state_binding \
+             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
+             VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 1, 'nonce-denied', 1760000001119)",
+        "UPDATE umbel_keyring.state_binding SET fence_seq = 99 WHERE id = 1",
+    ] {
+        let rt_inner = live_pool.inner().clone();
+        let sql = direct_stmt.to_owned();
+        let code: Option<String> = live_pool
+            .runtime()
+            .block_on(async move {
+                let mut client = rt_inner.get().await.expect("runtime client");
+                let tx = begin_write_tx(&mut client, TxMode::Admin)
+                    .await
+                    .expect("begin runtime tx");
+                let err = tx
+                    .execute(&sql, &[])
+                    .await
+                    .expect_err("direct write must be denied");
+                Ok::<_, StoreError>(err.as_db_error().map(|d| d.code().code().to_owned()))
+            })
+            .expect("direct state_binding denial check");
+        assert_eq!(
+            code.as_deref(),
+            Some("42501"),
+            "runtime SQL `{direct_stmt}` must fail with 42501 insufficient_privilege"
+        );
+    }
+    let (sb_root_k1, sb_root_k2) =
+        advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+    let sb_root_k1_oid = u32::from_be_bytes(sb_root_k1.to_be_bytes());
+    let sb_root_k2_oid = u32::from_be_bytes(sb_root_k2.to_be_bytes());
     let run_runtime_state_binding_race = |writer_sql: &'static str,
                                           snap: umbel_store_postgres::VerifiedBackupSnapshot,
                                           stamp_ms: i64| {
@@ -494,12 +531,10 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
                 let writer_tx = begin_write_tx(&mut writer_client, TxMode::Admin)
                     .await
                     .expect("begin runtime state_binding writer tx");
-                // Deliberately acquire ZERO advisory locks — only direct runtime SQL on
-                // `umbel_keyring.state_binding`.
                 writer_tx
-                    .execute(writer_sql, &[])
+                    .query_one(writer_sql, &[])
                     .await
-                    .expect("execute direct runtime state_binding mutation");
+                    .expect("execute runtime SECURITY DEFINER state_binding mutation");
 
                 let handle = std::thread::spawn(move || {
                     let kr =
@@ -507,8 +542,8 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
                     kr.record_backup_verified_if_current(stamp_ms, &snap)
                 });
 
-                // Wait until PostgreSQL reports the verifier blocked on `ShareLock` on
-                // `umbel_keyring.state_binding`.
+                // Wait until PostgreSQL reports the verifier blocked on `"umbel_keyring:root"`
+                // held by the uncommitted `state_binding_*` function.
                 let mut saw_waiter = false;
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while std::time::Instant::now() < deadline {
@@ -516,16 +551,16 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
                     let waiting: bool = poll_client
                         .query_one(
                             "SELECT EXISTS ( \
-                                 SELECT 1 FROM pg_catalog.pg_locks \
-                                 WHERE locktype OPERATOR(pg_catalog.=) 'relation' \
-                                   AND relation OPERATOR(pg_catalog.=) 'umbel_keyring.state_binding'::pg_catalog.regclass \
-                                   AND mode OPERATOR(pg_catalog.=) 'ShareLock' \
-                                   AND NOT granted \
-                             )",
-                            &[],
+                                     SELECT 1 FROM pg_catalog.pg_locks \
+                                     WHERE locktype OPERATOR(pg_catalog.=) 'advisory' \
+                                       AND classid OPERATOR(pg_catalog.=) $1::oid \
+                                       AND objid OPERATOR(pg_catalog.=) $2::oid \
+                                       AND NOT granted \
+                                 )",
+                            &[&sb_root_k1_oid, &sb_root_k2_oid],
                         )
                         .await
-                        .expect("query pg_locks for state_binding ShareLock waiter")
+                        .expect("query pg_locks for umbel_keyring:root waiter")
                         .get(0);
                     if waiting {
                         saw_waiter = true;
@@ -534,14 +569,17 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
 
-                writer_tx.commit().await.expect("commit direct runtime state_binding write");
+                writer_tx
+                    .commit()
+                    .await
+                    .expect("commit runtime state_binding write");
                 let res = handle.join().expect("join verifier thread");
                 Ok::<_, StoreError>((res, saw_waiter))
             })
             .expect("state_binding race harness");
         assert!(
             waiter_observed,
-            "verifier thread must block on ShareLock on umbel_keyring.state_binding before runtime writer commits"
+            "verifier thread must block on umbel_keyring:root before runtime writer commits"
         );
         match verifier_res {
             Err(StoreError::Conflict { current }) => {
@@ -552,12 +590,12 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
                 );
             }
             other => panic!(
-                "waiting verifier must fail with Conflict after concurrent runtime state_binding write, got: {other:?}"
+                "waiting verifier must fail with Conflict after concurrent state_binding write, got: {other:?}"
             ),
         }
     };
 
-    // Race 1: direct runtime-role first `INSERT` while live was verified unbound.
+    // Race 1: runtime `state_binding_claim` while live was verified unbound.
     run_superuser_sql(&live_cluster, "DELETE FROM umbel_keyring.state_binding;");
     run_superuser_sql(&copy_cluster, "DELETE FROM umbel_keyring.state_binding;");
     run_superuser_sql(
@@ -575,9 +613,9 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
     .expect("unbound copy verifies before insert race")
     .snapshot();
     run_runtime_state_binding_race(
-        "INSERT INTO umbel_keyring.state_binding \
-             (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) \
-             VALUES (1, '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 1, 'nonce-first', 1760000001120)",
+        "SELECT umbel_keyring.state_binding_claim(\
+             '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 'nonce-first', 1760000001120\
+         )",
         snap_unbound_race,
         1_760_000_001_125,
     );
@@ -590,7 +628,7 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
         "first-insert race must not stamp last_verified_at"
     );
 
-    // Race 2: direct runtime-role fence `UPDATE` while live was verified at fence_seq=1.
+    // Race 2: runtime `state_binding_advance_fence` while live was verified at fence_seq=1.
     run_superuser_sql(
         &copy_cluster,
         "INSERT INTO umbel_keyring.state_binding \
@@ -603,9 +641,9 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
             .expect("bound copy verifies before update race")
             .snapshot();
     run_runtime_state_binding_race(
-        "UPDATE umbel_keyring.state_binding \
-             SET fence_seq = 2, fence_nonce = 'nonce-second', bound_at = 1760000001130 \
-             WHERE id = 1",
+        "SELECT umbel_keyring.state_binding_advance_fence(\
+             '7400000000000000001', 'umbel_state', '127.0.0.1:5432', 1, 1, 'nonce-first', 'nonce-second', 1760000001130\
+         )",
         snap_bound_race,
         1_760_000_001_135,
     );
@@ -617,6 +655,131 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
         None,
         "fence-update race must not stamp last_verified_at"
     );
+
+    // Race 3: direct admin `UPDATE umbel_keyring.state_binding` skipping advisory locks still
+    // blocks `record_backup_verified_if_current` on `ShareLock` via `lock_state_binding_shared()`.
+    run_superuser_sql(
+        &copy_cluster,
+        "UPDATE umbel_keyring.state_binding \
+         SET fence_seq = 2, fence_nonce = 'nonce-second', bound_at = 1760000001130 WHERE id = 1;",
+    );
+    let ctx_admin_race = live_kr.live_verify_context().expect("ctx admin race");
+    let snap_admin_race =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_admin_race)
+            .expect("copy at fence_seq=2 verifies before admin ShareLock race")
+            .snapshot();
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+        let adm = live_cluster.admin();
+        let mut child = Command::new(live_cluster.binaries().psql())
+            .args([
+                "-X",
+                "-q",
+                "-t",
+                "-A",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-h",
+                live_cluster.host(),
+                "-p",
+                &live_cluster.port().to_string(),
+                "-U",
+                adm.user(),
+                "-d",
+                live_cluster.database(),
+            ])
+            .env("PGPASSWORD", adm.password())
+            .env("PGSSLMODE", "verify-full")
+            .env("PGSSLROOTCERT", live_cluster.tls().ca_file())
+            .env("PGCHANNELBINDING", "require")
+            .env("PGCONNECT_TIMEOUT", "5")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn admin psql for ShareLock race");
+        let mut child_in = child.stdin.take().expect("psql stdin");
+        let child_out = child.stdout.take().expect("psql stdout");
+        let mut reader = BufReader::new(child_out);
+        writeln!(
+            child_in,
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'admin', true); \
+             UPDATE umbel_keyring.state_binding \
+             SET fence_seq = 3, fence_nonce = 'nonce-third', bound_at = 1760000001140 \
+             WHERE id = 1; \
+             SELECT 'READY';"
+        )
+        .expect("write admin UPDATE");
+        child_in.flush().expect("flush admin UPDATE");
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).expect("read READY");
+            assert!(n > 0, "admin psql exited before READY");
+            if line.trim() == "READY" {
+                break;
+            }
+        }
+
+        let verifier_pool = live_pool.clone();
+        let verifier_ks = ks.clone();
+        let verifier_clock = clock.clone();
+        let handle = std::thread::spawn(move || {
+            let kr = PostgresKeyring::new(verifier_pool, verifier_ks).with_clock(verifier_clock);
+            kr.record_backup_verified_if_current(1_760_000_001_145, &snap_admin_race)
+        });
+
+        let poll_pool = live_pool.inner().clone();
+        let waiter_observed: bool = live_pool
+            .runtime()
+            .block_on(async move {
+                let mut saw_waiter = false;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while std::time::Instant::now() < deadline {
+                    let poll_client = poll_pool.get().await.expect("poll client");
+                    let waiting: bool = poll_client
+                        .query_one(
+                            "SELECT EXISTS ( \
+                                 SELECT 1 FROM pg_catalog.pg_locks l \
+                                 JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) l.relation \
+                                 JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
+                                 WHERE n.nspname OPERATOR(pg_catalog.=) 'umbel_keyring' \
+                                   AND c.relname OPERATOR(pg_catalog.=) 'state_binding' \
+                                   AND l.mode OPERATOR(pg_catalog.=) 'ShareLock' \
+                                   AND NOT l.granted \
+                             )",
+                            &[],
+                        )
+                        .await
+                        .expect("query pg_locks for ShareLock waiter")
+                        .get(0);
+                    if waiting {
+                        saw_waiter = true;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Ok::<_, StoreError>(saw_waiter)
+            })
+            .expect("poll ShareLock waiter");
+
+        writeln!(child_in, "COMMIT;").expect("write COMMIT");
+        child_in.flush().expect("flush COMMIT");
+        drop(child_in);
+        let status = child.wait().expect("wait admin psql");
+        assert!(status.success(), "admin psql failed: {status}");
+        let verifier_res = handle.join().expect("join verifier thread");
+        assert!(
+            waiter_observed,
+            "verifier thread must block on ShareLock on umbel_keyring.state_binding"
+        );
+        assert!(
+            matches!(verifier_res, Err(StoreError::Conflict { .. })),
+            "waiting verifier must fail with Conflict after admin ShareLock write, got: {verifier_res:?}"
+        );
+    }
 
     // Clear test `state_binding` rows on both live and copy before section 8 (`move_reservations`).
     run_superuser_sql(&live_cluster, "DELETE FROM umbel_keyring.state_binding;");

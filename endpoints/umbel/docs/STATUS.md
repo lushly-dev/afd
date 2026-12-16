@@ -241,6 +241,8 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 11, rate-limit commits (follow-up, [D244](decisions.md); [session](sessions/2026-12-06-t3-umbel-limit-async-commit.md)): in [#4475](https://github.com/lushly-dev/afd/pull/4475). Profiling exit point 5 on PostgreSQL 16 showed rate-limit admissions, not the journal, bounded throughput; `limit_hits` and `limit_bytes` now commit with `synchronous_commit = off` for their own transaction, and the verified window caches are scoped to a server start marker so crash recovery cannot leave them trusting reused transaction ids. Verified 2026-12-06: `store-postgres` `limits_async_commit::`, `limits_window::`, `state_hardening::`, `event_batching::` (22 passed, PostgreSQL 16.15).
 
+  - Keyring runtime privileges ([#4010](https://github.com/lushly-dev/afd/issues/4010); [session](sessions/2026-12-16-t3-umbel-keyring-privileges.md)): in [#5350](https://github.com/lushly-dev/afd/pull/5350). Advances `umbel_keyring` to schema v4 (`KEYRING_SCHEMA_VERSION = 4`), revoking all direct runtime write grants across all eight keyring tables and routing runtime mutations through narrowly scoped `SECURITY DEFINER` state-machine functions; see the [specification's amendments](phases/6-backends/spec.md#amendments-from-4010-keyring-schema-version-4).
+
 ### Phase 7. Distribution and guides
 
 - **Epic:** [#4914](https://github.com/lushly-dev/afd/issues/4914) (specification approved 2026-12-10 in [#4519](https://github.com/lushly-dev/afd/pull/4519), [spec](phases/7-distribution-guides/spec.md), decisions [D254 to D269](decisions.md)).

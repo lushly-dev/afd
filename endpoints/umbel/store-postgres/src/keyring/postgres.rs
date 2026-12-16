@@ -552,14 +552,12 @@ impl PostgresKeyring {
         self.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
-            tx.execute(
-                "UPDATE umbel_keyring.pending_key_destructions \
-                 SET destroyed_at = GREATEST(created_at, $1) \
-                 WHERE key_handle OPERATOR(pg_catalog.=) $2",
-                &[&effective_ms, &h_str],
+            tx.query_one(
+                "SELECT umbel_keyring.pending_destruction_mark_done($1, $2)",
+                &[&h_str, &effective_ms],
             )
             .await
-            .map_err(|e| map_pg_error(&e))?;
+            .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(())
         })
@@ -1163,26 +1161,24 @@ impl KeyringBackend for PostgresKeyring {
                 .wrap(&root_handle, &fresh, &aad)
                 .map_err(|e| e.to_store_error())?;
 
-            let inserted = tx
-                .execute(
-                    "INSERT INTO umbel_keyring.long_lived_keys \
-                     (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
-                     VALUES ($1, 1, $2, $3, $4, $4) \
-                     ON CONFLICT (name) DO NOTHING",
-                    &[&name_owned, &root_handle.as_str(), &wrapped, &now],
+            let names = vec![name_owned.as_str()];
+            let wrapped_keys = vec![wrapped.as_slice()];
+            let no_move: Option<&str> = None;
+            let _inserted: bool = tx
+                .query_one(
+                    "SELECT umbel_keyring.long_lived_insert($1, $2, $3, $4, true, $5, $6)",
+                    &[
+                        &names,
+                        &root_handle.as_str(),
+                        &wrapped_keys,
+                        &now,
+                        &no_move,
+                        &no_move,
+                    ],
                 )
                 .await
-                .map_err(|e| map_pg_error(&e))?;
-            if inserted > 0 {
-                tx.execute(
-                    "UPDATE umbel_keyring.state \
-                     SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
-                     WHERE id OPERATOR(pg_catalog.=) 1",
-                    &[&now],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-            }
+                .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+                .get(0);
 
             let row = tx
                 .query_one(
@@ -1395,19 +1391,31 @@ impl KeyringBackend for PostgresKeyring {
         self.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
-            let updated = tx
-                .execute(
-                    "UPDATE umbel_keyring.state SET last_verified_at = $1, updated_at = $2 \
-                     WHERE id OPERATOR(pg_catalog.=) 1",
-                    &[&verified_at_ms, &now],
+            let state_row = tx
+                .query_opt(
+                    "SELECT root_key_handle, generation FROM umbel_keyring.state_lock_for_verify()",
+                    &[],
                 )
                 .await
-                .map_err(|e| map_pg_error(&e))?;
+                .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+                .ok_or_else(|| StoreError::Corrupt("missing umbel_keyring.state row".to_owned()))?;
+            let root_handle: String = state_row.get(0);
+            let generation: i64 = state_row.get(1);
+            let updated: bool = tx
+                .query_one(
+                    "SELECT umbel_keyring.state_record_backup_verified($1, $2, $3, $4)",
+                    &[&verified_at_ms, &now, &root_handle, &generation],
+                )
+                .await
+                .map_err(|e| super::pg_migrate_fns::map_keyring_fn_pg_error(&e))?
+                .get(0);
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            if updated == 0 {
-                return Err(StoreError::Corrupt(
-                    "missing umbel_keyring.state row".to_owned(),
-                ));
+            if !updated {
+                return Err(StoreError::Conflict {
+                    current: Some(
+                        "live keyring state changed while recording backup verification".to_owned(),
+                    ),
+                });
             }
             Ok(())
         })

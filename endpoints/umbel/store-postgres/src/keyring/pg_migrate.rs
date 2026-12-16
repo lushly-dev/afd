@@ -18,8 +18,10 @@ use crate::tx::{AdvisoryNamespace, TxMode, advisory_lock_key, begin_write_tx};
 /// Schema name holding the PostgreSQL keyring tables.
 pub const KEYRING_SCHEMA: &str = "umbel_keyring";
 /// Supported PostgreSQL keyring schema version (`2` adds `state_binding`; `3` adds
-/// `move_reservations` with `SECURITY DEFINER` state-machine functions).
-pub const KEYRING_SCHEMA_VERSION: u32 = 3;
+/// `move_reservations` with `SECURITY DEFINER` state-machine functions; `4` revokes all direct
+/// runtime write grants across every `umbel_keyring` table and routes all runtime mutations
+/// through narrowly scoped `SECURITY DEFINER` state-machine functions, #4010).
+pub const KEYRING_SCHEMA_VERSION: u32 = 4;
 /// Required key-handle prefix for period keys (disjoint from [`ROOT_KEY_PREFIX`]).
 pub(crate) const PERIOD_KEY_PREFIX: &str = "umbel-p-";
 /// Required key-handle prefix for root keys (disjoint from [`PERIOD_KEY_PREFIX`]).
@@ -190,39 +192,31 @@ async fn migrate_keyring_tx(
         apply_rls_policies(tx, KEYRING_SCHEMA, table, RlsKind::Meta).await?;
     }
 
-    // Enforce least-privilege runtime grants at the database level (section 4.7):
-    // - `schema_version`: SELECT only.
-    // - `state`: SELECT and UPDATE ONLY on `(generation, last_verified_at, updated_at)` so the
-    //   runtime role can NEVER choose or switch `root_key_handle` or delete state; the first row
-    //   is inserted only by `root_bootstrap_publish` behind its intent (#3940).
-    // - `long_lived_keys`: SELECT, INSERT only so only the keyring admin role can rewrap/UPDATE.
-    // - `pending_key_destructions`: SELECT and UPDATE (`destroyed_at`) only so only admin can
-    //   schedule root destructions while runtime can resume interrupted destructions. The first
-    //   root key's `'root_alloc'` intent goes only through the `root_bootstrap_*` functions
-    //   below, which act only while `state` has no row (#3940).
-    // - `period_keys`, `epoch_keys`: CRUD needed by rotation and epoch destruction.
-    // - `move_reservations`: NO direct table grants for runtime (Class B); runtime reaches the
-    //   reservation row ONLY through the narrowly scoped `SECURITY DEFINER` state-machine
-    //   functions below, which hide `attempt_token` from reads and enforce forward-only
-    //   `absent -> open -> sealed -> cleaning` transitions.
+    // Enforce least-privilege runtime grants at the database level (section 4.7, #4010):
+    // - `schema_version`, `state`, `long_lived_keys`, `pending_key_destructions`, `period_keys`,
+    //   `epoch_keys`, `state_binding`: SELECT ONLY (ZERO direct INSERT/UPDATE/DELETE grants,
+    //   table- or column-level). Every legitimate runtime mutation routes through one of the
+    //   narrowly scoped `SECURITY DEFINER` state-machine functions installed below, enforcing
+    //   `umbel.mode`, advisory locks, monotonic generation/fence counters, and forward-only
+    //   lifecycle transitions at the database boundary.
+    // - `move_reservations`: ZERO direct table grants for runtime (not even SELECT), hiding
+    //   `attempt_token` from reads behind its `SECURITY DEFINER` state-machine functions.
     tx.batch_execute(&format!(
         "REVOKE ALL ON TABLE {KEYRING_SCHEMA}.schema_version FROM PUBLIC, {role_q};\n\
          GRANT SELECT ON TABLE {KEYRING_SCHEMA}.schema_version TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.state FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, UPDATE (generation, last_verified_at, updated_at) \
-             ON TABLE {KEYRING_SCHEMA}.state TO {role_q};\n\
+         GRANT SELECT ON TABLE {KEYRING_SCHEMA}.state TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.long_lived_keys FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, INSERT ON TABLE {KEYRING_SCHEMA}.long_lived_keys TO {role_q};\n\
+         GRANT SELECT ON TABLE {KEYRING_SCHEMA}.long_lived_keys TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.pending_key_destructions FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, UPDATE (destroyed_at) ON TABLE {KEYRING_SCHEMA}.pending_key_destructions TO {role_q};\n\
+         GRANT SELECT ON TABLE {KEYRING_SCHEMA}.pending_key_destructions TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.period_keys FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.period_keys TO {role_q};\n\
+         GRANT SELECT ON TABLE {KEYRING_SCHEMA}.period_keys TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.epoch_keys FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.epoch_keys TO {role_q};\n\
+         GRANT SELECT ON TABLE {KEYRING_SCHEMA}.epoch_keys TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.move_reservations FROM PUBLIC, {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.state_binding FROM PUBLIC, {role_q};\n\
-         GRANT SELECT, INSERT, UPDATE (fence_seq, fence_nonce, bound_at) \
-             ON TABLE {KEYRING_SCHEMA}.state_binding TO {role_q};"
+         GRANT SELECT ON TABLE {KEYRING_SCHEMA}.state_binding TO {role_q};"
     ))
     .await
     .map_err(|e| map_pg_error(&e))?;
@@ -234,6 +228,11 @@ async fn migrate_keyring_tx(
     tx.batch_execute(&root_bootstrap_functions_ddl(root_k1, root_k2, &role_q))
         .await
         .map_err(|e| map_pg_error(&e))?;
+    tx.batch_execute(&super::pg_migrate_fns::keyring_v4_functions_ddl(
+        root_k1, root_k2, &role_q,
+    ))
+    .await
+    .map_err(|e| map_pg_error(&e))?;
 
     let now = now_ms();
     let ver_i32 = i32::try_from(KEYRING_SCHEMA_VERSION)

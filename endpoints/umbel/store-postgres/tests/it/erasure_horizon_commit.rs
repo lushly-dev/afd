@@ -191,10 +191,24 @@ impl CommitDropProxy {
                                             let _ = client.shutdown(Shutdown::Both);
                                             break;
                                         }
-                                        if sql.contains("INSERT INTO umbel_keyring.epoch_keys") {
+                                        if sql.contains("INSERT INTO umbel_keyring.epoch_keys")
+                                            || sql.contains("umbel_keyring.epoch_create(")
+                                            || sql.contains(
+                                                "umbel_keyring.period_activate_and_create_epoch(",
+                                            )
+                                        {
                                             saw_epoch_insert = true;
                                         }
-                                        if sql.contains("UPDATE umbel_keyring.state") {
+                                        if sql.contains("UPDATE umbel_keyring.state")
+                                            || sql.contains("umbel_keyring.epoch_create(")
+                                            || sql.contains(
+                                                "umbel_keyring.period_activate_and_create_epoch(",
+                                            )
+                                            || sql.contains("umbel_keyring.epoch_destroy(")
+                                            || sql.contains(
+                                                "umbel_keyring.state_record_backup_verified(",
+                                            )
+                                        {
                                             saw_state_update = true;
                                         }
                                     }

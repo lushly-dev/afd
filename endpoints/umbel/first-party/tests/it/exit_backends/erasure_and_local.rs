@@ -187,7 +187,9 @@ fn keyring_grants_sql(target: &PgCluster) -> String {
     let rt = target.runtime().user();
     format!(
         "GRANT USAGE ON SCHEMA umbel_keyring TO \"{rt}\"; \
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA umbel_keyring TO \"{rt}\";"
+         GRANT SELECT ON ALL TABLES IN SCHEMA umbel_keyring TO \"{rt}\"; \
+         REVOKE ALL ON TABLE umbel_keyring.move_reservations FROM \"{rt}\"; \
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA umbel_keyring TO \"{rt}\";"
     )
 }
 

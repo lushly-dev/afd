@@ -56,6 +56,7 @@ mod erasure_horizon_recovery;
 mod event_batching;
 mod import_keys;
 mod keyring;
+mod keyring_privileges;
 mod keyring_rotate_destroy;
 mod keyring_round15;
 mod keyring_round2;

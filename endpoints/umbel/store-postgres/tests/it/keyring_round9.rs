@@ -23,8 +23,8 @@ use umbel_store_postgres::{
     AdvisoryNamespace, CommitFault, EpochEntryMeta, EpochKey, FilesKeyring, KeyHandle, KeyService,
     KeyServiceError, KeyState, Keyring, KeyringBackend, KeyringKind, NAMING_KEY, PgDocumentStore,
     PgKeyAdmin, PgSpaceAdmin, PgSpaceContext, PostgresKeyring, RootKeyInfo, TestClock,
-    TestKeyService, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx, encode_hex,
-    host_key_name, migrate_keyring, migrate_meta, migrate_space,
+    TestKeyService, TxAccess, advisory_lock_key, begin_read_tx, encode_hex, host_key_name,
+    migrate_keyring, migrate_meta, migrate_space,
 };
 use umbel_testkit_pg::PgCluster;
 use zeroize::Zeroizing;
@@ -69,26 +69,20 @@ fn round9_legacy_kr_preceding_meta_retired_at_retains_in_window_then_destroys() 
     // Simulate a legacy base-written crash replay where keyring `retired_at` is 5s earlier than
     // `umbel_meta.epochs.retired_at` (e.g. slower replaying clock on `main`).
     let skewed_kr_ts = t0 - 5_000;
-    kr_pool
-        .runtime()
-        .block_on({
-            let inner = kr_pool.inner().clone();
-            let s = schema.as_str().to_owned();
-            async move {
-                let mut c = inner.get().await.expect("conn");
-                let tx = begin_write_tx(&mut c, TxMode::Rotation).await?;
-                tx.execute(
-                    "UPDATE umbel_keyring.epoch_keys SET retired_at = $1 \
-                     WHERE backend_id = 'main' AND schema_name = $2 AND epoch = 1",
-                    &[&skewed_kr_ts, &s],
-                )
-                .await
-                .expect("seed skewed kr retired_at");
-                tx.commit().await.expect("commit");
-                Ok(())
-            }
-        })
-        .expect("seed skewed kr");
+    kr_cluster
+        .run_sql_socket(
+            kr_cluster.admin(),
+            kr_cluster.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+                 UPDATE umbel_keyring.epoch_keys SET retired_at = {skewed_kr_ts} \
+                  WHERE backend_id = 'main' AND schema_name = '{}' AND epoch = 1; \
+                 COMMIT;",
+                schema.as_str()
+            ),
+        )
+        .expect("admin seeds skewed kr retired_at");
 
     // Inside recovery window (even when `kr_ts <= cutoff` at `t0 + 30d - 2s`, `meta_ts` is still
     // inside window!): must succeed cleanly WITHOUT returning `Corrupt` and WITHOUT destroying ep 1.

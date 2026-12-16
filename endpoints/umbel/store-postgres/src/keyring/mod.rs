@@ -10,6 +10,7 @@ mod files_ops;
 mod files_verify;
 mod pg_long_lived;
 mod pg_migrate;
+mod pg_migrate_fns;
 mod pg_move_keys;
 mod pg_state_authority;
 mod pg_state_lookup;
@@ -636,6 +637,9 @@ pub trait KeyringBackend: Send + Sync {
         let entries = self.list_epochs(backend_id, schema_name)?;
         let mut removed = 0_u64;
         for entry in entries {
+            if entry.state == EpochState::Current {
+                self.mark_epoch_retired(backend_id, schema_name, entry.epoch)?;
+            }
             let _ = self.destroy_epoch_key(backend_id, schema_name, entry.epoch)?;
             removed = removed.saturating_add(1);
         }
