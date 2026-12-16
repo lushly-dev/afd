@@ -67,17 +67,31 @@ function createOption(label: string, value: string): HTMLElement {
   return option;
 }
 
-async function renderSelect(): Promise<VioletSelect> {
+interface RenderSelectOptions {
+  label?: string;
+  supportingText?: string;
+  value?: string;
+  children?: HTMLElement[];
+}
+
+async function renderSelect(config?: RenderSelectOptions): Promise<VioletSelect> {
   document.body.innerHTML = "";
   const select = document.createElement("violet-select") as VioletSelect;
-  select.label = "Propagation";
-  select.supportingText = "Choose a default path.";
-  select.value = "direct";
-  select.append(
-    createOption("Broadcast", "broadcast"),
-    createOption("Direct", "direct"),
-    createOption("Transplant", "transplant"),
-  );
+  select.label = config?.label ?? "Propagation";
+  select.supportingText = config?.supportingText ?? "Choose a default path.";
+  if (config) {
+    if (config.value !== undefined) {
+      select.value = config.value;
+    }
+    select.append(...(config.children ?? []));
+  } else {
+    select.value = "direct";
+    select.append(
+      createOption("Broadcast", "broadcast"),
+      createOption("Direct", "direct"),
+      createOption("Transplant", "transplant"),
+    );
+  }
   document.body.append(select);
   await customElements.whenDefined("violet-select");
   await nextFrame();
@@ -422,6 +436,39 @@ describe("violet-select", () => {
     });
     trigger.dispatchEvent(openWithEnter);
     expect(openWithEnter.defaultPrevented).toBe(true);
+    expect(select.open).toBe(true);
+
+    // Composing keys on the open trigger before the first frame pass through untouched (#5224).
+    const openTriggerComposingEnd = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      isComposing: true,
+      key: "End",
+    });
+    const openTriggerComposingEscape = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      isComposing: true,
+      key: "Escape",
+    });
+    const openTriggerComposingEnter = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      key: "Enter",
+    });
+    Object.defineProperty(openTriggerComposingEnter, "keyCode", { value: 229 });
+    trigger.dispatchEvent(openTriggerComposingEnd);
+    trigger.dispatchEvent(openTriggerComposingEscape);
+    trigger.dispatchEvent(openTriggerComposingEnter);
+    expect(openTriggerComposingEnd.defaultPrevented).toBe(false);
+    expect(openTriggerComposingEscape.defaultPrevented).toBe(false);
+    expect(openTriggerComposingEnter.defaultPrevented).toBe(false);
+    expect(select.open).toBe(true);
+    expect(select.activeValue).toBe("direct");
+
     await vi.waitFor(() => expect(select.open).toBe(true));
     const listbox = await waitForShadow(
       () => select.shadowRoot?.querySelector<HTMLElement>('[role="listbox"]') ?? null,
@@ -866,6 +913,346 @@ describe("violet-select", () => {
       await nextFrame();
 
       expect(heard).toEqual([{ open: true }, { open: false, reason: "keyboard" }]);
+    });
+  });
+
+  describe("open trigger keys before the first frame (#5224)", () => {
+    function dispatchKey(
+      target: HTMLElement,
+      key: string,
+      init: KeyboardEventInit = {},
+    ): KeyboardEvent {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        key,
+        ...init,
+      });
+      target.dispatchEvent(event);
+      return event;
+    }
+
+    async function renderAbcSelect(mode: "enabled" | "empty" | "all-disabled" = "enabled") {
+      let children: HTMLElement[] = [];
+      let value: string | undefined;
+
+      if (mode === "enabled") {
+        value = "a";
+        children = [createOption("A", "a"), createOption("B", "b"), createOption("C", "c")];
+      } else if (mode === "all-disabled") {
+        const optionA = createOption("A", "a");
+        optionA.setAttribute("disabled", "");
+        const optionB = createOption("B", "b");
+        optionB.setAttribute("disabled", "");
+        const group = document.createElement("violet-option-group");
+        group.setAttribute("label", "Unavailable");
+        group.setAttribute("disabled", "");
+        group.append(createOption("C", "c"));
+        children = [optionA, optionB, group];
+      }
+
+      const select = await renderSelect({ label: "Choice", supportingText: "", value, children });
+      const trigger = select.shadowRoot?.querySelector<HTMLButtonElement>(".trigger");
+      const listbox = select.shadowRoot?.querySelector<HTMLElement>('[role="listbox"]');
+      if (!trigger || !listbox) {
+        throw new Error("Expected select trigger and listbox to render.");
+      }
+
+      const inputs: string[] = [];
+      const changes: string[] = [];
+      const openChanges: Array<{ open: boolean; reason?: string }> = [];
+      let triggerClicks = 0;
+
+      select.addEventListener("input", (event) => {
+        inputs.push((event as unknown as CustomEvent<{ value: string }>).detail.value);
+      });
+      select.addEventListener("change", (event) => {
+        changes.push((event as CustomEvent<{ value: string }>).detail.value);
+      });
+      select.addEventListener("open-change", (event) => {
+        openChanges.push((event as CustomEvent<{ open: boolean; reason?: string }>).detail);
+      });
+      trigger.addEventListener("click", () => {
+        triggerClicks += 1;
+      });
+
+      return {
+        select,
+        trigger,
+        listbox,
+        options: Array.from(select.querySelectorAll<VioletOption>("violet-option")),
+        inputs,
+        changes,
+        openChanges,
+        getTriggerClicks: () => triggerClicks,
+        resetEvents: () => {
+          inputs.length = 0;
+          changes.length = 0;
+          openChanges.length = 0;
+          triggerClicks = 0;
+        },
+      };
+    }
+
+    it("navigates with End and Home and commits C once with Enter before the first frame", async () => {
+      const { select, trigger, listbox, options, inputs, changes, openChanges } =
+        await renderAbcSelect();
+      const [optionA, , optionC] = options;
+      const focusListbox = vi.spyOn(listbox, "focus");
+      trigger.focus();
+
+      const openSpace = dispatchKey(trigger, " ");
+      expect(openSpace.defaultPrevented).toBe(true);
+      expect(select.open).toBe(true);
+      expect(select.activeValue).toBe("a");
+      expect(optionA.active).toBe(true);
+
+      const firstEnd = dispatchKey(trigger, "End");
+      expect(firstEnd.defaultPrevented).toBe(true);
+      expect(select.activeValue).toBe("c");
+      expect(optionC.active).toBe(true);
+
+      const home = dispatchKey(trigger, "Home");
+      expect(home.defaultPrevented).toBe(true);
+      expect(select.activeValue).toBe("a");
+      expect(optionA.active).toBe(true);
+
+      const secondEnd = dispatchKey(trigger, "End");
+      expect(secondEnd.defaultPrevented).toBe(true);
+      expect(select.activeValue).toBe("c");
+      expect(optionC.active).toBe(true);
+
+      const commitEnter = dispatchKey(trigger, "Enter");
+      expect(commitEnter.defaultPrevented).toBe(true);
+      expect(select.open).toBe(false);
+      expect(select.value).toBe("c");
+
+      await nextFrame();
+      await nextFrame();
+
+      expect(select.value).toBe("c");
+      expect(select.selectedLabel).toBe("C");
+      expect(select.open).toBe(false);
+      expect(inputs).toEqual(["c"]);
+      expect(changes).toEqual(["c"]);
+      expect(openChanges).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "selection" },
+      ]);
+      expect(focusListbox).not.toHaveBeenCalled();
+      expect(select.shadowRoot?.activeElement).toBe(trigger);
+    });
+
+    it("cancels with Escape and commits once with Space without a second trigger activation", async () => {
+      const { select, trigger, listbox, changes, openChanges, getTriggerClicks, resetEvents } =
+        await renderAbcSelect();
+      const focusListbox = vi.spyOn(listbox, "focus");
+      trigger.focus();
+
+      dispatchKey(trigger, " ");
+      dispatchKey(trigger, "End");
+      expect(select.activeValue).toBe("c");
+      const escapeKey = dispatchKey(trigger, "Escape");
+      expect(escapeKey.defaultPrevented).toBe(true);
+
+      await nextFrame();
+      await nextFrame();
+
+      expect(select.open).toBe(false);
+      expect(select.value).toBe("a");
+      expect(changes).toEqual([]);
+      expect(openChanges).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "keyboard" },
+      ]);
+      expect(focusListbox).not.toHaveBeenCalled();
+      expect(select.shadowRoot?.activeElement).toBe(trigger);
+
+      resetEvents();
+      dispatchKey(trigger, " ");
+      dispatchKey(trigger, "End");
+      expect(select.activeValue).toBe("c");
+      const commitSpace = dispatchKey(trigger, " ");
+      expect(commitSpace.defaultPrevented).toBe(true);
+
+      await nextFrame();
+      await nextFrame();
+
+      expect(select.open).toBe(false);
+      expect(select.value).toBe("c");
+      expect(changes).toEqual(["c"]);
+      expect(openChanges).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "selection" },
+      ]);
+      expect(focusListbox).not.toHaveBeenCalled();
+      expect(select.shadowRoot?.activeElement).toBe(trigger);
+
+      // Trusted Space press on the focused button proves no second click activation reopens the popup.
+      resetEvents();
+      select.show();
+      await nextFrame();
+      trigger.focus();
+      dispatchKey(trigger, "Home");
+      expect(select.activeValue).toBe("a");
+      await userEvent.keyboard(" ");
+      await nextFrame();
+
+      expect(select.open).toBe(false);
+      expect(select.value).toBe("a");
+      expect(changes).toEqual(["a"]);
+      expect(getTriggerClicks()).toBe(0);
+      expect(openChanges).toEqual([{ open: true }, { open: false, reason: "selection" }]);
+      expect(select.shadowRoot?.activeElement).toBe(trigger);
+    });
+
+    it("neither commits nor toggles on Enter or Space when no option is enabled", async () => {
+      for (const mode of ["empty", "all-disabled"] as const) {
+        const { select, trigger, listbox, changes, openChanges, getTriggerClicks } =
+          await renderAbcSelect(mode);
+
+        trigger.focus();
+        dispatchKey(trigger, " ");
+        expect(select.open).toBe(true);
+
+        const enterBeforeFrame = dispatchKey(trigger, "Enter");
+        const spaceBeforeFrame = dispatchKey(trigger, " ");
+        expect(enterBeforeFrame.defaultPrevented).toBe(true);
+        expect(spaceBeforeFrame.defaultPrevented).toBe(true);
+        expect(select.open).toBe(true);
+        expect(select.value).toBe("");
+        expect(changes).toEqual([]);
+        expect(openChanges).toEqual([{ open: true, reason: "trigger" }]);
+
+        // Trusted Enter and Space on the focused trigger button must not synthesize a click toggle.
+        await nextFrame();
+        trigger.focus();
+        await userEvent.keyboard("{Enter} ");
+        await nextFrame();
+
+        expect(select.open).toBe(true);
+        expect(select.value).toBe("");
+        expect(getTriggerClicks()).toBe(0);
+        expect(changes).toEqual([]);
+        expect(openChanges).toEqual([{ open: true, reason: "trigger" }]);
+
+        // Once focus is on the listbox, Enter and Space still do not commit or toggle.
+        listbox.focus();
+        const enterOnListbox = dispatchKey(listbox, "Enter");
+        const spaceOnListbox = dispatchKey(listbox, " ");
+        expect(enterOnListbox.defaultPrevented).toBe(true);
+        expect(spaceOnListbox.defaultPrevented).toBe(true);
+        expect(select.open).toBe(true);
+        expect(select.value).toBe("");
+        expect(changes).toEqual([]);
+        expect(openChanges).toEqual([{ open: true, reason: "trigger" }]);
+
+        const escapeKey = dispatchKey(listbox, "Escape");
+        expect(escapeKey.defaultPrevented).toBe(true);
+        expect(select.open).toBe(false);
+        expect(openChanges).toEqual([
+          { open: true, reason: "trigger" },
+          { open: false, reason: "keyboard" },
+        ]);
+      }
+    });
+
+    it("preserves Tab traversal, disabled Escape, and single handling after listbox focus", async () => {
+      const { select, trigger, listbox, changes, openChanges, resetEvents } =
+        await renderAbcSelect();
+      const before = document.createElement("button");
+      before.textContent = "Before";
+      const after = document.createElement("button");
+      after.textContent = "After";
+      document.body.prepend(before);
+      document.body.append(after);
+
+      // Tab and Shift+Tab before the first frame close with reason keyboard and allow traversal.
+      trigger.focus();
+      dispatchKey(trigger, " ");
+      const tabBeforeFrame = dispatchKey(trigger, "Tab");
+      expect(tabBeforeFrame.defaultPrevented).toBe(false);
+      expect(select.open).toBe(false);
+      expect(trigger.tabIndex).toBe(0);
+      expect(listbox.tabIndex).toBe(-1);
+
+      dispatchKey(trigger, " ");
+      const shiftTabBeforeFrame = dispatchKey(trigger, "Tab", { shiftKey: true });
+      expect(shiftTabBeforeFrame.defaultPrevented).toBe(false);
+      expect(select.open).toBe(false);
+      expect(openChanges).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "keyboard" },
+        { open: true, reason: "trigger" },
+        { open: false, reason: "keyboard" },
+      ]);
+
+      // Trusted Tab and Shift+Tab from the open trigger move focus to neighbouring buttons.
+      // Flush the open frame first and re-focus trigger so Playwright IPC does not race rAF.
+      resetEvents();
+      trigger.focus();
+      dispatchKey(trigger, " ");
+      await nextFrame();
+      trigger.focus();
+      await userEvent.tab();
+      await nextFrame();
+      expect(select.open).toBe(false);
+      expect(document.activeElement).toBe(after);
+
+      trigger.focus();
+      dispatchKey(trigger, " ");
+      await nextFrame();
+      trigger.focus();
+      await userEvent.tab({ shift: true });
+      await nextFrame();
+      expect(select.open).toBe(false);
+      expect(document.activeElement).toBe(before);
+      expect(openChanges).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "keyboard" },
+        { open: true, reason: "trigger" },
+        { open: false, reason: "keyboard" },
+      ]);
+
+      // When disabled, the trigger ignores keys, while an already-open listbox still closes on Escape.
+      resetEvents();
+      before.focus();
+      select.disabled = true;
+      select.open = true;
+      await nextFrame();
+      const disabledTriggerEnd = dispatchKey(trigger, "End");
+      expect(disabledTriggerEnd.defaultPrevented).toBe(false);
+      expect(select.activeValue).toBe("a");
+      const disabledListboxEscape = dispatchKey(listbox, "Escape");
+      expect(disabledListboxEscape.defaultPrevented).toBe(true);
+      expect(select.open).toBe(false);
+      expect(openChanges).toEqual([{ open: true }, { open: false, reason: "keyboard" }]);
+      select.disabled = false;
+      await nextFrame();
+
+      // Once the open frame focuses the listbox, each key is handled once.
+      resetEvents();
+      trigger.focus();
+      dispatchKey(trigger, " ");
+      await nextFrame();
+      expect(select.shadowRoot?.activeElement).toBe(listbox);
+
+      dispatchKey(listbox, "ArrowDown");
+      expect(select.activeValue).toBe("b");
+      dispatchKey(listbox, "ArrowDown");
+      expect(select.activeValue).toBe("c");
+      dispatchKey(listbox, "Enter");
+      await nextFrame();
+
+      expect(select.open).toBe(false);
+      expect(select.value).toBe("c");
+      expect(changes).toEqual(["c"]);
+      expect(openChanges).toEqual([
+        { open: true, reason: "trigger" },
+        { open: false, reason: "selection" },
+      ]);
+      expect(select.shadowRoot?.activeElement).toBe(trigger);
     });
   });
 });
