@@ -116,6 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      is_review: ${{ needs.queue.outputs.is_review }}
       host: ${{ steps.host.outputs.run }}
       loamos: ${{ steps.loamos.outputs.run }}
       conformance: ${{ steps.conformance.outputs.run }}
@@ -691,16 +692,21 @@ jobs:
   # `umbel-store-postgres`, the host's PostgreSQL backend integration tests, and the phase 6 exit
   # (`umbel-first-party`'s `exit_backends::`).
   backends:
-    name: Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})
+    # The lane retry matcher uses the original job names and the store step named Test.
+    # Gate collectors require each expression in the name to match nonempty text.
+    name: Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})
     needs: scope
     if: needs.scope.outputs.host == 'true'
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
+        pg: ['16', '18', '19']
+        slice: ${{ fromJSON(needs.scope.outputs.is_review == 'true' && '["debug","release"]' || '["all"]') }}
         include: >-
           ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-          && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"17"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
-          || '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"}]') }}
+          && '[{"os":"ubuntu-latest","pg":"17","slice":"all"},{"os":"macos-latest","pg":"18","slice":"all"}]'
+          || '[]') }}
     runs-on: ${{ matrix.os }}
     # With the phase 6 exit step, pull request runs took 43-53 minutes on 2026-12-05 (run
     # 47508608607), and PostgreSQL 16 hit a 60-minute cap mid-exit; 90 leaves room on a slow
@@ -748,22 +754,31 @@ jobs:
           workspaces: endpoints/umbel
           key: backends
       - name: Clippy
+        if: matrix.slice != 'release'
         run: cargo clippy --locked -p umbel-testkit-pg -p umbel-store-postgres --all-targets -- -D warnings
       - name: Clippy (host with store-postgres)
+        if: matrix.slice != 'release'
         run: cargo clippy --locked -p umbel --features store-postgres --all-targets -- -D warnings
       - name: Clippy (library only, store-postgres without store-embedded)
+        if: matrix.slice != 'release'
         run: cargo clippy --locked -p umbel --lib --no-default-features --features store-postgres -- -D warnings
       - name: Clippy (first-party with store-postgres)
+        if: matrix.slice != 'release'
         run: cargo clippy --locked -p umbel-first-party --features store-postgres --all-targets -- -D warnings
       - name: Test
+        if: matrix.slice != 'release'
         run: cargo test --locked --no-fail-fast -p umbel-testkit-pg -p umbel-store-postgres
       - name: Test (host backends, unit)
+        if: matrix.slice != 'release'
         run: cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib
       - name: Test (host backends)
+        if: matrix.slice != 'release'
         run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: backup:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify::"
       - name: Test (phase 6 backends exit, release)
+        if: matrix.slice != 'debug'
         run: "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_backends:: --test-threads=1 --nocapture"
       - name: Test (phase 5 hosted exit unchanged, release)
+        if: matrix.slice != 'debug'
         run: "cargo test --locked --release --no-fail-fast -p umbel-first-party --features store-postgres --test it -- exit_hosted::"
       - name: Full 5,000-recall differential (scheduled/manual, release)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

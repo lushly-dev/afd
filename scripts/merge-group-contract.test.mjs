@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { readTrigger } from './affected/suites.mjs';
+import { validateWorkflowYaml } from './ci/check-workflow-yaml.mjs';
 import { hasMergeGroup } from './ci-verdict.mjs';
+import { findMissingTarget, parseWorkflow } from './gate-decisions-workflows.mjs';
 import {
 	AFD_BASE,
 	AFD_SCOPE,
@@ -371,6 +373,44 @@ describe("this repository's workflows", () => {
 				assert.equal(trigger.paths !== null, jobs.has('queue'), file);
 				if (trigger.paths) assert.ok(trigger.paths.length > 0, file);
 			}
+		}
+	});
+
+	it('splits Umbel PostgreSQL only for pull requests and their merge groups', () => {
+		const queue = validateWorkflowYaml(workflows['queue.yml']).value;
+		const { scope, backends } = validateWorkflowYaml(workflows['umbel.yml']).value.jobs;
+		// The shared output crosses two workflow boundaries as a string. A truthy
+		// "false" would also split pushes, scheduled runs and release callers.
+		assert.equal(
+			queue.jobs.queue.outputs.is_review,
+			"${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+		);
+		assert.equal(
+			queue.on.workflow_call.outputs.is_review.value,
+			'${{ jobs.queue.outputs.is_review }}'
+		);
+		assert.equal(scope.outputs.is_review, '${{ needs.queue.outputs.is_review }}');
+		assert.equal(
+			backends.strategy.matrix.slice,
+			`\${{ fromJSON(needs.scope.outputs.is_review == 'true' && '["debug","release"]' || '["all"]') }}`
+		);
+	});
+
+	it('keeps the Umbel store check addressable and assigns each backend command to one slice', () => {
+		const workflow = 'umbel.yml';
+		const inventory = new Map([[workflow, parseWorkflow(workflows[workflow])]]);
+		const { backends } = validateWorkflowYaml(workflows[workflow]).value.jobs;
+		for (const pg of ['16', '18', '19']) {
+			const job = `Umbel backends (ubuntu-latest, PostgreSQL ${pg})`;
+			assert.equal(findMissingTarget({ workflow, job, check: 'Test' }, inventory), null);
+		}
+		const commands = backends.steps.filter(
+			(step) => step.run?.startsWith('cargo ') && !step.if?.includes('github.event_name')
+		);
+		assert.equal(commands.length, 9);
+		for (const step of commands) {
+			const excluded = step.run.includes('--release') ? 'debug' : 'release';
+			assert.equal(step.if, `matrix.slice != '${excluded}'`, step.name);
 		}
 	});
 
