@@ -251,6 +251,101 @@ mod stdio {
         }
     }
 
+    #[test]
+    fn repeated_debug_stdio_clean_eof_exits_promptly_without_deadlock() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let dir = Arc::new(minimal());
+        let workers = if cfg!(windows) { 8 } else { 4 };
+        let iters_per_worker = if cfg!(windows) { 16 } else { 4 };
+        let exit_budget = Duration::from_secs(10);
+
+        let mut handles = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            let dir = Arc::clone(&dir);
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..iters_per_worker {
+                    let mut server =
+                        Process::spawn(dir.path(), &["--log", "debug", "serve", "--stdio"]);
+                    server.send_line(MODERN_LIST);
+                    let list = parse(&server.stdout_line());
+                    assert!(
+                        list["result"]["tools"].is_array(),
+                        "worker {worker} iter {iter}: {list}"
+                    );
+                    let (code, stdout, stderr) = server.finish_within(exit_budget);
+                    assert_eq!(
+                        code,
+                        Some(0),
+                        "worker {worker} iter {iter}: stderr: {stderr:?}"
+                    );
+                    assert!(
+                        stdout.is_empty(),
+                        "worker {worker} iter {iter}: unexpected extra stdout lines: {stdout:?}"
+                    );
+                    assert!(
+                        stderr.iter().any(|line| line.contains("DEBUG")),
+                        "worker {worker} iter {iter}: expected debug tracing output on stderr, got: {stderr:?}"
+                    );
+                    assert!(
+                        !stderr
+                            .iter()
+                            .any(|line| line.contains("runtime teardown did not finish")),
+                        "worker {worker} iter {iter}: expected clean runtime join, not forced termination: {stderr:?}"
+                    );
+                }
+            }));
+        }
+        for (worker, handle) in handles.into_iter().enumerate() {
+            if let Err(payload) = handle.join() {
+                panic!("worker {worker} panicked: {payload:?}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_interrupt_stops_stdio_server_with_open_stdin_and_exit_code_0() {
+        use std::time::Duration;
+
+        let dir = minimal();
+        let exit_budget = Duration::from_secs(10);
+        for event in ["ctrl-c", "ctrl-break"] {
+            for iter in 0..4 {
+                let mut server = Process::spawn_with_console(
+                    dir.path(),
+                    &["--log", "debug", "serve", "--stdio"],
+                );
+                server.send_line(MODERN_LIST);
+                let list = parse(&server.stdout_line());
+                assert!(
+                    list["result"]["tools"].is_array(),
+                    "{event} iter {iter}: {list}"
+                );
+                // Keep stdin open to exercise the Windows interrupted shutdown path where
+                // `tokio::io::stdin()` is still blocked in `ReadFile`.
+                server.send_console_ctrl(event);
+                let (code, stdout, stderr) = server.wait_and_drain(exit_budget);
+                assert_eq!(code, Some(0), "{event} iter {iter}: stderr: {stderr:?}");
+                assert!(
+                    stdout.is_empty(),
+                    "{event} iter {iter}: unexpected extra stdout lines: {stdout:?}"
+                );
+                assert!(
+                    stderr.iter().any(|line| line.contains("DEBUG")),
+                    "{event} iter {iter}: expected debug tracing output on stderr, got: {stderr:?}"
+                );
+                assert!(
+                    !stderr
+                        .iter()
+                        .any(|line| line.contains("runtime teardown did not finish")),
+                    "{event} iter {iter}: expected CancelIoEx to unblock stdin and join runtime cleanly, not hit forced termination: {stderr:?}"
+                );
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn sigterm_stops_a_stdio_server_with_exit_code_0() {

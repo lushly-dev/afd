@@ -30,6 +30,8 @@ mod manifest;
 mod memory_services;
 #[cfg(feature = "mounted")]
 mod mounted;
+#[cfg(all(windows, feature = "mounted", feature = "cli"))]
+pub(crate) use mounted::wait_for_mount_runtimes_exit;
 mod packs;
 mod pipelines;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]

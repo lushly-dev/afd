@@ -12,6 +12,9 @@
 //!   POSIX `(st_dev, st_ino)` for detecting a file replaced at its path, unique on NTFS and ReFS.
 //! - [`lock`]: non-blocking high-offset sentinel byte-range locks (`LockFileEx`/`UnlockFileEx`) for
 //!   0-byte server presence files so readers (`std::fs::read`) never hit `ERROR_LOCK_VIOLATION`.
+//! - [`process`]: process teardown helpers (cancelling pending stdin I/O with `CancelIoEx` and
+//!   terminating immediately with an exact exit code if unjoined threads remain past the shutdown
+//!   budget).
 //! - [`security`]: a file's or directory's owner and discretionary ACL, read from an open handle
 //!   so that what is judged is the object that was opened, owner-only ACL creation and narrowing,
 //!   and the SID of the user the process runs as. Every SID is given in its string form
@@ -31,6 +34,8 @@ pub mod delete;
 pub mod file_id;
 #[cfg(windows)]
 pub mod lock;
+#[cfg(windows)]
+pub mod process;
 #[cfg(windows)]
 pub mod security;
 #[cfg(windows)]

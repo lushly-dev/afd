@@ -130,12 +130,41 @@ impl Process {
         let deadline = started + WAIT;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
-                // Let the reader threads drain the pipes.
-                let _ = self.stdout.recv_timeout(Duration::from_millis(0));
                 return status.code();
             }
             if Instant::now() >= deadline {
                 self.report_slow_exit(started);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Wait for the process to exit within `timeout`, failing promptly with PID and stderr tail
+    /// if it is still running after `timeout`.
+    #[track_caller]
+    pub fn wait_within(&mut self, timeout: Duration) -> Option<i32> {
+        let started = Instant::now();
+        let deadline = started + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            if Instant::now() >= deadline {
+                let mut stderr = Vec::new();
+                let drained = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < drained {
+                    match self.stderr.recv_timeout(Duration::from_millis(100)) {
+                        Ok(line) => stderr.push(line),
+                        Err(_) => break,
+                    }
+                }
+                let tail = &stderr[stderr.len().saturating_sub(40)..];
+                let pid = self.child.id();
+                panic!(
+                    "the process did not exit within {timeout:?}: pid {pid} still running {:?} \
+                     after the wait began; last stderr lines: {tail:#?}",
+                    started.elapsed()
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -215,6 +244,25 @@ impl Process {
     pub fn finish(mut self) -> (Option<i32>, Vec<String>, Vec<String>) {
         self.close_stdin();
         let code = self.wait();
+        self.drain_output(code)
+    }
+
+    /// Close stdin, wait at most `timeout` for exit, and return exit code, stdout and stderr.
+    #[track_caller]
+    pub fn finish_within(mut self, timeout: Duration) -> (Option<i32>, Vec<String>, Vec<String>) {
+        self.close_stdin();
+        let code = self.wait_within(timeout);
+        self.drain_output(code)
+    }
+
+    /// Wait at most `timeout` for exit without closing stdin first, then drain stdout and stderr.
+    #[track_caller]
+    pub fn wait_and_drain(mut self, timeout: Duration) -> (Option<i32>, Vec<String>, Vec<String>) {
+        let code = self.wait_within(timeout);
+        self.drain_output(code)
+    }
+
+    fn drain_output(&self, code: Option<i32>) -> (Option<i32>, Vec<String>, Vec<String>) {
         // The reader threads end at EOF; give them the last lines.
         let mut out = Vec::new();
         let mut err = Vec::new();
