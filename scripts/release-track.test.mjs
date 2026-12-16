@@ -13,9 +13,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { wiredWorkflow } from './release/binding-wiring.fixture.mjs';
+import { BINDING_WORKFLOWS } from './release/binding-wiring.mjs';
 import { loadInventory, parseFragments } from './release/control.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import { WINDOWS_FILE } from './release/major-windows.mjs';
+import { fragmentDigest, RELEASE_TAGGER, SCOPED_FILE } from './release/scoped-majors.mjs';
 import {
 	assertTrackEntry,
 	ignores,
@@ -296,7 +299,8 @@ const fragment = (name, type, body) => `---\n"${name}": ${type}\n---\n\n${body}\
 
 test('the fixture passes the check, and so does this repository', (t) => {
 	assert.deepEqual(messages(fixture(t).root), []);
-	assert.deepEqual(checkTracks({ root: repository }), []);
+	// As pnpm check:tracks reads it, with scoped admission.
+	assert.deepEqual(checkTracks({ root: repository, scoped: true }), []);
 });
 
 test("a major fragment is held until its unit's major window opens", (t) => {
@@ -321,6 +325,131 @@ test("a major fragment is held until its unit's major window opens", (t) => {
 		`${WINDOWS_FILE}: a opens 2.0.0 11 days after 1.0.0 (2026-11-29); the minimum is 56`,
 		held,
 	]);
+});
+
+test('check:tracks admits exact scoped breaks, and every version step still refuses them (#5308)', (t) => {
+	const f = fixture(t);
+	const scope = {
+		decision: 'fixture',
+		units: {
+			a: { kind: 'major', epic: 1, major: 2, issues: [77] },
+			'afd-rust-changes': { kind: 'track', epic: 9, issues: [78] },
+		},
+	};
+	const prerequisites = { a: { after: '0.9.0', next: 2, prerelease: null } };
+	// The base: the release tagged as release.yml tags it, the windows, ci-ok running the binding
+	// step and the clearance, landed before any admission.
+	shell(f.root, 'git', [
+		'-c',
+		'user.name=github-actions[bot]',
+		'-c',
+		`user.email=${RELEASE_TAGGER}`,
+		'tag',
+		'-a',
+		'-m',
+		'release',
+		'@fixture/a@1.0.0',
+	]);
+	f.write(WINDOWS_FILE, {
+		schemaVersion: 1,
+		minimumGapDays: 56,
+		units: {
+			a: { epic: 1, lastMajor: { version: '1.0.0', date: '2026-11-29' } },
+			'afd-rust-changes': { epic: 9 },
+		},
+	});
+	for (const workflow of Object.keys(BINDING_WORKFLOWS)) f.write(workflow, wiredWorkflow(workflow));
+	const clearance = {
+		releases: [{ unit: 'a', version: '1.0.0' }],
+		consumers: 'https://github.com/lushly-dev/afd/issues/5308#issuecomment-1',
+		freeze: 'https://github.com/lushly-dev/afd/issues/5308#issuecomment-2',
+	};
+	f.write(SCOPED_FILE, { schemaVersion: 1, clearance, admissions: [] });
+	commit(f.root, 'base');
+	const base = shell(f.root, 'git', ['rev-parse', 'HEAD']).trim();
+	// The change: an npm major and a pre-1.0 track break, each with its record.
+	const major = '---\n"@fixture/a": major\n---\n\nRemove an export (#77).\n';
+	const track =
+		'---\n"afd-rust": minor\n---\n\n### Breaking changes\n\n- **`afd::thing`** is removed (#78).\n';
+	f.write('.changeset/break.md', major);
+	f.write('.changeset/rust-break.md', track);
+	const record = (issue, unit, fragment, text, packages) => ({
+		issue,
+		unit,
+		fragment,
+		sha256: fragmentDigest(text),
+		packages,
+	});
+	f.write(SCOPED_FILE, {
+		schemaVersion: 1,
+		clearance,
+		admissions: [
+			record(77, 'a', '.changeset/break.md', major, { '@fixture/a': 'major' }),
+			record(78, 'afd-rust-changes', '.changeset/rust-break.md', track, { 'afd-rust': 'minor' }),
+		],
+	});
+	const today = new Date('2026-12-20T12:00:00Z');
+	const held =
+		'.changeset/break.md bumps @fixture/a by major, and the a major window is closed (1.0.0 would become 2.0.0)';
+	// The record rules, read with trusted evidence accepted as no command can: every real clearance
+	// is refused until that evidence is defined.
+	const trustedEvidence = () => null;
+	assert.deepEqual(
+		messages(f.root, { today, scoped: true, scope, prerequisites, base, trustedEvidence }),
+		[]
+	);
+	assert.ok(
+		messages(f.root, { today, scoped: true, scope, prerequisites, base }).some((message) =>
+			/not shown by trusted evidence/.test(message)
+		)
+	);
+	// Without scoped admission, as every version step reads it, the major is held.
+	assert.deepEqual(messages(f.root, { today, scope }), [held]);
+	const version = (name) => () =>
+		versionTrack({
+			root: f.root,
+			name,
+			pendingUnreleased: {},
+			tools: false,
+			today,
+			invoke: () => assert.fail('the version step ran Changesets'),
+		});
+	assert.throws(
+		version('botcore'),
+		new RegExp(`^Error: Fix the tracks first: ${held.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+	);
+	// With the major gone, the track break alone holds every track's version step, its own and
+	// another's, though the windows pass it: its record holds it.
+	f.write(SCOPED_FILE, {
+		schemaVersion: 1,
+		clearance,
+		admissions: [
+			record(78, 'afd-rust-changes', '.changeset/rust-break.md', track, { 'afd-rust': 'minor' }),
+		],
+	});
+	rmSync(join(f.root, '.changeset/break.md'));
+	assert.deepEqual(messages(f.root, { today }), []);
+	for (const name of ['botcore', 'rust'])
+		assert.throws(
+			version(name),
+			/^Error: Release held by the major windows: \.changeset\/rust-break\.md is the admitted breaking change of #78 \(afd-rust-changes\)/
+		);
+	// This repository's own scope admits nothing here: neither unit a nor issue 77 is in it.
+	f.write('.changeset/break.md', major);
+	f.write(SCOPED_FILE, {
+		schemaVersion: 1,
+		clearance,
+		admissions: [record(77, 'a', '.changeset/break.md', major, { '@fixture/a': 'major' })],
+	});
+	const own = messages(f.root, { today, scoped: true, base });
+	assert.ok(
+		own.some((message) =>
+			/must name one \{ "unit", "version" \} release for each of afd-npm and violet-elements/.test(
+				message
+			)
+		)
+	);
+	assert.ok(own.includes(held));
 });
 
 /**

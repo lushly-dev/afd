@@ -12,7 +12,7 @@ import {
 	planRelease,
 	releaseChannel,
 } from './release/control.mjs';
-import { checkMajorWindows, closeShippedWindows } from './release/major-windows.mjs';
+import { closeShippedWindows } from './release/major-windows.mjs';
 import { recordReleaseProvenance } from './release/provenance.mjs';
 import { createPublishPlan, publishPlan } from './release-operations/publish.mjs';
 import { holdReceipt } from './release-operations/recovery.mjs';
@@ -189,17 +189,7 @@ export function main(args = process.argv.slice(2)) {
 		result = selected;
 		if (command === 'version' && selected.selectable) {
 			const inventory = loadInventory(root);
-			// pnpm check:tracks' own rule, read again before a file is written: a major is versioned
-			// only through its unit's open window, whichever gate the fragment's commit went round.
-			const held = checkMajorWindows({
-				root,
-				inventory,
-				fragments: parseFragments(root, inventory),
-			});
-			if (held.length)
-				throw new Error(
-					`Fix the major windows first: ${held.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
-				);
+			// versionSelected reads the version hold before it writes a file (#5308).
 			result = versionSelected({ root, plan: selected, inventory });
 			if (existsSync(resolve(root, 'scripts/check-versions.mjs')))
 				run(process.execPath, ['scripts/check-versions.mjs', '--write'], root);

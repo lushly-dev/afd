@@ -11,6 +11,24 @@
 		},
 		"violet-elements": {
 			"epic": 5130
+		},
+		"specimen-afd": {
+			"epic": 5310
+		},
+		"violet-npm": {
+			"epic": 5316
+		},
+		"fast-element": {
+			"epic": 5317
+		},
+		"afd-python-changes": {
+			"epic": 5318
+		},
+		"afd-rust-changes": {
+			"epic": 5319
+		},
+		"afd-cpp-changes": {
+			"epic": 5320
 		}
 	}
 }
