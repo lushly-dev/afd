@@ -10,7 +10,6 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 
-import type { VioletColorSwatchSize } from "../color-swatch/violet-color-swatch";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import {
   controlDensityExtensions,
@@ -873,7 +872,7 @@ export class VioletColorPicker extends FASTElement {
     return !this.effectiveDisabled && this.invalid;
   }
 
-  public get swatchSize(): VioletColorSwatchSize {
+  public get swatchSize(): "sm" | "md" | "lg" {
     if (this.density === "compact") {
       return "sm";
     }

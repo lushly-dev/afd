@@ -5951,9 +5951,10 @@
               "kind": "field",
               "name": "size",
               "type": {
-                "text": "\"sm\" | \"md\" | \"lg\""
+                "text": "\"sm\" | \"md\" | \"lg\" | \"compact\" | \"natural\" | \"comfortable\""
               },
               "privacy": "public",
+              "description": "Swatch size: `sm`, `md` (default) or `lg`. The deprecated `compact`, `natural` and\n`comfortable` render as `sm`, `md` and `lg`.",
               "default": "\"md\"",
               "attribute": "size",
               "reflects": true
@@ -6010,8 +6011,9 @@
             },
             {
               "name": "size",
+              "description": "Swatch size: `sm`, `md` (default) or `lg`. The deprecated `compact`, `natural` and\n`comfortable` render as `sm`, `md` and `lg`.",
               "type": {
-                "text": "\"sm\" | \"md\" | \"lg\""
+                "text": "\"sm\" | \"md\" | \"lg\" | \"compact\" | \"natural\" | \"comfortable\""
               },
               "default": "\"md\"",
               "fieldName": "size"
