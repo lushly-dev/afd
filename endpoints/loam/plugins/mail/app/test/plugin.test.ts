@@ -95,6 +95,7 @@ afterEach(async () => {
 });
 
 describe('mail loam-plugin.toml', () => {
+	// Packing both apps and checking both plugin formats took 6.7 s under CPU contention (#5354).
 	it('passes loam plugin check and packs cleanly to a directory bundle and .loam-plugin archive', async () => {
 		const scratch = await mkdtemp(join(tmpdir(), 'loam-mail-plugin-test-'));
 		scratchDirs.push(scratch);
@@ -198,7 +199,7 @@ describe('mail loam-plugin.toml', () => {
 		expect(recheckedArchive.refusals).toEqual([]);
 		expect(recheckedArchive.form).toBe('archive');
 		expect(recheckedArchive.bundleSha256).toBe(checked.bundleSha256);
-	});
+	}, 10_000);
 
 	it("A-T1: every command the mail app calls has its entry, the same in loam-plugin.toml and the README's hand entry, and the grant holds nothing it must not", async () => {
 		const plugin = entryOf(await readFile(PLUGIN_TOML, 'utf8'), 'engine.mount.commands');
