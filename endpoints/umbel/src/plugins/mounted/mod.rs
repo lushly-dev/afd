@@ -10,6 +10,8 @@ mod result;
 mod scan;
 mod schema;
 mod transport;
+#[cfg(windows)]
+mod windows_teardown;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -26,6 +28,8 @@ use serde_json::{Map, Value, json};
 use self::client::{Endpoint, HttpSpec, Mount, MountSpec, Secret, StdioSpec};
 pub use self::naming::mount_command_name;
 pub use self::scan::{InjectionHit, scan_description, scan_schema_descriptions};
+#[cfg(all(windows, feature = "cli"))]
+pub(crate) use self::windows_teardown::wait_for_mount_runtimes_exit;
 use super::loader::{
     GateEntry, MountReport, MountToolReport, ScanWarning, SkippedTool, check_name,
 };

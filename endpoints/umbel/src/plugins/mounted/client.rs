@@ -111,12 +111,17 @@ pub(crate) struct MountSpec {
     pub max_result_bytes: usize,
 }
 
-/// The runtime rmcp runs on. Dropping the last handle stops it without waiting, so a host can be
-/// dropped from inside an async context; `Mount` drops `state` (whose `Conn::drop` synchronously
-/// terminates and reaps any live stdio child) before releasing its `Arc<MountRuntime>`, and
-/// `ChildTransport::drop` kills the child if a service task ends on its own (#5134).
+/// The runtime rmcp runs on. Dropping the last handle stops it without blocking an async caller:
+/// on Unix it calls `shutdown_background()`, while on Windows it joins its `umbel-mount` worker
+/// threads on a tracked helper thread so `cli::process::run_process` can wait for them before
+/// `std::process::exit` runs `ExitProcess` TLS destructors (#4696). `Mount` drops `state` (whose
+/// `Conn::drop` synchronously terminates and reaps any live stdio child) before releasing its
+/// `Arc<MountRuntime>`, and `ChildTransport::drop` kills the child if a service task ends on its
+/// own (#5134).
 pub(crate) struct MountRuntime {
     runtime: Option<Runtime>,
+    #[cfg(windows)]
+    live_threads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl MountRuntime {
@@ -129,14 +134,32 @@ impl MountRuntime {
         if let Some(runtime) = shared.upgrade() {
             return Ok(runtime);
         }
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder
+            .worker_threads(2)
+            .thread_name("umbel-mount")
+            .enable_all();
+        #[cfg(windows)]
+        let live_threads = {
+            let live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let on_start = Arc::clone(&live);
+            let on_stop = Arc::clone(&live);
+            builder
+                .on_thread_start(move || {
+                    on_start.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+                .on_thread_stop(move || {
+                    on_stop.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
+            live
+        };
+        let built = builder.build()?;
+        #[cfg(windows)]
+        super::windows_teardown::register_runtime();
         let runtime = Arc::new(Self {
-            runtime: Some(
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .thread_name("umbel-mount")
-                    .enable_all()
-                    .build()?,
-            ),
+            runtime: Some(built),
+            #[cfg(windows)]
+            live_threads,
         });
         *shared = Arc::downgrade(&runtime);
         Ok(runtime)
@@ -154,6 +177,9 @@ impl MountRuntime {
 impl Drop for MountRuntime {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {
+            #[cfg(windows)]
+            super::windows_teardown::drop_runtime(runtime, Arc::clone(&self.live_threads));
+            #[cfg(not(windows))]
             runtime.shutdown_background();
         }
     }
