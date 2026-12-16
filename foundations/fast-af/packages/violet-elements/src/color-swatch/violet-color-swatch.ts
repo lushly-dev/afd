@@ -10,7 +10,13 @@ import { normalizeHexColor } from "../color-picker/violet-color-utils";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletColorSwatchShape = "square" | "circle";
-export type VioletColorSwatchSize = "sm" | "md" | "lg";
+/**
+ * Swatch size on the T-shirt scale: `sm`, `md` (default) or `lg`.
+ *
+ * `compact`, `natural` and `comfortable` are deprecated spellings kept for compatibility (#5311).
+ * They render as `sm`, `md` and `lg` respectively and are read and reflected as written.
+ */
+export type VioletColorSwatchSize = "sm" | "md" | "lg" | "compact" | "natural" | "comfortable";
 
 const styles = css`
     ${violetSurfaceTokenDefaults}
@@ -83,6 +89,10 @@ export class VioletColorSwatch extends FASTElement {
   declare public label: string;
   declare public decorative: boolean;
   declare public shape: VioletColorSwatchShape;
+  /**
+   * Swatch size: `sm`, `md` (default) or `lg`. The deprecated `compact`, `natural` and
+   * `comfortable` render as `sm`, `md` and `lg`.
+   */
   declare public size: VioletColorSwatchSize;
 
   public constructor() {

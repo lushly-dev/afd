@@ -506,13 +506,14 @@
         "violet-badge": ["sm", "md", "lg"],
         "violet-spinner": ["sm", "md", "lg"],
         "violet-skeleton": ["sm", "md", "lg"],
-        "violet-color-swatch": ["sm", "md", "lg"]
+        "violet-color-swatch": ["sm", "md", "lg", "compact", "natural", "comfortable"]
       },
       "category": "variant",
       "definition": "Selects a discrete T-shirt size scale for a display primitive.",
       "useFor": ["compact display primitives", "avatars", "badges", "spinners", "skeletons", "color swatches"],
       "doNotUseFor": ["control density (use density)", "container padding (use padding)", "arbitrary CSS sizing"],
-      "usedBy": ["violet-persona", "violet-badge", "violet-spinner", "violet-skeleton", "violet-color-swatch"]
+      "usedBy": ["violet-persona", "violet-badge", "violet-spinner", "violet-skeleton", "violet-color-swatch"],
+      "notes": ["violet-color-swatch still accepts the deprecated compact, natural and comfortable, which render as sm, md and lg (#5311). Use sm, md and lg in new markup."]
     },
     {
       "name": "size",

@@ -59,9 +59,10 @@
 			{
 				"basis": "observed",
 				"default": "md",
+				"description": "Swatch size: `sm`, `md` (default) or `lg`. The deprecated `compact`, `natural` and `comfortable` render as `sm`, `md` and `lg`.",
 				"name": "size",
 				"property": "size",
-				"type": "\"sm\" | \"md\" | \"lg\"",
+				"type": "\"sm\" | \"md\" | \"lg\" | \"compact\" | \"natural\" | \"comfortable\"",
 				"values": [
 					{
 						"basis": "declared",
@@ -74,6 +75,18 @@
 					{
 						"basis": "observed",
 						"value": "lg"
+					},
+					{
+						"basis": "declared",
+						"value": "compact"
+					},
+					{
+						"basis": "declared",
+						"value": "natural"
+					},
+					{
+						"basis": "declared",
+						"value": "comfortable"
 					}
 				]
 			},
