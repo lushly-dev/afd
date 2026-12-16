@@ -6,7 +6,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LoamMailV1 } from './options.js';
 import { RECOVERY_ANSWER_MS } from './recovery.js';
 import { connectTestClient, registerTestClient } from './testing/oauth.js';
@@ -95,6 +95,17 @@ async function request(email: string): Promise<{ ms: number; body: unknown; link
 	return { ms, body: answer.body, ...(mail ? { link: linkIn(mail.text) } : {}) };
 }
 
+/** Measure when the provider answers, independent of when the host runs its timers. */
+async function timedRequest(email: string) {
+	vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+	try {
+		const [answer] = await Promise.all([request(email), vi.runAllTimersAsync()]);
+		return answer;
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
 /** A sign-in through the deployer's single sign-on, as `email`, following every redirect but the last. */
 async function oidcSignIn(
 	page: TestBrowser,
@@ -114,13 +125,12 @@ async function oidcSignIn(
 
 describe('P3-E18: recovery by email, at the provider (5.7, D97)', () => {
 	it('P3-E18: the request answers the same, after the same delay, for an account, no account and an unverified one; only the verified account is mailed', async () => {
-		const known = await request('bea@example.com');
-		const unknown = await request('nobody@example.com');
-		const unverified = await request('una@example.com');
+		const known = await timedRequest('bea@example.com');
+		const unknown = await timedRequest('nobody@example.com');
+		const unverified = await timedRequest('una@example.com');
 		for (const answer of [known, unknown, unverified]) {
 			expect(answer.body).toEqual({ sent: true });
-			expect(answer.ms).toBeGreaterThanOrEqual(RECOVERY_ANSWER_MS - 5);
-			expect(answer.ms).toBeLessThan(RECOVERY_ANSWER_MS + 400);
+			expect(answer.ms).toBe(RECOVERY_ANSWER_MS);
 		}
 		expect(known.link?.pathname).toBe('/~/recover');
 		expect(unknown.link).toBeUndefined();
@@ -129,11 +139,11 @@ describe('P3-E18: recovery by email, at the provider (5.7, D97)', () => {
 
 	it('P3-E18: past three an hour a request is dropped, with the same answer and timing', async () => {
 		const answers = [];
-		for (let index = 0; index < 4; index++) answers.push(await request('dee@example.com'));
+		for (let index = 0; index < 4; index++) answers.push(await timedRequest('dee@example.com'));
 		expect(answers.filter((answer) => answer.link).length).toBe(3);
 		expect(answers[3]?.link).toBeUndefined();
 		expect(answers[3]?.body).toEqual({ sent: true });
-		expect(answers[3]?.ms).toBeGreaterThanOrEqual(RECOVERY_ANSWER_MS - 5);
+		for (const answer of answers) expect(answer.ms).toBe(RECOVERY_ANSWER_MS);
 	});
 
 	it('P3-E18: a recovery link restores access with a new passkey, revokes every other session, records recoveredAt and announces it; it fails a second time', async () => {
