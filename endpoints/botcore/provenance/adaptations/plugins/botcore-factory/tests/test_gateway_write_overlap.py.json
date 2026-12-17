@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_write_overlap.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "003f8ca102ac1e46c385532a365509ca78753874ac408a95033b33a5d3b21285",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway: bounded keyed overlap of claims, releases and filings behind a write gate, with a deterministic virtual-time fake transport (lushly-dev/afd#5373)"
+}

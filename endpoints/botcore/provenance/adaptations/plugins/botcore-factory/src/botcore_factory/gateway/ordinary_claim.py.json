@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "1e578fbfda0ff73eced98b1e14c4174ba30425f7b53336eaa83d4bde6870c5af",
+  "current_import_sha256": "1c647f59282f296b29db1636bba2cd253ce258e2727fdcf96b57620a83751aad",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Distinguish definitively unsent claims from ambiguous writes and recheck live leases (#5071)."
+  "import_reason": "Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Distinguish definitively unsent claims from ambiguous writes and recheck live leases (#5071).; Factory gateway: bounded keyed overlap of claims, releases and filings behind a write gate, with a deterministic virtual-time fake transport (lushly-dev/afd#5373)"
 }

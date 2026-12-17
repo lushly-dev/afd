@@ -52,6 +52,7 @@ from botcore_factory.gateway.intake import read_trust
 from botcore_factory.gateway.retained_scope import require_pull, require_writable
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
 from botcore_factory.gateway.state import GatewayState, journal_size
+from botcore_factory.gateway.write_gate import OverlapPort
 from botcore_factory.labels import ACCEPTED, PARKED
 
 DEDUPE = "factory-gateway:dedupe"
@@ -156,14 +157,15 @@ class Gateway:
         merged_from: Callable[[str, str, Callable[[str], bool]], list[str]] | None = None,
         rebased_from: Callable[[str, str, list[str]], str | None] | None = None,
     ) -> None:
+        inner = github.inner if isinstance(github, OverlapPort) else github
         #: One cache per process: the server wraps its port once and every route shares it.
         self.scans = (
-            github
-            if isinstance(github, CachedGitHub)
-            else CachedGitHub(github, config.cache.graphql_seconds)
+            inner
+            if isinstance(inner, CachedGitHub)
+            else CachedGitHub(inner, config.cache.graphql_seconds)
         )
-        #: The same object, typed as the port it forwards every other call to.
-        self.github = cast(GitHub, self.scans)
+        #: The same port, releasing the state lock for a keyed write's calls (#5373).
+        self.github = cast(GitHub, OverlapPort.share(github, self.scans, state.lock))
         self.config = config
         self.state = state
         self.route = route

@@ -116,6 +116,8 @@ class GitHubApp:
         self._token: tuple[str, float] | None = None
         self._token_lock = threading.Lock()
         self._etag = ConditionalCache(ETAG_CACHE_MAX)
+        #: Ids from this process's filings' replies: the attach after one saves a GET (#5373).
+        self._issue_ids: dict[tuple[str, int], int] = {}
 
     # ── credentials ───────────────────────────────────────────────────────
 
@@ -727,7 +729,12 @@ class GitHubApp:
         if type is not None:
             fields["type"] = type  # REST takes the type's name.
         row = self._call("POST", f"/repos/{repo}/issues", json=fields)
-        return int(row["number"])
+        number = int(row["number"])
+        if len(self._issue_ids) >= 1024:  # Kept small: only the attach after a filing reads it.
+            self._issue_ids.clear()
+        if isinstance(row.get("id"), int):
+            self._issue_ids[(repo, number)] = row["id"]
+        return number
 
     def issue_types(self, repo: str) -> list[str]:
         data = self._graphql(_ISSUE_TYPES, **_owner_name(repo))
@@ -744,7 +751,8 @@ class GitHubApp:
 
     def _issue_id(self, repo: str, number: int) -> int:
         """The issue's database id, which the sub-issue endpoints take, not its number."""
-        return int(self._call("GET", f"/repos/{repo}/issues/{number}")["id"])
+        known = self._issue_ids.get((repo, number))
+        return known or int(self._call("GET", f"/repos/{repo}/issues/{number}")["id"])
 
     def add_sub_issue(self, repo: str, parent: int, child: int) -> None:
         self._call(

@@ -18,6 +18,7 @@ import {
 	callGateway,
 	claimBody,
 	EXIT_HELD,
+	gatewayTimeoutMs,
 	IN_PROGRESS,
 	machineAlias,
 	parseGitHubRepo,
@@ -431,6 +432,113 @@ test('same-branch release from another machine sends caller machine and exits EX
 	assert.equal(w.writes.length, 1);
 	assert.deepEqual(w.writes[0].args.holder, { branch: 't3/a', machine: 'host-0a1b2c3d' });
 	assert.ok(w.labels(50).includes(IN_PROGRESS));
+});
+
+test('claims and releases wait 150 s for the gateway; other calls keep 60 s', () => {
+	assert.equal(gatewayTimeoutMs('issue-claim'), 150_000);
+	assert.equal(gatewayTimeoutMs('issue-release'), 150_000);
+	assert.equal(gatewayTimeoutMs('issue-get'), 60_000);
+	assert.equal(gatewayTimeoutMs('claim-list'), 60_000);
+});
+
+test('a claim that landed after its reply was lost is confirmed by reading it back', async () => {
+	// #5373: behind a burst of slow filings the client gave up while the claim still landed.
+	const w = world({
+		issues: { 31: {}, 32: {} },
+		onGatewayCall: async (command, args, store) => {
+			if (command !== 'issue-claim') return null;
+			for (const n of args.numbers) {
+				store[n].comments.push({
+					body: gatewayClaimComment(args.holder, iso(NOW + 24 * HOUR), 'status:planned'),
+					author: BOT,
+					createdAt: iso(NOW),
+				});
+				store[n].labels = [{ name: 'execution:bounded' }, { name: IN_PROGRESS }];
+			}
+			return {
+				success: false,
+				error: { code: 'GATEWAY_UNAVAILABLE', message: 'Factory gateway request timed out' },
+			};
+		},
+	});
+	assert.equal(await run(['claim', '31', '32'], w.deps), 0);
+	const output = w.lines.join('\n');
+	assert.match(
+		output,
+		/#31: claimed for t3\/a until .* \(confirmed by reading it back after GATEWAY_UNAVAILABLE\)/
+	);
+	assert.match(output, /#32: claimed for t3\/a/);
+	assert.equal(w.writes.length, 1); // Read back, never sent again.
+});
+
+test('a claim whose marker landed but whose status swap did not stays uncertain', async () => {
+	// The gateway left a pending swap only the same claim finishes: never report it claimed.
+	const w = world({
+		issues: { 35: {} },
+		onGatewayCall: async (command, args, store) => {
+			if (command !== 'issue-claim') return null;
+			store[35].comments.push({
+				body: gatewayClaimComment(args.holder, iso(NOW + 24 * HOUR), 'status:planned'),
+				author: BOT,
+				createdAt: iso(NOW),
+			});
+			return {
+				success: false,
+				error: { code: 'GATEWAY_UNAVAILABLE', message: 'Factory gateway request timed out' },
+			};
+		},
+	});
+	assert.equal(await run(['claim', '35'], w.deps), 1);
+	assert.match(w.lines.join('\n'), /Outcome uncertain for #35/);
+});
+
+test('a failure the gateway answered is never read back as claimed', async () => {
+	const w = world({
+		issues: { 36: {} },
+		onGatewayCall: async (command, args, store) => {
+			if (command !== 'issue-claim') return null;
+			store[36].comments.push({
+				body: gatewayClaimComment(args.holder, iso(NOW + 24 * HOUR), 'status:planned'),
+				author: BOT,
+				createdAt: iso(NOW),
+			});
+			store[36].labels = [{ name: 'execution:bounded' }, { name: IN_PROGRESS }];
+			return { success: false, error: { code: 'GITHUB_UNAVAILABLE', message: 'HTTP 502' } };
+		},
+	});
+	assert.equal(await run(['claim', '36'], w.deps), 1);
+	assert.match(w.lines.join('\n'), /Outcome uncertain for #36/);
+});
+
+test('a lost reply whose claim did not land stays uncertain and is not repeated', async () => {
+	const w = world({
+		issues: { 33: {} },
+		failGateway: (command) =>
+			command === 'issue-claim'
+				? { success: false, error: { code: 'GATEWAY_UNAVAILABLE', message: 'timed out' } }
+				: null,
+	});
+	assert.equal(await run(['claim', '33'], w.deps), 1);
+	assert.match(w.lines.join('\n'), /Outcome uncertain for #33/);
+	assert.equal(w.writes.length, 1);
+});
+
+test('a renewal whose lease did not move is not confirmed by reading it back', async () => {
+	const lease = iso(NOW + 2 * HOUR);
+	const w = world({
+		issues: {
+			34: {
+				labels: [IN_PROGRESS, 'execution:bounded'],
+				comments: [gatewayClaimComment({ branch: 't3/a', machine: 'host-0a1b2c3d' }, lease)],
+			},
+		},
+		failGateway: (command) =>
+			command === 'issue-claim'
+				? { success: false, error: { code: 'GATEWAY_UNAVAILABLE', message: 'timed out' } }
+				: null,
+	});
+	assert.equal(await run(['claim', '34'], w.deps), 1);
+	assert.match(w.lines.join('\n'), /Outcome uncertain for #34/);
 });
 
 test('partial-write outage reports uncertain outcome and retry with same holder succeeds', async () => {

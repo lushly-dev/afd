@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/write_gate.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7dbd21cf08982f9f6f3cd22e3d27cc9fc21cc97214359319e3d33c382eff11b6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway: bounded keyed overlap of claims, releases and filings behind a write gate, with a deterministic virtual-time fake transport (lushly-dev/afd#5373)"
+}

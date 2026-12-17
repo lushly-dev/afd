@@ -10,8 +10,8 @@ exactly these.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from typing import Annotated, Any, Literal
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Annotated, Any, Literal, Protocol
 
 from afd import CommandResult
 from botcore.host import CommandPolicy
@@ -26,6 +26,7 @@ from botcore_factory.gateway.service import (
     refused_by_github,
     unavailable,
 )
+from botcore_factory.gateway.write_gate import Key, in_own_thread
 
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Repo = Annotated[str, StringConstraints(pattern=r"^[\w.-]+/[\w.-]+$")]
@@ -229,30 +230,65 @@ def _raise(exc: Exception) -> CommandResult[Any]:
     raise exc
 
 
-async def _run(body: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
+async def _run(
+    body: Callable[[], CommandResult[Any]], *, own_thread: bool = False
+) -> CommandResult[Any]:
     def checked() -> CommandResult[Any]:
         writers.check_scope()
         return body()
 
-    # GitHub calls block; a thread keeps an HTTP or MCP host's event loop free.
+    # GitHub calls block; a thread keeps an HTTP or MCP host's event loop free. A write gets a
+    # thread of its own, so one waiting at the gate holds no worker a later claim needs (#5373).
+    if own_thread:
+        return await in_own_thread(guard, checked)
     return await asyncio.to_thread(guard, checked)
 
 
-def _writer(
-    get: Callable[[], Gateway],
-) -> Callable[[Callable[[], CommandResult[Any]]], Awaitable[CommandResult[Any]]]:
-    """Run a write under the gateway's one lock: read, decide and write as one step."""
+class _Write(Protocol):
+    def __call__(
+        self,
+        body: Callable[[], CommandResult[Any]],
+        keys: Iterable[Key] | None = None,
+        *,
+        short: bool = False,
+    ) -> Awaitable[CommandResult[Any]]: ...
 
-    async def write(body: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
+
+def _writer(get: Callable[[], Gateway]) -> _Write:
+    """Run a write under the gateway's one lock: read, decide and write as one step.
+
+    A write that passes ``keys`` (the issues or dedupe key it alone may change) may overlap
+    other keyed writes' GitHub calls when ``writeOverlap`` is above 1; its reads, decisions and
+    records still run one at a time under the lock (``write_gate``, #5373). ``short`` marks a
+    claim or release, which may take the place kept from filings. Without ``keys`` a write runs
+    alone, as every write did before."""
+
+    async def write(
+        body: Callable[[], CommandResult[Any]],
+        keys: Iterable[Key] | None = None,
+        *,
+        short: bool = False,
+    ) -> CommandResult[Any]:
         def locked() -> CommandResult[Any]:
             gateway = get()
-            with gateway.state.lock:
-                writers.check_retained_writer(gateway)
-                return body()
+            gate = gateway.state.write_gate(gateway.config.write_overlap)
+            keyed = keys is not None and gate.limit > 1
+            with gate.admit(keys if keyed else None, short=short):
+                if not keyed:
+                    with gateway.state.lock:
+                        writers.check_retained_writer(gateway)
+                        return body()
+                with gateway.state.lock.overlap():
+                    writers.check_retained_writer(gateway)
+                    return body()
 
-        return await _run(locked)
+        return await _run(locked, own_thread=True)
 
     return write
+
+
+def _issue_keys(repo: str, numbers: Iterable[int]) -> list[Key]:
+    return [(repo, "issue", str(number)) for number in sorted(set(numbers))]
 
 
 def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) -> dict[str, Any]:
@@ -326,6 +362,9 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
             attempt: Pre-authorized single-use attempt for a reserved transition.
             reservation: Matching holder-bound receipt. Cannot authorize a claim alone.
         """
+        # A reserved transition settles a reservation slot and runs alone; an ordinary claim
+        # holds only its issues.
+        ordinary = attempt is None and reservation is None
         return await write(
             lambda: get().issue_claim(
                 repo,
@@ -334,7 +373,9 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
                 lease_hours,
                 attempt,
                 reservation.model_dump(by_alias=True, exclude_none=True) if reservation else None,
-            )
+            ),
+            _issue_keys(repo, numbers) if ordinary else None,
+            short=True,
         )
 
     async def issue_release(
@@ -349,7 +390,9 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
             reason: Why, posted with the release.
         """
         return await write(
-            lambda: get().issue_release(repo, number, holder.model_dump(), reason, False)
+            lambda: get().issue_release(repo, number, holder.model_dump(), reason, False),
+            _issue_keys(repo, [number]),
+            short=True,
         )
 
     async def issue_release_owner(
@@ -365,7 +408,9 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
             force: Release it whoever holds it (owner only).
         """
         return await write(
-            lambda: get().issue_release(repo, number, holder.model_dump(), reason, force)
+            lambda: get().issue_release(repo, number, holder.model_dump(), reason, force),
+            _issue_keys(repo, [number]),
+            short=True,
         )
 
     async def issue_label(
@@ -430,7 +475,10 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
                 type,
                 parent,
                 follow_up_only=route == "cell",
-            )
+            ),
+            # Two filings under one dedupe_key run in turn, so the second finds the first. A
+            # filing without one changes no issue another write holds.
+            [(repo, "dedupe", dedupe_key)] if dedupe_key else [],
         )
 
     async def issue_state(
@@ -828,7 +876,13 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             queued: Branches waiting in the lane's queue.
             last_merge_at: When the lane last merged, ISO 8601; left out before its first merge.
         """
-        return await write(lambda: get().lane_heartbeat(repo, host, running, queued, last_merge_at))
+        # The lane's own report: it changes only gateway state and makes no GitHub call, so it
+        # holds no key and never puts claims back behind in-flight filings (#5373).
+        return await write(
+            lambda: get().lane_heartbeat(repo, host, running, queued, last_merge_at),
+            [],
+            short=True,
+        )
 
     return {
         "branch-push": branch_push,
