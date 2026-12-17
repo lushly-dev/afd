@@ -427,14 +427,11 @@ export class LoamInbox extends HTMLElement {
 		const unread = notice.readAt === undefined;
 		const heading = el('h2', {}, notice.title);
 		const asked = notice.kind === 'confirmation' ? notice.confirmation : undefined;
+		const pending = waiting(notice);
+		const whole = asked ? this.#whole.get(notice.id) : undefined;
+		const cut = cutWords(asked, whole !== undefined);
 		const meta = [
-			waiting(notice)
-				? 'Waiting for your answer'
-				: asked
-					? endedWords(asked)
-					: unread
-						? 'Unread'
-						: '',
+			pending ? 'Waiting for your answer' : asked ? endedWords(asked) : unread ? 'Unread' : '',
 			this.#from(notice),
 			when(notice.createdAt),
 			notice.state === 'done'
@@ -465,12 +462,12 @@ export class LoamInbox extends HTMLElement {
 						el(
 							'p',
 							{ class: 'body input' },
-							this.#cutInput(notice)
-								? `The input is too long to list (${(asked.input as { bytes: number }).bytes} bytes)${waiting(notice) ? ': show it before you answer' : ''}`
-								: inputWords(this.#whole.get(notice.id)?.input ?? asked.input)
+							cut.includes('input')
+								? `The input is too long to list (${(asked.input as { bytes: number }).bytes} bytes)${pending ? ': show it before you answer' : ''}`
+								: inputWords(whole?.input ?? asked.input)
 						),
 						// A released mounted command's preview, as text (phase 5 specification, 7.2); a list cuts a long one (#2801).
-						...previewWords(this.#whole.get(notice.id)?.preview ?? asked.preview).map((line) =>
+						...previewWords(whole?.preview ?? asked.preview).map((line) =>
 							el('p', { class: 'body preview' }, line)
 						),
 						// An `app-preview`'s grants and commands (phase 7's section 6), the draft author's words shown as text.
@@ -488,12 +485,12 @@ export class LoamInbox extends HTMLElement {
 								`Command ${command.name}${command.title ? `: ${visible(command.title)}` : ''}`
 							)
 						),
-						...(this.#cutPreview(notice)
+						...(cut.includes('preview')
 							? [
 									el(
 										'p',
 										{ class: 'body preview' },
-										`The preview is too long to list (${asked.preview?.bytes} bytes)${waiting(notice) ? ': show it before you answer' : ''}`
+										`The preview is too long to list (${asked.preview?.bytes} bytes)${pending ? ': show it before you answer' : ''}`
 									),
 								]
 							: []),
@@ -501,7 +498,7 @@ export class LoamInbox extends HTMLElement {
 				: []),
 			actions
 		);
-		if (asked && waiting(notice)) {
+		if (asked && pending) {
 			// Confirm and Decline name the command (15); only the person's press answers, as `notification-act`.
 			const answer = (given: 'confirm' | 'decline') => async () => {
 				if (this.#acting.has(notice.id)) return;
@@ -520,7 +517,6 @@ export class LoamInbox extends HTMLElement {
 			decline.setAttribute('aria-label', `Decline ${notice.title}`);
 			// The person sees the whole input and preview before Confirm is offered (blocker 9, #2801): read by its id, as a
 			// list never shows a long one.
-			const cut = cutWords(asked, this.#whole.has(notice.id));
 			if (cut) {
 				const show = this.#button(`Show the full ${cut}`, () => this.#readWhole(notice.id));
 				show.setAttribute('aria-label', `Show the full ${cut} of ${notice.title}`);
@@ -558,29 +554,19 @@ export class LoamInbox extends HTMLElement {
 			actions.append(run);
 		}
 		if (notice.link) void this.#link(actions, notice);
-		if (unread && !waiting(notice))
+		if (unread && !pending)
 			actions.append(
 				this.#button('Mark read', () =>
 					this.#write('notification-read', { notification: notice.id }, () => 'Marked read')
 				)
 			);
-		if (!waiting(notice))
+		if (!pending)
 			actions.append(
 				this.#button('Archive', () =>
 					this.#write('notification-archive', { notification: notice.id }, () => 'Archived')
 				)
 			);
 		return item;
-	}
-
-	/** Whether a list cut this confirmation's input, and its whole input is not read yet (10.2, blocker 9). */
-	#cutInput(notice: NotificationV1): boolean {
-		return cutWords(notice.confirmation, this.#whole.has(notice.id)).includes('input');
-	}
-
-	/** Whether a list cut this confirmation's preview, and its whole preview is not read yet (#2801). */
-	#cutPreview(notice: NotificationV1): boolean {
-		return cutWords(notice.confirmation, this.#whole.has(notice.id)).includes('preview');
 	}
 
 	/** Read one confirmation by its id, whose input and preview come whole, then show it. */
