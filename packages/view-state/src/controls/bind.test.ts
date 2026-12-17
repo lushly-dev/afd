@@ -4,7 +4,7 @@
  */
 
 import { createDirectRegistry, type ZodCommandDefinition } from '@lushly-dev/afd-server';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BindableContainer, BindableElement, BindableEvent } from '../element-binding.js';
 import { bindControl, bindControls, type ControlContract, type SkippedControl } from './bind.js';
 import {
@@ -1252,6 +1252,192 @@ describe('bindControl and bindControls', () => {
 		} finally {
 			(globalThis as { MutationObserver?: unknown }).MutationObserver = originalMO;
 		}
+	});
+
+	describe('an input mounted later under the name of a bound group', () => {
+		let mutate: () => void = () => {};
+		const form = {};
+		const otherForm = {};
+		const fieldset = mockElement('fieldset', {
+			querySelector: () => ({ textContent: 'Size' }),
+		});
+		const member = (value: string, init: Record<string, unknown> = {}) =>
+			mockElement(
+				'input',
+				{
+					type: 'radio',
+					name: 'size',
+					value,
+					checked: false,
+					form,
+					parentElement: fieldset,
+					...init,
+				},
+				{ 'aria-label': value.toUpperCase() }
+			);
+		const bindAll = (elements: MockDomElement[]) => {
+			const registry = new ControlRegistry();
+			const skipped: SkippedControl[] = [];
+			const container = Object.assign(mockContainer(elements), { nodeType: 1 });
+			const unbind = bindControls(registry, container, { onSkip: (s) => skipped.push(s) });
+			const direct = directOf(registry);
+			const read = async () => {
+				const list = await direct.execute<ControlListResult>('control-list', { limit: 100 }, AGENT);
+				const size = list.data?.controls.find((c) => c.id === 'size');
+				return { ...size, values: size?.choices?.map((c) => c.value) };
+			};
+			const set = async (value: string | string[]) =>
+				direct.execute<ControlSetResult>(
+					'control-set',
+					{ values: [{ id: 'size', value, rev: (await read()).rev as string }] },
+					AGENT
+				);
+			return { registry, skipped, unbind, direct, read, set };
+		};
+
+		beforeEach(() => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {});
+			vi.stubGlobal(
+				'MutationObserver',
+				class {
+					constructor(cb: () => void) {
+						mutate = cb;
+					}
+					observe() {}
+					disconnect() {}
+				}
+			);
+		});
+		afterEach(() => {
+			vi.unstubAllGlobals();
+		});
+
+		it('joins a late radio in document order, keeping the selection and the earlier fill', async () => {
+			const [s, m, l] = [member('s', { checked: true }), member('m'), member('l')];
+			const off = member('off', { disabled: true });
+			const elements = [s, m];
+			const { registry, skipped, unbind, direct, read, set } = bindAll(elements);
+			const filled = await set('m');
+			const before = await read();
+
+			elements.splice(1, 0, l, off);
+			mutate();
+			const after = await read();
+			expect(after.values).toEqual(['s', 'l', 'm']);
+			expect(after.value).toBe('m');
+			expect(after.rev).not.toBe(before.rev);
+			expect(skipped).toEqual([]);
+
+			// The group is the same control: what was remembered for it can still be taken back.
+			const undone = await direct.execute<ControlRestoreResult>(
+				'control-restore',
+				filled.undoArgs as Record<string, unknown>,
+				AGENT
+			);
+			expect(undone.data?.restored).toHaveLength(1);
+			expect(s.checked).toBe(true);
+
+			const notices: ControlChangeNotice[] = [];
+			registry.onChange((notice) => notices.push(notice));
+			expect((await set('l')).success).toBe(true);
+			expect([s.checked, l.checked, m.checked]).toEqual([false, true, false]);
+			expect(notices).toHaveLength(1);
+
+			// A person's change on the late radio is heard once, however often the page mutates.
+			mutate();
+			l.checked = false;
+			m.checked = true;
+			m.emit('change');
+			l.checked = true;
+			m.checked = false;
+			l.emit('change');
+			expect(notices.map((n) => n.value)).toEqual(['l', 'm', 'l']);
+
+			unbind();
+			expect(registry.has('size')).toBe(false);
+			expect(elements.map((el) => el.listenerCount('change'))).toEqual([0, 0, 0, 0]);
+		});
+
+		it('releases replaced radios and stays bound until the last one leaves', async () => {
+			const [s, m, m2] = [member('s'), member('m'), member('m')];
+			const elements = [s, m];
+			const { registry, read } = bindAll(elements);
+			m.isConnected = false;
+			elements.splice(1, 1, m2);
+			mutate();
+			expect((await read()).values).toEqual(['s', 'm']);
+			expect(m.listenerCount('change')).toBe(0);
+
+			s.isConnected = false;
+			elements.shift();
+			mutate();
+			expect((await read()).values).toEqual(['m']);
+			m2.isConnected = false;
+			expect(registry.has('size')).toBe(false);
+			expect(m2.listenerCount('change')).toBe(0);
+		});
+
+		it('keeps the form boundary after a member was removed', async () => {
+			const [s, m] = [member('s', { checked: true }), member('m')];
+			const elements = [s, m];
+			const { skipped, read } = bindAll(elements);
+			// An input taken out of the document has no form, as an input outside every form has.
+			Object.assign(m, { isConnected: false, form: null });
+			const outside = member('x', { form: null });
+			elements.splice(1, 1, outside);
+			mutate();
+			expect((await read()).values).toEqual(['s']);
+			expect(skipped).toEqual([{ element: outside, id: 'size', reason: 'duplicate-id' }]);
+		});
+
+		it('joins a late checkbox to a checkbox group', async () => {
+			const box = { type: 'checkbox' };
+			const elements = [member('s', { ...box, checked: true }), member('m', box)];
+			const { read, set } = bindAll(elements);
+			elements.push(member('l', box));
+			mutate();
+			expect((await read()).values).toEqual(['s', 'm', 'l']);
+			expect((await set(['s', 'l'])).success).toBe(true);
+			expect(elements.map((el) => el.checked)).toEqual([true, false, true]);
+		});
+
+		it.each([
+			['a radio of another form', () => member('l', { form: otherForm })],
+			['a checkbox', () => member('l', { type: 'checkbox' })],
+			['a text input', () => member('l', { type: 'text' })],
+		])('refuses %s as a duplicate id', async (_name, late) => {
+			const elements = [member('s'), member('m')];
+			const { skipped, read } = bindAll(elements);
+			const el = late();
+			elements.push(el);
+			mutate();
+			expect((await read()).values).toEqual(['s', 'm']);
+			expect(skipped).toEqual([{ element: el, id: 'size', reason: 'duplicate-id' }]);
+			expect(el.listenerCount('change')).toBe(0);
+		});
+
+		it('never joins a control this call did not bind', () => {
+			const elements: MockDomElement[] = [member('s'), member('m')];
+			const { registry, skipped } = bindAll(elements);
+			registry.unregister('size');
+			registry.register('size', {
+				read: () => ({ kind: 'text', label: 'App', value: '' }),
+				write() {},
+			});
+			elements.push(member('l'));
+			mutate();
+			expect(skipped.map((s) => s.reason)).toEqual(['duplicate-id']);
+			expect(elements[2]?.listenerCount('change')).toBe(0);
+		});
+
+		it('does not grow a lone radio into a group that has no label', async () => {
+			const elements = [member('s', { parentElement: null })];
+			const { skipped, read } = bindAll(elements);
+			elements.push(member('m', { parentElement: null }));
+			mutate();
+			expect((await read()).values).toEqual(['s']);
+			expect(skipped.map((s) => s.reason)).toEqual(['no-label']);
+		});
 	});
 
 	it('deduplicates skipped-control reports across repeated DOM mutations', () => {

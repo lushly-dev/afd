@@ -639,6 +639,27 @@ test('Controls Phase B binder and view-state binder pass all browser requirement
 		assert.ok(afterRemovalAndReattach.reattached, 're-attached element should be bound again');
 		assert.notEqual(afterRemovalAndReattach.reattached.rev, afterRemovalAndReattach.beforeRev);
 
+		// A radio mounted later joins the group bound under its name, and can be listed and set.
+		const lateRadio = await page.evaluate(async () => {
+			const web = document.querySelector('#booking-form input[name="track"][value="web"]');
+			const label = web.parentElement.cloneNode(true);
+			const late = label.querySelector('input');
+			late.value = 'ops';
+			late.checked = false;
+			label.lastChild.textContent = ' Ops';
+			web.parentElement.before(label);
+			await new Promise((r) => setTimeout(r, 20));
+			const track = (await window.__native.list()).data.controls.find((c) => c.id === 'track');
+			const set = await window.__native.set([{ id: 'track', value: 'Ops', rev: track.rev }]);
+			const checked = document.querySelector('#booking-form input[name="track"]:checked').value;
+			return { choices: track.choices.map((c) => c.value), success: set.success, checked };
+		});
+		assert.deepEqual(lateRadio, {
+			choices: ['core', 'ops', 'web'],
+			success: true,
+			checked: 'ops',
+		});
+
 		// ── Suite 2: React 19 controlled inputs follow control-set and control-restore ──
 		await page.evaluate(() => window.setupReactForm());
 		const reactSet = await page.evaluate(async () => {

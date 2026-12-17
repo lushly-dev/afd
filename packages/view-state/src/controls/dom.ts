@@ -29,6 +29,7 @@ export interface DomElementLike extends BindableElement, DomNodeLike {
 	readonly multiple?: boolean;
 	readonly options?: ArrayLike<DomOptionLike>;
 	readonly labels?: ArrayLike<DomElementLike> | null;
+	readonly form?: object | null;
 	readonly disabled?: boolean;
 	readonly readOnly?: boolean;
 	readonly required?: boolean;

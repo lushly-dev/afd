@@ -380,15 +380,29 @@ function createNativeSingleHandler(
 
 // ─── Native radio / checkbox group adapter ───────────────────────────────────
 
+/** A bound radio or checkbox group whose members can change while it stays one control. */
+interface NativeGroupBinding {
+	/**
+	 * Replace the group's members and label, keeping the control's place, `rev` history and what
+	 * was remembered for a restore. Returns `false`, changing nothing, once this group is no
+	 * longer the control registered under its id.
+	 */
+	refresh(members: readonly DomElementLike[], label: string): boolean;
+	/** Remove listeners and unregister the control. Idempotent. */
+	unbind(): void;
+}
+
 function createNativeGroupBinding(
 	registry: ControlRegistry,
 	id: string,
-	elements: readonly DomElementLike[],
+	initialElements: readonly DomElementLike[],
 	kind: 'choice' | 'choices',
 	options: Omit<BindControlOptions, 'id' | 'contract'>
-): () => void {
+): NativeGroupBinding {
 	const store = controlStore(registry);
-	const bindings: ElementBinding[] = [];
+	let elements = initialElements;
+	let labelOverride = options.label;
+	let bindings = new Map<DomElementLike, ElementBinding>();
 	const liveMembers = () => elements.filter((el) => el.isConnected !== false);
 	const activeMembers = () => {
 		const live = liveMembers();
@@ -405,13 +419,14 @@ function createNativeGroupBinding(
 		}
 	};
 
-	for (const el of elements) {
-		bindings.push(createElementBinding(el, ['input', 'change'], notifyChange));
-	}
+	const listen = (el: DomElementLike) =>
+		createElementBinding(el, ['input', 'change'], notifyChange);
+	for (const el of elements) bindings.set(el, listen(el));
 
 	const writeAll = (apply: () => void): void => {
+		const active = [...bindings.values()];
 		const run = (index: number): void => {
-			const binding = bindings[index];
+			const binding = active[index];
 			if (!binding) {
 				apply();
 				return;
@@ -428,7 +443,7 @@ function createNativeGroupBinding(
 			const members = activeMembers();
 			const first = members[0] as DomElementLike;
 			const label =
-				options.label ??
+				labelOverride ??
 				(readGroupLabel(members) || (members.length === 1 ? readNativeLabel(first) : ''));
 			const description = options.description ?? readDescription(first);
 			if (members.some((el) => isSecretElement(el))) everSecret = true;
@@ -507,7 +522,7 @@ function createNativeGroupBinding(
 	const disposeListeners = () => {
 		if (disposed) return;
 		disposed = true;
-		for (const binding of bindings) binding.dispose();
+		for (const binding of bindings.values()) binding.dispose();
 	};
 
 	try {
@@ -523,9 +538,23 @@ function createNativeGroupBinding(
 	}
 
 	const registered = bound;
-	return () => {
-		disposeListeners();
-		store.unregister(id, registered);
+	return {
+		refresh(members, label) {
+			if (disposed || store.get(id) !== registered) return false;
+			const next = new Map<DomElementLike, ElementBinding>();
+			for (const el of members) next.set(el, bindings.get(el) ?? listen(el));
+			for (const [el, binding] of bindings) {
+				if (!next.has(el)) binding.dispose();
+			}
+			bindings = next;
+			elements = members;
+			labelOverride = label;
+			return true;
+		},
+		unbind() {
+			disposeListeners();
+			store.unregister(id, registered);
+		},
 	};
 }
 
@@ -725,6 +754,42 @@ function createContractHandler(
 
 // ─── bindControl ─────────────────────────────────────────────────────────────
 
+/** Validate and bind an array of radio or checkbox inputs as one control. */
+function bindNativeGroup(
+	registry: ControlRegistry,
+	elements: readonly BindableElement[],
+	options: BindControlOptions
+): NativeGroupBinding {
+	const members = elements as readonly DomElementLike[];
+	if (members.length === 0) throw new Error('bindControl requires at least one element');
+	for (const member of members) assertBindableElement(member);
+	const first = members[0] as DomElementLike;
+	const type = inputTypeOf(first);
+	if (tagOf(first) !== 'INPUT' || (type !== 'radio' && type !== 'checkbox')) {
+		throw new Error('bindControl only accepts an array of radio or checkbox inputs');
+	}
+	for (const member of members) {
+		if (tagOf(member) !== 'INPUT' || inputTypeOf(member) !== type) {
+			throw new Error('Every element in a bound group must be the same input type');
+		}
+	}
+	const id = options.id ?? elementIdOrName(first);
+	if (id === '') throw new Error('A bound control needs an id, or a name/id attribute');
+	const label = options.label ?? readGroupLabel(members);
+	if (label === '') {
+		throw new Error(
+			`Control "${id}" has no label; add a <fieldset><legend>, aria-label or options.label`
+		);
+	}
+	return createNativeGroupBinding(
+		registry,
+		id,
+		members,
+		type === 'radio' ? 'choice' : 'choices',
+		options
+	);
+}
+
 /**
  * Bind a single native form control (`input`, `textarea`, `select`), a group of native radio or
  * checkbox inputs, or a custom element with a stated {@link ControlContract} to `registry`.
@@ -745,36 +810,7 @@ export function bindControl(
 	const store = controlStore(registry);
 
 	// Radio or checkbox group passed as an array.
-	if (Array.isArray(element)) {
-		if (element.length === 0) throw new Error('bindControl requires at least one element');
-		const members = element as readonly DomElementLike[];
-		for (const member of members) assertBindableElement(member);
-		const first = members[0] as DomElementLike;
-		const type = inputTypeOf(first);
-		if (tagOf(first) !== 'INPUT' || (type !== 'radio' && type !== 'checkbox')) {
-			throw new Error('bindControl only accepts an array of radio or checkbox inputs');
-		}
-		for (const member of members) {
-			if (tagOf(member) !== 'INPUT' || inputTypeOf(member) !== type) {
-				throw new Error('Every element in a bound group must be the same input type');
-			}
-		}
-		const id = options.id ?? elementIdOrName(first);
-		if (id === '') throw new Error('A bound control needs an id, or a name/id attribute');
-		const label = options.label ?? readGroupLabel(members);
-		if (label === '') {
-			throw new Error(
-				`Control "${id}" has no label; add a <fieldset><legend>, aria-label or options.label`
-			);
-		}
-		return createNativeGroupBinding(
-			registry,
-			id,
-			members,
-			type === 'radio' ? 'choice' : 'choices',
-			options
-		);
-	}
+	if (Array.isArray(element)) return bindNativeGroup(registry, element, options).unbind;
 
 	const el = element as DomElementLike;
 	assertBindableElement(el);
@@ -792,7 +828,7 @@ export function bindControl(
 				`Control "${id}" has no label; add a <label>, <legend>, aria-label or options.label`
 			);
 		}
-		return createNativeGroupBinding(registry, id, [el], 'choice', { ...options, label });
+		return createNativeGroupBinding(registry, id, [el], 'choice', { ...options, label }).unbind;
 	}
 
 	let bound: ReturnType<typeof store.register> | undefined;
@@ -866,7 +902,8 @@ export function bindControl(
  *   `options.onSkip`).
  * - Watches DOM mutations on `container` when `MutationObserver` is available so controls removed
  *   from the document are unbound immediately and newly mounted controls inside `container` are
- *   bound automatically.
+ *   bound automatically. A radio or checkbox mounted later under the name of a group this call
+ *   bound, in the same form, joins that group.
  *
  * @returns An idempotent cleanup function that unbinds every control bound by this call.
  */
@@ -907,10 +944,14 @@ export function bindControls(
 	const boundElements = new WeakSet<object>();
 	const detachedElements = new WeakSet<object>();
 	const reportedSkips = new WeakMap<object, SkippedControl['reason']>();
-	const activeUnbinds = new Map<
-		string,
-		{ elements: readonly DomElementLike[]; isConnected: () => boolean; unbind: () => void }
-	>();
+	interface BoundEntry {
+		elements: readonly DomElementLike[];
+		isConnected: () => boolean;
+		unbind: () => void;
+		/** Set for a radio or checkbox group: its input type, and how its members change. */
+		group?: { type: string; refresh: NativeGroupBinding['refresh'] };
+	}
+	const activeUnbinds = new Map<string, BoundEntry>();
 
 	const releaseEntry = (id: string, markDetached = false): void => {
 		const entry = activeUnbinds.get(id);
@@ -923,21 +964,29 @@ export function bindControls(
 		activeUnbinds.delete(id);
 	};
 
-	const recordBound = (
-		id: string,
-		elements: readonly DomElementLike[],
-		unbind: () => void
-	): void => {
+	const markBound = (elements: readonly DomElementLike[]): void => {
 		for (const el of elements) {
 			boundElements.add(el);
 			detachedElements.delete(el);
 			reportedSkips.delete(el);
 		}
-		activeUnbinds.set(id, {
+	};
+
+	const recordBound = (
+		id: string,
+		elements: readonly DomElementLike[],
+		unbind: () => void,
+		group?: BoundEntry['group']
+	): void => {
+		markBound(elements);
+		const entry: BoundEntry = {
 			elements,
-			isConnected: createConnectionTracker(() => elements),
+			isConnected: () => true,
 			unbind,
-		});
+			...(group !== undefined ? { group } : {}),
+		};
+		entry.isConnected = createConnectionTracker(() => entry.elements);
+		activeUnbinds.set(id, entry);
 	};
 
 	const reportSkip = (skipped: SkippedControl): void => {
@@ -951,6 +1000,57 @@ export function bindControls(
 					? `"${skipped.id}" has no label`
 					: `"${skipped.id}" is already bound`;
 		warnDev(`Skipped control in bindControls: ${detail}`);
+	};
+
+	/**
+	 * Add inputs mounted later to the radio or checkbox group this call already bound under
+	 * `id`, dropping members that left the document. Inputs of another type or form belong to a
+	 * different group, and stay refused as duplicates of the id.
+	 */
+	const joinBoundGroup = (
+		id: string,
+		type: string,
+		added: readonly DomElementLike[],
+		nodes: ArrayLike<BindableElement>
+	): void => {
+		const entry = activeUnbinds.get(id);
+		const group = entry?.group?.type === type ? entry.group : undefined;
+		const elements = entry?.elements ?? [];
+		const attached = elements.filter((el) => el.isConnected !== false);
+		const kept = attached.length > 0 ? attached : elements;
+		// Not from a removed member: it has no form, so it would match an input outside any form.
+		const forms = new Set(kept.map((el) => el.form ?? null));
+		const joining = group ? added.filter((el) => forms.has(el.form ?? null)) : [];
+		const refused = added.find((el) => !joining.includes(el));
+		if (refused) reportSkip({ element: refused, id, reason: 'duplicate-id' });
+		const first = joining[0];
+		if (!entry || !group || !first) return;
+
+		// Document order, as a first scan would list them; members moved out of the container last.
+		const unplaced = new Set([...kept, ...joining]);
+		const members: DomElementLike[] = [];
+		for (let i = 0; i < nodes.length; i++) {
+			const el = nodes[i] as DomElementLike;
+			if (unplaced.delete(el)) members.push(el);
+		}
+		members.push(...unplaced);
+
+		const label = readGroupLabel(members) || readGroupLabel(kept);
+		if (label === '') {
+			reportSkip({ element: first, id, reason: 'no-label' });
+			return;
+		}
+		if (!group.refresh(members, label)) {
+			reportSkip({ element: first, id, reason: 'duplicate-id' });
+			return;
+		}
+		for (const el of entry.elements) {
+			if (members.includes(el)) continue;
+			boundElements.delete(el);
+			detachedElements.add(el);
+		}
+		entry.elements = members;
+		markBound(members);
 	};
 
 	const scan = (tolerateErrors: boolean): void => {
@@ -1012,7 +1112,7 @@ export function bindControls(
 					const groupMembers = radiosByName.get(name) ?? [el];
 					for (const member of groupMembers) handled.add(member);
 					if (registry.has(name)) {
-						reportSkip({ element: el, id: name, reason: 'duplicate-id' });
+						runBind(() => joinBoundGroup(name, type, groupMembers, nodes));
 						continue;
 					}
 					const groupLabel =
@@ -1023,21 +1123,22 @@ export function bindControls(
 					}
 					const group = resolveGroupOption(options.group, el);
 					runBind(() => {
-						const unbind = bindControl(registry, groupMembers, {
+						const { unbind, refresh } = bindNativeGroup(registry, groupMembers, {
 							id: name,
 							label: groupLabel,
 							...(group !== undefined ? { group } : {}),
 						});
-						recordBound(name, groupMembers, unbind);
+						recordBound(name, groupMembers, unbind, { type, refresh });
 					});
 					continue;
 				}
 				if (type === 'checkbox' && name !== '') {
 					const groupMembers = checkboxesByName.get(name);
-					if (groupMembers && groupMembers.length > 1) {
+					const joins = activeUnbinds.get(name)?.group?.type === type && registry.has(name);
+					if (groupMembers && (groupMembers.length > 1 || joins)) {
 						for (const member of groupMembers) handled.add(member);
 						if (registry.has(name)) {
-							reportSkip({ element: el, id: name, reason: 'duplicate-id' });
+							runBind(() => joinBoundGroup(name, type, groupMembers, nodes));
 							continue;
 						}
 						const groupLabel = readGroupLabel(groupMembers);
@@ -1047,12 +1148,12 @@ export function bindControls(
 						}
 						const group = resolveGroupOption(options.group, el);
 						runBind(() => {
-							const unbind = bindControl(registry, groupMembers, {
+							const { unbind, refresh } = bindNativeGroup(registry, groupMembers, {
 								id: name,
 								label: groupLabel,
 								...(group !== undefined ? { group } : {}),
 							});
-							recordBound(name, groupMembers, unbind);
+							recordBound(name, groupMembers, unbind, { type, refresh });
 						});
 						continue;
 					}
