@@ -291,6 +291,21 @@ def test_a_type_is_written_by_name_and_cleared_with_null(github):
     assert json.loads(mock.requests[-1].content) == {"type": None}
 
 
+def test_a_filed_issue_is_attached_without_reading_its_id_again(github):
+    """#5373: the create's reply carries the database id, so the attach saves a GET."""
+    app, mock, _ = github
+    mock.routes[("POST", f"/repos/{REPO}/issues")] = httpx.Response(
+        201, json={"number": 12, "id": 900012}
+    )
+    mock.routes[("POST", f"/repos/{REPO}/issues/2/sub_issues")] = httpx.Response(201, json={})
+    assert app.create_issue(REPO, "T", "B", []) == 12
+    app.add_sub_issue(REPO, 2, 12)
+    attach = mock.requests[-1]
+    assert (attach.method, attach.url.path) == ("POST", f"/repos/{REPO}/issues/2/sub_issues")
+    assert json.loads(attach.content) == {"sub_issue_id": 900012, "replace_parent": True}
+    assert not any(r.method == "GET" and r.url.path.endswith("/issues/12") for r in mock.requests)
+
+
 def test_sub_issues_are_attached_and_detached_by_the_child_s_id(github):
     app, mock, _ = github
     mock.routes[("GET", f"/repos/{REPO}/issues/9")] = httpx.Response(

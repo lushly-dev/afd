@@ -172,6 +172,9 @@ class GatewayConfig(_Model):
     github_app: GitHubAppConfig | None = Field(None, alias="githubApp")
     #: Most milliseconds gateway-wait blocks on one call over MCP.
     wait_max_ms: int = Field(300_000, alias="waitMaxMs")
+    #: Most claims, releases and filings whose GitHub calls may be in flight at once, each on
+    #: issues or a dedupe key no other has (#5373). 1, the default, runs every write alone.
+    write_overlap: int = Field(1, ge=1, le=8, alias="writeOverlap")
     cache: Cache = Field(default_factory=lambda: Cache())
     wake: Wake = Field(default_factory=lambda: Wake())
     journal: Journal = Field(default_factory=lambda: Journal())

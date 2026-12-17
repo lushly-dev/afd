@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/gateway_virtual_time.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fc14ced9554058b0714a5950c129174783ac775a2867c52a9055c92ff30cd6df",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway: bounded keyed overlap of claims, releases and filings behind a write gate, with a deterministic virtual-time fake transport (lushly-dev/afd#5373)"
+}

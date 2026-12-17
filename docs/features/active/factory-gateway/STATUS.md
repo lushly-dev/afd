@@ -361,6 +361,91 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+### 2026-12-17 · #5373 overlapping writes
+
+Merged in [#5375](https://github.com/lushly-dev/afd/pull/5375) from `t3/bound-claim-queue-overlap`. The approach is
+[recorded on the issue](https://github.com/lushly-dev/afd/issues/5373#issuecomment-7822156021).
+
+- **Cause.** `commands._writer` held `GatewayState.lock` across a write's GitHub calls. A
+  keyed `issue-create` reads labels, issue types and the parent, scans every open issue for
+  its dedupe key, then creates, reads the new issue's id and attaches it. All of that ran
+  under the one lock, so each claim behind it waited.
+- **Change.** `gateway/write_gate.py`. `writeOverlap` (1 to 8, default **1**) lets up to that
+  many `issue-claim`, `issue-release` and `issue-create` calls have GitHub calls in flight at
+  once. Each holds the keys it names: `(repo, issue, n)` for every claimed or released issue
+  and `(repo, dedupe, key)` for a keyed filing. All of a write's keys are taken together.
+  Admission is first come, first served. A later write passes an earlier waiting one only
+  when they share no key. One place is kept for claims and releases. A reserved-transition
+  claim and every other write still run alone. A keyed write's reads, decisions and records
+  still run one at a time under `state.lock`, and only its GitHub calls release the lock.
+  Code outside a keyed write (other writes, the merge-time claim release, the retained-scope
+  fence, the recovery checkpoint, the lock's readers) waits until no keyed write is in
+  flight, as it waited for the one write before. `ordinary_claim.dispatch` now undoes only
+  the maker records its batch sealed. Writes run on threads of their own, outside the event
+  loop's bounded pool, so one waiting at the gate never holds the worker a later claim needs
+  to reach it. `lane-heartbeat`, which changes only gateway state and makes no GitHub call,
+  holds no key and no longer runs alone. The fake GitHub serialises its own changes and file
+  writes. The GitHub App keeps the id from a create's reply, so the attach that follows makes
+  one fewer `GET`.
+- **Client.** `scripts/issue-claim.mjs` waits 150 s for `issue-claim` and `issue-release`
+  (60 s for other calls). When its own call goes unanswered (`GATEWAY_UNAVAILABLE`), it reads
+  each issue back through `issue-get`. It reports the claim only when every issue shows this
+  holder, a lease the call set and `status:in-progress` as its only status label. Otherwise,
+  and after any failure the gateway answered, it reports the outcome as uncertain and says to
+  retry the same claim. It never repeats the call itself.
+  Botcore's `HostClient` keeps 330 s.
+- **Measured** with the deterministic fake transport in `tests/gateway_virtual_time.py`
+  (virtual seconds per GitHub call: full issue scan 18, create 2, attach 1, issue types 1,
+  other 0.5). Four keyed filings under one parent were interleaved with four claims on
+  unrelated issues, arriving every 0.5 s, and both runs made the same 44 GitHub calls:
+
+  | | `writeOverlap` 1 (before) | `writeOverlap` 3 |
+  |---|---|---|
+  | Slowest claim, arrival to answer | 98.5 s (queue wait 96.0 s) | 7.0 s (queue wait 4.5 s) |
+  | Slowest filing | 96.5 s | 44.0 s |
+  | Whole burst | 102.0 s | 47.0 s |
+  | Most writes admitted at once | 1 | 3 (two filings, one claim) |
+
+  A claim's own GitHub time was 2.5 s in five calls and a filing's 23 s in six, in both runs.
+  Serially, three of the four claims passed the 60 s client deadline and still landed, which
+  matches the receipts.
+
+  Every other write still runs alone, which limits the gain. With one `issue-label` added at
+  1.25 s, the slowest claim took 100.5 s serially and 27.5 s at `writeOverlap` 3. The label
+  waits for the two filings in flight, and the claims behind it wait for the label. That is
+  still inside the 60 s deadline, but a burst with several such writes would come closer to
+  it.
+- **Verified 2026-12-17.** From `endpoints/botcore/plugins/botcore-factory`,
+  `uv run --frozen pytest -q tests/test_gateway_write_overlap.py` passed 24 tests:
+  - the serial reproduction and the overlap comparison, with identical trips and remote
+    time, both deterministic, with and without an exclusive write in the burst;
+  - a claim behind a blocked claim on one event loop with a one-worker pool, which leaves an
+    unrelated claim free to finish;
+  - one winner among six claims on one issue at overlap 1 and 3;
+  - overlapping multi-issue claims, all or none, without deadlock;
+  - one issue for three filings under one dedupe key;
+  - a dropped label write and a dropped attach, each finished by the same call;
+  - a restart after a lost marker reply, which reconciles from the saved intent;
+  - the write budget refusing whole;
+  - no lost `writes`, `claimMakers`, pending or journal entries, and a gapless journal
+    `seq`;
+  - the gate's key, fairness and kept-place rules, and the lock's outsider and insider
+    rules, including a waiting outsider holding back new keyed writes.
+
+  `tests/test_github_app.py` passed 100 tests (one new) and `node --test
+  scripts/issue-claim.test.mjs` passed 43 (six new). Separately, a one-off run on the final
+  code with the default set to 3 passed 1453 gateway, claim, hand-off and lane tests
+  (`-k "gateway or github_app or real_gateway or claim or handoff or lane_merge"`). That
+  setting is not committed, and the default stays 1.
+- **Not done.** Other single-issue writes (`issue-label`, `issue-comment`, `issue-set`)
+  still run alone (see Measured). Repository label and issue-type reads are not batched: each
+  create already reads each once. The dedupe scan stays a full plain scan, because search lags writes and
+  would break a retry's dedupe. Lushly's project linkage is not done in the gateway. Release
+  and filing clients in Lushly are unchanged (follow-up below).
+- **Rollout and rollback.** These belong to IT, after merge. Setting `writeOverlap` to 3 in
+  `gateway.json` turns overlap on. Leaving it out or setting 1 turns it off. The state format
+  does not change, so a revert needs no migration.
+
 ### 2026-12-14 · [#4365](https://github.com/lushly-dev/afd/issues/4365) step 3 local checks (PR [#5189](https://github.com/lushly-dev/afd/pull/5189))
 
 Steps 3–5 remain open. From `endpoints/botcore/plugins/botcore-factory`,
@@ -2141,3 +2226,4 @@ From the factory plugin, run `uv run --frozen pytest -q tests/test_gateway_recov
 | 2026-11-18 | Commit-credit session | `lushly-dev/afd` now allows squash merges only, at the owner's direction: a merge commit or rebase merge carried branch commits, co-author lines included, onto `main` unchanged ([#1523](https://github.com/lushly-dev/afd/pull/1523)). A gateway that serves AFD needs `"mergeMethods": {"lushly-dev/afd": "squash"}`. Its default merge commit is now refused with `MERGE_METHOD_NOT_ALLOWED`. Its squashes already give their own commit message ([#1520](https://github.com/lushly-dev/afd/pull/1520)). Superseded: the merge queue rebases since 2026-11-22 ([#1809](https://github.com/lushly-dev/afd/issues/1809)), and the gateway's `mergeMethods` for AFD is `rebase` since 2026-11-23 |
 | 2026-11-21 | Gateway session, from the runbook's review | ~~The install script removes the running code before it builds the new, so a failed build leaves the gateway down: build beside it and switch~~ (done 2026-11-24, session log). Its update form ran as root on the gateway host on 2026-11-24; its first-install form and a real key passed in have not run as root in its present shape (the first install ran only against a scratch root). ~~`reconfigure.sh`'s state line can still end its run after the restart~~ (fixed 2026-11-24). ~~Separately, `gateway-status` does not report the key's age the proposal promises: [#1833](https://github.com/lushly-dev/afd/issues/1833)~~ (merged in [#2303](https://github.com/lushly-dev/afd/pull/2303) on 2026-11-23: `ages { appKey, token }` on every route, plus `rateLimit.graphql` when GitHub supplies the GraphQL budget; the gateway host serves them since its update to `3fe08c00` on 2026-11-23) |
 | 2026-12-02 | Linux gateway session ([#3892](https://github.com/lushly-dev/afd/issues/3892)) | ~~Owner steps: the runbook's "Move the gateway to the Linux host", steps 1–4, install as root on the Linux lane host and check `gateway-status` while the Mac keeps serving (#3898), which is the first run of the account, `/opt`, `/etc` and the system unit with its full sandbox; then the cut-over by the runbook's "Move the gateway to the Linux host", whose Mac-side `tar --no-mac-metadata --no-xattrs` has not run. Record both here.~~ The cut-over ran on 2026-12-03, seen from the Mac's side in that day's session-log entry; ~~the host's own checks and the runbook's clean-up (step 11) are still to record~~ Superseded 2026-12-03: the Linux host's install, cut-over and caller checks are recorded in the 2026-12-03 cut-over session-log entry above (closing `#3892`). Still open: Linux host reboot verification and step-11 owner actions (replace the GitHub App private key; on or after ~2026-12-07 remove the Linux migration backups and the always-on Mac's old install) |
+| 2026-12-17 | #5373 session | Lushly's `scripts/factory-gateway-client.mjs` waits 60 s for every call (`DEFAULT_CALL_TIMEOUT_MS`), and some callers wait 55 s. Give `issue-claim` and `issue-create` a deadline above 120 s, as AFD's `issue-claim.mjs` now does (150 s), and after an unanswered write read back (`issue-get`, or `issue-create` again with the same `dedupe_key`) instead of reporting a failure or repeating blindly. For the owner to file in Lushly. IT turns `writeOverlap` on after merge |

@@ -30,6 +30,7 @@ from afd.core.journal import (
 )
 
 from botcore_factory.gateway.reviews import review_key
+from botcore_factory.gateway.write_gate import StateLock, WriteGate
 
 STATE_KEYS = {"uploads", "reviews", "journal", "verifications", "lanes", "reservationState"}
 
@@ -37,10 +38,15 @@ STATE_KEYS = {"uploads", "reviews", "journal", "verifications", "lanes", "reserv
 class GatewayState:
     """One gateway process's state. Every route's host shares one instance, whose ``lock``
     serialises the gateway's writes (claims, budgets, uploads, reviews, cursors), so two
-    callers can never race; one process is the single writer the proposal relies on."""
+    callers can never race; one process is the single writer the proposal relies on. Keyed
+    writes may overlap their GitHub calls through ``gate`` while their reads, decisions and
+    records still run one at a time under ``lock`` (``write_gate``, #5373)."""
 
     def __init__(self, directory: Path) -> None:
-        self.lock = threading.RLock()
+        self.lock = StateLock()
+        #: The write gate every route's host shares, made by the first ``write_gate`` call.
+        self.gate: WriteGate | None = None
+        self._gate_guard = threading.Lock()
         self.directory = directory
         self.path = directory / "state.json"
         self.journal_dir = directory / "journal"
@@ -65,6 +71,13 @@ class GatewayState:
         }
         (directory / "state.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
         return cls(directory)
+
+    def write_gate(self, limit: int) -> WriteGate:
+        """The one gate for every route's writes; the first call's ``limit`` holds."""
+        with self._gate_guard:
+            if self.gate is None:
+                self.gate = WriteGate(limit)
+            return self.gate
 
     def journal_sink(
         self, *, keep_days: int, clock: Callable[[], datetime] | None = None

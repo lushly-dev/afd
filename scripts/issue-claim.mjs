@@ -66,6 +66,13 @@ const HOUR = 3_600_000;
 const COMMANDS = ['check', 'claim', 'release', 'stale'];
 const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 const SETUP_DOC = 'docs/operations/factory-gateway.md';
+const CALL_TIMEOUT_MS = 60_000;
+/**
+ * Claims and releases wait longer: behind a burst of slow writes the gateway may take more than
+ * a minute to answer one it will still make (#5373). The answer is read back after a timeout.
+ */
+const CLAIM_TIMEOUT_MS = 150_000;
+const SLOW_WRITES = new Set(['issue-claim', 'issue-release']);
 
 /** Gateway refusal codes guaranteed to have written nothing before returning. */
 const PRE_WRITE_ERRORS = new Set([
@@ -547,11 +554,22 @@ export function resolveGatewayConfig(
 	return { ok: true, url, route, token };
 }
 
+/** How long a gateway call may take before it counts as unanswered. */
+export function gatewayTimeoutMs(command) {
+	return SLOW_WRITES.has(command) ? CLAIM_TIMEOUT_MS : CALL_TIMEOUT_MS;
+}
+
 /** Call one command on the factory gateway (`POST /<route>/call`), failing closed on any outage. */
 export async function callGateway(
 	command,
 	args,
-	{ env = process.env, readToken, home = homedir(), fetchImpl = globalThis.fetch } = {}
+	{
+		env = process.env,
+		readToken,
+		home = homedir(),
+		fetchImpl = globalThis.fetch,
+		timeoutMs = gatewayTimeoutMs(command),
+	} = {}
 ) {
 	const cfg = resolveGatewayConfig(env, readToken, home);
 	if (!cfg.ok) return cfg.result;
@@ -566,7 +584,7 @@ export async function callGateway(
 				Accept: 'application/json',
 			},
 			body: JSON.stringify({ command, arguments: args }),
-			signal: AbortSignal.timeout(60_000),
+			signal: AbortSignal.timeout(timeoutMs),
 		});
 	} catch (error) {
 		return gwError(
@@ -987,10 +1005,22 @@ async function runClaim(ctx, numbers) {
 			ctx.log(`Claimed none of ${all}: leave it to the owner and take other work.`);
 			return EXIT_HELD;
 		}
-		const tail = PRE_WRITE_ERRORS.has(code)
-			? `Claimed none of ${all}.`
-			: `Outcome uncertain for ${all}: some issues may have been claimed before the failure; retry the same claim command (safe to repeat for the same holder).`;
-		throw new Error(`${formatGatewayError(res?.error)}\n${tail}`);
+		if (PRE_WRITE_ERRORS.has(code))
+			throw new Error(`${formatGatewayError(res?.error)}\nClaimed none of ${all}.`);
+		// When this client's own call went unanswered, the claim may have landed after the reply
+		// was lost (#5373): read it back rather than report a failure or repeat it blindly. A
+		// failure the gateway answered may leave a status swap only the same claim finishes.
+		const confirmed = code === 'GATEWAY_UNAVAILABLE' ? await readBackClaims(ctx, open) : null;
+		if (confirmed) {
+			for (const item of open)
+				ctx.log(
+					`#${item.n}: claimed for ${holder.branch} until ${confirmed.get(item.n)} (confirmed by reading it back after ${code ?? 'no answer'})`
+				);
+			return 0;
+		}
+		throw new Error(
+			`${formatGatewayError(res?.error)}\nOutcome uncertain for ${all}: some issues may have been claimed before the failure; retry the same claim command (safe to repeat for the same holder).`
+		);
 	}
 	const claims = res.data?.claims ?? [];
 	for (const row of claims) {
@@ -1000,6 +1030,32 @@ async function runClaim(ctx, numbers) {
 		);
 	}
 	return 0;
+}
+
+/**
+ * After an unanswered claim, the leases each issue now shows as this holder's, or null unless
+ * every one is and its status swap finished (`status:in-progress` its only status label). An
+ * issue already ours before the call counts only if its lease moved later, since an unchanged
+ * lease does not show that the renewal landed.
+ */
+async function readBackClaims(ctx, items) {
+	const leases = new Map();
+	for (const item of items) {
+		let found;
+		try {
+			found = await inspectIssue(ctx, item.n, { requireGateway: true });
+		} catch {
+			return null;
+		}
+		if (found.e.state !== 'mine') return null;
+		const statuses = (found.issue.labels ?? []).filter((label) => label.startsWith('status:'));
+		if (statuses.length !== 1 || statuses[0] !== IN_PROGRESS) return null;
+		const until = found.e.holder?.leaseUntil;
+		const before = item.e.state === 'mine' ? item.e.holder?.leaseUntil : undefined;
+		if (!until || (before && Date.parse(until) <= Date.parse(before))) return null;
+		leases.set(item.n, until);
+	}
+	return leases;
 }
 
 async function releaseHolder(ctx, repo, number, holder, reason, force) {

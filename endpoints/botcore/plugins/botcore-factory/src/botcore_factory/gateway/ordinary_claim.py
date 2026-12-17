@@ -53,15 +53,26 @@ def begin(
 
 @contextmanager
 def dispatch(gw: Gateway, first: str | None) -> Iterator[None]:
-    """Undo only an ordinary batch with positive evidence that no marker was sent."""
+    """Undo only an ordinary batch with positive evidence that no marker was sent.
+
+    Only the maker records this batch sealed go back: a claim on another issue may have
+    recorded its own while this marker was in flight (#5373)."""
     previous = gw.state.get(claim_makers.KEY, {})
     try:
         yield
     except GitHubUnavailable as exc:
         if first is not None and exc.sent is False:
-            pending = dict(gw.state.get(PENDING, {}))
-            del pending[first]
-            gw.state.put_many({PENDING: pending, claim_makers.KEY: previous})
+            with gw.state.lock:
+                pending = dict(gw.state.get(PENDING, {}))
+                del pending[first]
+                makers = dict(gw.state.get(claim_makers.KEY, {}))
+                for key, rows in list(makers.items()):
+                    if any(row.get("seal") == first for row in rows.values()):
+                        if key in previous:
+                            makers[key] = previous[key]
+                        else:
+                            del makers[key]
+                gw.state.put_many({PENDING: pending, claim_makers.KEY: makers})
         raise
 
 

@@ -16,6 +16,7 @@ import copy
 import hashlib
 import json
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -327,6 +328,7 @@ class FakeGitHub:
         self._read_only_token_path = read_only_token_path
         self._clock = clock
         self._data = json.loads(path.read_text(encoding="utf-8"))
+        self._write_lock = threading.RLock()
 
     def refresh(self) -> None:
         """Read the file again, as a poll of GitHub would."""
@@ -345,9 +347,11 @@ class FakeGitHub:
 
     @contextmanager
     def _write(self, repo: str) -> Iterator[dict[str, Any]]:
-        data = self._check(repo)
-        yield data
-        self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        # One change and its file write at a time: overlapping writes (#5373) share this fake.
+        with self._write_lock:
+            data = self._check(repo)
+            yield data
+            self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
 
     def _issue(self, data: dict[str, Any], number: int) -> dict[str, Any] | None:
         return next((i for i in data.get("issues", []) if i["number"] == number), None)
