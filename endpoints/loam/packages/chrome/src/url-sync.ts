@@ -255,7 +255,10 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	 */
 	async function follow(history: 'push' | 'replace'): Promise<void> {
 		const state = await host.readState();
-		// Lazy section chunks loaded once shown, each resetting on load failure so the next change retries.
+		// Lazy section chunks loaded once shown, each resetting on load failure so the next change retries. Each reads
+		// its export off the module (`m.sync…`): Vite wraps a destructured `then` in a longer preload (#4668). The
+		// `catch` below sits outside `load()`, so a failed preload still reaches it. A sync call's own error now also
+		// raises `vite:preloadError`: a listener for that event must not cancel it, or this `catch` never runs.
 		const syncChunk = (
 			active: boolean,
 			when: boolean,
@@ -276,7 +279,7 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 			sections,
 			state.section === 'projects' && state.active === null,
 			(v) => (sections = v),
-			() => import('./sections/sections.js').then(({ syncSection }) => syncSection(shell))
+			() => import('./sections/sections.js').then((m) => m.syncSection(shell))
 		);
 		// The editor area the same way, from its own chunk, loaded on the first document opened, restored or
 		// routed to (documents specification, 1 and 5.1). Awaited, so stage B's boot holds main busy until the
@@ -289,12 +292,15 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 				host.releaseMain?.(true);
 				reportError(cause);
 			};
+			// Destructured, so `failed` stays outside Vite's preload and the editor chunk keeps only what it exports here.
 			await import('./editor/editor.js').then(({ syncEditor }) => syncEditor(shell), failed);
 			// Then the section's tree and, with no tab, its list, from a chunk of their own (8). Its failure is its
 			// own: main says it could not load, the editor area and its chunk stay as they are, and the next change
-			// of scope or of main tries the chunk again.
-			void import('./sections/documents.js').then(
-				({ syncDocuments }) => syncDocuments(shell),
+			// of scope or of main tries the chunk again. Held apart from its `then`, so Vite's preload does not wrap the
+			// handler (#4668).
+			const documentsChunk = import('./sections/documents.js');
+			void documentsChunk.then(
+				(m) => m.syncDocuments(shell),
 				(cause) => {
 					const root = shell.shadowRoot;
 					const main = root?.querySelector<HTMLElement>('loam-main');
@@ -320,25 +326,25 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 			account,
 			state.section === 'account' && state.active === null,
 			(v) => (account = v),
-			() => import('./identity/account.js').then(({ syncAccount }) => syncAccount(shell))
+			() => import('./identity/account.js').then((m) => m.syncAccount(shell))
 		);
 		syncChunk(
 			settings,
 			state.section === 'settings' && state.active === null,
 			(v) => (settings = v),
-			() => import('./settings/settings.js').then(({ syncSettings }) => syncSettings(shell))
+			() => import('./settings/settings.js').then((m) => m.syncSettings(shell))
 		);
 		syncChunk(
 			inbox,
 			state.section === 'inbox' && state.active === null,
 			(v) => (inbox = v),
-			() => import('./inbox/inbox.js').then(({ syncInbox }) => syncInbox(shell))
+			() => import('./inbox/inbox.js').then((m) => m.syncInbox(shell))
 		);
 		syncChunk(
 			builder,
 			state.section === 'builder' && state.active === null,
 			(v) => (builder = v),
-			() => import('./builder/builder.js').then(({ syncBuilder }) => syncBuilder(shell))
+			() => import('./builder/builder.js').then((m) => m.syncBuilder(shell))
 		);
 		// Main held busy for a persisted documents section that the route then left shows what it shows (6).
 		if (state.active === null && state.section !== 'documents') {
