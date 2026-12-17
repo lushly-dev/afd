@@ -188,7 +188,9 @@ to a `ViewStateRegistry` id.
   inputs; controls hidden from the person via `hidden`, `inert`, `display: none`
   or closed `<details>` stay bound and list as `hidden: true`), writes via
   native prototype setters so React controlled inputs follow writes, unbinds
-  elements that leave the document (and re-binds them if re-attached), and
+  elements that leave the document (and re-binds them if re-attached), adds a
+  radio or checkbox mounted later to the group bound under its name in the same
+  form (a checkbox bound alone stays a `boolean` and does not grow), and
   accepts a `contracts` map for custom elements and/or `stateContracts` for
   library `state-contracts.json` document(s) (version 1, such as
   `@lushly-dev/violet-elements/state-contracts.json`, parsed with
