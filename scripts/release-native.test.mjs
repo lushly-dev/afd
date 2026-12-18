@@ -3240,7 +3240,19 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 		const p = join(fakeBin, name);
 		writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 	};
-	writeStub('docker', 'echo "docker $*" >> "$STUB_LOG"');
+	writeStub('docker', 'echo "docker $*" >> "$STUB_LOG" && cat >/dev/null');
+	// The shell shares stdin with the stub. After login, even one byte left unread is a failure.
+	const login = run(
+		bash,
+		['-c', './docker login ghcr.io -u octocat --password-stdin && ! read -r -n 1'],
+		{
+			cwd: fakeBin,
+			env: { ...process.env, STUB_LOG: logFile },
+			input: 'synthetic\ninput\n',
+		}
+	);
+	assert.equal(login.status, 0, 'Fake docker login must consume stdin through EOF');
+
 	writeStub('skopeo', 'echo "skopeo $*" >> "$STUB_LOG"');
 	writeStub('tar', 'echo "tar $*" >> "$STUB_LOG"');
 	writeStub('python3', 'exec "$STUB_PYTHON" "$@"');
