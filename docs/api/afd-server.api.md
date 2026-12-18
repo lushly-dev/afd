@@ -518,6 +518,7 @@ export type McpHandlerOptions = {
 	allowedHosts?: string[] | undefined;
 	allowedOrigins?: string[] | undefined;
 	maxBodyBytes?: number | undefined;
+	serverCard?: ServerCardConfig | undefined;
 	createContext?: CreateRequestContext | undefined;
 	auth?: McpAuthOptions | undefined;
 	maxSseConnections?: number | undefined;
@@ -567,6 +568,7 @@ export interface McpServerOptions {
 	allowedHosts?: string[];
 	allowedOrigins?: string[];
 	maxBodyBytes?: number;
+	serverCard?: ServerCardConfig;
 	createContext?: CreateRequestContext;
 	auth?: McpAuthOptions;
 	maxSseConnections?: number;
@@ -816,6 +818,9 @@ export interface RetryOptions {
 	retryMutations?: boolean;
 }
 export type RuleResult<T> = { ok: true; value: T; } | { ok: false; rule: AuthRuleCode; };
+export const SERVER_CARD_CACHE_CONTROL: 'public, max-age=3600';
+export const SERVER_CARD_MEDIA_TYPE: 'application/mcp-server-card+json';
+export const SERVER_CARD_SCHEMA_URL: 'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
 export const SIGNING_ALGORITHMS: readonly SigningAlgorithm[];
 export interface SchemaInfo {
 	expectedFields: string[];
@@ -836,6 +841,25 @@ export interface ScopeResolver {
 export type Search = {
 	query: string;
 	fields?: string[] | undefined;
+}
+export interface ServerCard extends Readonly<ServerCardConfig> {
+	readonly path: string;
+}
+export interface ServerCardConfig {
+	name: string;
+	description: string;
+	remoteUrl: string;
+	version?: string;
+	title?: string;
+	websiteUrl?: string;
+	repository?: ServerCardRepository;
+	supportedProtocolVersions?: string[];
+}
+export interface ServerCardRepository {
+	source: string;
+	url: string;
+	id?: string;
+	subfolder?: string;
 }
 export type SigningAlgorithm = 'RS256' | 'RS384' | 'RS512' | 'PS256' | 'PS384' | 'PS512' | 'ES256' | 'ES384' | 'EdDSA';
 export interface Skill {
@@ -1154,6 +1178,7 @@ export function createMcpServer(options: McpServerOptions): McpServer;
 export function createProtectedResource(options: ProtectedResourceOptions): ProtectedResource;
 export function createRateLimitMiddleware(options: RateLimitOptions): CommandMiddleware;
 export function createRetryMiddleware(options?: RetryOptions): CommandMiddleware;
+export function createServerCard(config: ServerCardConfig): ServerCard;
 export function createTelemetryEvent(data: Pick<TelemetryEvent, 'commandName' | 'startedAt' | 'completedAt' | 'success'> & Partial<TelemetryEvent>): TelemetryEvent;
 export function createTelemetryMiddleware(options: TelemetryOptions): CommandMiddleware;
 export function createTimingMiddleware(options?: TimingOptions): CommandMiddleware;
@@ -1178,6 +1203,7 @@ export function defineCommand<TInput extends ZodType, TOutput>(options: ZodComma
 export function defineCommandWithSchema<TInput extends $ZodType, TOutput>(options: ZodCommandOptions<TInput, TOutput> & { jsonSchema: JsonSchema; outputJsonSchema?: JsonSchema; }): ZodCommandDefinition<TInput, TOutput>;
 export function effectiveStreamLifetimeMs(nowMs: number, maxStreamLifetimeMs: number, expiresAtSec: number | undefined | null): StreamLifetimeResult;
 export function error<T = unknown>(code: string, message: string, options?: { suggestion?: string; retryable?: boolean; recovery?: Recovery; details?: Record<string, unknown>; }): CommandResult<T>;
+export function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean;
 export function extractBearer(authorization: readonly string[], query?: string, formBody?: string): BearerResult;
 export function failure<T = never>(error: CommandError, options?: Omit<CommandResult<T>, 'success' | 'data' | 'error'>): CommandResult<T>;
 export function formatEnhancedValidationError(errors: ValidationError[], schemaInfo?: { expectedFields?: string[]; unexpectedFields?: string[]; missingFields?: string[]; truncated?: boolean; limit?: number; }): string;

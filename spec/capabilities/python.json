@@ -802,9 +802,12 @@
 			"evidence": ["python/tests/test_server_hardening.py"]
 		},
 		"mcp.server-card": {
-			"status": "planned",
-			"note": "(AFD parity follow-up from #4924)",
-			"evidence": ["spec/server-card.md"]
+			"status": "yes",
+			"note": "(`ServerCard`, `create_server(server_card=...)`; #4955)",
+			"evidence": [
+				"python/src/afd/server/server_card.py",
+				"python/tests/test_server_card_vectors.py"
+			]
 		},
 		"mcp.jsonrpc-types": {
 			"status": "partial",

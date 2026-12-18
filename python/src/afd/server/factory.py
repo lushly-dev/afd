@@ -232,6 +232,7 @@ from afd.server.resources import (
 )
 from afd.server.sdk_advertise import advertise_context_fields, advertise_fixed_tools_list
 from afd.server.sdk_server import CURRENT_REQUEST, create_sdk_server
+from afd.server.server_card import ServerCard
 from afd.server.session_context import SessionContextState
 from afd.server.skills import SkillCatalog
 from afd.server.tasks import (
@@ -1893,6 +1894,7 @@ def create_server(
     task_store: TaskStore | None = None,
     task_options: TaskOptions | None = None,
     auth: McpAuthOptions | None = None,
+    server_card: ServerCard | None = None,
     resources: ResourcesOption | None = None,
     skills: SkillCatalog | None = None,
     resource_subscriptions: ResourceSubscriptionConfig | Mapping[str, Any] | None = None,
@@ -2063,6 +2065,7 @@ def create_server(
         task_store=task_store,
         task_options=task_options,
         auth=auth,
+        server_card=server_card,
         resources=resources,
         skills=skills,
         resource_subscriptions=resource_subscriptions,

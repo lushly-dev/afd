@@ -309,6 +309,8 @@ def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]
         _add("http")
         if server._auth_layer is not None:
             _add("authorization")
+        if server.config.prepared_server_card is not None:
+            _add("server-card")
     if server._idempotency is not None:
         _add("idempotency")
     # A journal middleware (or a composition holding one) carries ``__afd_journal__``.

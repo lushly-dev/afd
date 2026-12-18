@@ -77,6 +77,7 @@ import {
 import { createResourceService } from './resources.js';
 import type { ZodCommandDefinition } from './schema.js';
 import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
+import { prepareServerCard } from './server-card.js';
 import type { McpHandler, McpHandlerOptions, McpServer, McpServerOptions } from './server-types.js';
 import { isStdinPiped } from './server-types.js';
 import { checkTaskInput } from './task-input.js';
@@ -594,6 +595,10 @@ function createServerCore(options: McpHandlerOptions) {
 			validateAudienceDescriptor(selector);
 		}
 	};
+	// SC2: an invalid card fails construction, on every transport, before anything is served.
+	const serverCard = options.serverCard
+		? prepareServerCard(options.serverCard, version)
+		: undefined;
 	const modernDeps: ModernMcpDeps = {
 		name,
 		version,
@@ -619,6 +624,7 @@ function createServerCore(options: McpHandlerOptions) {
 		hasConfirmations: confirmations.mode !== 'off' || Boolean(options.humanRelay),
 		hasIdempotency: idempotency !== undefined,
 		hasJournal: middleware.some((mw) => isJournalMiddleware(mw)),
+		hasServerCard: serverCard !== undefined,
 		devMode,
 		onError,
 	};
@@ -646,6 +652,7 @@ function createServerCore(options: McpHandlerOptions) {
 		modernDeps,
 		contextState,
 		remoteCommands,
+		serverCard,
 		httpWarning: instanceState.httpWarning,
 		url: `http://${host}:${port}`,
 	};
@@ -712,6 +719,7 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
 		port,
 		cors,
 		devMode,
+		serverCard: core.serverCard,
 		allowedHosts: options.allowedHosts,
 		allowedOrigins: options.allowedOrigins,
 		maxBodyBytes: options.maxBodyBytes,
