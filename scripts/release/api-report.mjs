@@ -17,7 +17,17 @@
  * to review.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from '@typescript/typescript6';
@@ -27,6 +37,7 @@ import {
 	parseReport,
 	REPORT_FORMAT,
 	requiredBumps,
+	VIOLET_PACKAGE,
 } from './api-report-diff.mjs';
 import {
 	byCodePoint,
@@ -41,8 +52,9 @@ import { fragmentBumps } from './fragment-bumps.mjs';
 
 /**
  * Release units whose npm packages carry a report: the nine afd-npm packages (#4146) and the
- * published preview units at 1.0 or above (#4335). A unit's prebuilt native-host packages (a
- * manifest naming `os` or `cpu` and no entry point) export no API and are left out.
+ * published previews at 1.0 or above (#4335) plus Violet Elements even below 1.0 (#5313).
+ * A unit's prebuilt native-host packages (a manifest naming `os` or `cpu` and no entry point)
+ * export no API and are left out.
  */
 export const API_REPORT_UNITS = [
 	'afd-npm',
@@ -50,6 +62,7 @@ export const API_REPORT_UNITS = [
 	'specimen',
 	'specimen-afd',
 	'specimen-cli',
+	'violet-elements',
 ];
 /** Where the reports live: outside the packages, so regenerating one plans no package's suites. */
 export const REPORT_DIR = 'docs/api';
@@ -87,18 +100,37 @@ export function reportTargets(root, inventory = loadInventory(root), units = API
  * declaration file is listed once per condition path.
  */
 export function exportEntries(manifest) {
+	return reportEntries(exportMap(manifest).entries);
+}
+
+// Keep condition labels separate until after wildcard matching. Only the raw key competes.
+function reportEntries(entries) {
+	return entries
+		.map(({ label = '', ...entry }) => ({ ...entry, subpath: entry.subpath + label }))
+		.sort((a, b) => byCodePoint(a.subpath, b.subpath));
+}
+
+function wildcardParts(path) {
+	const star = path.indexOf('*');
+	if (star === -1) return null;
+	if (star !== path.lastIndexOf('*')) fail(`unsupported export pattern ${path}: expected one star`);
+	return { prefix: path.slice(0, star), suffix: path.slice(star + 1) };
+}
+
+function exportMap(manifest) {
 	const exportsField =
 		manifest.exports ?? (manifest.types ? { '.': { types: manifest.types } } : {});
 	const keys = typeof exportsField === 'string' ? [] : Object.keys(exportsField ?? {});
-	// `exports: {}` publishes no entry point at all.
-	if (typeof exportsField !== 'string' && !keys.length) return [];
 	const map =
-		typeof exportsField === 'string' || keys.every((k) => !k.startsWith('.'))
+		typeof exportsField === 'string' || (keys.length && keys.every((k) => !k.startsWith('.')))
 			? { '.': exportsField }
 			: exportsField;
 	const entries = [];
+	const patterns = new Map();
 	for (const [subpath, value] of Object.entries(map)) {
-		// `"./internal/*": null` hides a subpath; it is not an entry point.
+		// A null exclusion can win against a broader pattern, so validate it too.
+		const pattern = wildcardParts(subpath);
+		if (pattern) patterns.set(subpath, pattern);
 		if (value === null) continue;
 		const found = [];
 		const walk = (node, conditions) => {
@@ -122,7 +154,8 @@ export function exportEntries(manifest) {
 		else if (types.length > 1)
 			for (const f of types)
 				entries.push({
-					subpath: `${subpath} [${f.conditions.filter((c) => c !== 'types').join('/')}]`,
+					subpath,
+					label: ` [${f.conditions.filter((c) => c !== 'types').join('/')}]`,
 					types: f.types,
 				});
 		else {
@@ -130,7 +163,14 @@ export function exportEntries(manifest) {
 			entries.push({ subpath, target: targets.join(', ') });
 		}
 	}
-	return entries.sort((a, b) => byCodePoint(a.subpath, b.subpath));
+	// Validate every declaration pattern before expanding any of them.
+	const declarations = new Map();
+	for (const { subpath, types } of entries) {
+		if (!types?.includes('*')) continue;
+		if (!patterns.has(subpath)) fail(`unsupported export pattern ${subpath} → ${types}`);
+		declarations.set(types, wildcardParts(types));
+	}
+	return { entries, patterns, declarations };
 }
 
 /**
@@ -187,13 +227,61 @@ function sourceFor(configs, packageRoot, declaration) {
 	);
 }
 
+// Node gives an exact subpath priority, then the longest prefix before the star,
+// then the longest suffix. A null mapping participates and hides the matched path.
+function winningExport(exports, patterns, subpath) {
+	if (Object.hasOwn(exports, subpath)) return subpath;
+	return patterns.find(
+		([, { prefix, suffix }]) =>
+			subpath.startsWith(prefix) &&
+			subpath.endsWith(suffix) &&
+			subpath.length > prefix.length + suffix.length
+	)?.[0];
+}
+
+/** Expand typed patterns such as Violet's ./icons/* from the build inputs, never stale dist. */
+function publicEntries(manifest, configs, packageRoot) {
+	const { entries, patterns, declarations } = exportMap(manifest);
+	const ranked = [...patterns].sort(
+		([, a], [, b]) => b.prefix.length - a.prefix.length || b.suffix.length - a.suffix.length
+	);
+	const expanded = entries.flatMap((entry) => {
+		const target = declarations.get(entry.types);
+		if (!target) return [entry];
+		const pattern = patterns.get(entry.subpath);
+		const { prefix, suffix } = target;
+		const matches = new Set();
+		for (const { options, fileNames } of configs) {
+			for (const file of fileNames) {
+				if (/\.d\.[mc]?ts$/.test(file) || !/\.([mc]?ts|tsx)$/.test(file)) continue;
+				const source = relative(options.rootDir ?? packageRoot, file);
+				const output = join(
+					options.declarationDir ?? options.outDir,
+					source.replace(/\.([mc]?)tsx?$/, '.d.$1ts')
+				);
+				const path = `./${posix(relative(packageRoot, output))}`;
+				if (path.startsWith(prefix) && path.endsWith(suffix))
+					matches.add(path.slice(prefix.length, path.length - suffix.length));
+			}
+		}
+		if (!matches.size) fail(`${manifest.name}: no sources match ${entry.types}`);
+		return [...matches].flatMap((match) => {
+			const subpath = pattern.prefix + match + pattern.suffix;
+			return winningExport(manifest.exports, ranked, subpath) === entry.subpath
+				? [{ ...entry, subpath, types: prefix + match + suffix }]
+				: [];
+		});
+	});
+	return reportEntries(expanded);
+}
+
 /** `paths` that send every subpath of the reported packages to its source, not to `dist`. */
 function sourcePaths(root, targets) {
 	const paths = {};
 	for (const target of targets) {
 		const manifest = JSON.parse(readFileSync(join(root, target.dir, 'package.json'), 'utf8'));
 		const configs = packageConfigs(root, target.dir);
-		for (const entry of exportEntries(manifest)) {
+		for (const entry of publicEntries(manifest, configs, join(root, target.dir))) {
 			if (!entry.types || entry.subpath.includes(' [')) continue;
 			const specifier =
 				entry.subpath === '.' ? target.name : `${target.name}/${entry.subpath.slice(2)}`;
@@ -232,7 +320,7 @@ export function generateReport(
 	const configs = packageConfigs(root, target.dir);
 	cache.paths ??= sourcePaths(root, targets);
 	const { paths } = cache;
-	const entries = exportEntries(manifest);
+	const entries = publicEntries(manifest, configs, packageRoot);
 	if (!entries.length) fail(`${target.name}: package.json names no entry point`);
 	// One program per tsconfig the entry points are built with, each with that build's options.
 	const sources = new Map();
@@ -382,12 +470,13 @@ function normalizeImports(root, text) {
 	});
 }
 
-const git = (root, args) =>
+const git = (root, args, options) =>
 	execFileSync('git', args, {
 		cwd: root,
 		encoding: 'utf8',
-		stdio: ['ignore', 'pipe', 'pipe'],
+		stdio: ['pipe', 'pipe', 'pipe'],
 		maxBuffer: 64 * 1024 * 1024,
+		...options,
 	});
 
 /**
@@ -414,6 +503,7 @@ export function mergeBase(root, environment = process.env) {
  */
 export function gitBase(root, base) {
 	return {
+		revision: base,
 		read(path) {
 			if (!git(root, ['ls-tree', '--name-only', base, '--', path]).trim()) return null;
 			return git(root, ['show', `${base}:${path}`]);
@@ -423,6 +513,51 @@ export function gitBase(root, base) {
 			...git(root, ['ls-files', '--others', '--exclude-standard']).split('\n'),
 		].filter(Boolean),
 	};
+}
+
+/**
+ * Regenerate the preview from the merge base even on the PR that first adds its report.
+ * Read the package, its FAST dependency and inherited tsconfigs from that tree. A temporary
+ * index keeps the caller's index and checkout untouched; only installed dependencies are shared.
+ */
+function violetBaseReport(root, base) {
+	if (!base.revision) fail('Violet Elements needs a readable merge base for source comparison');
+	const inventory = JSON.parse(base.read('scripts/release/inventory.json'));
+	const units = inventory.units.filter(({ id }) =>
+		['violet-elements', 'fast-element'].includes(id)
+	);
+	if (!units.some(({ id }) => id === 'violet-elements'))
+		fail('missing violet-elements unit in the merge base');
+	const dirs = units.flatMap(({ distributions }) =>
+		distributions.filter((d) => d.registry === 'npm').map((d) => dirname(d.manifest))
+	);
+	const scratch = mkdtempSync(join(tmpdir(), 'violet-api-'));
+	try {
+		const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+		const paths = [];
+		for (const dir of dirs) {
+			paths.push(`${dir}/src`, `${dir}/package.json`, `:(glob)${dir}/tsconfig*.json`);
+			for (let parent = dirname(dir); parent !== dirname(parent); parent = dirname(parent))
+				paths.push(`:(glob)${parent}/tsconfig*.json`);
+		}
+		git(root, ['read-tree', base.revision], { env });
+		const input = git(root, ['ls-files', '-z', '--', ...paths], { env });
+		git(root, ['checkout-index', `--prefix=${posix(scratch)}/`, '-z', '--stdin'], { env, input });
+		for (const dir of dirs) {
+			const deps = join(root, dir, 'node_modules');
+			if (existsSync(deps)) symlinkSync(deps, join(scratch, dir, 'node_modules'), 'junction');
+		}
+		const targets = reportTargets(
+			scratch,
+			inventory,
+			units.map(({ id }) => id)
+		);
+		const target = targets.find(({ name }) => name === VIOLET_PACKAGE);
+		if (!target) fail(`missing ${VIOLET_PACKAGE} in the merge base`);
+		return generateReport(scratch, target, targets);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
 }
 
 /**
@@ -441,6 +576,8 @@ export function checkApiReports({
 	environment = process.env,
 }) {
 	const targets = reportTargets(root, inventory, units);
+	if (units.includes('violet-elements') && !targets.some(({ name }) => name === VIOLET_PACKAGE))
+		fail(`missing ${VIOLET_PACKAGE} report target`);
 	if (!targets.length) fail(`no npm package in ${units.join(', ')}`);
 	const problems = [];
 	const notes = [];
@@ -485,7 +622,7 @@ export function checkApiReports({
 		if (found.unread) {
 			// In CI a base always exists; a missing one there is a broken checkout, not a pass.
 			const note = `the reports were not compared with the merge base: ${found.unread}`;
-			if (environment.CI) problems.push(note);
+			if (environment.CI || units.includes('violet-elements')) problems.push(note);
 			else notes.push(note);
 			return { problems, notes, written };
 		}
@@ -496,11 +633,10 @@ export function checkApiReports({
 	for (const target of targets) {
 		const { path, text } = generated.get(target.name);
 		const before = base.read(path);
-		if (before === null) continue;
-		const old = parseReport(before);
-		if (old.format !== REPORT_FORMAT) {
-			// A new format cannot be compared line by line, so it lands alone: a source, manifest or
-			// lockfile change beside it would go unchecked.
+		const violet = target.name === VIOLET_PACKAGE;
+		const old = before === null ? null : parseReport(before);
+		const differentFormat = old && old.format !== REPORT_FORMAT;
+		if (differentFormat) {
 			const beside = changed
 				? [...changed].find((file) => !/^(scripts\/release|docs)\//.test(file))
 				: 'changes git could not list';
@@ -508,13 +644,29 @@ export function checkApiReports({
 				problems.push(
 					`${path}: the report format changed (${old.format} to ${REPORT_FORMAT}) in the same change as ${beside}; change the format in a pull request of its own`
 				);
-			else
+			else if (!violet)
 				notes.push(
 					`${path}: the merge base's report is in another format (${old.format}); not compared`
 				);
-			continue;
 		}
-		const changes = compareReports(old, parseReport(text));
+		let baseline = old;
+		if (violet) {
+			const original = violetBaseReport(root, base);
+			// The initial report has no predecessor. A deleted baseline is not another bootstrap.
+			if (
+				before === null &&
+				git(root, ['log', '-1', '--format=%H', base.revision, '--', path]).trim()
+			)
+				problems.push(`${path} is missing at the merge base`);
+			if (
+				before !== null &&
+				(!differentFormat || !/^api-report-format: [1-9]\d*$/.test(old.format)) &&
+				before.replace(/\r\n/g, '\n') !== original
+			)
+				problems.push(`${path} is stale at the merge base`);
+			baseline = parseReport(original);
+		} else if (!old || differentFormat) continue;
+		const changes = compareReports(baseline, parseReport(text));
 		const need = requiredBumps(changes, { packageName: target.name });
 		const have = bumps.get(target.name) ?? null;
 		const rank = { patch: 1, minor: 2, major: 3 };
