@@ -91,7 +91,7 @@ A result can include reasoning, warnings, sources and alternatives. Each [altern
 
 | Implementation | Package | Latest release | Status | Contract |
 |---|---|---|---|---|
-| TypeScript | [`@lushly-dev/afd-core`](https://www.npmjs.com/package/@lushly-dev/afd-core) and 8 more `@lushly-dev/*` packages | [![npm](https://img.shields.io/npm/v/@lushly-dev/afd-core?style=flat-square&label=npm)](https://www.npmjs.com/package/@lushly-dev/afd-core) | Beta | [1.0](./spec/CHANGELOG.md) |
+| TypeScript | [`@lushly-dev/afd-core`](https://www.npmjs.com/package/@lushly-dev/afd-core) and 8 more `@lushly-dev/*` packages | [![npm](https://img.shields.io/npm/v/@lushly-dev/afd-core?style=flat-square&label=npm)](https://www.npmjs.com/package/@lushly-dev/afd-core) | Stable | [1.0](./spec/CHANGELOG.md) |
 | Python | [`afd`](https://pypi.org/project/afd/) | [![PyPI](https://img.shields.io/pypi/v/afd?style=flat-square&label=PyPI)](https://pypi.org/project/afd/) | Beta | [1.0](./spec/CHANGELOG.md) |
 | Rust | [`afd`](./packages/rust) crate | [![crates.io](https://img.shields.io/crates/v/afd?style=flat-square&label=crates.io)](https://crates.io/crates/afd) | Preview | [1.0](./spec/CHANGELOG.md) |
 | C++ | [`afd-cpp`](./packages/cpp) | [![tag](https://img.shields.io/github/v/tag/lushly-dev/afd?filter=cpp-v*&sort=semver&style=flat-square&label=tag)](https://github.com/lushly-dev/afd/tags) | Preview | [1.0](./spec/CHANGELOG.md) |
@@ -147,7 +147,7 @@ The projects here put AFD to work. For example, Loam uses the command registry i
 graph LR
     subgraph build["Build commands"]
         direction TB
-        typescript["TypeScript<br/><em>Beta</em>"]
+        typescript["TypeScript<br/><em>Stable</em>"]
         python["Python<br/><em>Beta</em>"]
         rust["Rust<br/><em>Preview</em>"]
         cpp["C++<br/><em>Preview</em>"]
@@ -183,8 +183,8 @@ Each box shows its status. A dashed box's foundation packages depend on nothing 
 <!-- generated:maturity:ladder:start -->
 | Status | What it means |
 |--------|---------------|
-| **Stable** | Published on the default tag at 1.0 or later, on a final (not release-candidate) AFD contract; breaking changes only in a major version. None yet. |
-| **Beta** | Published on the registry's default tag; breaking changes only in a major version (below 1.0, the minor is the major). Now: TypeScript, Python, Botcore. |
+| **Stable** | Published on the default tag at 1.0 or later, on a final (not release-candidate) AFD contract; breaking changes only in a major version. Now: TypeScript. |
+| **Beta** | Published on the registry's default tag; breaking changes only in a major version (below 1.0, the minor is the major). Now: Python, Botcore. |
 | **Preview** | Published, on npm only under the `preview` tag (npm's `latest` stays on a `0.0.0` placeholder, so a plain install never gets a preview); may change in any release. Now: Rust, C++, Violet, FAST-AF, Specimen, Umbel. |
 | **In development** | Built and tested here, not published. Now: Loam. |
 | **Internal** | This repository's own tooling, not offered for use elsewhere. Now: Alfred, Health. |
