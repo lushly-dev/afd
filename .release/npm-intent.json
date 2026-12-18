@@ -2,61 +2,61 @@
 	"schemaVersion": 1,
 	"selectedUnits": ["afd-npm"],
 	"inventoryHash": "36772ca4927bae4fe405b384b417951806ea0b1a6e9ea9c2e0be5c63e5657210",
-	"sourceDigest": "9fc83ba6c1ea30033c5e10f20ec40b81eb5736204eb8253a0a30a9a7118a0ab1",
+	"sourceDigest": "093db18402a61437b5fd12dafc92c7b281c7ffad29e4072e46e2b2dd696c758e",
 	"distributions": [
 		{
 			"name": "@lushly-dev/afd-adapters",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/adapters/package.json",
-			"manifestHash": "85e5848486fc8991e7d70f46cf1399ca59625ae63e8b29e076f835a69bbd3f30"
+			"manifestHash": "0b5cdd11c9339d5f6ea509786edf3ee4157bef2847e580333225e127fcc5ff60"
 		},
 		{
 			"name": "@lushly-dev/afd-auth",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/auth/package.json",
-			"manifestHash": "83209075bdde8e2648a55c01101871231cddb92c3d8aca77d99287dc37e4806a"
+			"manifestHash": "e8411141137783621dbad538a6e6b9a1c79438b0774bcdada34756fb2091bf95"
 		},
 		{
 			"name": "@lushly-dev/afd-cli",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/cli/package.json",
-			"manifestHash": "2364ed4bcc2a6ef175c547d4a12bd27533ca919120d4c58a069f26a58162d2bd"
+			"manifestHash": "dd02982a87ff7848199c0c1c3b6165b3dc4f34e9fc7a5707d17735352dc4f11d"
 		},
 		{
 			"name": "@lushly-dev/afd-client",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/client/package.json",
-			"manifestHash": "521d567766ed9f02f0c06234ce8b6d88856ef518936daec39b944b2e4b03c01b"
+			"manifestHash": "b64240a00416cc1d7fa5de665641f08132146edde955b68eb2284ac51a8aa444"
 		},
 		{
 			"name": "@lushly-dev/afd-core",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/core/package.json",
-			"manifestHash": "a0bf2d2dc9461fab53b710a589a916e547745df134adc9703294d9848be6c254"
+			"manifestHash": "25ea2ae631cd5631286cff29d13f604ab5251b1716e2b2c39f85552c02772ddb"
 		},
 		{
 			"name": "@lushly-dev/local-db",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/local-db/package.json",
-			"manifestHash": "c2a35fa50032492f8305eccb18eb7f42ef8586418453e49ace85e4e06b7f52ad"
+			"manifestHash": "f74b746a0c4d26a4ac166df80507d367d3e139da7bee13656cb9bdd8f98c835d"
 		},
 		{
 			"name": "@lushly-dev/afd-server",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/server/package.json",
-			"manifestHash": "7c8c367482fbdb939e857d6571d05f493814dfcea572d99860508a7c7066eb09"
+			"manifestHash": "d921e5576fb799408cc692c1638906c746151ef0439735d596a30446d6240a92"
 		},
 		{
 			"name": "@lushly-dev/afd-testing",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/testing/package.json",
-			"manifestHash": "57263400dbcac6eabbf8aa85cefa028384f02d20bf27610a829d5e837bf51ac6"
+			"manifestHash": "9603b56acf6d74bcda2b1368181af8454b8f043d390695a6485ebf0ad5487bc3"
 		},
 		{
 			"name": "@lushly-dev/afd-view-state",
-			"version": "3.2.0",
+			"version": "3.3.0",
 			"manifest": "packages/view-state/package.json",
-			"manifestHash": "4d07cd33964acab6fb2ec0b3ddc3d368553f0c9d84f88c5a75e8bd2967c57e60"
+			"manifestHash": "ed2af5b021683918eacb0a15f06fa9157ff482d9503bf71383b74b71edc9e314"
 		}
 	]
 }

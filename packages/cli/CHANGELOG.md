@@ -1,5 +1,32 @@
 # @lushly-dev/afd-cli
 
+## 3.3.0
+
+### Minor Changes
+
+- [#5024](https://github.com/lushly-dev/afd/pull/5024) [`815624d`](https://github.com/lushly-dev/afd/commit/815624d7b042f8f93b609361fb75a724df53939c) Thanks [@Falkicon](https://github.com/Falkicon)! - Add `-f, --format <format>` (`json` or `text`, defaulting to `text` or `AFD_FORMAT`) and JSON `CommandResult` output to `afd connect`, `afd disconnect`, `afd status` and `afd validate` ([#4204](https://github.com/lushly-dev/afd/issues/4204)):
+
+  - `afd connect` and `afd status` return a `CommandResult` on stdout with the redacted URL, transport and server info (and any credential/header warnings in `warnings` for `connect`, or disconnected status/error for `status`).
+  - `afd disconnect` returns a `CommandResult` with `{ disconnected, url? }`.
+  - `afd validate` (both per-command and `--surface`) returns its validation report in `CommandResult.data` on success, or in `CommandResult.error.details` with code `VALIDATION_FAILED` and exit code 1 when validation fails; usage, connection and unexpected errors keep the `[#1751](https://github.com/lushly-dev/afd/issues/1751)` JSON shape and exit codes, with spinners silent in JSON mode.
+
+  **Coming in 4.0** — Piped CLI output will default to JSON and exit codes will change. For all planned changes, see the [afd-npm 4.0 migration guide](https://github.com/lushly-dev/afd/blob/main/docs/migration/afd-npm-4.md).
+
+### Patch Changes
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+
+- [#5290](https://github.com/lushly-dev/afd/pull/5290) [`e32944b`](https://github.com/lushly-dev/afd/commit/e32944b4f872507cc7ecc68c1509a1285d53d292) Thanks [@Falkicon](https://github.com/Falkicon)! - Reject server URLs carrying embedded userinfo (`http://user:pass@host`) up front as `INVALID_COMMAND_ARGS` with the URL redacted and a suggestion to pass `--header` or `AFD_HEADERS`, before making any network request or writing `config.json` ([#5275](https://github.com/lushly-dev/afd/issues/5275)). Because `fetch` refuses URLs with credentials, previously these URLs failed mid-connect with `CONNECTION_ERROR`. Normal URLs and query-parameter credentials (which warn `URL_CONTAINS_CREDENTIALS`) are unchanged, and `afd status` reports a hand-edited saved URL with userinfo as `INVALID_COMMAND_ARGS` in `data.error` without connecting.
+
+- [#5131](https://github.com/lushly-dev/afd/pull/5131) [`63071b1`](https://github.com/lushly-dev/afd/commit/63071b1d752602e77945bfc93eba842e17f61701) Thanks [@Falkicon](https://github.com/Falkicon)! - Escape DEL (`0x7f`) and C1 (`0x80`–`0x9f`) control characters as `\u00xx` in `afd batch`, `afd stream`, `afd scenario`, `afd replay` and `afd auth` JSON output via shared `safeJson`, preventing raw 8-bit terminal escape sequences while preserving exact values for `JSON.parse` ([#5110](https://github.com/lushly-dev/afd/issues/5110)).
+
+- [#5113](https://github.com/lushly-dev/afd/pull/5113) [`beb8bab`](https://github.com/lushly-dev/afd/commit/beb8baba7b525867e66b2c7bfb66e2b5a9fe1ae3) Thanks [@Falkicon](https://github.com/Falkicon)! - `afd status -f json` now puts a recovery `suggestion` and `retryable` on `data.error` when the saved server cannot be reached, with the same `code` (`CONNECTION_ERROR` or `UNAUTHORIZED`) and `retryable` that `afd connect` fails with ([#5029](https://github.com/lushly-dev/afd/issues/5029)). It still exits 0 with `success: true`, as text mode does. The README now documents that behaviour, `afd validate`'s `VALIDATION_FAILED` and the JSON shapes of `connect`, `disconnect`, `status` and `validate`.
+- Updated dependencies [[`b658ac7`](https://github.com/lushly-dev/afd/commit/b658ac78c51a5c4ce7c7e43fa84a657422a897f5), [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02), [`2673424`](https://github.com/lushly-dev/afd/commit/26734242f2550099b4caf3b2c89281be2e0d3c48), [`c592845`](https://github.com/lushly-dev/afd/commit/c592845957d90cd0a92ee446038e7dea90fac059), [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc), [`4003e33`](https://github.com/lushly-dev/afd/commit/4003e334a67679cbe344be8d9a77dcb42a9d6c51), [`9cae4cf`](https://github.com/lushly-dev/afd/commit/9cae4cfa2d539911379fa5125ec4e4c787e6753e), [`d60e252`](https://github.com/lushly-dev/afd/commit/d60e2523ecc3293d7ad47c08439d00ad25d02c57), [`1385e23`](https://github.com/lushly-dev/afd/commit/1385e237dd8be8f8a16f332b4c89a42502d4af03), [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e)]:
+  - @lushly-dev/afd-testing@3.3.0
+  - @lushly-dev/afd-server@3.3.0
+  - @lushly-dev/afd-client@3.3.0
+  - @lushly-dev/afd-core@3.3.0
+
 ## 3.2.0
 
 ### Minor Changes

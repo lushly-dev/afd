@@ -1,5 +1,21 @@
 # @lushly-dev/afd-view-state
 
+## 3.3.0
+
+### Minor Changes
+
+- [#5079](https://github.com/lushly-dev/afd/pull/5079) [`00c1fe0`](https://github.com/lushly-dev/afd/commit/00c1fe029dad7503fc922080df0ce9a88fafdde2) Thanks [@Falkicon](https://github.com/Falkicon)! - Add tag-based state-contract loading (`parseControlContracts`, `isStateContractsDocument`, `StateContractsDocument`, `ControlContractsInput`) and `BindControlsOptions.stateContracts` to `@lushly-dev/afd-view-state/controls` so `bindControls(..., { stateContracts })` accepts a library's shipped `state-contracts.json` (version 1) directly, support companion `also` events and `multiple` choice mode (`selectedValues` / `multipleProperty`) on `ControlContract`, latch `secret` on custom elements with `type="password"`, and infer `text` format from custom-element `type` attributes (`email`, `date`, `time`, `color`).
+
+### Patch Changes
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+
+- [#5380](https://github.com/lushly-dev/afd/pull/5380) [`4003e33`](https://github.com/lushly-dev/afd/commit/4003e334a67679cbe344be8d9a77dcb42a9d6c51) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep radio and checkbox groups in separate forms independent when `bindControls` scans a shared container. The first bound group keeps its name, and same-name controls from other forms are skipped as duplicates, including controls added later.
+
+- [#5369](https://github.com/lushly-dev/afd/pull/5369) [`77a47fc`](https://github.com/lushly-dev/afd/commit/77a47fcfe80ea2bb17245c3c1e6a39795dd924dd) Thanks [@Falkicon](https://github.com/Falkicon)! - `bindControls` adds a radio or checkbox mounted later to the group it already bound under that name in the same form, so `control-list` offers the new option and `control-set` can choose it. It was skipped as a duplicate id before.
+- Updated dependencies [[`b658ac7`](https://github.com/lushly-dev/afd/commit/b658ac78c51a5c4ce7c7e43fa84a657422a897f5), [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02), [`2673424`](https://github.com/lushly-dev/afd/commit/26734242f2550099b4caf3b2c89281be2e0d3c48), [`c592845`](https://github.com/lushly-dev/afd/commit/c592845957d90cd0a92ee446038e7dea90fac059), [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc)]:
+  - @lushly-dev/afd-server@3.3.0
+
 ## 3.2.0
 
 ### Patch Changes

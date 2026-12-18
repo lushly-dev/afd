@@ -725,7 +725,7 @@
       "upstream_sha256": "fc59c46838c46f27fc9db904e31d5a1b487b994aa59787b6a57c1359fe168028",
       "staged_path": "packages/element/packages/fast-element/package.json",
       "staged_sha256": "fc59c46838c46f27fc9db904e31d5a1b487b994aa59787b6a57c1359fe168028",
-      "current_import_sha256": "a5b4aa350b209e51489f8cfbb86f8756da738ced6d3d2f43c1abd66e0efca633",
+      "current_import_sha256": "3a8dedbaa0cf965a76f6c317f00d7d54998b16ac89def18fc0ba4879b49e5f29",
       "manifest_shape_sha256": "78f4a811bb1e440816d1c5f6803d2957c0eec986461d09cbc9da82a23b30e369",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Reconciled to upstream 5e64a6a5 (fast-af #186, fast-af #185) from the immutable upstream Git object; the dc3a2b98 staging candidate predates this change",

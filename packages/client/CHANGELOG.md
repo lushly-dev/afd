@@ -1,5 +1,13 @@
 # @lushly-dev/afd-client
 
+## 3.3.0
+
+### Patch Changes
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+- Updated dependencies [[`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02), [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc), [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e)]:
+  - @lushly-dev/afd-core@3.3.0
+
 ## 3.2.0
 
 ### Minor Changes

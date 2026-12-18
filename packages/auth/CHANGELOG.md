@@ -1,5 +1,18 @@
 # @lushly-dev/afd-auth
 
+## 3.3.0
+
+### Patch Changes
+
+- [#5306](https://github.com/lushly-dev/afd/pull/5306) [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e) Thanks [@Falkicon](https://github.com/Falkicon)! - Raise the supported and tested minimum for Convex Auth 0.0.x to 0.0.100.
+  AFD 3.x keeps its existing optional peer range. If your app uses an older
+  0.0.x release, upgrade Convex Auth to 0.0.100 or later and redeploy your
+  Convex backend for the security fixes. Apps on 2.x need no changes.
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+- Updated dependencies [[`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02), [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc), [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e)]:
+  - @lushly-dev/afd-core@3.3.0
+
 ## 3.2.0
 
 ### Minor Changes
