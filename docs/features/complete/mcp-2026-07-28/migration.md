@@ -15,7 +15,7 @@ Every AFD server is dual-era: 2025 clients that send `initialize` keep working o
 | You use | What to do |
 | --- | --- |
 | `createMcpServer({ transport: 'stdio' })` | Nothing. stdio serves both eras. |
-| `createMcpServer({ transport: 'http' })` or `createMcpHandler()` | Point MCP clients at `/mcp`, for example `claude mcp add --transport http my-app http://localhost:3100/mcp`. `/sse` and `/message` still work, are deprecated, and are removed in 3.0. |
+| `createMcpServer({ transport: 'http' })` or `createMcpHandler()` | Point MCP clients at `/mcp`, for example `claude mcp add --transport http my-app http://localhost:3100/mcp`. `/sse` and `/message` still work, are deprecated, and are to be removed in 4.0 ([#5337](https://github.com/lushly-dev/afd/issues/5337)). |
 | `contexts` with HTTP clients | 2026-07-28 clients send `_meta["dev.afd/context"]`. `tools/list` defaults to `ttlMs: 0` when contexts are configured. |
 | A command with an `output` schema | Its tool now advertises the CommandResult envelope as `outputSchema`, and clients validate `structuredContent` against it. Make the handler's `data` match the schema, or set `advertiseOutputSchema: false`. Python (`output_schema`; `create_server(advertise_output_schema=False)`) and C++ (`output_schema`; `StdioServerOptions::advertise_output_schema = false`) do the same since #465. |
 | `McpClient` with a `/sse` URL | Nothing yet; it keeps the deprecated `sse` transport. Switch to the `/mcp` URL to use `streamable-http`. |
@@ -35,7 +35,7 @@ Every AFD server is dual-era: 2025 clients that send `initialize` keep working o
 
 ## Rust
 
-The `afd` crate's new `server` feature serves a `CommandRegistry` over MCP (Streamable HTTP and stdio). It is opt-in and needs Rust 1.88; without it, nothing changes and the minimum stays 1.82. See the [crate README](../../../../packages/rust/README.md#features).
+The `afd` crate's new `server` feature serves a `CommandRegistry` over MCP (Streamable HTTP and stdio). It is opt-in and needs Rust 1.88; without it, nothing changes and the core minimum applies (1.82 at the time, 1.85 now). See the [crate README](../../../../packages/rust/README.md#features).
 
 ## C++
 
@@ -45,9 +45,11 @@ The `afd` crate's new `server` feature serves a `CommandRegistry` over MCP (Stre
 
 | Feature | Status | Removal |
 | --- | --- | --- |
-| TypeScript `/sse` and `/message` routes, `Mcp-Session-Id`, `SessionStore` | Deprecated | `@lushly-dev/*` 3.0 |
-| TypeScript client `sse` and `http` transports | Deprecated | 3.0 |
-| Python `SseTransport` and `HttpTransport` | Deprecated | A later 0.x release |
-| `SERVER_NOT_INITIALIZED` (`-32002`) constants | Deprecated | With the legacy lanes |
+| TypeScript `/sse` and `/message` routes | Deprecated | `@lushly-dev/*` 4.0, after internal callers migrate ([#5337](https://github.com/lushly-dev/afd/issues/5337)) |
+| TypeScript `Mcp-Session-Id`, `SessionStore` | Deprecated | Only as far as [#5337](https://github.com/lushly-dev/afd/issues/5337) covers them |
+| TypeScript client `sse` and `http` transports | Deprecated | 4.0, within the scope of [#5337](https://github.com/lushly-dev/afd/issues/5337) |
+| Python `SseTransport` | Deprecated | The Python round, after internal callers migrate ([#5329](https://github.com/lushly-dev/afd/issues/5329)) |
+| Python `HttpTransport` | Deprecated | Only as far as [#5329](https://github.com/lushly-dev/afd/issues/5329) covers it |
+| `SERVER_NOT_INITIALIZED` (`-32002`) constants | Deprecated | Rust: with the port types in [#5335](https://github.com/lushly-dev/afd/issues/5335). Elsewhere no removal is decided |
 
 `initialize` support itself stays as long as the MCP SDKs keep their 2025 lanes.
