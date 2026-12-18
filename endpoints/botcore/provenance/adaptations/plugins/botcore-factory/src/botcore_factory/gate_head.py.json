@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gate_head.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2381bf58624c228d97f7b4b40720b3751fa8fab65dfcca8942a27cae504f36bf",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-allow takes only a commit the named branch holds, and a refusal keeps any earlier allowance (#2611)"
+}

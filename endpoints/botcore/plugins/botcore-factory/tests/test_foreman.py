@@ -11,6 +11,7 @@ from botcore_factory import cells, events, foreman, status
 from botcore_factory.runtime import Refusal
 
 START = "2030-01-01T00:00:00Z"
+HEAD = "abc1234"  # The commit ``queued_cell``'s branch holds.
 
 
 def lease(run) -> dict | None:
@@ -262,6 +263,7 @@ async def test_a_wait_left_open_by_a_superseded_session_leaves_the_event_to_its_
 
 
 def queued_cell(run, branch: str = "fix/a") -> None:
+    run.change_world(branchCommits={branch: [HEAD]})
     with run.store.update("a cell") as state:
         state["cells"].append({"branch": branch, "issues": [101], "state": "working"})
 
@@ -269,7 +271,7 @@ def queued_cell(run, branch: str = "fix/a") -> None:
 def guarded_args(command: str) -> dict:
     """gate-allow names the head it covers; lane-drop takes none."""
     arguments = {"branch": "fix/a", "reason": "why"}
-    return {**arguments, "head": "abc"} if command == "gate_allow" else arguments
+    return {**arguments, "head": HEAD} if command == "gate_allow" else arguments
 
 
 async def test_gate_allow_and_lane_drop_are_guarded_as_ejection_excuse_is(make_run):
@@ -287,7 +289,7 @@ async def test_gate_allow_and_lane_drop_are_guarded_as_ejection_excuse_is(make_r
     assert "gateAllowed" not in run.state()["cells"][0]
     # The holder may; lane-drop also takes the owner's call, which names no session.
     allowed = await run.call(
-        "gate_allow", branch="fix/a", reason="why", session="thread-b", head="abc"
+        "gate_allow", branch="fix/a", reason="why", session="thread-b", head=HEAD
     )
     assert allowed.success
     assert (await run.call("lane_drop", branch="fix/a", reason="owner's call")).success
@@ -302,7 +304,7 @@ async def test_a_mutation_whose_session_lost_the_lane_meanwhile_does_nothing(mak
     await run.call("foreman_handoff", session="thread-a")
     await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-b")
     with pytest.raises(Refusal) as refused:
-        cells.gate_allow(factory, "fix/a", "why", guard, "abc")
+        cells.gate_allow(factory, "fix/a", "why", guard, HEAD)
     assert refused.value.code == "FOREMAN_STALE"
     assert "gateAllowed" not in run.state()["cells"][0]
     with pytest.raises(Refusal) as busy:
@@ -336,7 +338,7 @@ async def test_a_wait_whose_lease_was_handed_over_takes_nothing_before_a_success
         ("cell_register", {"issues": [101], "branch": "fix/b", "route": "sol/high"}),
         ("dial_set", {"key": "lane.queueMax", "value": 4}),
         ("ejection_excuse", {"branch": "fix/a", "reason": "a flake"}),
-        ("gate_allow", {"branch": "fix/a", "reason": "why", "head": "abc"}),
+        ("gate_allow", {"branch": "fix/a", "reason": "why", "head": HEAD}),
         ("lane_drop", {"branch": "fix/a", "reason": "why"}),
         ("lane_wait", {"consumer": "foreman", "timeout_ms": 1}),
     ],

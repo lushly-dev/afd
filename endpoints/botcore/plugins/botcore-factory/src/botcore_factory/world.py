@@ -637,6 +637,13 @@ class Git(Protocol):
         None, every selected path the branch changes."""
         ...
 
+    def branch_commit(self, branch: str, head: str, base: str) -> str | None:
+        """The full id of the commit ``head`` names, when ``branch`` (here or on origin) holds
+        it and origin's ``base`` does not: the tip or a commit behind it. None when ``head``
+        is no commit id, names no object or several, or is not the branch's. Raises WorldError
+        when git or origin cannot say."""
+        ...
+
     def push_queue_ref(self, worktree: str, branch: str, head: str) -> None:
         """Push ``head`` to ``refs/factory/queue/<branch>`` on origin, so a replacement host can
         rebuild the queue."""

@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from botcore_factory.adapter import _slot_clean_path
-from botcore_factory.handoff_git import HandoffGitMixin
+from botcore_factory.handoff_git import _COMMIT_SHA, HandoffGitMixin
 from botcore_factory.real_gateway import GatewayBridge, GatewayClient
 from botcore_factory.real_github import (
     _GITHUB_ORIGIN,
@@ -288,6 +288,46 @@ class CliGit(HandoffGitMixin):
         except WorldError:
             return False
         return True
+
+    def branch_commit(self, branch: str, head: str, base: str) -> str | None:
+        name = self._validate_ref_part(branch, allow_slash=True)
+        if not _COMMIT_SHA.fullmatch(head):
+            return None
+        # The checkout's own branch counts: a cell's refused repair was never pushed.
+        local = self.run(
+            ["git", "for-each-ref", "--format=%(objectname)%09%(refname)", f"refs/heads/{name}"]
+        )
+        base_ref, *wanted = f"refs/heads/{base}", f"refs/heads/{name}", f"refs/factory/queue/{name}"
+        listed = self.run(["git", "ls-remote", "origin", base_ref, *wanted])
+        remote = self._tips(listed, [base_ref, *wanted])
+        if base_ref not in remote:
+            raise WorldError(f"origin has no branch {base}")
+        # Their objects alone: no ref of the checkout moves, whatever its fetch config maps.
+        fetch = ["git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap="]
+        self.run([*fetch, "origin", *remote])
+        # Object names only: ``rev-parse <short>`` would read a ref of that name first.
+        found = self.run(["git", "rev-parse", f"--disambiguate={head}"]).split()
+        if len(found) != 1 or self.run(["git", "cat-file", "-t", *found]).strip() != "commit":
+            return None
+        [commit] = found
+        if self._holds(remote.pop(base_ref), commit):
+            return None
+        tips = [*self._tips(local, wanted).values(), *remote.values()]
+        return commit if any(self._holds(tip, commit) for tip in tips) else None
+
+    @staticmethod
+    def _tips(listing: str, wanted: Sequence[str]) -> dict[str, str]:
+        """The heads of exactly the ``wanted`` refs: git also lists others its pattern matches."""
+        rows = (line.split("\t", 1) for line in listing.splitlines() if "\t" in line)
+        return {ref: head for head, ref in rows if ref in wanted}
+
+    def _holds(self, tip: str, commit: str) -> bool:
+        """Whether ``commit`` is ``tip`` or behind it. A failed read raises, where
+        ``merge-base --is-ancestor`` would look like a no. The parents are the commits' own:
+        replacements and grafts, which a cell's worktree shares, are ignored."""
+        env = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+        out = self.run(["git", "rev-list", "--max-count=1", commit, f"^{tip}"], env=env)
+        return not out.strip()
 
     def _names(self, worktree: str, spec: str) -> list[str]:
         """Both sides of a rename, and paths unquoted, so a gate file renamed out of the gate

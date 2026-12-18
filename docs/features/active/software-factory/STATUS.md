@@ -726,7 +726,9 @@ gate edits with its own code.
   call is refused `FOREMAN_REQUIRED`, which names neither the holder nor a way to take the lane,
   and neither takes the lane. `lane-drop` and `dial-set` keep the owner's call without a session.
 - `gate-allow` takes the `head` it covers, which `GATE_EDIT_IN_REPAIR` names: a later commit needs
-  a new one.
+  a new one. Since [#2611](https://github.com/lushly-dev/afd/issues/2611) it must be a commit the
+  branch holds, in the lane's checkout or on origin, and the base does not. A missing, ambiguous,
+  unrelated or unreadable one is refused and an earlier allowance stays.
 - The cell keeps its latest failing-check ejection (`checkFailed`), so a later conflict or
   unverified review does not end the repair's gate check. A cell ejected before this landed has
   no `checkFailed` and is still read from its last ejection.

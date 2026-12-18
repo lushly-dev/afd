@@ -703,6 +703,16 @@ class FixtureGit:
             _fail(self.store, "repairEdits", self._slot(worktree)["branch"])
         return [path for path in self.changed_files(worktree) if keep(path)]
 
+    def branch_commit(self, branch: str, head: str, base: str) -> str | None:
+        """The branch's worktree head, its queue ref and any earlier ``branchCommits``;
+        ``test_gate_allow_head`` runs the real lookup."""
+        _fail(self.store, "fetch")
+        data = self.store.data
+        refs = [*data.get("worktrees", {}).values(), *data.get("originQueueRefs", [])]
+        held = {ref.get("head") for ref in refs if ref.get("branch") == branch}
+        held.update(data.get("branchCommits", {}).get(branch, []))
+        return head if head in held else None
+
     def push_queue_ref(self, worktree: str, branch: str, head: str) -> None:
         self._worktree(worktree)
         refs = [
