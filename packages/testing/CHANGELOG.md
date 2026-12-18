@@ -1,5 +1,24 @@
 # @lushly-dev/afd-testing
 
+## 3.3.0
+
+### Patch Changes
+
+- [#5356](https://github.com/lushly-dev/afd/pull/5356) [`b658ac7`](https://github.com/lushly-dev/afd/commit/b658ac78c51a5c4ce7c7e43fa84a657422a897f5) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep scenario suggestions, CLI result parsing and skill frontmatter parsing responsive on long or malformed inputs. The accepted handler names, JSON results and frontmatter fences stay the same.
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+
+- [#5380](https://github.com/lushly-dev/afd/pull/5380) [`4003e33`](https://github.com/lushly-dev/afd/commit/4003e334a67679cbe344be8d9a77dcb42a9d6c51) Thanks [@Falkicon](https://github.com/Falkicon)! - Ignore inherited array entries when looking up paths in scenario step references and expectations.
+
+- [#5270](https://github.com/lushly-dev/afd/pull/5270) [`9cae4cf`](https://github.com/lushly-dev/afd/commit/9cae4cfa2d539911379fa5125ec4e4c787e6753e) Thanks [@Falkicon](https://github.com/Falkicon)! - Reject explicit `null` and bare YAML keys for `expect.warnings`, `expect.alternatives`, `expect.sources`, and `expect.error.details` during scenario parsing instead of silently dropping them ([#5257](https://github.com/lushly-dev/afd/issues/5257)).
+
+- [#5174](https://github.com/lushly-dev/afd/pull/5174) [`d60e252`](https://github.com/lushly-dev/afd/commit/d60e2523ecc3293d7ad47c08439d00ad25d02c57) Thanks [@Falkicon](https://github.com/Falkicon)! - Escape DEL (`0x7f`) and C1 (`0x80`–`0x9f`) control characters as `\u00xx` in `TerminalReporter` JSON output (`reportScenario`, `reportAll`, `reportTestReport`), preventing raw 8-bit terminal escape sequences while preserving exact values for `JSON.parse` ([#5125](https://github.com/lushly-dev/afd/issues/5125)).
+
+- [#5370](https://github.com/lushly-dev/afd/pull/5370) [`1385e23`](https://github.com/lushly-dev/afd/commit/1385e237dd8be8f8a16f332b4c89a42502d4af03) Thanks [@Falkicon](https://github.com/Falkicon)! - Align `getValueAtPath` in `step-references.ts` with `evaluator.ts` and share one implementation across both, so step references and expectation paths resolve hyphenated bracket array properties (`line-items[0].name`), numeric dot segments (`line-items.0.name`), bare bracket segments (`line-items.[0].name`), and array `.length` while reading own properties only and rejecting prototype properties and invalid array segments ([#5258](https://github.com/lushly-dev/afd/issues/5258)).
+- Updated dependencies [[`b658ac7`](https://github.com/lushly-dev/afd/commit/b658ac78c51a5c4ce7c7e43fa84a657422a897f5), [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02), [`2673424`](https://github.com/lushly-dev/afd/commit/26734242f2550099b4caf3b2c89281be2e0d3c48), [`c592845`](https://github.com/lushly-dev/afd/commit/c592845957d90cd0a92ee446038e7dea90fac059), [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc), [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e)]:
+  - @lushly-dev/afd-server@3.3.0
+  - @lushly-dev/afd-core@3.3.0
+
 ## 3.2.0
 
 ### Minor Changes

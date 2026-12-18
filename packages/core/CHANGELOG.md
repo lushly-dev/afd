@@ -1,5 +1,22 @@
 # @lushly-dev/afd-core
 
+## 3.3.0
+
+### Minor Changes
+
+- [#5055](https://github.com/lushly-dev/afd/pull/5055) [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc) Thanks [@Falkicon](https://github.com/Falkicon)! - Implement the opt-in `resource-subscriptions` `1.0` profile (`spec/resource-subscriptions.md`, RS1–RS6):
+
+  - `@lushly-dev/afd-core`: advertise `"resource-subscriptions": "1.0"` in `TS_SUPPORTED_PROFILES`.
+  - `@lushly-dev/afd-server`: add opt-in `resourceSubscriptions` (or `ResourceProvider.subscriptions`), AFD-owned `subscriptions/listen` on Streamable HTTP (`2026-07-28`) and modern stdio, stateful `resources/subscribe` / `resources/unsubscribe` on legacy `2025-11-25` stdio, `notifyResourceUpdated(uri, options?)`, `revokeResourceSubscriptions(selector)`, issuer-bound `ResourceUpdateAudienceDescriptor` validation and matching, custom multi-process `ResourceSubscriptionBus` support, per-delivery `authorize` revocation re-checks, epoch-second `credentials.expiresAt` stream lifetime caps, and `maxPendingEvents` slow-reader backpressure abort.
+
+### Patch Changes
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+
+- [#5306](https://github.com/lushly-dev/afd/pull/5306) [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e) Thanks [@Falkicon](https://github.com/Falkicon)! - On Windows, normalize quoted command names and trailing dots or spaces before
+  lookup. Use the resolved path and preserve literal percent signs and exclamation
+  marks through cmd.exe. Batch shims now forward quoted arguments intact.
+
 ## 3.2.0
 
 ### Minor Changes

@@ -1,5 +1,26 @@
 # @lushly-dev/afd-server
 
+## 3.3.0
+
+### Minor Changes
+
+- [#5020](https://github.com/lushly-dev/afd/pull/5020) [`2673424`](https://github.com/lushly-dev/afd/commit/26734242f2550099b4caf3b2c89281be2e0d3c48) Thanks [@Falkicon](https://github.com/Falkicon)! - Add an optional `authorize` hook on `createMcpHandler` and `createMcpServer` (requiring `auth`) that runs inside `resources.ts`'s shared `guarded(...)` wrapper across all six resource and skill handlers (`resources/list`, `resources/templates/list`, `resources/read`, `skills/list`, `skills/get`, and `resources/directory/read`) after bearer verification and scope checks, and add the browser-safe `@lushly-dev/afd-server/direct-skills` subpath implementing `spec/mcp-resources.md` S2–S8 over WebCrypto (`crypto.subtle.digest`) with zero `node:*`, MCP SDK, or Zod imports while keeping `@lushly-dev/afd-server/direct` budgets unchanged.
+
+- [#5055](https://github.com/lushly-dev/afd/pull/5055) [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc) Thanks [@Falkicon](https://github.com/Falkicon)! - Implement the opt-in `resource-subscriptions` `1.0` profile (`spec/resource-subscriptions.md`, RS1–RS6):
+
+  - `@lushly-dev/afd-core`: advertise `"resource-subscriptions": "1.0"` in `TS_SUPPORTED_PROFILES`.
+  - `@lushly-dev/afd-server`: add opt-in `resourceSubscriptions` (or `ResourceProvider.subscriptions`), AFD-owned `subscriptions/listen` on Streamable HTTP (`2026-07-28`) and modern stdio, stateful `resources/subscribe` / `resources/unsubscribe` on legacy `2025-11-25` stdio, `notifyResourceUpdated(uri, options?)`, `revokeResourceSubscriptions(selector)`, issuer-bound `ResourceUpdateAudienceDescriptor` validation and matching, custom multi-process `ResourceSubscriptionBus` support, per-delivery `authorize` revocation re-checks, epoch-second `credentials.expiresAt` stream lifetime caps, and `maxPendingEvents` slow-reader backpressure abort.
+
+### Patch Changes
+
+- [#5356](https://github.com/lushly-dev/afd/pull/5356) [`b658ac7`](https://github.com/lushly-dev/afd/commit/b658ac78c51a5c4ce7c7e43fa84a657422a897f5) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep scenario suggestions, CLI result parsing and skill frontmatter parsing responsive on long or malformed inputs. The accepted handler names, JSON results and frontmatter fences stay the same.
+
+- [#5245](https://github.com/lushly-dev/afd/pull/5245) [`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02) Thanks [@Falkicon](https://github.com/Falkicon)! - Omit JavaScript and declaration maps that pointed to TypeScript sources missing from the npm packages. JavaScript, type declarations and public entry points stay the same.
+
+- [#5187](https://github.com/lushly-dev/afd/pull/5187) [`c592845`](https://github.com/lushly-dev/afd/commit/c592845957d90cd0a92ee446038e7dea90fac059) Thanks [@Falkicon](https://github.com/Falkicon)! - Skill frontmatter: a literal byte order mark (U+FEFF) is refused anywhere but inside a quoted scalar or at the start of a line outside the document, where it is still dropped ([`spec/mcp-resources.md`](https://github.com/lushly-dev/afd/blob/main/spec/mcp-resources.md), S2, [#4118](https://github.com/lushly-dev/afd/issues/4118)). TypeScript kept one after the document's first content, in a key, a plain or block scalar or a comment, as text, and one in the middle of a comment outside the document, before it, after a `...` line or on a directive line; Rust refuses them, as YAML 1.2 does. A skill whose `SKILL.md` frontmatter holds such a mark now fails its catalog check.
+- Updated dependencies [[`ff72e1e`](https://github.com/lushly-dev/afd/commit/ff72e1ec57644bf96f6859bc9d2a6b6b75b05d02), [`ced9c3f`](https://github.com/lushly-dev/afd/commit/ced9c3f845bb8f3f3c16f386372e240a073963dc), [`460328c`](https://github.com/lushly-dev/afd/commit/460328c3c424a0522fd9cda4ee9d4acac912355e)]:
+  - @lushly-dev/afd-core@3.3.0
+
 ## 3.2.0
 
 ### Minor Changes
