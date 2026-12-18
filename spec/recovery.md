@@ -204,6 +204,24 @@ pipeline.
 | `UNAUTHORIZED` | MCP Tasks unidentified callers, Idempotency S3 unidentified callers, or M1 fail-closed unauthenticated call: operator setup or obtaining a verified token outside the command surface | `{ "kind": "external" }` |
 | `TASK_TOKEN_EXPIRED` | Every stage and mutation flag: the caller obtains a new access token (and checks effects on a started mutation) | `{ "kind": "external" }` |
 
+**Two refusals of a batch or pipeline that differ on purpose**
+([#2613](https://github.com/lushly-dev/afd/issues/2613)). `afd-batch` and `afd-pipe` can refuse a
+request up front, with no step run, over a confirmation or over an approval. Both suggestions may
+say to call a command on its own, but the recovery differs:
+- **`CONFIRMATION_REQUIRED` carries `external`.** A
+  [host-verified](./confirmations.md#host-verified-confirmation) confirmation cannot be relayed from
+  inside a batch or pipeline. Calling the command separately does not confirm it: a person must
+  still confirm through the host, outside the command surface.
+- **`APPROVAL_REQUIRED` carries none when the caller reshapes the call.** For refusals such as
+  `input-not-known` and `too-many-approvals`
+  ([approvals](./approvals.md#one-approval-up-front-for-afd-batch-and-afd-pipe)) the next action is
+  the caller's: to restructure the request, which no command does. A person may then be asked to
+  approve the reshaped call, but that is the new call's step, not this refusal's.
+
+An approval that was declined or is pending is not a reshape and keeps its own row: `stop` or
+`external`. C++ has no host-verified mode ([language parity](../docs/language-parity.md)), so that
+refusal does not arise there; its ordinary confirmations follow the `CONFIRMATION_REQUIRED` row.
+
 Each `retry` row's error is already `retryable: true`, and each `stop` row's is not, as the kinds
 require. Engines fix any suggestion that names a command the caller cannot call (rule 2) in the
 same change, so the two never disagree. A grouped tool's unknown-action suggestion names no command a
@@ -243,6 +261,7 @@ The default server instructions say what `error.recovery` is beside the prose
   - the rate limiter and task limit;
   - the declines;
   - the reshaped and unavailable approvals;
+  - the host-verified confirmation refused inside `afd-batch` and `afd-pipe` (not C++);
   - `UNKNOWN_TOOL` and `COMMAND_NOT_ALLOWED`;
   - the context commands.
 

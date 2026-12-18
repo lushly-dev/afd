@@ -1111,8 +1111,9 @@ TEST_CASE("a pipeline step is shown with its $input resolved; a step reading $pr
     CHECK(ran["steps"][1]["data"] == Json{{"tag", "piped"}});
     CHECK(*fixture.removes == 1);
 
+    // note-delete needs no approval and counts its runs: the refusal comes before it too.
     const Json late{{"steps",
-                     {{{"command", "tag-list"}},
+                     {{{"command", "note-delete"}, {"input", {{"id", "1"}}}},
                       {{"command", "tag-remove"}, {"input", {{"tag", "$prev.0"}}}}}}};
     const Json refused = body(call(*server, "afd-pipe", late, client.requester()));
     CHECK(client.asked.size() == 1);
@@ -1124,21 +1125,32 @@ TEST_CASE("a pipeline step is shown with its $input resolved; a step reading $pr
     CHECK(error["suggestion"].get<std::string>().rfind(
               "Split the pipeline before the step at index 1", 0) == 0);
     CHECK_FALSE(error.contains("recovery"));
+    CHECK(refused["steps"].size() == 1);
+    CHECK(*fixture.deletes == 0);
     CHECK(*fixture.removes == 1);
 }
 
 TEST_CASE("more than 20 gated steps are not asked about") {
     Fixture fixture;
     auto server = make_server(*fixture.registry);
-    Json commands = Json::array();
+    // note-delete needs no approval and counts its runs: the refusal comes before it too.
+    Json steps = Json::array({{{"command", "note-delete"}, {"input", {{"id", "1"}}}}});
     for (int i = 0; i < 21; ++i) {
-        commands.push_back(
-            Json{{"command", "tag-remove"}, {"input", {{"tag", std::to_string(i)}}}});
+        steps.push_back(Json{{"command", "tag-remove"}, {"input", {{"tag", std::to_string(i)}}}});
     }
-    const Json refused =
-        body(modern_call(*server, "afd-batch", {{"commands", commands}}, form_elicitation));
-    CHECK(refused["error"]["details"] == Json{{"reason", "too-many-approvals"}, {"limit", 20}});
-    CHECK_FALSE(refused["error"].contains("recovery"));
+    const Json batch =
+        body(modern_call(*server, "afd-batch", {{"commands", steps}}, form_elicitation));
+    const Json pipe = body(modern_call(*server, "afd-pipe", {{"steps", steps}}, form_elicitation));
+    CHECK(batch["results"].empty());
+    REQUIRE(pipe["steps"].size() == 1);
+    CHECK(pipe["steps"][0]["index"] == -1);
+    for (const Json& error : {batch["error"], pipe["steps"][0]["error"]}) {
+        CHECK(error["code"] == "APPROVAL_REQUIRED");
+        CHECK(error["details"] == Json{{"reason", "too-many-approvals"}, {"limit", 20}});
+        // The caller splits the request: no recovery (spec/recovery.md, "Engine errors").
+        CHECK_FALSE(error.contains("recovery"));
+    }
+    CHECK(*fixture.deletes == 0);
     CHECK(*fixture.removes == 0);
 }
 

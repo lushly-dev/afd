@@ -531,20 +531,24 @@ async fn a_hidden_command_is_never_named_and_at_most_20_steps_are_asked_about() 
     let asked = setup.call("afd-pipe", pipe, true, json!({})).await;
     assert!(!asked.to_string().contains("secret-wipe"), "{asked}");
     assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
-    let many: Vec<Value> = (0..21)
-        .map(|id| json!({ "command": "todo-delete", "input": { "id": id } }))
-        .collect();
-    let refused = setup
-        .call("afd-batch", json!({ "commands": many }), true, json!({}))
-        .await;
-    let error = refusal(&refused);
-    assert_eq!(
-        error["details"]["reason"], "too-many-approvals",
-        "{refused}"
-    );
-    assert!(error.get("recovery").is_none(), "{refused}");
-    assert_eq!(error["details"]["limit"], 20);
-    assert!(setup.calls().is_empty());
+    let mut many = vec![json!({ "command": "todo-list", "input": {} })];
+    many.extend((0..21).map(|id| json!({ "command": "todo-delete", "input": { "id": id } })));
+    for (tool, args) in [
+        ("afd-batch", json!({ "commands": many })),
+        ("afd-pipe", json!({ "steps": many })),
+    ] {
+        let refused = setup.call(tool, args, true, json!({})).await;
+        let error = refusal(&refused);
+        assert_eq!(error["code"], "APPROVAL_REQUIRED", "{refused}");
+        assert_eq!(
+            error["details"]["reason"], "too-many-approvals",
+            "{refused}"
+        );
+        assert_eq!(error["details"]["limit"], 20);
+        // The caller splits the request: no command does it (`spec/recovery.md`).
+        assert!(error.get("recovery").is_none(), "{refused}");
+        assert!(setup.calls().is_empty(), "{tool}");
+    }
 }
 
 #[tokio::test]

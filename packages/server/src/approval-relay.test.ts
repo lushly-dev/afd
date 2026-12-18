@@ -1128,6 +1128,7 @@ describe('one up-front approval for afd-batch and afd-pipe (#459)', () => {
 				details: { reason: 'input-not-known', step: 2, command: 'todo-delete' },
 			});
 			expect(error?.suggestion).toContain('Split the pipeline before the step at index 2');
+			expect(error).not.toHaveProperty('recovery');
 		}
 		expect(prompts).toEqual([]);
 		expect(calls).toEqual([]);
@@ -1373,15 +1374,24 @@ describe('one up-front approval for afd-batch and afd-pipe (#459)', () => {
 		expect((body(pipe).steps as Array<{ error?: { code: string } }>)[1]?.error?.code).toBe(
 			'COMMAND_NOT_FOUND'
 		);
-		const many = Array.from({ length: 21 }, (_, id) => ({ command: 'todo-delete', input: { id } }));
-		const batch = await client.callTool({ name: 'afd-batch', arguments: { commands: many } });
-		expect(refusal(batch)).toMatchObject({
-			code: 'APPROVAL_REQUIRED',
-			details: { reason: 'too-many-approvals', limit: 20 },
-		});
-		// The caller splits the batch, which no command does.
-		expect(refusal(batch)?.recovery).toBeUndefined();
-		expect(calls).toEqual(['list']);
+		expect(calls.splice(0)).toEqual(['list']);
+		const many = [
+			{ command: 'todo-list', input: {} },
+			...Array.from({ length: 21 }, (_, id) => ({ command: 'todo-delete', input: { id } })),
+		];
+		for (const [name, args] of [
+			['afd-batch', { commands: many }],
+			['afd-pipe', { steps: many }],
+		] as const) {
+			const error = refusal(await client.callTool({ name, arguments: args }));
+			expect(error, name).toMatchObject({
+				code: 'APPROVAL_REQUIRED',
+				details: { reason: 'too-many-approvals', limit: 20 },
+			});
+			// The caller splits the request, which no command does.
+			expect(error, name).not.toHaveProperty('recovery');
+			expect(calls, name).toEqual([]);
+		}
 	});
 
 	it('asks for the confirmation, then the approval, keeping the first answer', async () => {
@@ -1869,6 +1879,7 @@ describe('a step runs on the input approved up front (#1414)', () => {
 		expect((refused.error as { suggestion: string }).suggestion).toContain(
 			'Call note-add on its own'
 		);
+		expect(refused.error).not.toHaveProperty('recovery');
 		expect(calls).toEqual([]);
 	});
 

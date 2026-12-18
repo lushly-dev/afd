@@ -935,6 +935,10 @@ async fn batch_and_pipe_steps_are_refused_before_any_step_runs() {
         .as_str()
         .unwrap()
         .contains("on its own"));
+    // Called on its own, it still needs a person to confirm through the host, unlike an approval
+    // the caller only reshapes (`spec/recovery.md`, "Engine errors").
+    assert_eq!(batch["error"]["recovery"], json!({ "kind": "external" }));
+    assert_eq!(runs.list.load(Ordering::SeqCst), 0);
     let pipe = post(
         &server,
         call(
@@ -950,6 +954,10 @@ async fn batch_and_pipe_steps_are_refused_before_any_step_runs() {
     assert_eq!(
         pipe["steps"][0]["error"]["code"],
         error_codes::CONFIRMATION_REQUIRED
+    );
+    assert_eq!(
+        pipe["steps"][0]["error"]["recovery"],
+        json!({ "kind": "external" })
     );
     assert_eq!(runs.list.load(Ordering::SeqCst), 0);
     assert_eq!(runs.erase.load(Ordering::SeqCst), 0);
