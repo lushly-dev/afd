@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+	appendFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	truncateSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -520,10 +529,11 @@ describe('delivery with a nested checkout', () => {
 		assert.equal(currentIdentity(s.git).clean, false);
 		rmSync(join(copy, '.git'));
 		const marker = join(path, '.git');
-		const original = readFileSync(marker);
-		writeFileSync(marker, `${original}extra\n`);
+		// Git for Windows hides the marker. Opening an existing hidden file with 'w' fails.
+		const originalSize = readFileSync(marker).length;
+		appendFileSync(marker, 'extra\n');
 		assert.equal(currentIdentity(s.git).clean, false);
-		writeFileSync(marker, original);
+		truncateSync(marker, originalSize);
 		assert.equal(currentIdentity(s.git).clean, true);
 		s.git([
 			'update-index',
