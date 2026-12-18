@@ -15,7 +15,9 @@
  * new member of a class or enum, or a strict append-only `ZodCommandDefinition` addition to the
  * `readonly` return tuple of `@lushly-dev/specimen-afd`'s `createSpecimenCommands` (#2214), needs
  * at least `minor`. A declaration that joins or leaves the `(not exported)` section needs nothing
- * by itself: what reaches it changed too, and is judged.
+ * by itself: what reaches it changed too, and is judged. For Violet Elements, including its 0.x
+ * preview, string-literal aliases are compared by value. Removing values requires a major, adding
+ * values requires a minor and reordering alone requires no bump.
  *
  * Tuple-length compatibility risk (#2214): `@lushly-dev/specimen-afd`'s `createSpecimenCommands`
  * exposes an inferred `readonly [ZodCommandDefinition<...>, ...]` tuple while the `specimen-afd`
@@ -25,6 +27,10 @@
  * or destructuring with fixed arity without a rest element will see a type error. Widening the
  * return type to `readonly ZodCommandDefinition[]` is deferred to the next `specimen-afd` major.
  */
+
+import ts from '@typescript/typescript6';
+
+export const VIOLET_PACKAGE = '@lushly-dev/violet-elements';
 
 /** Bumped when the layout or the rendering changes, so an old report is not compared line by line. */
 export const REPORT_FORMAT = 'api-report-format: 2';
@@ -561,6 +567,26 @@ const within = (key, parent) => key.startsWith(`${parent} `) || key.startsWith(`
 
 const noun = (what) => (what === 'member' ? 'member' : what === 'entry' ? 'entry point' : 'export');
 
+/** Only a plain Violet string-literal alias can gain values without changing another contract. */
+function literalValues(entry) {
+	if (entry.kind !== 'type' || !/^(?:export|declare) type [\w$.]+ = /.test(entry.text)) return null;
+	const source = ts.createSourceFile('alias.ts', entry.text, ts.ScriptTarget.Latest);
+	const [alias] = source.statements;
+	if (
+		source.parseDiagnostics.length ||
+		source.statements.length !== 1 ||
+		!ts.isTypeAliasDeclaration(alias)
+	)
+		return null;
+	const members = ts.isUnionTypeNode(alias.type) ? alias.type.types : [alias.type];
+	const values = new Set();
+	for (const member of members) {
+		if (!ts.isLiteralTypeNode(member) || !ts.isStringLiteral(member.literal)) return null;
+		values.add(member.literal.text);
+	}
+	return values;
+}
+
 /** The bump a set of report changes needs, with one reason per change that sets it. */
 export function requiredBumps(changes, { packageName } = {}) {
 	const major = [];
@@ -581,6 +607,19 @@ export function requiredBumps(changes, { packageName } = {}) {
 			);
 			if (!parent) major.push(`removed ${noun(what)} ${label}`);
 		} else if (item.change === 'changed') {
+			if (packageName === VIOLET_PACKAGE) {
+				const old = literalValues(item.before);
+				const now = literalValues(item.after);
+				if (old && now) {
+					const removed = old.difference(now);
+					if (removed.size)
+						major.push(
+							`changed export ${label}: removed ${[...removed].map((value) => JSON.stringify(value)).join(', ')}`
+						);
+					else if (now.size > old.size) minor.push(`added literal values to ${label}`);
+					continue;
+				}
+			}
 			const compatible = compatibleChange(item.before, item.after, item.key, packageName);
 			if (compatible) minor.push(`${compatible} to ${label}`);
 			else
