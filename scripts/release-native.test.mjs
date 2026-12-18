@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { python3 } from './release/exec-tool.mjs';
+import { bashCommand, python3 } from './release/exec-tool.mjs';
 
 function runAsync(command, args, options = {}) {
 	return new Promise((resolveRun) => {
@@ -26,7 +26,7 @@ const inventory = JSON.parse(readFileSync('scripts/release/inventory.json', 'utf
 const umbelTargets = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
 const archiveWriter = `
 import base64, io, json, struct, sys, tarfile, zipfile, zlib
-spec = json.load(sys.stdin)
+spec = json.load(sys.stdin.buffer)
 mode = spec.get('mode', 'w:gz')
 if spec['file'].endswith(('.whl', '.zip')):
     with zipfile.ZipFile(spec['file'], 'w') as archive:
@@ -1679,7 +1679,7 @@ def build_extra(entry, default_raw_name, extra_key, up_key):
         out += pack_unicode_path(up, default_raw_name)
     return out
 
-spec = json.load(sys.stdin)
+spec = json.load(sys.stdin.buffer)
 local_chunks = []
 central_chunks = []
 offset = 0
@@ -3121,12 +3121,13 @@ test('Umbel release workflows avoid Bash 3.2 empty-array nounset expansions', ()
 	}
 	// Extract and execute the PACK_ARGS and NOTES_ARGS construction blocks with optional flags absent,
 	// asserting both arrays are non-empty when expanded under `set -euo pipefail`.
+	const bash = bashCommand();
 	const packBlockMatch = build.match(
 		/( {10}PACK_ARGS=\([\s\S]*?if \[ -n "\$OCI_ARCH" \]; then[\s\S]*?fi)/
 	);
 	assert.ok(packBlockMatch, 'PACK_ARGS block must exist in umbel-release-build.yml');
 	const packSnippet = packBlockMatch[1].replace(/^ {10}/gm, '');
-	const packRes = run('bash', [
+	const packRes = run(bash, [
 		'-euo',
 		'pipefail',
 		'-c',
@@ -3152,7 +3153,7 @@ test('Umbel release workflows avoid Bash 3.2 empty-array nounset expansions', ()
 	);
 	assert.ok(notesBlockMatch, 'NOTES_ARGS block must exist in publish-umbel.yml');
 	const notesSnippet = notesBlockMatch[1].replace(/^ {10}/gm, '');
-	const notesRes = run('bash', [
+	const notesRes = run(bash, [
 		'-euo',
 		'pipefail',
 		'-c',
@@ -3227,14 +3228,22 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 	);
 	writeFileSync(join(runnerTemp, 'umbel-dist', 'index.oci.tar'), '');
 
+	const bash = bashCommand();
+	const py = python3();
+	const pyExeRes = run(py.file, [...py.args, '-c', 'import sys; print(sys.executable)']);
+	assert.equal(pyExeRes.status, 0, pyExeRes.stderr);
+	const pyExe = pyExeRes.stdout.trim();
 	const logFile = join(dir, 'calls.log');
+	const fakeHome = join(dir, 'home');
+	mkdirSync(fakeHome, { recursive: true });
 	const writeStub = (name, body) => {
 		const p = join(fakeBin, name);
-		writeFileSync(p, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+		writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 	};
-	writeStub('docker', `echo "docker $*" >> "${logFile}"`);
-	writeStub('skopeo', `echo "skopeo $*" >> "${logFile}"`);
-	writeStub('tar', `echo "tar $*" >> "${logFile}"`);
+	writeStub('docker', 'echo "docker $*" >> "$STUB_LOG"');
+	writeStub('skopeo', 'echo "skopeo $*" >> "$STUB_LOG"');
+	writeStub('tar', 'echo "tar $*" >> "$STUB_LOG"');
+	writeStub('python3', 'exec "$STUB_PYTHON" "$@"');
 	writeFileSync(
 		join(fakeRepo, 'scripts', 'pack-umbel-release.py'),
 		[
@@ -3247,17 +3256,33 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 		].join('\n')
 	);
 
+	// Strip case variants of PATH (e.g. Windows `Path`) so the child sees one PATH entry.
+	const baseEnv = Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path')
+	);
+	const existingPath = process.env.PATH ?? '';
+	// Git for Windows's bin\bash.exe prepends /usr/bin before inherited PATH, which would shadow
+	// fakeBin/tar with /usr/bin/tar; convert STUB_BIN with cygpath and fail closed if that fails.
+	const scriptBody =
+		process.platform === 'win32'
+			? `stub_bin="$(cygpath -u "$STUB_BIN")" && [ -n "$stub_bin" ] || { echo "cygpath could not convert STUB_BIN on win32" >&2; exit 97; }\nPATH="$stub_bin:$PATH"\nexport PATH\n${stepScript}`
+			: stepScript;
+
 	const runScenario = (responses) => {
 		const statePath = join(dir, 'state.json');
 		const ghOut = join(dir, 'github-output.txt');
 		writeFileSync(statePath, JSON.stringify(responses));
 		writeFileSync(ghOut, '');
 		writeFileSync(logFile, '');
-		const res = run('bash', ['-c', stepScript], {
+		const res = run(bash, ['-c', scriptBody], {
 			cwd: fakeRepo,
 			env: {
-				...process.env,
-				PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+				...baseEnv,
+				HOME: fakeHome,
+				PATH: [fakeBin, existingPath].filter(Boolean).join(delimiter),
+				STUB_BIN: fakeBin,
+				STUB_LOG: logFile,
+				STUB_PYTHON: pyExe,
 				RUNNER_TEMP: runnerTemp,
 				GITHUB_OUTPUT: ghOut,
 				GH_TOKEN: 'test-token',
@@ -3286,11 +3311,13 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 		{ status: 'present', digest: otherIndex, configDigests: expectedConfigs },
 	]);
 	assert.notEqual(presentBadIndex.res.status, 0, 'Retry with differing index digest must fail');
+	assert.match(presentBadIndex.res.stdout, /refusing to overwrite/);
 
 	const presentBadConfigs = runScenario([
 		{ status: 'present', digest: expectedIndex, configDigests: otherConfigs },
 	]);
 	assert.notEqual(presentBadConfigs.res.status, 0, 'Retry with differing config map must fail');
+	assert.match(presentBadConfigs.res.stdout, /refusing to overwrite/);
 
 	// 2. Initial push (`absent`): exact readback passes, differing index fails, differing configs fails.
 	const absentOk = runScenario([
@@ -3299,6 +3326,7 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 	]);
 	assert.equal(absentOk.res.status, 0, absentOk.res.stderr);
 	assert.match(absentOk.ghOut, new RegExp(`^digest=${expectedIndex}$`, 'm'));
+	assert.match(absentOk.calls, /^tar -xf /m);
 	assert.match(
 		absentOk.calls,
 		/skopeo copy --all --preserve-digests --authfile .*\.docker\/config\.json/
@@ -3313,6 +3341,7 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 		0,
 		'Post-push readback with differing index digest must fail'
 	);
+	assert.match(absentBadIndex.res.stdout, /readback after push failed/);
 
 	const absentBadConfigs = runScenario([
 		{ status: 'absent' },
@@ -3323,6 +3352,7 @@ test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t
 		0,
 		'Post-push readback with differing config map must fail'
 	);
+	assert.match(absentBadConfigs.res.stdout, /readback after push failed/);
 });
 
 test('umbel-release-build.yml checks exact --version line with terminating newline', () => {
