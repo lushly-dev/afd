@@ -34,6 +34,13 @@ import {
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The evidence verifier also runs as a standalone copy. Without the AFD helper
+// it keeps refusing every untracked path.
+const worktrees = new URL('./affected/worktrees.mjs', import.meta.url);
+const isClean = existsSync(worktrees)
+	? (await import(worktrees.href)).cleanCheckout
+	: (git) => git(['status', '--porcelain', '--untracked-files=normal']).trim() === '';
+
 export const SCHEMA = 1;
 /**
  * `verify`'s exit code for a refused review. Any other non-zero exit (a crash, a usage error,
@@ -79,7 +86,7 @@ export function currentIdentity(git) {
 		tree: git(['rev-parse', 'HEAD^{tree}']).trim(),
 		branch,
 		base,
-		clean: git(['status', '--porcelain', '--untracked-files=normal']).trim() === '',
+		clean: isClean(git),
 	};
 }
 

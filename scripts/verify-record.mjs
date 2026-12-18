@@ -28,6 +28,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DEFAULT_BASES } from './affected/scope.mjs';
+import { cleanCheckout } from './affected/worktrees.mjs';
 
 export const SCHEMA = 1;
 export const PARTIAL_SCHEMA = 2;
@@ -61,7 +62,7 @@ export function currentIdentity(git) {
 		head: git(['rev-parse', 'HEAD']).trim(),
 		tree: git(['rev-parse', 'HEAD^{tree}']).trim(),
 		base,
-		clean: git(['status', '--porcelain', '--untracked-files=normal']).trim() === '',
+		clean: cleanCheckout(git),
 	};
 }
 

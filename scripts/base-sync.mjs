@@ -24,6 +24,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkoutStatus, collision } from './affected/worktrees.mjs';
 import { RecordConflict, resolve, UNITS, unitOf } from './provenance-merge.mjs';
 
 export const REFSPEC = '+refs/heads/main:refs/remotes/origin/main';
@@ -127,7 +128,9 @@ export function baseSync(git, root) {
 		return [...lines, ...conclude(open, lines)];
 	}
 
-	const dirty = list(git(['status', '--porcelain', '--untracked-files=normal']));
+	const { dirty, roots, conflicts } = checkoutStatus(git);
+	if (conflicts.length)
+		throw new SyncStop([`nested repository conflicts with this checkout at ${conflicts[0]}`]);
 	if (dirty.length)
 		throw new SyncStop([
 			`the tree has uncommitted changes or untracked files (${paths(dirty.length)}): set them aside with a WIP commit, never git stash, ${AGAIN}`,
@@ -154,6 +157,14 @@ export function baseSync(git, root) {
 	];
 	if (succeeds(['merge-base', '--is-ancestor', base, 'HEAD']))
 		return [...lines, 'already up to date: nothing to merge'];
+	if (roots.length) {
+		const incoming = collision(roots, git(['ls-tree', '-r', '-z', '--name-only', base]));
+		if (incoming)
+			throw new SyncStop([
+				...lines,
+				`incoming paths collide with the linked worktree at ${incoming}`,
+			]);
+	}
 	try {
 		// --commit overrides a configured --no-commit, so a clean merge is concluded here.
 		git(['merge', '--no-edit', '--commit', base]);

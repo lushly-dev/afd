@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { resolveScope } from './affected/scope.mjs';
+import { baseSync } from './base-sync.mjs';
 import {
 	branchSquash,
 	cleanMessage,
@@ -15,6 +17,9 @@ import {
 	SquashStop,
 	splitTrailers,
 } from './branch-squash.mjs';
+import { discoverFiles } from './check-file-size.mjs';
+import { snapshotTree } from './findings.mjs';
+import { currentIdentity as reviewIdentity } from './review-record.mjs';
 import {
 	acceptRecord,
 	currentIdentity,
@@ -22,6 +27,7 @@ import {
 	recordPath,
 	writeRecord,
 } from './verify-record.mjs';
+import { workingTree } from './verify-runs.mjs';
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
 const owner = { name: 'Owner', email: 'owner@example.com' };
@@ -365,6 +371,174 @@ describe('what the command line asks for the number', () => {
 		assert.deepEqual(asked, [], 'the fold right after opening is told, not left to a lookup');
 		assert.equal(pullRequestFor({}, '/repo', ask)('feat'), 7);
 		assert.deepEqual(asked, [['feat', '/repo']]);
+	});
+});
+
+describe('delivery with a nested checkout', () => {
+	function nested(s, parent = 'local') {
+		const source = join(s.root, '..', 'other');
+		const path = join(s.root, parent, 'other repo');
+		s.git(['init', '-q', source]);
+		writeFileSync(join(source, 'biome.json'), '{}\n');
+		s.git(['-C', source, 'add', 'biome.json']);
+		s.git(['-C', source, 'commit', '-qm', 'foreign']);
+		s.git(['-C', source, 'worktree', 'add', '-q', '--detach', path]);
+		return path;
+	}
+
+	it('keeps a foreign linked worktree out of lint, snapshots, sync, squash and receipts', (t) => {
+		const s = setup(t);
+		const config = `{
+	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+	"files": { "includes": ["**", "!**/node_modules", "!excluded.js"] }
+}
+`;
+		s.commit(
+			{
+				'biome.json': config,
+				'.gitignore': 'ignored/\nnode_modules/\n',
+				'excluded.js': 'const broken = ;\n',
+			},
+			'chore: lint'
+		);
+		for (const name of ['ignored', 'node_modules']) {
+			mkdirSync(join(s.root, name));
+			writeFileSync(join(s.root, name, 'bad.js'), 'const broken = ;\n');
+		}
+		s.commit({ 'ok.js': 'export const answer = 42;\n' }, 'feat: answer');
+		const plain = currentIdentity(s.git);
+		const review = reviewIdentity(s.git);
+		const path = nested(s);
+		writeFileSync(join(path, 'biome.json'), '{"root":true}\n');
+		const snapshot = () =>
+			[
+				'.git',
+				'biome.json',
+				`${s.git(['-C', path, 'rev-parse', '--absolute-git-dir']).trim()}/index`,
+			].map((file) => readFileSync(resolve(path, file)));
+		const before = snapshot();
+		assert.deepEqual(currentIdentity(s.git), plain);
+		assert.deepEqual(reviewIdentity(s.git), review);
+		assert.equal(workingTree(s.root), plain.tree);
+		assert.equal(snapshotTree(s.git, s.root), plain.tree);
+		const lint = (...args) =>
+			spawnSync(process.execPath, [join(import.meta.dirname, 'biome.mjs'), 'check', ...args], {
+				cwd: s.root,
+				env,
+				encoding: 'utf8',
+			});
+		const checked = lint();
+		assert.equal(checked.status, 0, checked.stderr);
+		assert.equal(lint('--write').status, 0);
+		const sibling = join(path, '..', 'bad.js');
+		writeFileSync(sibling, 'const broken = ;\n');
+		assert.match(lint().stderr, /bad\.js/);
+		assert.equal(currentIdentity(s.git).clean, false);
+		assert.equal(reviewIdentity(s.git).clean, false);
+		assert.notEqual(workingTree(s.root), plain.tree);
+		assert.throws(() => baseSync(s.git, s.root), /untracked/);
+		assert.match(stop(s.squash), /uncommitted/);
+		rmSync(sibling);
+		s.main({ 'local/other repo adjacent.txt': 'ok' }, 'chore: adjacent');
+		baseSync(s.git, s.root);
+		assert.match(s.squash()[0], /Folded/);
+		assert.equal(currentIdentity(s.git).clean, true);
+		assert.equal(reviewIdentity(s.git).clean, true);
+		writeFileSync(join(s.root, 'ok.js'), 'changed');
+		assert.equal(currentIdentity(s.git).clean, false);
+		assert.equal(reviewIdentity(s.git).clean, false);
+		assert.deepEqual(snapshot(), before);
+	});
+
+	it('keeps untracked siblings in verify scope and the file size check', (t) => {
+		const s = setup(t);
+		s.commit({ 'pnpm-workspace.yaml': 'packages: []\n' }, 'chore: workspace');
+		const path = nested(s, 'scripts');
+		writeFileSync(join(path, 'large.js'), 'code\n'.repeat(1501));
+		writeFileSync(join(path, '..', 'ordinary.js'), 'ordinary\n');
+		const scope = resolveScope({ root: s.root, git: s.git });
+		assert.ok(scope.files.includes('scripts/ordinary.js'));
+		assert.ok(!scope.files.some((file) => file.startsWith('scripts/other repo')));
+		assert.deepEqual(discoverFiles(s.root), ['scripts/ordinary.js']);
+	});
+
+	for (const manifest of ['package.json', 'package.json5', 'package.yaml'])
+		it(`refuses nested ${manifest} before recursive pnpm runs`, (t) => {
+			const s = setup(t);
+			s.commit({ 'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n' }, 'chore: workspace');
+			const path = nested(s, 'packages');
+			writeFileSync(join(path, manifest), '{"name":"foreign"}\n');
+			assert.throws(
+				() => resolveScope({ root: s.root, git: s.git, all: true }),
+				/nested repository/
+			);
+		});
+
+	it('refuses incoming files below a foreign root before merging', (t) => {
+		const s = setup(t);
+		const path = nested(s);
+		const head = show(s.git, '%H');
+		s.main({ 'local/other repo/new.txt': 'incoming' }, 'chore: collision');
+		assert.throws(
+			() => baseSync(s.git, s.root),
+			(error) => error.lines.some((line) => line.includes('collide'))
+		);
+		assert.equal(show(s.git, '%H'), head);
+		assert.throws(() => readFileSync(join(path, 'new.txt')), { code: 'ENOENT' });
+	});
+
+	it('refuses a tracked file even when Git reports no changes under the nested root', (t) => {
+		const s = setup(t);
+		const path = nested(s);
+		const file = 'local/other repo/biome.json';
+		const oid = s.git(['hash-object', '-w', join(path, 'biome.json')]).trim();
+		s.git(['update-index', '--add', '--cacheinfo', '100644', oid, file]);
+		assert.equal(currentIdentity(s.git).clean, false);
+		s.git(['commit', '-qm', 'tracked']);
+		assert.equal(currentIdentity(s.git).clean, false);
+		assert.equal(reviewIdentity(s.git).clean, false);
+		assert.throws(() => baseSync(s.git, s.root), /nested repository/);
+		assert.match(stop(s.squash), /nested repository/);
+	});
+
+	it('recognizes the same registered root through a directory alias in the reverse pointer', (t) => {
+		const s = setup(t);
+		const path = nested(s);
+		const alias = join(s.root, '..', 'alias');
+		symlinkSync(path, alias, 'junction');
+		const admin = s.git(['-C', path, 'rev-parse', '--absolute-git-dir']).trim();
+		writeFileSync(join(admin, 'gitdir'), `${join(alias, '.git')}\n`);
+		assert.equal(currentIdentity(s.git).clean, true);
+	});
+
+	it('refuses a copied gitfile, a linked checkout of this repo and a staged gitlink', (t) => {
+		const s = setup(t);
+		const path = nested(s);
+		const copy = join(s.root, 'copy');
+		mkdirSync(copy);
+		writeFileSync(join(copy, '.git'), readFileSync(join(path, '.git')));
+		assert.equal(currentIdentity(s.git).clean, false);
+		rmSync(join(copy, '.git'));
+		const marker = join(path, '.git');
+		const original = readFileSync(marker);
+		writeFileSync(marker, `${original}extra\n`);
+		assert.equal(currentIdentity(s.git).clean, false);
+		writeFileSync(marker, original);
+		assert.equal(currentIdentity(s.git).clean, true);
+		s.git([
+			'update-index',
+			'--add',
+			'--cacheinfo',
+			'160000',
+			show(s.git, '%H'),
+			'local/other repo',
+		]);
+		assert.equal(currentIdentity(s.git).clean, false);
+		s.git(['commit', '-qm', 'gitlink']);
+		assert.equal(reviewIdentity(s.git).clean, false);
+		const own = setup(t);
+		own.git(['worktree', 'add', '-q', '--detach', join(own.root, 'inside')]);
+		assert.equal(currentIdentity(own.git).clean, false);
 	});
 });
 

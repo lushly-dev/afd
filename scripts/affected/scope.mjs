@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { TRACKS } from '../release/tracks.mjs';
 import { changedImporters } from './lockfile.mjs';
 import { readWorkspace, withDependencies, withDependents } from './workspace.mjs';
+import { foreignRoots } from './worktrees.mjs';
 
 /** Files every package build, typecheck or test run depends on. */
 export const GLOBAL_FILES = new Set([
@@ -381,10 +382,10 @@ export function resolveScope({
 	if (!changedFiles) {
 		base = mergeBase(run, bases);
 		if (!base) return whole(`no base to compare with (tried ${bases.join(', ')})`);
-		changedFiles = [
-			...lines(run(['diff', '--name-only', '--no-renames', base])),
-			...lines(run(['ls-files', '--others', '--exclude-standard'])),
-		].map(gitPath);
+		const changed = lines(run(['diff', '--name-only', '--no-renames', base])).map(gitPath);
+		const untracked = lines(run(['ls-files', '--others', '--exclude-standard'])).map(gitPath);
+		const excluded = new Set(foreignRoots(run, untracked).map((path) => `${path}/`));
+		changedFiles = [...changed, ...untracked.filter((path) => !excluded.has(path))];
 	}
 	changedFiles = [...new Set(changedFiles.map((file) => file.replaceAll('\\', '/')))].sort();
 
