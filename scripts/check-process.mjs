@@ -17,7 +17,7 @@
  *   `scripts/issue-claim.mjs` does not name `issue-claim` and `though` does not name `gh`.
  * - The door. Every tracked file the `door.scope` globs match, less `door.exclude`, is searched
  *   for DOOR_PATTERNS (the GitHub writes the gateway serves, through the CLI, the REST API or
- *   GraphQL) and DOOR_ARGV_PATTERNS (the CLI's writes as an argument list, across lines too). A
+ *   GraphQL) and argument lists (DOOR_ARGV_PATTERNS and apiListWrites, across lines too). A
  *   file with a write fails unless `door.allow` names it, with the milestone that removes the
  *   write (`until`), why it may write until then (`reason`) and the issue that removes it
  *   (`issue`). An allowed file fails once that milestone has landed.
@@ -38,7 +38,10 @@
  * is skipped like a file deleted from the working tree, a flag split across partial quotes
  * (`-"X"`), substitutions nested past two levels or with backticks inside an odd-backtick span,
  * and a `gh repo sync` flag value whose spaces sit inside backticks or an escaped quote inside
- * double quotes (`"a\"b c"`).
+ * double quotes (`"a\"b c"`). REST argument lists must be arrays starting with literal `api`
+ * or `gh`, `api`. Separate function arguments and arrays starting with an executable variable
+ * are not recognized. Quotes or brackets in a regex literal inside a computed argument can
+ * obscure the following arguments.
  *
  * Usage: node scripts/check-process.mjs [--manifest <path>]
  *   (paths resolve from the cwd, which is the repository's root; the manifest defaults to AFD's)
@@ -71,9 +74,12 @@ const METHOD_FLAG = `${SPACE}${QUOTE}?(?:-X|--method\\b)`;
  * A write method flag and its value, bare or quoted (`-X POST`, `"-X" PATCH`, `'--method' PATCH`,
  * `"--method=PATCH"`, `"-XPATCH"`, `-X 'PUT'`).
  */
-const WRITE_METHOD = `${METHOD}${QUOTE}?(?:[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])\\b`;
+const WRITE_VERB =
+	'(?:[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])';
+const WRITE_METHOD = `${METHOD}${QUOTE}?${WRITE_VERB}\\b`;
 /** A field or an input file, which makes gh send a POST: `-f k=v`, `-fk=v`, `--field=k=v`. */
-const FIELD = `${SPACE}(?:(?:-[fF]|--field|--raw-field|--input)[\\s=]|-[fF][^\\s;&|\`=]+=)`;
+const FIELD_FLAG = '(?:-[fF]|--field|--raw-field|--input)';
+const FIELD = `${SPACE}(?:${FIELD_FLAG}[\\s=]|-[fF][^\\s;&|\`=]+=)`;
 /**
  * A quoted string, read as one piece, or a quote that nothing closes, read as a character. A
  * string ends at its line or a backtick, so a quote in a Markdown code span is not closed by one in
@@ -127,6 +133,8 @@ const repoSync = (value) =>
 const lastGet = (rest, group) =>
 	`${rest}${SPACE}(?:(?:(?<${group}f>\\\\?["'])(?:-X|--method\\b)\\k<${group}f>|(?:-X|--method\\b))${SPACE}*(?:=${SPACE}*)?(?<${group}>\\\\?["'])?[Gg][Ee][Tt]\\k<${group}>|(?<${group}w>\\\\?["'])(?:-X|--method\\b)=?[Gg][Ee][Tt]\\k<${group}w>)(?![^\\s;&|\`])(?!${rest}${METHOD_FLAG})`;
 
+const API_TARGET =
+	'/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b';
 /** The `gh api` command prefix, anchored first so V8 skips files without it in linear time. */
 const GH_API = '\\bgh[\\s\\\\]+api\\b';
 /** Even count of unescaped lone single backticks from the start of the text. */
@@ -138,7 +146,7 @@ const EVEN_LONE_BT = `${NON_LONE_BT}(?:${LONE_BT}${NON_LONE_BT}${LONE_BT}${NON_L
  * Node 22) from evaluating `(?<=^...)` at every character of files without `gh api`.
  */
 const ghApi = (args, parityPrefix) =>
-	`${GH_API}(?<=^${parityPrefix}${GH_API})(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(args, 'r')}))(?=(?:${COMMAND}|${args})/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=(?:${COMMAND}|${args})(?:${WRITE_METHOD}|${FIELD}))${args}`;
+	`${GH_API}(?<=^${parityPrefix}${GH_API})(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(args, 'r')}))(?=(?:${COMMAND}|${args})${API_TARGET})(?=(?:${COMMAND}|${args})(?:${WRITE_METHOD}|${FIELD}))${args}`;
 
 /**
  * The GitHub writes the gateway serves, as text: the CLI's (`gh issue edit`, with `--repo`, any
@@ -177,6 +185,80 @@ export const DOOR_PATTERNS = [
 	ghApi(ARGS, `${EVEN_LONE_BT}${LONE_BT}${NON_LONE_BT}`),
 	'(?:\\bmutation\\b|\\bgh[\\s\\\\]+api[\\s\\\\]+graphql\\b)(?:\\\\\\n|[^\\n])*\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\b|\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\s*\\(\\s*input\\s*:',
 ];
+
+/**
+ * Start at the first argument, with or without the executable (ctx.gh takes just the args).
+ * Read one element at a time so commas, closing brackets and method flags inside values are
+ * data, and a later array cannot supply a target or a GET. Keep computed arguments
+ * opaque: an unknown method cannot establish a read. Python paths can be f-strings.
+ */
+const API_LIST = /\[\s*(?:["'`]gh["'`]\s*,\s*)?(["'`]api["'`])\s*,/gu;
+const API_ARG = /^[fF]?(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1$/u;
+const TARGET_ARG = new RegExp(API_TARGET, 'u');
+const WRITE_ARG = new RegExp(`^${WRITE_VERB}\\b`, 'u');
+const FIELD_ARG = new RegExp(`^${FIELD_FLAG}$`, 'u');
+const JOINED_FIELD = new RegExp(`^(?:${FIELD_FLAG}=|-[fF][^=]+=)`, 'u');
+
+/** Separate top-level arguments without interpreting expressions such as path.join(dir, file). */
+function apiArgs(text, offset) {
+	const args = [];
+	let depth = 0;
+	let quote = '';
+	let start = offset;
+	let end = offset;
+	for (let i = offset; i < text.length; i++) {
+		const c = text[i];
+		if (quote) {
+			if (c === '\\') i++;
+			else if (c === quote) quote = '';
+		} else if (c === '"' || c === "'" || c === '`') quote = c;
+		else if (c === '(' || c === '[' || c === '{') depth++;
+		else if (depth === 0 && (c === ',' || c === ']')) {
+			const arg = text.slice(start, i).trim();
+			args.push(API_ARG.exec(arg)?.[2] ?? '');
+			end = i;
+			if (c === ']') break;
+			start = i + 1;
+		} else if (c === ')' || c === ']' || c === '}') {
+			if (!depth) break;
+			depth--;
+		}
+	}
+	return { args, end };
+}
+
+function* apiListWrites(text) {
+	for (const start of text.matchAll(API_LIST)) {
+		const { args, end } = apiArgs(text, start.index + start[0].length);
+		let target = false;
+		let write = false;
+		let get = false;
+		for (let i = 0; i < args.length; i++) {
+			const arg = args[i];
+			const method = /^(?:-X|--method\b)=?(.*)$/u.exec(arg);
+			if (method) {
+				const value = arg === '-X' || arg === '--method' ? args[++i] : method[1];
+				get = /^get$/iu.test(value);
+				write ||= WRITE_ARG.test(value);
+			} else if (FIELD_ARG.test(arg)) {
+				write = true;
+				i++; // The field value is data even if it looks like a method or path.
+			} else if (JOINED_FIELD.test(arg)) {
+				write = true;
+			} else if (
+				/^(?:-H|--header|-q|--jq|-t|--template|--hostname|--cache|--preview)$/u.test(arg)
+			) {
+				i++;
+			} else {
+				target ||= !arg.startsWith('-') && TARGET_ARG.test(arg);
+			}
+		}
+		if (target && write && !get) {
+			const index = start.index + start[0].indexOf(start[1]);
+			yield { index, text: text.slice(index, end) };
+		}
+	}
+}
 
 /** The CLI's writes as an argument list (`['gh', 'pr', 'merge']`), across lines too. */
 export const DOOR_ARGV_PATTERNS = [
@@ -335,14 +417,16 @@ export function searchable(path, text) {
 /** Each write in the text: `{ line, text }`, in order. */
 export function writesIn(text, expressions) {
 	const hits = new Map();
+	const record = (index, source) => {
+		const line = text.slice(0, index).split('\n').length;
+		const write = source.replace(/\s+/g, ' ');
+		// Two readings of one write (repoSync's) report it once.
+		hits.set(`${line}\n${write}`, { line, text: write });
+	};
 	for (const expression of expressions) {
-		for (const match of text.matchAll(expression)) {
-			const line = text.slice(0, match.index).split('\n').length;
-			const write = match[0].replace(/\s+/g, ' ');
-			// Two readings of one write (repoSync's) report it once.
-			hits.set(`${line}\n${write}`, { line, text: write });
-		}
+		for (const match of text.matchAll(expression)) record(match.index, match[0]);
 	}
+	for (const hit of apiListWrites(text)) record(hit.index, hit.text);
 	return [...hits.values()].sort((a, b) => a.line - b.line);
 }
 
