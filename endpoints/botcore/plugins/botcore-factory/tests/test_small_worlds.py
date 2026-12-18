@@ -8,6 +8,7 @@ the refused call can still succeed (verified recovery, step 4).
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from dataclasses import dataclass
 
@@ -17,8 +18,13 @@ from conftest import fixture
 from small_worlds import (
     EXCLUDED_COMMANDS,
     SESSIONS,
+    Action,
+    Domain,
+    Explorer,
     Finding,
+    Outcome,
     Report,
+    Transition,
     explore_worlds,
     fingerprint,
 )
@@ -79,7 +85,23 @@ OK = {
 #: Nothing in these worlds is held for gate-change or measure-change, so measure-approve never
 #: succeeds and its refusals are always out of reach.
 JUDGED_ONLY = {("measure-approve", "NOT_FOUND"), ("measure-approve", "VALIDATION_ERROR")}
-#: The run makes about 15,700 calls; a domain that grows by much fails here, not only slows CI.
+#: Every (command, refused code, code the followed call got instead) of a ``fix-input`` or
+#: ``retry`` judged ok though its call was refused again: the intended call is proved reachable
+#: from where it lands. The pilot found the first nine (#2518); ``lane-prioritize`` came later
+#: (#4330). A new one is a decision to review, not a number to raise.
+CHANGED_REFUSALS = {
+    ("cell-register", "ALREADY_EXISTS", "ALREADY_CLAIMED"),
+    ("cell-register", "ALREADY_EXISTS", "CELLS_FULL"),
+    ("cell-register", "TOO_MANY_ISSUES", "ALREADY_EXISTS"),
+    ("cell-register", "TOO_MANY_ISSUES", "CELLS_FULL"),
+    ("cell-register", "VALIDATION_ERROR", "ALREADY_EXISTS"),
+    ("cell-register", "VALIDATION_ERROR", "CELLS_FULL"),
+    ("foreman-handoff", "VALIDATION_ERROR", "NOT_FOREMAN"),
+    ("lane-enqueue", "NOT_FOUND", "GATE_EDIT_IN_REPAIR"),
+    ("lane-wait", "VALIDATION_ERROR", "FOREMAN_BUSY"),
+    ("lane-prioritize", "VALIDATION_ERROR", "ALREADY_AT_FRONT"),
+}
+#: The run makes about 17,600 calls; a domain that grows by much fails here, not only slows CI.
 CALL_BUDGET = 19_000
 
 
@@ -117,6 +139,16 @@ def test_the_worlds_judge_the_same_refusals_ok_within_the_budget(report):
     assert ok_pairs(report) == OK, (sorted(OK - ok_pairs(report)), sorted(ok_pairs(report) - OK))
     assert judged - OK == JUDGED_ONLY, sorted(judged - OK)
     assert report.calls < CALL_BUDGET, report.calls
+
+
+def test_a_changed_refusal_passes_only_where_the_intended_call_is_proved_reachable(report):
+    changed = [f for f in report.verdicts("ok") if f.then is not None]
+    found = {(f.action.command, f.code, f.then) for f in changed}
+    assert found == CHANGED_REFUSALS, (
+        sorted(CHANGED_REFUSALS - found),
+        sorted(found - CHANGED_REFUSALS),
+    )
+    assert {f.basis for f in changed} == {"reachable"}
 
 
 def test_the_start_over_and_blocking_calls_are_never_made(report):
@@ -314,3 +346,109 @@ async def test_a_planted_wrong_recovery_is_caught(
         str(v) for v in wrong.violations
     ]
     assert wrong.violations[0].why.startswith(plant.why), wrong.violations[0].why
+
+
+# The judge over graphs drawn by hand, for the mixes of ways the factory's worlds do not reach.
+
+
+class Drawn(Explorer):
+    """The real judge over a drawn graph. ``open`` is refused LOCKED in state ``start``, and its
+    recovery offers one way for each key, in order. What a key does is its name up to a dash:
+
+    - ``immediate``: opens at once.
+    - ``recovers``: refused BUSY in ``beside``, from where ``unlock`` lets it open.
+    - ``same``: refused LOCKED again.
+    - ``lost``: refused BUSY in ``sealed``, which nothing leaves.
+    - ``exits``: refused BUSY in ``beyond``, which was never explored.
+    - ``never``: refused BUSY in ``beside``, and opens nowhere.
+
+    All but ``never`` open after ``unlock`` from ``start``, so ``lost`` had something to lose.
+    """
+
+    LANDS = {"recovers": "beside", "lost": "sealed", "exits": "beyond", "never": "beside"}
+
+    def __init__(self, keys):
+        self.name, self.calls = "drawn", 0
+        self.edges, self._met, self._live = {}, {}, {}
+        unlock = Action.of("unlock")
+        self.expanded = {
+            state: [Transition(state, unlock, Outcome(True), "unlocked")]
+            for state in ("start", "beside")
+        }
+        self.expanded["sealed"] = []
+        self.domains = {"start": Domain([], {"open": {"key": list(keys)}})}
+
+    def _parameters(self, command):
+        return {"key"} if command == "open" else None
+
+    async def step(self, state, action):
+        assert action.command == "open", action
+        kind = action.arguments["key"].split("-")[0]
+        if kind == "immediate" or (state == "unlocked" and kind != "never"):
+            return Transition(state, action, Outcome(True), "opened")
+        if state != "start" or kind == "same":
+            return Transition(state, action, Outcome(False, "LOCKED"), state)
+        return Transition(state, action, Outcome(False, "BUSY"), self.LANDS[kind])
+
+
+async def judge_drawn(keys, kind="fix-input") -> Finding:
+    """The verdict on ``open``'s refusal. A ``retry`` repeats the one key it was refused with."""
+    recovery = {"kind": kind, **({"needs": ["key"]} if kind == "fix-input" else {})}
+    refused = Action.of("open", {"key": keys[0] if kind == "retry" else "wrong"})
+    outcome = Outcome(False, "LOCKED", json.dumps(recovery))
+    return await Drawn(keys).judge(Transition("start", refused, outcome, "start"))
+
+
+#: What each way gives on its own: verdict, basis and the changed refusal's code.
+ALONE = {
+    "immediate": ("ok", "immediate", None),
+    "recovers": ("ok", "reachable", "BUSY"),
+    "same": ("violation", "not-enabled", None),
+    "lost": ("violation", "lost", "BUSY"),
+    "exits": ("out-of-reach", "left-explored", "BUSY"),
+    "never": ("out-of-reach", "unreachable", "BUSY"),
+}
+
+
+@pytest.mark.parametrize("kind", ["fix-input", "retry"])
+@pytest.mark.parametrize("key", ALONE)
+async def test_one_way_is_judged_by_where_it_lands(key, kind):
+    finding = await judge_drawn([key], kind)
+    assert (finding.verdict, finding.basis, finding.then) == ALONE[key], finding.why
+
+
+#: Ways offered together, and the verdict and basis every order of them must give.
+MIXES = {
+    ("immediate", "same", "lost", "exits"): ("ok", "immediate"),
+    ("recovers", "same", "lost", "exits", "never"): ("ok", "reachable"),
+    ("lost", "exits"): ("violation", "lost"),
+    ("lost", "never"): ("violation", "lost"),
+    ("lost", "same"): ("violation", "lost"),
+    ("lost", "exits", "never", "same"): ("violation", "lost"),
+    ("exits", "never", "same"): ("out-of-reach", "left-explored"),
+    ("never", "same"): ("out-of-reach", "unreachable"),
+    ("never", "never-2", "never-3"): ("out-of-reach", "unreachable"),
+    ("same", "same-2", "same-3"): ("violation", "not-enabled"),
+}
+
+
+@pytest.mark.parametrize("keys", MIXES, ids="+".join)
+async def test_the_order_of_the_ways_does_not_change_the_verdict(keys):
+    for order in itertools.permutations(keys):
+        finding = await judge_drawn(order)
+        assert (finding.verdict, finding.basis) == MIXES[keys], (order, finding.why)
+
+
+async def test_the_first_way_that_works_is_enough_and_ends_the_search():
+    for order in (("immediate", "recovers"), ("recovers", "immediate")):
+        finding = await judge_drawn(order)
+        assert (finding.verdict, finding.basis, finding.then) == ALONE[order[0]]
+        assert finding.follows == 1
+
+
+async def test_the_summary_counts_what_the_bound_left_out_apart():
+    findings = [await judge_drawn(keys) for keys in ([], *([key] for key in ALONE))]
+    summary = Report(findings=findings).summary()
+    assert "{'ok': 2, 'out-of-reach': 3, 'violation': 2}" in summary
+    assert "ok: {'immediate': 1, 'reachable': 1}, 1 after a changed refusal" in summary
+    assert "outside the bound: {'left-explored': 1, 'no-value': 1, 'unreachable': 1}" in summary

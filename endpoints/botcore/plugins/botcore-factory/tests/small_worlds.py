@@ -18,8 +18,9 @@ do (``followRecovery`` in ``packages/testing/src/runner/scenario-runner.ts``, ``
   runners, whose default expects the call made again to succeed: here it must only not come back
   with the same refusal (same command, same code), and "Leads back" below judges where it lands.
   So a fixed call refused for another reason, such as ``CELLS_FULL`` after ``TOO_MANY_ISSUES``,
-  passes when the refused call can still succeed. A ``needs`` field takes each value of its
-  domain in turn; one way that works is enough.
+  passes when the intended call is proved reachable from where it lands; the changed code alone
+  proves nothing, and the finding records it (``Finding.then``). A ``needs`` field takes each
+  value of its domain in turn; one way that works is enough.
 - **Leads back.** The followed call then succeeds, or the state it leaves can still reach the
   goal's success: the set of such states is computed backward from the goal's successful
   calls over the explored graph and the leaves it reaches (``Explorer.live``), so the bound is
@@ -36,9 +37,13 @@ needs is what a scenario's ``follow.expect`` checks.
 A refusal whose goal cannot succeed from its own state within the bound (``measure-approve``
 where nothing is held) cannot be judged in a world this small: it is reported as out of reach,
 not as a violation, and so is a ``fix-input`` or ``retry`` whose call made again leaves the
-explored states. A wrong recovery that only ends out of reach is caught by the test pinning
-which refusals are judged ok. ``external`` and ``stop`` recoveries are counted, not followed,
-and a ``stop`` whose refused call succeeds after one other call is listed for review.
+explored states. When no way works, every remaining one is judged, so their order does not
+matter: one that loses the goal is a violation whatever the others do; only when none does is the
+refusal out of reach. A loss is judged within the bound: the goal was reached from the refusal's
+state and not from where the way lands, which for a ``call`` may be an unexplored state. A wrong
+recovery that only ends out of reach is caught by the test pinning which refusals are judged ok.
+``external`` and ``stop`` recoveries are counted, not followed, and a ``stop`` whose refused call
+succeeds after one other call is listed for review.
 
 It runs in-process over ``build_factory_host`` and a fixture world, as the scenario harness does
 (``botcore_factory.harness``). It lives with the tests, not in ``src``: it judges the plugin,
@@ -52,6 +57,7 @@ import inspect
 import itertools
 import json
 import os
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -447,6 +453,14 @@ class Finding:
     verdict: str = "violation"  # Or "ok", or "out-of-reach".
     why: str = ""
     follows: int = 0
+    #: What the verdict rests on. ok: ``immediate`` (the goal was met by following) or
+    #: ``reachable`` (proved from where the way lands). violation: ``malformed``,
+    #: ``not-enabled``, ``lost`` (within the bound, the goal was reachable before and is not
+    #: after) or ``no-recovery``. out-of-reach, what the bound leaves undecided: ``no-value``
+    #: (for a needs field), ``left-explored`` or ``unreachable`` (even before following).
+    basis: str = ""
+    #: The other code a ``fix-input`` or ``retry`` came back with, on the way judged.
+    then: str | None = None
 
     def __str__(self) -> str:
         return f"[{self.world}] {self.action} -> {self.code} {self.recovery}: {self.why}"
@@ -477,6 +491,10 @@ class Report:
             kinds[kind] = kinds.get(kind, 0) + count
         counts = {v: len(self.verdicts(v)) for v in ("ok", "out-of-reach", "violation")}
         distinct = sorted({f"{f.action} -> {f.code}" for f in self.verdicts("out-of-reach")})
+        bases = {
+            v: dict(sorted(Counter(f.basis for f in self.verdicts(v)).items())) for v in counts
+        }
+        changed = sum(f.then is not None for f in self.verdicts("ok"))
         return "\n".join(
             [
                 f"worlds {', '.join(self.worlds)}: {self.states} states, {self.transitions} "
@@ -484,6 +502,8 @@ class Report:
                 f"refusals met, by recovery kind: {dict(sorted(kinds.items()))}",
                 f"refusals met, by code and kind: {dict(sorted(self.refusals.items()))}",
                 f"refused calls judged: {counts}, {sum(f.follows for f in self.findings)} follows",
+                f"ok: {bases['ok']}, {changed} after a changed refusal",
+                f"outside the bound: {bases['out-of-reach']}",
                 *(f"violation: {f}" for f in self.violations),
                 *(f"out of reach: {d}" for d in distinct),
                 *(f"stop to review: {s}" for s in self.stop_candidates),
@@ -785,18 +805,18 @@ class Explorer:
 
     async def judge(self, refusal: Transition) -> Finding:
         """Follow a refusal's recovery each way its ``needs`` allow; one way that is enabled
-        and leads back is enough."""
+        and leads back is enough. When none does, every way that was enabled is judged."""
         assert refusal.outcome.recovery is not None and refusal.outcome.code is not None
         recovery = json.loads(refusal.outcome.recovery)
         kind = recovery["kind"]
         finding = Finding(self.name, refusal.action, refusal.outcome.code, refusal.outcome.recovery)
         malformed = self._malformed(refusal, recovery)
         if malformed:
-            finding.why = malformed
+            finding.why, finding.basis = malformed, "malformed"
             return finding
         ways = self._ways(refusal, recovery)
         if not ways:
-            finding.verdict = "out-of-reach"
+            finding.verdict, finding.basis = "out-of-reach", "no-value"
             finding.why = "no value here for " + ", ".join(recovery.get("needs", []))
             return finding
         taken, disabled = [], []
@@ -812,24 +832,36 @@ class Explorer:
                 goal = Goal(refusal.action.command, made.action.input)
             if goal.met(made) or await self.live(made.next, goal):
                 finding.verdict = "ok"
-                finding.why = f"{follow}: {goal.command} succeeds"
+                finding.basis = "immediate" if goal.met(made) else "reachable"
+                finding.then = made.outcome.code
+                refused = f" refused {finding.then}, then" if finding.then else ":"
+                finding.why = f"{follow}{refused} {goal.command} succeeds"
                 return finding
             taken.append((follow, made, goal))
         if not taken:
+            finding.basis = "not-enabled"
             finding.why = "; ".join(disabled[:2]) + (" ..." if len(disabled) > 2 else "")
             return finding
-        could = [(f, m, g) for f, m, g in taken if await self.live(refusal.state, g)]
-        if not could:
-            finding.verdict = "out-of-reach"
-            finding.why = f"{taken[0][2].command} cannot succeed from this state within the bound"
-            return finding
-        follow, made, goal = could[0]
-        if kind != "call" and made.next not in self.expanded:
-            # The call made again left the explored graph: nothing is left to judge it by.
-            finding.verdict = "out-of-reach"
-            finding.why = f"{follow} left the explored states"
-            return finding
-        finding.why = f"after {follow}, {goal.command} can no longer succeed, as it could"
+        # No way leads back. A loss is a violation wherever it comes in the order; next, a way
+        # that left the explored states says more than one whose goal was never reachable.
+        for follow, made, goal in taken:
+            if not await self.live(refusal.state, goal):
+                basis = "unreachable"
+                why = f"{goal.command} cannot succeed from this state within the bound"
+            elif kind != "call" and made.next not in self.expanded:
+                # The call made again left the explored graph: nothing is left to judge it by.
+                basis, why = "left-explored", f"{follow} left the explored states"
+            else:
+                finding.verdict, finding.basis = "violation", "lost"
+                finding.then = made.outcome.code
+                finding.why = (
+                    f"after {follow}, {goal.command} can no longer succeed within the bound, "
+                    "as it could"
+                )
+                return finding
+            if not finding.basis or (basis, finding.basis) == ("left-explored", "unreachable"):
+                finding.verdict, finding.basis = "out-of-reach", basis
+                finding.then, finding.why = made.outcome.code, why
         return finding
 
     async def stop_succeeds_after(self, refusal: Transition) -> Action | None:
@@ -873,7 +905,14 @@ async def _explore_worlds(
                 report.findings.append(await explorer.judge(transition))
             elif kind == "none":
                 report.findings.append(
-                    Finding(name, transition.action, key[0], "", why="no recovery")
+                    Finding(
+                        name,
+                        transition.action,
+                        key[0],
+                        "",
+                        why="no recovery",
+                        basis="no-recovery",
+                    )
                 )
             elif kind == "stop" and (transition.action.command, key[0]) not in stops:
                 # The first refusal of each command and code in a world: a list for review.

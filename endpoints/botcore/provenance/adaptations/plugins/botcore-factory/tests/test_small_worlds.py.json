@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f5d8a0cb203e3902c979c26572bdf20529cd484b5855a2a699472e45ff924b76",
+  "current_import_sha256": "1da515b7a92f4c1925b8c6ff86aba4348ddfb46e24cdd6a9bb6e3d4d3600cbe3",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue; Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169)"
+  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue; Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169); Judge every remaining way when no recovery works, tell immediate success from a changed refusal proved reachable, and pin both (lushly-dev/afd#2610)"
 }
