@@ -1,17 +1,17 @@
 # MCP 2026-07-28 ("MCP v2") upgrade
 
-> **Status:** complete (closed 2026-11-14) for phases 0 to 7. [STATUS.md](STATUS.md) records the delivered phases; phase 8's legacy removal is #469 and Python and C++ structured results are #465.
+> **Status:** complete (closed 2026-11-14) for phases 0 to 7. [STATUS.md](STATUS.md) records the delivered phases; Python and C++ structured results (#465) are done. The maintainer questions (#469) are [answered](#9-open-questions-for-the-maintainer), and [phase 8](#phase-8-legacy-removal-next-major) is scoped to #5337, #5329 and #5335.
 
 > **Goal**: Bring every AFD MCP surface (TypeScript server and client, Python server and client, the Rust and C++ todo backends and their planned library targets, the testing fixtures, the CLI and the conformance tier) up to the MCP `2026-07-28` specification, with statelessness as the organizing principle, while keeping today's clients working through a declared deprecation window.
 
 | Field | Value |
 |---|---|
-| Status | Complete (closed 2026-11-14) for phases 0 to 7; phase 8 waits on #469 and structured results on #465 ([STATUS.md](STATUS.md)). Accepted 2026-10-25 with every recommendation (D1–D9). Phase 0 complete 2026-10-25 ([findings](#phase-0-findings)); D1, D2, D4 and D5 confirmed, one new decision (D10) raised, now resolved by the [confirmations proposal](../mcp-confirmations/mcp-confirmations.proposal.md). Phases 1–7 merged (#391–#396, #407). Follow-ups: #465 (structured results in Python and C++; Rust shipped in #523), #466 (decided 2026-10-31 in `spec/command-metadata.md`: `title` merged in #585, the meta-tool `meta` argument in its follow-up, `x-mcp-header` not adopted), #469 (open questions 4–6 and 8). Phase 8 waits on #469. |
+| Status | Complete (closed 2026-11-14) for phases 0 to 7 ([STATUS.md](STATUS.md)); phase 8's removals are tracked in #5337, #5329 and #5335. Accepted 2026-10-25 with every recommendation (D1–D9). Phase 0 complete 2026-10-25 ([findings](#phase-0-findings)); D1, D2, D4 and D5 confirmed, one new decision (D10) raised, now resolved by the [confirmations proposal](../mcp-confirmations/mcp-confirmations.proposal.md). Phases 1–7 merged (#391–#396, #407). Follow-ups: #465 (structured results in Python and C++, done; Rust shipped in #523), #466 (decided 2026-10-31 in `spec/command-metadata.md`: `title` merged in #585, the meta-tool `meta` argument in its follow-up, `x-mcp-header` not adopted), #469 (open questions 4–6 and 8, [answered 2026-12-18](#9-open-questions-for-the-maintainer)). |
 | Author | The owner (drafted with Claude) |
 | Spec | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), [key changes](https://modelcontextprotocol.io/specification/2026-07-28/changelog), [Cloudflare: The next generation of MCP](https://blog.cloudflare.com/mcp-v2/) |
 | Packages | `packages/server`, `packages/client`, `packages/core`, `packages/testing`, `packages/cli`, `python/`, `packages/rust` (D1 server feature), `packages/cpp` (D2 stdio target), `packages/examples/todo`, `spec/` |
 | Related | [Language parity closure](../../complete/parity-closure/parity-closure.plan.md) (D1, D2, D7), [protocol conformance tier](../../../../spec/protocol-conformance.md), [#341](https://github.com/lushly-dev/afd/issues/341) (C++ `afd::mcp_stdio`), [2026-09-23 quality review](../../../reviews/2026-09-23-quality-review.md) (Wave 2: "MCP-conformant HTTP via the SDK") |
-| Supersedes | The "current protocol version" wording of parity decision D7: this proposal pins it to `2026-07-28`, served dual-era |
+| Supersedes | The "current protocol version" wording of parity decision D7: this proposal pins it to `2026-07-28`, served dual-era. It supersedes nothing else in parity D1, D2 or D7 ([question 6](#9-open-questions-for-the-maintainer)) |
 
 ## Summary
 
@@ -19,7 +19,7 @@
 
 AFD is three protocol revisions behind on its HTTP surface. The TypeScript server's HTTP lane is a hand-rolled `2024-11-05` HTTP+SSE transport (`GET /sse` + `POST /message`) that official MCP clients cannot use; the TypeScript client only speaks that lane; the Python server rides `mcp<2` (FastMCP), which the Python SDK removed in 2.0; the testing fixtures answer `initialize` with `2024-11-05`; and the one AFD feature that genuinely depends on sessions, context scoping (`afd-context-enter`), is incompatible with the new rule that `tools/list` must not vary per connection.
 
-The plan: adopt the official v2 SDKs where they exist (TypeScript `@modelcontextprotocol/server` 2.4 and `client` 2.4, Python `mcp` 2.3, Rust `rmcp` 3.7) for transport plumbing, keep AFD's value in the command layer, redesign contexts as explicit per-request input, run the conformance suite in both protocol eras, and remove the legacy lanes in the next major after a declared window. Nine decisions were put to the maintainer; all nine were accepted as recommended on 2026-10-25.
+The plan: adopt the official v2 SDKs where they exist (TypeScript `@modelcontextprotocol/server` 2.4 and `client` 2.4, Python `mcp` 2.3, Rust `rmcp` 3.7) for transport plumbing, keep AFD's value in the command layer, redesign contexts as explicit per-request input, run the conformance suite in both protocol eras, and remove the legacy lanes in the next major after a declared window ([phase 8](#phase-8-legacy-removal-next-major) has the scope and timing since decided). Nine decisions were put to the maintainer; all nine were accepted as recommended on 2026-10-25.
 
 ## 1. What changed in MCP since AFD's protocol baseline
 
@@ -177,6 +177,8 @@ The spec lists "unknown tool" under protocol errors (`-32602`) and says clients 
 - Rust and C++: the server feature and stdio target are new surfaces; their first release carries `2026-07-28` and legacy `initialize`.
 - Contract (`spec/VERSION`): the wire fixtures do not change (results are unchanged inside `content`/`structuredContent`), so the contract stays `1.0-rc` on its current path. Protocol envelopes are a layer-3 surface and are tracked by the protocol conformance tier, not the contract version. **Rec.: do not couple them**; revisit if `structuredContent` ever becomes the only carrier.
 
+**Superseded timing and scope (2026-12-18):** the 3.0 release, the 12-month figure and the removal list above are the original recommendation. [Question 4](#9-open-questions-for-the-maintainer) sets the removal releases and their scope.
+
 ### D9. Where the browser frontends go
 
 The todo frontends POST JSON-RPC to `/message`. **Rec.: move them to AFD's REST routes** (`POST /rpc`, `POST /batch`) rather than teaching browsers the MCP header set; `/rpc` and `/batch` are AFD-native and unaffected by this proposal. Document `/mcp` as the agent endpoint and `/rpc`, `/batch`, `/stream` as the application endpoints.
@@ -247,7 +249,7 @@ Sizes follow the parity plan: **S** under a day, **M** a few days, **L** a week 
 
 **Status (2026-10-25): implemented on `claude/mcp-v2-phase4-rust-cpp`.** The Rust and C++ todo backends pass 34/34 in `legacy`, `auto` (negotiating `2026-07-28`) and `modern`, and `conformance.yml` runs the `modern` mode for both. Deviations:
 
-- **Rust MSRV (open question 8):** the `server` feature documents its own minimum, Rust 1.88 (`rmcp`'s), and is off by default, so the crate keeps 1.82 for everything else; `rust.yml` adds clippy and tests with `--features server`. Raising the whole crate to 1.88 remains a one-line change if preferred.
+- **Rust MSRV (open question 8):** the `server` feature documents its own minimum, Rust 1.88 (`rmcp`'s), and is off by default, so the crate keeps 1.82 for everything else; `rust.yml` adds clippy and tests with `--features server`. Raising the whole crate to 1.88 remains a one-line change if preferred. The 1.82 figure is historical; [question 8](#9-open-questions-for-the-maintainer) lists the current minimums.
 - The Rust `server` feature covers the individual tool strategy, exposure and `COMMAND_NOT_FOUND`; grouped and lazy strategies, meta-tools, bootstrap and contexts stay in parity D1. `rmcp` answers malformed bodies, unknown methods and a nameless `tools/call` itself; the backend tests pin those outcomes.
 - **C++:** the todo backend's `mcp_stdio.cpp` is dual-era (`server/discover`, per-request `_meta` with `-32022`/`-32602`, `resultType`, `ping` legacy-only). Promoting it to the `afd::mcp_stdio` library target stays with #341 (parity D2), together with `command_to_mcp_tool` and its `_meta`.
 
@@ -288,7 +290,17 @@ The authorization proposal keeps `context.auth` for `@lushly-dev/afd-auth`, so v
 
 ### Phase 8: legacy removal (next major)
 
-Remove `GET /sse`, JSON-RPC on `/message`, `Mcp-Session-Id`, `SessionStore`, `maxSessions`/`sessionIdleTimeoutMs`, `SseTransport`/`HttpTransport`, `@modelcontextprotocol/sdk` 1.x, `-32001`, the Python `SseTransport` and `HttpTransport`, and the legacy branches in the mock servers. Keep `initialize` support in the SDK-provided dual-era lanes as long as the SDKs do.
+**Scope (decided 2026-12-16, recorded 2026-12-18 in the [decision record](https://github.com/lushly-dev/afd/issues/469#issuecomment-7849183834)).** Only these removals are decided:
+
+- **TypeScript:** the dedicated legacy SSE and message transport, in `afd-npm` 4.0 ([#5337](https://github.com/lushly-dev/afd/issues/5337)).
+- **Python:** the corresponding transport, in the Python round ([#5329](https://github.com/lushly-dev/afd/issues/5329)).
+- **Rust:** the deprecated port types and their re-exports only ([#5335](https://github.com/lushly-dev/afd/issues/5335)). Rust has no legacy SSE server to remove.
+
+The two transport removals wait until internal callers have migrated. There is no additional date cutoff. stdio, Streamable HTTP with its event streams, and supported initialization all stay. Every admission and release gate still applies.
+
+The original inventory follows as history. It does not authorize any deletion beyond the scope above.
+
+> Remove `GET /sse`, JSON-RPC on `/message`, `Mcp-Session-Id`, `SessionStore`, `maxSessions`/`sessionIdleTimeoutMs`, `SseTransport`/`HttpTransport`, `@modelcontextprotocol/sdk` 1.x, `-32001`, the Python `SseTransport` and `HttpTransport`, and the legacy branches in the mock servers. Keep `initialize` support in the SDK-provided dual-era lanes as long as the SDKs do.
 
 ### Dependencies
 
@@ -299,7 +311,7 @@ Phase 1 ──► Phase 2 (client needs a modern AFD server; Python SDK v2 can s
 Phase 2 ──► parity D6 over HTTP (CLI against Python and Rust HTTP servers)
 Phase 4 ──► parity D1/D2 exit criteria, #341
 Phase 5 spec first ──► per-language ports
-Phases 1–5 ──► Phase 6 ──► Phase 8 (after the window)
+Phases 1–5 ──► Phase 6 ──► Phase 8 (after internal callers migrate)
 ```
 
 ## Phase 0 findings
@@ -397,7 +409,7 @@ The `modern` column is each later phase's exit gate. Add the `--mode modern` run
 - **Contexts are agent-visible.** D2 changes what an agent sees after `afd-context-enter`. Mitigation: the `instructions` field of `server/discover` and `afd-help` explain the explicit `context` argument; the legacy lane is unchanged until removal.
 - **Per-request server construction.** The SDK's factory model favors small servers. Mitigation: low-level handlers over AFD's cached tool list; measure in Phase 0.
 - **Python `mcp>=2` is breaking for downstream users** pinned to 1.x or touching `server.mcp`. Mitigation: Python 0.10 with release notes; `afd[server]` extra bumps the floor.
-- **Two SDK dependency lines in TypeScript** until 3.0. Mitigation: isolate the legacy lane in its own module so removal is a deletion.
+- **Two SDK dependency lines in TypeScript** until the legacy lane is removed (phase 8). Mitigation: isolate the legacy lane in its own module so removal is a deletion.
 - **`Mcp-Name` for grouped and meta-tools** is the group or `afd-call`, not the command. Mitigation: `x-mcp-header: "Afd-Command"` (Phase 5) for gateways that need it.
 - **Header validation vs AFD's lenient `/message` parsing.** `/mcp` is strict by spec; `/rpc` stays lenient for applications. Document the split (D9).
 - **Error-code policy.** `-32001` and `-32002` are grandfathered but must not spread; new AFD transport errors use codes outside `-32768`…`-32000` or AFD `CommandError` codes.
@@ -409,14 +421,20 @@ MCP Apps and Enterprise Managed Authorization extensions; Resources and Prompts 
 
 ## 9. Open questions for the maintainer
 
+All eight are answered. Questions 1, 2, 3 and 7 were settled by the 2026-10-25 acceptance, the [Phase 0 findings](#phase-0-findings) and the [confirmations proposal](../mcp-confirmations/mcp-confirmations.proposal.md). The answers to 4, 5, 6 and 8 carry over the [decision record](https://github.com/lushly-dev/afd/issues/469#issuecomment-7849183834) of 2026-12-18 on [#469](https://github.com/lushly-dev/afd/issues/469).
+
 1. D1: official SDK v2 or hand-rolled for the TypeScript modern lane?
 2. D2: explicit per-request contexts (A) with discovery additions (C), or drop execution gating entirely (C)?
 3. D5: rmcp or hand-rolled for the Rust `server` feature?
 4. D8: is 3.0 acceptable as the removal release, and should the window be time-boxed (for example, no sooner than 2027-01) as well as version-boxed?
+   - **Answer:** 3.0 is not the removal release. The dedicated legacy SSE and message transport goes in `afd-npm` 4.0 ([#5337](https://github.com/lushly-dev/afd/issues/5337)) and the corresponding Python round ([#5329](https://github.com/lushly-dev/afd/issues/5329)), after internal callers migrate, with no additional date cutoff. [Phase 8](#phase-8-legacy-removal-next-major) states the full scope and what stays.
 5. Phase 7: is MCP authorization wanted in 2.x, or deferred until a hosted AFD deployment needs it? (See decision A1 in the [authorization proposal](../mcp-authorization/mcp-authorization.proposal.md).)
+   - **Answer:** delivered. The contract and the TypeScript, Python and Rust resource-server work landed under [#1552](https://github.com/lushly-dev/afd/issues/1552); the [authorization status](../mcp-authorization/STATUS.md) is the record. C++ stays stdio-only. This records history and adds no feature commitment or backport.
 6. Should this proposal replace parity Wave 3's D7 row and D1/D2 transport details, or be linked from them?
+   - **Answer:** linked. [Parity D1, D2 and D7](../parity-closure/parity-closure.plan.md#decisions) keep their original platform decisions and link here. This plan supersedes only D7's protocol-version wording; question 4 governs removal timing and coverage.
 7. D10 (raised by Phase 0): should AFD servers enforce `confirmPrompt` through `input_required`, with a `CONFIRMATION_REQUIRED` fallback? (Worked out in the [confirmations proposal](../mcp-confirmations/mcp-confirmations.proposal.md), decisions C1–C6.)
 8. Phase 4: raise the Rust crate MSRV to 1.88, or keep 1.82 for the core and document a higher MSRV for the `server` feature?
+   - **Answer:** keep feature-specific minimums. The [manifest](../../../../packages/rust/Cargo.toml) requires Rust 1.85 for the core, 1.88 for `server` and `server-auth`, and 1.89 for `journal-file-shared`. The 1.82 figure is historical. This answer changes no compiler floor.
 
 ## Sources
 
