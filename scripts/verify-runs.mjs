@@ -90,6 +90,7 @@ import {
 } from 'node:fs';
 import { homedir, constants as osConstants } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
+import { snapshotPaths } from './affected/worktrees.mjs';
 import { MAX_RETRIED_STEPS, RETRIES_MARKER } from './verify-steps.mjs';
 
 export const VERSION = 1;
@@ -194,10 +195,10 @@ export function workingTree(root, { env = process.env } = {}) {
 			encoding: 'utf8',
 			env: { ...env, ...extra },
 			stdio: ['ignore', 'pipe', 'pipe'],
-		}).trim();
+		});
 	let temporary = null;
 	try {
-		const index = git(['rev-parse', '--path-format=absolute', '--git-path', 'index']);
+		const index = git(['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim();
 		sweepTemporaryIndexes(index);
 		temporary = `${index}.afd-verify-${process.pid}-${randomUUID()}`;
 		if (existsSync(index)) {
@@ -205,8 +206,8 @@ export function workingTree(root, { env = process.env } = {}) {
 			const { atime, mtime } = statSync(index);
 			utimesSync(temporary, atime, mtime);
 		}
-		git(['add', '--all', '--', ':/'], { GIT_INDEX_FILE: temporary });
-		return git(['write-tree'], { GIT_INDEX_FILE: temporary });
+		git(['add', '--all', '--', ...snapshotPaths(git)], { GIT_INDEX_FILE: temporary });
+		return git(['write-tree'], { GIT_INDEX_FILE: temporary }).trim();
 	} catch {
 		return null;
 	} finally {

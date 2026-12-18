@@ -38,6 +38,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, extname, join, normalize, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { foreignRoots } from './affected/worktrees.mjs';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -167,8 +168,16 @@ export function countLines(content) {
 /** Discover source files for full-repository checks. */
 export function discoverFiles(root = process.cwd()) {
 	const files = [];
+	const git = (args) =>
+		execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+	const excluded = new Set(
+		existsSync(join(root, '.git'))
+			? foreignRoots(git, git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0'))
+			: []
+	);
 
 	function visit(directory) {
+		if (excluded.has(relative(root, directory).split(sep).join('/'))) return;
 		let entries;
 		try {
 			entries = readdirSync(directory, { withFileTypes: true });

@@ -34,6 +34,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -499,7 +500,9 @@ export function snapshotTree(git, root) {
 	try {
 		if (existsSync(index)) copyFileSync(index, temporary);
 		const env = { GIT_INDEX_FILE: temporary };
-		git(['add', '--all', '--', ':/'], { env });
+		// ci-ok only copies the body checker. Load the Git helper only for snapshots.
+		const { snapshotPaths } = createRequire(import.meta.url)('./affected/worktrees.mjs');
+		git(['add', '--all', '--', ...snapshotPaths(git)], { env });
 		return git(['write-tree'], { env }).trim();
 	} finally {
 		rmSync(temporary, { force: true });

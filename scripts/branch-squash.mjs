@@ -49,6 +49,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkoutStatus } from './affected/worktrees.mjs';
 import { mainProblems } from './commit-credit.mjs';
 import { FOUND_BY_HELP, foundByProblems } from './found-by.mjs';
 import { execTool } from './release/exec-tool.mjs';
@@ -232,7 +233,10 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 			stop(
 				`${what[0].toUpperCase()}${what.slice(1)} is in progress (${name}): finish or abort it first.`
 			);
-	if (git(['status', '--porcelain', '--untracked-files=normal']).trim() !== '')
+	const { dirty, conflicts } = checkoutStatus(git);
+	if (conflicts.length)
+		stop(`A nested repository conflicts with this checkout at ${conflicts[0]}.`);
+	if (dirty.length)
 		stop(
 			'The checkout has uncommitted changes. Commit them, or set them aside with a WIP commit',
 			'(never git stash: worktrees share one stash stack), then run pnpm branch:squash again.'

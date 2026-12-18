@@ -49,7 +49,21 @@ export function readWorkspace(root) {
 	const manifests = new Map();
 	for (const dir of globs.flatMap((glob) => expand(root, glob))) {
 		const file = join(root, dir, 'package.json');
-		if (!existsSync(file) || manifests.has(dir)) continue;
+		if (manifests.has(dir)) continue;
+		const json = existsSync(file);
+		if (
+			!json &&
+			!existsSync(join(root, dir, 'package.json5')) &&
+			!existsSync(join(root, dir, 'package.yaml'))
+		)
+			continue;
+		// Full-scope pnpm -r would execute this package's scripts in a different
+		// checkout. Filtering the changed-file list alone cannot protect it.
+		for (let parent = dir; parent !== '.' && parent !== '/'; parent = posix.dirname(parent)) {
+			if (existsSync(join(root, parent, '.git')))
+				throw new Error(`Workspace package ${dir} overlaps a nested repository at ${parent}`);
+		}
+		if (!json) continue;
 		const manifest = JSON.parse(readFileSync(file, 'utf8'));
 		if (manifest.name) manifests.set(dir, manifest);
 	}
