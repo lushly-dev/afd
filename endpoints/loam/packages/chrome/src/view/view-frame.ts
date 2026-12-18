@@ -12,6 +12,9 @@ import { viewFonts } from './fonts.js';
 import { readTokens } from './tokens.js';
 import { ViewHost, type ViewHostContext } from './view-host.js';
 
+/** Both worker entry points share one lazy import, reached only by worker apps. */
+export const loadWorker = () => import('./worker.js');
+
 /** No `initialized` by then, and the frame is removed (section 10). */
 export const VIEW_READY_TIMEOUT_MS = 15_000;
 /** How long a view has to answer `ui/resource-teardown` (6.2). */
@@ -297,7 +300,7 @@ export class LoamViewFrame extends FASTElement {
 	async #start(options: ViewFrameOptions): Promise<void> {
 		// A worker app's view is a renderer frame, never a view frame, in a chunk of its own (phase 7 specification, 3.3).
 		if (options.port.manifest?.view?.runtime === 'worker') {
-			this.#stop = (await import('./worker.js')).startWorkerView(this, options);
+			this.#stop = (await loadWorker()).startWorkerView(this, options);
 			return;
 		}
 		const broker = options.view;
