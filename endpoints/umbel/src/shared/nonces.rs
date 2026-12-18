@@ -244,7 +244,11 @@ mod tests {
     const PURGE_BATCH: i64 = 64;
 
     fn store(dir: &Path) -> SqliteNonces {
-        SqliteNonces::new(&dir.join("shared").join("nonces.sqlite3"), 1_000)
+        store_waiting(dir, 1_000)
+    }
+
+    fn store_waiting(dir: &Path, lock_timeout_ms: u64) -> SqliteNonces {
+        SqliteNonces::new(&dir.join("shared").join("nonces.sqlite3"), lock_timeout_ms)
     }
 
     #[test]
@@ -290,7 +294,11 @@ mod tests {
     #[test]
     fn concurrent_spends_across_handles_admit_exactly_one() {
         let dir = tempfile::tempdir().unwrap();
-        let handles: Vec<Arc<SqliteNonces>> = (0..4).map(|_| Arc::new(store(dir.path()))).collect();
+        // The handles contend to create the file and to spend, which passed 1 s on a loaded Windows
+        // runner. This tests who wins, not how long a lock wait may be, so allow a long one (#5352).
+        let handles: Vec<Arc<SqliteNonces>> = (0..4)
+            .map(|_| Arc::new(store_waiting(dir.path(), 60_000)))
+            .collect();
         let barrier = Arc::new(Barrier::new(16));
         let threads: Vec<_> = (0..16)
             .map(|n| {
