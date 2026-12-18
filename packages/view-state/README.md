@@ -182,16 +182,17 @@ to a `ViewStateRegistry` id.
   palette. None goes to MCP or the CLI unless you pass `expose`, which is merged
   over each default: `createControlCommands(controls, { expose: { mcp: true } })`.
 - **Not stored:** the registry persists nothing.
-- **Native and custom binders:** `bindControls` binds native `input`, `textarea`
-  and `select` controls (grouping radios into a `choice` and multi-checkboxes
-  into `choices`, skipping `type=hidden`, file, button, unlabeled and duplicate
-  inputs; controls hidden from the person via `hidden`, `inert`, `display: none`
-  or closed `<details>` stay bound and list as `hidden: true`), writes via
-  native prototype setters so React controlled inputs follow writes, unbinds
-  elements that leave the document (and re-binds them if re-attached), adds a
-  radio or checkbox mounted later to the group bound under its name in the same
-  form (a checkbox bound alone stays a `boolean` and does not grow), and
-  accepts a `contracts` map for custom elements and/or `stateContracts` for
+- **Native controls:** `bindControls` binds native `input`, `textarea` and `select`
+  controls. It groups radios into a `choice` and multiple checkboxes into
+  `choices` by name and form owner. If two forms share a name for a control,
+  the first binding keeps the id and the other form's controls are skipped as
+  duplicates. A new option joins an existing group only when its type, name
+  and form owner match. A checkbox bound alone stays a `boolean`.
+  The binder skips `type=hidden`, file, button and unlabeled inputs. Controls
+  hidden via `hidden`, `inert`, `display: none` or closed `<details>` stay bound
+  and list as `hidden: true`. Native prototype setters keep React controlled
+  inputs in sync. Elements unbind on removal and bind again on reattachment.
+- **Custom elements:** `bindControls` accepts a `contracts` map and/or `stateContracts` for
   library `state-contracts.json` document(s) (version 1, such as
   `@lushly-dev/violet-elements/state-contracts.json`, parsed with
   `parseControlContracts`). `bindControl` binds one

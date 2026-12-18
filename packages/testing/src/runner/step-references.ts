@@ -20,6 +20,11 @@ export class StepReferenceError extends Error {
 const EXACT_REFERENCE = /^\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}$/;
 const EMBEDDED_REFERENCE = /\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}/g;
 
+function ownArrayItem(items: readonly unknown[], digits: string): unknown {
+	const index = Number.parseInt(digits, 10);
+	return index < items.length && Object.hasOwn(items, index) ? items[index] : undefined;
+}
+
 /**
  * Get a value at a dot-notation path, supporting bracket array indexes
  * (`items[0].name`, `line-items[0].name`, `items.[0].name`), numeric dot
@@ -43,12 +48,12 @@ export function getValueAtPath(obj: unknown, path: string): unknown {
 				continue;
 			}
 			if (/^\d+$/.test(part)) {
-				current = current[Number.parseInt(part, 10)];
+				current = ownArrayItem(current, part);
 				continue;
 			}
 			const bracketOnly = /^\[(\d+)\]$/.exec(part);
 			if (bracketOnly?.[1] !== undefined) {
-				current = current[Number.parseInt(bracketOnly[1], 10)];
+				current = ownArrayItem(current, bracketOnly[1]);
 				continue;
 			}
 			return undefined;
@@ -64,7 +69,7 @@ export function getValueAtPath(obj: unknown, path: string): unknown {
 			if (!Array.isArray(list)) {
 				return undefined;
 			}
-			current = list[Number.parseInt(bracketMatch[2], 10)];
+			current = ownArrayItem(list, bracketMatch[2]);
 		} else {
 			if (!Object.hasOwn(current, part)) {
 				return undefined;
