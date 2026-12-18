@@ -967,6 +967,7 @@ async def test_a_step_too_long_to_keep_is_refused_on_the_retry_not_asked_again()
     assert error["code"] == "APPROVAL_REQUIRED"
     assert error["details"] == {"reason": "input-not-kept", "step": 1, "command": "note-add"}
     assert "Call note-add on its own" in error["suggestion"]
+    assert "recovery" not in error
     assert calls == []
 
 

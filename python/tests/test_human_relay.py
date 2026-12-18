@@ -855,9 +855,11 @@ async def test_batch_pipe_legacy_no_relay_ack_and_direct_boundaries() -> None:
     )
     batch_err = json.loads(batch_res["result"]["content"][0]["text"])["error"]
     assert batch_err["code"] == "CONFIRMATION_REQUIRED"
-    # Pinned as the table gives it today ("Engine errors", CONFIRMATION_REQUIRED: external); the
-    # verified-recovery follow-ups ask whether a "call it on its own" step should carry none.
+    # Called on its own, it still needs a person to confirm through the host, unlike an approval
+    # the caller only reshapes (spec/recovery.md, "Engine errors").
+    assert "on its own" in batch_err["suggestion"]
     assert batch_err["recovery"] == {"kind": "external"}
+    assert ran == []
     pipe_res = await _http_call(
         server,
         "afd-pipe",
@@ -866,10 +868,10 @@ async def test_batch_pipe_legacy_no_relay_ack_and_direct_boundaries() -> None:
             "confirm": ["wire-send"],
         },
     )
-    assert (
-        json.loads(pipe_res["result"]["content"][0]["text"])["steps"][0]["error"]["code"]
-        == "CONFIRMATION_REQUIRED"
-    )
+    [pipe_step] = json.loads(pipe_res["result"]["content"][0]["text"])["steps"]
+    assert pipe_step["index"] == -1
+    assert pipe_step["error"]["code"] == "CONFIRMATION_REQUIRED"
+    assert pipe_step["error"]["recovery"] == {"kind": "external"}
     assert ran == []
 
     # 2. confirm: True and _meta["dev.afd/confirm"] are never accepted (confirm is not stripped).

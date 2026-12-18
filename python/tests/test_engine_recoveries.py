@@ -189,6 +189,7 @@ async def test_a_declined_batch_approval_stops(mode):
 
 
 async def test_a_pipeline_whose_gated_step_reads_an_earlier_one_has_no_recovery():
+    calls: list[str] = []
     request = {
         "steps": [
             {"command": "todo-get", "input": {}},
@@ -196,24 +197,30 @@ async def test_a_pipeline_whose_gated_step_reads_an_earlier_one_has_no_recovery(
         ]
     }
     result = await _call(
-        _relay_server([]), "auto", [], "accept", tool="afd-pipe", arguments=request
+        _relay_server(calls), "auto", [], "accept", tool="afd-pipe", arguments=request
     )
     error = result["steps"][0]["error"]
     assert error["details"]["reason"] == "input-not-known"
     assert "recovery" not in error
+    assert calls == []
 
 
-async def test_too_many_gated_steps_have_no_recovery():
-    request = {
-        "commands": [
-            {"command": "todo-clear", "input": {"scope": str(at)}}
-            for at in range(MAX_UP_FRONT_APPROVALS + 1)
-        ]
-    }
-    server = _relay_server([], max_batch_size=50)
-    result = await _call(server, "auto", [], "accept", tool="afd-batch", arguments=request)
-    assert result["error"]["details"]["reason"] == "too-many-approvals"
-    assert "recovery" not in result["error"]
+@pytest.mark.parametrize("tool, field", [("afd-batch", "commands"), ("afd-pipe", "steps")])
+async def test_too_many_gated_steps_run_nothing_and_have_no_recovery(tool, field):
+    calls: list[str] = []
+    prompts: list[str] = []
+    steps = [{"command": "todo-get", "input": {}}] + [
+        {"command": "todo-clear", "input": {"scope": str(at)}}
+        for at in range(MAX_UP_FRONT_APPROVALS + 1)
+    ]
+    server = _relay_server(calls, max_batch_size=50)
+    result = await _call(server, "auto", prompts, "accept", tool=tool, arguments={field: steps})
+    error = result["error"] if tool == "afd-batch" else result["steps"][0]["error"]
+    assert error["code"] == "APPROVAL_REQUIRED"
+    assert error["details"]["reason"] == "too-many-approvals"
+    assert "recovery" not in error
+    assert prompts == []
+    assert calls == []
 
 
 async def test_a_gated_call_inside_another_command_has_no_recovery():

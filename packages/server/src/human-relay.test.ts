@@ -1068,14 +1068,24 @@ describe('HumanRelay end-to-end flow', () => {
 			ErrorCodes.CONFIRMATION_REQUIRED
 		);
 		expect((batch.error as { suggestion: string }).suggestion).toContain('on its own');
+		// Called on its own, it still needs a person to confirm through the host, unlike an approval
+		// the caller only reshapes (spec/recovery.md, "Engine errors").
+		expect((batch.error as { recovery?: unknown }).recovery).toEqual({ kind: 'external' });
+		expect(batch.results).toEqual([]);
 
 		// afd-pipe
 		const pipe = commandResult(
 			(await postMcp(url, makeCall('afd-pipe', { steps, confirm: ['memory-erase'] }))).json
 		);
-		const pipeSteps = pipe.steps as Array<{ index: number; error: { code: string } }>;
+		const pipeSteps = pipe.steps as Array<{
+			index: number;
+			error: { code: string; recovery?: unknown };
+		}>;
+		expect(pipeSteps).toHaveLength(1);
 		expect(pipeSteps[0]?.index).toBe(-1);
 		expect(pipeSteps[0]?.error.code).toBe(ErrorCodes.CONFIRMATION_REQUIRED);
+		expect(pipeSteps[0]?.error.recovery).toEqual({ kind: 'external' });
+		expect(runs).toMatchObject({ list: 0, erase: 0 });
 
 		// 2025-era /mcp and /message
 		const legacyMcp = await fetch(url, {
