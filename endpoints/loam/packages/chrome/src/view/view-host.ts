@@ -10,6 +10,10 @@ import type { ProxyChannel } from './channel.js';
 
 const PROTOCOL_VERSION = '2026-01-26';
 
+const TOOL_INPUT = 'ui/notifications/tool-input';
+const TOOL_RESULT = 'ui/notifications/tool-result';
+const HOST_CONTEXT_CHANGED = 'ui/notifications/host-context-changed';
+
 export interface ViewHostContext {
 	theme: 'light' | 'dark';
 	platform: 'web';
@@ -107,8 +111,8 @@ export class ViewHost {
 		this.#stopLinked = broker.onLinkedCall(resource, ({ input, result, signal }) => {
 			// The bound call answers below, and is one call whatever links it.
 			if (signal !== undefined && signal === this.#bound?.signal) return;
-			this.#push('ui/notifications/tool-input', { arguments: input });
-			this.#push('ui/notifications/tool-result', result);
+			this.#push(TOOL_INPUT, { arguments: input });
+			this.#push(TOOL_RESULT, result);
 		});
 		if (command !== undefined) this.#runBound(command);
 	}
@@ -120,13 +124,13 @@ export class ViewHost {
 	#runBound(command: string): void {
 		const bound = new AbortController();
 		this.#bound = bound;
-		this.#push('ui/notifications/tool-input', { arguments: {} });
+		this.#push(TOOL_INPUT, { arguments: {} });
 		this.#options.broker
 			.runBound(command, bound.signal)
 			.then((result) => {
 				if (bound.signal.aborted) return;
 				this.#bound = undefined;
-				this.#push('ui/notifications/tool-result', result);
+				this.#push(TOOL_RESULT, result);
 			})
 			.catch(reportError);
 	}
@@ -140,7 +144,7 @@ export class ViewHost {
 	/** Tell the view what changed; before `initialized`, what changed since it asked. */
 	changeContext(changed: Partial<ViewHostContext>): void {
 		if (this.#initialized) {
-			this.#options.channel.notify('ui/notifications/host-context-changed', changed);
+			this.#options.channel.notify(HOST_CONTEXT_CHANGED, changed);
 		} else {
 			this.#changed = { ...this.#changed, ...changed };
 		}
@@ -166,18 +170,15 @@ export class ViewHost {
 			case 'resources/read':
 				return broker.resourcesRead(params);
 			case 'resources/subscribe':
-				if (!broker.resourcesSubscribe)
-					throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
-				return broker.resourcesSubscribe(params);
+				if (broker.resourcesSubscribe) return broker.resourcesSubscribe(params);
+				break;
 			case 'resources/unsubscribe':
-				if (!broker.resourcesUnsubscribe)
-					throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
-				return broker.resourcesUnsubscribe(params);
+				if (broker.resourcesUnsubscribe) return broker.resourcesUnsubscribe(params);
+				break;
 			case 'dev.loam/overlay-result':
 				// The answer to the view's own question (phase 4 specification, 6.4); the broker refuses another's.
-				if (!broker.overlayResult)
-					throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
-				return broker.overlayResult(params);
+				if (broker.overlayResult) return broker.overlayResult(params);
+				break;
 			case 'ping':
 				return {};
 			case 'ui/request-display-mode':
@@ -190,8 +191,8 @@ export class ViewHost {
 						'Phase 5 serves it, and the capabilities do not offer it until then'
 					);
 				}
-				throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
 		}
+		throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
 	}
 
 	#notification(method: string, params: unknown): void {
@@ -213,7 +214,7 @@ export class ViewHost {
 		this.#initialized = true;
 		onInitialized();
 		if (Object.keys(this.#changed).length > 0) {
-			channel.notify('ui/notifications/host-context-changed', this.#changed);
+			channel.notify(HOST_CONTEXT_CHANGED, this.#changed);
 			this.#changed = {};
 		}
 		for (const [name, pushed] of this.#pushes.splice(0)) channel.notify(name, pushed);

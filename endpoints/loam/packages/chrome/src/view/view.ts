@@ -10,6 +10,7 @@ import type { HandlerWorkerOptions } from './handler-worker.js';
 import {
 	documentViewSource,
 	LoamViewFrame,
+	loadWorker,
 	type ViewFrameOptions,
 	viewFrameDefinition,
 } from './view-frame.js';
@@ -30,7 +31,7 @@ export {
  * loads: the same `HandlerFrame` as `openHandlerFrame`'s.
  */
 export async function openHandlerWorker(options: HandlerWorkerOptions): Promise<HandlerFrame> {
-	return (await import('./worker.js')).openHandlerWorker(options);
+	return (await loadWorker()).openHandlerWorker(options);
 }
 
 let defined: Promise<void> | null = null;
