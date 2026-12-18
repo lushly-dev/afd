@@ -312,6 +312,11 @@ describe('Step Reference Resolution', () => {
 			expect(getValueAtPath([{ name: 'root' }], '0.name')).toBe('root');
 		});
 
+		it.each(['items.0', 'items[0]', 'items.[0]'])('ignores an inherited index at %s', (path) => {
+			const items = Object.setPrototypeOf(new Array(1), ['inherited']);
+			expect(getValueAtPath({ items }, path)).toBeUndefined();
+		});
+
 		it('returns undefined for prototype properties and invalid array segments', () => {
 			const obj = { 'line-items': [{ name: 'alpha' }] };
 			expect(getValueAtPath(obj, 'toString')).toBeUndefined();

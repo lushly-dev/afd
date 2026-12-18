@@ -549,9 +549,11 @@ Added in [#2488](https://github.com/lushly-dev/afd/issues/2488):
   - `bindControls` skips `type=hidden`, `file`, `submit`, `reset`, `button`, `image`, unlabeled,
     nameless, and duplicate controls (reporting each skip once per element via `onSkip` and
     `console.warn` in dev), rolls back on initial bind failure, unbinds elements that leave the
-    document, and re-binds elements that are later re-attached or newly mounted. A radio or
-    checkbox mounted later joins the group bound under its name when its type and form match; a
-    checkbox bound alone stays a `boolean`, and a second one is skipped as a duplicate.
+    document, and re-binds elements that are later re-attached or newly mounted. It groups radios
+    and checkboxes by type, name and form owner from the first scan. The first binding keeps the
+    id. Same-name controls in other forms are skipped as duplicates. A later option joins only
+    when its type, name and current form owner match the group. A checkbox bound alone stays a
+    `boolean`, and a second one is skipped as a duplicate.
   - Custom elements take a data `ControlContract` (`kind`, `property`, `event`, optional
     `label`/`choices`/flag/limit properties). Missing or read-only properties fail at bind time;
     event names are validated for well-formedness and checked against `events`/`observedEvents`

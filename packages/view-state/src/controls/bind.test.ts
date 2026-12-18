@@ -1377,6 +1377,47 @@ describe('bindControl and bindControls', () => {
 			expect(m2.listenerCount('change')).toBe(0);
 		});
 
+		it.each(['radio', 'checkbox'])('keeps same-name %s groups in separate forms', async (type) => {
+			const first = member('s', { type, checked: true });
+			const second = member('l', { type, form: otherForm, checked: true });
+			const xl = member('xl', { type, form: otherForm });
+			const elements = [first, second, member('m', { type }), xl];
+			const { read, set, skipped } = bindAll(elements);
+			expect((await read()).values).toEqual(['s', 'm']);
+			expect(skipped.map((skip) => skip.element)).toEqual([second, xl]);
+
+			const xxl = member('xxl', { type, form: otherForm });
+			elements.push(member('xs', { type }), xxl);
+			mutate();
+			expect((await read()).values).toEqual(['s', 'm', 'xs']);
+			expect(skipped).toEqual(
+				[second, xl, xxl].map((element) => ({ element, id: 'size', reason: 'duplicate-id' }))
+			);
+			expect((await set(type === 'radio' ? 'xxl' : ['xxl'])).success).toBe(false);
+			expect(elements.map((el) => el.checked)).toEqual([true, true, false, false, false, false]);
+			expect((await set(type === 'radio' ? 'xs' : ['xs'])).success).toBe(true);
+			expect(elements.map((el) => el.checked)).toEqual([false, true, false, false, true, false]);
+		});
+
+		it('keeps a lone checkbox boolean when another form has one with the same name', async () => {
+			const first = member('s', { type: 'checkbox', checked: true });
+			const second = member('m', { type: 'checkbox', form: otherForm });
+			const { read, skipped } = bindAll([first, second]);
+			expect(await read()).toMatchObject({ kind: 'boolean', value: true });
+			expect(skipped).toEqual([{ element: second, id: 'size', reason: 'duplicate-id' }]);
+		});
+
+		it('uses the current form when a detached group is attached', async () => {
+			const elements = ['s', 'm'].map((value) => member(value, { form: null, isConnected: false }));
+			const { read, skipped } = bindAll(elements);
+			for (const el of elements) Object.assign(el, { form, isConnected: true });
+			const outside = member('outside', { form: null });
+			elements.push(member('l'), outside);
+			mutate();
+			expect((await read()).values).toEqual(['s', 'm', 'l']);
+			expect(skipped).toEqual([{ element: outside, id: 'size', reason: 'duplicate-id' }]);
+		});
+
 		it('keeps the form boundary after a member was removed', async () => {
 			const [s, m] = [member('s', { checked: true }), member('m')];
 			const elements = [s, m];

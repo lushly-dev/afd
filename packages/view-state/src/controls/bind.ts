@@ -896,8 +896,8 @@ export function bindControl(
  *
  * - Sets `registry.setScreen(...)` when `screen` or `command` is provided.
  * - Names each control by its `name`, else its `id`.
- * - Groups radio buttons sharing a `name` into one `choice` control, checkboxes sharing a `name`
- *   into one `choices` control, and binds a single checkbox as a `boolean`.
+ * - Groups radios and checkboxes by type, form owner and `name`. A single checkbox stays a
+ *   `boolean`. The first bound group owns the id, so another form cannot share its writes.
  * - Skips controls with no id, no label, or a duplicate id (warning in development and calling
  *   `options.onSkip`).
  * - Watches DOM mutations on `container` when `MutationObserver` is available so controls removed
@@ -1014,20 +1014,21 @@ export function bindControls(
 		nodes: ArrayLike<BindableElement>
 	): void => {
 		const entry = activeUnbinds.get(id);
-		const group = entry?.group?.type === type ? entry.group : undefined;
+		const group = entry?.group;
+		const first = added[0];
+		if (!first) return;
+		// A detached group may have acquired a form since it was first bound.
 		const elements = entry?.elements ?? [];
 		const attached = elements.filter((el) => el.isConnected !== false);
 		const kept = attached.length > 0 ? attached : elements;
-		// Not from a removed member: it has no form, so it would match an input outside any form.
-		const forms = new Set(kept.map((el) => el.form ?? null));
-		const joining = group ? added.filter((el) => forms.has(el.form ?? null)) : [];
-		const refused = added.find((el) => !joining.includes(el));
-		if (refused) reportSkip({ element: refused, id, reason: 'duplicate-id' });
-		const first = joining[0];
-		if (!entry || !group || !first) return;
+		const form = first.form ?? null;
+		if (!entry || !group || group.type !== type || kept.some((el) => (el.form ?? null) !== form)) {
+			for (const element of added) reportSkip({ element, id, reason: 'duplicate-id' });
+			return;
+		}
 
 		// Document order, as a first scan would list them; members moved out of the container last.
-		const unplaced = new Set([...kept, ...joining]);
+		const unplaced = new Set([...kept, ...added]);
 		const members: DomElementLike[] = [];
 		for (let i = 0; i < nodes.length; i++) {
 			const el = nodes[i] as DomElementLike;
@@ -1065,23 +1066,22 @@ export function bindControls(
 			pending.push(el);
 		}
 
-		// Group radio inputs and multi-checkbox inputs that share a non-empty `name`.
-		const radiosByName = new Map<string, DomElementLike[]>();
-		const checkboxesByName = new Map<string, DomElementLike[]>();
+		// Partition before deciding whether a checkbox is a boolean or part of a group.
+		// The native form owner also covers inputs associated through the form attribute.
+		const groupsByForm = new Map<object | null, Map<string, DomElementLike[]>>();
 		for (const el of pending) {
 			if (tagOf(el) !== 'INPUT') continue;
 			const type = inputTypeOf(el);
+			if (type !== 'radio' && type !== 'checkbox') continue;
 			const name = (typeof el.name === 'string' && el.name) || el.getAttribute?.('name') || '';
 			if (name === '') continue;
-			if (type === 'radio') {
-				const list = radiosByName.get(name) ?? [];
-				list.push(el);
-				radiosByName.set(name, list);
-			} else if (type === 'checkbox') {
-				const list = checkboxesByName.get(name) ?? [];
-				list.push(el);
-				checkboxesByName.set(name, list);
-			}
+			const form = el.form ?? null;
+			const groups = groupsByForm.get(form) ?? new Map<string, DomElementLike[]>();
+			groupsByForm.set(form, groups);
+			const key = `${type}:${name}`;
+			const list = groups.get(key) ?? [];
+			list.push(el);
+			groups.set(key, list);
 		}
 
 		const runBind = (bindFn: () => void): void => {
@@ -1108,8 +1108,9 @@ export function bindControls(
 			if (!contract && tag === 'INPUT') {
 				const type = inputTypeOf(el);
 				const name = (typeof el.name === 'string' && el.name) || el.getAttribute?.('name') || '';
-				if (type === 'radio' && name !== '') {
-					const groupMembers = radiosByName.get(name) ?? [el];
+				const form = el.form ?? null;
+				const groupMembers = groupsByForm.get(form)?.get(`${type}:${name}`);
+				if (type === 'radio' && groupMembers) {
 					for (const member of groupMembers) handled.add(member);
 					if (registry.has(name)) {
 						runBind(() => joinBoundGroup(name, type, groupMembers, nodes));
@@ -1133,7 +1134,6 @@ export function bindControls(
 					continue;
 				}
 				if (type === 'checkbox' && name !== '') {
-					const groupMembers = checkboxesByName.get(name);
 					const joins = activeUnbinds.get(name)?.group?.type === type && registry.has(name);
 					if (groupMembers && (groupMembers.length > 1 || joins)) {
 						for (const member of groupMembers) handled.add(member);
