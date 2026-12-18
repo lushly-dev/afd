@@ -124,6 +124,27 @@ test('refuses an argument-list write, also across lines, in JavaScript and Pytho
 	assert.match(out, /scripts\/b\.py:2: `"variable", "set"`/);
 });
 
+test('refuses a prequeue status POST passed to gh as a multiline argument list', () => {
+	const path = 'scripts/merge-lane-prequeue-status.mjs';
+	const files = {
+		[path]: [
+			'ctx.gh([',
+			"  'api',",
+			"  '--method',",
+			"  'POST',",
+			'  `repos/{owner}/{repo}/statuses/${head}`,',
+			"  '-f', 'state=success',",
+			"  '-f', `context=${context}`,",
+			'], options);',
+		].join('\n'),
+	};
+	const { status, out } = run(fixture(files));
+	assert.equal(status, 1, out);
+	assert.match(out, /merge-lane-prequeue-status\.mjs:2: .*POST.*\/statuses\//);
+	const exempt = run(fixture(files, { manifest: manifest({ allow: [allowed(path, 'G4')] }) }));
+	assert.equal(exempt.status, 0, exempt.out);
+});
+
 test('reads code without its comments, but with its strings, docstrings and regular expressions', () => {
 	const quiet = run(
 		fixture({
@@ -162,9 +183,33 @@ test('reads code without its comments, but with its strings, docstrings and regu
 	assert.match(loud.out, /scripts\/h\.mjs:1: `gh pr merge`/);
 });
 
+test('keeps literal API arguments after computed values without reading flags inside them', () => {
+	const expressions = [...DOOR_PATTERNS, ...DOOR_ARGV_PATTERNS].map((p) => new RegExp(p, 'gu'));
+	const file = "path.join(dir, files[i], '-XGET')";
+	const write = `['api', '--input', ${file}, 'repos/o/r/check-runs']`;
+	const read = `['api', 'repos/o/r/issues', '--input', ${file}, '-XGET']`;
+	assert.equal(writesIn(write, expressions).length, 1);
+	assert.deepEqual(writesIn(read, expressions), []);
+});
+
 test("the checker's patterns refuse each write the gateway serves, and no read", () => {
 	const expressions = [...DOOR_PATTERNS, ...DOOR_ARGV_PATTERNS].map((p) => new RegExp(p, 'gu'));
 	const writes = [
+		'run(["gh", "api", "-X", "patch", f"repos/{repo}/issues/{n}"])',
+		"['api', 'repos/o/r/git/refs/heads/x', '-XDELETE']",
+		"['api', '-X=PUT', 'repos/o/r/contents/a']",
+		"['api', '--method=POST', 'repos/o/r/branches/t3/x/rename']",
+		"['api', 'repos/o/r/issues', '-XGET', '--method', 'POST']",
+		"['api', 'repos/o/r/issues', '-XPOST', '--template', '-XGET']",
+		"['api', 'repos/o/r/issues', '-f', 'body=see ], -X GET']",
+		"['api', '--input', file, 'repos/o/r/check-runs']",
+		"['api', 'repos/o/r/comments', '--input=-']",
+		"['api', '-F', 'labels[]=x', 'repos/o/r/labels']",
+		"['api', '-fbody=x', 'repos/o/r/issues/1/comments']",
+		"['api', 'repos/o/r/pulls', '--field=title=x']",
+		"['api', '--raw-field', 'name=x', 'repos/o/r/variables']",
+		"['api', '-f', 'name=x', 'repos/o/r/labels', '--method', method]",
+		"['api', '-XPOST', 'repos/o/r/statuses/x'], ['api', '-XGET']",
 		'gh issue edit 3 --add-label x',
 		'gh issue comment 3 -b hi',
 		'gh issue create --title x',
@@ -348,6 +393,19 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 	for (const write of writes)
 		assert.equal(writesIn(write, expressions).length > 0, true, `not refused: ${write}`);
 	const reads = [
+		"['api', 'repos/o/r/statuses/x']",
+		"['gh', 'api', 'repos/o/r/issues', '--method=get', '-f', 'q=a']",
+		"['api', 'repos/o/r/issues', '-XPOST', '-X', 'GET', '-F', 'q=] -X PATCH']",
+		"['api', 'repos/o/r/issues', '--input=-', '-X=GET']",
+		"['api', '-XGET', 'repos/o/r/contents/a', '--field', 'ref=a']",
+		"['api', 'repos/o/r/pulls', '--jq', 'text -X POST']",
+		"['api', 'graphql', '-f', 'query=query { viewer { login } }']",
+		"['api', 'repos/o/r/releases', '--method', 'POST', '-f', 'body=/issues']",
+		"['api', 'repos/o/r/branches/main/protection', '-XPUT']",
+		"['api', 'repos/o/r/issues'], ['-X', 'POST']",
+		"['api', '--method', 'POST'], ['repos/o/r/issues']",
+		"['other', 'api', 'repos/o/r/issues', '-XPOST']",
+		"['api', 'repos/o/r/issues', '--template', 'use -f name=x']",
 		'gh pr view 3 --json state',
 		'gh issue list --label x',
 		'gh pr checks 3',
@@ -447,9 +505,10 @@ test('a run of joined flag values reads one way only, so a long line stays fast 
 	const largeChunk =
 		'Prose with `code`, ``multi``, ```fence\nline\n``` and \\`escaped\\` backticks.\n';
 	const script = [
-		`const { DOOR_PATTERNS, writesIn } = await import(${JSON.stringify(pathToFileURL(join(here, 'check-process.mjs')).href)});`,
-		"const expressions = DOOR_PATTERNS.map((p) => new RegExp(p, 'gu'));",
+		`const { DOOR_PATTERNS, DOOR_ARGV_PATTERNS, writesIn } = await import(${JSON.stringify(pathToFileURL(join(here, 'check-process.mjs')).href)});`,
+		"const expressions = [...DOOR_PATTERNS, ...DOOR_ARGV_PATTERNS].map((p) => new RegExp(p, 'gu'));",
 		`for (const line of ${JSON.stringify(lines)}) writesIn(line, expressions);`,
+		`writesIn("['api', 'repos/o/r/issues', " + "'-f', 'a=]', ".repeat(5000) + "'-XGET']", expressions);`,
 		`writesIn(${JSON.stringify(largeChunk)}.repeat(800), expressions);`,
 	].join('\n');
 	const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000 });

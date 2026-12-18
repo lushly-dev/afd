@@ -361,6 +361,15 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+### 2026-12-18 · [#5383](https://github.com/lushly-dev/afd/issues/5383) API writes in argument lists
+
+[PR #5384](https://github.com/lushly-dev/afd/pull/5384) updates the shared process checker to recognize
+REST writes in literal argument arrays, including multiline calls. The offline prequeue status
+fixture passed through the old checker and now fails at the line containing the API subcommand.
+`node --test scripts/check-process.test.mjs` passed all 25 tests. `node scripts/check-process.mjs`
+passed on AFD with no new writers. The downstream sync and status writer disposition remain
+with [Lushly #3446](https://github.com/lushly-dev/lushly/issues/3446).
+
 ### 2026-12-17 · #5373 overlapping writes
 
 Merged in [#5375](https://github.com/lushly-dev/afd/pull/5375) from `t3/bound-claim-queue-overlap`. The approach is
