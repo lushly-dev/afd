@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "daf9119e5f6226e293ff65a2f14edeb2f667d3af14264882174777c2a96d1adb",
+  "current_import_sha256": "b64b93826c65fa4da2c54a9793f1873e5e4cadb24a5a56253f4bd896020535e6",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue; Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169)"
+  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue; Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169); gate-allow takes only a commit the named branch holds, and a refusal keeps any earlier allowance (#2611)"
 }

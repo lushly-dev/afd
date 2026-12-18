@@ -168,15 +168,17 @@ async def test_the_gate_refusal_sends_the_cell_to_its_foreman_not_to_gate_allow(
 
 
 async def test_gate_allow_covers_the_head_it_names_and_no_later_one(make_run):
-    run = make_run("ejected")
+    """The branch has moved on from the diagnosed commit: that one is allowed, its tip is not."""
+    run = make_run("ejected", branchCommits={"fix/loosened-check": ["c3d4e5a"]})
     session = await run.take_lane()
-    await run.call(
+    allowed = await run.call(
         "gate_allow",
         branch="fix/loosened-check",
         reason="Diagnosed",
         session=session,
-        head="0ld0ld0",
+        head="c3d4e5a",
     )
+    assert allowed.success and allowed.data["head"] == "c3d4e5a", allowed.error
     refused = await run.call("lane_enqueue", worktree="wt/loosened")
     assert refused.error.code == "GATE_EDIT_IN_REPAIR", refused.error
 

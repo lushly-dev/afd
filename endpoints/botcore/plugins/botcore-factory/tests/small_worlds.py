@@ -193,6 +193,13 @@ SESSIONS = ("s-a", "s-b")
 #: A head no branch has.
 NO_HEAD = "0000000"
 ROUTE = "sol/high"
+#: A commit for each branch a cell may have without a worktree: gate-allow takes only a commit
+#: its branch holds, so a cell whose branch had none could never follow its refusal (#2611).
+COMMITS = {
+    "fix/small-a": ["5a5a5a1"],
+    "fix/small-b": ["5a5a5a2"],
+    "fix/client-timeout": ["5a5a5a3"],
+}
 
 
 @dataclass
@@ -220,8 +227,9 @@ def _names(world: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         "machines": sorted(m["id"] for m in world.get("machines", [])),
         "events": sorted(e["id"] for e in state.get("events", []) if e.get("open")),
         "runs": sorted(r["id"] for r in state.get("runs", []) if r.get("id")),
-        # Each branch's head: its queue entry's, else its worktree's.
+        # Each branch's head: its queue entry's, else its worktree's, else its last commit.
         "heads": {
+            **{b: commits[-1] for b, commits in world.get("branchCommits", {}).items()},
             **{
                 w["branch"]: w["head"] for w in world.get("worktrees", {}).values() if w.get("head")
             },
@@ -850,7 +858,8 @@ async def _explore_worlds(
 ) -> Report:
     report = Report(worlds=list(worlds))
     for name, fixture in worlds.items():
-        explorer = Explorer(name, copy.deepcopy(fixture), scratch / name, target, depth=depth)
+        data = {"branchCommits": COMMITS, **copy.deepcopy(fixture)}
+        explorer = Explorer(name, data, scratch / name, target, depth=depth)
         explored = await explorer.explore()
         stops: set[tuple[str, str]] = set()
         for transition in explored:

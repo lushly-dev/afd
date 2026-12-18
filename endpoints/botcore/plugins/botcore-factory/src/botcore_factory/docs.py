@@ -518,9 +518,12 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `WRITE_FAILED`.
 - `gate_allow(branch, reason, head, session)` -> `allowed`, `branch`, `head`: a diagnosis found
   the gate edit to be the right repair, for that head only (`GATE_EDIT_IN_REPAIR` names it). A
-  later commit needs a new `gate_allow`.
+  later commit needs a new `gate_allow`. `head` must be one commit that the branch holds, here or
+  on origin, and the base does not; it may be behind the branch's tip. A refusal keeps any earlier
+  allowance.
   `session` must hold the lane's live lease. Refuses `VALIDATION_ERROR`, `FOREMAN_REQUIRED`,
-  `FOREMAN_STALE`, `FOREMAN_LOST` and `NOT_FOUND`.
+  `FOREMAN_STALE`, `FOREMAN_LOST`, `NOT_FOUND` and `GATE_CHECK_FAILED` (git or origin could not
+  say whether the branch holds `head`).
 - `measure_approve(branch, reason)` -> `approved`, `branch`, `head`, `state` (`queued`, or `held`
   with `holdReason` `queue-full` when the queue is full), `answered[]`: releases a branch held for
   `gate-change` or `measure-change` to the queue and approves that exact head (a later commit

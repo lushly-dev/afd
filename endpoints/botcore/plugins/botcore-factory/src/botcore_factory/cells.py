@@ -30,6 +30,7 @@ from botcore_factory.claims import (
     release_body,
 )
 from botcore_factory.events import answer, emit
+from botcore_factory.gate_head import diagnosed
 from botcore_factory.intake import Backlog, not_dispatchable_reasons, read_backlog
 from botcore_factory.labels import (
     ACCEPTED,
@@ -751,7 +752,8 @@ def gate_allow(
     Only the live foreman calls it (the factory host), after a diagnosis on the stronger route.
     It covers ``head``, the commit it diagnosed (the cell's ``GATE_EDIT_IN_REPAIR`` names it),
     and no other: never the worktree's head now, which the cell may have moved since, and a later
-    commit needs a new diagnosis.
+    commit needs a new diagnosis. ``diagnosed`` finds it on the branch first; a refusal keeps any
+    earlier allowance.
     """
     if not reason.strip():
         raise Refusal(
@@ -760,14 +762,8 @@ def gate_allow(
             "Say what the diagnosis found",
             recovery=fix_input("reason"),
         )
-    if not head.strip():
-        raise Refusal(
-            "VALIDATION_ERROR",
-            "head is empty",
-            "Pass the commit you diagnosed, which the cell's GATE_EDIT_IN_REPAIR names",
-            recovery=fix_input("head"),
-        )
-    head = head.strip()
+    find(factory.store.read(), branch)
+    head = diagnosed(factory, branch, head.strip())
     with factory.store.update(f"gate-allow {branch}") as state:
         if guard is not None:
             guard(state)

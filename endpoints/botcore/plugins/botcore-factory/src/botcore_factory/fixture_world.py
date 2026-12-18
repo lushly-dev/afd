@@ -74,6 +74,7 @@ WORLD_KEYS = frozenset(
         "main",
         "prs",
         "mergeQueue",  # required, and outcomes by branch: what the queue does with each.
+        "branchCommits",  # Commits a branch holds behind its worktree's head, by branch.
         "commitMessages",  # A commit's message, by commit (the commit a merge queue built).
         "nextPr",
         "pushed",

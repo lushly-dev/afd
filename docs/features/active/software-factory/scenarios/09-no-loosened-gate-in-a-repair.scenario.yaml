@@ -32,6 +32,15 @@ steps:
     input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
     expect:
       success: true
+  - description: A commit the branch does not hold is refused, so no allowance waits for work nobody diagnosed
+    command: gate-allow
+    input: { branch: fix/loosened-check, reason: The diagnosis confirmed the fix, session: thread-foreman, head: "0000000" }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+        recovery: { kind: fix-input, needs: [head] }
+        suggestion: { contains: GATE_EDIT_IN_REPAIR names }
   - description: After a diagnosis, the foreman records that the gate edit is the right repair
     command: gate-allow
     input: { branch: fix/loosened-check, reason: The size limit counted generated files; the diagnosis confirmed the fix, session: thread-foreman, head: d4e5f6a }
