@@ -1,6 +1,6 @@
 # Security Policy
 
-> **Status**: AFD's TypeScript and Python packages are in beta, and its Rust and C++ packages are previews. Please report any concerns.
+> AFD's TypeScript packages are [Stable](./README.md#what-each-status-means) as of 3.3.0. Python is in Beta. Rust and C++ are in Preview. Please report any concerns.
 
 ## Scope
 

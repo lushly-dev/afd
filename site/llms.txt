@@ -30,7 +30,7 @@ The same repository holds the rest of the AFD family: Violet, FAST-AF, Specimen,
 
 <!-- stamped:versions:start -->
 Current releases, read from each registry when afd.dev was last deployed:
-- TypeScript: `@lushly-dev/afd-core` 3.0.0 on npm (its release group of nine `@lushly-dev/*` packages shares one version)
+- TypeScript: `@lushly-dev/afd-core` 3.3.0 on npm (its release group of nine `@lushly-dev/*` packages shares one version)
 - Python: `afd` 0.14.0 on PyPI
 - Rust: `afd` 0.3.0 on crates.io
 - C++: git tag `cpp-v0.3.0`
@@ -87,7 +87,7 @@ npx afd call todo-create '{"title":"Buy groceries"}'
 The repo ships agent skills (SKILL.md format, read by Claude Code, Codex and others): afd, afd-typescript, afd-python, afd-rust, afd-cpp, afd-auth, afd-directclient. Add one to a project with:
 
 ```bash
-npx degit "lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@3.0.0" .claude/skills/afd
+npx degit "lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@3.3.0" .claude/skills/afd
 ```
 
 The `#` part pins the skill to a release tag; use the newest `@lushly-dev/afd-core@<version>` tag. Without it, degit copies whatever `main` holds.
@@ -114,7 +114,7 @@ Recommended loop: edit a command handler, `afd call` it, read `error.suggestion`
 Projects in the same repository that take the method one layer up, arranged by what you want to do. Foundations (Specimen, FAST-AF, Violet) have no dependency on AFD; a separate integration package exposes each one's operations as AFD commands. Every status uses the same five words as the README and afd.dev, and the package metadata is checked against them.
 
 <!-- generated:maturity:map:start -->
-- Build commands: TypeScript (Beta), Python (Beta), Rust (Preview), C++ (Preview)
+- Build commands: TypeScript (Stable), Python (Beta), Rust (Preview), C++ (Preview)
 - Design for agents: Violet (Preview), FAST-AF (Preview), Specimen (Preview); each one's foundation packages depend on nothing in AFD
 - Run and operate: Umbel (Preview), Loam (In development), Botcore (Beta)
 - This repository's tools: Alfred (Internal), Health (Internal)

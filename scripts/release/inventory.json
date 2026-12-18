@@ -15,7 +15,7 @@
 			"sourceRevision": "2243f4fc07bab3ad800313366b2de16673e996fc",
 			"authority": "github: lushly-dev/afd",
 			"state": "admitted",
-			"maturity": "beta",
+			"maturity": "stable",
 			"routes": ["npm-main"],
 			"gates": ["pnpm check", "artifact-contents", "isolated-install", "release-approval"],
 			"fixed": true,
