@@ -1022,11 +1022,12 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public handleGridClick(event: Event): boolean {
-    return this.#focus.handleGridClick(event);
+    return this.#editSession.trackClickEntry(() => this.#focus.handleGridClick(event));
   }
 
   public handleGridDoubleClick(event: MouseEvent): boolean {
-    return this.#focus.handleGridDoubleClick(event);
+    // A double click opens the session itself when the grid suppressed its click (the fill handle).
+    return this.#editSession.trackClickEntry(() => this.#focus.handleGridDoubleClick(event));
   }
 
   public handleGridPointerDown(event: PointerEvent): boolean {

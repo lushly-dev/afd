@@ -8,6 +8,7 @@ import "./violet-data-grid-multi-picker.define";
 import "./violet-data-grid-persona-picker.define";
 import "./violet-data-grid-reference-picker.define";
 import "./violet-data-grid-rating.define";
+import { clickAt } from "../../test/mouse-button";
 import type {
   VioletDataGrid,
   VioletDataGridCellLocation,
@@ -496,6 +497,52 @@ describe("violet-data-grid rich editor integration", () => {
         expect(editor.shadowRoot?.activeElement).toBe(shadowElement(editor, ".trigger"));
       });
     }
+  }
+
+  for (const columnId of ["tags", "linkedRecords", "assignees"] as const) {
+    it(`${columnId}: keeps the editor closed when a double click's second press lands on it`, async () => {
+      const { grid } = await renderGrid(columnId);
+      const cell = shadowElement<HTMLTableCellElement>(
+        grid,
+        `td[data-row-id="black-currant"][data-column-id="${columnId}"]`,
+      );
+      // Press on the cell's first value, where the editor's trigger draws: the trigger is as wide
+      // as its values, not the cell.
+      const rect = cell.getBoundingClientRect();
+      const point = { x: rect.left + 24, y: rect.top + rect.height / 2 };
+
+      // The first click of the double click opens the editor. Let it draw under the pointer before
+      // the second press, as it does between a person's two presses.
+      await clickAt(point, 1);
+      await settle();
+      expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId });
+      const editor = shadowElement<PickerElement>(
+        grid,
+        `.cell-editor[data-column-id="${columnId}"]`,
+      );
+      const trigger = shadowElement(editor, ".trigger");
+      expect(editor.shadowRoot?.elementFromPoint(point.x, point.y)?.closest(".trigger")).toBe(
+        trigger,
+      );
+
+      await clickAt(point, 2);
+      await settle();
+
+      expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId });
+      expect(editor.open).toBe(false);
+      expect(document.activeElement).toBe(grid);
+      expect(grid.shadowRoot?.activeElement).toBe(editor);
+      expect(editor.shadowRoot?.activeElement).toBe(trigger);
+
+      // A new click on the open editor's trigger still opens its panel, and ends the gesture's hold:
+      // a later double click acts on the editor again, its first click closing the panel.
+      await clickAt(point, 1);
+      await settle();
+      expect(editor.open).toBe(true);
+      await clickAt(point, 2);
+      await settle();
+      expect(editor.open).toBe(false);
+    });
   }
 
   for (const columnId of ["tags", "linkedRecords", "assignees", "attachments", "rating"] as const) {

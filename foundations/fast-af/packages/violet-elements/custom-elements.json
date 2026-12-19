@@ -12397,6 +12397,16 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#clickEntrySessionId",
+              "privacy": "private",
+              "type": {
+                "text": "number | null"
+              },
+              "default": "null",
+              "description": "The editing session that a click opened, while later clicks of the same gesture may follow."
+            },
+            {
               "kind": "method",
               "name": "#currentEditingSession",
               "privacy": "private",
@@ -12476,6 +12486,13 @@
               "name": "#handleEditorPointerEnd",
               "privacy": "private",
               "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#handleEditorRepeatClick",
+              "privacy": "private",
+              "readonly": true,
+              "description": "A click that opens an editor renders it under the pointer, so the next press of the same\ndouble or triple click lands on the editor and acts on it: a picker's trigger opens its panel\nand moves focus to the search field, and a rating sets the star under the pointer. The browser\ncounts that press in `detail`. The whole gesture only enters edit mode, so the editor never sees\nthose repeat clicks. A native `<select>` opens on the press itself, which this leaves alone."
             },
             {
               "kind": "field",
@@ -12904,6 +12921,25 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "trackClickEntry",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "handle",
+                  "type": {
+                    "text": "() => boolean"
+                  }
+                }
+              ],
+              "description": "Runs a grid click or double-click handler and, when it opens a new editing session, holds the\nrest of that click sequence away from the editor."
             }
           ],
           "cssParts": [],

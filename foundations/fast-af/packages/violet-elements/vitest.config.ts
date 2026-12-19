@@ -86,6 +86,32 @@ function violetPlaywrightProvider() {
   };
 }
 
+type MouseButtonCommand = BrowserCommand<
+  [action: "down" | "up", point: { x: number; y: number }, clickCount: number]
+>;
+
+/**
+ * One trusted press or release at a point in the test frame, with the click count the browser
+ * reports as `detail`. `userEvent.dblClick` sends both presses before the page can draw, so a
+ * spec that must let a frame pass between the presses of one double click sends them one by one.
+ * The point is in the test frame's CSS pixels, which match the page's only while the frame is not
+ * scaled: headless runs, not the Vitest UI.
+ */
+const mouseButton: MouseButtonCommand = async (context, action, point, clickCount) => {
+  const box = await context.page.locator('iframe[data-vitest="true"]').boundingBox();
+  if (!box) {
+    throw new Error("mouseButton: the test frame has no box on the page.");
+  }
+  const x = point.x + box.x;
+  const y = point.y + box.y;
+  await context.page.mouse.move(x, y);
+  if (action === "down") {
+    await context.page.mouse.down({ clickCount });
+  } else {
+    await context.page.mouse.up({ clickCount });
+  }
+};
+
 const browsers = selectedBrowsers();
 
 export default defineConfig({
@@ -116,6 +142,7 @@ export default defineConfig({
       headless: true,
       provider: violetPlaywrightProvider(),
       instances: browsers.map((browser) => ({ browser })),
+      commands: { mouseButton },
     },
   },
 });
