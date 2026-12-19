@@ -16,7 +16,7 @@ import { isMcpExposed } from '@lushly-dev/afd-core';
 
 /**
  * What afd-help, afd-docs and afd-schema read from a command. Both core
- * `CommandDefinition`s (with `parameters`) and `ZodCommandDefinition`s (with
+ * `CommandDefinition`s (with `parameters`) and `AnyZodCommandDefinition`s (with
  * `jsonSchema`) satisfy it.
  */
 export interface DescribedCommand {

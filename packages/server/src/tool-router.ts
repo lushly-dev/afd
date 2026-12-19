@@ -70,7 +70,7 @@ import {
 	parseMetaArgs,
 	pipeArgsSchema,
 } from './meta-tools.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import { knownOnly, listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
 import type { ToolStrategy } from './server-types.js';
 import { taskDispatchOf } from './task-dispatch.js';
@@ -166,12 +166,12 @@ export interface ToolRouterDeps {
 	) => Promise<CommandResult>;
 	executeBatch: (request: BatchRequest, context?: CommandContext) => Promise<BatchResult>;
 	executePipeline: (request: PipelineRequest, context?: CommandContext) => Promise<PipelineResult>;
-	commands: ZodCommandDefinition[];
+	commands: AnyZodCommandDefinition[];
 	toolStrategy: ToolStrategy;
 	groupByFn?: GroupByFn;
 	devMode: boolean;
 	/** All registered commands, including those outside the commands array */
-	allCommands?: ZodCommandDefinition[];
+	allCommands?: AnyZodCommandDefinition[];
 	/** Set of command names exposed via the server's commands array */
 	exposedCommandNames?: Set<string>;
 	/** Context state used when the call context carries none (stdio and tests). */
@@ -278,7 +278,7 @@ function withoutConfirm<T>(args: T): T {
  * @param can - Whether the caller can call a command, for the suggestion and recovery
  */
 function contextDenial(
-	cmd: ZodCommandDefinition | undefined,
+	cmd: AnyZodCommandDefinition | undefined,
 	commandName: string,
 	contextState: ContextState | null | undefined,
 	can: (name: string) => boolean
@@ -315,7 +315,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 	};
 	// Built once (#1746), so a call looks its command up instead of scanning every command. The
 	// first command of a name wins, as `find` would pick it.
-	const commandsByName = new Map<string, ZodCommandDefinition>();
+	const commandsByName = new Map<string, AnyZodCommandDefinition>();
 	for (const command of deps.commands) {
 		if (!commandsByName.has(command.name)) commandsByName.set(command.name, command);
 	}
@@ -323,10 +323,10 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 	 * The commands' groups, in command order: built at the first grouped call, which calls
 	 * `groupByFn` once per command, so it must answer the same for the same command.
 	 */
-	let groups: Map<string, ZodCommandDefinition[]> | undefined;
-	const groupMembers = (group: string): ZodCommandDefinition[] => {
+	let groups: Map<string, AnyZodCommandDefinition[]> | undefined;
+	const groupMembers = (group: string): AnyZodCommandDefinition[] => {
 		if (!groups) {
-			const built = new Map<string, ZodCommandDefinition[]>();
+			const built = new Map<string, AnyZodCommandDefinition[]>();
 			for (const command of deps.commands) {
 				const name = commandGroup(command, groupByFn);
 				const members = built.get(name);
@@ -413,7 +413,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			return traceId ? { ...callContext, traceId } : undefined;
 		};
 		const runHostVerified = async (
-			cmd: ZodCommandDefinition | undefined,
+			cmd: AnyZodCommandDefinition | undefined,
 			input: unknown
 		): Promise<RouteOutcome | undefined> => {
 			if (!deps.humanRelay || cmd?.confirmationMode !== 'host-verified') return undefined;
@@ -458,12 +458,12 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		}
 		// The commands that exist for the caller: every command without a view. A view's list is
 		// filtered only when a route needs it, and one command is looked up by name.
-		let known: ZodCommandDefinition[] | undefined;
-		const commands = (): ZodCommandDefinition[] => {
+		let known: AnyZodCommandDefinition[] | undefined;
+		const commands = (): AnyZodCommandDefinition[] => {
 			known ??= knownOnly(deps.commands, callContext);
 			return known;
 		};
-		const lookup = (name: string): ZodCommandDefinition | undefined => {
+		const lookup = (name: string): AnyZodCommandDefinition | undefined => {
 			const command = commandsByName.get(name);
 			return command && (!view || view.known(name)) ? command : undefined;
 		};
@@ -481,7 +481,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			view ? steps.filter((step) => view.known(step.command)) : steps;
 		const taskDispatch = taskDispatchOf(callContext);
 		const runSingle = async (
-			cmd: ZodCommandDefinition | undefined,
+			cmd: AnyZodCommandDefinition | undefined,
 			name: string,
 			input: unknown,
 			acknowledged: Acknowledgement,

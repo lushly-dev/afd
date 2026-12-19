@@ -18,7 +18,7 @@ import {
 	type ScopeWarning,
 	staticDecision,
 } from './mcp-auth-scopes.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { ScopeView } from './scope-view.js';
 import type { ToolStrategy } from './server-types.js';
 
@@ -35,7 +35,7 @@ export interface ScopeAuthorityOptions {
 	resolver: ScopeResolver | undefined;
 	filterToolsByScope: boolean;
 	/** The MCP-exposed commands, built-ins included. */
-	commands: readonly ZodCommandDefinition[];
+	commands: readonly AnyZodCommandDefinition[];
 	toolStrategy: ToolStrategy;
 	groupByFn: GroupByFn | undefined;
 	resource: ProtectedResource;
@@ -193,7 +193,7 @@ export function createScopeAuthority(options: ScopeAuthorityOptions): ScopeAutho
 						? [
 								{
 									kind: 'command',
-									name: (candidates[0] as ZodCommandDefinition).name,
+									name: (candidates[0] as AnyZodCommandDefinition).name,
 									input: record.params ?? {},
 								},
 							]

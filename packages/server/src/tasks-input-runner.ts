@@ -40,7 +40,7 @@ import {
 	attachRelayEvidence,
 	attachRelayValidatedInput,
 } from './relay-evidence.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import {
 	DEFAULT_TASK_FORM_TIMEOUT_MS,
 	isTaskExpired,
@@ -118,7 +118,7 @@ export interface TaskJob {
 }
 
 export interface TaskInputRunnerDeps {
-	store: TaskStore;
+	store: Omit<TaskStore, 'create'>;
 	options: ResolvedTaskOptions;
 	clock: Clock;
 	humanRelay?: HumanRelay;
@@ -143,7 +143,7 @@ function internalRpcError(): ProtocolError {
 }
 
 export class TaskInputRunner {
-	private readonly store: TaskStore;
+	private readonly store: Omit<TaskStore, 'create'>;
 	private readonly options: ResolvedTaskOptions;
 	private readonly clock: Clock;
 	private readonly humanRelay: HumanRelay | undefined;
@@ -204,7 +204,7 @@ export class TaskInputRunner {
 	}
 
 	async precheckHostVerified(
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		rawInput: unknown,
 		validatedData: unknown,
 		callContext: CommandContext,

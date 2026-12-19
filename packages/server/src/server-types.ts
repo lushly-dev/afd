@@ -25,9 +25,9 @@ import type {
 	ResourceUpdateOptions,
 } from './resource-subscriptions-types.js';
 import type { ResourceAuthorizer, ResourcesOption } from './resources.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import type { SkillCatalog } from './skills.js';
-import type { TaskOptions, TaskStore } from './tasks.js';
+import type { TaskOptions, TaskStore, TaskStoreFor } from './tasks.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TRANSPORT
@@ -534,6 +534,35 @@ export interface McpServerOptions {
 export type McpHandlerOptions = Omit<McpServerOptions, 'transport' | 'stdio'>;
 
 /**
+ * {@link McpServerOptions} for `commands` of another type than classic Zod's: Zod Mini commands,
+ * alone or beside classic ones. `createMcpServerFor` infers `TCommand` from the commands given.
+ */
+export interface McpServerOptionsFor<TCommand extends AnyZodCommandDefinition>
+	extends Omit<McpServerOptions, 'commands' | 'groupByFn' | 'taskStore'> {
+	/** Commands to expose */
+	commands: TCommand[];
+
+	/**
+	 * As {@link McpServerOptions.groupByFn}. It is also given the commands the server adds (context
+	 * and bootstrap tools), which are classic.
+	 */
+	groupByFn?: (command: TCommand | ZodCommandDefinition) => string | undefined;
+
+	/**
+	 * As {@link McpServerOptions.taskStore}. It must accept every command on the server, which holds
+	 * classic ones of its own beside these, so type one `TaskStoreFor<AnyZodCommandDefinition>`. A
+	 * store for one kind only is refused. `InMemoryAnyTaskStore` accepts them all.
+	 */
+	taskStore?: TaskStoreFor<TCommand | ZodCommandDefinition>;
+}
+
+/** {@link McpHandlerOptions} for `commands` of another type than classic Zod's. */
+export type McpHandlerOptionsFor<TCommand extends AnyZodCommandDefinition> = Omit<
+	McpServerOptionsFor<TCommand>,
+	'transport' | 'stdio'
+>;
+
+/**
  * Context configuration for tool scoping.
  */
 export interface ContextConfig {
@@ -668,4 +697,11 @@ export interface McpServer {
 	 * updates and releasing their slots. Always populated by `createMcpServer`.
 	 */
 	revokeResourceSubscriptions?(selector: ResourceAudienceSelector): void;
+}
+
+/** An {@link McpServer} of `TCommand`, which may be Zod Mini. */
+export interface McpServerFor<TCommand extends AnyZodCommandDefinition>
+	extends Omit<McpServer, 'getCommands'> {
+	/** Get registered commands */
+	getCommands(): TCommand[];
 }

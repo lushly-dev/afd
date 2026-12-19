@@ -25,7 +25,7 @@ import type {
 	PipelineRequest,
 } from '@lushly-dev/afd-core';
 import { hostState, patchHostStateInPlace, withHostState } from './host-state.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 
 /** The `inputRequests` key of the approval elicitation. */
 export const APPROVAL_INPUT_KEY = 'approval';
@@ -168,7 +168,7 @@ export interface ApprovalRelay {
 	upFront?(
 		tool: UpFrontApproval['tool'],
 		request: BatchRequest | PipelineRequest,
-		commands: readonly ZodCommandDefinition[]
+		commands: readonly AnyZodCommandDefinition[]
 	): UpFrontApproval;
 }
 
@@ -262,7 +262,7 @@ export interface UpFrontApproval {
 	 */
 	command(
 		command: string
-	): Pick<ZodCommandDefinition, 'name' | 'approval' | 'confirmPrompt'> | undefined;
+	): Pick<AnyZodCommandDefinition, 'name' | 'approval' | 'confirmPrompt'> | undefined;
 	/**
 	 * Run one step through the up-front gate, with the approval middleware's own keys, nonce
 	 * store and policies (`deps`): nothing runs until the whole call is approved.

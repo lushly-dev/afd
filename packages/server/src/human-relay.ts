@@ -29,7 +29,7 @@ import {
 	attachRelayValidatedInput,
 	type RelayEvidence,
 } from './relay-evidence.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import { scopeViewOf } from './scope-view.js';
 import {
 	type EnhancedValidationResult,
@@ -398,7 +398,7 @@ function stateKey(state: string): string {
 
 export interface HumanRelayGateOptions {
 	relay?: HumanRelay;
-	commands: readonly ZodCommandDefinition[];
+	commands: readonly AnyZodCommandDefinition[];
 	actor: Actor;
 	devMode: boolean;
 	contextFields?: readonly ContextField[];
@@ -498,7 +498,7 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 	function readFromStore(
 		store: Map<string, PendingInput>,
 		key: string,
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		rawCanonical: string | undefined,
 		principal: string
 	): EnhancedValidationResult<unknown> | undefined {
@@ -530,7 +530,7 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 
 	function readPending(
 		state: string,
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		rawCanonical: string | undefined,
 		principal: string
 	): EnhancedValidationResult<unknown> | undefined {
@@ -538,7 +538,7 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 	}
 
 	function readPendingList(
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		rawCanonical: string | undefined,
 		principal: string
 	): EnhancedValidationResult<unknown> | undefined {
@@ -640,7 +640,7 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 		},
 
 		resolvePendingInput(
-			command: ZodCommandDefinition,
+			command: AnyZodCommandDefinition,
 			rawInput: unknown,
 			callContext: CommandContext,
 			boundPrincipal: string
@@ -690,7 +690,7 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 		},
 
 		async check(
-			command: ZodCommandDefinition,
+			command: AnyZodCommandDefinition,
 			input: unknown,
 			callContext: CommandContext
 		): Promise<HumanRelayOutcome> {

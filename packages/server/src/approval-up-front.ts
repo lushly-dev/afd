@@ -47,7 +47,7 @@ import {
 	type UpFrontDeps,
 	type UpFrontStep,
 } from './approval-relay.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import { type ApprovedInputs, batchSteps, pipelineSteps, sentKey } from './up-front-steps.js';
 
 /** An approval the human gave up front, taken once by the step it is bound to. */
@@ -86,7 +86,7 @@ export function createUpFrontApproval(
 	relay: ApprovalRelay,
 	tool: UpFrontApproval['tool'],
 	request: BatchRequest | PipelineRequest,
-	commands: readonly ZodCommandDefinition[]
+	commands: readonly AnyZodCommandDefinition[]
 ): UpFrontApproval {
 	let steps: Promise<UpFrontStep[]> | undefined;
 	/**
