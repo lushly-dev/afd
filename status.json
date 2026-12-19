@@ -1,0 +1,214 @@
+{
+  "cells": [
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "fleet/3233-cpp-secret-journal-r25",
+      "countedEjections": 0,
+      "ejections": 1,
+      "excused": 1,
+      "issue": 3233,
+      "issues": [
+        3233
+      ],
+      "lastEjection": {
+        "at": "2026-12-13T04:20:24.601468Z",
+        "attempt": 1,
+        "cause": "merge-failed",
+        "excused": "GitHub refused the merge"
+      },
+      "machine": "host-0a77e34c",
+      "route": "Opus 5.5 medium",
+      "state": "ejected",
+      "title": "fix(cpp): run a declared-secret dispatch off tape in the registry"
+    },
+    {
+      "branch": "fleet/5059-selection-contract-r26-g3",
+      "countedEjections": 0,
+      "ejections": 0,
+      "excused": 0,
+      "issue": 5059,
+      "issues": [
+        5059
+      ],
+      "machine": "host-0a77e34c",
+      "route": "Opus 5.5 medium",
+      "state": "working"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/align-memory-selection",
+      "checkFailed": {
+        "attempt": 1,
+        "cause": "ci-failed",
+        "head": "451767da8fbe49e29477bfa21ee088e33b1b4e61"
+      },
+      "countedEjections": 1,
+      "ejections": 1,
+      "excused": 0,
+      "issue": null,
+      "issues": [],
+      "lastEjection": {
+        "at": "2026-12-15T21:26:52.784044Z",
+        "attempt": 1,
+        "cause": "ci-failed",
+        "excused": null
+      },
+      "machine": "host-2b5b1517",
+      "route": "session",
+      "session": true,
+      "state": "ejected",
+      "title": "refactor: share Umbel memory list and purge predicates"
+    },
+    {
+      "bodyFile": ".factory/pr-body.md",
+      "branch": "t3/postgres-task-input-roundtrip",
+      "countedEjections": 0,
+      "ejections": 1,
+      "excused": 1,
+      "issue": null,
+      "issues": [],
+      "lastEjection": {
+        "at": "2026-12-16T09:00:48.593167Z",
+        "attempt": 2,
+        "cause": "merge-failed",
+        "excused": "GitHub refused the merge"
+      },
+      "machine": "host-7099f6e4",
+      "route": "session",
+      "session": true,
+      "state": "ejected",
+      "title": "feat: keep PostgreSQL task input for Umbel tasks 1.1"
+    }
+  ],
+  "cellsActive": 2,
+  "draining": false,
+  "events": [
+    {
+      "at": "2026-12-15T00:12:29.543089Z",
+      "branch": "t3/headless-manifest-loaders",
+      "detail": "PR 5226, through the merge queue",
+      "id": "ev-92",
+      "machine": "host-7099f6e4",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-15T08:19:42.614462Z",
+      "branch": "t3/fix-playground-command-callers",
+      "detail": "PR 5281, through the merge queue",
+      "id": "ev-95",
+      "machine": "host-e76f5e2a",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-15T08:46:48.175199Z",
+      "branch": "t3/loam-os-m2-checkpoint-scenarios",
+      "detail": "PR 5287, through the merge queue",
+      "id": "ev-96",
+      "machine": "host-2b5b1517",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-15T21:26:52.784044Z",
+      "branch": "t3/align-memory-selection",
+      "detail": "A check failed on b4973a6b1ceecb8f2019e64db66420ee8254c0a9, the commit the merge queue built for PR 5296",
+      "id": "ev-107",
+      "lines": [
+        "A check failed on b4973a6b1ceecb8f2019e64db66420ee8254c0a9, the commit the merge queue built for PR 5296"
+      ],
+      "machine": "host-2b5b1517",
+      "machineRun": "r-bk24srv28o",
+      "open": true,
+      "reason": "ci-failed",
+      "type": "ejected"
+    },
+    {
+      "at": "2026-12-15T23:35:18.204038Z",
+      "branch": "t3/sync-caption-aria-controls",
+      "detail": "PR 5297, through the merge queue",
+      "id": "ev-109",
+      "machine": "host-7099f6e4",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-16T00:57:35.880198Z",
+      "branch": "t3/late-settings-budget-check",
+      "detail": "PR 5300, through the merge queue",
+      "id": "ev-110",
+      "machine": "host-7099f6e4",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-16T01:16:53.989973Z",
+      "branch": "t3/preserve-botcore-v-tags",
+      "detail": "PR 5301, through the merge queue",
+      "id": "ev-111",
+      "machine": "host-e76f5e2a",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-16T02:16:43.630991Z",
+      "branch": "t3/verify-phase5b-specimen-jobs",
+      "detail": "PR 5302, through the merge queue",
+      "id": "ev-113",
+      "machine": "host-2b5b1517",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-16T02:44:48.773260Z",
+      "branch": "t3/fix-affected-bash-path",
+      "detail": "PR 5304, through the merge queue",
+      "id": "ev-115",
+      "machine": "host-5a3b5793",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-16T05:18:35.623302Z",
+      "branch": "t3/violet-grid-gantt-modules",
+      "detail": "PR 5305, through the merge queue",
+      "id": "ev-117",
+      "machine": "host-2b5b1517",
+      "open": true,
+      "type": "merged"
+    },
+    {
+      "at": "2026-12-16T09:00:48.593167Z",
+      "branch": "t3/postgres-task-input-roundtrip",
+      "detail": "PR 5342 left the merge queue unmerged: manual",
+      "excused": "GitHub refused the merge",
+      "id": "ev-118",
+      "lines": [
+        "PR 5342 left the merge queue unmerged: manual"
+      ],
+      "machine": "host-7099f6e4",
+      "machineRun": "r-vhmegzu7dl",
+      "open": true,
+      "reason": "merge-failed",
+      "type": "ejected"
+    },
+    {
+      "at": "2026-12-17T23:21:45.118162Z",
+      "branch": "t3/measure-inbox-budget",
+      "detail": "PR 5374, through the merge queue",
+      "id": "ev-121",
+      "machine": "host-e76f5e2a",
+      "open": true,
+      "type": "merged"
+    }
+  ],
+  "handoffsWaiting": [],
+  "held": [],
+  "laneHost": "host-0a77e34c",
+  "pauseReason": null,
+  "paused": false,
+  "publishedAt": "2026-12-19T11:28:04.622867Z",
+  "queue": [],
+  "running": true
+}
