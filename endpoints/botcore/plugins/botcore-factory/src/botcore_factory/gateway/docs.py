@@ -8,8 +8,10 @@ gateway is GATEWAY_UNAVAILABLE, GitHub's own outage GITHUB_UNAVAILABLE, and ever
 safe to retry with the same input when the answer says retryable. The exception is
 issue-create or issue-comment without a dedupe_key that GitHub did not answer: it may have been
 made, so the answer is not retryable and says where to look first; pass a dedupe_key and a
-repeat finds it instead. GITHUB_REFUSED carries GitHub's own refusal: fix what it names rather
-than retrying.
+repeat finds it instead. While an update holds the gateway's writes, a write answers
+GATEWAY_UNAVAILABLE with details.reason "maintenance" and outcomeKnown true: nothing was written,
+so keep the work and repeat the same call later; reads keep answering. GITHUB_REFUSED carries
+GitHub's own refusal: fix what it names rather than retrying.
 
 ## Calling it
 

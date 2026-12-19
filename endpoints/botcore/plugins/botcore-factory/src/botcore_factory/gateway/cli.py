@@ -4,8 +4,9 @@
   with one token (``FACTORY_GATEWAY_URL``, ``FACTORY_GATEWAY_ROUTE``, ``FACTORY_GATEWAY_TOKEN``
   or ``FACTORY_GATEWAY_TOKEN_FILE``) and reports ``GATEWAY_UNAVAILABLE`` when it cannot reach
   the gateway. Never fall back to ``gh`` for a write.
-- ``factory-gateway-admin``: the operator's, on the gateway's machine only: ``serve`` and
-  ``token issue|owner|list|revoke``. It is not served over any route.
+- ``factory-gateway-admin``: the operator's, on the gateway's machine only: ``serve``,
+  ``token issue|owner|list|revoke`` and ``maintenance hold|release|status|wait``. It is not
+  served over any route.
 """
 
 from __future__ import annotations
@@ -427,3 +428,98 @@ def token_revoke(data_dir: Path, token_id: str) -> None:
         click.secho(f"No token {token_id}", fg="red", err=True)
         sys.exit(1)
     click.echo(json.dumps(record.public(), indent=2))
+
+
+@admin_cli.group("maintenance")
+def maintenance_group() -> None:
+    """Hold the gateway's writes for an update, and see the service acknowledge it (#5040).
+
+    Run as the service's account, on the gateway's machine; install-linux.sh does."""
+
+
+@maintenance_group.command("hold")
+@_data_option
+@click.option("--id", "hold_id", required=True, help="This run's own id")
+@click.option("--revision", required=True, help="The revision the update installs")
+def maintenance_hold(data_dir: Path, hold_id: str, revision: str) -> None:
+    """Place the hold HOLD_ID; refused when another run's hold is in place."""
+    from botcore_factory.gateway import maintenance
+
+    try:
+        hold = maintenance.place_hold(data_dir, hold_id, revision)
+    except (maintenance.HoldConflict, ValueError) as exc:
+        _refuse(str(exc))
+    click.echo(json.dumps(hold, sort_keys=True))
+
+
+@maintenance_group.command("release")
+@_data_option
+@click.option("--id", "hold_id", required=True, help="The id the hold was placed with")
+def maintenance_release(data_dir: Path, hold_id: str) -> None:
+    """Lift the hold HOLD_ID; another run's hold is never lifted."""
+    from botcore_factory.gateway import maintenance
+
+    try:
+        released = maintenance.release_hold(data_dir, hold_id)
+    except maintenance.HoldConflict as exc:
+        _refuse(str(exc))
+    click.echo(json.dumps({"released": released}))
+
+
+@maintenance_group.command("status")
+@_data_option
+def maintenance_status(data_dir: Path) -> None:
+    """Print the hold in place and the service's last acknowledgment."""
+    from botcore_factory.gateway import maintenance
+
+    click.echo(
+        json.dumps(
+            {"hold": maintenance.read_hold(data_dir), "ack": maintenance.read_ack(data_dir)},
+            sort_keys=True,
+        )
+    )
+
+
+@maintenance_group.command("wait")
+@_data_option
+@click.option("--id", "hold_id", default=None, help="Wait for the service to see this hold")
+@click.option("--released", is_flag=True, help="Wait for the service to see no hold")
+@click.option("--pid", required=True, type=int, help="The service's process (MainPID)")
+@click.option("--revision", default=None, help="The revision the service must run")
+@click.option("--drained", is_flag=True, help="And no write in flight")
+@click.option("--timeout", "timeout_seconds", required=True, type=float)
+def maintenance_wait(
+    data_dir: Path,
+    hold_id: str | None,
+    released: bool,
+    pid: int,
+    revision: str | None,
+    drained: bool,
+    timeout_seconds: float,
+) -> None:
+    """Wait for an acknowledgment from process PID written after the wait began; exit 1 with
+    the reason when none comes within TIMEOUT seconds."""
+    import time
+
+    from botcore_factory.gateway import maintenance
+
+    if (hold_id is None) == (not released):
+        raise click.UsageError("pass exactly one of --id and --released")
+    since = time.time()
+    while True:
+        now = time.time()
+        reason = maintenance.acknowledged(
+            maintenance.read_ack(data_dir),
+            hold_id=hold_id,
+            pid=pid,
+            revision=revision,
+            drained=drained,
+            since=since,
+            now=now,
+        )
+        if reason is None:
+            click.echo(json.dumps(maintenance.read_ack(data_dir), sort_keys=True))
+            return
+        if now - since >= timeout_seconds:
+            _refuse(f"no acknowledgment within {timeout_seconds:g} seconds: {reason}")
+        time.sleep(0.2)

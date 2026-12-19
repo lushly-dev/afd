@@ -17,7 +17,12 @@ from typing import Any
 from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
-from botcore_factory.gateway import service_merge, service_security_reviews, writers
+from botcore_factory.gateway import (
+    maintenance,
+    service_merge,
+    service_security_reviews,
+    writers,
+)
 from botcore_factory.gateway.claims import (
     CLAIM,
     RELEASE,
@@ -715,6 +720,20 @@ def events(
     return sorted(found, key=lambda event: event.get("at") or "")
 
 
+def _mark_delivered(gateway: Gateway, consumer: str, ids: set[str]) -> CommandResult[Any] | None:
+    """Record ``ids`` as delivered to ``consumer``, or return the refusal under an update's hold.
+    Moving a cursor is a write: the stop waits for one in flight, and a held one moves nothing,
+    so a reply the stop cuts off never leaves events marked delivered (#5040)."""
+    try:
+        with gateway.state.maintenance.admit(), gateway.state.lock:
+            delivered = dict(gateway.state.get("delivered", {}))
+            delivered[consumer] = sorted(set(delivered.get(consumer, [])) | ids)
+            gateway.state.put("delivered", delivered)
+    except maintenance.Held as held:
+        return maintenance.held_result(held.hold)
+    return None
+
+
 async def gateway_wait(
     gateway: Gateway,
     repo: str,
@@ -735,12 +754,9 @@ async def gateway_wait(
             suggestion=f"Use kinds from: {', '.join(EVENT_KINDS)}",
         )
     if ack_ids:
-        with gateway.state.lock:
-            delivered = dict(gateway.state.get("delivered", {}))
-            delivered[consumer] = sorted(
-                set(delivered.get(consumer, [])) | {str(eid) for eid in ack_ids}
-            )
-            gateway.state.put("delivered", delivered)
+        refused = _mark_delivered(gateway, consumer, {str(eid) for eid in ack_ids})
+        if refused is not None:
+            return refused
         if peek:
             return success(
                 {"events": [], "acked": len(ack_ids)},
@@ -767,12 +783,9 @@ async def gateway_wait(
     if not found:
         return success({"events": [], "timedOut": True}, reasoning="Nothing new before the timeout")
     if not peek:
-        with gateway.state.lock:
-            delivered = dict(gateway.state.get("delivered", {}))
-            delivered[consumer] = sorted(
-                set(delivered.get(consumer, [])) | {e["id"] for e in found}
-            )
-            gateway.state.put("delivered", delivered)
+        refused = _mark_delivered(gateway, consumer, {e["id"] for e in found})
+        if refused is not None:
+            return refused
     rows = [
         {key: value for key, value in event.items() if key != "id"} | {"id": event["id"]}
         for event in found

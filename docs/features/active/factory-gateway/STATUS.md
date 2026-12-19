@@ -30,7 +30,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-12 (dates in this file are Pacific time): the read-only cell token
+- **Last verified:** 2026-12-19: the Linux updater's maintenance hold, offline only
+  ([#5040](https://github.com/lushly-dev/afd/issues/5040)), in the 2026-12-19 entry below.
+  2026-12-12 (dates in this file are Pacific time): the read-only cell token
   rollout across all four cell hosts (`shadow-1`, `shadow-2`, `shadow-3`, `ghostwheel`) and a live
   `delegate_task` Claude Code cell digest check ([#4040](https://github.com/lushly-dev/afd/issues/4040)),
   in the 2026-12-12 entry below. 2026-12-11: `#4829`'s instance refusal,
@@ -360,6 +362,85 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | Open | The six questions in [For the owner](factory-gateway.proposal.md#for-the-owner), the ranking of the jobs first |
 
 ## Session log
+
+### 2026-12-19 · [#5040](https://github.com/lushly-dev/afd/issues/5040) writes held through a Linux update
+
+Branch `t3/factory-gateway`, [PR #5417](https://github.com/lushly-dev/afd/pull/5417). The approach is
+[recorded on the issue](https://github.com/lushly-dev/afd/issues/5040#issuecomment-7866077852).
+This is engineering and isolated tests only: nothing was deployed, run live or changed on a host.
+
+- **Failing case first.** The fleet's 2026-12-13 run (`52efd1f` on
+  `fleet/5040-offline-updater-proof-r26-g4`, kept on ghostwheel) ran the real
+  `install-linux.sh`. A write admitted after the lane drained but before the stop was interrupted
+  by the stop, and the updater still exited 0. That is an interruption with no safe refusal and
+  no verified recovery. The write stayed journaled as pending, so permanent loss is not shown.
+  The new harness reproduces this against `origin/main`'s script at `25fd598`: the stop cut off
+  `W-after-drain`, which was still in flight.
+- **Gateway.** A new `gateway/maintenance.py` adds a hold, `data/maintenance/hold.json`,
+  written through `factory-gateway-admin maintenance hold|release|status|wait`.
+  - Under a hold, `_writer` refuses every write before it reads anything:
+    `GATEWAY_UNAVAILABLE` with `details.reason: "maintenance"` and `outcomeKnown: true`. Bundle
+    uploads and `gateway-wait`'s delivery cursor are admitted the same way.
+  - Two background writers wait for the hold to lift: the startup security-review replay and the
+    wake loop's pending-merge reconcile.
+  - `gateway-status` shows `maintenance` while a hold is in place.
+  - The service writes `data/maintenance/ack.json` every second. It names the hold it sees, its
+    PID, the `REVISION` it started as and its writes in flight. A write is counted before it
+    reads the hold, so a drained acknowledgment cannot miss one.
+- **Updater.** Before anything changes, `install-linux.sh` checks three things:
+  - no hold an earlier run left is in place;
+  - the running release has its `REVISION` and its Python runs;
+  - the running release answers `maintenance status` with the hold's status. A release older than
+    the hold, a failed probe or an answer that is not the hold's status is refused before
+    anything is built, held or stopped. The script has no flag that stops such a release anyway:
+    by the Factory Manager's review of 2026-12-19, it fails closed.
+
+  It then places the hold. Unless systemd reports the service inactive or failed, it waits up to
+  120 s for a drained acknowledgment from the service's own PID, as the revision `app` named.
+  Only then does it stop the service, and it counts the stop done only once systemd reports it.
+  The process that answers 401 must acknowledge the hold as the exact staged revision, and then
+  its lifting. If it does not, the run goes back to the release that ran before, with the
+  configuration and unit that release ran under, read for its port again, and proves that release
+  the same way before work resumes. A run interrupted before the stop lifts only its own hold.
+  Any other run that cannot prove a release keeps the hold, names the hold actually in place, and
+  keeps the replaced configuration and unit as `.before` copies. A signal just after the switch
+  keeps the release `app` names. The runbook's "Recover a held update" gives IT the recovery
+  steps, and accepts only a release that acknowledges the hold.
+- **Verified 2026-12-19** from `endpoints/botcore/plugins/botcore-factory`:
+  - `uv run --frozen pytest -q tests/test_gateway_maintenance.py` passed 31 tests: the refusal
+    writes nothing and the retry is delivered once, uploads and the delivery cursor held, the
+    in-flight count and its race with the hold, deferred work, the paused background writers, ack
+    acceptance, the revision read once at start, and the admin CLI.
+  - `tests/test_gateway_linux_update.py` passed 27. These run the real `install-linux.sh` in a
+    temporary root with stub host tools and a synthetic service process that uses the real
+    module. The cases: a write in flight drains, and one after the drain is refused and later
+    delivered once; a write that never drains stops nothing; a missing `REVISION`, a broken Python
+    or a dangling `app`; a hold left by an earlier run; a running release that cannot hold
+    writes; a stale drained acknowledgment; a new release that does not answer, does not
+    acknowledge or reports another revision, each rolled back with the configuration and unit put
+    back; a rollback that cannot be proved keeps the hold; and an interruption before and after
+    the stop. A release that cannot hold writes, or whose probe fails or answers something else,
+    is refused with no switch, in five cases. The review added: a drain counts only from the
+    release `app` named; a stale drained acknowledgment of the run's own hold; a state systemd
+    fails to report is drained; a hold another placed after the check is named and kept; the restored unit's port
+    is read again; one process must both answer and acknowledge; a lifting never acknowledged is
+    not reported as resumed; a write whose reply was lost drains before the stop and its retry
+    finds the kept data, after an update and after a rollback; and a signal just after the
+    switch keeps the release.
+  - A refused write is known not to have run, so repeating it is safe. A write whose reply was
+    lost before the hold is a separate case: the existing read-back and dedupe recovery covers
+    it, as #5016's offline reconciliation (#5042) proves. The updater's part is tested here:
+    the write drains before the stop and the data directory is kept, with a synthetic service
+    standing in for the gateway's dedupe.
+  - `tests/test_gateway_linux.py` and `tests/test_gateway_listen.py` still pass.
+- **Not done.** No live run and no deploy. The Factory Manager found the release on ghostwheel at
+  11:54 UTC on 2026-12-19 to be `09b27a02a5`, active since 2026-12-17. It predates the hold, so
+  this updater refuses to update it. (`cb243290c` is only the #5016 fixtures' prior revision.)
+  Moving it onto the hold is separate IT work that needs its own authorization: a quiet period
+  alone does not prove a safe drain. Lane-side acknowledgments were left out: the lanes reach
+  GitHub only through the refused writes. The macOS `install.sh` is unchanged. The Linux import
+  and reconfigure scripts still stop with no drain:
+  [#5416](https://github.com/lushly-dev/afd/issues/5416).
 
 ### 2026-12-18 · [#5383](https://github.com/lushly-dev/afd/issues/5383) API writes in argument lists
 
