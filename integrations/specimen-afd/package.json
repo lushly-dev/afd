@@ -1,6 +1,6 @@
 {
 	"name": "@lushly-dev/specimen-afd",
-	"version": "2.2.0-preview.8",
+	"version": "2.2.0-preview.9",
 	"type": "module",
 	"files": [
 		"dist",

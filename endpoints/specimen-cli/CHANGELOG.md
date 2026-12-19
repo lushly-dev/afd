@@ -1,5 +1,22 @@
 # @lushly-dev/specimen-cli
 
+## 2.2.0-preview.6
+
+### Minor Changes
+
+- [#5205](https://github.com/lushly-dev/afd/pull/5205) [`2a47d19`](https://github.com/lushly-dev/afd/commit/2a47d19cfaf1b3b732fbc3ffad19c408985ffeed) Thanks [@Falkicon](https://github.com/Falkicon)! - Add Design Decisions Phase 6 variant lifecycle commands (`decision-discard` and `decision-restore`) across Specimen, `@lushly-dev/specimen-afd`, `@lushly-dev/specimen-cli`, and `endpoints/specimen-server` ([#2214](https://github.com/lushly-dev/afd/issues/2214)).
+
+  - **`decision-discard`** (`mutation: true`, `confirmPrompt`): moves kept variants of a current choice decision to `discarded`, records the current git revision in `discardedAt`, returns deletable exports (`module`, `exportName`) and `revision`, and refuses discarding the chosen variant (`CHOSEN_VARIANT` pointing to `supersedes`) or unknown variants (`VARIANT_NOT_FOUND`).
+  - **`decision-restore`** (`mutation: true`, `confirmPrompt`): moves discarded variants back to `kept` when their specimen exports still exist in the codebase, clearing their `discardedAt` entry; refuses missing exports with `EXPORT_MISSING` naming the missing export and `discardedAt` revision.
+  - Both commands enforce `confirmations: 'require-human'` form elicitation over MCP on `endpoints/specimen-server` and expose `--decision` / `--variants` flags plus positional arguments on `specimen-cli`.
+  - `decision-discard` and `decision-restore` are appended at indices 48–49 of `createSpecimenCommands`'s `readonly` return tuple (all 48 existing elements and the rest of the signature are unchanged). Note: callers asserting exact tuple length (`ReturnType<typeof createSpecimenCommands>['length']`) or using fixed-arity destructuring without a rest element will see a type error; iterating, spreading, registering, and indexing `0..47` remain compatible, and widening to `readonly ZodCommandDefinition[]` is deferred to the next `@lushly-dev/specimen-afd` major window.
+
+### Patch Changes
+
+- Updated dependencies [[`766a414`](https://github.com/lushly-dev/afd/commit/766a414805b4bfd891031986198b888e58d3c033), [`766a414`](https://github.com/lushly-dev/afd/commit/766a414805b4bfd891031986198b888e58d3c033), [`2a47d19`](https://github.com/lushly-dev/afd/commit/2a47d19cfaf1b3b732fbc3ffad19c408985ffeed), [`77155b7`](https://github.com/lushly-dev/afd/commit/77155b7933cc2eb2e6864b0fb426c0851880d1fd), [`725f01d`](https://github.com/lushly-dev/afd/commit/725f01d1f47ed3534c7cb3554c8c2b6e335568ce), [`90cf30c`](https://github.com/lushly-dev/afd/commit/90cf30c7a6fe430a6cd8f3d46832d39a69d8f766), [`90cf30c`](https://github.com/lushly-dev/afd/commit/90cf30c7a6fe430a6cd8f3d46832d39a69d8f766), [`7625db9`](https://github.com/lushly-dev/afd/commit/7625db9c94a4c2647acd47a17e9a8eb458177c58), [`1f2be6d`](https://github.com/lushly-dev/afd/commit/1f2be6dae75533ce667a5e7aef228c4e3e6ee37f), [`69e6a8d`](https://github.com/lushly-dev/afd/commit/69e6a8d55d7d8dc69358cf2fd19c68929a7ccae5), [`c22b156`](https://github.com/lushly-dev/afd/commit/c22b156b8a306cc6f6d40e9403beabb227ae6195), [`4541440`](https://github.com/lushly-dev/afd/commit/454144081bda73218e3afc6666c8397c0724166d)]:
+  - @lushly-dev/specimen-afd@2.2.0-preview.9
+  - @lushly-dev/specimen@2.2.0-preview.12
+
 ## 2.2.0-preview.5
 
 ### Minor Changes
