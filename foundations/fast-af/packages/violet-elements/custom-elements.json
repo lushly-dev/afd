@@ -39045,7 +39045,7 @@
               }
             }
           ],
-          "description": "The options a select, combobox or listbox owns, each upgraded. Parsed markup upgrades in tree\norder, so the host's attribute and connected callbacks run before its options are upgraded and\nwould read a label or value they do not have yet (#1172)."
+          "description": "The options a select, combobox or listbox owns, each upgraded. Parsed markup upgrades in tree\norder, so the host's attribute and connected callbacks run before its options are upgraded and\nwould read a label or value they do not have yet (#1172). They upgrade from the host's own\nregistry, so a host defined in a scoped registry gets its scoped options (#4280)."
         },
         {
           "kind": "function",
@@ -45698,6 +45698,40 @@
           "declaration": {
             "name": "syncHostDescribedBy",
             "module": "src/shared/described-by.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/shared/element-registry.ts",
+      "declarations": [
+        {
+          "kind": "function",
+          "name": "elementRegistry",
+          "return": {
+            "type": {
+              "text": "CustomElementRegistry"
+            }
+          },
+          "parameters": [
+            {
+              "name": "node",
+              "type": {
+                "text": "Node"
+              }
+            }
+          ],
+          "description": "The registry that creates and upgrades `node`'s custom elements: the element's own where the\nbrowser exposes it, else its root's (`customElementRegistry`, or the scoped registry polyfill's\n`registry`), else the global one (#4280)."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "elementRegistry",
+          "declaration": {
+            "name": "elementRegistry",
+            "module": "src/shared/element-registry.ts"
           }
         }
       ]
