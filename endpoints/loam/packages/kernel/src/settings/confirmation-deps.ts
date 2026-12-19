@@ -4,7 +4,7 @@
  */
 
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1, PromptSchemaV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { Opener } from '../overlays/commands.js';
@@ -50,9 +50,11 @@ export interface ConfirmationDeps {
 	 * A command the palette lists now (7.1): its definition, whose schema checks the input, and its input's JSON Schema,
 	 * whose plain fields the prompt asks for; undefined for one it does not list here.
 	 */
-	paletteCommand(command: string): { definition: ZodCommandDefinition; json: unknown } | undefined;
+	paletteCommand(
+		command: string
+	): { definition: AnyZodCommandDefinition; json: unknown } | undefined;
 	/** Why `input` does not fit the command's own schema, or undefined when it does. */
-	inputFault(command: ZodCommandDefinition, input: unknown): string | undefined;
+	inputFault(command: AnyZodCommandDefinition, input: unknown): string | undefined;
 	/** Whether the journal records a call of `command`: one it does not leaves no entry for a replay to run (11). */
 	journaled(
 		command: string,

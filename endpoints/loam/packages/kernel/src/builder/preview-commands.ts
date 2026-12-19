@@ -7,7 +7,11 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import { appCallable } from '../apps/port-callable.js';
@@ -404,11 +408,11 @@ export function createPreviewCommands(deps: PreviewCommandDeps) {
 			return artifact === undefined ? [] : [`artifact:${artifact}`];
 		},
 		/** The open previews' commands, for the registry `copy: 'preview'` reaches. */
-		definitions(): ZodCommandDefinition[] {
+		definitions(): AnyZodCommandDefinition[] {
 			return loaded?.definitions() ?? [];
 		},
 		/** An open preview's command by name, or undefined. */
-		definitionOf(name: string): ZodCommandDefinition | undefined {
+		definitionOf(name: string): AnyZodCommandDefinition | undefined {
 			return loaded?.definitionOf(name);
 		},
 		/** The stage's view of a preview (7.2), or why not. */

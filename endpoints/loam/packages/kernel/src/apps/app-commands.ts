@@ -6,9 +6,9 @@
 
 import { type CommandContext, type CommandResult, success } from '@lushly-dev/afd-core';
 import {
+	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 	type JsonSchema,
-	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import * as z from 'zod/mini';
@@ -50,7 +50,7 @@ export interface AppCommandDeps {
 	documentNotices?(instance: string): Array<{ code: string; message: string }>;
 }
 
-export function createAppCommands(deps: AppCommandDeps): ZodCommandDefinition[] {
+export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition[] {
 	const { apps, scope } = deps;
 	/** An instance's notices, with `APP_DISABLED` and its suggestion when the workspace disables it. */
 	const noticesOf = (instance: string, notices: AppInstance['notices']) => {
@@ -308,5 +308,5 @@ export function createAppCommands(deps: AppCommandDeps): ZodCommandDefinition[] 
 		appSelectionGet,
 		appSelectionSet,
 		statusItemSet,
-	] as unknown as ZodCommandDefinition[];
+	];
 }

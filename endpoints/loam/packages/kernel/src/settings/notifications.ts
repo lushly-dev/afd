@@ -9,7 +9,11 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import type {
 	ConfirmationRecordV1,
 	NotificationActionV1,
@@ -161,7 +165,7 @@ export interface Notifications {
 	 * lands as a notice, its id on the toast; an explicitly sticky toast is admitted as a push is (its scope, its rate and
 	 * the quota) and refused past them; a muted app's toast runs its course unseen, as the app sees any toast (R2).
 	 */
-	toastShow(toastShow: ZodCommandDefinition): ZodCommandDefinition;
+	toastShow(toastShow: AnyZodCommandDefinition): AnyZodCommandDefinition;
 	/**
 	 * The seam for the shell's own notices to a person (10.2): an orphan autonomy row to the owners who may enter its
 	 * project (step 8's `AutonomyDeps.orphaned`), an experiment's change and a deferred unload (step 9), and a limit's
@@ -1021,7 +1025,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 
 	// ─── toast-show's inbox half ────────────────────────────────────────────────────
 
-	function toastShow(original: ZodCommandDefinition): ZodCommandDefinition {
+	function toastShow(original: AnyZodCommandDefinition): AnyZodCommandDefinition {
 		/**
 		 * Show it, hidden for a muted app: the store opens it hidden and caps it virtually in shared age order with
 		 * shown toasts (#2104). The original reaches `open` with no await before it on an app's path, so the flag is
@@ -1102,7 +1106,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 				});
 				return kit.success(ref);
 			},
-		} as ZodCommandDefinition;
+		} as AnyZodCommandDefinition;
 	}
 
 	return {

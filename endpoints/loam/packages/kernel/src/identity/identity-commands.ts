@@ -10,7 +10,11 @@
 import type { AuthAdapter, MockAuthAdapter, PasskeyRow, SessionRow } from '@lushly-dev/afd-auth';
 import { withMockCapabilities } from '@lushly-dev/afd-auth/mock-capabilities';
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { DocumentKit } from '../scope/command-kit.js';
@@ -435,7 +439,7 @@ export function createIdentityCommands(deps: IdentityCommandsDeps) {
 		 * `auth-sign-in` with the kernel's wrapper (4.6): in `provider` mode a method `identity.methods` does not
 		 * allow is `SIGN_IN_METHOD_UNAVAILABLE`, before the adapter is called.
 		 */
-		signIn(command: ZodCommandDefinition): ZodCommandDefinition {
+		signIn(command: AnyZodCommandDefinition): AnyZodCommandDefinition {
 			const identity = deps.identity;
 			if (identity?.mode !== 'provider') return command;
 			const allowed: readonly string[] = identity.methods;
@@ -451,16 +455,16 @@ export function createIdentityCommands(deps: IdentityCommandsDeps) {
 					}
 					return command.handler(input, context);
 				},
-			} as ZodCommandDefinition;
+			} as AnyZodCommandDefinition;
 		},
 		/**
 		 * `palette-search` signed out in `provider` mode (2.1): only the signed-out commands, so a page with no one
 		 * signed in lists nothing it could not run.
 		 */
 		paletteSearch(
-			command: ZodCommandDefinition,
+			command: AnyZodCommandDefinition,
 			signedOut: readonly string[]
-		): ZodCommandDefinition {
+		): AnyZodCommandDefinition {
 			if (!provider) return command;
 			return {
 				...command,
@@ -480,7 +484,7 @@ export function createIdentityCommands(deps: IdentityCommandsDeps) {
 						},
 					};
 				},
-			} as ZodCommandDefinition;
+			} as AnyZodCommandDefinition;
 		},
 		/**
 		 * `HUMAN_REQUIRED` (3.4, 15): a human or an owner command on any interface but the palette's, which the chrome

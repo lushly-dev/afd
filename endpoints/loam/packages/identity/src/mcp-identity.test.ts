@@ -2,7 +2,7 @@
  * P3-E8: identity over MCP, and the wrong audience refused, through a test-only handler (phase 3 specification, 9.6;
  * #853).
  *
- * What this proves: a real `createMcpHandler` from afd-server, with `credentialsGate` and `createMcpAuth`, on loopback
+ * What this proves: a real `createMcpHandlerFor` from afd-server, with `credentialsGate` and `createMcpAuth`, on loopback
  * `node:http`, over `createKernelParts({ gate: 'principal', auth: <a Mock>, identity: { mode: 'provider' } })`, with
  * real tokens from Better Auth 1.7.18's `oauthProvider` (a provider in this process, from `createLoamAuthOptions`).
  * **The Mock's signed-in person is an owner and a member of the restricted project; the refused tokens' people are
@@ -17,7 +17,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { StreamableHttpTransport } from '@lushly-dev/afd-client/streamable-http';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
-import { createMcpHandler } from '@lushly-dev/afd-server';
+import { createMcpHandlerFor } from '@lushly-dev/afd-server';
 import { defineCommandWithSchema } from '@lushly-dev/afd-server/define';
 import { createKernelParts, type KernelParts } from '@lushly-dev/loam-kernel';
 import {
@@ -352,7 +352,7 @@ beforeAll(async () => {
 	const mutations = new Map(
 		served.commands.map((command) => [command.name, command.mutation === true])
 	);
-	const handler = createMcpHandler({
+	const handler = createMcpHandlerFor({
 		name: 'loam-p3-e8',
 		version: '0',
 		host: '127.0.0.1',

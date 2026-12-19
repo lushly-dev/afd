@@ -14,7 +14,7 @@ import {
 	failure,
 } from '@lushly-dev/afd-core';
 import { isVerifiedCredentials } from '@lushly-dev/afd-server/credentials';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
@@ -224,7 +224,7 @@ export interface AuthGateOptions {
  */
 export function createAuthGate(
 	auth: AuthAdapter,
-	held: readonly ZodCommandDefinition[],
+	held: readonly AnyZodCommandDefinition[],
 	options: AuthGateOptions
 ): CommandMiddleware {
 	const exclude = held

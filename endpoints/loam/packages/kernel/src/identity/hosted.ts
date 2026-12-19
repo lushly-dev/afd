@@ -20,7 +20,11 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { RecordCache } from '../scope/cache.js';
@@ -127,7 +131,7 @@ export interface HostedParts {
 	/** `trust-record-settle`, boot-only: run by this chunk, or re-run by a replay from its entry. */
 	settle: ZodCommandDefinition;
 	/** A routed write's definition, its handler the server's when `isRoutedNow(name, input)` holds; any other as it is. */
-	route(command: ZodCommandDefinition): ZodCommandDefinition;
+	route(command: AnyZodCommandDefinition): AnyZodCommandDefinition;
 	/**
 	 * Send `name` to the server as `route()` does, the settle following a changed `generation` (6.1, 6.3): phase 7's
 	 * `app-publish-team` sends `app-version-offer` through it (its 10.1).
@@ -994,7 +998,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	 * server, installed ones from the table and connected ones from memory; in a period of a replay that was not hosted,
 	 * as phase 3 answers them.
 	 */
-	function fromCopy(command: ZodCommandDefinition): ZodCommandDefinition {
+	function fromCopy(command: AnyZodCommandDefinition): AnyZodCommandDefinition {
 		return {
 			...command,
 			async handler(input: unknown, context: CommandContext): Promise<CommandResult> {
@@ -1025,7 +1029,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 					agents: status === 'all' ? rows : rows.filter((each) => each.status === status),
 				});
 			},
-		} as ZodCommandDefinition;
+		} as AnyZodCommandDefinition;
 	}
 
 	/** One call on the server (6.1): the transport, then the settle when its answer's `generation` differs (6.3). */
@@ -1163,7 +1167,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 							return dispatchCopilotCall(command.name, input, context);
 						return copy.handler(input, context) as Promise<CommandResult>;
 					},
-				} as ZodCommandDefinition;
+				} as AnyZodCommandDefinition;
 			}
 			if (routedAllSet.has(command.name)) {
 				return {
@@ -1184,7 +1188,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 							? deps.afterAnswer(command.name, input, context, sent)
 							: sent();
 					},
-				} as ZodCommandDefinition;
+				} as AnyZodCommandDefinition;
 			}
 			if (COPILOT_ROUTED_SET.has(command.name)) {
 				return {
@@ -1194,7 +1198,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 							return dispatchCopilotCall(command.name, input, context);
 						return command.handler(input, context) as Promise<CommandResult>;
 					},
-				} as ZodCommandDefinition;
+				} as AnyZodCommandDefinition;
 			}
 			return command;
 		},

@@ -6,7 +6,7 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
@@ -206,7 +206,7 @@ export function membersHandOff(
  */
 export function heldByOf(
 	name: string,
-	definition: (ZodCommandDefinition & { approval?: unknown }) | undefined,
+	definition: (AnyZodCommandDefinition & { approval?: unknown }) | undefined,
 	apps: AppsRuntime
 ): 'destructive' | 'approval' | undefined {
 	if (definition?.destructive === true) return 'destructive';
@@ -489,7 +489,7 @@ export interface CopilotWiringRefs {
 		| undefined;
 	autonomy(): Pick<Autonomy, 'resolveFor'>;
 	confirmations(): Pick<Confirmations, 'withdraw' | 'chain'>;
-	definitionOf(name: string): (ZodCommandDefinition & { approval?: unknown }) | undefined;
+	definitionOf(name: string): (AnyZodCommandDefinition & { approval?: unknown }) | undefined;
 	confirmPromptOf(name: string): unknown;
 	digest(value: unknown): Promise<string>;
 	/** `HUMAN_COMMANDS` and `OWNER_COMMANDS`, from the `late-identity` chunk, which this module does not import. */
@@ -739,7 +739,7 @@ export function copilotPartsOf(
  * enforcement put in the chain, if any.
  */
 export function genericAskedFor(
-	definition: (ZodCommandDefinition & { approval?: unknown }) | undefined,
+	definition: (AnyZodCommandDefinition & { approval?: unknown }) | undefined,
 	instance: string | undefined,
 	enforced: {
 		asked: { chain: ReadonlyArray<{ id: string }>; reason?: string; sources?: readonly string[] };

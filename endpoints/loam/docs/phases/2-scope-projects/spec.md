@@ -693,12 +693,12 @@ So a handler reads `context.scope`, the journal keeps it (`spec/journal.md`), an
 
 **The architecture's exit criterion says the scope travels in `_meta` over MCP. No hosted server exists until phase 6, so phase 2 proves it with a test-only handler, as D64 did for the mounted route, and says so wherever the result is recorded.**
 
-- **Inbound.** `KernelParts.mcpOptions()` returns what phase 6's hosted lane passes to `createMcpHandler`:
+- **Inbound.** `KernelParts.mcpOptions()` returns what phase 6's hosted lane passes to `createMcpHandlerFor`:
 
   ```ts
   export interface KernelMcpOptions {
   	/** Every registered command but `BOOT_ONLY` and `INTERNAL_COMMANDS`, with `expose.mcp` as phase 6 will decide; the test sets it on all. */
-  	commands: readonly ZodCommandDefinition[];
+  	commands: readonly AnyZodCommandDefinition[];
   	/** The auth middleware, the journal's, then the scope middleware (3.4): the kernel's own chain. */
   	middleware: readonly CommandMiddleware[];
   	/** `scope` alone. */

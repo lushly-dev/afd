@@ -5,7 +5,10 @@
 
 import { type CommandError, type CommandResult, failure, success } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
-import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import {
+	type AnyZodCommandDefinition,
+	defineCommandWithSchema,
+} from '@lushly-dev/afd-server/define';
 import type { ManifestRefusal, ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import * as z from 'zod/mini';
 import {
@@ -507,7 +510,7 @@ const refuseInputSchema = {
 };
 
 /** The commands the port refuses through, so a refusal reaches the journal (5.3). */
-export function createRefusalCommands(): ZodCommandDefinition[] {
+export function createRefusalCommands(): AnyZodCommandDefinition[] {
 	return [
 		defineCommandWithSchema<typeof refuseInput, never>({
 			name: 'app-call-refuse',
@@ -522,7 +525,7 @@ export function createRefusalCommands(): ZodCommandDefinition[] {
 			async handler() {
 				return failure(callNotGranted());
 			},
-		}) as unknown as ZodCommandDefinition,
+		}),
 		defineCommandWithSchema<typeof refuseInput, never>({
 			name: 'app-modal-refuse',
 			description: "Refuses a view's modal during its cooldown",
@@ -539,7 +542,7 @@ export function createRefusalCommands(): ZodCommandDefinition[] {
 					{ retryable: true }
 				);
 			},
-		}) as unknown as ZodCommandDefinition,
+		}),
 		defineCommandWithSchema<typeof refuseInput, never>({
 			name: 'app-nested-refuse',
 			description: 'Refuses a mutation from inside a handler, so the refusal reaches the journal',
@@ -556,6 +559,6 @@ export function createRefusalCommands(): ZodCommandDefinition[] {
 					{ details: { command: input.command } }
 				);
 			},
-		}) as unknown as ZodCommandDefinition,
-	] as unknown as ZodCommandDefinition[];
+		}),
+	];
 }

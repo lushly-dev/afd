@@ -3,7 +3,7 @@
  * Proves connected MCP autonomy, `sntf_*` confirmation lifecycle, bucket isolation (`mcp:<person>:<agentId>`),
  * destructive command cap (`ask` even under `act`), and Obligation 6 live standing re-verification on confirm
  * (`AGENT_NOT_CONNECTED`, `WORKSPACE_NOT_MEMBER`, and narrowed project access) over a real `createServerKernel` +
- * `createMcpHandler` + Better Auth OAuth tokens.
+ * `createMcpHandlerFor` + Better Auth OAuth tokens.
  */
 
 import { createHash, randomBytes } from 'node:crypto';
@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { StreamableHttpTransport } from '@lushly-dev/afd-client/streamable-http';
 import { type CommandResult, MemoryJournalSink, success } from '@lushly-dev/afd-core';
-import { createMcpHandler } from '@lushly-dev/afd-server';
+import { createMcpHandlerFor } from '@lushly-dev/afd-server';
 import {
 	createFixedEnvironment,
 	createSeededRandom,
@@ -337,7 +337,7 @@ beforeAll(async () => {
 	await callAsHuman(people['olu@example.com'] as string, 'owner', 'shell-info-get');
 
 	const served = serverKernel.mcp();
-	const handler = createMcpHandler({
+	const handler = createMcpHandlerFor({
 		name: 'loam-step16',
 		version: '0',
 		host: '127.0.0.1',

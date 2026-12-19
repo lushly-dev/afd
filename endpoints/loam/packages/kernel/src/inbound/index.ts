@@ -22,7 +22,7 @@
  */
 
 import { type CommandResult, failure } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	createDirectRegistry,
 	createDirectToolSurface,
@@ -128,9 +128,9 @@ export const INBOUND_PROTOCOL_VERSION = '2024-11-05';
 /** The kernel's commands behind its agent interface, as `KernelParts.inboundCommands()` gives them. */
 export interface InboundCommandsV1 {
 	/** The shell's, exposed to the agent interface. */
-	shell: readonly ZodCommandDefinition[];
+	shell: readonly AnyZodCommandDefinition[];
 	/** Each app's own commands, native or view, exposed to the agent interface; never a mounted instance's. */
-	apps: readonly ZodCommandDefinition[];
+	apps: readonly AnyZodCommandDefinition[];
 }
 
 export interface InboundSourceV1 {
@@ -172,7 +172,7 @@ export interface InboundDispatcherV1 {
 const shellServed: ReadonlySet<string> = new Set(DESKTOP_MCP_COMMANDS);
 
 /** The served definitions (D138): the shell's in the list, then the apps' own MCP-exposed ones. */
-export function servedCommands(commands: InboundCommandsV1): ZodCommandDefinition[] {
+export function servedCommands(commands: InboundCommandsV1): AnyZodCommandDefinition[] {
 	return [
 		...commands.shell.filter((command) => shellServed.has(command.name)),
 		...commands.apps.filter((command) => command.expose?.mcp === true),
@@ -262,7 +262,7 @@ type ProxyContext = {
 };
 
 /** A proxy of `command`: its name, schema and metadata, served over MCP, its handler the kernel's agent interface. */
-function proxy(command: ZodCommandDefinition, source: InboundSourceV1): ZodCommandDefinition {
+function proxy(command: AnyZodCommandDefinition, source: InboundSourceV1): AnyZodCommandDefinition {
 	return {
 		...command,
 		expose: { ...command.expose, mcp: true },
@@ -287,7 +287,7 @@ function proxy(command: ZodCommandDefinition, source: InboundSourceV1): ZodComma
 			// What its labels cover alone, before a meta-tool's executor copies any other key into its answer.
 			return { success: result.success, data: result.data, error: result.error } as CommandResult;
 		},
-	} as ZodCommandDefinition;
+	} as AnyZodCommandDefinition;
 }
 
 /**

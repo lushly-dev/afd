@@ -1,7 +1,7 @@
 /**
  * P2-E5: the scope travels in `_meta` over MCP, through a test-only handler (phase 2 specification, 3.3).
  *
- * What this proves: a real `createMcpHandler` from `@lushly-dev/afd-server`, given `mcpOptions()`, takes
+ * What this proves: a real `createMcpHandlerFor` from `@lushly-dev/afd-server`, given `mcpOptions()`, takes
  * `dev.loam/scope` as the one declared context field, and the kernel's own middleware runs on it, so the
  * journal holds each call's scope and a restricted project is refused, and a mutation's event reaches the
  * page's listeners. What it does not prove: anything only `run` does (a default scope from the active one,
@@ -17,7 +17,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { StreamableHttpTransport } from '@lushly-dev/afd-client/streamable-http';
 import { type CommandResult, success } from '@lushly-dev/afd-core';
-import { createMcpHandler } from '@lushly-dev/afd-server';
+import { createMcpHandlerFor } from '@lushly-dev/afd-server';
 import { defineCommandWithSchema } from '@lushly-dev/afd-server/define';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod/mini';
@@ -62,7 +62,7 @@ async function serve(workspace: ScopedWorkspace): Promise<string> {
 	const options = workspace.mcpOptions();
 	// Stage B has run inside `createKernelParts`, so `late/` has built them.
 	if (!options) throw new Error('mcpOptions() before late/ loaded');
-	const handler = createMcpHandler({
+	const handler = createMcpHandlerFor({
 		name: 'loam-test',
 		version: '0.0.0',
 		// Phase 6 decides `expose.mcp`; this test sets it on all.

@@ -5,7 +5,7 @@
 
 import type { AuthAdapter } from '@lushly-dev/afd-auth';
 import type { CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
@@ -83,7 +83,7 @@ export type LateCommandDeps = ShellCommandDeps &
 		/** The deployment's copilot providers and the host's runner (phase 5 specification, 3.2, 4.1). */
 		copilot?: CopilotOptionsV1 | undefined;
 		/** A registered command's definition, a host's own included (phase 5's 6.1 reads `destructive`). */
-		definitionOf?(name: string): ZodCommandDefinition | undefined;
+		definitionOf?(name: string): AnyZodCommandDefinition | undefined;
 		/**
 		 * Exact registry step-1 refusal (`COMMAND_NOT_FOUND` / `COMMAND_NOT_EXPOSED`) for `name` on `iface`,
 		 * or `undefined` if `name` is registered and exposed on that interface (Mail F8, spec §6.3 step 1).
@@ -159,18 +159,18 @@ export type LateCommandDeps = ShellCommandDeps &
 /** What the late chunk gives the kernel (phase 2 specification, 2.2 and 3.4). */
 export interface LateParts {
 	/** The shell commands with `boot`, in the order `SHELL_COMMAND_NAMES` lists. */
-	shell: ZodCommandDefinition[];
+	shell: AnyZodCommandDefinition[];
 	/** The port's refusals, which `INTERNAL_COMMANDS` keeps out of every list. */
-	internal: ZodCommandDefinition[];
+	internal: AnyZodCommandDefinition[];
 	/** `BOOT_ONLY`'s commands, in a registry of their own that only `BOOT_FIELDS` reaches. */
-	bootOnly: ZodCommandDefinition[];
+	bootOnly: AnyZodCommandDefinition[];
 	/** What the scope middleware calls once this chunk has loaded. */
 	lateScope: LateScope;
 	/**
 	 * The kernel's auth gate over `held` (phase 3 specification, 2.1 and 3.2): a new instance each time, as
 	 * afd-auth's middleware closes over its `exclude` list.
 	 */
-	authGate(held: readonly ZodCommandDefinition[]): CommandMiddleware;
+	authGate(held: readonly AnyZodCommandDefinition[]): CommandMiddleware;
 	/**
 	 * The registry `copy: 'preview'` reaches (phase 7's 7.2): the open previews' commands, built with the kernel's chain,
 	 * again after a preview opens or ends. Undefined on the `apps` interface, which no preview is on.
@@ -179,7 +179,7 @@ export interface LateParts {
 		iface: KernelInterface,
 		build: (
 			iface: Exclude<KernelInterface, 'apps'>,
-			held: readonly ZodCommandDefinition[]
+			held: readonly AnyZodCommandDefinition[]
 		) => DirectCommandRegistry
 	): DirectCommandRegistry | undefined;
 	/** The stage's view of an open preview (phase 7's 7.2), its calls in `scope`, or why not: the builder's `previewView`. */
@@ -203,10 +203,10 @@ export interface LateParts {
 	 * `loam.apps` and `loam.scope` written through before the journal records the call that changed them (#861).
 	 */
 	writeThrough: CommandMiddleware;
-	/** Phase 6's `createMcpHandler` options (2.3, 3.3, 5.4): filtered commands, middleware chain and `scope`. */
+	/** Phase 6's `createMcpHandlerFor` options (2.3, 3.3, 5.4): filtered commands, middleware chain and `scope`. */
 	mcpOptions(
 		current: {
-			commands: readonly ZodCommandDefinition[];
+			commands: readonly AnyZodCommandDefinition[];
 			middleware: readonly CommandMiddleware[];
 		},
 		listeners: ReadonlySet<(event: KernelEvent) => void>

@@ -8,7 +8,11 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -624,11 +628,11 @@ export function createPersona(deps: PersonaDeps) {
 		 * hidden and the set a search answers is a persona's or not alike.
 		 */
 		paletteSearch(
-			command: ZodCommandDefinition,
+			command: AnyZodCommandDefinition,
 			rows: () => readonly CommandSummary[],
 			categoryOf: (name: string) => string | undefined,
 			groupOf: (item: PaletteItem) => number = () => 0
-		): ZodCommandDefinition {
+		): AnyZodCommandDefinition {
 			return {
 				...command,
 				async handler(input: unknown, context: CommandContext) {
@@ -660,7 +664,7 @@ export function createPersona(deps: PersonaDeps) {
 						},
 					};
 				},
-			} as ZodCommandDefinition;
+			} as AnyZodCommandDefinition;
 		},
 		/** Forget what was read, for a replay's reload: each page reads its records again (10). */
 		reload(): void {

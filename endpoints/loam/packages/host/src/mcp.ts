@@ -9,7 +9,7 @@
  * - **The served list** is applied here, on the server only: `hostedCommands` keeps the commands of the kernel's
  *   `mcp()` that `HOSTED_MCP_COMMANDS` names, as copies with `expose.mcp: true`. `SHELL_EXPOSE` does not change, so the
  *   browser's kernel and first paint are untouched (7).
- * - **The handler** is `createMcpHandler` with the host's command tracking first, then `credentialsGate`, and
+ * - **The handler** is `createMcpHandlerFor` with the host's command tracking first, then `credentialsGate`, and
  *   `createMcpAuth`'s bearer layer (phase 3's
  *   9.2 to 9.4), AFD's Host and Origin checks held to the configured origin, no CORS, and the body limit from `[limits]`.
  *   Only `<base>mcp` is rewritten to the handler's `/mcp`; RFC 9728's two metadata paths reach it unchanged, and no other
@@ -25,9 +25,9 @@ import { join } from 'node:path';
 import { type CommandMiddleware, failure } from '@lushly-dev/afd-core';
 import { FileJournalSink } from '@lushly-dev/afd-core/journal-file';
 import {
-	createMcpHandler,
+	type AnyZodCommandDefinition,
+	createMcpHandlerFor,
 	type McpHandler,
-	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server';
 import type { MountAccess } from '@lushly-dev/loam-deployment';
 import {
@@ -118,7 +118,9 @@ const served: ReadonlySet<string> = new Set(HOSTED_MCP_COMMANDS);
  * The commands of the kernel's `mcp()` that `HOSTED_MCP_COMMANDS` names, as copies with `expose.mcp: true`, in the
  * registry's order (7). Every other command, an app's included, is left out, whatever its own `expose` says.
  */
-export function hostedCommands(commands: readonly ZodCommandDefinition[]): ZodCommandDefinition[] {
+export function hostedCommands(
+	commands: readonly AnyZodCommandDefinition[]
+): AnyZodCommandDefinition[] {
 	return commands
 		.filter((command) => served.has(command.name))
 		.map((command) => ({ ...command, expose: { ...command.expose, mcp: true } }));
@@ -231,7 +233,7 @@ export interface HostedMcp {
 	/** The server kernel, for the step's tests and the later steps' transport and relay. */
 	readonly kernel: ServerKernel;
 	/** The served list, as the handler holds it. */
-	readonly commands: readonly ZodCommandDefinition[];
+	readonly commands: readonly AnyZodCommandDefinition[];
 	/** `<base>api/kernel/call` (6.2): a browser's trust-record command, run as the session's person. */
 	kernelCall(incoming: IncomingMessage, outgoing: ServerResponse): void;
 	/** `<base>mounts/<instance>/mcp` (section 8): the hosted relay; `rest` is the raw path below `<base>`. */
@@ -523,7 +525,7 @@ export async function openHostedMcp(options: {
 			if (res.success) maybeRevalidateRelay(name);
 			return res;
 		};
-		handler = createMcpHandler({
+		handler = createMcpHandlerFor({
 			name: 'loam',
 			version: hostVersion(),
 			commands,

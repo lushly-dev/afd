@@ -6,7 +6,7 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { HostedDeps, HostedParts } from '../identity/hosted.js';
 import { projectionBacksPort } from '../identity/hosted-host.js';
@@ -106,7 +106,7 @@ export type TrustWiring = Pick<
  * wherever nothing is routed.
  */
 export async function wireTrustRecords(
-	byName: Map<string, ZodCommandDefinition>,
+	byName: Map<string, AnyZodCommandDefinition>,
 	deps: LateCommandDeps,
 	built: TrustWiringParts
 ): Promise<TrustWiring | undefined> {
@@ -200,7 +200,7 @@ export async function wireTrustRecords(
 				parts.applied(input);
 				return apply.handler(input as never, context);
 			},
-		} as ZodCommandDefinition);
+		} as AnyZodCommandDefinition);
 	const sessions = built.sessions;
 	if (sessions) {
 		const reread = sessions.reread.bind(sessions);

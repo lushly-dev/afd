@@ -5,7 +5,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import type { ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
@@ -38,7 +38,7 @@ export interface AppsHost {
 	/** Stage-B loaded agent packs callback (phase 5 specification, 9.6). */
 	onPacks?(items: readonly import('./packs-loader.js').LoadedPackData[]): void;
 	/** A discovery changed the apps' commands: build the registries again (7.3). */
-	setCommands(commands: readonly ZodCommandDefinition[]): void;
+	setCommands(commands: readonly AnyZodCommandDefinition[]): void;
 	/**
 	 * Run a command on the palette registry with fields set by trusted code. It joins the calls queued
 	 * behind stage B, as a person's call does, unless it is nested (`fields.parent`) or `unqueued`, which

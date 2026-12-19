@@ -3,7 +3,7 @@
  * and their exposure. The boot commands are in `boot-commands.ts`, and the rest in `late/`.
  */
 
-import type { ExposeOptions, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ExposeOptions } from '@lushly-dev/afd-server/define';
 import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { CommandOwner } from './apps-runtime.js';
 import type { InboundCommandsV1 } from './inbound/index.js';
@@ -104,7 +104,7 @@ export interface InboundParts {
 export function inboundCache(
 	read: () => readonly [
 		set: number,
-		commands: readonly ZodCommandDefinition[],
+		commands: readonly AnyZodCommandDefinition[],
 		registries: { agent: Pick<DirectCommandRegistry, 'hasCommand'> },
 		apps: { owners: ReadonlyMap<string, CommandOwner> },
 	]

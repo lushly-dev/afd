@@ -13,7 +13,7 @@ import {
 	type JsonSchema,
 	success,
 } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { runBatch } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { MountedTaskHostV1 } from '../apps-runtime.js';
@@ -328,7 +328,7 @@ const TASK_SETTLE_JSON: JsonSchema = {
 
 export interface CreateTasksDeps {
 	deps: LateCommandDeps;
-	definitionOf(name: string): ZodCommandDefinition | undefined;
+	definitionOf(name: string): AnyZodCommandDefinition | undefined;
 }
 
 export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRuntime {

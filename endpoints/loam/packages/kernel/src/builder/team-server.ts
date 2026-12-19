@@ -10,7 +10,11 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -919,7 +923,7 @@ type MemberPages = (page: { limit?: number; offset?: number }) => Promise<{
  * answer the snapshot's `teamVersions` for a call (10.5).
  */
 export function wireTeamVersions(
-	byName: Map<string, ZodCommandDefinition>,
+	byName: Map<string, AnyZodCommandDefinition>,
 	deps: TeamWiringDeps,
 	personKey: (actor: AccessActorV1) => string | undefined,
 	kit: TeamVersionDeps['kit']

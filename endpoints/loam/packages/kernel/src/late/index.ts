@@ -5,7 +5,7 @@
 
 import { createAuthMutationCommands } from '@lushly-dev/afd-auth/commands';
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import * as z from 'zod/mini';
@@ -247,16 +247,12 @@ export async function createLateParts(
 		taskCancelPreflight: tasks.cancelPreflight,
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
-	const definitionOf = (
-		name: string
-	): (ZodCommandDefinition & { approval?: unknown }) | undefined =>
-		(deps.apps().commands.find((each) => each.name === name) ??
-			byName.get(name) ??
-			deps.definitionOf?.(name) ??
-			// A preview's, which only `copy: 'preview'` reaches and whose name no loaded app holds (3.7).
-			builder.previewDefinitionOf(name)) as
-			| (ZodCommandDefinition & { approval?: unknown })
-			| undefined;
+	const definitionOf = (name: string): AnyZodCommandDefinition | undefined =>
+		deps.apps().commands.find((each) => each.name === name) ??
+		byName.get(name) ??
+		deps.definitionOf?.(name) ??
+		// A preview's, which only `copy: 'preview'` reaches and whose name no loaded app holds (3.7).
+		builder.previewDefinitionOf(name);
 	/** A native or view app's `confirm_prompt` (phase 4's 7.2); a mounted tool's is refused. */
 	const confirmPromptOf = (command: string) => confirmPromptFor(deps.apps(), command);
 	// The port reads its list from here, so `apps` does not hold it (2.4): set once both chunks load, before any app.
@@ -360,7 +356,7 @@ export async function createLateParts(
 		},
 	});
 	/** `appearance-set`'s handler, once the commands are built: `persona-set` applies a persona's through it (6.2). */
-	let appearance: ZodCommandDefinition | undefined;
+	let appearance: AnyZodCommandDefinition | undefined;
 	// Persona (phase 3 specification, 6): the commands, each person's active persona, and its emphasis.
 	const persona = createPersona({
 		store: deps.store,
@@ -373,7 +369,7 @@ export async function createLateParts(
 		canOpen: (instance, project) => canOpen(deps.apps(), deps.scope, instance, project),
 		setMain: (main) => setMain(deps.viewState, main),
 		appearance: (patch, context) =>
-			(appearance as ZodCommandDefinition).handler(patch, context) as Promise<CommandResult>,
+			(appearance as AnyZodCommandDefinition).handler(patch, context) as Promise<CommandResult>,
 		kit: DOCUMENT_KIT,
 	});
 	const lateScope = createLateScope({
@@ -967,7 +963,7 @@ export async function createLateParts(
 		});
 	}
 	shellOpen = createShellOpen(deps, editor.owner, (name) => byName.get(name), bus.mounts);
-	const byName: Map<string, ZodCommandDefinition> = new Map(
+	const byName: Map<string, AnyZodCommandDefinition> = new Map(
 		[
 			...boot,
 			...createShellCommands({
@@ -1074,7 +1070,7 @@ export async function createLateParts(
 	// A sticky toast lands in the inbox, a muted app's unseen one too (6.1, 3.7).
 	byName.set(
 		'toast-show',
-		notifications.toastShow(byName.get('toast-show') as ZodCommandDefinition)
+		notifications.toastShow(byName.get('toast-show') as AnyZodCommandDefinition)
 	);
 	appearance = byName.get('appearance-set');
 	const own = {
@@ -1150,7 +1146,7 @@ export async function createLateParts(
 	await settings.readOverrides();
 	endIfDisposed();
 	// The person's own rail order on each row `app-list` gives, which the rail honours (phase 4 specification, 3.7; R8).
-	const appList = byName.get('app-list') as ZodCommandDefinition;
+	const appList = byName.get('app-list') as AnyZodCommandDefinition;
 	byName.set('app-list', {
 		...appList,
 		async handler(input: unknown, context: CommandContext) {
@@ -1171,11 +1167,11 @@ export async function createLateParts(
 				},
 			};
 		},
-	} as ZodCommandDefinition);
+	} as AnyZodCommandDefinition);
 	// The kernel's wrapper of `auth-sign-in`, and a signed-out `provider` page's palette (phase 3 specification, 2.1, 4.6).
 	byName.set(
 		'auth-sign-in',
-		identityCommands.signIn(byName.get('auth-sign-in') as ZodCommandDefinition)
+		identityCommands.signIn(byName.get('auth-sign-in') as AnyZodCommandDefinition)
 	);
 	const categories = new Map(
 		[...byName.values()].map((command) => [command.name, command.category])
@@ -1184,7 +1180,7 @@ export async function createLateParts(
 		'palette-search',
 		identityCommands.paletteSearch(
 			persona.paletteSearch(
-				byName.get('palette-search') as ZodCommandDefinition,
+				byName.get('palette-search') as AnyZodCommandDefinition,
 				deps.paletteRows,
 				(name) => categories.get(name),
 				paletteGroupOf
@@ -1195,7 +1191,7 @@ export async function createLateParts(
 	// The New menu's `document-create { recent: true }` keeps its type and template first (documents specification, 7).
 	byName.set(
 		'document-create',
-		created.recording(byName.get('document-create') as ZodCommandDefinition)
+		created.recording(byName.get('document-create') as AnyZodCommandDefinition)
 	);
 	// After stage B, layout reads present `~documents` inspector as closed when no inspector is declared (5.1).
 	const presented = (layout: Presented): Presented =>
@@ -1210,7 +1206,7 @@ export async function createLateParts(
 							: layout.compact,
 				};
 	for (const name of ['layout-get', 'layout-set', 'layout-reset', 'view-state-get']) {
-		const command = byName.get(name) as ZodCommandDefinition;
+		const command = byName.get(name) as AnyZodCommandDefinition;
 		byName.set(name, {
 			...command,
 			async handler(input: unknown, context: CommandContext) {
@@ -1228,12 +1224,15 @@ export async function createLateParts(
 					data: 'state' in data ? { ...data, state: presented(data.state) } : presented(data),
 				};
 			},
-		} as ZodCommandDefinition);
+		} as AnyZodCommandDefinition);
 	}
-	byName.set('section-get', editor.sectionGet(byName.get('section-get') as ZodCommandDefinition));
+	byName.set(
+		'section-get',
+		editor.sectionGet(byName.get('section-get') as AnyZodCommandDefinition)
+	);
 	const parts: LateParts = {
 		shell: [
-			...SHELL_COMMAND_NAMES.map((name) => byName.get(name) as ZodCommandDefinition),
+			...SHELL_COMMAND_NAMES.map((name) => byName.get(name) as AnyZodCommandDefinition),
 			...[...TRUST_COMMAND_NAMES, 'storage-persistence-get', 'workspace-export'].flatMap(
 				(name) => byName.get(name) ?? []
 			),
@@ -1242,7 +1241,7 @@ export async function createLateParts(
 			...createPortRefusals(deps.limits),
 			...copilot.internal,
 			// The shell's strip under the title bar (phase 4 specification, 6.1).
-			byName.get('overlay-global-set') as ZodCommandDefinition,
+			byName.get('overlay-global-set') as AnyZodCommandDefinition,
 		],
 		copilot,
 		confirmations,
