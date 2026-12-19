@@ -38,7 +38,7 @@ For a reusable project skill, copy the [install command for the published releas
 A release can be waiting for publication on `main`. This Bash command checks that the corresponding tag exists before installing. If it hasn't shipped yet, use the [published skill](https://afd.dev/#start).
 
 ```bash
-skill="lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@3.3.0"
+skill="lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@3.4.0"
 if git ls-remote --exit-code --tags https://github.com/lushly-dev/afd.git "refs/tags/${skill#*#}"; then
   npx degit "$skill" .claude/skills/afd
 else

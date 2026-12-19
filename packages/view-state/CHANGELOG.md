@@ -1,5 +1,12 @@
 # @lushly-dev/afd-view-state
 
+## 3.4.0
+
+### Patch Changes
+
+- Updated dependencies [[`089c9e3`](https://github.com/lushly-dev/afd/commit/089c9e35d6a3f5f388b5d0b126b2127713c80f9d)]:
+  - @lushly-dev/afd-server@3.4.0
+
 ## 3.3.0
 
 ### Minor Changes
