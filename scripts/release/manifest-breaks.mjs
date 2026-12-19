@@ -293,8 +293,8 @@ export function checkManifestBreaks({
 
 /**
  * The merge base, a reader for files at it and the files unchanged since, or `{ unread }` with the
- * reason. Absence is read from the base's tree, so a blob that cannot be fetched (CI checks out
- * with `filter: blob:none`) throws instead of passing for a file that is not there.
+ * reason. Absence is read from the base's tree, so a blob that cannot be fetched (in a partial
+ * clone) throws instead of passing for a file that is not there.
  */
 export function resolveBase(cwd) {
 	const git = (args) =>

@@ -70,9 +70,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # History (without blobs) to diff against the base.
+          # History to diff against the base, with its file contents. The action retries its fetch
+          # but not its checkout, and a filtered clone fetches contents later, in the checkout or
+          # inside a test (the provenance tests read old ones), where one stalled connection
+          # fails the job (#5395).
           fetch-depth: 0
-          filter: blob:none
 
       - name: Setup Node.js and pnpm
         uses: ./.github/actions/setup-node-pnpm

@@ -1,0 +1,308 @@
+/**
+ * Checkouts that outlive a stalled GitHub connection (lushly-dev/afd#5395).
+ *
+ * actions/checkout retries its fetch and nothing else, so file contents must come with the fetch,
+ * and the five-minute queue job repeats a checkout only when its first fetch went silent.
+ * The queue step runs here as queue.yml holds it, against real Git processes.
+ */
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { validateWorkflowYaml } from './ci/check-workflow-yaml.mjs';
+
+const root = join(import.meta.dirname, '..');
+const job = (file, name) =>
+	validateWorkflowYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')).value.jobs[
+		name
+	];
+const checkouts = ({ steps }) => steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
+
+const queue = job('queue.yml', 'queue');
+const first = queue.steps.find((step) => step.id === 'first');
+const repeat = checkouts(queue).find((step) => step.if.includes('steps.first'));
+const named = (name) => queue.steps.find((step) => step.name === name);
+const allow = named('Allow one repeat of a stalled checkout');
+const confirm = named('Confirm the commit under test');
+
+const git = (cwd, ...args) =>
+	execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+		cwd,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+	}).trim();
+
+/** A folder for one test, removed after it, with a workspace and a runner temp folder in it. */
+function scratch(t) {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), 'checkout-recovery-')));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	for (const name of ['workspace', 'temp', 'other']) mkdirSync(join(base, name));
+	return { base, workspace: join(base, 'workspace'), temp: join(base, 'temp') };
+}
+
+/** A repository whose second commit changes a file, served with filters as GitHub serves them. */
+function upstream(base) {
+	const path = join(base, 'upstream');
+	mkdirSync(path);
+	git(path, 'init', '-q', '-b', 'main');
+	git(path, 'config', 'uploadpack.allowFilter', 'true');
+	git(path, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+	for (const text of ['old', 'new']) {
+		writeFileSync(join(path, 'file.txt'), text);
+		git(path, 'add', '.');
+		git(path, 'commit', '-q', '-m', text);
+	}
+	return { url: `file://${path}`, head: git(path, 'rev-parse', 'HEAD'), path };
+}
+
+describe('file contents come with the fetch', () => {
+	it('fetches the TypeScript and queue history whole', () => {
+		const typescript = checkouts(job('ci.yml', 'lint-and-test'));
+		assert.equal(typescript.length, 1);
+		for (const step of [...typescript, first, repeat]) {
+			assert.equal(step.with['fetch-depth'], 0);
+			assert.equal(step.with.filter, undefined);
+		}
+	});
+
+	it("keeps every file the verdict reads under its checkouts' size limit", () => {
+		const steps = checkouts(job('ci-ok.yml', 'ci-ok'));
+		assert.equal(steps.length, 2);
+		for (const step of steps) {
+			assert.equal(step.with.filter, 'blob:limit=1m');
+			for (const path of step.with['sparse-checkout'].trim().split('\n')) {
+				const files = git(root, 'ls-files', '-z', '--', path).split('\0').filter(Boolean);
+				assert.ok(files.length > 0, path);
+				for (const file of files) assert.ok(statSync(join(root, file)).size < 2 ** 20, file);
+			}
+		}
+	});
+
+	it('checks out with no further connection, where a blob:none clone needs one', (t) => {
+		const { base } = scratch(t);
+		const { url, head } = upstream(base);
+		const { filter } = checkouts(job('ci-ok.yml', 'ci-ok'))[1].with;
+		const offline = (name, filter) => {
+			const path = join(base, name);
+			mkdirSync(path);
+			git(path, 'init', '-q');
+			git(path, 'remote', 'add', 'origin', url);
+			git(path, 'fetch', '-q', '--no-tags', '--depth=1', `--filter=${filter}`, 'origin', head);
+			const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' };
+			return spawnSync('git', ['checkout', '-q', head], { cwd: path, env, encoding: 'utf8' });
+		};
+		const lazy = offline('lazy', 'blob:none');
+		assert.notEqual(lazy.status, 0);
+		assert.match(lazy.stderr, /could not fetch \w+ from promisor remote/);
+		const whole = offline('whole', filter);
+		assert.equal(whole.status, 0, whole.stderr);
+	});
+});
+
+describe('the queue job repeats a checkout once, inside its budget', () => {
+	it('repeats the same checkout, and only after the step that allows it', () => {
+		const merge = "github.event_name == 'merge_group'";
+		// Skipped on any other event, so neither step runs there.
+		const again = "steps.first.outcome == 'failure'";
+		assert.equal(first['continue-on-error'], true);
+		assert.equal(checkouts(queue).length, 3, 'the two attempts, and the one for a push to main');
+		assert.deepEqual([repeat.uses, repeat.with], [first.uses, first.with]);
+		// A status function in an `if` would run the step in a cancelled job.
+		assert.deepEqual([first.if, allow.if, repeat.if, confirm.if], [merge, again, again, merge]);
+		const order = [first, allow, repeat, confirm].map((step) => queue.steps.indexOf(step));
+		assert.deepEqual(
+			order,
+			[0, 1, 2, 3].map((index) => order[0] + index)
+		);
+		// Only the first attempt may fail and let the job go on.
+		assert.deepEqual(
+			queue.steps.filter((step) => 'continue-on-error' in step),
+			[first]
+		);
+	});
+
+	it('leaves a minute for the paths check, and tells a first fetch from a retried one', () => {
+		const attempts = (first['timeout-minutes'] + repeat['timeout-minutes']) * 60;
+		const spare = queue['timeout-minutes'] * 60 - attempts - Number(allow.env.DELAY_SECONDS);
+		assert.ok(spare >= 60, `${spare} seconds are left`);
+		// The action waits at least 10 seconds before it fetches again.
+		const age = Number(allow.env.STALL_SECONDS);
+		const cap = first['timeout-minutes'] * 60;
+		assert.ok(age > cap - 10 && age < cap, `${age} seconds`);
+	});
+});
+
+// The job runs on Ubuntu, and the step reads /proc.
+describe('the step that allows the repeat', { skip: process.platform !== 'linux' }, () => {
+	/** Runs the step's own script in the workspace, while the test's server goes on answering. */
+	async function run(step, { workspace, temp }, env = {}) {
+		const shell = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+			cwd: workspace,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: {
+				...process.env,
+				...step.env,
+				STALL_SECONDS: '1',
+				SILENT_SECONDS: '1',
+				DELAY_SECONDS: '0',
+				GITHUB_WORKSPACE: workspace,
+				RUNNER_TEMP: temp,
+				...env,
+			},
+		});
+		let output = '';
+		for (const stream of [shell.stdout, shell.stderr])
+			stream.on('data', (chunk) => {
+				output += chunk;
+			});
+		const [status] = await once(shell, 'close');
+		return { status, output };
+	}
+
+	/**
+	 * A fetch in `cwd` from `server` that is over a second old, started as the action starts it and
+	 * left running as the runner leaves it at a step's cap: SIGINT ends the action alone.
+	 */
+	async function orphan(t, cwd, server, scheme) {
+		const sockets = new Set();
+		server.on('connection', (socket) => {
+			sockets.add(socket);
+			socket.on('error', () => {});
+		});
+		server.listen(0, '127.0.0.1');
+		let pid;
+		t.after(() => {
+			try {
+				// Only while it is still this test's process, whose folder may be gone by now.
+				if (pid && readlinkSync(`/proc/${pid}/cwd`).startsWith(cwd)) process.kill(pid, 'SIGKILL');
+			} catch {}
+			for (const socket of sockets) socket.destroy();
+			server.close();
+		});
+		await once(server, 'listening');
+		git(cwd, 'init', '-q');
+		git(cwd, 'remote', 'add', 'origin', `${scheme}://127.0.0.1:${server.address().port}/afd`);
+		const start = `const { spawn } = require('node:child_process');
+			console.log(spawn('git', ['fetch', '--no-tags', 'origin'], { stdio: 'ignore' }).pid);`;
+		const action = spawn(process.execPath, ['-e', start], {
+			cwd,
+			stdio: ['ignore', 'pipe', 'inherit'],
+		});
+		const ended = once(action, 'exit');
+		const connected = once(server, 'connection');
+		pid = Number((await once(action.stdout, 'data'))[0]);
+		await Promise.race([
+			connected,
+			ended.then(() => assert.fail('the fetch ended before it connected')),
+		]);
+		// `ps` counts whole seconds, and the tests ask for a fetch at least one old.
+		await sleep(2100);
+		action.kill('SIGINT');
+		assert.deepEqual(await ended, [null, 'SIGINT']);
+		const running = () =>
+			existsSync(`/proc/${pid}/cwd`) && readlinkSync(`/proc/${pid}/cwd`) === cwd;
+		assert.ok(running(), 'the fetch outlives the action');
+		return running;
+	}
+
+	/** Accepts a connection and never answers its handshake. */
+	const stall = (t, cwd) => orphan(t, cwd, createServer(), 'https');
+
+	it('stops a stalled first fetch and leaves nothing of it for the repeat', async (t) => {
+		const folders = scratch(t);
+		const { workspace, temp, base } = folders;
+		const running = await stall(t, workspace);
+		writeFileSync(join(workspace, '.git/objects/pack/tmp_pack_partial'), 'partial');
+		writeFileSync(join(temp, 'git-credentials-0.config'), 'secret');
+		const allowed = await run(allow, folders);
+		assert.equal(allowed.status, 0, allowed.output);
+		assert.ok(!running());
+		assert.deepEqual(readdirSync(workspace), []);
+		assert.deepEqual(readdirSync(temp), []);
+
+		const { url, head, path } = upstream(base);
+		git(workspace, 'init', '-q');
+		git(workspace, 'fetch', '-q', url, 'main');
+		git(workspace, 'checkout', '-q', 'FETCH_HEAD');
+		assert.equal((await run(confirm, folders, { GITHUB_SHA: head })).status, 0);
+		const wrong = git(path, 'rev-parse', 'HEAD^');
+		assert.notEqual((await run(confirm, folders, { GITHUB_SHA: wrong })).status, 0);
+	});
+
+	/** The step refuses, and what the first attempt left stays as it was. */
+	const refuses = async (folders, env) => {
+		const refused = await run(allow, folders, env);
+		assert.equal(refused.status, 1, refused.output);
+		assert.match(refused.output, /::error::The checkout failed, and not on a stalled first fetch/);
+		assert.ok(existsSync(join(folders.workspace, '.git')));
+	};
+
+	it('refuses a fetch that ended: a bad ref, a commit the remote lacks, a refusal', async (t) => {
+		const folders = scratch(t);
+		const { url } = upstream(folders.base);
+		const denied = createHttpServer((_, response) => response.writeHead(403).end());
+		denied.listen(0, '127.0.0.1');
+		t.after(() => denied.close());
+		await once(denied, 'listening');
+		git(folders.workspace, 'init', '-q');
+		for (const [remote, ref, reason] of [
+			[url, 'refs/heads/absent', /couldn't find remote ref/],
+			[url, '1'.repeat(40), /not our ref/],
+			[`http://127.0.0.1:${denied.address().port}/afd`, 'main', /403/],
+		]) {
+			const fetch = spawn('git', ['fetch', remote, ref], { cwd: folders.workspace });
+			let stderr = '';
+			fetch.stderr.on('data', (chunk) => {
+				stderr += chunk;
+			});
+			assert.notEqual((await once(fetch, 'close'))[0], 0);
+			assert.match(stderr, reason);
+			await refuses(folders);
+		}
+	});
+
+	it('refuses, and leaves alone, a fetch that is slow but still receiving', async (t) => {
+		const folders = scratch(t);
+		const slow = createHttpServer((_, response) => {
+			response.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' });
+			response.write('001e# service=git-upload-pack\n0000');
+			const drip = setInterval(() => response.write(`0032${'1'.repeat(40)} HEAD\n`), 100);
+			response.on('close', () => clearInterval(drip));
+		});
+		const running = await orphan(t, folders.workspace, slow, 'http');
+		await refuses(folders);
+		assert.ok(running());
+	});
+
+	it("refuses a fetch too young to be the action's first", async (t) => {
+		const folders = scratch(t);
+		const running = await stall(t, folders.workspace);
+		await refuses(folders, { STALL_SECONDS: allow.env.STALL_SECONDS });
+		assert.ok(running());
+	});
+
+	it('refuses on, and leaves alone, a stalled fetch of another folder', async (t) => {
+		const folders = scratch(t);
+		git(folders.workspace, 'init', '-q');
+		const running = await stall(t, join(folders.base, 'other'));
+		await refuses(folders);
+		assert.ok(running());
+	});
+});
