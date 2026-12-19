@@ -1,5 +1,24 @@
 # @lushly-dev/specimen-afd
 
+## 2.2.0-preview.9
+
+### Minor Changes
+
+- [#5205](https://github.com/lushly-dev/afd/pull/5205) [`2a47d19`](https://github.com/lushly-dev/afd/commit/2a47d19cfaf1b3b732fbc3ffad19c408985ffeed) Thanks [@Falkicon](https://github.com/Falkicon)! - Add Design Decisions Phase 6 variant lifecycle commands (`decision-discard` and `decision-restore`) across Specimen, `@lushly-dev/specimen-afd`, `@lushly-dev/specimen-cli`, and `endpoints/specimen-server` ([#2214](https://github.com/lushly-dev/afd/issues/2214)).
+
+  - **`decision-discard`** (`mutation: true`, `confirmPrompt`): moves kept variants of a current choice decision to `discarded`, records the current git revision in `discardedAt`, returns deletable exports (`module`, `exportName`) and `revision`, and refuses discarding the chosen variant (`CHOSEN_VARIANT` pointing to `supersedes`) or unknown variants (`VARIANT_NOT_FOUND`).
+  - **`decision-restore`** (`mutation: true`, `confirmPrompt`): moves discarded variants back to `kept` when their specimen exports still exist in the codebase, clearing their `discardedAt` entry; refuses missing exports with `EXPORT_MISSING` naming the missing export and `discardedAt` revision.
+  - Both commands enforce `confirmations: 'require-human'` form elicitation over MCP on `endpoints/specimen-server` and expose `--decision` / `--variants` flags plus positional arguments on `specimen-cli`.
+  - `decision-discard` and `decision-restore` are appended at indices 48–49 of `createSpecimenCommands`'s `readonly` return tuple (all 48 existing elements and the rest of the signature are unchanged). Note: callers asserting exact tuple length (`ReturnType<typeof createSpecimenCommands>['length']`) or using fixed-arity destructuring without a rest element will see a type error; iterating, spreading, registering, and indexing `0..47` remain compatible, and widening to `readonly ZodCommandDefinition[]` is deferred to the next `@lushly-dev/specimen-afd` major window.
+
+- [#4784](https://github.com/lushly-dev/afd/pull/4784) [`77155b7`](https://github.com/lushly-dev/afd/commit/77155b7933cc2eb2e6864b0fb426c0851880d1fd) Thanks [@Falkicon](https://github.com/Falkicon)! - Accept `keepPackPass` on `specimen-contract` (returning `packPass`) and `reusePass` on `specimen-pack` and `specimen-pack-check` (returning `firstPass`), documenting that a kept pass lives in one bench (an MCP session or the library, never across separate CLI calls) ([#4645](https://github.com/lushly-dev/afd/issues/4645)).
+
+### Patch Changes
+
+- [#4288](https://github.com/lushly-dev/afd/pull/4288) [`766a414`](https://github.com/lushly-dev/afd/commit/766a414805b4bfd891031986198b888e58d3c033) Thanks [@Falkicon](https://github.com/Falkicon)! - `specimen-contract`'s description says that a project with guide files is also held to `component-state@1`, and its output schema takes the contract's `rules` as a list with each finding's `property` and `story` ([#4222](https://github.com/lushly-dev/afd/issues/4222)).
+
+  Breaking for a reader of the output: `rules` is now a list of rule sets, `['fastbot-parity@1']` or `['fastbot-parity@1', 'component-state@1']`, where it was the string `'fastbot-parity@1'`.
+
 ## 2.2.0-preview.8
 
 ### Minor Changes
