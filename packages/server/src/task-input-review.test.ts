@@ -1411,16 +1411,26 @@ describe('MCP Tasks input_required review regressions', () => {
 	});
 
 	// Finding 17: hung HumanRelay.begin is supervised by watchdog with heartbeats, cancel, and run timeout.
-	it('supervises hung HumanRelay.begin with heartbeats, cancellation, and run timeout', async () => {
-		let heartbeats = 0;
+	// The cancel half and the run-deadline half use separate handlers, so a slow cancel can
+	// never lose to the short run deadline.
+	async function listenHungRelay(maxRunMs: number) {
+		const heartbeats = new Map<string, ReturnType<typeof deferred<void>>>();
+		const heartbeatFor = (taskId: string) => {
+			let beat = heartbeats.get(taskId);
+			if (!beat) {
+				beat = deferred();
+				heartbeats.set(taskId, beat);
+			}
+			return beat;
+		};
 		const baseStore = new InMemoryTaskStore();
 		const store: TaskStore = {
 			create: (r, c) => baseStore.create(r, c),
 			get: (id, owner) => baseStore.get(id, owner),
 			update: (id, owner, ch) => baseStore.update(id, owner, ch),
 			expire: (now) => baseStore.expire(now),
-			async heartbeat() {
-				heartbeats += 1;
+			async heartbeat(id) {
+				heartbeatFor(id).resolve();
 			},
 		};
 		const relay: HumanRelay = {
@@ -1444,35 +1454,69 @@ describe('MCP Tasks input_required review regressions', () => {
 			humanRelay: relay,
 			createContext: actorHeaderContext,
 			taskStore: store,
-			taskOptions: { ...fastTaskOptions, maxRunMs: 120, checkIntervalMs: 15, maxRunning: 1 },
+			taskOptions: { ...fastTaskOptions, maxRunMs, checkIntervalMs: 15, maxRunning: 1 },
 		});
 		const { url } = await listenHandler(handler);
+		const call = (id: string) =>
+			rpc(url, 'tools/call', { name: 'hv-hung', arguments: { id } }, urlAndTasks());
+		const startTask = async (id: string) => {
+			const created = await call(id);
+			const taskId = (created.body.result as Record<string, unknown> | undefined)?.taskId;
+			expect(taskId, `call ${id} should create a task`).toEqual(expect.any(String));
+			return String(taskId);
+		};
+		// Resolves on the task's first real heartbeat; fails the test if none comes in 2 s.
+		const waitForHeartbeat = async (taskId: string) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const timeout = new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`no heartbeat for ${taskId} within 2000ms`)),
+					2000
+				);
+			});
+			try {
+				await Promise.race([heartbeatFor(taskId).promise, timeout]);
+			} finally {
+				clearTimeout(timer);
+			}
+		};
+		return { url, call, startTask, waitForHeartbeat };
+	}
 
-		// 1. Cancelled while relay.begin hangs
-		const c1 = await rpc(
-			url,
-			'tools/call',
-			{ name: 'hv-hung', arguments: { id: 'h1' } },
-			urlAndTasks()
-		);
-		const t1 = String((c1.body.result as Record<string, unknown>).taskId);
-		await new Promise((r) => setTimeout(r, 35));
-		expect(heartbeats).toBeGreaterThan(0);
+	it('heartbeats a hung HumanRelay.begin and frees its maxRunning slot when cancelled', async () => {
+		const { url, call, startTask, waitForHeartbeat } = await listenHungRelay(10_000);
+
+		// 1. Heartbeats while relay.begin hangs, and the one slot is taken.
+		const t1 = await startTask('h1');
+		await waitForHeartbeat(t1);
+		const refused = await call('h-over');
+		expect(unwrapTaskResult({ result: refused.body.result })).toMatchObject({
+			success: false,
+			error: { code: ErrorCodes.RATE_LIMITED },
+		});
+
+		// 2. Cancelled while relay.begin hangs.
 		await rpc(url, 'tasks/cancel', { taskId: t1 }, urlAndTasks());
 		const d1 = await waitForTerminal(url, t1, urlAndTasks());
 		expect(d1.status).toBe('cancelled');
 
-		// 2. Process slot freed (maxRunning: 1) and run timeout ends hung relay.begin
-		const c2 = await rpc(
-			url,
-			'tools/call',
-			{ name: 'hv-hung', arguments: { id: 'h2' } },
-			urlAndTasks()
-		);
-		const t2 = String((c2.body.result as Record<string, unknown>).taskId);
+		// 3. The same handler starts the next call: cancellation freed the slot.
+		const t2 = await startTask('h2');
+		await waitForHeartbeat(t2);
+		await rpc(url, 'tasks/cancel', { taskId: t2 }, urlAndTasks());
 		const d2 = await waitForTerminal(url, t2, urlAndTasks());
-		expect(d2.status).toBe('completed');
-		expect(unwrapTaskResult(d2)).toMatchObject({
+		expect(d2.status).toBe('cancelled');
+	});
+
+	it('ends a hung HumanRelay.begin at its run deadline with a retryable TIMEOUT', async () => {
+		// No heartbeat wait here: the run deadline is checked before each heartbeat, so a
+		// starved check may end the task first. The test above proves heartbeats.
+		const { url, startTask } = await listenHungRelay(120);
+
+		const t1 = await startTask('h1');
+		const d1 = await waitForTerminal(url, t1, urlAndTasks());
+		expect(d1.status).toBe('completed');
+		expect(unwrapTaskResult(d1)).toMatchObject({
 			success: false,
 			error: { code: ErrorCodes.TIMEOUT, retryable: true },
 		});
