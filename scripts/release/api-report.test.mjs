@@ -648,6 +648,73 @@ test('exportEntries reads conditions, plain files and types per condition', () =
 	);
 });
 
+test('wildcard exports reject repeated stars in declarations, public keys and exclusions', () => {
+	const root = fixture();
+	const file = 'packages/pkg/package.json';
+	const pkg = JSON.parse(readFileSync(join(root, file), 'utf8'));
+	const icons = { types: './dist/icons/*.d.ts' };
+	write(root, 'packages/pkg/src/icons/arrow.ts', 'export const arrow = true;');
+	for (const [key, value] of [
+		['./icons/a**', null],
+		['./icons/*-*.js', icons],
+		['./icons/**', icons],
+		['./unrelated/**', './files/*'],
+		['./other/*', { types: './dist/icons/**.d.ts' }],
+		['./exact', icons],
+	]) {
+		const exports = { ...pkg.exports, './icons/*': icons, [key]: value };
+		write(root, file, JSON.stringify({ ...pkg, exports }));
+		assert.throws(() => baseReport(root), /unsupported export pattern/, key);
+	}
+});
+
+test('wildcard winners respect exact keys, prefix then suffix and literal captures', () => {
+	const root = fixture();
+	const file = 'packages/pkg/package.json';
+	const pkg = JSON.parse(readFileSync(join(root, file), 'utf8'));
+	const capture = "$&-$$-$1-$`-$'";
+	const exports = {
+		...pkg.exports,
+		'./icons/*': { types: './dist/icons/*.d.ts' },
+		'./icons/*-mini': null,
+		'./icons/a*': { types: './dist/preferred/*.d.ts' },
+		'./icons/arrow-mini': { types: './dist/extra.d.ts' },
+	};
+	write(root, file, JSON.stringify({ ...pkg, exports }));
+	for (const icon of [capture, 'arrow-mini', 'axis-mini', 'box-mini'])
+		write(root, `packages/pkg/src/icons/${icon}.ts`, 'export const WIDE = true;');
+	for (const icon of ['rrow-mini', 'xis-mini'])
+		write(root, `packages/pkg/src/preferred/${icon}.ts`, 'export const NARROW = true;');
+	const { entries } = parseReport(baseReport(root));
+	assert.ok(entries.has(`./icons/${capture} WIDE`));
+	assert.ok(entries.has('./icons/arrow-mini EXTRA'));
+	assert.ok(entries.has('./icons/axis-mini NARROW'));
+	assert.ok(!entries.has('./icons/arrow-mini NARROW'));
+	assert.ok(!entries.has('./icons/axis-mini WIDE'));
+	assert.ok(!entries.has('./icons/box-mini'));
+});
+
+test('conditional wildcard exports retain both import and require declarations', () => {
+	const root = fixture();
+	const manifest = 'packages/pkg/package.json';
+	const pkg = JSON.parse(readFileSync(join(root, manifest), 'utf8'));
+	pkg.exports['./icons/*'] = {
+		import: { types: './dist/esm/*.d.mts' },
+		require: { types: './dist/cjs/*.d.cts' },
+	};
+	write(root, manifest, JSON.stringify(pkg));
+	write(root, 'packages/pkg/src/esm/arrow.mts', "export type Style = 'line' | 'solid';");
+	write(root, 'packages/pkg/src/cjs/arrow.cts', "export type Style = 'thin' | 'bold';");
+	const base = baseReport(root);
+	const { entries } = parseReport(base);
+	assert.match(entries.get('./icons/arrow [import] Style')?.text ?? '', /'line'/);
+	assert.match(entries.get('./icons/arrow [require] Style')?.text ?? '', /'thin'/);
+	const result = change(root, base, () =>
+		write(root, 'packages/pkg/src/cjs/arrow.cts', "export type Style = 'bold';")
+	);
+	assert.match(result.problems.join('\n'), /changed export \.\/icons\/arrow \[require\] Style/);
+});
+
 test('memberKey names members by what a consumer refers to', () => {
 	assert.equal(memberKey('readonly name?: string;'), 'name');
 	assert.equal(memberKey('get size(): number;'), 'get size');
@@ -800,9 +867,180 @@ test('a build that writes declarations to a declarationDir is read, and a remova
 	assert.match(problems[0], /removed export gone\b/);
 });
 
-test('the published preview packages at 1.0 or above carry reports; their native hosts do not', () => {
+const violetName = '@lushly-dev/violet-elements';
+
+function violetFixture(inner) {
+	const root = fixture({ index: "export * from './inner.js';", inner });
+	const manifest = 'packages/pkg/package.json';
+	const entries = {
+		'.': { types: './dist/index.d.ts' },
+		'./color-swatch': { types: './dist/inner.d.ts' },
+		'./extra': { types: './dist/extra.d.ts' },
+		'./icons/*': { types: './dist/icons/*.d.ts' },
+		'./icons/internal': null,
+	};
+	write(
+		root,
+		manifest,
+		JSON.stringify({ name: violetName, version: '0.2.0-preview.8', exports: entries })
+	);
+	write(
+		root,
+		'packages/pkg/src/extra.ts',
+		"export type { VioletColorSwatchSize as Size } from './inner.js';"
+	);
+	write(root, 'packages/pkg/src/icons/folder/one.ts', "export type Style = 'solid' | 'line';");
+	write(root, 'packages/pkg/src/icons/two.ts', 'export const OTHER = 1;');
+	write(root, 'packages/pkg/src/icons/internal.ts', 'export const PRIVATE = 1;');
+	const preview = {
+		...inventory,
+		units: [
+			{
+				...inventory.units[0],
+				id: 'violet-elements',
+				distributions: [{ name: violetName, registry: 'npm', manifest }],
+			},
+		],
+	};
+	write(root, 'scripts/release/inventory.json', JSON.stringify(preview));
+	const git = (...args) =>
+		execFileSync('git', ['-c', 'user.name=fx', '-c', 'user.email=fx@example.invalid', ...args], {
+			cwd: root,
+		});
+	git('init', '-q', '-b', 'topic');
+	git('add', '-A');
+	git('commit', '-qm', 'source before coverage');
+	const check = (write = false, environment = { AFD_BASE: 'HEAD' }) =>
+		checkApiReports({
+			root,
+			inventory: preview,
+			units: ['violet-elements'],
+			environment,
+			write,
+		}).problems;
+	return { root, git, check, report: reportPath(violetName), manifest, entries };
+}
+
+test('Violet resolves more specific subpath exclusions before expanding icon exports', () => {
+	const { root, check, manifest, entries } = violetFixture(
+		'export type VioletColorSwatchSize = "md";'
+	);
+	const pkg = JSON.parse(readFileSync(join(root, manifest), 'utf8'));
+	write(
+		root,
+		manifest,
+		JSON.stringify({ ...pkg, exports: { ...entries, './icons/folder/*': null } })
+	);
+	check(true);
+	assert.match(check().join('\n'), /removed entry point \.\/icons\/folder\/one/);
+});
+
+test('Violet compares regenerated source across a standalone report format upgrade', () => {
+	const { root, check, git, report } = violetFixture('export type VioletColorSwatchSize = "md";');
+	check(true);
+	const text = readFileSync(join(root, report), 'utf8');
+	write(root, report, text.replace('api-report-format: 2', 'api-report-format: 1'));
+	git('add', report);
+	git('commit', '-qm', 'previous format');
+	check(true);
+	assert.deepEqual(check(), []);
+	write(root, 'packages/pkg/src/inner.ts', 'export type VioletColorSwatchSize = "lg";');
+	check(true);
+	const problems = check().join('\n');
+	assert.match(problems, /format changed/);
+	assert.match(problems, /changed export VioletColorSwatchSize/);
+});
+
+test('Violet preview compares actual exports at each entry point, even on the first report', () => {
+	const legacy = "'compact' | 'natural' | 'comfortable'";
+	const current = "'sm' | 'md' | 'lg'";
+	const source = (members) => `export type VioletColorSwatchSize = ${members};\n`;
+	const { root, git, check, report } = violetFixture(source(legacy));
+	assert.match(check().join('\n'), /violet-elements.api.md is missing/);
+	check(true);
+	assert.deepEqual(check(), []);
+	assert.match(check(false, {}).join('\n'), /neither origin\/main nor main has a merge base/);
+	const baseline = readFileSync(join(root, report), 'utf8');
+	assert.match(baseline, /## `\.\/icons\/folder\/one`/);
+	assert.match(baseline, /## `\.\/icons\/two`/);
+	assert.doesNotMatch(baseline, /PRIVATE/);
+	write(root, 'packages/pkg/src/inner.ts', source(current));
+	write(root, '.changeset/size.md', `---\n"${violetName}": minor\n---\n\nDensity.\n`);
+	assert.match(check().join('\n'), /stale or edited/);
+	check(true);
+	const problem = check().join('\n');
+	assert.match(problem, /needs a `major`[\s\S]*changed export VioletColorSwatchSize/);
+	assert.match(problem, /changed export \.\/color-swatch VioletColorSwatchSize/);
+	assert.match(problem, /changed export \.\/extra Size/);
+	assert.match(problem, /removed "compact", "natural", "comfortable"/);
+	assert.doesNotMatch(problem, /OTHER/);
+	// Start the next comparison with the three current names (#5311).
+	git('add', 'packages', report);
+	git('commit', '-qm', 'current swatches');
+	write(root, 'packages/pkg/src/inner.ts', source(`${current} | ${legacy}`));
+	check(true);
+	assert.deepEqual(check(), [], 'restoring legacy values beside the new ones is compatible');
+	write(root, 'packages/pkg/src/icons/folder/one.ts', "export type Style = 'solid' | 'outline';");
+	check(true);
+	assert.match(check().join('\n'), /changed export \.\/icons\/folder\/one Style/);
+	write(root, report, baseline);
+	git('add', report);
+	git('commit', '-qm', 'stale evidence');
+	check(true);
+	assert.match(check().join('\n'), /stale.*merge base/);
+	git('rm', '--cached', '-q', report);
+	git('commit', '-qm', 'drop existing report');
+	assert.match(check().join('\n'), /missing at the merge base/);
+});
+
+test('Violet compares values of private aliases reached through public properties', () => {
+	const report = (members) =>
+		parseReport(
+			`## \`(not exported)\`\n\n\`\`\`ts\ndeclare type VioletControlDensity = ${members};\n\`\`\`\n`
+		);
+	const old = report("'compact' | 'natural'");
+	const reordered = report("'natural' | 'compact'");
+	assert.equal(
+		requiredBumps(compareReports(old, reordered), { packageName: violetName }).level,
+		null
+	);
+	const more = report("'natural' | 'compact' | 'spacious'");
+	assert.equal(
+		requiredBumps(compareReports(old, more), { packageName: violetName }).level,
+		'minor'
+	);
+	assert.equal(
+		requiredBumps(compareReports(more, old), { packageName: violetName }).level,
+		'major'
+	);
+});
+
+test('Violet literal aliases compare sets without relaxing unrelated signatures', () => {
+	const levels = (from, to, name = violetName) => {
+		const report = (type) =>
+			parseReport(`## \`./other\`\n\n\`\`\`ts\nexport type Size = ${type};\n\`\`\`\n`);
+		return requiredBumps(compareReports(report(from), report(to)), { packageName: name }).level;
+	};
+	const before = "'a|b' | 'c'";
+	assert.equal(levels(before, before), null);
+	assert.equal(levels(before, "'c' | 'a|b'"), null);
+	assert.equal(levels(before, "'c' | 'a|b' | 'd'"), 'minor');
+	assert.equal(levels(before, "'a' | 'b' | 'c'"), 'major');
+	assert.equal(levels(before, "'a|b'"), 'major');
+	assert.equal(levels(before, 'string'), 'major');
+	assert.equal(levels("'x()' | 'y'", "'x(a?: string)' | 'y'"), 'major');
+	assert.equal(levels(before, `${before} | 'd'`, '@fx/pkg'), 'major');
+});
+
+test('reported preview packages include Violet below 1.0 but exclude native hosts', () => {
 	const root = fileURLToPath(new URL('../..', import.meta.url));
-	for (const unit of ['fast-element', 'specimen', 'specimen-afd', 'specimen-cli'])
+	for (const unit of [
+		'fast-element',
+		'specimen',
+		'specimen-afd',
+		'specimen-cli',
+		'violet-elements',
+	])
 		assert.ok(API_REPORT_UNITS.includes(unit), `${unit} is reported`);
 	const names = reportTargets(root, loadInventory(root)).map((t) => t.name);
 	for (const name of [
@@ -810,6 +1048,7 @@ test('the published preview packages at 1.0 or above carry reports; their native
 		'@lushly-dev/specimen',
 		'@lushly-dev/specimen-afd',
 		'@lushly-dev/specimen-cli',
+		violetName,
 	])
 		assert.ok(names.includes(name), `${name} has a report`);
 	assert.deepEqual(
