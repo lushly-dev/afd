@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { readTrigger } from './affected/suites.mjs';
@@ -721,6 +731,151 @@ describe('what the contract cannot read, or reads two ways', () => {
 		assert.equal(step(gate), step(workflows['ci-ok.yml']));
 		for (const event of ['pull_request', 'merge_group'])
 			assert.ok(readWorkflow(gate).triggers.has(event), `author-gate.yml runs on ${event}`);
+	});
+
+	// #5398: a sparse checkout without a filter is fetched `blob:none`, and `git checkout` then
+	// reaches GitHub again for .gitattributes and the two files, a connection the action never
+	// retries. The gate's own checkout is replayed against a synthetic base whose remote is gone
+	// once the fetch is done, as the pinned action runs it, and so is the step that must stop a
+	// checkout of any other commit before the rule runs.
+	it('reads nothing from GitHub after the fetch, and runs the rule only from the base (#5398)', () => {
+		const gate = readWorkflows(root)['author-gate.yml'];
+		const [checkout] = gate.split('uses: actions/checkout@').slice(1);
+		const filter = /^ {10}filter: (\S+)$/m.exec(checkout)?.[1];
+		assert.equal(filter, 'blob:limit=1m', "the base checkout's filter");
+		const sparse = /sparse-checkout: \|\n((?: {12}.*\n)+)/
+			.exec(checkout)[1]
+			.split('\n')
+			.map((line) => line.trim())
+			.filter(Boolean);
+		// Checking out reads the root .gitattributes and the two files: a blob over the limit would
+		// leave the fetch and be read lazily again.
+		for (const path of ['.gitattributes', ...sparse])
+			assert.ok(
+				statSync(join(root, path)).size < 1024 * 1024,
+				`${path} is under the filter's limit`
+			);
+		const base = '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}';
+		const title = "      - name: Check the rule's checkout is the base commit";
+		const at = gate.indexOf(title);
+		assert.ok(at >= 0, 'the base commit step is present');
+		assert.ok(
+			at < gate.indexOf("      - name: Check the pull request's author"),
+			'the base commit is checked before the rule runs'
+		);
+		const block = gate.slice(at, gate.indexOf('\n\n', at));
+		assert.ok(block.includes(`BASE_SHA: ${base}`), 'it compares with the base the checkout took');
+		const script = /^ {8}run: \|\n((?: {10}.*\n?)+)/m
+			.exec(block)[1]
+			.split('\n')
+			.map((line) => line.slice(10))
+			.join('\n');
+
+		const dir = mkdtempSync(join(tmpdir(), 'author-gate-'));
+		// Git reads neither the machine's nor the user's configuration, and runs no hook.
+		const hooks = join(dir, 'hooks');
+		mkdirSync(hooks);
+		writeFileSync(join(dir, 'gitconfig'), '');
+		const env = {
+			...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+			GIT_CONFIG_NOSYSTEM: '1',
+			GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+		};
+		const isolated = ['-c', `core.hooksPath=${hooks}`, '-c', 'core.autocrlf=false'];
+		const run = (file, args, options = {}) =>
+			spawnSync(file, args, { encoding: 'utf8', ...options, env: { ...env, ...options.env } });
+		const git = (cwd, ...args) => {
+			const result = run('git', [...isolated, ...args], { cwd });
+			assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+			return result.stdout.trim();
+		};
+		try {
+			// The base: the rule, its list and .gitattributes, a file over the limit and another
+			// outside the sparse paths, then a later commit the checkout must not stand for.
+			const source = join(dir, 'source');
+			mkdirSync(join(source, 'scripts', 'policy'), { recursive: true });
+			const files = {
+				'.gitattributes': '* text=auto eol=lf\n',
+				'scripts/check-pr-author.mjs': 'export const rule = 1;\n',
+				'scripts/policy/trusted-authors.json': '{ "pullRequests": [] }\n',
+				'README.md': 'outside the sparse paths\n',
+			};
+			for (const [path, text] of Object.entries(files)) writeFileSync(join(source, path), text);
+			writeFileSync(join(source, 'large.bin'), Buffer.alloc(1536 * 1024, 7));
+			git(source, 'init', '-q');
+			git(source, 'config', 'uploadpack.allowFilter', 'true');
+			git(source, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+			git(source, 'add', '-A');
+			const commit = (message) => {
+				git(source, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', message);
+				return git(source, 'rev-parse', 'HEAD');
+			};
+			const baseSha = commit('base');
+			writeFileSync(join(source, 'scripts/check-pr-author.mjs'), 'export const rule = 2;\n');
+			git(source, 'add', '-A');
+			const laterSha = commit('later');
+
+			// actions/checkout v7.0.1's commands for a sparse, non-cone checkout of a commit given by
+			// its SHA, fetched at depth 1 with no ref of its own; the remote then points nowhere, so
+			// any read after the fetch fails.
+			const replay = (name, sha, fetchFilter) => {
+				const work = join(dir, name);
+				mkdirSync(work);
+				git(work, 'init', '-q');
+				git(work, 'remote', 'add', 'origin', pathToFileURL(source).href);
+				git(
+					work,
+					'-c',
+					'protocol.version=2',
+					'fetch',
+					'--no-tags',
+					'--prune',
+					'--no-recurse-submodules',
+					`--filter=${fetchFilter}`,
+					'--depth=1',
+					'origin',
+					sha
+				);
+				git(work, 'config', 'core.sparseCheckout', 'true');
+				writeFileSync(join(work, '.git', 'info', 'sparse-checkout'), `${sparse.join('\n')}\n`);
+				git(work, 'remote', 'set-url', 'origin', pathToFileURL(join(dir, 'gone')).href);
+				const args = [...isolated, 'checkout', '--progress', '--force', sha];
+				const result = run('git', args, { cwd: work });
+				return { work, result };
+			};
+
+			// The filter the action takes without one reads again after the fetch, and fails here.
+			const lazy = replay('lazy', baseSha, 'blob:none');
+			assert.notEqual(lazy.result.status, 0, 'blob:none reads after the fetch');
+			assert.match(lazy.result.stderr, /promisor remote/);
+
+			const { work, result } = replay('verdict', baseSha, filter);
+			assert.equal(result.status, 0, result.stderr);
+			for (const path of sparse)
+				assert.equal(readFileSync(join(work, path), 'utf8'), files[path], path);
+			assert.ok(!existsSync(join(work, 'README.md')), 'the checkout stays sparse');
+
+			// The step, as the runner's bash runs it, in a job folder whose .verdict is the
+			// checkout above. On Windows, Git for Windows' bash runs it.
+			const job = join(dir, 'job');
+			mkdirSync(job);
+			renameSync(work, join(job, '.verdict'));
+			const bash =
+				process.platform === 'win32'
+					? resolve(git(dir, '--exec-path'), '..', '..', '..', 'bin', 'bash.exe')
+					: 'bash';
+			const step = (sha) => run(bash, ['-e', '-c', script], { cwd: job, env: { BASE_SHA: sha } });
+			const pass = step(baseSha);
+			assert.equal(pass.status, 0, pass.stdout + pass.stderr);
+			// A checkout of any other commit than the event's base stops the job before the rule.
+			const wrong = step(laterSha);
+			assert.equal(wrong.status, 1, 'a checkout of another commit stops the job');
+			assert.match(wrong.stdout, /::error::\.verdict is at [0-9a-f]+, not the event's base/);
+			const empty = step('');
+			assert.equal(empty.status, 1, 'no base stops the job');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("checks out every workflow file for the verdict's list, whatever its extension", () => {
