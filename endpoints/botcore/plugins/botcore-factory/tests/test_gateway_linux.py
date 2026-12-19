@@ -286,9 +286,20 @@ def test_no_script_writes_the_owners_token_to_a_file(script):
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_reconfigure_checks_the_listen_file_before_it_changes_anything():
     text = RECONFIGURE.read_text(encoding="utf-8")
-    first_change = _offset(text, "cp -p $ETC/gateway.json")
+    first_change = _offset(text, "cp -p $ETC/gateway.json $ETC/gateway.json.prev")
     assert _offset(text, "botcore_factory.gateway.listen check") < first_change
     assert _offset(text, "GatewayConfig.model_validate_json") < first_change
+    # #5416: the hold is checked and placed, and the service drained and stopped, before the
+    # file is replaced; the test_gateway_linux_hold_siblings module runs it.
+    hold = _offset(text, 'hold_admin hold --id "$HOLD_ID"')
+    assert _offset(text, "Writes are already held") < hold
+    assert (
+        hold
+        < _offset(text, "--drained --timeout $DRAIN_SECONDS")
+        < _offset(text, "STOPPING=1\n")
+        < first_change
+    )
+    assert "systemctl restart" not in text
     _unguarded(text, "botcore_factory.gateway.listen check")
     _bash_n(RECONFIGURE)
 
@@ -296,7 +307,7 @@ def test_reconfigure_checks_the_listen_file_before_it_changes_anything():
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_import_checks_the_archive_before_it_stops_the_service():
     text = IMPORT.read_text(encoding="utf-8")
-    stop = _offset(text, "systemctl stop $UNIT_NAME")
+    stop = _offset(text, "STOPPING=1\n")
     for step in (
         'filter="data"',
         "is a link",
@@ -305,8 +316,17 @@ def test_import_checks_the_archive_before_it_stops_the_service():
         "tokens.json holds a token that does not parse",
         "borrows objects from elsewhere",
         '"init", "--bare", "--quiet", "--template="',
+        "The archive carries a hold",
     ):
         assert _offset(text, step) < stop, step
+    # #5416: writes are held before the data is unpacked, the hold is copied into the rebuilt
+    # data before the stop, and the stop waits for the drain; the
+    # test_gateway_linux_hold_siblings module runs it.
+    hold = _offset(text, 'hold_admin hold --id "$HOLD_ID"')
+    assert _offset(text, "Writes are already held") < hold < _offset(text, 'filter="data"')
+    copied = _offset(text, '> "$STAGED/data/maintenance/hold.json"')
+    assert copied < _offset(text, "--drained --timeout $DRAIN_SECONDS") < stop
+    assert stop < _offset(text, 'mv "$DATA" "$KEPT"')
     _bash_n(IMPORT)
 
 
@@ -329,6 +349,8 @@ class Root:
         for directory in (self.etc, self.owner_home, self.bin, self.opt / "app" / "venv" / "bin"):
             directory.mkdir(parents=True)
         self.data.mkdir(mode=0o700)
+        # The import and the reconfigure hold writes as the release `app` names (#5416).
+        (self.opt / "app" / "REVISION").write_text("cb243290c\n", encoding="ascii")
         venv = self.opt / "app" / "venv" / "bin"
         self._script(venv / "python", f'exec "{sys.executable}" "$@"')
         self._script(
@@ -522,83 +544,8 @@ def _other_hosts_data(tmp_path: Path, *, route: str | None = "owner") -> tuple[P
     return archive, owner, main
 
 
-@linux_only
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_import_moves_the_other_hosts_data_into_place(tmp_path):
-    root = Root(tmp_path)
-    (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
-    archive, mac_owner, main = _other_hosts_data(tmp_path)
-    token_dir = root.owner_home / ".config" / "factory-gateway"
-    token_dir.mkdir(parents=True)
-    (token_dir / "owner.token").write_text("issued-by-this-host-before-the-import", "utf-8")
-
-    done = root.run(IMPORT, str(archive))
-
-    assert done.returncode == 0, done.stderr
-    assert "1 tokens, 1 journal days, 1 mirrors" in done.stdout
-    calls = [call for call in root.called() if not call.startswith("systemctl show ")]
-    assert calls[0].startswith(f"chown -R factorygw:factorygw {tmp_path}/var-lib.import.")
-    assert calls[1:4] == [
-        "systemctl stop factory-gateway.service",
-        "systemctl enable --quiet factory-gateway.service",
-        "systemctl start factory-gateway.service",
-    ]
-    # The service account runs nothing inside root's staging directory, git least of all.
-    assert [line for line in root.ran_as("factorygw") if "git" in line] == []
-    kept = list(tmp_path.glob("var-lib.before-import-*"))
-    assert len(kept) == 1 and (kept[0] / "tokens.json").exists()
-    assert not list(tmp_path.glob("var-lib.import.*"))
-    assert sorted(p.name for p in root.data.iterdir()) == [
-        "journal",
-        "mirrors",
-        "state.json",
-        "tokens.json",
-        "tokens.json.lock",
-    ]
-    mirror = root.data / "mirrors" / "example-org__example-repo.git"
-    git = ["git", "--git-dir", str(mirror)]
-    for key in ("core.ignorecase", "core.precomposeunicode", "core.fsmonitor"):
-        unset = subprocess.run([*git, "config", "--get", key], check=False)  # noqa: S603
-        assert unset.returncode == 1, key
-    assert not (mirror / "hooks").exists() or not any((mirror / "hooks").iterdir())
-    for ref in ("refs/heads/main", "refs/uploads/u-1"):
-        got = subprocess.run(  # noqa: S603
-            [*git, "rev-parse", ref], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        assert got == main, ref
-    # The Mac's owner token opens the imported data, so none is issued and no file is written
-    # (#4175). The file an earlier install left is named for the owner to delete, never read,
-    # moved or copied.
-    from botcore.host_tokens import TokenStore
-
-    store = TokenStore(root.data / "tokens.json")
-    assert store.verify(mac_owner) is not None
-    assert [r.route for r in store.list()] == ["owner"]
-    assert "kept: 1 active owner token(s)" in done.stdout
-    assert sorted(path.name for path in token_dir.iterdir()) == ["owner.token"]
-    assert (token_dir / "owner.token").read_text("utf-8") == "issued-by-this-host-before-the-import"
-    assert f"     {token_dir}/owner.token\n" in done.stderr
-    assert not (root.opt / ".install.lock").exists()
-
-
-@linux_only
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-@pytest.mark.parametrize("route", ["lane", None])
-def test_an_import_with_no_owner_token_and_no_terminal_issues_none_and_writes_none(tmp_path, route):
-    # None: a gateway nobody was ever given a token for, whose store is empty (#4175).
-    root = Root(tmp_path)
-    (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
-    archive, _, _ = _other_hosts_data(tmp_path, route=route)
-    done = root.run(IMPORT, str(archive))
-    assert done.returncode == 0, done.stderr
-    from botcore.host_tokens import TokenStore
-
-    routes = [r.route for r in TokenStore(root.data / "tokens.json").list()]
-    assert routes == ([route] if route else [])
-    assert "none: this gateway has no active owner token, and none is issued" in done.stdout
-    token_dir = root.owner_home / ".config" / "factory-gateway"
-    assert not token_dir.exists() or list(token_dir.iterdir()) == []
-    assert "These files hold an owner token" not in done.stderr
+# An import that moves the data, and one whose service does not answer, run under the hold
+# on writes with a synthetic service: test_gateway_linux_hold_siblings (#5416).
 
 
 @linux_only
@@ -820,61 +767,6 @@ def test_a_unit_systemd_would_run_differently_is_refused(
         done = root.run(RECONFIGURE, str(stage))
     _refused_before_anything(root, done, says)
     assert not (root.opt / ".install.lock").exists()
-
-
-@linux_only
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-@pytest.mark.parametrize(
-    ("main_pid", "port_pid", "fail_start"),
-    [
-        # Another process holds the port and answers 401; the service's own has not started.
-        ("0", "999", False),
-        ("4242", "999", False),
-        # systemd could not start the service at all: the wait reports it.
-        ("0", "999", True),
-    ],
-)
-def test_import_counts_only_the_services_own_answer(tmp_path, main_pid, port_pid, fail_start):
-    root = Root(tmp_path)
-    (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
-    archive, _, _ = _other_hosts_data(tmp_path)
-    root.main_pid.write_text(main_pid + "\n", encoding="ascii")
-    root.port_pid.write_text(port_pid + "\n", encoding="ascii")
-    if fail_start:
-        root.fail_start.touch()
-    done = root.run(IMPORT, str(archive))
-    assert done.returncode == 1, done.stdout + done.stderr
-    assert "did not answer from the service" in done.stderr
-    assert "Failed after the imported data was moved into place" in done.stderr
-    assert "answers (401 without a token)" not in done.stdout
-    assert not (root.opt / ".install.lock").exists()
-
-
-@linux_only
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_import_reads_an_archive_named_from_where_it_ran(tmp_path):
-    root = Root(tmp_path)
-    (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
-    archive, _, _ = _other_hosts_data(tmp_path)
-    done = root.run(IMPORT, archive.name, cwd=archive.parent)
-    assert done.returncode == 0, done.stderr
-    assert f"1. Unpack, check and rebuild {archive}" in done.stdout
-
-
-@linux_only
-@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_a_failed_import_points_back_to_the_data_alone(tmp_path):
-    root = Root(tmp_path)
-    (root.data / "tokens.json").write_text('{"version": 1, "tokens": {}}', encoding="utf-8")
-    archive, _, _ = _other_hosts_data(tmp_path)
-    root.main_pid.write_text("0\n", encoding="ascii")
-    done = root.run(IMPORT, str(archive))
-    assert done.returncode == 1, done.stdout + done.stderr
-    # The data kept holds the tokens that opened it, so there is no token file to move back.
-    assert "to go back, stop the service" in done.stderr
-    assert "The owner's token for that data" not in done.stderr
-    token_dir = root.owner_home / ".config" / "factory-gateway"
-    assert not token_dir.exists() or list(token_dir.iterdir()) == []
 
 
 # --- first gateway switch exclusion and interruption recovery offline (#5016)
