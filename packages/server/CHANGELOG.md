@@ -1,5 +1,16 @@
 # @lushly-dev/afd-server
 
+## 3.4.0
+
+### Minor Changes
+
+- [#5397](https://github.com/lushly-dev/afd/pull/5397) [`089c9e3`](https://github.com/lushly-dev/afd/commit/089c9e35d6a3f5f388b5d0b126b2127713c80f9d) Thanks [@Falkicon](https://github.com/Falkicon)! - The new `createMcpServerFor` and `createMcpHandlerFor` take Zod Mini commands, alone or beside classic ones, with no cast ([#3104](https://github.com/lushly-dev/afd/issues/3104)). They are `createMcpServer` and `createMcpHandler` with the commands' type inferred: `getCommands()` returns them as that type, and `groupByFn` takes that type or `ZodCommandDefinition`, for the context and bootstrap tools the server adds. The new types `McpServerFor`, `McpServerOptionsFor` and `McpHandlerOptionsFor` name such a server and its options. Beside Mini commands a `taskStore` must accept them, as a `TaskStoreFor<AnyZodCommandDefinition>` (its call is a `TaskCallFor`) or the new `InMemoryAnyTaskStore`; a store that reads classic schemas does not compile there. `createMcpServer`, `createMcpHandler` and the existing types are unchanged and stay classic.
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @lushly-dev/afd-core@3.4.0
+
 ## 3.3.0
 
 ### Minor Changes
