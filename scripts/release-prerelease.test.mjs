@@ -215,6 +215,31 @@ test('a prerelease refuses Changesets prerelease state it did not create', (t) =
 	assert.deepEqual(versions(f), before);
 });
 
+// versionSelected itself reads the version hold, so no caller can version past it (#5308).
+test('versionSelected refuses a major with no open window before it writes a file', (t) => {
+	const f = fixture(t);
+	write(f.root, '.changeset/preview.md', '---\n"@fixture/p": major\n---\n\nP\n');
+	commit(f.root);
+	const before = versions(f);
+	assert.throws(() => version(f, 'npm-prerelease'), /Release held by the major windows/);
+	assert.deepEqual(versions(f), before);
+	assert.equal(existsSync(join(f.root, '.changeset/preview.md')), true);
+});
+
+// The peer-range rule is read once the major windows let a major through, so these open one.
+function openWindows(root, ids) {
+	write(root, 'scripts/release/major-windows.json', {
+		schemaVersion: 1,
+		minimumGapDays: 56,
+		units: Object.fromEntries(
+			ids.map((id, epic) => [
+				id,
+				{ epic: epic + 1, open: { major: 3, epic: epic + 1, waiver: 'fixture' } },
+			])
+		),
+	});
+}
+
 // Changesets 3 bumps a dependent that leaves its peer range by patch and narrows the range.
 test('a release that narrows a peer range without a major of the dependent is refused', (t) => {
 	const f = fixture(t);
@@ -223,6 +248,7 @@ test('a release that narrows a peer range without a major of the dependent is re
 		'.changeset/preview.md',
 		'---\n"@fixture/p": major\n"@fixture/d": patch\n---\n\nP\n'
 	);
+	openWindows(f.root, ['p']);
 	commit(f.root);
 	const before = versions(f);
 	assert.throws(
@@ -240,6 +266,7 @@ test('a release that narrows a peer range ships with a major of the dependent', 
 		'.changeset/preview.md',
 		'---\n"@fixture/p": major\n"@fixture/d": major\n---\n\nP\n'
 	);
+	openWindows(f.root, ['p', 'd']);
 	commit(f.root);
 	version(f, 'npm-prerelease');
 	assert.equal(versions(f).p, '3.0.0-preview.0');
