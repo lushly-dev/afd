@@ -13,3 +13,5 @@ Chromium captures of the real Violet Elements rendered with synthetic data. Each
 Tab focuses the source link. The schedule shows a narrow label across the April grid line and a selected build interval. The disabled controls use a diagonal pattern, with a double inset edge in forced colors. The three rows show compact, natural and comfortable targets (24, 32 and 44 CSS pixels), followed by a dropzone, tab and carousel. The custom theme sets a lavender page, plum accent text, 2 px control corners and 18 px floating corners.
 
 Additional disabled calendar, grid editor, tab, radio and keyboard-focused menu item captures are named before- and after- with the disabled suffix. The forced-colors comparison shows the double Highlight edge during focus and a double GrayText edge on inactive calendar buttons.
+
+The [pointer focus comparison before the final review fix](before-pointer-fix.png) and [after the fix](after-pointer-fix.png) isolates the last change on a focused disabled menu item in forced colors.
