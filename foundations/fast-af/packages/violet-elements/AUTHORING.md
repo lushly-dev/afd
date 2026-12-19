@@ -89,7 +89,9 @@ cost. The code that embodies each is named so a change can be checked against it
   mounted grid with real pointer input by the Vitest browser specs
   (`pnpm -F @lushly-dev/violet-elements test:browser`): `violet-data-grid.spec.ts` ("opens an
   ordinary editable cell with a real double click"), `violet-data-grid-rich-editors.spec.ts` (the
-  "hands focus straight to the editor" tests) and `violet-data-grid-fill-pointer.spec.ts`.
+  "hands focus straight to the editor" tests), `violet-data-grid-fill-pointer.spec.ts` and
+  `violet-data-grid-held-press.spec.ts` (a double click whose second press is held across a redraw,
+  which an instant double click usually misses because it releases before the next frame).
   `violet-data-grid-pointer.spec.ts` tests only the pointer-session helpers, without a grid.
 - **Keep the default story neutral.** A component's first story is the human demo: it does not
   change itself on load. Regression-heavy scenarios get stories of their own.
