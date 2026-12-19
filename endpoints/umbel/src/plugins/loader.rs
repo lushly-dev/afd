@@ -371,6 +371,17 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
             &shipped,
         ) {
             Ok(prepared) => {
+                // An invalid example would fail registration below, past the point where an
+                // optional instance can still fail alone, so check them while it can.
+                let invalid = prepared.commands.iter().find_map(|(definition, schema)| {
+                    CommandRegistry::check_examples(definition, Some(schema)).err()
+                });
+                if let Some(problem) = invalid {
+                    let error = PluginError::load_failed(&instance.id, problem.to_string());
+                    let manifest = prepared.manifest.clone();
+                    slots.push(fail(instance, required, Some(manifest), error)?);
+                    continue;
+                }
                 let owner = format!("plugin instance `{}`", instance.id);
                 for (definition, _) in &prepared.commands {
                     taken.insert(definition.name.clone(), owner.clone());

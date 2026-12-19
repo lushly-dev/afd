@@ -188,14 +188,24 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
         }
     });
     let mut outcome = fitted;
-    if kept < total && kept > 0 {
+    if kept < total {
         // The page again with the limit that fits, for the cursor after its last item.
-        (items, next) = fill(cx, call, start, kept as u64).map_err(host)?;
-        outcome = budget::limited(
-            build(&items, next.as_deref(), None),
-            total - items.len(),
-            "items",
-        );
+        // Step down until the page fits or one item remains. When `kept == 0`, fetch one item
+        // with its real cursor instead of returning an empty page with a placeholder `""` cursor;
+        // if one item still exceeds the budget, AFD's backstop refuses it.
+        let mut target = kept.max(1);
+        loop {
+            (items, next) = fill(cx, call, start.clone(), target as u64).map_err(host)?;
+            outcome = budget::limited(
+                build(&items, next.as_deref(), manifest.as_ref()),
+                total - items.len(),
+                "items",
+            );
+            if budget::fits(&outcome, cx.call().output_budget) || target <= 1 {
+                break;
+            }
+            target -= 1;
+        }
     }
     cx.log(
         Level::Info,

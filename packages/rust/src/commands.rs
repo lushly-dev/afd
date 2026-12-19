@@ -30,6 +30,7 @@ use crate::time::Instant;
 
 mod chain;
 mod context;
+mod hooks;
 
 use chain::{middleware_chain, run_handler};
 #[cfg(feature = "server")]
@@ -38,6 +39,8 @@ pub(crate) use context::CallState;
 pub use context::CommandContext;
 #[cfg(feature = "server")]
 pub(crate) use context::InstanceGuard;
+use hooks::RegistryHooks;
+pub use hooks::{DispatchError, DispatchErrorStage};
 // The MCP server sets these on a request's context.
 #[cfg(feature = "server")]
 pub(crate) use context::ScopeCheck;

@@ -19,6 +19,7 @@ use afd::{
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use support::comparable;
 use support::hosted::{Client, PUBLIC_URL, Reply, Served};
 use umbel::{Host, HostBuilder};
 use umbel_sdk::{Cx, Outcome, Plugin};
@@ -728,16 +729,6 @@ fn inline(reply: &Reply) -> Value {
     let result = reply.json()["result"].clone();
     assert_eq!(result["resultType"], json!("complete"), "{}", reply.text);
     result["structuredContent"].clone()
-}
-
-/// A `CommandResult` without what differs between two runs of one command (its trace id and
-/// timing).
-fn comparable(mut result: Value) -> Value {
-    if let Some(metadata) = result["metadata"].as_object_mut() {
-        metadata.remove("traceId");
-        metadata.remove("executionTimeMs");
-    }
-    result
 }
 
 // ─── Owners, across processes ────────────────────────────────────────────────────────────────

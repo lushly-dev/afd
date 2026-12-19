@@ -533,6 +533,16 @@ pub fn default_tools(_host: &Host) -> Vec<String> {
     .into()
 }
 
+/// A `CommandResult` without what differs between two runs of one command: the trace id and the
+/// timing the registry stamps on each call, as TypeScript's server does.
+pub fn comparable(mut result: Value) -> Value {
+    if let Some(metadata) = result["metadata"].as_object_mut() {
+        metadata.remove("traceId");
+        metadata.remove("executionTimeMs");
+    }
+    result
+}
+
 /// A workspace's configuration as the host reads it, or, when its `umbel.toml` is of a retired
 /// version (1 to 9), as `workspace-migrate` reads it: that version's own reading before the
 /// collapse (the phase 7 specification, section 1.4; D259). The tests of what each retired

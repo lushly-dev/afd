@@ -117,8 +117,8 @@ and the contexts setup, as [the registry](../registry.md#running-the-core-alone)
 `expect` pins `success`, `code`, `retryable` and `message` (when specified), `data`, the exact
 `hooks` sequence (`mw1:before`, `mw2:before`, `handler`, `mw2:after`, `mw1:after`), the `stamped`
 metadata fields (`executionTimeMs`, `commandVersion`, `traceId`, `actorKind`), and whether
-`onCommand` (with raw input) and `onError` fired. Documented per-language gaps are listed in
-top-level `gaps` (`rust.stamping` / `rust.hooks` [#546](https://github.com/lushly-dev/afd/issues/546)).
+`onCommand` (with raw input) and `onError` fired. All four languages now pass every case (`gaps`
+is empty; Rust's `stamping` and `hooks` gaps closed in [#546](https://github.com/lushly-dev/afd/issues/546)).
 
 The top-level `traceId` section pins [`spec/dispatch.md`](../dispatch.md#trace-ids) rules T1 to T3:
 generated trace ids match `format` (32 lowercase hex digits, non-zero), caller-supplied trace ids

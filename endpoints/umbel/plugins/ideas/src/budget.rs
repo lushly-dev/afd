@@ -34,9 +34,17 @@ fn whole_numbers(value: &mut Value) {
     }
 }
 
-/// Whether `outcome` fits in `budget` (always when there is none).
-fn fits(outcome: &Outcome, budget: Option<u64>) -> bool {
-    budget.is_none_or(|limit| size(outcome) <= limit)
+/// Headroom for the standard `metadata` fields AFD stamps on every result (`executionTimeMs`,
+/// `commandVersion`, `traceId`, `actorKind`, `dev.afd/outputBudget`, and `dev.umbel/journal-ref`).
+/// AFD's own backstop check measures canonical JSON without `metadata`; reserving this headroom
+/// keeps standard stamped wire envelopes near the caller's output budget (#546), though oversized
+/// caller-supplied metadata can still exceed it.
+const METADATA_HEADROOM: u64 = 256;
+
+/// Whether `outcome` fits in `budget` (always when there is none), accounting for AFD's
+/// stamped `metadata`.
+pub(crate) fn fits(outcome: &Outcome, budget: Option<u64>) -> bool {
+    budget.is_none_or(|limit| size(outcome).saturating_add(METADATA_HEADROOM) <= limit)
 }
 
 /// The largest `kept` in `0..=total` for which `build(kept)` fits, and its result; `build` is

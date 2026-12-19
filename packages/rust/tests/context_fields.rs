@@ -611,7 +611,7 @@ async fn field_notes_come_before_tape_notes() {
         report.entries[0].notes,
         [
             "context field 'scope' was too large to journal; replayed without it",
-            "clock: the replay read 1 of 2 recorded readings",
+            "clock: the replay read 3 of 4 recorded readings",
         ]
     );
 }

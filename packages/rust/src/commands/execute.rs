@@ -82,8 +82,17 @@ impl CommandRegistry {
     /// source on the context
     /// ([`SYSTEM_CLOCK`](crate::clock::SYSTEM_CLOCK) and
     /// [`SYSTEM_RANDOM`](crate::clock::SYSTEM_RANDOM) unless the caller set
-    /// them). When the context has an `actor`, the handler's result carries
-    /// its kind as `metadata.actorKind`.
+    /// them). The handler's result is stamped as TypeScript's server stamps
+    /// it: `metadata.executionTimeMs` from two `context.clock()` readings
+    /// around the handler, `commandVersion` (the command's version, or none),
+    /// `traceId` when the context has one, and `actorKind` when it has an
+    /// `actor`. A result a middleware returns without calling `next` is not
+    /// stamped.
+    ///
+    /// After the chain (and the journal) the
+    /// [`on_command`](Self::set_on_command) hook sees the input as sent and the
+    /// result, a `TIMEOUT` included; a panic goes to
+    /// [`on_error`](Self::set_on_error) instead.
     ///
     /// The handler is not called when any check fails.
     pub async fn execute(
@@ -271,6 +280,9 @@ impl CommandRegistry {
         if validated_for_task.is_some() {
             context.server_mut().task_input = None;
         }
+        let hooks = read_lock(&self.hooks).clone();
+        // `on_command` gets the input as sent, as in TypeScript.
+        let sent = hooks.on_command.as_ref().map(|_| input.clone());
         let input = match validated_for_task {
             Some(input) => input,
             None => match self.validate(&command, input) {
@@ -430,33 +442,45 @@ impl CommandRegistry {
         // handler takes the validated input itself, without a copy.
         let chain_scope = secret_scope.clone();
         let finish_scope = secret_scope.clone();
-        let run = crate::journal::secret_scope::scoped(
-            secret_scope,
-            run_guarded(async move {
-                if middleware.layers.is_empty() {
-                    run_handler(command, input, context, check_output_budget).await
-                } else {
-                    let state = CallState::of(&context);
-                    let chain = middleware_chain(
-                        &command,
-                        &middleware.layers,
-                        Arc::new(input),
-                        state,
-                        check_output_budget,
-                        chain_scope,
-                    );
-                    chain(context).await
-                }
-            }),
-        );
+        let command_name = command.name.clone();
+        let run = {
+            let hook_name = command_name.clone();
+            crate::journal::secret_scope::scoped(secret_scope, async move {
+                AssertUnwindSafe(async move {
+                    if middleware.layers.is_empty() {
+                        run_handler(command, input, context, check_output_budget).await
+                    } else {
+                        let state = CallState::of(&context);
+                        let chain = middleware_chain(
+                            &command,
+                            &middleware.layers,
+                            Arc::new(input),
+                            state,
+                            check_output_budget,
+                            chain_scope,
+                        );
+                        chain(context).await
+                    }
+                })
+                .catch_unwind()
+                .await
+                .map_err(|payload| {
+                    DispatchError::from_panic(
+                        &hook_name,
+                        DispatchErrorStage::Execution,
+                        payload.as_ref(),
+                    )
+                })
+            })
+        };
 
         // The deadline covers the chain only: a slow journal append cannot turn a finished call
         // into a TIMEOUT, and a call that timed out is not recorded.
-        let result = match effective_timeout_ms {
+        let outcome = match effective_timeout_ms {
             #[cfg(feature = "native")]
             Some(timeout_ms) => {
                 match tokio::time::timeout(Duration::from_millis(timeout_ms), run).await {
-                    Ok(result) => result,
+                    Ok(outcome) => outcome,
                     Err(_) => {
                         if let Some(signal) = &deadline_signal {
                             signal.cancel();
@@ -464,16 +488,25 @@ impl CommandRegistry {
                         let error = command_timeout_error(name, timeout_ms);
                         // Where the step holds the call's key, a repeat with that key is answered
                         // from its store, so it is safe (R3); anywhere else it is not.
-                        if reserved.load(std::sync::atomic::Ordering::SeqCst) {
-                            return failure(repeatable_timeout(error));
+                        let result = if reserved.load(std::sync::atomic::Ordering::SeqCst) {
+                            failure(repeatable_timeout(error))
+                        } else {
+                            failure(error)
+                        };
+                        if let Some(sent) = &sent {
+                            hooks.command_finished(&command_name, sent, &result);
                         }
-                        return failure(error);
+                        return result;
                     }
                 }
             }
             _ => run.await,
         };
-        match (journal, recording) {
+        let (result, panic_error) = match outcome {
+            Ok(result) => (result, None),
+            Err(error) => (handler_panic_failure(), Some(error)),
+        };
+        let result = match (journal, recording) {
             (Some(recorder), Some(recording)) => {
                 crate::journal::secret_scope::scoped(
                     finish_scope,
@@ -482,7 +515,15 @@ impl CommandRegistry {
                 .await
             }
             _ => result,
+        };
+        // Outside the guard, secret scope, and deadline: observer hooks see the finished journal
+        // entry and a panicking hook must not alter a completed command's result.
+        if let Some(error) = panic_error {
+            hooks.report(&error);
+        } else if let Some(sent) = &sent {
+            hooks.command_finished(&command_name, sent, &result);
         }
+        result
     }
 
     /// `input` validated against `command`'s schema, defaults applied, exactly as

@@ -108,7 +108,8 @@ pub struct JournalRedactInfo {
 /// never recorded, and around the whole middleware chain: the recorder swaps the clock and
 /// random source before the chain starts, and every step of the chain keeps them whatever
 /// context a middleware passes to `next`. The tape therefore holds what the middleware and the
-/// handler read.
+/// handler read, and the registry's two readings around the handler for
+/// `metadata.executionTimeMs`.
 ///
 /// Each entry holds the command, its validated input, the actor, the trace ID, a context
 /// digest (a hash plus the interface), the values of the registry's declared context fields

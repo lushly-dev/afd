@@ -147,6 +147,21 @@ impl Fx {
         )
     }
 
+    /// The operator over CLI, asking for an output budget of `ask` bytes.
+    pub async fn operator_with_budget(&self, command: &str, input: Value, ask: u64) -> Value {
+        let context = self
+            .host
+            .context(Actor::new(ActorKind::Human).with_id("ada"))
+            .with_interface(CommandInterface::Cli)
+            .with_output_budget_ask(ask);
+        json_of(
+            self.host
+                .registry()
+                .execute(command, input, Some(context))
+                .await,
+        )
+    }
+
     /// The stdio agent acting for the space's person, over MCP.
     pub async fn agent(&self, command: &str, input: Value) -> Value {
         self.call(

@@ -1,11 +1,15 @@
-//! Usage, and what a trace id counts: bo lists only his own usage, is shown no trace id of his
-//! own calls, and is shown no trace id of the events of ada's he reads (#3297) or of her stored
+//! Usage, and what a trace id counts: bo lists only his own usage, his own answers carry only
+//! his call's opaque stamped `metadata.traceId` (`spec/dispatch.md` T1) and no trace id in their
+//! payload, and he is shown no trace id of the events of ada's he reads (#3297) or of her stored
 //! records' provenance (#3406). The trace ids ada is shown of her own writes are opaque and
 //! independent (`spec/dispatch.md` T1, T2): they count no batch item and no call.
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use super::{Writes, before_reading, deployment, find_key, ok, write};
 use crate::support::hosted::{self, call};
+use crate::support::leaks;
 use crate::support::{self, net::Client};
 
 /// Every string under a `traceId` or `trace` key of `value`, `content` texts parsed.
@@ -135,6 +139,7 @@ async fn bos_own_answers_carry_no_trace_id() {
     let deployment = deployment().await;
     let bo = deployment.login_token("bo").await;
     let client = deployment.client();
+    let mut seen = BTreeSet::new();
     for (command, input) in [
         ("auth-show", json!({})),
         ("memory-recall", json!({ "query": "rollout" })),
@@ -142,7 +147,28 @@ async fn bos_own_answers_carry_no_trace_id() {
         ("event-list", json!({})),
     ] {
         let answer = call(&client, &bo, command, input).await;
-        assert_eq!(traces(&answer), Vec::<String>::new(), "{command}: {answer}");
+        assert_eq!(
+            traces(&leaks::comparable(answer.clone())),
+            Vec::<String>::new(),
+            "{command}: payload carried a trace id: {answer}"
+        );
+        let stamped = hosted::result(&answer)["metadata"]["traceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{command}: missing stamped metadata.traceId: {answer}"))
+            .to_owned();
+        assert!(
+            opaque(&stamped),
+            "{command}: stamped traceId is not opaque: {stamped}: {answer}"
+        );
+        assert_eq!(
+            traces(&answer),
+            vec![stamped.clone(), stamped.clone()],
+            "{command}: unexpected trace ids outside metadata.traceId: {answer}"
+        );
+        assert!(
+            seen.insert(stamped),
+            "{command}: duplicate traceId across calls: {answer}"
+        );
     }
 }
 

@@ -12,9 +12,9 @@ use afd::journal::{create_context_digest_with_fields, journal_context_fields};
 use afd::{
     create_context_digest, fixed_clock, parse_journal, replay_journal, seeded_random,
     serialize_journal, success, Actor, ActorKind, CommandContext, CommandDefinition, CommandError,
-    CommandHandler, CommandInterface, CommandMiddleware, CommandParameter, CommandRegistry,
-    CommandResult, ExposeOptions, JournalEntry, JournalRecorder, ManualClock, MemoryJournalSink,
-    ReplayJournalOptions, ReplayStatus, ResultMetadata,
+    CommandHandler, CommandInterface, CommandParameter, CommandRegistry, CommandResult,
+    ExposeOptions, JournalEntry, JournalRecorder, ManualClock, MemoryJournalSink,
+    ReplayJournalOptions, ReplayStatus,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -99,24 +99,6 @@ fn string_parameter(name: &str) -> CommandParameter {
     CommandParameter::required_string(name, name)
 }
 
-/// The TypeScript server's metadata: `executionTimeMs` from two clock readings around the
-/// handler (they are on the tape), `commandVersion` and `traceId`.
-fn server_metadata() -> CommandMiddleware {
-    Arc::new(|_name, _input, context, next| {
-        Box::pin(async move {
-            let start = context.clock().now();
-            let trace_id = context.trace_id.clone();
-            let mut result = next(context.clone()).await;
-            let elapsed = context.clock().now() - start;
-            let metadata = result.metadata.get_or_insert_with(ResultMetadata::new);
-            metadata.execution_time_ms = Some(elapsed as f64);
-            metadata.command_version = Some("1.0.0".to_string());
-            metadata.trace_id = trace_id;
-            result
-        })
-    })
-}
-
 /// The fixture's declared context fields: `scope` is journaled, `locale` is not.
 fn context_fields() -> Vec<ContextField> {
     vec![
@@ -152,13 +134,15 @@ fn todo_registry() -> CommandRegistry {
                 todos: Arc::clone(&todos),
             },
         )
+        // The registry stamps `executionTimeMs` from two clock readings around the handler
+        // (they are on the tape), `commandVersion` and `traceId`, as TypeScript's server does.
+        .with_version("1.0.0")
         .with_expose(ExposeOptions {
             mcp: true,
             ..ExposeOptions::default()
         });
         registry.register(definition).unwrap();
     }
-    registry.add_middleware(server_metadata());
     registry.set_context_fields(context_fields()).unwrap();
     registry
 }

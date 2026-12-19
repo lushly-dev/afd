@@ -52,7 +52,7 @@ let result = registry
 - **Bootstrap commands.** `register_bootstrap_commands(&registry)` is the only way to get `afd-help`, `afd-docs` and `afd-schema`; the MCP server doesn't add them. It fails if one of their names is taken.
 - **Whole schemas.** `register_with_schema(command, schema)` validates against a whole input JSON Schema instead of `parameters` (and legacy `parameters` are converted to whole schemas and compiled once at registration too). `pattern` regexes are compiled once per node, `format` is treated as an annotation, and `anyOf`/`oneOf`/`allOf`/`not` and `multipleOf` are refused at registration. `register_with_schemas(command, validation, advertised)` validates with one schema and shows another; keeping `validation` no wider than `advertised` is your job.
 - **Tool export.** `registry.get_tool(name)` is the authoritative MCP tool: whole schema, `annotations`, and `_meta` with `approval`, `dev.afd/outputBudget` and `with_tool_meta` entries. `command_to_mcp_tool` converts legacy parameters only.
-- **What the definition doesn't check.** Examples are stored, not validated. Results get no `executionTimeMs` or `traceId` stamping, and there are no `onCommand` hooks.
+- **Examples are validated at registration.** `register` and both `register_with_schema*` methods refuse an example its validator rejects (`RegistryError::InvalidExample`), so fix the example, not the call. `CommandRegistry::check_examples` runs the same check without registering. `list_by_tags(&tags, TagMatch::All | TagMatch::Any)` lists commands by tag in registration order.
 
 `CommandRegistry::execute` runs, in order:
 
@@ -64,6 +64,7 @@ let result = registry
 5. **Input validation** against `parameters` or the whole schema. It fills defaults and drops undeclared keys, as Zod does, and returns `VALIDATION_ERROR` ("Input validation failed") with the issues in `suggestion` and `details.errors`.
 6. **Declared context fields** (`set_context_fields`), then the output budget ask: both fail with `VALIDATION_ERROR`.
 7. **Middleware, then the handler.** With `set_idempotency`, the idempotency step sits between the approval admission check and the handler, never as a middleware. With `timeout_ms`, a late finish is `TIMEOUT`. A panic becomes `COMMAND_EXECUTION_ERROR`, "An internal error occurred", and the payload is never shown, since Rust has no dev mode.
+8. **Stamp, then `on_command`.** The innermost link stamps `executionTimeMs`, `commandVersion` (the command's version, or none, replacing the handler's), `traceId` and `actorKind`. It reads `context.clock()` twice around the handler, so a fixed clock gives `0` and a journal tape holds those two readings. `set_on_command` then sees the input as sent and the result, `TIMEOUT` included. A panic goes to `set_on_error` (`DispatchError`, payload for logs) instead.
 
 - **The handler isn't called when any check fails.** `CommandDefinition::execute` calls it directly and skips every check, so call commands through the registry.
 - **Stream executor:** `execute_stream` (or `CommandRegistry::execute_stream`) runs the command once and streams its result as a lazy `Stream` of chunks; the call's cancellation signal and `StreamExecutorOptions::timeout_ms` stop it.
