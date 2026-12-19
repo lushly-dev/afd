@@ -693,6 +693,36 @@ export const P7_BUDGET_ROWS = [
 	"The chrome's `automations` chunk",
 ];
 
+/**
+ * Phase 8's rows: section 6.1 of endpoints/loam/docs/phases/8-guides/spec.md, by its Place column. "Units" is both
+ * halves, the `loam` job's unit step and `loam-host`'s in the hosted job, each named where its row has titles;
+ * "Chromium" the Chromium suite; "Hosted" the hosted criterion; "Desktop" the desktop workflow's Linux and Windows
+ * jobs, where the desktop suite runs (macOS runs only the WKWebView barrier). `ci.yml`'s part of P8-S1 and P8-C2
+ * (`scripts/affected.test.mjs`, `pnpm check:boundaries`) is read as its jobs' conclusions, as every phase reads
+ * `ci.yml`. Change a row here only with its spec row.
+ */
+export const P8_ROWS = [
+	{ row: 'G1', in: ['units'] },
+	{ row: 'G2', in: ['units'] },
+	{ row: 'G3', in: ['units', 'chromium'] },
+	{ row: 'G4', in: ['chromium'] },
+	{ row: 'S1', in: ['units'] },
+	{ row: 'S2', in: ['units', 'hostUnits', 'hosted'] },
+	{ row: 'S3', in: ['units', 'desktopLinux', 'desktopWindows'] },
+	{ row: 'C1', in: ['desktopLinux', 'desktopWindows'] },
+	{ row: 'C2', in: ['units'] },
+];
+
+/**
+ * Section 7's rows: phase 7's (section 14 of its specification, first paint and the builder's chunks among them),
+ * then the desktop's `inbound` chunk and phase 8's lazy `inbound-skills` chunk (7.1). Under D115, as phase 7's.
+ */
+export const P8_BUDGET_ROWS = [
+	...P7_BUDGET_ROWS,
+	"The desktop's `inbound` chunk and its imports",
+	"The desktop's lazy `inbound-skills` chunk",
+];
+
 /** The committed minimum count of passing titles for each row and place (see the file's `about`). */
 export const MINIMUMS_FILE = 'loam-exit-check.minimums.json';
 /** Phase 3's, in the same shape; E12 reads phase 2's file. */
@@ -705,6 +735,8 @@ export const P6_MINIMUMS_FILE = 'loam-exit-check.p6.minimums.json';
 export const P5_MINIMUMS_FILE = 'loam-exit-check.p5.minimums.json';
 /** Phase 7's, in phase 6's shape, by milestone: `{ "minimums": { "a": { "A1": { "units": n } } } }`. */
 export const P7_MINIMUMS_FILE = 'loam-exit-check.p7.minimums.json';
+/** Phase 8's, in phase 4's shape, one object for the whole exit: `{ "minimums": { "G1": { "units": n } } }`. */
+export const P8_MINIMUMS_FILE = 'loam-exit-check.p8.minimums.json';
 
 /**
  * Each phase the check reads, by its number: its title prefix, its rows, its minimums file, and its budget.
@@ -817,6 +849,18 @@ export const PHASES = {
 		budgetLine: "Section 14's bundle rows",
 		desktop: true,
 		// Its runs postdate #902's shards, so a run with the Chromium suite in one job is refused.
+		shardsOnly: true,
+		line: {},
+	},
+	// Phase 8 exit (step 6): section 6.1's rows across the loam, ci and desktop runs, and section 7's bundle rows,
+	// though no row's place names the budget (`budgetLine`).
+	8: {
+		prefix: 'P8',
+		rows: P8_ROWS,
+		minimumsFile: P8_MINIMUMS_FILE,
+		budgetRows: P8_BUDGET_ROWS,
+		budgetLine: "Section 7's bundle rows",
+		desktop: true,
 		shardsOnly: true,
 		line: {},
 	},

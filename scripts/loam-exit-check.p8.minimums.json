@@ -1,0 +1,42 @@
+{
+	"about": [
+		"The fewest passing titles scripts/loam-exit-check.mjs accepts for each phase 8 row (phase 8 specification, section 6.1), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed. One object for the whole exit, as phase 4 keeps its own: phase 8 has no milestones.",
+		"Each is the count step 6 observed. When exit tests are added or removed on purpose, run the check on a run that has them with --phase 8 --print-minimums, and copy the counts it prints here in the same pull request, saying why each changed."
+	],
+	"observed": "loam.yml run 50481099835, ci.yml run 50481102329 and loam-desktop.yml run 50481105004, all workflow_dispatch on main at 92524c5b, attempt 1, 2026-12-19 (UTC)",
+	"minimums": {
+		"G1": {
+			"units": 20
+		},
+		"G2": {
+			"units": 2
+		},
+		"G3": {
+			"units": 4,
+			"chromium": 1
+		},
+		"G4": {
+			"chromium": 1
+		},
+		"S1": {
+			"units": 4
+		},
+		"S2": {
+			"units": 18,
+			"hostUnits": 5,
+			"hosted": 1
+		},
+		"S3": {
+			"units": 15,
+			"desktopLinux": 1,
+			"desktopWindows": 1
+		},
+		"C1": {
+			"desktopLinux": 4,
+			"desktopWindows": 4
+		},
+		"C2": {
+			"units": 2
+		}
+	}
+}
