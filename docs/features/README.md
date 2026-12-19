@@ -103,6 +103,7 @@ Cross-language gaps (TypeScript, Python, Rust, C++) are tracked in [Language Par
 | [Multi-Tool Registration](./proposed/multi-tool-registration/) | Batch MCP tool registration |
 | [Personal Agent](./proposed/personal-agent/personal-agent.proposal.md) | An always-on agent that runs on the owner’s hardware and acts through AFD commands. |
 | [Plugin Discovery](./proposed/plugin-discovery/) | Auto-discovery of AFD plugins |
+| [Professional Workspaces](./proposed/professional-workspaces/professional-workspaces.proposal.md) | A trial of precise property editing for opacity and gain to guide optional Violet extension kits |
 | [Public AFD Server](./proposed/public-afd-server/public-afd-server.proposal.md) | One hosted, read-only Umbel instance where anyone signs in and their agent searches AFD's documentation, loads its skills and runs compute-only tools over MCP (epic [#4215](https://github.com/lushly-dev/afd/issues/4215)). **Hosting deferred by the owner** (2026-12-06): the proposal and the owner's answers on #4215 stay; no trial, spending or DNS until the owner resumes it |
 | [Rust Distribution](./proposed/rust-distribution/) | Rust-based distribution layer |
 | [Rust Support](./proposed/rust-support/) | Core crate published as 0.1.0; broader MCP transport and distribution proposal remains open |
