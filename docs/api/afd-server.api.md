@@ -387,6 +387,11 @@ export interface IdempotencyStore {
 	release(scope: string, reservation: string): MaybePromise<void>;
 	get(scope: string, now: number): MaybePromise<IdempotencyRecord | undefined>;
 }
+export class InMemoryAnyTaskStore extends InMemoryTaskStore {
+	constructor(options?: InMemoryTaskStoreOptions);
+	readonly keepsInput: boolean;
+	create(record: TaskRecord, _call?: TaskCallFor<AnyZodCommandDefinition>): Promise<void>;
+}
 export class InMemoryIdempotencyStore implements IdempotencyStore {
 	constructor(options?: InMemoryIdempotencyStoreOptions);
 	get size(): number;
@@ -544,6 +549,55 @@ export type McpHandlerOptions = {
 	taskOptions?: TaskOptions | undefined;
 	defaultTimeoutMs?: number | null | undefined;
 }
+export type McpHandlerOptionsFor<TCommand extends AnyZodCommandDefinition> = {
+	middleware?: CommandMiddleware[] | undefined;
+	devMode?: boolean | undefined;
+	onCommand?: ((command: string, input: unknown, result: CommandResult) => void) | undefined;
+	onError?: ((error: Error) => void) | undefined;
+	clock?: Clock | undefined;
+	idempotency?: IdempotencyOptions | undefined;
+	random?: RandomSource | undefined;
+	actor?: Actor | undefined;
+	contextFields?: readonly ContextField<unknown>[] | undefined;
+	contexts?: ContextConfig[] | undefined;
+	maxBatchSize?: number | undefined;
+	maxBatchParallelism?: number | undefined;
+	maxValidationIssues?: number | undefined;
+	version: string;
+	name: string;
+	commands: TCommand[];
+	port?: number | undefined;
+	host?: string | undefined;
+	cors?: boolean | undefined;
+	allowedHosts?: string[] | undefined;
+	allowedOrigins?: string[] | undefined;
+	maxBodyBytes?: number | undefined;
+	createContext?: CreateRequestContext | undefined;
+	auth?: McpAuthOptions | undefined;
+	maxSseConnections?: number | undefined;
+	maxSessions?: number | undefined;
+	maxSessionsPerOwner?: number | undefined;
+	sessionIdleTimeoutMs?: number | undefined;
+	instructions?: string | undefined;
+	toolsListTtlMs?: number | undefined;
+	advertiseOutputSchema?: boolean | undefined;
+	confirmations?: 'off' | 'enforce' | 'require-human' | undefined;
+	confirmationKey?: string | Uint8Array<ArrayBufferLike> | undefined;
+	instances?: 'single' | 'multiple' | undefined;
+	humanRelay?: HumanRelay | undefined;
+	approver?: ApproverPredicate | undefined;
+	toolStrategy?: ToolStrategy | undefined;
+	firstClassTools?: string[] | undefined;
+	groupByFn?: ((command: ZodCommandDefinition<ZodType<unknown, unknown, $ZodTypeInternals<unknown, unknown>>, unknown> | TCommand) => string | undefined) | undefined;
+	bootstrap?: boolean | undefined;
+	resources?: ResourcesOption | undefined;
+	skills?: SkillCatalog | undefined;
+	authorize?: ResourceAuthorizer | undefined;
+	resourceSubscriptions?: ResourceSubscriptionConfig | undefined;
+	taskStore?: TaskStoreFor<ZodCommandDefinition<ZodType<unknown, unknown, $ZodTypeInternals<unknown, unknown>>, unknown> | TCommand> | undefined;
+	taskOptions?: TaskOptions | undefined;
+	defaultTimeoutMs?: number | null | undefined;
+}
 export interface McpServer {
 	start(): Promise<void>;
 	stop(): Promise<void>;
@@ -555,6 +609,9 @@ export interface McpServer {
 	executePipeline(request: PipelineRequest, context?: CommandContext): Promise<PipelineResult>;
 	notifyResourceUpdated?(uri: string, options?: ResourceUpdateOptions): void;
 	revokeResourceSubscriptions?(selector: ResourceAudienceSelector): void;
+}
+export interface McpServerFor<TCommand extends AnyZodCommandDefinition> extends Omit<McpServer, 'getCommands'> {
+	getCommands(): TCommand[];
 }
 export interface McpServerOptions {
 	name: string;
@@ -605,6 +662,11 @@ export interface McpServerOptions {
 	maxBatchSize?: number;
 	maxBatchParallelism?: number;
 	maxValidationIssues?: number;
+}
+export interface McpServerOptionsFor<TCommand extends AnyZodCommandDefinition> extends Omit<McpServerOptions, 'commands' | 'groupByFn' | 'taskStore'> {
+	commands: TCommand[];
+	groupByFn?: (command: TCommand | ZodCommandDefinition) => string | undefined;
+	taskStore?: TaskStoreFor<ZodCommandDefinition<ZodType<unknown, unknown, $ZodTypeInternals<unknown, unknown>>, unknown> | TCommand>;
 }
 export type McpTransport = 'stdio' | 'http' | 'auto';
 export interface OutputBudget {
@@ -903,6 +965,9 @@ export interface TaskCall {
 	readonly input: unknown;
 	readonly context: CommandContext;
 }
+export interface TaskCallFor<TCommand extends AnyZodCommandDefinition> extends Omit<TaskCall, 'command'> {
+	readonly command: TCommand;
+}
 export type TaskChange = { kind: 'progress'; message: string; at: number; } | { kind: 'input-requested'; key: string; request: TaskInputRequest; privateState?: Record<string, unknown>; expiresAt: number; statusMessage: string; at: number; } | { kind: 'input-answered'; key: string; response: TaskInputResponse; at: number; } | { kind: 'working'; at: number; } | { kind: 'handler-started'; at: number; } | { kind: 'cancel-requested'; } | { kind: 'completed'; result: ToolCallResult; at: number; ttlMs?: number; approvalRefusal?: boolean; } | { kind: 'failed'; error: TaskRpcError; at: number; ttlMs?: number; } | { kind: 'cancelled'; at: number; ttlMs?: number; };
 export type TaskInputRequest = { method: 'elicitation/create'; params: { mode: 'form'; message: string; requestedSchema: Record<string, unknown>; }; } | { method: 'elicitation/create'; params: { mode: 'url'; message: string; url: string; elicitationId: string; }; };
 export interface TaskInputResponse {
@@ -967,6 +1032,9 @@ export class TaskStoreError extends Error {
 	readonly error?: CommandError;
 }
 export type TaskStoreErrorKind = 'unavailable' | 'owner-limit' | 'total-limit' | 'duplicate-id' | 'refused';
+export interface TaskStoreFor<TCommand extends AnyZodCommandDefinition> extends Omit<TaskStore, 'create'> {
+	create: (record: TaskRecord, call: TaskCallFor<TCommand>) => Promise<void>;
+}
 export type TaskSupport = 'required' | 'never' | 'optional';
 export interface TelemetryEvent {
 	commandName: string;
@@ -1150,7 +1218,9 @@ export function createIntrospectionVerifier(options: IntrospectionVerifierOption
 export function createJournalMiddleware(sink: JournalSink, options?: JournalMiddlewareOptions): CommandMiddleware;
 export function createLoggingMiddleware(options?: LoggingOptions): CommandMiddleware;
 export function createMcpHandler(options: McpHandlerOptions): McpHandler;
+export function createMcpHandlerFor<TCommand extends AnyZodCommandDefinition>(options: McpHandlerOptionsFor<TCommand>): McpHandler;
 export function createMcpServer(options: McpServerOptions): McpServer;
+export function createMcpServerFor<TCommand extends AnyZodCommandDefinition>(options: McpServerOptionsFor<TCommand>): McpServerFor<TCommand>;
 export function createProtectedResource(options: ProtectedResourceOptions): ProtectedResource;
 export function createRateLimitMiddleware(options: RateLimitOptions): CommandMiddleware;
 export function createRetryMiddleware(options?: RetryOptions): CommandMiddleware;
@@ -1713,12 +1783,12 @@ export type JournalRecord = {
 	actor?: Actor | undefined;
 	input: unknown;
 	result: CommandResult<unknown>;
+	command: string;
+	context?: Record<string, unknown> | undefined;
 	timestamp: string;
 	traceId?: string | undefined;
 	idempotencyKey?: string | undefined;
-	command: string;
 	contextDigest: JournalContextDigest;
-	context?: Record<string, unknown> | undefined;
 	contextOmitted?: string[] | undefined;
 	outputBudget?: number | undefined;
 	durationMs: number;

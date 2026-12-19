@@ -248,9 +248,17 @@ export const panelOpen = defineCommandWithSchema({
   schema's own, nothing is rebuilt.
 
 Types: `ZodCommandDefinition` with no type argument still reads as classic, so
-`command.inputSchema.safeParse(input)` works as before. A Mini command is cast to
-it for `createDirectRegistry`, as a typed classic command is, with
-`as unknown as ZodCommandDefinition`.
+`command.inputSchema.safeParse(input)` works as before. `AnyZodCommandDefinition` is a
+command on either Zod. `createDirectRegistry`, `createMcpServerFor` and
+`createMcpHandlerFor` take classic, Mini and mixed commands with no cast; `createMcpServer`
+and `createMcpHandler` are the same factories for classic commands only. The `For` pair infers
+the commands given: `server.getCommands()` returns that type, and `groupByFn` takes it or
+`ZodCommandDefinition`, since the server's own context and bootstrap tools are classic.
+The types for such a server are `McpServerFor<T>`, `McpServerOptionsFor<T>` and
+`McpHandlerOptionsFor<T>`; `McpServer`, `McpServerOptions` and `McpHandlerOptions` stay
+classic. A `taskStore` beside Mini commands must accept them: use
+`TaskStoreFor<AnyZodCommandDefinition>` for your own, or `new InMemoryAnyTaskStore()` for the
+built-in store with options. A `TaskStore` reads classic schemas and is refused there.
 
 ### In-process entry point: `@lushly-dev/afd-server/direct`
 

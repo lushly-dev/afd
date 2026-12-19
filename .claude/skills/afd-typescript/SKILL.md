@@ -72,7 +72,7 @@ export const todoUpdate = defineCommand({
 - `output` schemas are generated in output mode, so defaulted fields are required.
 - `z.number().int()` is advertised as `type: 'integer'`.
 - `defineCommand({ advertisedInputSchema })` shows a JSON object schema on every surface while `input` still validates; keeping the two consistent is your job.
-- `createDirectRegistry`, `createAppCallRegistry` and the mock server take classic and Zod Mini commands with no cast (`AnyZodCommandDefinition`). A bare `ZodCommandDefinition` still reads as classic, so a Mini command needs a cast into a `ZodCommandDefinition[]` you declare yourself; type that array `AnyZodCommandDefinition[]` instead.
+- `createMcpServerFor`, `createMcpHandlerFor`, `createDirectRegistry`, `createAppCallRegistry` and the mock server take classic and Zod Mini commands with no cast (`AnyZodCommandDefinition`). A bare `ZodCommandDefinition` still reads as classic, so a Mini command needs a cast into a `ZodCommandDefinition[]` you declare yourself; type that array `AnyZodCommandDefinition[]` instead. `createMcpServer` and `createMcpHandler` take classic commands only. A custom `taskStore` beside Mini commands is a `TaskStoreFor<AnyZodCommandDefinition>` (built in: `InMemoryAnyTaskStore`).
 
 ## The lean path in a browser bundle
 

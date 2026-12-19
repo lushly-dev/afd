@@ -67,7 +67,7 @@ import {
 	EFFECTIVE_OUTPUT_BUDGET,
 	SKIP_OUTPUT_BUDGET,
 } from './output-budget.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { EnhancedValidationResult } from './validation.js';
 import {
 	formatEnhancedValidationError,
@@ -80,7 +80,7 @@ import {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export interface ExecutionDeps {
-	commandMap: Map<string, ZodCommandDefinition>;
+	commandMap: Map<string, AnyZodCommandDefinition>;
 	middleware: CommandMiddleware[];
 	/** Context state used when the command context carries none (stdio). */
 	contextState?: ContextState;
@@ -110,7 +110,10 @@ export interface ExecutionDeps {
 	 */
 	isShown?: (name: string, context: CommandContext | undefined) => boolean;
 	/** The commands the caller of `context` may be shown, for suggestions (M6). */
-	shown?: (commands: ZodCommandDefinition[], context: CommandContext) => ZodCommandDefinition[];
+	shown?: (
+		commands: AnyZodCommandDefinition[],
+		context: CommandContext
+	) => AnyZodCommandDefinition[];
 	/**
 	 * The validation of this run of `name` on `input`, when something other than the schema
 	 * alone decides its data. The MCP server answers for a step of an `afd-batch` or `afd-pipe`

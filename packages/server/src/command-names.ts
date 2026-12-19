@@ -6,7 +6,7 @@
 import { type ExposeOptions, isExposedTo } from '@lushly-dev/afd-core';
 import { BOOTSTRAP_COMMAND_NAMES, CONTEXT_COMMAND_NAMES } from './bootstrap/registry.js';
 import { META_TOOL_NAMES } from './meta-tools.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import { MAX_FIRST_CLASS_TOOLS, type ToolStrategy } from './server-types.js';
 
 /**
@@ -58,7 +58,7 @@ export function assertValidCommandNames(
 export function assertValidFirstClassTools(options: {
 	toolStrategy: ToolStrategy;
 	firstClassTools: readonly string[] | undefined;
-	commands: ReadonlyArray<Pick<ZodCommandDefinition, 'name' | 'expose'>>;
+	commands: ReadonlyArray<Pick<AnyZodCommandDefinition, 'name' | 'expose'>>;
 	interface?: keyof ExposeOptions;
 }): void {
 	const { toolStrategy, firstClassTools, commands } = options;

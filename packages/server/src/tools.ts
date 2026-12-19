@@ -21,7 +21,7 @@ import {
 	pipeTool,
 	type ToolInputSchema,
 } from './meta-tools.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { ToolStrategy } from './server-types.js';
 
 /**
@@ -36,7 +36,7 @@ export const GROUPED_PARAMS_SCHEMA_BUDGET = 8_192;
 // PER-COMMAND METADATA
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function commandInputSchema(cmd: ZodCommandDefinition): ToolInputSchema {
+function commandInputSchema(cmd: AnyZodCommandDefinition): ToolInputSchema {
 	const { type: _type, ...restSchema } = cmd.jsonSchema;
 	return { type: 'object', ...restSchema };
 }
@@ -52,7 +52,7 @@ const CONFIRM_PROPERTY = {
  * Whether a tool for `cmd` advertises the `confirm` acknowledgement: only under `enforce`, for a
  * command with `confirmPrompt` whose own schema has no `confirm` (`spec/confirmations.md`).
  */
-function acceptsConfirm(cmd: ZodCommandDefinition, mode: ConfirmationMode | undefined): boolean {
+function acceptsConfirm(cmd: AnyZodCommandDefinition, mode: ConfirmationMode | undefined): boolean {
 	return (
 		mode === 'enforce' &&
 		cmd.confirmationMode !== 'host-verified' &&
@@ -63,7 +63,7 @@ function acceptsConfirm(cmd: ZodCommandDefinition, mode: ConfirmationMode | unde
 
 /** The individual tool `inputSchema`, with `confirm` when the command accepts it. */
 function individualInputSchema(
-	cmd: ZodCommandDefinition,
+	cmd: AnyZodCommandDefinition,
 	mode: ConfirmationMode | undefined
 ): ToolInputSchema {
 	const schema = commandInputSchema(cmd);
@@ -91,7 +91,7 @@ interface GroupedPiece {
 }
 
 function groupedPiece(
-	cmd: ZodCommandDefinition,
+	cmd: AnyZodCommandDefinition,
 	options: Pick<ToolsListOptions, 'confirmations' | 'scopeQualifier'>
 ): GroupedPiece {
 	const action = commandAction(cmd);
@@ -167,10 +167,10 @@ function groupedTool(groupName: string, pieces: readonly GroupedPiece[]): McpToo
 
 /** `cmds` in groups, by first appearance, each in list order. */
 function groupCommands(
-	cmds: readonly ZodCommandDefinition[],
-	groupOf: (cmd: ZodCommandDefinition) => string
-): Map<string, ZodCommandDefinition[]> {
-	const groups = new Map<string, ZodCommandDefinition[]>();
+	cmds: readonly AnyZodCommandDefinition[],
+	groupOf: (cmd: AnyZodCommandDefinition) => string
+): Map<string, AnyZodCommandDefinition[]> {
+	const groups = new Map<string, AnyZodCommandDefinition[]>();
 	for (const cmd of cmds) {
 		const group = groupOf(cmd);
 		const members = groups.get(group);
@@ -202,7 +202,7 @@ export interface ToolsListOptions {
  * first-class commands and context tools the same way.
  */
 function commandTool(
-	cmd: ZodCommandDefinition,
+	cmd: AnyZodCommandDefinition,
 	options: Pick<ToolsListOptions, 'outputSchema' | 'confirmations' | 'scopeQualifier'>
 ): McpToolDefinition {
 	const meta = commandToolMeta(cmd, cmd.outputJsonSchema, options.scopeQualifier);
@@ -232,9 +232,9 @@ const META_TOOLS = [discoverTool, detailTool, callTool, batchTool, pipeTool];
  * first-class tools it is the lazy list.
  */
 function hybridToolsList(
-	commands: readonly ZodCommandDefinition[],
+	commands: readonly AnyZodCommandDefinition[],
 	firstClassTools: readonly string[],
-	tool: (cmd: ZodCommandDefinition) => McpToolDefinition
+	tool: (cmd: AnyZodCommandDefinition) => McpToolDefinition
 ): McpToolDefinition[] {
 	const byName = new Map(commands.map((cmd) => [cmd.name, cmd]));
 	const named = (names: readonly string[]) =>
@@ -249,13 +249,13 @@ function hybridToolsList(
  * Get the tools list based on toolStrategy.
  */
 export function getToolsList(
-	commands: ZodCommandDefinition[],
+	commands: AnyZodCommandDefinition[],
 	toolStrategy: ToolStrategy,
 	groupByFn?: GroupByFn,
 	activeContext?: string | null,
 	options: ToolsListOptions = {}
 ): McpToolDefinition[] {
-	const tool = (cmd: ZodCommandDefinition) => commandTool(cmd, options);
+	const tool = (cmd: AnyZodCommandDefinition) => commandTool(cmd, options);
 
 	// Lazy strategy: the meta-tools and the context tools, the same in every context
 	if (toolStrategy === 'lazy') {
@@ -300,7 +300,7 @@ export interface ToolsListSource {
 	 * Every command the server can list, before a scope view or the active context filters it. A
 	 * list asked for with this very array is cached whole for each active context.
 	 */
-	commands: ZodCommandDefinition[];
+	commands: AnyZodCommandDefinition[];
 	toolStrategy: ToolStrategy;
 	groupByFn?: GroupByFn;
 	options?: ToolsListOptions;
@@ -328,13 +328,16 @@ export interface ToolsListSource {
  */
 export function createToolsList(
 	source: ToolsListSource
-): (listed: ZodCommandDefinition[], activeContext?: string | null) => readonly McpToolDefinition[] {
+): (
+	listed: AnyZodCommandDefinition[],
+	activeContext?: string | null
+) => readonly McpToolDefinition[] {
 	const { toolStrategy, groupByFn } = source;
 	const options = source.options ?? {};
 	const contexts = new Set(source.contexts ?? []);
 
-	const tools = new WeakMap<ZodCommandDefinition, McpToolDefinition>();
-	const tool = (cmd: ZodCommandDefinition): McpToolDefinition => {
+	const tools = new WeakMap<AnyZodCommandDefinition, McpToolDefinition>();
+	const tool = (cmd: AnyZodCommandDefinition): McpToolDefinition => {
 		let built = tools.get(cmd);
 		if (!built) {
 			built = commandTool(cmd, options);
@@ -343,8 +346,8 @@ export function createToolsList(
 		return built;
 	};
 
-	const groupNames = new WeakMap<ZodCommandDefinition, string>();
-	const groupOf = (cmd: ZodCommandDefinition): string => {
+	const groupNames = new WeakMap<AnyZodCommandDefinition, string>();
+	const groupOf = (cmd: AnyZodCommandDefinition): string => {
 		let group = groupNames.get(cmd);
 		if (group === undefined) {
 			group = commandGroup(cmd, groupByFn);
@@ -352,8 +355,8 @@ export function createToolsList(
 		}
 		return group;
 	};
-	const pieces = new WeakMap<ZodCommandDefinition, GroupedPiece>();
-	const pieceOf = (cmd: ZodCommandDefinition): GroupedPiece => {
+	const pieces = new WeakMap<AnyZodCommandDefinition, GroupedPiece>();
+	const pieceOf = (cmd: AnyZodCommandDefinition): GroupedPiece => {
 		let piece = pieces.get(cmd);
 		if (!piece) {
 			piece = groupedPiece(cmd, options);
@@ -364,9 +367,9 @@ export function createToolsList(
 	/** The last tool built for each group, with the members it was built from. */
 	const groupTools = new Map<
 		string,
-		{ members: ZodCommandDefinition[]; tool: McpToolDefinition }
+		{ members: AnyZodCommandDefinition[]; tool: McpToolDefinition }
 	>();
-	const groupTool = (groupName: string, members: ZodCommandDefinition[]): McpToolDefinition => {
+	const groupTool = (groupName: string, members: AnyZodCommandDefinition[]): McpToolDefinition => {
 		const last = groupTools.get(groupName);
 		if (
 			last &&
@@ -381,7 +384,7 @@ export function createToolsList(
 	};
 
 	const build = (
-		listed: ZodCommandDefinition[],
+		listed: AnyZodCommandDefinition[],
 		activeContext: string | null | undefined
 	): readonly McpToolDefinition[] => {
 		if (toolStrategy === 'lazy') return hybridToolsList(listed, [], tool);
@@ -401,7 +404,7 @@ export function createToolsList(
 	 * Whether `listed` is the server's own list: that array, or one a scope view filtered nothing
 	 * from (a server with `auth` binds a view to every request, so its lists are always copies).
 	 */
-	const isSourceList = (listed: ZodCommandDefinition[]): boolean =>
+	const isSourceList = (listed: AnyZodCommandDefinition[]): boolean =>
 		listed === source.commands ||
 		(listed.length === source.commands.length &&
 			listed.every((cmd, index) => cmd === source.commands[index]));

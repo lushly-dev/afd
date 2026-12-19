@@ -26,7 +26,7 @@
 
 import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import { hostState, withHostState } from './host-state.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 
 /** How a server treats `confirmPrompt`: not at all, or as a required confirmation. */
 export type ConfirmationMode = 'off' | 'enforce' | 'require-human';
@@ -119,7 +119,7 @@ export function confirmationChannel(
 }
 
 /** Whether a command's own input schema declares a `confirm` property. */
-export function declaresConfirmInput(command: ZodCommandDefinition): boolean {
+export function declaresConfirmInput(command: AnyZodCommandDefinition): boolean {
 	const properties = (command.jsonSchema as { properties?: Record<string, unknown> }).properties;
 	return !!properties && Object.hasOwn(properties, 'confirm');
 }
@@ -155,7 +155,7 @@ export type HumanRelayOutcome =
 export interface HumanRelayGate {
 	refuseSteps(steps: readonly ConfirmationStep[]): CommandError | undefined;
 	check(
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		input: unknown,
 		callContext: CommandContext
 	): Promise<HumanRelayOutcome>;
@@ -165,7 +165,7 @@ export interface HumanRelayGate {
 	 * a retry creates a task (`spec/tasks.md`, "Asking").
 	 */
 	resolvePendingInput?(
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		rawInput: unknown,
 		callContext: CommandContext,
 		boundPrincipal: string

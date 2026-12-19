@@ -20,7 +20,7 @@ import {
 	type RelayPrompt,
 } from './human-relay.js';
 import type { RelayDispatchAdmission, RelayEvidence } from './relay-evidence.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { TaskInputRequest, TaskInputResponse } from './tasks.js';
 import type { ToolCallResult } from './tool-router.js';
 
@@ -213,7 +213,7 @@ export function confirmDeclinedError(commandName: string): CommandError {
 
 /** Inline `CONFIRMATION_REQUIRED` when a confirm-gated call cannot elicit. */
 export function confirmRequiredError(
-	command: ZodCommandDefinition,
+	command: AnyZodCommandDefinition,
 	mode: ConfirmationMode,
 	howToAcknowledge: string
 ): CommandError {

@@ -13,7 +13,7 @@ import type {
 import { approvalMode, success, truncateName } from '@lushly-dev/afd-core';
 import { defaultCommandGroup, type NotFoundNext, notFoundSuggestion } from './command-routing.js';
 import type { DetailInput, DiscoverInput } from './meta-tools.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -95,14 +95,14 @@ function truncateDescription(desc: string, max = 120): string {
 	return `${desc.slice(0, max - 1)}\u2026`;
 }
 
-function matchesSearch(cmd: ZodCommandDefinition, query: string): boolean {
+function matchesSearch(cmd: AnyZodCommandDefinition, query: string): boolean {
 	const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
 	if (tokens.length === 0) return true;
 	const target = `${cmd.name} ${cmd.description}`.toLowerCase();
 	return tokens.every((token) => target.includes(token));
 }
 
-function matchesTags(cmd: ZodCommandDefinition, tags: string[], mode: 'all' | 'any'): boolean {
+function matchesTags(cmd: AnyZodCommandDefinition, tags: string[], mode: 'all' | 'any'): boolean {
 	const cmdTags = cmd.tags ?? [];
 	if (cmdTags.length === 0) return false;
 	if (mode === 'all') {
@@ -116,7 +116,7 @@ function matchesTags(cmd: ZodCommandDefinition, tags: string[], mode: 'all' | 'a
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export function executeDiscover(
-	commands: ZodCommandDefinition[],
+	commands: AnyZodCommandDefinition[],
 	input: DiscoverInput
 ): CommandResult<DiscoverResult> {
 	const startTime = performance.now();
@@ -203,7 +203,7 @@ export function executeDiscover(
  *   (`spec/authorization.md`, M6 "Tool metadata"). Default: none, so they stay bare
  */
 export function executeDetail(
-	allRegisteredCommands: ZodCommandDefinition[],
+	allRegisteredCommands: AnyZodCommandDefinition[],
 	exposedCommandNames: Set<string>,
 	input: DetailInput,
 	next: NotFoundNext | null = 'afd-discover',

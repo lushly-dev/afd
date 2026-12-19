@@ -22,7 +22,7 @@ import { upFrontApproval } from './approval-relay.js';
 import { assertAuthMiddlewareRecognisesTokens } from './auth-middleware-check.js';
 import { createContextCommands, getBootstrapCommands } from './bootstrap/registry.js';
 import { assertValidCommandNames, assertValidFirstClassTools } from './command-names.js';
-import { filterByContext } from './command-routing.js';
+import { filterByContext, type GroupByFn } from './command-routing.js';
 import { resolveDefaultTimeoutMs, withCommandDeadlines } from './command-timeout.js';
 import { createConfirmationGate } from './confirmation-gate.js';
 import { checkContextFields } from './context-fields.js';
@@ -75,9 +75,17 @@ import {
 	validateAudienceDescriptor,
 } from './resource-subscriptions-types.js';
 import { createResourceService } from './resources.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
-import type { McpHandler, McpHandlerOptions, McpServer, McpServerOptions } from './server-types.js';
+import type {
+	McpHandler,
+	McpHandlerOptions,
+	McpHandlerOptionsFor,
+	McpServer,
+	McpServerFor,
+	McpServerOptions,
+	McpServerOptionsFor,
+} from './server-types.js';
 import { isStdinPiped } from './server-types.js';
 import { checkTaskInput } from './task-input.js';
 import { assertValidTaskCommands, taskInputAllowed } from './tasks.js';
@@ -93,8 +101,11 @@ export type {
 	CreateRequestContext,
 	McpHandler,
 	McpHandlerOptions,
+	McpHandlerOptionsFor,
 	McpServer,
+	McpServerFor,
 	McpServerOptions,
+	McpServerOptionsFor,
 	McpTransport,
 	ToolStrategy,
 } from './server-types.js';
@@ -125,7 +136,9 @@ const executionScopes: CommandMiddleware = async (commandName, input, context, n
  * router. Every option either one reads is checked here, so a server that would fail over HTTP
  * fails to build over stdio too.
  */
-function createServerCore(options: McpHandlerOptions) {
+function createServerCore<TCommand extends AnyZodCommandDefinition>(
+	options: McpHandlerOptionsFor<TCommand>
+) {
 	const {
 		name,
 		version,
@@ -137,7 +150,6 @@ function createServerCore(options: McpHandlerOptions) {
 		onCommand,
 		onError,
 		toolStrategy = 'individual',
-		groupByFn,
 		contexts,
 		bootstrap = false,
 	} = options;
@@ -227,7 +239,7 @@ function createServerCore(options: McpHandlerOptions) {
 	// too. Each of HTTP's own checks below runs where HTTP built what it checks, in the same order.
 	if (contextState) sessionStoreLimits(sessionStoreOptions(options));
 
-	const registeredCommands = [...validatedCommands];
+	const registeredCommands: (TCommand | ZodCommandDefinition)[] = [...validatedCommands];
 	if (contextState && contexts) {
 		for (const command of createContextCommands(contexts, contextState)) {
 			if (registeredCommands.some((existing) => existing.name === command.name)) {
@@ -254,10 +266,19 @@ function createServerCore(options: McpHandlerOptions) {
 		);
 	}
 	assertValidFirstClassTools({ toolStrategy, firstClassTools, commands: registeredCommands });
-	const commandMap = new Map<string, ZodCommandDefinition>();
+	const commandMap = new Map<string, TCommand | ZodCommandDefinition>();
 	for (const cmd of registeredCommands) {
 		commandMap.set(cmd.name, cmd);
 	}
+
+	// Routing and listing name a command; the host's function is given the one registered as that.
+	const { groupByFn: hostGroupByFn } = options;
+	const groupByFn: GroupByFn | undefined =
+		hostGroupByFn &&
+		(({ name }) => {
+			const registered = commandMap.get(name);
+			return registered && hostGroupByFn(registered);
+		});
 
 	const defaultTimeoutMs = resolveDefaultTimeoutMs(options.defaultTimeoutMs);
 	const maxValidationIssues = resolveMaxValidationIssues(options.maxValidationIssues);
@@ -646,15 +667,19 @@ function createServerCore(options: McpHandlerOptions) {
 		modernDeps,
 		contextState,
 		remoteCommands,
+		groupByFn,
 		httpWarning: instanceState.httpWarning,
 		url: `http://${host}:${port}`,
 	};
 }
 
+/** The options the HTTP runtime reads: what depends on the commands' type comes from the core. */
+type HttpRuntimeOptions = Omit<McpHandlerOptions, 'commands' | 'groupByFn' | 'taskStore'>;
+
 type ServerCore = ReturnType<typeof createServerCore>;
 
 /** The HTTP session store's options: sessions exist only with `contexts`. */
-function sessionStoreOptions(options: McpHandlerOptions): SessionStoreOptions {
+function sessionStoreOptions(options: HttpRuntimeOptions): SessionStoreOptions {
 	const { clock } = options;
 	return {
 		maxSessions: options.maxSessions,
@@ -671,7 +696,7 @@ function sessionStoreOptions(options: McpHandlerOptions): SessionStoreOptions {
  * What only HTTP serves, on a server's {@link createServerCore}: the session store, the
  * authorization layer, the `/mcp` lane, and the handler with its SSE hub.
  */
-function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
+function createHttpRuntime(core: ServerCore, options: HttpRuntimeOptions) {
 	const {
 		name,
 		version,
@@ -681,7 +706,6 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
 		cors = false,
 		onError,
 		toolStrategy = 'individual',
-		groupByFn,
 		maxBatchSize,
 		maxBatchParallelism,
 		clock,
@@ -694,7 +718,7 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
 				clock,
 				commands: core.remoteCommands,
 				toolStrategy,
-				groupByFn,
+				groupByFn: core.groupByFn,
 			})
 		: undefined;
 	const modern = createModernHttpLane({
@@ -744,7 +768,9 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
  * admission, the HTTP handler and the stdio lane's dependencies. Exported for tests that drive
  * several lanes of one server; not part of the package's entry points.
  */
-export function createSharedHttpRuntime(options: McpHandlerOptions) {
+export function createSharedHttpRuntime<TCommand extends AnyZodCommandDefinition>(
+	options: McpHandlerOptionsFor<TCommand>
+) {
 	const core = createServerCore(options);
 	const http = createHttpRuntime(core, options);
 	return {
@@ -776,6 +802,17 @@ export function createSharedHttpRuntime(options: McpHandlerOptions) {
  * any Node HTTP host that accepts `(req, res) => Promise<void>`.
  */
 export function createMcpHandler(options: McpHandlerOptions): McpHandler {
+	return createMcpHandlerFor(options);
+}
+
+/**
+ * {@link createMcpHandler} for Zod Mini commands, alone or beside classic ones. It has its own name
+ * because an overload would leave an unannotated `(options) => …` typed `typeof createMcpHandler`
+ * without a parameter type.
+ */
+export function createMcpHandlerFor<TCommand extends AnyZodCommandDefinition>(
+	options: McpHandlerOptionsFor<TCommand>
+): McpHandler {
 	const runtime = createSharedHttpRuntime(options);
 	const { auth } = runtime;
 	warnInstancesOnce(runtime.httpWarning);
@@ -814,6 +851,16 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
  * ```
  */
 export function createMcpServer(options: McpServerOptions): McpServer {
+	return createMcpServerFor(options);
+}
+
+/**
+ * {@link createMcpServer} for Zod Mini commands, alone or beside classic ones: it infers the
+ * commands given. A separate name for the reason {@link createMcpHandlerFor} has one.
+ */
+export function createMcpServerFor<TCommand extends AnyZodCommandDefinition>(
+	options: McpServerOptionsFor<TCommand>
+): McpServerFor<TCommand> {
 	const {
 		name,
 		version,
@@ -855,7 +902,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
 	// ── Shared execution/runtime wiring ─────────────────────────────────────
 
-	const runtimeOptions: McpHandlerOptions = {
+	const runtimeOptions: McpHandlerOptionsFor<TCommand> = {
 		...options,
 		name,
 		version,

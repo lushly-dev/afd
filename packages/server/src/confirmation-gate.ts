@@ -20,7 +20,7 @@ import {
 	type ConfirmationStep,
 	confirmationChannel,
 } from './confirmations.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 
 /**
  * The binding of a confirmation: a digest of the gated commands and their input. The lane that
@@ -36,7 +36,10 @@ export function confirmationBinding(steps: readonly ConfirmationStep[]): string 
 		.digest('base64url');
 }
 
-function prompted(steps: readonly ConfirmationStep[], commands: Map<string, ZodCommandDefinition>) {
+function prompted(
+	steps: readonly ConfirmationStep[],
+	commands: Map<string, AnyZodCommandDefinition>
+) {
 	return steps.map((step) => ({
 		...step,
 		prompt: commands.get(step.command)?.confirmPrompt ?? '',
@@ -58,7 +61,7 @@ function elicitationMessage(steps: ReturnType<typeof prompted>): string {
  */
 export function createConfirmationGate(
 	mode: ConfirmationMode,
-	commands: readonly ZodCommandDefinition[]
+	commands: readonly AnyZodCommandDefinition[]
 ): ConfirmationGate {
 	if (mode !== 'off' && mode !== 'enforce' && mode !== 'require-human') {
 		throw new Error("confirmations must be 'off', 'enforce' or 'require-human'");

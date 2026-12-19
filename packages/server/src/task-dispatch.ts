@@ -10,7 +10,7 @@
 
 import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import { hostState, withHostState } from './host-state.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { ToolCallResult } from './tool-router.js';
 
 /** Confirmation acknowledgement info forwarded from the tool router to a task call. */
@@ -32,7 +32,7 @@ export interface TaskDispatch {
 	 *   `ProtocolError`/`JsonRpcError` `-32021`) when a task is started or the capability is missing.
 	 */
 	dispatch(
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		input: unknown,
 		context: CommandContext,
 		meta?: TaskDispatchMeta

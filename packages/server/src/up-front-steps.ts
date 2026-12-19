@@ -7,7 +7,7 @@ import type { BatchRequest, PipelineRequest } from '@lushly-dev/afd-core';
 import { resolveVariables } from '@lushly-dev/afd-core';
 import { canonicalJson } from './approval-crypto.js';
 import type { UpFrontStep } from './approval-relay.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import { type EnhancedValidationResult, validateInputEnhanced } from './validation.js';
 
 /** Deeper inputs are rejected by the pipeline before any step runs. */
@@ -60,7 +60,7 @@ export type ApprovedInputs = ReadonlyMap<number, string>;
  * schema does not read it back unchanged; the step is then validated as sent.
  */
 function restored(
-	definition: ZodCommandDefinition,
+	definition: AnyZodCommandDefinition,
 	approved: string
 ): { input: unknown } | undefined {
 	try {
@@ -80,7 +80,7 @@ function restored(
  * to the same canonical JSON. A failure is a `VALIDATION_ERROR`; nothing then runs.
  */
 export function checkApprovedAtRun(
-	definition: ZodCommandDefinition,
+	definition: AnyZodCommandDefinition,
 	approved: unknown,
 	maxIssues?: number
 ): EnhancedValidationResult<unknown> {
@@ -116,7 +116,7 @@ export function checkApprovedAtRun(
 }
 
 function validated(
-	commands: readonly ZodCommandDefinition[],
+	commands: readonly AnyZodCommandDefinition[],
 	index: number,
 	command: string,
 	input: unknown,
@@ -150,7 +150,7 @@ function validated(
 /** The steps of an `afd-batch`: every item's input is known up front. */
 export function batchSteps(
 	request: BatchRequest,
-	commands: readonly ZodCommandDefinition[],
+	commands: readonly AnyZodCommandDefinition[],
 	approved?: ApprovedInputs
 ): UpFrontStep[] {
 	return request.commands.map((item, index) =>
@@ -164,7 +164,7 @@ export function batchSteps(
  */
 export function pipelineSteps(
 	request: PipelineRequest,
-	commands: readonly ZodCommandDefinition[],
+	commands: readonly AnyZodCommandDefinition[],
 	approved?: ApprovedInputs
 ): UpFrontStep[] {
 	// Resolved values are copies, so validation cannot change the request.

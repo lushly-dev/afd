@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { CommandContext, CommandError, TaskSupport } from '@lushly-dev/afd-core';
 import { failure } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import { resultContent, type ToolCallResult } from './tool-router.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -441,6 +441,22 @@ export interface TaskStore {
 	heartbeat?(id: string, owner: string, now: number): Promise<void>;
 }
 
+/** A {@link TaskCall} of `TCommand`, which may be Zod Mini. */
+export interface TaskCallFor<TCommand extends AnyZodCommandDefinition>
+	extends Omit<TaskCall, 'command'> {
+	readonly command: TCommand;
+}
+
+/**
+ * A {@link TaskStore} for calls to `TCommand`: what `taskStore` is on a server with Zod Mini
+ * commands. `create` is a property, not a method, so TypeScript compares its parameters strictly and
+ * refuses a store that reads classic schemas, which a Mini command does not have.
+ */
+export interface TaskStoreFor<TCommand extends AnyZodCommandDefinition>
+	extends Omit<TaskStore, 'create'> {
+	create: (record: TaskRecord, call: TaskCallFor<TCommand>) => Promise<void>;
+}
+
 /** Options for {@link InMemoryTaskStore}. */
 export interface InMemoryTaskStoreOptions {
 	/** Maximum tasks held at once per owner (working + finished until TTL). Default: 32. */
@@ -600,6 +616,27 @@ export class InMemoryTaskStore implements TaskStore {
 			}
 		}
 		return removed;
+	}
+}
+
+/**
+ * {@link InMemoryTaskStore} for a server with Zod Mini commands, alone or beside classic ones: the
+ * same store, whose `create` accepts a call to any command. A subclass that overrides `create` must
+ * accept them all too, so type its call `TaskCallFor<AnyZodCommandDefinition>`. `create` is a method
+ * here, so TypeScript lets an override narrow the call, and a variable typed as this class hides
+ * that; type the variable {@link TaskStoreFor} and the narrowed store is refused.
+ */
+export class InMemoryAnyTaskStore extends InMemoryTaskStore {
+	/** As {@link InMemoryTaskStore.keepsInput}: `true` for this class itself, `false` for a subclass. */
+	override readonly keepsInput: boolean;
+
+	constructor(options: InMemoryTaskStoreOptions = {}) {
+		super(options);
+		this.keepsInput = new.target === InMemoryAnyTaskStore;
+	}
+
+	override create(record: TaskRecord, _call?: TaskCallFor<AnyZodCommandDefinition>): Promise<void> {
+		return super.create(record);
 	}
 }
 
@@ -772,7 +809,7 @@ const VALID_TASK_SUPPORT = new Set<TaskSupport>(['never', 'optional', 'required'
  * `confirmPrompt`, `approval` (other than `'not-required'`), or `confirmationMode`.
  */
 export function assertValidTaskCommands(
-	commands: readonly ZodCommandDefinition[],
+	commands: readonly AnyZodCommandDefinition[],
 	options?: { allowInput?: boolean; listedApprovalCommands?: ReadonlySet<string> }
 ): void {
 	const allowInput = options?.allowInput === true;

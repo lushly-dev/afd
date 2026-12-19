@@ -55,7 +55,7 @@ import {
 } from './mcp-auth-rules.js';
 import type { ScopeChallenge, ScopeResolver } from './mcp-auth-scopes.js';
 import { createScopeAuthority } from './mcp-auth-view.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { ScopeView } from './scope-view.js';
 import type { ToolStrategy } from './server-types.js';
 import { brandVerifiedCredentials, unbrandVerifiedCredentials } from './verified-credentials.js';
@@ -126,7 +126,7 @@ export interface AuthLayerContext {
 	maxBodyBytes: number;
 	clock?: Clock;
 	/** The MCP-exposed commands, built-ins included. */
-	commands: readonly ZodCommandDefinition[];
+	commands: readonly AnyZodCommandDefinition[];
 	toolStrategy: ToolStrategy;
 	groupByFn?: GroupByFn;
 }
@@ -347,7 +347,7 @@ function scopeList(what: string, scopes: unknown): string[] {
  */
 export function checkAuthOptions(
 	options: McpAuthOptions,
-	commands: readonly ZodCommandDefinition[]
+	commands: readonly AnyZodCommandDefinition[]
 ) {
 	const requiredScopes = scopeList('auth.requiredScopes', options.requiredScopes);
 	const { resolver } = options;

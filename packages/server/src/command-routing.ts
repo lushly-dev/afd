@@ -6,20 +6,20 @@
 import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import { findSimilarTools, truncateName } from '@lushly-dev/afd-core';
 import { isCommandAllowed } from './command-allow.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 
 /** Derives a grouped-strategy tool name from a command (`McpServerOptions.groupByFn`). */
-export type GroupByFn = (command: ZodCommandDefinition) => string | undefined;
+export type GroupByFn = (command: AnyZodCommandDefinition) => string | undefined;
 
 /** Minimal command shape needed for context checks. */
-type Contextual = Pick<ZodCommandDefinition, 'contexts'>;
+type Contextual = Pick<AnyZodCommandDefinition, 'contexts'>;
 
 /**
  * Default group (and discovery category) of a command: its `category`, else the
  * first kebab-case segment of its name, else `'general'`.
  */
 export function defaultCommandGroup(
-	command: Pick<ZodCommandDefinition, 'name' | 'category'>
+	command: Pick<AnyZodCommandDefinition, 'name' | 'category'>
 ): string {
 	return command.category || command.name.split('-')[0] || 'general';
 }
@@ -28,7 +28,7 @@ export function defaultCommandGroup(
  * Grouped-strategy tool name of a command. Uses `groupByFn` when given (falling
  * back to `'general'` when it returns nothing), otherwise {@link defaultCommandGroup}.
  */
-export function commandGroup(command: ZodCommandDefinition, groupByFn?: GroupByFn): string {
+export function commandGroup(command: AnyZodCommandDefinition, groupByFn?: GroupByFn): string {
 	return groupByFn ? groupByFn(command) || 'general' : defaultCommandGroup(command);
 }
 
@@ -36,7 +36,7 @@ export function commandGroup(command: ZodCommandDefinition, groupByFn?: GroupByF
  * Grouped-strategy action of a command: the name without its first segment
  * (`todo-create-batch` → `create-batch`), or the whole name if it has one segment.
  */
-export function commandAction(command: Pick<ZodCommandDefinition, 'name'>): string {
+export function commandAction(command: Pick<AnyZodCommandDefinition, 'name'>): string {
 	const parts = command.name.split('-');
 	return parts.length > 1 ? parts.slice(1).join('-') : command.name;
 }

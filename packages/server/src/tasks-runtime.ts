@@ -53,19 +53,20 @@ import {
 	attachRelayEvidence,
 	attachRelayValidatedInput,
 } from './relay-evidence.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import { bindScopeView, type ScopeView, scopeViewOf } from './scope-view.js';
 import type { TaskDispatch, TaskDispatchMeta } from './task-dispatch.js';
 import type { InputCheck } from './task-input.js';
 import {
 	DEFAULT_TASK_FORM_TIMEOUT_MS,
 	finishedTaskTtlFor,
-	InMemoryTaskStore,
+	InMemoryAnyTaskStore,
 	isTaskExpired,
 	isTerminalTaskStatus,
 	type ResolvedTaskOptions,
 	resolveTaskOptions,
 	TASKS_EXTENSION_ID,
+	type TaskCall,
 	type TaskChange,
 	type TaskInputRequest,
 	type TaskOptions,
@@ -74,6 +75,7 @@ import {
 	type TaskStatus,
 	type TaskStore,
 	TaskStoreError,
+	type TaskStoreFor,
 	taskOwnerMatches,
 	taskTtlFor,
 } from './tasks.js';
@@ -520,8 +522,10 @@ const updateTaskParamsSchema = z.object({
 // TASK RUNTIME
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export interface TaskRuntimeDeps {
-	commands: readonly ZodCommandDefinition[];
+export interface TaskRuntimeDeps<
+	TCommand extends AnyZodCommandDefinition = AnyZodCommandDefinition,
+> {
+	commands: readonly TCommand[];
 	executeCommand: (
 		name: string,
 		input: unknown,
@@ -533,11 +537,11 @@ export interface TaskRuntimeDeps {
 	 */
 	validateCommand: (
 		name: string,
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		input: unknown,
 		context: CommandContext
 	) => Promise<InputCheck>;
-	store?: TaskStore;
+	store?: TaskStoreFor<TCommand>;
 	options?: TaskOptions;
 	clock?: Clock;
 	hasAuth: boolean;
@@ -561,8 +565,14 @@ export interface InstallTaskHandlersOptions {
 	internalError: (error: unknown) => ProtocolError;
 }
 
-export class TaskRuntime {
-	readonly store: TaskStore;
+export class TaskRuntime<TCommand extends AnyZodCommandDefinition = AnyZodCommandDefinition> {
+	/** The store, but for `create`, which {@link TaskRuntime.recordTask} calls with its commands' type. */
+	readonly store: Omit<TaskStore, 'create'>;
+	/** Record the call to `record.command`, given as the definition registered under that name. */
+	private readonly recordTask: (
+		record: TaskRecord,
+		call: Omit<TaskCall, 'command'>
+	) => Promise<void>;
 	readonly options: ResolvedTaskOptions;
 	readonly servesTasks: boolean;
 	private readonly clock: Clock;
@@ -579,8 +589,17 @@ export class TaskRuntime {
 	private readonly inputRunner: TaskInputRunner;
 	private readonly running = new Map<string, RunningTask>();
 
-	constructor(deps: TaskRuntimeDeps) {
-		this.store = deps.store ?? new InMemoryTaskStore();
+	constructor(deps: TaskRuntimeDeps<TCommand>) {
+		const store: TaskStoreFor<TCommand> = deps.store ?? new InMemoryAnyTaskStore();
+		const commands = new Map(deps.commands.map((cmd) => [cmd.name, cmd]));
+		this.store = store;
+		// A dispatch is bound to a request's context, which carries no command type, so the store gets
+		// the definition from here. The router resolves names among the same commands.
+		this.recordTask = async (record, call) => {
+			const command = commands.get(record.command);
+			if (!command) throw new Error('The task names no registered command');
+			await store.create(record, { ...call, command });
+		};
 		this.options = resolveTaskOptions(deps.options, deps.store);
 		this.clock = deps.clock ?? systemClock;
 		this.hasAuth = deps.hasAuth;
@@ -609,7 +628,7 @@ export class TaskRuntime {
 		);
 	}
 
-	private isGatedTaskCommand(command: ZodCommandDefinition): boolean {
+	private isGatedTaskCommand(command: AnyZodCommandDefinition): boolean {
 		return (
 			command.confirmationMode === 'host-verified' ||
 			(this.confirmations !== 'off' && command.confirmPrompt !== undefined) ||
@@ -900,7 +919,7 @@ export class TaskRuntime {
 	}
 
 	private async startTask(
-		command: ZodCommandDefinition,
+		command: AnyZodCommandDefinition,
 		input: unknown,
 		context: CommandContext,
 		meta?: TaskDispatchMeta
@@ -1101,7 +1120,7 @@ export class TaskRuntime {
 				snapshotJson !== undefined
 					? (JSON.parse(snapshotJson) as unknown)
 					: (JSON.parse(JSON.stringify(checked.data) as string) as unknown);
-			await this.store.create(record, { command, input: storeInput, context });
+			await this.recordTask(record, { input: storeInput, context });
 		} catch (error) {
 			this.running.delete(id);
 			// The host's own refusal, answered as the inline call's failure.

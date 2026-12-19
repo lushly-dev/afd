@@ -52,7 +52,7 @@ import {
 } from './meta-argument.js';
 import { assertToolMeta } from './meta-keys.js';
 import { META_TOOL_NAMES } from './meta-tools.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import type { ToolStrategy } from './server-types.js';
 import { createToolRouter } from './tool-router.js';
 import { getToolsList } from './tools.js';
@@ -86,7 +86,7 @@ const STRATEGIES: readonly ToolStrategy[] = ['individual', 'grouped', 'lazy', 'h
  * `expose.mcp`; in process the registry's interface decides, so a command it exposes is shown
  * to them as MCP-exposed. The registry still runs the command itself.
  */
-function asListed(command: ZodCommandDefinition): ZodCommandDefinition {
+function asListed(command: AnyZodCommandDefinition): AnyZodCommandDefinition {
 	return isMcpExposed(command) ? command : { ...command, expose: { ...command.expose, mcp: true } };
 }
 
@@ -135,7 +135,7 @@ export function createDirectToolSurface(options: DirectToolSurfaceOptions = {}):
 				builtins.push(...createContextCommands(host.contexts, fallback, expose));
 			}
 			// What the agent can see and call, filled in below; the bootstrap tools read it per call.
-			let listed: ZodCommandDefinition[] = [];
+			let listed: AnyZodCommandDefinition[] = [];
 			if (bootstrap) {
 				const describe = (context?: CommandContext) =>
 					filterAllowed(

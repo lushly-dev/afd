@@ -7,7 +7,7 @@
  */
 
 import { type CommandContext, type CommandResult, failure } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 import type { EnhancedValidationResult } from './validation.js';
 import {
 	formatEnhancedValidationError,
@@ -37,7 +37,7 @@ export interface TaskInputDeps {
 export async function checkTaskInput(
 	deps: TaskInputDeps,
 	commandName: string,
-	command: ZodCommandDefinition,
+	command: AnyZodCommandDefinition,
 	input: unknown,
 	context: CommandContext
 ): Promise<InputCheck> {
