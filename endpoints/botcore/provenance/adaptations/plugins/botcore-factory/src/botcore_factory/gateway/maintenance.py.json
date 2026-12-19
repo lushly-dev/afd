@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/maintenance.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "25165ce1a3cabba4c2ac7f8d2b1f3a106ea9632deed7337ca765b513ee488ea7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040)"
+}

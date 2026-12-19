@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "67a5d4bd15a8a83de73acca768113614e23010e330b71478f7323a1ac00d56a6",
+  "current_import_sha256": "06e82f510b57a25850b34909dd1e2cf6e04f2d224f52c92acf3e7b85870a761d",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Implement G3 conditional ETag polling, coalesced wakes, late-merge claim release, and event-driven lane/foreman wiring (#3471); Implement G3 conditional ETag polling, coalesced wakes, authorized late-merge claim reconciliation, and event-driven lane/foreman wiring (#3471); Resolve Pass 3 findings on G3 event-driven merge finalizer, pre-mutation pendingMerges, target filtering, and owner-replied coalescing (#3471)"
+  "import_reason": "Implement G3 conditional ETag polling, coalesced wakes, late-merge claim release, and event-driven lane/foreman wiring (#3471); Implement G3 conditional ETag polling, coalesced wakes, authorized late-merge claim reconciliation, and event-driven lane/foreman wiring (#3471); Resolve Pass 3 findings on G3 event-driven merge finalizer, pre-mutation pendingMerges, target filtering, and owner-replied coalescing (#3471); Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040)"
 }

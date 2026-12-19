@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from botcore_factory.gateway import records, service_merge
+from botcore_factory.gateway import maintenance, records, service_merge
 from botcore_factory.gateway.claims import iso, parse_time
 from botcore_factory.gateway.config import GatewayConfig
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
@@ -315,7 +315,9 @@ class GatewayWake:
                 self._buffer(repo, filtered)
             # Reconcile gateway-queued merges via conditional REST pull_rest independently of
             # gateway-wait, after event discovery observes pr-merged (#3471).
-            service_merge.reconcile_pending_merges_safe(self.gateway, repo)
+            # Its claim releases are writes: an update's hold defers them to a later tick (#5040).
+            with contextlib.suppress(maintenance.Held), self.gateway.state.maintenance.admit():
+                service_merge.reconcile_pending_merges_safe(self.gateway, repo)
             # Always flush already-due batches even if GitHub discovery failed this tick.
             lines.extend(self._flush_if_due(repo))
         self.clear_worker_error()

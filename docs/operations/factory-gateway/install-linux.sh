@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installs or updates the factory gateway as a systemd service on Linux (Ubuntu 24.04 or another
-# distribution with systemd). The Linux sibling of install.sh, with the same guarantees and the
-# same steps. Run with sudo, from the owner's account:
+# distribution with systemd). The Linux sibling of install.sh, with its steps and guarantees and
+# one more, which install.sh lacks: writes are held through the update (below). Run with sudo,
+# from the owner's account:
 #   sudo bash install-linux.sh <staging dir> [<private key file>]
 # The staging dir (the runbook's "Update the code") holds src.tar, src.rev and uv, and may hold
 # gateway.json and the unit, factory-gateway.service; a first install needs both. Pass the key
@@ -23,6 +24,20 @@
 # the new release and the service start again. A failed build or check removes the new release
 # and leaves the running gateway as it was. The last release that answered is kept, so going
 # back is a switch.
+#
+# No write is cut off and none is lost (#5040). Before it stops the service, the run places a
+# maintenance hold in the data, under which the gateway refuses every write before doing any of
+# it (callers keep the work and retry), and waits until the running service acknowledges the
+# hold with no write in flight. The new release starts under the same hold and must acknowledge
+# it as the exact revision staged; only then is the hold lifted and work resumes. If the new
+# release does not, the run goes back to the release that ran before it, with the configuration
+# and unit that release ran under, and lifts the hold only once that release acknowledges it in
+# turn. A run that cannot prove either keeps the hold: no timer lifts it, and recovering is the
+# operator's (the runbook's "Recover a held update"). A run that fails before the stop lifts its
+# own hold and leaves the service as it was. The release that runs now must be whole (its
+# REVISION and Python) and must answer the hold's own status command: a release older than the
+# hold, or one whose answer fails, is refused before anything changes. Moving such a release
+# onto the hold is separate, authorized operator work, not this script's.
 #
 # The address and port the service binds are the host's, in /etc/factory-gateway/listen (one
 # line, "<address> <port>", owned by root and writable by root alone). The tracked unit carries
@@ -53,12 +68,19 @@ LISTEN=$ETC/listen
 # How long a started service may take to answer. Its first start fetches each repository's
 # history into its mirror before it listens, which takes minutes.
 START_SECONDS=900
+# How long the running service may take to finish the writes in flight once writes are held (an
+# upload's git steps may take 300 s), and how long a started one may take to acknowledge the hold
+# once it answers.
+DRAIN_SECONDS=330
+VERIFY_SECONDS=60
 OWNER_USER=${SUDO_USER:?run this with sudo}
 [ "$OWNER_USER" != root ] || { echo "Run this with sudo from the owner's account, not as root" >&2; exit 2; }
 OWNER_HOME=$(getent passwd "$OWNER_USER" | cut -d: -f6)
 [ -n "$OWNER_HOME" ] && [ -d "$OWNER_HOME" ] ||
   { echo "No home directory found for $OWNER_USER" >&2; exit 2; }
 as_owner() { sudo -u "$OWNER_USER" "$@"; }
+# From /, since the service account may not enter the owner's home.
+as_service() { (cd / && sudo -u $SVC "$@"); }
 # Names the files an earlier install or import left holding the owner's token, without reading
 # or removing them: the owner deletes them once the token is in a password manager (#4169).
 stray_owner_tokens() {
@@ -90,11 +112,57 @@ rollback_hint() {
       "$START." >&2
 }
 
+# The hold on writes, and how IT lifts one a run had to leave.
+HOLD_ID='' HELD='' ROLLING='' ROLLED_BACK=''
+hold_admin() { as_service "$REL/venv/bin/factory-gateway-admin" maintenance "$@" --data $DATA; }
+# The hold in place, as the data says: its id, "none", or nothing when that cannot be read.
+hold_in_place() {
+  hold_admin status 2>/dev/null | "$PY" -I -c '
+import json, sys
+hold = json.load(sys.stdin)["hold"]
+print("none" if hold is None else hold["id"])
+' 2>/dev/null || true
+}
+hold_left() {
+  local held
+  held=$(hold_in_place)
+  if [ "$held" = none ]; then
+    echo "No hold is in place: writes are taken." >&2
+    return
+  fi
+  [ -n "$held" ] || held=$HOLD_ID
+  echo "Writes stay held ($held), and no timer lifts the hold: the gateway refuses every" \
+    "write, and callers keep their work. Follow the runbook's \"Recover a held update\"; once a" \
+    "release answers and acknowledges the hold, lift it with:" >&2
+  echo "  sudo -u $SVC $OPT/app/venv/bin/factory-gateway-admin maintenance release" \
+    "--id $held --data $DATA" >&2
+}
+
 KEY_RAW='' KEY_TMP='' CONFIG_TMP='' UNIT_SRC='' UNIT_TMP='' VERIFY_DIR='' CACHE='' REL=''
-PREV='' CURRENT='' LOCKED='' STOPPED='' SWITCHED='' ANSWERED='' CONFIG_INSTALLED=''
-UNIT_INSTALLED='' DROP_INS_LATE=''
+PREV='' CURRENT='' LOCKED='' STOPPING='' STOPPED='' SWITCHED='' ANSWERED='' CONFIG_INSTALLED=''
+UNIT_INSTALLED='' DROP_INS_LATE='' CONFIG_BEFORE='' UNIT_BEFORE='' ANSWER_PID=''
+# A copy of what the release before this run read, kept beside the file it replaced when the run
+# fails, since going back by hand needs it; removed when the run succeeds or went back.
+keep_before() {
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  if [ "$rc" != 0 ] && [ -z "$ROLLED_BACK" ]; then
+    install -o root -g root -m 0600 "$1" "$2" &&
+      echo "What the release before this run read is kept as $2." >&2
+  fi
+  rm -f "$1"
+}
 cleanup() {
-  local rc=$?
+  local rc=$? DROP_REL=''
+  # A signal between the switch and the line that records it: `app` already names the release.
+  if [ -z "$SWITCHED" ] && [ -n "$REL" ] && [ $OPT/app -ef "$REL" ]; then SWITCHED=1; fi
+  # Before the stop, this run's own hold is lifted, against a service it never touched.
+  # Afterwards it stays until a release has been proved.
+  if [ -n "$HELD" ] && [ -z "$STOPPING" ]; then
+    if hold_admin release --id "$HOLD_ID" >/dev/null; then
+      HELD=''
+      echo "The hold on writes is lifted: the service was never stopped." >&2
+    fi
+  fi
   [ -z "$KEY_RAW" ] || rm -f "$KEY_RAW"
   [ -z "$KEY_TMP" ] || rm -f "$KEY_TMP"
   [ -z "$CONFIG_TMP" ] || rm -f "$CONFIG_TMP"
@@ -102,8 +170,19 @@ cleanup() {
   [ -z "$UNIT_TMP" ] || rm -f "$UNIT_TMP"
   [ -z "$VERIFY_DIR" ] || rm -rf "$VERIFY_DIR"
   [ -z "$CACHE" ] || rm -rf "$CACHE"
+  keep_before "$CONFIG_BEFORE" $ETC/gateway.json.before
+  keep_before "$UNIT_BEFORE" "$UNIT.before"
   if [ "$rc" != 0 ]; then
-    if [ -n "$ANSWERED" ]; then
+    if [ -n "$ROLLED_BACK" ] && [ -z "$HELD" ]; then
+      echo "Went back to $(running_revision), which answers and acknowledged the hold;" \
+        "the hold is lifted and work resumes. $REV stays in $REL to look at." >&2
+    elif [ -n "$ROLLED_BACK" ]; then
+      echo "Went back to $(running_revision), which answers and acknowledged the hold, but it" \
+        "has not acknowledged the hold's lifting. $REV stays in $REL to look at." >&2
+    elif [ -n "$ROLLING" ]; then
+      echo "Going back failed: app points at $(running_revision), which has not been" \
+        "proved to serve." >&2
+    elif [ -n "$ANSWERED" ]; then
       echo "Failed after $(running_revision) answered: it is installed, and only the end failed." >&2
     elif [ -n "$DROP_INS_LATE" ]; then
       # Going back would start the old release under the same drop-ins.
@@ -117,16 +196,22 @@ cleanup() {
       fi
       rollback_hint
     else
-      [ -z "$REL" ] || rm -rf "$REL"
+      DROP_REL=1
       if [ -n "$STOPPED" ]; then
         echo "Failed with the service stopped; app still points at $(running_revision)." >&2
         echo "To start it again: $START" >&2
+      elif [ -n "$STOPPING" ]; then
+        echo "The stop did not finish: $(running_revision) may still run, held, with nothing" \
+          "switched. Check it with: systemctl status $UNIT_NAME" >&2
       elif [ ! -e $OPT/app ]; then
         echo "Failed before any code was installed: fix what it says and run again." >&2
       else
         echo "Failed before the service stopped: $(running_revision) still runs as it did." >&2
       fi
     fi
+    [ -z "$HELD" ] || hold_left
+    # Removed last: reading the hold left uses its admin.
+    [ -z "$DROP_REL" ] || [ -z "$REL" ] || rm -rf "$REL"
   fi
   [ -z "$LOCKED" ] || rmdir "$LOCK"
 }
@@ -243,6 +328,39 @@ CURRENT=$(resolve $OPT/app)
 # a run after a failed one keeps the copies that worked.
 GOOD_NOW=''
 if [ ! -L $OPT/app ] || { [ -n "$PREV" ] && [ "$CURRENT" = "$PREV" ]; }; then GOOD_NOW=1; fi
+
+# What an update needs before it changes anything (#5040): no hold another run left, the release
+# that runs now whole, since a failed update goes back to it, and able to hold writes.
+if [ -e $DATA/maintenance/hold.json ]; then
+  echo "Writes are held by an earlier run ($DATA/maintenance/hold.json): recover it first, by" \
+    "the runbook's \"Recover a held update\"" >&2
+  exit 2
+fi
+if [ -L $OPT/app ]; then
+  [ -n "$CURRENT" ] ||
+    { echo "$OPT/app names no release: there would be nothing to go back to" >&2; exit 2; }
+  [[ "$(cat "$CURRENT/REVISION" 2>/dev/null)" =~ ^[0-9a-f]{7,40}$ ]] ||
+    { echo "$CURRENT has no REVISION: going back to it could not be checked" >&2; exit 2; }
+  "$CURRENT/venv/bin/python" -I -c '' 2>/dev/null ||
+    { echo "$CURRENT's Python does not run: there would be nothing to go back to" >&2; exit 2; }
+  # Only an answer that parses as the hold's status counts: a release older than the hold, or
+  # one whose command fails, could not drain, and stopping it could cut off a write in flight.
+  as_service "$CURRENT/venv/bin/factory-gateway-admin" maintenance status --data $DATA \
+    2>/dev/null | "$CURRENT/venv/bin/python" -I -c '
+import json, sys
+answer = json.load(sys.stdin)
+ok = isinstance(answer, dict) and {"hold", "ack"} <= answer.keys()
+# No hold yet, and an acknowledgment that is a record or not yet written.
+ok = ok and answer["hold"] is None and (answer["ack"] is None or isinstance(answer["ack"], dict))
+sys.exit(0 if ok else 1)
+' 2>/dev/null || {
+    echo "The running release, $(running_revision), cannot hold writes, or did not answer" \
+      "whether it can: stopping it could cut off a write in flight, so nothing was changed." \
+      "Moving it onto the hold is operator work (the runbook's \"Writes held through a Linux" \
+      "update\")" >&2
+    exit 2
+  }
+fi
 
 echo "1. Service account $SVC, a system account with no login and no home"
 getent group $SVC >/dev/null || groupadd --system $SVC
@@ -368,23 +486,55 @@ cd /
 sudo -u $SVC "$REL/venv/bin/factory-gateway-admin" token owner --data $DATA | sed 's/^/   /'
 stray_owner_tokens
 
-echo "6. Stop the service and switch app to the new release"
-STOPPED=1
-systemctl stop $UNIT_NAME 2>/dev/null || true
-for _ in $(seq 30); do
-  systemctl is-active --quiet $UNIT_NAME || break
-  sleep 1
-done
-if systemctl is-active --quiet $UNIT_NAME; then
-  echo "   $UNIT_NAME is still active after 30 seconds" >&2; exit 1
+echo "6. Stop the service once writes are held and drained, and switch app to the new release"
+HOLD_ID=update-$REV-$(date -u +%Y%m%dT%H%M%SZ)-$$
+# Set first: a hold placed whose answer was lost is still this run's to lift.
+HELD=1
+hold_admin hold --id "$HOLD_ID" --revision "$REV" >/dev/null
+echo "   writes are held ($HOLD_ID)"
+# Down only when systemd says so: a state it cannot report is drained like a running service.
+down() {
+  case $(systemctl show -p ActiveState --value $UNIT_NAME 2>/dev/null) in
+    inactive | failed) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if ! down; then
+  # From the service's own process, as the release `app` named when the run began, written after
+  # the hold, with nothing in flight: a write admitted before the hold has finished, and every
+  # later one is refused.
+  hold_admin wait --id "$HOLD_ID" --pid "$(systemctl show -p MainPID --value $UNIT_NAME)" \
+    ${CURRENT:+--revision "$(cat "$CURRENT/REVISION")"} \
+    --drained --timeout $DRAIN_SECONDS >/dev/null || {
+    echo "   $(running_revision) did not acknowledge the hold with no write in flight. If it" \
+      "is restarting in a loop, stop it (sudo systemctl stop $UNIT_NAME) and run this again" >&2
+    exit 1
+  }
+  echo "   $(running_revision) acknowledged the hold with no write in flight"
 fi
+stopped() {
+  systemctl stop $UNIT_NAME 2>/dev/null || true
+  for _ in $(seq 30); do
+    down && return 0
+    sleep 1
+  done
+  down
+}
+STOPPING=1
+stopped || { echo "   $UNIT_NAME is not inactive after 30 seconds" >&2; exit 1; }
+STOPPED=1
 ln -sfn "$REL" $OPT/app
 SWITCHED=1
 
 echo "7. Configuration"
+# Copies an earlier failed run kept are gone once its hold was recovered: a failure of this run
+# keeps only its own.
+rm -f $ETC/gateway.json.before "$UNIT.before"
 if [ -n "$CONFIG_TMP" ]; then
   [ -z "$GOOD_NOW" ] || [ ! -s $ETC/gateway.json ] ||
     cp -p $ETC/gateway.json $ETC/gateway.json.prev
+  # What the release before this one read, for going back within this run.
+  if [ -s $ETC/gateway.json ]; then CONFIG_BEFORE=$(mktemp) && cp $ETC/gateway.json "$CONFIG_BEFORE"; fi
   install -o root -g $SVC -m 0640 "$CONFIG_TMP" $ETC/gateway.json
   CONFIG_INSTALLED=1
 else
@@ -401,6 +551,7 @@ fi
 echo "9. The unit, started now and at boot"
 if [ -n "$UNIT_TMP" ]; then
   [ -z "$GOOD_NOW" ] || [ ! -s "$UNIT" ] || cp -p "$UNIT" "$UNIT.prev"
+  if [ -s "$UNIT" ]; then UNIT_BEFORE=$(mktemp) && cp "$UNIT" "$UNIT_BEFORE"; fi
   install -o root -g root -m 0644 "$UNIT_TMP" "$UNIT"
   UNIT_INSTALLED=1
 else
@@ -428,34 +579,37 @@ systemctl start $UNIT_NAME || echo "   systemctl could not start $UNIT_NAME" >&2
 ours() {
   local pid
   pid=$(systemctl show -p MainPID --value $UNIT_NAME)
-  [ "$pid" != 0 ] && ss -Htlnp "sport = :$PORT" 2>/dev/null | grep -q "pid=$pid,"
+  [ "$pid" != 0 ] && ss -Htlnp "sport = :$PORT" 2>/dev/null | grep -q "pid=$pid," &&
+    ANSWER_PID=$pid
 }
-ANSWER=000 EXITED='' FIRST_PID='' DOWN_SINCE='' NOTED=0
-RESTARTS=$(systemctl show -p NRestarts --value $UNIT_NAME)
-BEGAN=$SECONDS
-while [ $((SECONDS - BEGAN)) -lt $START_SECONDS ]; do
-  ANSWER=$(curl -s -o /dev/null -w '%{http_code}' -m 2 -X POST "$URL" || true)
-  [ "$ANSWER" != 401 ] || ! ours || break
-  ANSWER=000
-  [ "$(systemctl show -p NRestarts --value $UNIT_NAME)" = "$RESTARTS" ] || { EXITED=1; break; }
-  if systemctl is-active --quiet $UNIT_NAME; then
-    DOWN_SINCE=''
-    PID=$(systemctl show -p MainPID --value $UNIT_NAME)
-    [ "$PID" != 0 ] || PID=''
-    [ -n "$FIRST_PID" ] || FIRST_PID=$PID
-    [ -z "$PID" ] || [ "$PID" = "$FIRST_PID" ] || { EXITED=1; break; }
-  else
-    [ -n "$DOWN_SINCE" ] || DOWN_SINCE=$SECONDS
-    [ $((SECONDS - DOWN_SINCE)) -lt 10 ] || { EXITED=1; break; }
-  fi
-  if [ $((SECONDS - BEGAN)) -ge $((NOTED + 60)) ]; then
-    NOTED=$((SECONDS - BEGAN))
-    echo "   still starting after $NOTED seconds"
-  fi
-  sleep 1
-done
-if [ "$ANSWER" = 000 ]; then
-  if [ -n "$EXITED" ]; then
+answers() {
+  local exited='' first_pid='' down_since='' noted=0 restarts began pid
+  ANSWER=000 ANSWER_PID=''
+  restarts=$(systemctl show -p NRestarts --value $UNIT_NAME)
+  began=$SECONDS
+  while [ $((SECONDS - began)) -lt $START_SECONDS ]; do
+    ANSWER=$(curl -s -o /dev/null -w '%{http_code}' -m 2 -X POST "$URL" || true)
+    [ "$ANSWER" != 401 ] || ! ours || break
+    ANSWER=000
+    [ "$(systemctl show -p NRestarts --value $UNIT_NAME)" = "$restarts" ] || { exited=1; break; }
+    if systemctl is-active --quiet $UNIT_NAME; then
+      down_since=''
+      pid=$(systemctl show -p MainPID --value $UNIT_NAME)
+      [ "$pid" != 0 ] || pid=''
+      [ -n "$first_pid" ] || first_pid=$pid
+      [ -z "$pid" ] || [ "$pid" = "$first_pid" ] || { exited=1; break; }
+    else
+      [ -n "$down_since" ] || down_since=$SECONDS
+      [ $((SECONDS - down_since)) -lt 10 ] || { exited=1; break; }
+    fi
+    if [ $((SECONDS - began)) -ge $((noted + 60)) ]; then
+      noted=$((SECONDS - began))
+      echo "   still starting after $noted seconds"
+    fi
+    sleep 1
+  done
+  [ "$ANSWER" = 000 ] || return 0
+  if [ -n "$exited" ]; then
     echo "   the service exited before $URL answered" >&2
   else
     echo "   $URL did not answer within $START_SECONDS seconds" >&2
@@ -463,12 +617,61 @@ if [ "$ANSWER" = 000 ]; then
   systemctl show -p ActiveState -p SubState -p MainPID -p NRestarts -p ExecMainStatus \
     $UNIT_NAME >&2 || true
   journalctl -u $UNIT_NAME -n 8 --no-pager >&2 || true
+  return 1
+}
+# The process that answered took the hold, as the revision $1: proof the right code serves.
+holds_as() {
+  hold_admin wait --id "$HOLD_ID" --pid "$ANSWER_PID" --revision "$1" \
+    --timeout $VERIFY_SECONDS >/dev/null
+}
+# Lifts the hold and waits until the process that answered says it takes writes again. A lifting
+# whose answer was lost counts once that process acknowledges it; until then the hold is this
+# run's.
+lift_hold() {
+  hold_admin release --id "$HOLD_ID" >/dev/null ||
+    echo "   lifting the hold did not answer: waiting for $ANSWER_PID to say" >&2
+  hold_admin wait --released --pid "$ANSWER_PID" --timeout $VERIFY_SECONDS >/dev/null || {
+    echo "   process $ANSWER_PID has not acknowledged the hold's lifting" >&2
+    return 1
+  }
+  HELD=''
+}
+# Back to the release that ran before this run, under the configuration and unit it ran under.
+# The hold stays until that release has acknowledged it in turn.
+go_back() {
+  local back
+  [ -n "$CURRENT" ] || { echo "   $1, and no release ran before it" >&2; exit 1; }
+  back=$(cat "$CURRENT/REVISION")
+  echo "   $1: going back to $back" >&2
+  ROLLING=1
+  stopped || { echo "   $UNIT_NAME is not inactive after 30 seconds" >&2; exit 1; }
+  ln -sfn "$CURRENT" $OPT/app
+  [ -z "$CONFIG_BEFORE" ] || install -o root -g $SVC -m 0640 "$CONFIG_BEFORE" $ETC/gateway.json
+  if [ -n "$UNIT_BEFORE" ]; then
+    install -o root -g root -m 0644 "$UNIT_BEFORE" "$UNIT"
+    URL=$($PY -I -m botcore_factory.gateway.listen url --unit "$UNIT")
+    PORT=${URL##*:} PORT=${PORT%%/*}
+  fi
+  systemctl --quiet daemon-reload
+  systemctl start "$UNIT_NAME" || echo "   systemctl could not start $UNIT_NAME" >&2
+  answers || exit 1
+  holds_as "$back" || { echo "   $back did not acknowledge the hold" >&2; exit 1; }
+  ROLLED_BACK=1
+  lift_hold || exit 1
   exit 1
-fi
+}
+answers || go_back "$REV did not answer"
+holds_as "$REV" || go_back "$REV did not acknowledge the hold as $REV"
 ANSWERED=1
-echo "   $URL answers ($ANSWER without a token)"
+echo "   $URL answers ($ANSWER without a token), and $REV holds writes"
 
-echo "10. Releases: keep this one, the last one that answered before it and the one app left"
+echo "10. Lift the hold: work resumes"
+# The service acknowledges the lifting first, then runs the work it put off under the hold (the
+# replay of security reviews), so a slow replay does not hold up this step.
+lift_hold || exit 1
+echo "   $REV acknowledged it"
+
+echo "11. Releases: keep this one, the last one that answered before it and the one app left"
 ln -sfn "$REL" $OPT/app.last-good
 for release in "$RELEASES"/*; do
   [ "$release" -ef "$REL" ] || { [ -n "$PREV" ] && [ "$release" -ef "$PREV" ]; } ||

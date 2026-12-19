@@ -28,6 +28,7 @@ from botcore_factory.gateway.commands import ROUTES
 from botcore_factory.gateway.config import GatewayConfig
 from botcore_factory.gateway.github import GitHub
 from botcore_factory.gateway.hosts import build_gateway_host
+from botcore_factory.gateway.maintenance import Maintenance
 from botcore_factory.gateway.service import Gateway
 from botcore_factory.gateway.service_security_reviews import reconcile_pending_security_reviews
 from botcore_factory.gateway.state import GatewayState
@@ -43,6 +44,8 @@ from botcore_factory.gateway.wake import GatewayWake, Poster
 #: The largest bundle the gateway accepts. A branch's own commits are far smaller; a bundle
 #: carrying a repository's whole history is the reason to raise it.
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+#: How often the service acknowledges an update's hold (``maintenance``).
+ACK_SECONDS = 1.0
 
 
 def token_store(data_dir: Path) -> TokenStore:
@@ -97,7 +100,9 @@ def build_gateway_app(
     recovery_gateway = Gateway(
         github, config, state, "owner", clock, contains, inspect, merged_from, rebased_from
     )
-    reconcile_pending_security_reviews(recovery_gateway)
+    # The replay publishes check runs: under an update's hold it waits for the hold to lift
+    # (#5040).
+    state.maintenance.when_released(lambda: reconcile_pending_security_reviews(recovery_gateway))
     uploads = BundleUploads(
         recovery_gateway,
         data_dir,
@@ -117,6 +122,7 @@ def build_gateway_app(
         poster=wake_poster,
     )
     app.state.gateway_wake = wake
+    _acknowledge_holds(app, state.maintenance)
     if config.wake.enabled:
         inner_lifespan = app.router.lifespan_context
 
@@ -151,3 +157,33 @@ def build_gateway_app(
 
         app.router.lifespan_context = wake_lifespan
     return app
+
+
+def _acknowledge_holds(app: Any, maintenance: Maintenance) -> None:
+    """Write ``maintenance/ack.json`` every second while the app serves, so an update can see
+    this process take its hold, drain its writes and lift it (#5040). The first is written
+    once the app has started, before it takes its first call."""
+    inner_lifespan = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def acknowledging(starlette_app: Any) -> AsyncIterator[None]:
+        stop_event = asyncio.Event()
+
+        async def _loop() -> None:
+            while not stop_event.is_set():
+                # A failed write (a full disk) or a failed piece of deferred work is retried or
+                # dropped; the acknowledgments go on, and the update waits for the next one.
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(maintenance.acknowledge)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop_event.wait(), timeout=ACK_SECONDS)
+
+        async with inner_lifespan(starlette_app):
+            task = asyncio.create_task(_loop())
+            try:
+                yield
+            finally:
+                stop_event.set()
+                await task
+
+    app.router.lifespan_context = acknowledging

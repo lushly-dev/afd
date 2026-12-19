@@ -29,6 +29,7 @@ from afd.core.journal import (
     serialize_journal_entry,
 )
 
+from botcore_factory.gateway.maintenance import Maintenance
 from botcore_factory.gateway.reviews import review_key
 from botcore_factory.gateway.write_gate import StateLock, WriteGate
 
@@ -52,6 +53,8 @@ class GatewayState:
         self.journal_dir = directory / "journal"
         self._data = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self._journal_sink: DailyJournalSink | None = None
+        #: The update's hold on writes, read from ``maintenance/`` beside this file (#5040).
+        self.maintenance = Maintenance(directory)
 
     @classmethod
     def seed(cls, directory: Path, fixture: dict[str, Any]) -> GatewayState:

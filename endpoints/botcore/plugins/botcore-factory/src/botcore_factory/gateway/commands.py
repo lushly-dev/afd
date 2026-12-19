@@ -17,7 +17,14 @@ from afd import CommandResult
 from botcore.host import CommandPolicy
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from botcore_factory.gateway import evidence, issue_tree, records, reservations, writers
+from botcore_factory.gateway import (
+    evidence,
+    issue_tree,
+    maintenance,
+    records,
+    reservations,
+    writers,
+)
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
 from botcore_factory.gateway.service import (
     Gateway,
@@ -26,7 +33,7 @@ from botcore_factory.gateway.service import (
     refused_by_github,
     unavailable,
 )
-from botcore_factory.gateway.write_gate import Key, in_own_thread
+from botcore_factory.gateway.write_gate import Key, WriteGate, in_own_thread
 
 Sha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 Repo = Annotated[str, StringConstraints(pattern=r"^[\w.-]+/[\w.-]+$")]
@@ -273,6 +280,15 @@ def _writer(get: Callable[[], Gateway]) -> _Write:
             gateway = get()
             gate = gateway.state.write_gate(gateway.config.write_overlap)
             keyed = keys is not None and gate.limit > 1
+            # An update's hold refuses the write before it reads anything (#5040); one admitted
+            # here counts as in flight until it returns, so the update waits for it.
+            try:
+                with gateway.state.maintenance.admit():
+                    return admitted(gateway, gate, keyed)
+            except maintenance.Held as held:
+                return maintenance.held_result(held.hold)
+
+        def admitted(gateway: Gateway, gate: WriteGate, keyed: bool) -> CommandResult[Any]:
             with gate.admit(keys if keyed else None, short=short):
                 if not keyed:
                     with gateway.state.lock:

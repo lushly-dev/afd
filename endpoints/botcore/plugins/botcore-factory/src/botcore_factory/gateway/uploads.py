@@ -36,7 +36,7 @@ from typing import Any
 
 from afd import Actor, CommandResult, error, success
 
-from botcore_factory.gateway import writers
+from botcore_factory.gateway import maintenance, writers
 from botcore_factory.gateway.claims import iso
 from botcore_factory.gateway.github import GitHubUnavailable
 from botcore_factory.gateway.reviews import review_key
@@ -388,6 +388,17 @@ class BundleUploads:
         return await asyncio.to_thread(self.receive, route, actor, data, params or {})
 
     def receive(
+        self, route: str, actor: Actor, data: bytes, params: dict[str, Any]
+    ) -> CommandResult[Any]:
+        """Store an upload as a write: refused under an update's hold, and counted in flight
+        until it returns, so the updater never stops the service mid-upload (#5040)."""
+        try:
+            with self.gateway.state.maintenance.admit():
+                return self._receive(route, actor, data, params)
+        except maintenance.Held as held:
+            return maintenance.held_result(held.hold)
+
+    def _receive(
         self, route: str, actor: Actor, data: bytes, params: dict[str, Any]
     ) -> CommandResult[Any]:
         from botcore_factory.gateway.commands import ROUTES

@@ -258,7 +258,8 @@ def test_install_checks_everything_before_it_stops_the_service():
     for step in (
         "botcore_factory.gateway.listen render",
         "botcore_factory.gateway.listen check",
-        "botcore_factory.gateway.listen url",
+        # Going back reads the restored unit's address again, after the stop.
+        'botcore_factory.gateway.listen url --unit "$SERVICE_UNIT"',
     ):
         assert _offset(text, step) < stop, step
         _unguarded(text, step)

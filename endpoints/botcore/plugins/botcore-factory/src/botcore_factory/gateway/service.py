@@ -347,6 +347,7 @@ class Gateway:
             "journal": {"bytes": size, "oldest": oldest},
             "lanes": [self._lane(repo) for repo in self.config.repositories],
         }
+        payload.update(self.state.maintenance.report())  # An update's hold on writes (#5040).
         if self.config.wake.enabled:
             from botcore_factory.gateway.wake import summarize_wake
 

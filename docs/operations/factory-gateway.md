@@ -654,7 +654,9 @@ On Linux, `uv` must be on `PATH` for `command -v` (a non-interactive shell may n
 Then install it as root. The new code is built beside the running one, which keeps serving. The
 daemon is down only for its restart, in which callers see `GATEWAY_UNAVAILABLE` and retry: seconds
 when its mirrors are current, minutes on a first start, which fetches each repository's history
-before it listens.
+before it listens. On Linux, writes are held from just before the stop until the new release has
+proved itself, and reads keep answering whenever the daemon is up
+([Writes held through a Linux update](#writes-held-through-a-linux-update)).
 
 ```bash
 sudo bash "$STAGE/install.sh" "$STAGE"         # macOS
@@ -706,6 +708,98 @@ On Linux, `systemctl enable` sets it to start at boot. The start counts only whe
 (HTTP 401) comes from a socket the service's own process holds (`ss`), so another listener on
 the port cannot pass for it, and the wait ends sooner once systemd shows the service not
 active for 10 seconds, restarted, or running under another process.
+
+### Writes held through a Linux update
+
+On Linux the update loses no write and cuts none off
+([#5040](https://github.com/lushly-dev/afd/issues/5040)). Before it changes anything,
+`install-linux.sh` checks three things. No hold that an earlier run left is in place. The release
+`app` points at is whole: it has its `REVISION` and its Python runs, since a failed update goes
+back to it. That release answers `factory-gateway-admin maintenance status` with the hold's status,
+so it can hold writes. Then it runs these steps:
+
+1. **Hold.** As `factorygw`, it writes a hold to `data/maintenance/hold.json` (`factory-gateway-admin
+   maintenance hold`). While a hold is in place, the gateway refuses every write before doing any
+   of it, with `GATEWAY_UNAVAILABLE`, `details.reason: "maintenance"` and `outcomeKnown: true`.
+   Callers keep the work and repeat the same call later, as they do while the daemon is stopped.
+   Reads and `gateway-status` keep answering, and `gateway-status` shows `maintenance`. The
+   gateway's own background writes wait too: the replay of security reviews at a start, and the
+   wake loop's claim releases after merges.
+2. **Drain.** The service writes `data/maintenance/ack.json` every second, naming the hold it sees,
+   its process, the revision it started as and the writes still in flight. Uploads and
+   `gateway-wait`'s delivery cursor count as writes. Unless systemd reports the service inactive
+   or failed, the run stops it only on an acknowledgment of its hold from the service's own
+   process, as the release `app` named, written after the hold, with no write in flight. If none
+   comes within 330 seconds (an upload's git steps may take 300), the run lifts its own hold and
+   ends with the old release serving as before. A release restarting in a loop never
+   acknowledges: stop it first.
+3. **Prove.** The new release starts under the same hold. The process that answers 401 must
+   acknowledge the hold as the exact revision staged. Only then does the run lift the hold and
+   wait for that same process to see it lifted. At that point work resumes, and the new release
+   becomes `app.last-good`.
+4. **Go back.** If the new release does not answer or does not acknowledge the hold as its
+   revision, the run goes back on its own. It returns to the release that ran before it, with the
+   `gateway.json` and unit that release ran under if this run replaced them. That release is
+   proved the same way, as its own revision, before the hold is lifted, and must acknowledge the
+   lifting. Then the run ends as a failure that says it went back. A replaced key is not put back: the App's key is the
+   same for every release.
+
+No timer lifts a hold. A run interrupted before the stop lifts its own hold. Any other run that
+cannot prove a release keeps the hold and prints how to lift it: see
+[Recover a held update](#recover-a-held-update). It also keeps what the release before it read,
+as `/etc/factory-gateway/gateway.json.before` and `factory-gateway.service.before` beside the
+unit, when it replaced them. A run never lifts or takes over another run's hold.
+
+The import and reconfigure scripts do not hold writes yet
+([#5416](https://github.com/lushly-dev/afd/issues/5416)). They stop or restart the service with
+no drain, and the import moves the data directory, hold included, aside. Never run either while
+a hold is in place.
+
+A release older than the hold cannot drain, so the run refuses it before it builds, holds or
+stops anything. It refuses the same way when the status command fails or answers something
+other than the hold's status. The script has no way to stop such a release anyway: a quiet period
+does not prove that nothing is in flight. Moving a release that predates the hold onto it is
+separate operator work and needs its own authorization. The release on the lane host on
+2026-12-19, `09b27a02a5`, predates the hold.
+
+A refused write is known not to have run, so repeating it is safe. A write whose reply was lost
+before the hold is a separate case: the existing recovery covers it (callers read back, and keyed
+writes find their earlier result). [#5016](https://github.com/lushly-dev/afd/issues/5016) proves
+that recovery offline, through its reconciliation of an unsent write against a committed write
+whose reply was lost. The update's part is that such a write drains before the stop and the
+data directory is kept through an update or a rollback, so that recovery still finds it; the
+updater's tests show both, with a synthetic service standing in for the gateway's dedupe.
+
+### Recover a held update
+
+Recovery is the operator's: IT on the lane host. A held gateway refuses every write. Callers
+keep their work, and nothing is lost while it waits.
+
+```bash
+sudo -u factorygw /opt/factory-gateway/app/venv/bin/factory-gateway-admin maintenance status \
+  --data /var/lib/factory-gateway
+```
+
+This prints the hold and the service's last acknowledgment. Then:
+
+1. Make a release serve. The update's failure says which one `app` points at. If it is not the
+   one to keep, switch back as in [Update the code](#update-the-code), and put the configuration
+   and unit back from the `.before` copies the run kept (or `.prev`, the last good release's).
+   Restart the service after any switch: a running process reports the revision it started as.
+2. Prove it. `maintenance status` must show an acknowledgment from the service's current
+   process (`systemctl show -p MainPID --value factory-gateway`). It must be fresh (`at`), name
+   the hold, and carry the revision you meant to run. Only a release that acknowledges the hold
+   can be proved: a release older than the hold admits writes as soon as it starts, so never
+   start one while a hold is in place.
+3. Lift the hold by its id, which only lifts that hold. Then check that `gateway-status` shows no
+   `maintenance`:
+
+   ```bash
+   sudo -u factorygw /opt/factory-gateway/app/venv/bin/factory-gateway-admin maintenance release \
+     --id <hold id> --data /var/lib/factory-gateway
+   ```
+
+Never delete `hold.json` by hand while a release that has not been proved is running.
 
 If the daemon does not answer or does not start, the script prints its state, the end of its
 log and the command that goes back, and ends as a failure. Going back is a switch to the release
@@ -1113,6 +1207,8 @@ pull request heads while keeping `factory/review` unchanged:
 
 | What you see | Likely cause | What to do |
 |---|---|---|
+| `GATEWAY_UNAVAILABLE` with `details.reason: "maintenance"` | An update holds writes ([Writes held through a Linux update](#writes-held-through-a-linux-update)); nothing was written | Keep the work and repeat the same call later. If the hold outlasts the update, [recover it](#recover-a-held-update) |
+| `install-linux.sh` says "Writes are held by an earlier run" | A run could not prove a release and kept its hold | [Recover a held update](#recover-a-held-update), then run the update again |
 | `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on the gateway host (`systemctl status factory-gateway` and `journalctl -u factory-gateway` on Linux); the Tailscale app, or `tailscale status`, on both |
 | `UNAUTHORIZED` (HTTP 401) | No token, or one that was revoked or never issued here | Check the token file; issue a new token |
 | `lane-host-probe` lists "the owner token off disk (`~/.config/factory-gateway/owner.token` holds one)" | An install or import from before [#4175](https://github.com/lushly-dev/afd/issues/4175) wrote the owner's token there, or someone saved it there | Save the token in your password manager, delete each file it names, then probe again. If an agent may have read the file, [rotate the token](#callers-and-tokens) |
