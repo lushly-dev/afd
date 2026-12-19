@@ -327,6 +327,7 @@ gate_paths = [
     "scripts/review-record.mjs",
     "scripts/gate-decisions.mjs",
     "scripts/gate-decisions-workflows.mjs",
+    "scripts/gate-decisions-base.mjs",
     "scripts/findings-lists.mjs",
     "scripts/found-by.mjs",
     "scripts/commit-credit.mjs",

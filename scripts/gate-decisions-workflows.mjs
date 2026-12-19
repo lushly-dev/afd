@@ -9,7 +9,9 @@
  *      `branches-ignore` / `types`, or adding/tightening a job or step `if:` condition on
  *      `github.event_name` / `github.event.schedule` (including via job/step rename) must be
  *      covered by a newly added standing narrowing decision entry (`trigger-narrowed`,
- *      `moved-to-daily`, or `retired`) at the affected scope.
+ *      `moved-to-daily`, or `retired`) at the affected scope. Dropping an archived feature's
+ *      `docs/features/active/<name>/scenarios/**` glob is no narrowing once git proves the move
+ *      (`proveArchivedScenarioMove` in gate-decisions-base.mjs, lushly-dev/afd#4961).
  *   2. Every `moved-to-daily` entry's `schedule` cron must exist in its workflow's `on.schedule`,
  *      and every job/step `if:` referencing `schedule` or a specific cron must match `on.schedule`.
  *   3. Every standing non-retired workflow/check decision (`trigger-narrowed`, `moved-to-daily`,
@@ -531,7 +533,7 @@ export function parseWorkflow(text) {
 // ---------------------------------------------------------------------------------------------
 // Path, ignore, and types narrowing detection
 
-function globToRegex(pattern) {
+export function globToRegex(pattern) {
 	let out = '^';
 	for (let i = 0; i < pattern.length; ) {
 		if (pattern.startsWith('**/', i) && (i === 0 || pattern[i - 1] === '/')) {
@@ -1164,7 +1166,7 @@ export function findMissingTarget(target, workflows, hooks = { scripts: {}, grou
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reading workflows from disk and from git merge base
+// Reading workflows from disk (the merge base's are read by gate-decisions-base.mjs)
 
 export function readCurrentWorkflows(root) {
 	const dir = join(root, WORKFLOWS_DIR);
@@ -1180,29 +1182,6 @@ export function readCurrentWorkflows(root) {
 		map.set(name, parseWorkflow(readFileSync(full, 'utf8')));
 	}
 	return map;
-}
-
-export function readBaseWorkflows(git, base) {
-	let listed;
-	try {
-		listed = git(['ls-tree', '--name-only', base, `${WORKFLOWS_DIR}/`]);
-	} catch (error) {
-		return {
-			unread: `git could not list ${WORKFLOWS_DIR} at ${base.slice(0, 8)} (${error.message})`,
-		};
-	}
-	const map = new Map();
-	for (const path of listed.split('\n').filter(Boolean)) {
-		const name = path.slice(WORKFLOWS_DIR.length + 1);
-		if (!WORKFLOW_FILE.test(name)) continue;
-		try {
-			const text = git(['show', `${base}:${path}`]);
-			map.set(name, parseWorkflow(text));
-		} catch (error) {
-			return { unread: `git could not read ${path} at ${base.slice(0, 8)} (${error.message})` };
-		}
-	}
-	return { workflows: map };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1285,6 +1264,7 @@ export function checkWorkflowsAndEntries({
 	baseWorkflows,
 	standingEntries,
 	addedFiles,
+	proveMoves = null,
 }) {
 	const problems = [];
 	const newlyAdded = standingEntries.filter(({ file }) => addedFiles.has(file));
@@ -1393,13 +1373,23 @@ export function checkWorkflowsAndEntries({
 			}
 		}
 
-		// 3b. Narrowed `paths`, `paths-ignore`, `branches`, `branches-ignore`, `types`.
+		// 3b. Narrowed `paths`, `paths-ignore`, `branches`, `branches-ignore`, `types`. An archived
+		//     feature's old scenarios glob dropped from pull_request and push is no narrowing once
+		//     git proves its move (`proveMoves`, #4961); an unproved one says why.
+		const proofs = proveMoves?.(file, before, after) ?? new Map();
+		const explain = (reason) => {
+			const proof = proofs.get(/by removing "([^"]+)"$/.exec(reason ?? '')?.[1]);
+			return proof && !proof.proved
+				? `${reason} (archive move not proved: ${proof.reason})`
+				: reason;
+		};
 		for (const trigger of ['pull_request', 'push', 'merge_group']) {
 			if (!before.events.has(trigger) || !after.events.has(trigger)) continue;
 			const bf = before.filters[trigger] ?? emptyFilter();
 			const af = after.filters[trigger] ?? emptyFilter();
+			const kept = bf.paths?.filter((p) => trigger === 'merge_group' || !proofs.get(p)?.proved);
 			const checks = [
-				describePathNarrowing(bf.paths, af.paths, `${trigger}.paths`),
+				explain(describePathNarrowing(kept ?? null, af.paths, `${trigger}.paths`)),
 				describeIgnoreNarrowing(bf.pathsIgnore, af.pathsIgnore, `${trigger}.paths-ignore`),
 				describePathNarrowing(bf.branches, af.branches, `${trigger}.branches`),
 				describeIgnoreNarrowing(bf.branchesIgnore, af.branchesIgnore, `${trigger}.branches-ignore`),

@@ -790,6 +790,7 @@ def test_reg_03_decision_out_node_script_and_draft_guards(bench: Bench) -> None:
     for name in (
         "gate-decisions.mjs",
         "gate-decisions-workflows.mjs",
+        "gate-decisions-base.mjs",
         "findings-lists.mjs",
         "found-by.mjs",
         "commit-credit.mjs",
