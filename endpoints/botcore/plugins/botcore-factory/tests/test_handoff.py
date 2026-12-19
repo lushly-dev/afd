@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from conftest import NO_OP
+from handoff_failure_helper import fail_with_branch_failure
 
 from botcore_factory import handoff
 from botcore_factory.events import is_open, view
@@ -2435,11 +2436,10 @@ def test_session_end_to_end_gateway_pr_open_and_enqueue_only_merge(make_run, tmp
             opened_entry = q[0]
             break
         time.sleep(0.05)
-    assert opened_entry is not None, (
-        lane_factory.store.read()["queue"],
-        lane_factory.store.read()["events"],
-        lane_factory.store.read()["lane"],
-    )
+    if opened_entry is None:
+        fail_with_branch_failure(
+            lane_factory, "feat/e2e-session", tmp_path, "the lane opened no pull request"
+        )
     pr_num = opened_entry["pr"]
     folded_head = opened_entry["pushedHead"]
     assert isinstance(pr_num, int) and isinstance(folded_head, str) and len(folded_head) == 40
