@@ -2348,16 +2348,50 @@ def test_whether_a_folder_can_be_read_takes_one_entry(
             return next(self._entries)
 
     scandir = os.scandir
-    monkeypatch.setattr(setup.os, "scandir", lambda path: Counting(scandir(path)))
+
+    def target(path) -> bool:
+        # os is shared: only the folder under test is observed, never a read elsewhere in the
+        # process, nor one by descriptor or bytes path (shutil.rmtree scans by descriptor)
+        return isinstance(path, str | Path) and Path(path) == folder
+
+    def observed(path="."):
+        entries = scandir(path)
+        return Counting(entries) if target(path) else entries
+
+    monkeypatch.setattr(setup.os, "scandir", observed)
     setup._peek(folder)
     assert asked == [1]  # however many it holds
     assert report._presence(folder) == ("present", None) and asked == [1, 1]
     assert report._presence(tmp_path / "absent")[0] == "missing"
 
-    def refused(path):
-        raise PermissionError(13, "Operation not permitted")
+    other = tmp_path / "other"
+    other.mkdir()
+    for number in range(2):
+        (other / f"file{number}").write_text("x")
+
+    seen: list[str] = []
+
+    def read_other() -> None:
+        with setup.os.scandir(other) as entries:
+            seen.extend(entry.name for entry in entries)
+
+    reader = threading.Thread(target=read_other)  # another folder read meanwhile is not counted
+    reader.start()
+    reader.join()
+    assert sorted(seen) == ["file0", "file1"] and asked == [1, 1]
+    with setup.os.scandir(folder) as entries:  # a second entry taken from the folder is counted
+        next(entries)
+        next(entries)
+    assert asked == [1, 1, 1, 1]
+
+    def refused(path="."):
+        if target(path):
+            raise PermissionError(13, "Operation not permitted")
+        return scandir(path)
 
     monkeypatch.setattr(setup.os, "scandir", refused)
+    with setup.os.scandir(other) as entries:  # only the folder under test is refused
+        assert len(list(entries)) == 2
     assert report._presence(folder) == ("unreadable", "Operation not permitted")
     with pytest.raises(PermissionError):
         setup._peek(folder)
