@@ -150,6 +150,21 @@ the merge base and refuses:
    `paths` / `paths-ignore` / `branches` / `branches-ignore`, or adding/changing a job or step
    `if:` condition on `github.event_name` / `github.event.schedule` without a newly added standing
    narrowing decision entry (`trigger-narrowed`, `moved-to-daily`, or `retired`).
+
+   One removal needs no entry: an archived feature's literal
+   `docs/features/active/<name>/scenarios/**` glob dropped from both `pull_request.paths` and
+   `push.paths`, once git proves the move (#4961). The proof reads the files the folder tracked
+   just before the move: at the base, or at the single parent of the last base commit that touched
+   the folder. No other base commit, merges included, may have removed a file from it, so a scenario
+   renamed while the feature was active also needs the entry, and so does a move that lands through a
+   merge commit rather than a single-parent one. Each file must arrive unchanged
+   (same mode and object) at its own path under `docs/features/complete/<name>/scenarios/`. That
+   folder must have held nothing before the move. Each destination must still be tracked at HEAD
+   and in the index, and selected by both events' `paths`. Those `paths` must not use `?`, `+`,
+   ranges or escapes, which the proof does not model. Neither HEAD nor the index may track a file
+   under the old path. Missing history, an empty source, a partial or split move, a changed file, a
+   leftover file, an uncovered file or one event alone still needs the entry, and the problem says
+   which. The check notes each proved move.
 2. Any narrowing entry missing valid `approved: { by, at, how }` metadata.
 3. Moving a job to a schedule that its workflow does not declare in `on.schedule` (either in a
    `moved-to-daily` entry or in a workflow `if:` expression).

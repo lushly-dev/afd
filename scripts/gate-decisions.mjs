@@ -51,9 +51,9 @@ import {
 	PROOF_RESULTS,
 } from './findings-lists.mjs';
 import { foundBy, gitSubject, isFix } from './found-by.mjs';
+import { archiveMoveProver, readBaseWorkflows } from './gate-decisions-base.mjs';
 import {
 	checkWorkflowsAndEntries,
-	readBaseWorkflows,
 	readCurrentWorkflows,
 	WORKFLOW_FILE,
 	WORKFLOWS_DIR,
@@ -842,9 +842,7 @@ export function checkFolder({ root, folder = FOLDER, git = gitIn(root), env = pr
 
 		// Workflow-change guard and standing workflow/check target validation.
 		const currentWorkflows = readCurrentWorkflows(root);
-		const baseWorkflows = found.unread
-			? { unread: found.unread }
-			: readBaseWorkflows(git, found.base);
+		const baseWorkflows = found.unread ? found : readBaseWorkflows(git, found.base);
 		if (baseWorkflows.unread)
 			unread('the workflows were not compared with the merge base', baseWorkflows.unread);
 		const baseFiles = compared.baseFiles ?? new Set();
@@ -858,6 +856,7 @@ export function checkFolder({ root, folder = FOLDER, git = gitIn(root), env = pr
 				baseWorkflows: baseWorkflows.workflows ?? null,
 				standingEntries: standingOf(read),
 				addedFiles,
+				proveMoves: found.unread ? null : archiveMoveProver(git, found.base, notes),
 			})
 		);
 	}

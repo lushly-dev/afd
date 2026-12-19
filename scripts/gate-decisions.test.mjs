@@ -1090,6 +1090,7 @@ describe('the command line', () => {
 		for (const file of [
 			'gate-decisions.mjs',
 			'gate-decisions-workflows.mjs',
+			'gate-decisions-base.mjs',
 			'findings-lists.mjs',
 			'found-by.mjs',
 			'commit-credit.mjs',
