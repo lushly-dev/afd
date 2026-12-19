@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_handoff_failure_detail.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8c672fca72dd7713021b0019925cf925185850c438d58ad3eb6c3102e79c4db6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Print a lane failure whole and redacted in the session hand-off test (#5393)."
+}
