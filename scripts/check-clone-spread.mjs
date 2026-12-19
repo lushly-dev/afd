@@ -510,7 +510,7 @@ export function readChange({ staged = false, base: baseRev, head } = {}) {
 	if (touched.length === 0)
 		return { base: new Map(), changed: new Map(), renamedFrom: new Map(), read };
 	// A path the change left alone reads the same on both sides, so it is read where the change is
-	// (the index, the working tree or <head>): CI's partial clone has the base's trees but fetches
+	// (the index, the working tree or <head>): a partial clone has the base's trees but fetches
 	// each blob on demand, and only the touched paths need the base's blobs.
 	const touchedSet = new Set(touched);
 	const base = new Map([

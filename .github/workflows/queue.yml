@@ -34,12 +34,82 @@ jobs:
       is_review: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       run: ${{ steps.paths.outputs.run }}
     steps:
-      - if: github.event_name == 'merge_group'
+      # Git waits 300 seconds on a connection that stalls, which is this whole job (#5395). So the
+      # first checkout has a minute (it takes about 15 seconds), and one whose first fetch went
+      # silent is repeated once, from an empty workspace. No filter: file contents come with the
+      # fetch, so the action's checkout and the steps after it read nothing remote.
+      - id: first
+        if: github.event_name == 'merge_group'
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
+      # The cap ends the action but not the Git processes it started, so a stall is still there to
+      # see: the first fetch is running and its connection has received nothing for half a minute.
+      # Anything else fails here: a fetch that ended (a bad ref, a refusal, a wrong commit), one
+      # still receiving, or one the action itself retried, which it does after at least 10 seconds
+      # and so is too young. A cancelled job stops before this step.
+      - name: Allow one repeat of a stalled checkout
+        if: steps.first.outcome == 'failure'
+        shell: bash
+        env:
+          STALL_SECONDS: '55'
+          SILENT_SECONDS: '30'
+          DELAY_SECONDS: '10'
+        run: |
+          workspace=$(realpath "${GITHUB_WORKSPACE:?}")
+          # The Git processes of this checkout. Process names are cut to 15 characters.
+          ours() {
+            local pid
+            for pid in $(pgrep -x 'git|git-remote-http' || true); do
+              [ "$(readlink "/proc/$pid/cwd" || true)" != "$workspace" ] || echo "$pid"
+            done
+          }
+          stalled=''
+          for pid in $(ours); do
+            [ "$(ps -o comm= -p "$pid" || true)" = git-remote-http ] || continue
+            age=$(ps -o etimes= -p "$pid" || true)
+            [ "${age:-0}" -ge "$STALL_SECONDS" ] || continue
+            # Milliseconds since its connections last received anything: the least, and 0 when `ss`
+            # shows no time, as it does for one receiving now.
+            silent=$(ss -Htnpi | grep -A1 "pid=$pid," | awk '
+              /^[ \t]/ {
+                ms = match($0, /lastrcv:[0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) + 0 : 0
+                if (!seen++ || ms < least) least = ms
+              }
+              END { print least + 0 }' || true)
+            if [ "$silent" -ge "$((SILENT_SECONDS * 1000))" ]; then stalled=$pid; fi
+          done
+          if [ -z "$stalled" ]; then
+            echo '::error::The checkout failed, and not on a stalled first fetch, so it is not repeated.'
+            exit 1
+          fi
+          # Nothing of the first attempt reaches the second: its processes, files or credentials.
+          for _ in {1..50}; do
+            left=$(ours)
+            [ -n "$left" ] || break
+            kill -KILL $left 2>/dev/null || true
+            sleep 0.1
+          done
+          if [ -n "$left" ]; then
+            echo '::error::The stalled fetch is still running, so the checkout is not repeated.'
+            exit 1
+          fi
+          rm -f "${RUNNER_TEMP:?}"/git-credentials-*.config
+          find "$workspace" -mindepth 1 -delete
+          echo '::warning::The first fetch stalled. Repeating the checkout once.'
+          sleep "$DELAY_SECONDS"
+      - if: steps.first.outcome == 'failure'
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm the commit under test
+        if: github.event_name == 'merge_group'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
