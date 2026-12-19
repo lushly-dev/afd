@@ -12,7 +12,7 @@ import type {
 	CommandResult,
 	JournalSink,
 } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DirectRegistryOptions } from '@lushly-dev/afd-server/direct';
 import type {
 	BootProjectionV2,
@@ -850,10 +850,10 @@ export interface AppInstance {
 	notices: Array<{ code: string; message: string }>;
 }
 
-/** What the hosted lane passes to `createMcpHandler`. */
+/** What the hosted lane passes to `createMcpHandlerFor`. */
 export interface KernelMcpOptions {
 	/** Every registered command but `BOOT_ONLY` and `INTERNAL_COMMANDS`. */
-	commands: readonly ZodCommandDefinition[];
+	commands: readonly AnyZodCommandDefinition[];
 	/** The auth middleware, the journal's, then the scope middleware: the kernel's own chain. */
 	middleware: readonly CommandMiddleware[];
 	/** `scope` alone: the other fields are set by trusted code, and a caller must not claim them. */

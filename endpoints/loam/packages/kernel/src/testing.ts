@@ -18,7 +18,7 @@ import {
 	MemoryJournalSink,
 	seededRandom,
 } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	type JournalReplayTarget,
 	type ReplayDifference,
@@ -302,7 +302,7 @@ function sameJson(a: unknown, b: unknown): boolean {
  * hold or an input its schema refuses, which only running the call answers (#859).
  */
 function validatedInput(
-	command: ZodCommandDefinition | undefined,
+	command: AnyZodCommandDefinition | undefined,
 	input: unknown
 ): { input: unknown } | undefined {
 	if (!command) return undefined;
@@ -413,7 +413,7 @@ export function nestedReplay(
 		parent: string,
 		name: string,
 		input: unknown,
-		command: ZodCommandDefinition | undefined,
+		command: AnyZodCommandDefinition | undefined,
 		inputBytes: number = DOCUMENT_INPUT_MAX_BYTES
 	): CommandResult | NestedRerunV1 | undefined {
 		const queue = byParent.get(parent);

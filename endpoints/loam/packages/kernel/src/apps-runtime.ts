@@ -13,7 +13,7 @@ import {
 	type JournalRecord,
 	success,
 } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { AppCallRegistryOptions, DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { BootProjectionV2 } from '@lushly-dev/loam-manifest';
 import type { AppStoreV1 } from '@lushly-dev/loam-sdk';
@@ -207,7 +207,7 @@ export interface MountedSlotSubscriptionsV1 {
 
 /** What the app commands do, once `apps/` has loaded. */
 export interface AppsRuntime {
-	readonly commands: readonly ZodCommandDefinition[];
+	readonly commands: readonly AnyZodCommandDefinition[];
 	readonly owners: ReadonlyMap<string, CommandOwner>;
 	readonly keybindings: readonly AppKeybinding[];
 	/** Ready apps' declared specialists with instructions and compiled input validators (9.5). */
@@ -260,7 +260,7 @@ export interface AppsRuntime {
 	 * is `call-grant.ts`'s rule over these apps, read live. Absent before `apps/` loads, when no app can call another.
 	 */
 	appCallRegistry?(
-		commands: ZodCommandDefinition[],
+		commands: AnyZodCommandDefinition[],
 		options: Omit<AppCallRegistryOptions, 'callGrant'>
 	): DirectCommandRegistry;
 	/** Per-call grant and scope gate for shell document mutations on `interface: 'apps'` (#882). */

@@ -10,7 +10,7 @@ import {
 	failure,
 } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { CallsV1, DocumentActionV1, DocumentExposeAppsV1 } from '../call-grant.js';
 import type { KernelFieldContext } from '../context-fields.js';
@@ -88,7 +88,7 @@ export interface DocumentCallController {
 		isActive: (instance: string) => Promise<boolean>
 	): Promise<{ title: string; prompt: string; danger: boolean; instance: string } | undefined>;
 	gate: CommandMiddleware;
-	wrapCommands(given: readonly ZodCommandDefinition[]): ZodCommandDefinition[];
+	wrapCommands(given: readonly AnyZodCommandDefinition[]): AnyZodCommandDefinition[];
 }
 
 export function createDocumentCallController(deps: {
@@ -287,7 +287,7 @@ export function createDocumentCallController(deps: {
 		return next();
 	};
 
-	const wrapCommands = (given: readonly ZodCommandDefinition[]): ZodCommandDefinition[] =>
+	const wrapCommands = (given: readonly AnyZodCommandDefinition[]): AnyZodCommandDefinition[] =>
 		given.map((command) => {
 			const action = actionOf(command.name);
 			if (action === undefined) return command;

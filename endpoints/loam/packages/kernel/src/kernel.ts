@@ -17,7 +17,7 @@ import {
 	type JournalSink,
 	validateCommandName,
 } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	createDirectRegistry,
 	createJournalMiddleware,
@@ -188,7 +188,7 @@ export function redactSafely(
 export { redactJournalRecord };
 
 /** Refuse a bad or repeated name before any registry is built. */
-function checkNames(commands: readonly ZodCommandDefinition[]): void {
+function checkNames(commands: readonly AnyZodCommandDefinition[]): void {
 	const seen = new Set<string>();
 	for (const command of commands) {
 		const check = validateCommandName(command.name);
@@ -258,12 +258,12 @@ export interface KernelParts extends InboundParts {
 	 * calls finish on the old ones. Mounted discovery is what changes the set (phase 1 specification,
 	 * 9.1).
 	 */
-	setAppCommands(commands: readonly ZodCommandDefinition[]): void;
+	setAppCommands(commands: readonly AnyZodCommandDefinition[]): void;
 	/** Register a mounted instance's catalog from a journal: a replay's discovery, with no network (7.6). */
 	applyCatalog(instance: string, catalog: unknown): void;
 	/** Forget page-only memory (overlays, selections, status, session) and re-read active scope (phase 2, 10). */
 	resetSession(): Promise<void>;
-	/** What phase 6's hosted lane passes to `createMcpHandler` (3.3); undefined until stage B loads `late/`. */
+	/** What phase 6's hosted lane passes to `createMcpHandlerFor` (3.3); undefined until stage B loads `late/`. */
 	mcpOptions(): KernelMcpOptions | undefined;
 	/** Boot's own journaled work (`BOOT_FIELDS`): unqueued, `BOOT_ONLY` commands alone (2.2). */
 	runBoot(name: string, input: unknown): Promise<CommandResult>;
@@ -461,7 +461,7 @@ export async function createKernelParts(
 
 	// A shell command starts from `SHELL_EXPOSE` and keeps any explicit flags it declares
 	// (such as `agent: false` on copilot queries or `mcp`/`cli: true` on builder reads).
-	const shellExposed = (commands: readonly ZodCommandDefinition[]): ZodCommandDefinition[] =>
+	const shellExposed = (commands: readonly AnyZodCommandDefinition[]): AnyZodCommandDefinition[] =>
 		commands.map((command) => ({
 			...command,
 			expose: { ...SHELL_EXPOSE, ...command.expose },
@@ -469,7 +469,7 @@ export async function createKernelParts(
 	// A host's own commands join with `late/` in `provider` mode, so its auth gate and line 0 decide them:
 	// stage A's chain lets through what it holds (phase 3 specification, 2.1; the step 1 review's I8). Any host
 	// command naming a wrapper-redacted command waits for `late/` too so it never bypasses wrapper redaction (#2107).
-	let fixed: ZodCommandDefinition[] = [
+	let fixed: AnyZodCommandDefinition[] = [
 		...shellExposed(bootCommands),
 		...(provider ? [] : extra.filter((command) => !LATE_WRAPPED_COMMANDS.includes(command.name))),
 	];
@@ -535,8 +535,8 @@ export async function createKernelParts(
 	let registries: KernelParts['registries'];
 	let mutations: Map<string, boolean>;
 	/** `BOOT_ONLY`'s commands, once `late/` has loaded: never in the palette's or the agent's registry. */
-	let bootOnly: ZodCommandDefinition[] = [];
-	let current: { commands: ZodCommandDefinition[]; middleware: CommandMiddleware[] };
+	let bootOnly: AnyZodCommandDefinition[] = [];
+	let current: { commands: AnyZodCommandDefinition[]; middleware: CommandMiddleware[] };
 	const scopeMiddleware = createScopeMiddleware({ scope, late: () => lateScope });
 	/** The declared context fields: the kernel's own, and from stage B the copilot's `copilotSession`, `turn` and `trace`. */
 	let contextFields: readonly ContextField[] = KERNEL_CONTEXT_FIELDS;
@@ -557,7 +557,7 @@ export async function createKernelParts(
 	// same gate as the top-level call, and no afd-auth middleware reads the adapter (9.5).
 	const principalGate =
 		server && principals ? server.createPrincipalGate({ principals, own: KERNEL_OWN }) : undefined;
-	const chain = (held: readonly ZodCommandDefinition[]): CommandMiddleware[] => {
+	const chain = (held: readonly AnyZodCommandDefinition[]): CommandMiddleware[] => {
 		const gate =
 			principalGate ??
 			lateParts?.authGate(held) ??
@@ -599,7 +599,7 @@ export async function createKernelParts(
 	};
 	const build = (
 		iface: Exclude<KernelInterface, 'apps'>,
-		held: readonly ZodCommandDefinition[],
+		held: readonly AnyZodCommandDefinition[],
 		middleware = chain(held)
 	) =>
 		createDirectRegistry([...held], {
@@ -610,8 +610,8 @@ export async function createKernelParts(
 			...(random ? { random } : {}),
 		});
 	/** The apps' commands last given, gated or not, so a change of gate registers them again (phase 4's 5.3). */
-	let appCommandsGiven: readonly ZodCommandDefinition[] = [];
-	function setAppCommands(appCommands: readonly ZodCommandDefinition[]): void {
+	let appCommandsGiven: readonly AnyZodCommandDefinition[] = [];
+	function setAppCommands(appCommands: readonly AnyZodCommandDefinition[]): void {
 		appCommandsGiven = appCommands;
 		// A gated app's commands are not registered (phase 4 specification, 5.3): presence, never permission.
 		// Before `late/` loads, wrapper-redacted names are withheld here too so `setAppCommands` never bypasses `redactWrapped` (#2107).
@@ -703,7 +703,7 @@ export async function createKernelParts(
 	/** The late commands join `fixed`. A chunk that fails is `lateFailure`; a name they repeat rejects. */
 	async function loadLate(): Promise<void> {
 		let parts: LateParts;
-		let shell: ZodCommandDefinition[];
+		let shell: AnyZodCommandDefinition[];
 		try {
 			const late = await loadChunk(() => import('./late/index.js'));
 			const { createOverlayStore, createLateParts } = late;

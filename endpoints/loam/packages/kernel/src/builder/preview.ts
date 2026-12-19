@@ -9,7 +9,7 @@
 
 import type { Actor, CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { failure } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
@@ -151,7 +151,7 @@ interface PreviewCopy {
 	readonly manifest: ManifestV5;
 	readonly confirmed: boolean;
 	readonly granted: ReadonlySet<string>;
-	readonly definitions: ZodCommandDefinition[];
+	readonly definitions: AnyZodCommandDefinition[];
 	readonly log: WorkerLog;
 	readonly frame: FrameHost;
 	readonly view?: (scope: ScopeV1) => WorkerViewBroker;
@@ -381,7 +381,7 @@ export function createPreviewRuntime(host: PreviewHost) {
 					limits: host.limits,
 				}),
 		});
-		let definitions: ZodCommandDefinition[];
+		let definitions: AnyZodCommandDefinition[];
 		try {
 			definitions = (manifest.commands ?? []).map((command) =>
 				defineAppCommand(command, manifest.plugin.version, async (input, context) => {
@@ -464,7 +464,7 @@ export function createPreviewRuntime(host: PreviewHost) {
 			return undefined;
 		},
 		/** An open preview's command, for the copilot's mutation and destructive bounds (5.3, 6.1), or undefined. */
-		definitionOf(name: string): ZodCommandDefinition | undefined {
+		definitionOf(name: string): AnyZodCommandDefinition | undefined {
 			for (const copy of open.values()) {
 				const found = copy.definitions.find((definition) => definition.name === name);
 				if (found) return found;
@@ -472,7 +472,7 @@ export function createPreviewRuntime(host: PreviewHost) {
 			return undefined;
 		},
 		/** The open previews' commands, for the preview registry. */
-		definitions(): ZodCommandDefinition[] {
+		definitions(): AnyZodCommandDefinition[] {
 			return [...open.values()].flatMap((copy) => copy.definitions);
 		},
 		/** The artifact whose open preview has the command `name`, for its result's taint (3.7), or undefined. */

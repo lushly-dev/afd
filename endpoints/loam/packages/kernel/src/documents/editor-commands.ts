@@ -12,7 +12,11 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import type { DocumentRecordV1, PromptInputV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
@@ -92,7 +96,7 @@ export interface EditorParts {
 	/** Close every open tab of `instance`'s document types across all scopes, when its experiment holds it out (#2113). */
 	closeApp(instance: string, context?: CommandContext): Promise<{ dirty: boolean }>;
 	/** `section-get`, with a document's id as the documents section's path: the active tab's (5.1). */
-	sectionGet(boot: ZodCommandDefinition): ZodCommandDefinition;
+	sectionGet(boot: AnyZodCommandDefinition): AnyZodCommandDefinition;
 	/** Register and read `project`'s record, or the workspace's: stage B's for the active scope (6). */
 	ensure(project: string | undefined): Promise<unknown>;
 	/** Forget the dirty tabs and selections, which live in memory, as a reload does (5.2). */
@@ -847,7 +851,7 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 					const tab = activeTab(editors.peek(active.project) as EditorStateV1);
 					return success({ ...data, path: tab?.document ?? '' });
 				},
-			} as ZodCommandDefinition;
+			} as AnyZodCommandDefinition;
 		},
 	};
 }

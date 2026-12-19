@@ -7,9 +7,9 @@
 
 import type { CommandContext } from '@lushly-dev/afd-core';
 import {
+	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 	type JsonSchema,
-	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
 import * as z from 'zod/mini';
 import type { KernelFieldContext } from '../context-fields.js';
@@ -81,7 +81,7 @@ export function limitRefusal(
 	);
 }
 
-export function createPortRefusals(limits?: KernelLimits): ZodCommandDefinition[] {
+export function createPortRefusals(limits?: KernelLimits): AnyZodCommandDefinition[] {
 	return [
 		defineCommandWithSchema<typeof limitInput, never>({
 			name: 'app-limit-refuse',
@@ -151,5 +151,5 @@ export function createPortRefusals(limits?: KernelLimits): ZodCommandDefinition[
 				);
 			},
 		}),
-	] as unknown as ZodCommandDefinition[];
+	];
 }

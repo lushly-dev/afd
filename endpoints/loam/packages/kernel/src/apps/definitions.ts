@@ -5,9 +5,9 @@
 
 import type { CommandContext, CommandResult, JsonSchema } from '@lushly-dev/afd-core';
 import {
+	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 	type ExposeOptions,
-	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, fromJsonSchema } from '@lushly-dev/loam-manifest/validate';
@@ -39,7 +39,7 @@ export function defineAppCommand(
 	command: ManifestCommand,
 	appVersion: string,
 	handler: (input: unknown, context: CommandContext) => Promise<CommandResult>
-): ZodCommandDefinition {
+): AnyZodCommandDefinition {
 	const schema = command.input_schema as Record<string, unknown>;
 	const expose = exposureOf(command);
 	const declared = fromJsonSchema(schema);
@@ -84,5 +84,5 @@ export function defineAppCommand(
 			: {}),
 		...(expose !== undefined ? { expose } : {}),
 		handler,
-	}) as unknown as ZodCommandDefinition;
+	});
 }

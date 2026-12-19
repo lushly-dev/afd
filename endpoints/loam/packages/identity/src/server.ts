@@ -13,7 +13,7 @@
 
 import type { AuthAdapter, AuthSessionState } from '@lushly-dev/afd-auth';
 import { type CommandMiddleware, failure } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server';
 import {
 	createKernelParts,
 	type KernelParts,
@@ -116,7 +116,7 @@ export interface ServerKernelOptions extends Omit<KernelPartsOptions, 'auth' | '
 	resource: string;
 }
 
-/** What the hosted server mounts: the kernel, and `createMcpHandler`'s pieces for it (9.5, 10.2 item 3). */
+/** What the hosted server mounts: the kernel, and `createMcpHandlerFor`'s pieces for it (9.5, 10.2 item 3). */
 export interface ServerKernel {
 	parts: KernelParts;
 	/**
@@ -125,7 +125,7 @@ export interface ServerKernel {
 	 * has loaded, which it has once `createServerKernel` resolves.
 	 */
 	mcp(): {
-		commands: readonly ZodCommandDefinition[];
+		commands: readonly AnyZodCommandDefinition[];
 		middleware: CommandMiddleware[];
 		contextFields: NonNullable<ReturnType<KernelParts['mcpOptions']>>['contextFields'];
 		auth: ReturnType<typeof createMcpAuth>;

@@ -15,7 +15,11 @@ import type {
 	JournalRecord,
 	JournalSink,
 } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	AnyZodCommandDefinition,
+	JsonSchema,
+	ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
 import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
@@ -184,9 +188,9 @@ export interface BuilderParts {
 	/** The grants and commands `app-preview`'s confirmation shows (section 6). */
 	confirmationFacts: PreviewCommands['confirmationFacts'];
 	/** The open previews' commands, for the registry `copy: 'preview'` reaches. */
-	previewDefinitions(): ZodCommandDefinition[];
+	previewDefinitions(): AnyZodCommandDefinition[];
 	/** An open preview's command by name, for the copilot's mutation and destructive bounds (5.3, 6.1). */
-	previewDefinitionOf(name: string): ZodCommandDefinition | undefined;
+	previewDefinitionOf(name: string): AnyZodCommandDefinition | undefined;
 	/** A change of person ends every preview (7.2). */
 	endPreviews(): void;
 	/** The stage's view of a preview, or why not. */

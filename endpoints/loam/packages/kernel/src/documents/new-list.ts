@@ -11,6 +11,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import {
+	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 	success,
 	type ZodCommandDefinition,
@@ -50,7 +51,7 @@ export interface NewDeps {
 export interface NewParts {
 	command: ZodCommandDefinition;
 	/** `document-create`, which keeps a recent when called with `recent: true`. */
-	recording(create: ZodCommandDefinition): ZodCommandDefinition;
+	recording(create: AnyZodCommandDefinition): AnyZodCommandDefinition;
 }
 
 export function createNewParts(deps: NewDeps): NewParts {

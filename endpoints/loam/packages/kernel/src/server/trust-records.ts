@@ -6,7 +6,7 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import type { AccessActorV1 } from '../scope/access.js';
@@ -54,7 +54,7 @@ const KERNEL_ONLY_SET: ReadonlySet<string> = new Set(KERNEL_ONLY_FIELDS);
 
 export interface ServerTrustDeps {
 	/** A registered command's definition, read when the snapshot runs, so it is the one the registry holds. */
-	definitionOf(name: string): ZodCommandDefinition | undefined;
+	definitionOf(name: string): AnyZodCommandDefinition | undefined;
 	workspace: string;
 	store?: DataAdapter;
 	/** `decideAccess` on a scope for `actor`. */
@@ -505,7 +505,7 @@ export function createTrustMigrate(
 }
 
 /** `persona-list` on the server (A6): only `default`, since the server holds no person's personas. */
-export function defaultPersonaOnly(command: ZodCommandDefinition): ZodCommandDefinition {
+export function defaultPersonaOnly(command: AnyZodCommandDefinition): AnyZodCommandDefinition {
 	return {
 		...command,
 		async handler(input: unknown, context: CommandContext) {
@@ -522,5 +522,5 @@ export function defaultPersonaOnly(command: ZodCommandDefinition): ZodCommandDef
 				},
 			};
 		},
-	} as ZodCommandDefinition;
+	} as AnyZodCommandDefinition;
 }

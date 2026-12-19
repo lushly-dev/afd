@@ -16,7 +16,7 @@ import {
 	type JournalRecord,
 	MemoryJournalSink,
 } from '@lushly-dev/afd-core';
-import { createMcpHandler } from '@lushly-dev/afd-server';
+import { createMcpHandlerFor } from '@lushly-dev/afd-server';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV1, ProjectionV3 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp, type ManifestV3, success } from '@lushly-dev/loam-sdk';
@@ -889,7 +889,7 @@ describe('#2117: kernel records, WAR ordering, kernel-run reads, and hosted MCP 
 		kernels.push(parts.kernel);
 		const mcpOpts = parts.mcpOptions();
 		expect(mcpOpts).toBeDefined();
-		const handler = createMcpHandler({
+		const handler = createMcpHandlerFor({
 			name: 'loam-test',
 			version: '0.1.0',
 			commands: [...(mcpOpts as NonNullable<typeof mcpOpts>).commands].map((command) => ({

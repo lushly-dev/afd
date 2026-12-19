@@ -14,7 +14,8 @@ import {
 	type JsonSchema,
 	success,
 } from '@lushly-dev/afd-core';
-import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import { defineCommandWithSchema } from '@lushly-dev/afd-server/define';
 import type { ManifestV5, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
@@ -760,7 +761,7 @@ export interface MountedHostOptions {
 	host: AppsHost;
 	ports: KernelPorts;
 	/** The runtime's live list and map, which the kernel's registries read from. */
-	commands: ZodCommandDefinition[];
+	commands: AnyZodCommandDefinition[];
 	owners: Map<string, CommandOwner>;
 	/** True only when this mount reaches its instance through `loam-host`'s hosted relay (#3836). */
 	relayed?: boolean;
@@ -1070,7 +1071,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	 * `createAppCallRegistry` runs another app's call to it, after `call-grant.ts`'s rule: the person's palette and the
 	 * agent keep the entry's own exposure.
 	 */
-	function define(command: CatalogCommandV1): ZodCommandDefinition {
+	function define(command: CatalogCommandV1): AnyZodCommandDefinition {
 		const jsonSchema = (command.inputSchema ?? {
 			type: 'object',
 			additionalProperties: true,
@@ -1093,7 +1094,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				...(command.expose.apps === true ? { apps: true } : {}),
 			},
 			handler: (input: unknown, context: CommandContext) => call(command, input, context),
-		}) as unknown as ZodCommandDefinition;
+		});
 	}
 
 	/** Conflicts, then the registries (7.3, step 8). What conflicts becomes a warning, and is unregistered. */
@@ -1105,14 +1106,14 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		commands.splice(0, commands.length, ...kept);
 		const warnings = [...catalog.warnings];
 		const admitted: CatalogCommandV1[] = [];
-		const definitions: ZodCommandDefinition[] = [];
+		const definitions: AnyZodCommandDefinition[] = [];
 		const seen = new Set<string>();
 		approvals.clear();
 		releases.clear();
 		for (const command of catalog.commands) {
 			const { name } = command;
 			const conflict = host.taken.has(name) || owners.has(name) || seen.has(name);
-			let definition: ZodCommandDefinition | undefined;
+			let definition: AnyZodCommandDefinition | undefined;
 			try {
 				definition = conflict ? undefined : define(command);
 			} catch {

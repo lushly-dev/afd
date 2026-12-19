@@ -1,10 +1,10 @@
 /**
- * @fileoverview Builds `createMcpHandler` options for Loam's kernel (`mcpOptions`, phase 6 spec 2.3, 3.3, 5.4;
+ * @fileoverview Builds `createMcpHandlerFor` options for Loam's kernel (`mcpOptions`, phase 6 spec 2.3, 3.3, 5.4;
  * phase 5 step 16, 10.1.5): command surface filter and non-gated page-event notification middleware.
  */
 
 import type { CommandMiddleware } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
 import { MCP_CONTEXT_FIELDS } from '../scope/field.js';
@@ -55,7 +55,7 @@ const MCP_UNSERVED_OVERLAYS: ReadonlySet<string> = new Set([
 export function buildMcpOptions(
 	deps: LateCommandDeps,
 	current: {
-		commands: readonly ZodCommandDefinition[];
+		commands: readonly AnyZodCommandDefinition[];
 		middleware: readonly CommandMiddleware[];
 	},
 	listeners: ReadonlySet<(event: KernelEvent) => void>,

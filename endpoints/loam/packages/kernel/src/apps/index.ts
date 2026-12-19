@@ -5,7 +5,7 @@
  */
 
 import type { CommandContext, CommandError, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { createAppCallRegistry } from '@lushly-dev/afd-server/direct';
 import {
 	type ManifestRead,
@@ -115,7 +115,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	// Made with `app-events.ts` on the first publish, and shared by every instance of this runtime.
 	const eventRates: { current?: AppEventRatesV1 } = {};
 	const records = new Map<string, AppRecord>();
-	const commands: ZodCommandDefinition[] = createRefusalCommands();
+	const commands: AnyZodCommandDefinition[] = createRefusalCommands();
 	const owners = new Map<string, CommandOwner>();
 	const keybindings: AppKeybinding[] = [];
 	const chords = new Map<string, string>();
@@ -421,7 +421,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			record.detail.grants.filter((grant) => grant.served).map((grant) => grant.name)
 		);
 		const { port, invoke } = hostFor(record, manifest, packageUrl, config, granted);
-		let definitions: ZodCommandDefinition[];
+		let definitions: AnyZodCommandDefinition[];
 		try {
 			definitions = (manifest.commands ?? []).map((command: ManifestCommand) =>
 				defineAppCommand(
@@ -679,7 +679,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		if (record?.source !== 'artifact' || !life) return false;
 		const names = new Set(record.commands);
 		for (let index = commands.length - 1; index >= 0; index--)
-			if (names.has((commands[index] as ZodCommandDefinition).name)) commands.splice(index, 1);
+			if (names.has((commands[index] as AnyZodCommandDefinition).name)) commands.splice(index, 1);
 		for (const name of names) owners.delete(name);
 		records.delete(instance);
 		installed.delete(instance);
@@ -800,7 +800,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			...(spec.stopped ? { stop: { refusal: spec.stopped, now: true } } : {}),
 		};
 		held.life = life;
-		let definitions: ZodCommandDefinition[];
+		let definitions: AnyZodCommandDefinition[];
 		try {
 			// Only the person it is installed for runs it, and only while its install stands and is not stopped (section 10,
 			// 10.6): a call running when it is stopped now answers the stop's refusal, and its host ends after the last.

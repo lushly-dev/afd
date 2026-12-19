@@ -10,7 +10,7 @@ import {
 	failure,
 	type JournalEntry,
 } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NestedRerunV1 } from './journal-order.js';
 
 /** Finish a re-run nested call on an early return, forwarding `result` to `rerun.done` (#2325). */
@@ -45,7 +45,7 @@ export interface KernelPartsInternals {
 		parent: string,
 		name: string,
 		input: unknown,
-		commands: readonly ZodCommandDefinition[]
+		commands: readonly AnyZodCommandDefinition[]
 	): CommandResult | NestedRerunV1 | undefined;
 	/** A nested call ran and reached the journal, so the record has no answer for what it did. */
 	nestedUnrecorded?(parent: string, name: string): void;
