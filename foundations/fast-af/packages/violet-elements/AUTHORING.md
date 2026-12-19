@@ -77,7 +77,10 @@ cost. The code that embodies each is named so a change can be checked against it
   synthetic `dblclick`. In `violet-data-grid-rich-editors.spec.ts`, the "hands focus straight to
   the editor" tests enter edit mode on each picker by F2 and by a real double click, then assert,
   before any further input, that the picker is the grid's focused element and its trigger has
-  focus.
+  focus. A click on a picker cell already opens its editor, so a person's second press lands on
+  the trigger; the "second press lands on it" tests send the two presses one at a time with the
+  `mouseButton` command (`test/mouse-button.ts`) and a frame between them, and assert that the
+  panel stays closed.
 - **Bind a first-class cell widget directly.** When a checkbox, pill select or similar control
   is a widget of the cell, listen on that widget rather than inferring intent from a retargeted
   click on the grid; delegated matching through shadow roots is brittle. `[data-cell-widget]`

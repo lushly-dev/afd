@@ -61,6 +61,37 @@ export class VioletDataGridEditSessionController {
     direction?: "forward" | "backward" | "none";
   } | null = null;
 
+  /** The editing session that a click opened, while later clicks of the same gesture may follow. */
+  #clickEntrySessionId: number | null = null;
+
+  /**
+   * A click that opens an editor renders it under the pointer, so the next press of the same
+   * double or triple click lands on the editor and acts on it: a picker's trigger opens its panel
+   * and moves focus to the search field, and a rating sets the star under the pointer. The browser
+   * counts that press in `detail`. The whole gesture only enters edit mode, so the editor never sees
+   * those repeat clicks. A native `<select>` opens on the press itself, which this leaves alone.
+   */
+  readonly #handleEditorRepeatClick = (event: Event): void => {
+    const sessionId = this.#clickEntrySessionId;
+    if (sessionId === null) {
+      return;
+    }
+    if (sessionId !== this.#editingSession?.id || !this.#grid.editingCell) {
+      this.#clickEntrySessionId = null;
+      return;
+    }
+    const editor = this.getActiveEditorElement();
+    if (!editor || !event.composedPath().includes(editor)) {
+      return;
+    }
+    if (!(event instanceof MouseEvent) || event.detail < 2) {
+      this.#clickEntrySessionId = null;
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
   readonly #handleEditorPointerEnd = (event: PointerEvent): void => {
     if (event.pointerId === this.#editorPointerId) {
       this.#editorPointerId = null;
@@ -87,6 +118,7 @@ export class VioletDataGridEditSessionController {
   }
 
   public connect(): void {
+    this.#grid.shadowRoot?.addEventListener("click", this.#handleEditorRepeatClick, true);
     this.#grid.ownerDocument.addEventListener("pointerup", this.#handleEditorPointerEnd, true);
     this.#grid.ownerDocument.addEventListener("pointercancel", this.#handleEditorPointerEnd, true);
     window.addEventListener("resize", this.#handleViewportResize);
@@ -105,11 +137,27 @@ export class VioletDataGridEditSessionController {
       true,
     );
     this.#editorPointerId = null;
+    this.#grid.shadowRoot?.removeEventListener("click", this.#handleEditorRepeatClick, true);
+    this.#clickEntrySessionId = null;
     window.removeEventListener("resize", this.#handleViewportResize);
     if (this.#editorRestoreFrame !== null) {
       cancelAnimationFrame(this.#editorRestoreFrame);
       this.#editorRestoreFrame = null;
     }
+  }
+
+  /**
+   * Runs a grid click or double-click handler and, when it opens a new editing session, holds the
+   * rest of that click sequence away from the editor.
+   */
+  public trackClickEntry(handle: () => boolean): boolean {
+    const previousSessionId = this.#editingSession?.id ?? null;
+    const result = handle();
+    const sessionId = this.#grid.editingCell ? (this.#editingSession?.id ?? null) : null;
+    if (sessionId !== null && sessionId !== previousSessionId) {
+      this.#clickEntrySessionId = sessionId;
+    }
+    return result;
   }
 
   public retainForPresentationChange(): void {
@@ -519,6 +567,7 @@ export class VioletDataGridEditSessionController {
     this.#pendingEditorSelection = null;
     this.#presentationRetainingSessionId = null;
     this.#resolvingEditingSessionId = null;
+    this.#clickEntrySessionId = null;
     this.#grid.editingCell = null;
     this.#grid.editingValue = "";
     this.#grid.editingError = "";
