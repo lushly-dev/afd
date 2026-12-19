@@ -37,6 +37,9 @@ import {
 	P7_BUDGET_ROWS,
 	P7_MINIMUMS_FILE,
 	P7_ROWS,
+	P8_BUDGET_ROWS,
+	P8_MINIMUMS_FILE,
+	P8_ROWS,
 	PHASES,
 	parseArgs,
 	ROWS,
@@ -769,7 +772,7 @@ test('P3-E16: a budget row whose figure is not a number fails, as a row missing'
 });
 
 test('P3-E16: a phase the check has no rows for is refused, not read as phase 2', () => {
-	for (const phase of [1, 8])
+	for (const phase of [1, 9])
 		assert.throws(() => checkExit({ ...p3(), phase }), /no rows for phase/, String(phase));
 });
 
@@ -1313,7 +1316,7 @@ test('#902: every shard must print a result, and a missing title names each shar
 });
 
 test('P6-E8: phase 6 rejects unknown milestones, and M1 lists the rows of 5.3', () => {
-	assert.throws(() => checkExit({ ...p6(), phase: 8 }), /no rows for phase 8/);
+	assert.throws(() => checkExit({ ...p6(), phase: 9 }), /no rows for phase 9/);
 	assert.throws(() => checkExit({ ...p6(), phase: '6-m2' }), /no rows for phase 6-m2/);
 	assert.deepEqual(
 		P6_M1_ROWS.map(({ row }) => row),
@@ -1709,7 +1712,7 @@ test('Milestone A: the arguments are three run ids with `--phase 5 --milestone a
 	// Phase 2's, 3's, 4's and 6-m1's arguments are as they were: two ids.
 	assert.equal(parseArgs(['1', '2']).phase, 2);
 	assert.equal(parseArgs(['1', '2', '3']), null);
-	assert.throws(() => checkExit({ ...p5(), phase: 8 }), /no rows for phase 8/);
+	assert.throws(() => checkExit({ ...p5(), phase: 9 }), /no rows for phase 9/);
 });
 
 test('Milestone A: a missing third run fails, and so does a desktop run of another commit', () => {
@@ -3527,7 +3530,7 @@ test('Phase 7 exit: the arguments are three run ids with `--phase 7`, and the co
 		['1', '2', '3', '4', '--phase', '7'],
 		['1', '2', '3', '--phase', '7', '--milestone', 'a'],
 		['1', '2', '3', '--phase', '7', '--phase', '7'],
-		['1', '2', '3', '--phase', '8'],
+		['1', '2', '3', '--phase', '9'],
 	])
 		assert.equal(parseArgs(argv), null, argv.join(' '));
 	const dir = mkdtempSync(join(tmpdir(), 'loam-exit-p7-'));
@@ -3655,5 +3658,240 @@ test("Phase 7 exit: the row table is section 19's Place column, its places the P
 		assert.deepEqual(Object.keys(section[row] ?? {}), places, `P7-${row}`);
 		for (const key of places)
 			assert.ok(section[row][key] >= 1, `P7-${row} ${key}: ${section[row][key]}`);
+	}
+});
+
+// Phase 8's exit (`--phase 8`, step 6): three runs on one commit, phase 7's loam and desktop runs, and ci-run.json. The
+// logs hold one passing title for each row in each place section 6.1 names, and section 7's bundle rows; the minimums
+// are those counts. Titles that name two rows in one segment, as the tests write them, are read on their own below.
+const P8_TEXT = {
+	units: (row) =>
+		`endpoints/loam/packages/testing test:  ✓ src/p8.test.ts > ${row}: a case of the row 4ms`,
+	hostUnits: (row) => ` ✓ src/skills.test.ts > ${row}: a case on the server 4ms`,
+	chromium: (row) => ` ✓ |chromium| test/browser/apps/p8.test.ts > ${row}: a case in Chromium 30ms`,
+	hosted: (row) => ` ✓ test/hosted/mcp.test.ts > ${row}: a case on the hosted lane 90ms`,
+	desktopLinux: (row) => ` ✓ test/consumer-mail-plugin.test.ts > ${row}: a case in WebKitGTK 40ms`,
+	desktopWindows: (row) => ` ✓ test/consumer-mail-plugin.test.ts > ${row}: a case in WebView2 40ms`,
+};
+const P8_BUDGET_TEXT = [
+	...P7_BUDGET_TEXT,
+	"The desktop's `inbound` chunk and its imports, minified 45,996     of 46,110     100%",
+	"The desktop's lazy `inbound-skills` chunk (`direct-skills` + `use-loam`), minified 117,945    of 119,260    99%",
+];
+
+const p8Lines = (workflow) =>
+	P8_ROWS.flatMap(({ row, in: places }) =>
+		places
+			.filter((key) => (LOCATIONS[key].workflow ?? 'loam') === workflow)
+			.map((key) => line(LOCATIONS[key], P8_TEXT[key](`P8-${row}`)))
+	);
+
+const p8Minimums = () =>
+	Object.fromEntries(
+		P8_ROWS.map(({ row, in: places }) => [row, Object.fromEntries(places.map((key) => [key, 1]))])
+	);
+
+/** Phase 8's runs with the Chromium suite in one job, as before #902; `p8All` is them as today's workflow runs them. */
+const p8Unsharded = () => ({
+	loam: p7LoamRun(),
+	ci: JSON.parse(fixture('ci-run.json')),
+	desktop: p6ExitDesktopRun(),
+	log: [
+		...P8_BUDGET_TEXT.map((text) => line(LOCATIONS.budget, text)),
+		...p8Lines('loam'),
+		// Another phase's title, and a mention of a row mid-title, count for no P8 row.
+		line(
+			LOCATIONS.units,
+			'endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > P7-A1: not phase 8 4ms'
+		),
+		line(
+			LOCATIONS.units,
+			'endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > reads skills, which P8-S2 names nowhere 4ms'
+		),
+	].join('\n'),
+	desktopLog: p8Lines('desktop').join('\n'),
+	phase: 8,
+	minimums: p8Minimums(),
+});
+const p8All = () => sharded(p8Unsharded());
+
+test('Phase 8 exit: all green passes across 3 runs, each row counted in every place section 6.1 names, with section 7', () => {
+	const { problems, report, observed } = checkExit(p8All());
+	assert.deepEqual(problems, []);
+	assert.ok(report[3].startsWith('loam-desktop.yml run 42700000003'));
+	for (const { row, in: places } of P8_ROWS) {
+		const expected = `P8-${row}: ${places.map((key) => `${LOCATIONS[key].label} 1`).join('; ')}`;
+		assert.ok(report.includes(expected), expected);
+	}
+	assert.deepEqual(observed, p8Minimums());
+	// The third run is required, and a title gone from a place fails by name, as does a count below the file's.
+	const { desktop, desktopLog, ...twoRuns } = p8All();
+	assert.ok(
+		problemsOf(twoRuns).includes(
+			'phase 8 reads three runs: no loam-desktop.yml run and log were given, the third id'
+		)
+	);
+	const gone = p8All();
+	gone.desktopLog = without(gone.desktopLog, 'P8-C1:');
+	assert.deepEqual(problemsOf(gone), [
+		'P8-C1: no passing title in Desktop on Linux ("Desktop on Linux", step "Desktop suite under tauri-driver")',
+		'P8-C1: no passing title in Desktop on Windows ("Desktop on Windows", step "Desktop suite under tauri-driver")',
+	]);
+	const low = p8All();
+	low.minimums.G1.units = 2;
+	delete low.minimums.S2.hostUnits;
+	assert.deepEqual(problemsOf(low), [
+		`P8-G1: 1 passing titles in Units, fewer than the 2 ${P8_MINIMUMS_FILE} records`,
+		`P8-S2: ${P8_MINIMUMS_FILE} records no minimum for Units, \`loam-host\``,
+	]);
+});
+
+test('Phase 8 exit: any P8 title not a plain pass fails, in either log, and a segment may name two rows', () => {
+	const input = p8All();
+	input.log += `\n${line(LOCATIONS.chromium, ' ↓ |chromium| test/browser/apps/p8.test.ts > P8-G4: a skipped case 0ms')}`;
+	input.desktopLog += `\n${line(LOCATIONS.desktopLinux, ' × test/consumer-mail-plugin.test.ts > P8-C1: a failed case 40ms')}`;
+	input.log += `\n${line(LOCATIONS.units, 'endpoints/loam/packages/testing test:  ✓ src/a.test.ts > P8-S1: a flaky case (retry x1) 4ms')}`;
+	// A form the strict pattern does not take keeps a title from any count, never from condition 3.
+	input.log += `\n${line(LOCATIONS.units, 'endpoints/loam/packages/testing test:  ↓ src/a.test.ts > P8-G2 (a note): refused 1ms')}`;
+	assert.deepEqual(problemsOf(input), [
+		`P8-G4 is marked skip in "Build, unit and Chromium", step "${LOCATIONS.chromium.step}": ↓ |chromium| test/browser/apps/p8.test.ts > P8-G4: a skipped case 0ms`,
+		`P8-S1 is marked retried in "Build, unit and Chromium", step "Unit suites with coverage": endpoints/loam/packages/testing test:  ✓ src/a.test.ts > P8-S1: a flaky case (retry x1) 4ms`,
+		`P8-G2 is marked skip in "Build, unit and Chromium", step "Unit suites with coverage": endpoints/loam/packages/testing test:  ↓ src/a.test.ts > P8-G2 (a note): refused 1ms`,
+		'P8-C1 is marked fail in "Desktop on Linux", step "Desktop suite under tauri-driver": × test/consumer-mail-plugin.test.ts > P8-C1: a failed case 40ms',
+	]);
+	const claims = (title) =>
+		readTitles(
+			line(
+				LOCATIONS.units,
+				`endpoints/loam/packages/testing test:  ✓ src/a.test.ts > ${title} 4ms`
+			),
+			'P8'
+		).flatMap(({ rows }) => rows);
+	for (const [title, rows] of [
+		['P8-G1: scaffolds a worker view', ['G1']],
+		['P8-S2 / P8-S3: pre-copy skill validation > refuses symlinks', ['S2', 'S3']],
+		['P8-G4 & P8-G3: guide walkthroughs in chromium > boots the built shell', ['G4', 'G3']],
+		// A test that names its own row claims it alone, not its describe's.
+		['P8-S2 / P8-S3: pre-copy skill validation > P8-S2: refuses symlinks', ['S2']],
+		['P8-C1: loam-inbound serves use-loam (P8-S3)', ['C1']],
+		// No row: a row of no kind section 6.1 has, a mention mid-title, a note, and another phase's title.
+		['P8-X1: a case', []],
+		['reads skills, which P8-S2 names nowhere', []],
+		['P8-S2 (T7): a note', []],
+		['P7-A1: a case', []],
+	])
+		assert.deepEqual(claims(title), rows, title);
+});
+
+test("Phase 8 exit: section 7's bundle rows, phase 7's with `inbound` and `inbound-skills`, are read under D115", () => {
+	assert.deepEqual(readBudgetWithin(p8All().log, P8_BUDGET_ROWS).problems, []);
+	const missing = p8All();
+	missing.log = without(missing.log, "The desktop's lazy `inbound-skills` chunk");
+	assert.deepEqual(problemsOf(missing), [
+		`Section 7's bundle rows: Bundle budget: no "The desktop's lazy \`inbound-skills\` chunk" row in the step's log`,
+	]);
+	const over = p8All();
+	over.log = over.log.replace('117,945    of 119,260    99%', '119,300    of 119,260    OVER');
+	assert.deepEqual(problemsOf(over), [
+		'Section 7\'s bundle rows: Bundle budget: "The desktop\'s lazy `inbound-skills` chunk (`direct-skills` + `use-loam`), minified" is 119300, over 119260',
+	]);
+});
+
+test('Phase 8 exit: the arguments are three run ids with `--phase 8`, and the committed file fails closed while it holds placeholders', () => {
+	assert.deepEqual(parseArgs(['--phase', '8', '1', '2', '3', '--print-minimums']), {
+		ids: ['1', '2', '3'],
+		phase: 8,
+		allowRerun: false,
+		printMinimums: true,
+	});
+	for (const argv of [
+		['1', '2', '--phase', '8'],
+		['1', '2', '3', '4', '--phase', '8'],
+		['1', '2', '3', '--phase', '8', '--milestone', 'a'],
+	])
+		assert.equal(parseArgs(argv), null, argv.join(' '));
+	// A run with the Chromium suite in one job, from before #902's shards, is refused (`shardsOnly`), though the
+	// historical job list it matches would accept it for an earlier phase.
+	const unsharded = problemsOf(p8Unsharded());
+	assert.ok(
+		unsharded.includes('loam.yml run 42700000001: job "Chromium suite, shard 2 of 4" is missing'),
+		unsharded.join('\n')
+	);
+	assert.deepEqual(
+		checkRun(p8Unsharded().loam, WORKFLOWS.loam, {
+			historicalJobs: [WORKFLOWS.loam.beforeShardsJobs],
+		}),
+		[]
+	);
+	const dir = mkdtempSync(join(tmpdir(), 'loam-exit-p8-'));
+	const written = join(dir, 'minimums.json');
+	try {
+		const { minimums, ...input } = p8All();
+		const shape = minimumsShape(8, minimums);
+		assert.deepEqual(shape, minimums);
+		const problem = `${written} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`;
+		writeFileSync(written, JSON.stringify({ placeholder: true, minimums: shape }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { 8: written } }).problems, [problem]);
+		writeFileSync(written, JSON.stringify({ minimums: shape }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { 8: written } }).problems, []);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Phase 8 exit: the row table is section 6.1's Place column, and the committed minimums a run's", () => {
+	const spec = readFileSync(join(root, 'endpoints/loam/docs/phases/8-guides/spec.md'), 'utf8');
+	const section = spec.slice(
+		spec.indexOf('### 6.1 Automated exit rows'),
+		spec.indexOf('### 6.2 Newcomer trials')
+	);
+	const rows = section
+		.split('\n')
+		.filter((entry) => /^\| `P8-[GSC]\d+` \|/.test(entry))
+		.map((entry) => entry.split(' | '))
+		.map(([id, , place]) => [id.slice(6, -1), place]);
+	assert.deepEqual(
+		rows.map(([row]) => row),
+		P8_ROWS.map(({ row }) => row)
+	);
+	// Each row's places, pinned, so a place dropped from the table and the minimums together still fails here.
+	const DESKTOP = ['desktopLinux', 'desktopWindows'];
+	assert.deepEqual(Object.fromEntries(P8_ROWS.map(({ row, in: places }) => [row, places])), {
+		G1: ['units'],
+		G2: ['units'],
+		G3: ['units', 'chromium'],
+		G4: ['chromium'],
+		S1: ['units'],
+		S2: ['units', 'hostUnits', 'hosted'],
+		S3: ['units', ...DESKTOP],
+		C1: DESKTOP,
+		C2: ['units'],
+	});
+	// Each place of the column, by the words that name it, so a place dropped from a cell fails here: the `loam` job's
+	// units, `loam-host`'s, the hosted criterion, Chromium, and each desktop job.
+	const PLACE = {
+		units: /`loam\.yml`: Units \(/,
+		hostUnits: /Units \(`loam-host`\)/,
+		hosted: /Hosted \(`loam-web` hosted\)/,
+		chromium: /Chromium \(`loam-web`/,
+		desktopLinux: /Desktop on Linux/,
+		desktopWindows: /Desktop on (?:Linux & )?Windows/,
+	};
+	for (const [row, place] of rows) {
+		const { in: places } = P8_ROWS.find((entry) => entry.row === row);
+		const named = Object.keys(PLACE).filter((key) => PLACE[key].test(place));
+		assert.deepEqual(named.sort(), [...places].sort(), `P8-${row}: ${place}`);
+	}
+	// The committed minimums: a manual run's, each row's every place at least 1.
+	assert.equal(minimumsArePlaceholders(P8_MINIMUMS_FILE), false);
+	const committed = readMinimums(P8_MINIMUMS_FILE);
+	assert.deepEqual(
+		Object.keys(committed),
+		P8_ROWS.map(({ row }) => row)
+	);
+	for (const { row, in: places } of P8_ROWS) {
+		assert.deepEqual(Object.keys(committed[row] ?? {}), places, `P8-${row}`);
+		for (const key of places)
+			assert.ok(committed[row][key] >= 1, `P8-${row} ${key}: ${committed[row][key]}`);
 	}
 });
