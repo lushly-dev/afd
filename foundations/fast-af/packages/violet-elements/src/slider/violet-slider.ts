@@ -268,6 +268,8 @@ const styles = css`
     }
 `;
 
+// Pointer events position the thumb across the full rail. Cancel the native touch gesture
+// (FAST prevents default on false) so the range input cannot also move it on its shorter rail.
 const template = html<VioletSlider>`
     <div class="field" part="field">
         ${when(
@@ -295,6 +297,7 @@ const template = html<VioletSlider>`
                 aria-orientation="${(x) => x.orientation}"
                 aria-valuetext="${(x) => x.valueText || null}"
                 @pointerdown="${(x, c) => x.handlePointerDown(c.event as PointerEvent)}"
+                @touchstart="${() => false}"
                 @keydown="${(x, c) => x.handleKeyDown(c.event as KeyboardEvent)}"
                 @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleCommit(c.event)}"
@@ -808,7 +811,8 @@ export class VioletSlider extends FASTElement {
     }
 
     event.preventDefault();
-    this.#syncPointerValue(event);
+    // A cancelled pointer has no final position. Commit only what the person saw.
+    if (event.type === "pointerup") this.#syncPointerValue(event);
     this.#announce("change");
 
     this.#activePointerId = null;

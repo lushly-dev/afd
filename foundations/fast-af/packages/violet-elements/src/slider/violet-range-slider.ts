@@ -321,6 +321,8 @@ const styles = css`
     }
 `;
 
+// As on violet-slider, cancel native touch handling on both inputs. Only the pointer
+// handlers should translate a touch position into a value.
 const template = html<VioletRangeSlider>`
     <div class="field" part="field">
         ${when(
@@ -352,6 +354,7 @@ const template = html<VioletRangeSlider>`
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 aria-orientation="${(x) => x.orientation}"
                 @pointerdown="${(x, c) => x.handlePointerDown(c.event as PointerEvent, "start")}"
+                @touchstart="${() => false}"
                 @keydown="${(x, c) => x.handleKeyDown(c.event as KeyboardEvent)}"
                 @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleCommit(c.event)}"
@@ -375,6 +378,7 @@ const template = html<VioletRangeSlider>`
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 aria-orientation="${(x) => x.orientation}"
                 @pointerdown="${(x, c) => x.handlePointerDown(c.event as PointerEvent, "end")}"
+                @touchstart="${() => false}"
                 @keydown="${(x, c) => x.handleKeyDown(c.event as KeyboardEvent)}"
                 @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleCommit(c.event)}"
@@ -978,7 +982,8 @@ export class VioletRangeSlider extends FASTElement {
     }
 
     event.preventDefault();
-    this.#syncPointerValue(event);
+    // A cancelled pointer has no final position. Commit only what the person saw.
+    if (event.type === "pointerup") this.#syncPointerValue(event);
     this.#announce("change");
 
     this.#activeThumb = null;
