@@ -1,0 +1,14 @@
+{
+	"stories": ["src/**/*.stories.ts"],
+	"preview": "bench.preview.ts",
+	"patterns": ["patterns/*/pattern.json"],
+	"test": { "settledAccessibility": true },
+	"pack": {
+		"library": "workspaces",
+		"title": "Professional Workspaces",
+		"prefix": "workspace-",
+		"package": "./package.json",
+		"directory": "./_generated/pack",
+		"dependencies": ["@lushly-dev/violet-elements"]
+	}
+}
