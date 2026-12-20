@@ -43,12 +43,13 @@ const both = (paths) => workflow({ pr: paths, push: paths });
 
 function repository(dir = realpathSync(mkdtempSync(join(tmpdir(), 'archived-moves-')))) {
 	made.push(dir);
-	const git = (args) =>
+	const git = (args, input) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
 			cwd: dir,
 			encoding: 'utf8',
 			env,
-			stdio: ['ignore', 'pipe', 'pipe'],
+			input,
+			stdio: 'pipe',
 		});
 	const write = (path, text) => {
 		mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -110,6 +111,17 @@ function assertRefused(problems, reason) {
 		assert.match(hits[0], /with no gate decision entry/);
 		assert.match(hits[0], reason);
 	}
+}
+
+// The guard reads the index. Windows cannot create these names on disk. Feed the exact
+// bytes to Git in the disposable repo, relaxing its path check for this index write only.
+// Nothing checks out the entry or changes the repository's configuration.
+function stageName(repo, name) {
+	const blob = repo.git(['rev-parse', 'HEAD:src/bed.mjs']).trim();
+	repo.git(
+		['-c', 'core.protectNTFS=false', 'update-index', '-z', '--index-info'],
+		Buffer.concat([Buffer.from(`100644 ${blob}\t${ACTIVE}/`), name, Buffer.from([0])])
+	);
 }
 
 describe('archived scenario filter: proved moves', () => {
@@ -322,20 +334,16 @@ describe('archived scenario filter: refused without proof', () => {
 
 	it('refuses while the index tracks a file whose name holds a line break', () => {
 		const repo = onWork(archivedFeature(), (r) => r.write(WORKFLOW, both(['src/**', NEW])));
-		repo.write(`${ACTIVE}/two\nlines.yaml`, 'late\n');
-		repo.git(['add', ACTIVE]);
+		stageName(repo, Buffer.from('two\nlines.yaml'));
 		assertRefused(repo.check().problems, /cannot be compared/);
 	});
 
 	it('refuses a file name git cannot hand over as text', () => {
 		const repo = onWork(archivedFeature(), (r) => r.write(WORKFLOW, both(['src/**', NEW])));
-		const dir = join(repo.dir, ACTIVE);
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			Buffer.concat([Buffer.from(`${dir}/bad-`), Buffer.from([0xff]), Buffer.from('.yaml')]),
-			'x\n'
+		stageName(
+			repo,
+			Buffer.concat([Buffer.from('bad-'), Buffer.from([0xff]), Buffer.from('.yaml')])
 		);
-		repo.git(['add', ACTIVE]);
 		assertRefused(repo.check().problems, /cannot be compared/);
 	});
 
