@@ -1,6 +1,6 @@
 //! Strict v1 validation for [`ArchiveManifest`] and [`ArchiveItem`] matching
 //! `schemas/space-archive.v1.json` and `schemas/archive-item.v1.json`, plus the store rules the
-//! schemas leave open: a live memory item's enum metadata (D245, #5441).
+//! schemas leave open: a live memory item's enum metadata and `agent` (D245, #5441, #5450).
 
 use std::collections::BTreeSet;
 
@@ -11,7 +11,7 @@ use crate::access::validate_token;
 use crate::backend::BackendKind;
 use crate::canonical::ContentHash;
 use crate::document::is_slug;
-use crate::envelope::{Authority, Sensitivity};
+use crate::envelope::{Actor, Authority, Sensitivity};
 use crate::error::{Result, StoreError};
 use crate::memory::{InvalidationReason, MemoryClass};
 
@@ -147,6 +147,16 @@ fn check_memory_enums(metadata: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A live memory record's `agent`, when it is not null, against the [`Actor`] its reader parses
+/// (#5450, D245), so both importers refuse a malformed one alike, before either commits anything.
+/// An absent or null `agent` is a record written without one.
+fn check_memory_agent(metadata: &Value) -> Result<()> {
+    if let Some(agent) = metadata.get("agent").filter(|agent| !agent.is_null()) {
+        Actor::deserialize(agent).map_err(|e| StoreError::invalid(format!("memory agent: {e}")))?;
+    }
+    Ok(())
+}
+
 fn check_object(what: &str, value: &Value) -> Result<()> {
     if value.is_object() {
         Ok(())
@@ -271,8 +281,8 @@ fn check_access_list(label: &str, access: &[String]) -> Result<()> {
 
 impl ArchiveItem {
     /// Validate every v1 schema constraint (`schemas/archive-item.v1.json`), and a live memory
-    /// item's `class`, `sensitivity`, `authority` and `invReason` against the values the readers
-    /// parse, which the schema leaves open (D245, #5441).
+    /// item's `class`, `sensitivity`, `authority`, `invReason` and `agent` against the values the
+    /// readers parse, which the schema leaves open (D245, #5441, #5450).
     ///
     /// # Errors
     /// [`StoreError::Invalid`] naming the violated rule.
@@ -436,6 +446,7 @@ impl ArchiveItem {
                 // A tombstone's or destroyed marker's metadata is not read back as a record.
                 if *state == MemoryArchiveState::Live {
                     check_memory_enums(metadata)?;
+                    check_memory_agent(metadata)?;
                 }
                 for blob in sealed.values() {
                     base64url_decode(blob)?;
@@ -686,6 +697,50 @@ mod tests {
         for field in ["class", "sensitivity", "authority", "invReason"] {
             ArchiveItem::from_value(memory("live", &with(field, json!(7))))
                 .unwrap_or_else(|e| panic!("{field} as a number: {e:?}"));
+        }
+    }
+
+    /// Values of `agent` that are neither null nor an [`crate::envelope::Actor`].
+    fn malformed_agents() -> [Value; 5] {
+        [
+            json!({ "kind": "nobody" }),
+            json!({ "id": "bot" }),
+            json!({ "kind": "agent", "role": "helper" }),
+            json!("agent:bot"),
+            json!(7),
+        ]
+    }
+
+    #[test]
+    fn a_live_memory_item_takes_an_actor_or_no_agent() {
+        let mut fields = live_ok();
+        ArchiveItem::from_value(memory("live", &fields)).expect("agent absent");
+        for agent in [
+            Value::Null,
+            json!({ "kind": "human" }),
+            json!({ "kind": "agent", "id": "bot", "label": "Bot", "onBehalfOf": "human:ada" }),
+        ] {
+            fields.push(("agent", agent.clone()));
+            ArchiveItem::from_value(memory("live", &fields))
+                .unwrap_or_else(|e| panic!("{agent}: {e:?}"));
+            fields.pop();
+        }
+    }
+
+    #[test]
+    fn a_malformed_agent_is_invalid_on_a_live_memory_item_alone() {
+        for agent in malformed_agents() {
+            let mut fields = live_ok();
+            fields.push(("agent", agent.clone()));
+            let live = ArchiveItem::from_value(memory("live", &fields));
+            assert!(
+                matches!(&live, Err(StoreError::Invalid(m)) if m.starts_with("memory agent: ")),
+                "{agent}: {live:?}"
+            );
+            for state in ["tombstone", "destroyed"] {
+                ArchiveItem::from_value(memory(state, &fields))
+                    .unwrap_or_else(|e| panic!("{state}, {agent}: {e:?}"));
+            }
         }
     }
 

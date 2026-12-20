@@ -53,7 +53,7 @@ const KNOWN: &[Known] = &[];
 /// on both backends, each with words both backends' refusal holds, so an earlier check refusing it
 /// does not pass for the row's. Row 24 (D253): items out of canonical order are refused, whatever
 /// else the archive holds.
-const SETTLED_REFUSED: [(&str, &[&str], &str); 14] = [
+const SETTLED_REFUSED: [(&str, &[&str], &str); 15] = [
     ("row 18", &["graph-label-too-long"], "a node label"),
     (
         "row 19",
@@ -118,6 +118,12 @@ const SETTLED_REFUSED: [(&str, &[&str], &str); 14] = [
         "#5441",
         &["memory-unknown-authority"],
         "memory metadata `authority` `no-such-authority` is invalid",
+    ),
+    // #5450, D245: a live record's non-null agent that no reader parses as an `Actor`.
+    (
+        "#5450",
+        &["memory-agent-malformed"],
+        "memory agent: unknown variant `nobody`",
     ),
 ];
 
@@ -280,6 +286,7 @@ pub(crate) const FAULTS: &[&str] = &[
     "memory-unknown-class",
     "memory-unknown-sensitivity",
     "memory-unknown-authority",
+    "memory-agent-malformed",
     "memory-later-version-created-past-head",
     "memory-created-rev-negative",
     "memory-capture-erased-on-live",
@@ -477,6 +484,13 @@ pub(crate) fn apply_fault(
                 _ => false,
             }
         }
+        "memory-agent-malformed" => match nth(&mut items, pick, is_live_memory) {
+            Some(ArchiveItem::Memory { metadata, .. }) => {
+                metadata["agent"] = json!({ "kind": "nobody" });
+                true
+            }
+            _ => false,
+        },
         "memory-later-version-created-past-head" => match nth(&mut items, pick, |i| {
             matches!(
                 i,
