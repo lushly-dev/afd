@@ -454,6 +454,25 @@ export function namesFile(text, rels) {
 	);
 }
 
+/**
+ * Whether a Vitest step's output shows one of the files passing: a passed mark (`✓`, or `√` where
+ * the terminal lacks Unicode) on the file's own line, as the verbose reporter prints a case
+ * (`✓ src/a.test.ts > suite > case`, or `src/a.test.ts:12 >` with task locations) or the default
+ * reporter a file (`✓ src/a.test.ts (3 tests)`), after an optional `|project|` label. Vitest 5's
+ * default reporter prints no line for a passing file when its output is not a terminal, so a
+ * summary of green counts, a skipped (`↓`) case, the command line or another file's line is no
+ * evidence that this file ran (lushly-dev/afd#5431).
+ */
+export function vitestPassedFile(text, rels) {
+	const named = gitPath(cleanOutput(text));
+	return rels.some((rel) =>
+		new RegExp(
+			`^\\s*[✓√]\\s+(?:\\|[^|\\n]+\\|\\s+)?${escapeRegExp(rel)}(?:(?::\\d+)?\\s+>|\\s+\\()`,
+			'm'
+		).test(named)
+	);
+}
+
 /** Terminal control sequences (a runner's colours), which split a summary's words. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: a terminal's escape is what is matched.
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;

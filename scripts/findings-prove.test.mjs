@@ -27,6 +27,7 @@ import {
 	scriptCollects,
 	scriptIn,
 	stepKind,
+	verboseVitest,
 	vitestGlobs,
 	vitestRuns,
 } from './findings-checks.mjs';
@@ -64,6 +65,7 @@ import {
 	stepSpawnSpec,
 	stopProcessTree,
 	taskkillCommand,
+	vitestPassedFile,
 	wasThere,
 	writeInside,
 } from './findings-prove.mjs';
@@ -718,6 +720,30 @@ export default { test: { include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'
 			'src/actor.test.ts',
 		]);
 		assert.equal(core[0].cwd, 'packages/core');
+		// The proof runs a narrowed step with only the verbose reporter, uncoloured (#5431).
+		const verbose = verboseVitest({
+			...core[0],
+			args: [
+				...core[0].args.slice(0, 3),
+				'--reporter',
+				'dot',
+				'--reporter=junit',
+				'--pool',
+				'forks',
+				'src/actor.test.ts',
+			],
+		});
+		assert.deepEqual(verbose.args, [
+			'exec',
+			'vitest',
+			'run',
+			'--reporter=verbose',
+			'--no-color',
+			'--pool',
+			'forks',
+			'src/actor.test.ts',
+		]);
+		assert.equal(verbose.label, `pnpm ${verbose.args.join(' ')}`);
 
 		// Unsupported runner (fast-element non-Vitest script): kept completely untouched.
 		const fastElement = narrow(
@@ -1257,6 +1283,36 @@ describe("telling a finding's failures apart", () => {
 				'$ pnpm exec vitest run test/browser/shell.test.ts\n\x1b[32m✓\x1b[39m test/browser/shell.test.ts (1 test)\n',
 				['test/browser/shell.test.ts']
 			)
+		);
+		// Vitest evidence is a passed mark on the file's own line, never green counts alone (#5431).
+		const rels = ['src/task-input-review.test.ts'];
+		const header = '$ pnpm exec vitest run --reporter=verbose src/task-input-review.test.ts\n';
+		const summary = '\n Test Files  1 passed (1)\n      Tests  27 passed (27)\n';
+		assert.ok(!vitestPassedFile(`${header}\n RUN  v5.1.2 /w/packages/server\n${summary}`, rels));
+		assert.ok(
+			vitestPassedFile(
+				`${header} ✓ src/task-input-review.test.ts > review > keeps input 3ms\n${summary}`,
+				rels
+			)
+		);
+		assert.ok(vitestPassedFile(' ✓ src/task-input-review.test.ts (27 tests) 9ms\n', rels));
+		assert.ok(vitestPassedFile(' √ src\\task-input-review.test.ts > a 1ms\n', rels));
+		// Real `--no-color` rows: a project's `|name|` label, and a task location after the file.
+		assert.ok(vitestPassedFile(' ✓ |chromium| src/task-input-review.test.ts > a 2ms\n', rels));
+		assert.ok(vitestPassedFile(' ✓ src/task-input-review.test.ts:42 > a 2ms\n', rels));
+		assert.ok(
+			vitestPassedFile('\x1b[32m✓\x1b[39m src/task-input-review.test.ts\x1b[2m > \x1b[22ma\n', rels)
+		);
+		assert.ok(!vitestPassedFile(' ↓ src/task-input-review.test.ts > review > skipped\n', rels));
+		assert.ok(!vitestPassedFile(' × src/task-input-review.test.ts > review > fails 2ms\n', rels));
+		assert.ok(!vitestPassedFile(' ✓ src/other-review.test.ts > a 1ms\n', rels));
+		assert.ok(!vitestPassedFile(' ✓ packages/x/src/task-input-review.test.ts > a\n', rels));
+		assert.ok(!vitestPassedFile(' ✓ src/task-input-review.test.tsx > a\n', rels));
+		assert.ok(
+			!vitestPassedFile(' ✓ src/other.test.ts > runs src/task-input-review.test.ts (1)\n', rels)
+		);
+		assert.ok(
+			!vitestPassedFile('$ pnpm exec vitest run src/task-input-review.test.ts (1)\n', rels)
 		);
 		const py = { rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] };
 		assert.equal(
@@ -4507,6 +4563,48 @@ if (args[0] === 'exec' && args[1] === 'vitest') {
 		console.log('✓ ' + file + ' (2 tests)');
 		process.exit(0);
 	}
+	// Vitest 5.1.2 when its output is not a terminal: the default reporter prints the summary
+	// alone for a passing file; only the verbose reporter names each case under its file (#5431).
+	const verbose = args.includes('--reporter=verbose');
+	const summary = (files, tests) =>
+		console.log('\\n Test Files  ' + files + '\\n      Tests  ' + tests + '\\n');
+	console.log('\\n RUN  v5.1.2 ' + process.cwd() + '\\n');
+	if (mode === 'pass-v5') {
+		if (verbose) {
+			console.log(' ✓ ' + file + ' > existing browser case 1ms');
+			console.log(' ✓ ' + file + ' > new browser regression 1ms');
+		}
+		summary('1 passed (1)', '2 passed (2)');
+		process.exit(0);
+	}
+	if (mode === 'pass-quiet') {
+		summary('1 passed (1)', '2 passed (2)');
+		process.exit(0);
+	}
+	if (mode === 'pass-wrong-file') {
+		console.log(' ✓ test/browser/other.test.ts > existing browser case 1ms');
+		summary('1 passed (1)', '1 passed (1)');
+		process.exit(0);
+	}
+	if (mode === 'pass-skipped') {
+		console.log(' ↓ ' + file + ' > existing browser case');
+		console.log(' ↓ ' + file + ' > new browser regression');
+		summary('1 skipped (1)', '2 skipped (2)');
+		process.exit(0);
+	}
+	if (mode === 'empty') {
+		console.error('No test files found, exiting with code 1');
+		process.exit(1);
+	}
+	if (mode === 'fail-unrelated' || mode === 'fail-unrelated-silent') {
+		if (mode === 'fail-unrelated') {
+			console.log(' ✓ ' + file + ' > existing browser case 1ms');
+			console.log(' ✓ ' + file + ' > new browser regression 1ms');
+		}
+		console.log(' FAIL  test/browser/other.test.ts > unrelated case');
+		summary('1 failed | 1 passed (2)', '1 failed | 2 passed (3)');
+		process.exit(1);
+	}
 	console.log(' FAIL  ' + file + ' > new browser regression');
 	process.exit(1);
 }
@@ -4594,6 +4692,8 @@ process.exit(0);
 			'exec',
 			'vitest',
 			'run',
+			'--reporter=verbose',
+			'--no-color',
 			'--config',
 			'vitest.browser.config.ts',
 			'--coverage.enabled=false',
@@ -4635,5 +4735,30 @@ process.exit(0);
 		const tautology = await runWithMode('pass-tautology');
 		const browserTautCase = tautology.cases.find((c) => c.name === 'new browser regression');
 		assert.equal(browserTautCase.result, 'passed-without-the-change');
+
+		// 5. Vitest 5 out of a terminal (#5431): each mode's result for the added browser case.
+		const browserCase = async (mode) =>
+			(await runWithMode(mode)).cases.find((c) => c.name === 'new browser regression');
+		// A quiet single-file pass, named by the verbose reporter: the check misses the defect.
+		const v5 = await browserCase('pass-v5');
+		assert.equal(v5.result, 'passed-without-the-change', v5.why);
+		// Green counts alone, another file's pass, a skipped run or an empty run show nothing.
+		for (const mode of ['pass-quiet', 'pass-wrong-file', 'pass-skipped']) {
+			const item = await browserCase(mode);
+			assert.equal(item.result, 'failed-otherwise', mode);
+			assert.match(item.why ?? '', /nothing in the check's output shows/, mode);
+		}
+		const empty = await browserCase('empty');
+		assert.equal(empty.result, 'failed-otherwise');
+		assert.match(empty.why ?? '', /named no failing test/);
+		// Another file's failure: this file's passed marks still show it ran and passed.
+		const unrelated = await browserCase('fail-unrelated');
+		assert.equal(unrelated.result, 'passed-without-the-change', unrelated.why);
+		// ...and without them, the other file's failure is no evidence that this file ran.
+		const unrelatedSilent = await browserCase('fail-unrelated-silent');
+		assert.equal(unrelatedSilent.result, 'failed-otherwise');
+		assert.match(unrelatedSilent.why ?? '', /nothing in the check's output shows/);
+		// The added case failing is still caught.
+		assert.equal((await browserCase('fail-added')).result, 'failed-as-expected');
 	});
 });
