@@ -240,10 +240,16 @@ function fixture(t) {
 		};
 	};
 	const command = (program, args, directory) => {
-		if (program === 'git' && args[0] === 'ls-remote') {
-			const tag = args[3].replace(/^refs\/tags\//, '');
-			return state.remote.has(tag) ? `${state.remote.get(tag)}\t${args[3]}\n` : '';
-		}
+		if (program === 'git' && args[0] === 'ls-remote')
+			// One batched read names each tag and its peeled form; answer only the plain names.
+			return args
+				.slice(3)
+				.filter((ref) => !ref.endsWith('^{}'))
+				.map((ref) => {
+					const tag = ref.replace(/^refs\/tags\//, '');
+					return state.remote.has(tag) ? `${state.remote.get(tag)}\t${ref}\n` : '';
+				})
+				.join('');
 		if (program === 'git' && args[0] === 'push') {
 			state.effects.push(['push', ...args.slice(2)]);
 			for (const ref of args.slice(2))
@@ -973,14 +979,15 @@ test('only a tag push streams its output; every other finalization command is ca
 		},
 	});
 	assert.equal(command('git', ['push', 'origin', 'refs/tags/x:refs/tags/x'], '/checkout'), '');
-	assert.equal(command('git', ['ls-remote', 'origin'], '/checkout'), 'captured');
+	assert.equal(command('git', ['ls-remote', 'origin'], '/checkout', { timeout: 1 }), 'captured');
 	assert.deepEqual(calls[0], [
 		'exec',
 		'git',
 		['-c', 'core.hooksPath=/dev/null', 'push', '--no-verify', 'origin', 'refs/tags/x:refs/tags/x'],
 		{ cwd: '/checkout', stdio: 'inherit', encoding: 'utf8' },
 	]);
-	assert.deepEqual(calls[1], ['run', 'git', ['ls-remote', 'origin'], '/checkout']);
+	// A tag read's timeout reaches the runner (#5467).
+	assert.deepEqual(calls[1], ['run', 'git', ['ls-remote', 'origin'], '/checkout', { timeout: 1 }]);
 });
 
 test('a hook planted in the shared Git directory does not run during the tag push', (t) => {

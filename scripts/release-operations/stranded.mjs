@@ -263,19 +263,20 @@ export function assertFrozenWorktree(root, frozen, runner = run) {
 		throw new Error("Frozen source's git directory is not the checkout's worktree entry");
 }
 /**
- * Finalization's commands: a tag push streams its output, the rest are captured. The push runs no
- * hook: the release workflow's `LEFTHOOK=0` leaves the repository's own doing nothing, and any other
- * would be one the frozen prepare could have planted in the shared Git common directory (#4611).
+ * Finalization's commands: a tag push streams its output, the rest are captured and keep their
+ * options, such as a tag read's timeout. The push runs no hook: the release workflow's `LEFTHOOK=0`
+ * leaves the repository's own doing nothing, and any other would be one the frozen prepare could
+ * have planted in the shared Git common directory (#4611).
  */
 export function finalizeCommand({ exec = execFileSync, run: runner = run } = {}) {
-	return (program, args, directory) =>
+	return (program, args, directory, ...options) =>
 		program === 'git' && args[0] === 'push'
 			? (exec(
 					program,
 					['-c', 'core.hooksPath=/dev/null', 'push', '--no-verify', ...args.slice(1)],
 					{ cwd: directory, stdio: 'inherit', encoding: 'utf8' }
 				) ?? '')
-			: runner(program, args, directory);
+			: runner(program, args, directory, ...options);
 }
 /**
  * Adopt the claim once every registry tarball matches the plan's repack, then adopt the existing
