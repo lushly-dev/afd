@@ -94,6 +94,11 @@ class GitHub(Protocol):
         merged, however long ago; never a fork's branch of the same name."""
         ...
 
+    def pull_artifacts(self, repo: str, number: int) -> list[dict[str, Any]]:
+        """The pull request's artifacts (number, name, creator, updatedBy, head, body), whatever
+        commit each names. GitHubRefused, status 0, for a list that cannot be read whole."""
+        ...
+
     def repo_labels(self, repo: str) -> list[str]: ...
     def file(self, repo: str, path: str) -> str | None:
         """A file's text on the repository's default branch, or None when it has no such file
@@ -411,6 +416,13 @@ class FakeGitHub:
 
     def branch_pulls(self, repo: str, branch: str) -> list[dict[str, Any]]:
         return [p for p in self.pulls(repo) if p.get("branch") == branch]
+
+    def pull_artifacts(self, repo: str, number: int) -> list[dict[str, Any]]:
+        row = self._pull(self._check(repo), number)
+        if row is None or row.get("artifactsRefused"):
+            raise GitHubRefused(404 if row is None else row["artifactsRefused"], "no artifacts")
+        rows: list[dict[str, Any]] = copy.deepcopy(row.get("artifacts", []))
+        return rows
 
     def repo_labels(self, repo: str) -> list[str]:
         return list(self._check(repo).get("labels", []))

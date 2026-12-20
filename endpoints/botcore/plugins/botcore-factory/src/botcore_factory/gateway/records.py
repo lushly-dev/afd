@@ -134,7 +134,8 @@ def audit_record(record: JournalRecord) -> JournalRecord:
 
     The gateway journals refused writes too, such as an `issue-create` refused with
     `SECRET_IN_BODY`, so an input is never kept whole: only the audit's fields of the right type
-    (`repo`, `number`, `numbers`, `head`, `ref`, `cancel`, `state`), and of the result only
+    (`repo`, `number`, `numbers`, `head`, `ref`, `cancel`, `state`) and whether an
+    `evidence-publish` was `checkOnly`, which the audit leaves out (#5456), and of the result only
     `success`, an error's `code`, a pull request `number` and whether a cancel `dequeued` it
     (#2809), from its data or, when it was refused after writing (`HEAD_MOVED`,
     `STILL_QUEUED`), from the error's details (#4047). The actor, timestamp and trace ID stay;
@@ -144,6 +145,8 @@ def audit_record(record: JournalRecord) -> JournalRecord:
     kept_input = {
         key: data[key] for key, check in _AUDIT_INPUT.items() if key in data and check(data[key])
     }
+    if record.command == "evidence-publish" and data.get("check_walkthrough") is not None:
+        kept_input["checkOnly"] = True  # The fact alone, never the pilot's receipt.
     result = record.result if isinstance(record.result, dict) else {}
     kept_result: dict[str, Any] = {"success": result.get("success") is True}
     outcome = result.get("data")
@@ -201,6 +204,8 @@ def journal_rows(
             continue
         if isinstance(entry.input, dict) and entry.input.get("repo") not in (None, repo):
             continue
+        if isinstance(entry.input, dict) and entry.input.get("checkOnly"):
+            continue  # It read, so it is no write to audit.
         targets = _targets(entry, heads)
         rows.append(
             {

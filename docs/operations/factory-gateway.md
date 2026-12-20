@@ -176,6 +176,44 @@ ref's existence is the whole test, and a cell or session may push one, which wid
 lane's reach. The owner route acts for any holder; the owner's own claims are bound to it. A renewal keeps the claim's maker. A claim made
 before this binding keeps working, unbound, until its lease runs out.
 
+### Checking support for a video walkthrough
+
+`evidence-publish` publishes images for an issue. It cannot attach a video to a pull request, and
+no setting turns that on. Its check-only mode reports what is shown so far
+([#5456](https://github.com/lushly-dev/afd/issues/5456)):
+
+```bash
+factory-gateway call evidence-publish --args '{"repo": "<owner/name>", "number": <issue>,
+  "holder": {"branch": "<branch>", "machine": "<alias>"}, "head": "<tested pull request head>",
+  "check_walkthrough": {"pr": <number>}}'
+```
+
+It checks the claim as a publish does and makes only read requests, so a maintenance hold does not
+refuse it and `gateway-audit` does not list it as a write. It answers three things apart:
+
+| Result | What shows it | What does not |
+|---|---|---|
+| `artifactRead` | The App listed the pull request's artifacts | |
+| `documentPublication` | The App's own `UI walkthrough` artifact, for the tested head | An artifact another account saved or edited, or one for another commit |
+| `nativeAttachment` | Nothing the gateway reads. It is at most `reported`: a pilot's receipt with exit status 0, the App as uploader, the clip played or fully decoded, and the clip a paragraph of its own in that document, with blank lines around it | A read, a saved document, a download alone, or another account's upload |
+
+The pull request must be open, belong to the holder's branch and still be at the tested head when
+the check ends. A result is otherwise `supported`, `unsupported`, `unproven` or `failed`.
+`WALKTHROUGH_PARTIAL` means the Markdown was saved but its clip failed, which is not a published
+walkthrough. `WALKTHROUGH_FAILED` means no Markdown was saved for that head either, or the gateway
+could not read whether it was. `uploads` is always `off`.
+
+**The gap, as of 2026-12-20.** GitHub documents the
+[artifact endpoints](https://docs.github.com/en/rest/pulls/artifacts), and its
+[extension](https://github.com/github/gh-pr-artifact) says publishing a document works with
+installation tokens. A clip goes through a separate upload. The extension has a grant step for
+Actions tokens there, and nothing found says whether an App's installation token may upload outside
+Actions. An upload by a signed-in user does not answer it. Settling it takes a pilot that is
+authorized on its own, run by the App outside Actions. The pilot's runner supplies the receipt,
+and the gateway cannot check its exit status, uploader or playback. The pilot's own record
+therefore decides support, not this check. Until then, publish stills with `evidence-publish` and put the coverage and the
+upload gap in the pull request, as the [walkthrough guide](pr-walkthroughs.md) says.
+
 ### Resolving a reserved claim
 
 The gateway serializes reservation and claim writers on the same gateway state. Run one

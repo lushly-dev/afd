@@ -76,6 +76,34 @@ class Holder(BaseModel):
     machine: Name
 
 
+class WalkthroughPilot(BaseModel):
+    """What an authorized pilot's runner saw, which GitHub's API does not answer (#5456)."""
+
+    model_config = ConfigDict(extra="forbid")
+    #: The publisher's own: GitHub's saves the document and still exits nonzero on a lost clip.
+    exit_status: Annotated[StrictInt, Field(ge=0, le=255)]
+    #: The login whose credential uploaded the clip.
+    uploaded_by: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,100}(\[bot\])?$")]
+    #: The clip the document must carry.
+    video: Annotated[
+        str,
+        StringConstraints(
+            pattern=r"^https://github\.com/user-attachments/assets/[0-9a-f]{8}(-[0-9a-f]{4}){3}"
+            r"-[0-9a-f]{12}$"
+        ),
+    ]
+    #: The check the uploaded clip passed, or failed; a download alone is none.
+    verified: Literal["none", "failed", "playback", "full-decode"]
+
+
+class WalkthroughCheck(BaseModel):
+    """A check of the App's support for a pull request's video; it publishes nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+    pr: Number
+    pilot: WalkthroughPilot | None = None
+
+
 class ReservationHolder(BaseModel):
     """Authenticated holder bound to a pre-start issue reservation."""
 
@@ -615,8 +643,9 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         number: Number,
         holder: Holder,
         head: Sha,
-        bundle: Name,
+        bundle: Name | None = None,
         expected_head: Sha | None = None,
+        check_walkthrough: WalkthroughCheck | None = None,
     ) -> CommandResult[Any]:
         """Publish an issue's UX captures to refs/evidence/issue-<number> from an upload.
 
@@ -625,17 +654,24 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         optional README.md. Bundle it, POST it to /uploads on this route, and pass the id. Only
         the holder of the issue's claim publishes; a recapture keeps earlier commits reachable.
 
+        It publishes no video. check_walkthrough instead reports, without writing, whether the
+        installed App can: artifact read, document publication and native attachment apart.
+
         Args:
             repo: owner/name of a repository this gateway serves.
             number: The issue the captures are for.
             holder: The branch and machine holding the issue's claim.
-            head: The capture commit.
-            bundle: The upload id POST /uploads returned.
+            head: The capture commit; with check_walkthrough, the pull request head you tested.
+            bundle: The upload id POST /uploads returned; required to publish.
             expected_head: The ref's tip you committed on; refused HEAD_MOVED if it moved.
+            check_walkthrough: Check only: your branch's open pull request and, after an
+                authorized pilot, its receipt. Takes no bundle.
         """
-        return await write(
+        walkthrough = None if check_walkthrough is None else check_walkthrough.model_dump()
+        # A check only reads: it holds up no write, and an update's hold does not refuse it.
+        return await (write if walkthrough is None else run)(
             lambda: evidence.evidence_publish(
-                get(), repo, number, holder.model_dump(), head, bundle, expected_head
+                get(), repo, number, holder.model_dump(), head, bundle, expected_head, walkthrough
             )
         )
 

@@ -75,6 +75,18 @@ README.md (secret-scanned), else EVIDENCE_NOT_ALLOWED naming the file. Its only 
 the tip (HEAD_MOVED), so a recapture keeps earlier links working. The journal keeps it under the
 issue.
 
+It publishes no video. evidence-publish {number, holder, head, check_walkthrough: {pr, pilot?}},
+with no bundle, only reads (an update's hold does not refuse it, and the audit of writes leaves it
+out). It reports what is shown of the installed App's support for a video on your branch's open
+pull request at head, the head you tested: artifactRead, documentPublication (the App's own UI
+walkthrough artifact for that head) and nativeAttachment, each supported, unsupported, unproven or
+failed, and the outcome. One never shows the next. The attachment needs pilot, the receipt of an
+authorized pilot: {exit_status, uploaded_by, video, verified: none|failed|playback|full-decode}.
+The receipt is your word, so a whole one is reported, never supported. A document saved without a
+working clip is WALKTHROUGH_PARTIAL; WALKTHROUGH_FAILED is a failed pilot with none saved for that
+head, or none the App could read. uploads is always off: no outcome turns one on, so follow
+alternative.
+
 ## Reviews
 
 review-record {branch, head, lanes, base?} keeps the review of one exact head in one repository:
