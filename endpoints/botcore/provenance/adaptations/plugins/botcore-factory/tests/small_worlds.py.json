@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "0362b3b2bde59236ddfcaac704caf0b0eabaa9f3d69868862375d38080adfe4b",
+  "current_import_sha256": "e40693b324d9b2d04457b6c4aa306ef5974e832c1c92cdac8518b7cd06a8fb7e",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue; Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169); gate-allow takes only a commit the named branch holds, and a refusal keeps any earlier allowance (#2611); Judge every remaining way when no recovery works, tell immediate success from a changed refusal proved reachable, and pin both (lushly-dev/afd#2610)"
+  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue; Run botcore-factory scenarios concurrently with retry on cleanup, skip per-write fsync during small_worlds exploration, lazily cache clean depth-1 worlds, and pre-index/cache test_suggestions AST lookup (lushly-dev/afd#5169); gate-allow takes only a commit the named branch holds, and a refusal keeps any earlier allowance (#2611); Judge every remaining way when no recovery works, tell immediate success from a changed refusal proved reachable, and pin both (lushly-dev/afd#2610); Hand a live foreman lease over only to its holder, with its lease token (lushly-dev/afd#2609)"
 }

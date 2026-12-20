@@ -8,7 +8,7 @@ renews it for ``foreman.leaseMinutes``; a ``lane-wait`` with a timeout keeps it 
 waits. While the lease is live, another session's foreman commands are refused with
 ``FOREMAN_BUSY``, naming the holder and when the lease runs out, and telling it to stop and tell
 the owner. A session that has ended frees the lane once its last wait has timed out and its lease
-has run out, or at once when the owner calls ``foreman-handoff``. A call that names no session
+has run out. A call that names no session
 takes no lease: the owner's ``dial-set`` works as before, and any other foreman command without
 one is refused while a session holds it.
 ``gate-allow`` and ``ejection-excuse`` go further: they need the session that holds a live lease
@@ -23,6 +23,24 @@ session bound to one thread for good, such as the webhook wake's, cannot start a
 ``foreman-handoff`` naming it as ``to`` clears its supersession: the session handing over (or,
 once the lease ran out, the owner) gives the lane back to it (lushly-dev/afd#4004).
 
+Only the session holding a live lease hands it over (lushly-dev/afd#2609). A session's name is no
+proof: ``FOREMAN_BUSY`` names the holder, and the factory host cannot tell one local caller from
+another. So the call that takes the lease is handed a token, ``foremanToken`` in its successful
+result and nowhere else (``runtime.hand_back``); the lane keeps only its SHA-256 digest
+(``lane.foremanProof``), never the token, apart from the lease ``lane-status`` shows. While the
+lease is live, ``foreman-handoff`` needs the holder's session and that token, or, with
+``owner``, a person's confirmation through an MCP client (the owner's way to free a live lease;
+the factory's command line confirms nothing, since every foreman calls it too, and no MCP server
+serves the factory host yet, so until one does the owner waits for the lease to lapse). A lapsed
+lease frees as before, for anyone. A renewal hands back nothing, so a caller that knows the
+holder's session never gets its token by renewing, and a holder whose taking call was refused has
+none: its lease runs out by itself, so a foreman takes the lane first with a ``lane-wait`` of
+``timeout_ms`` 0, which refuses nothing once it has taken the lease but a failure to read or
+write the lane's state.
+The token keeps the lane from a caller that follows the factory's answers, not from one that
+edits the lane's state files, which every process of the lane's user can, or reads the holder's
+transcript, where its taking call's result shows the token.
+
 The lease is checked twice (lushly-dev/afd#1633): ``hold`` before a command acts, so a refusal
 comes before anything else is read, and ``check`` again inside the store transaction that acts
 (``guard`` makes one for a mutation), so a session that lost the lane between the two acts on
@@ -32,17 +50,62 @@ left open by a superseded session cannot take its successor's events.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
+from botcore.host import is_human_confirmed
+
 from botcore_factory import dials
 from botcore_factory.claims import format_time, parse_time
-from botcore_factory.runtime import STOP, Factory, Refusal, call, fix_input
+from botcore_factory.runtime import (
+    EXTERNAL,
+    STOP,
+    Factory,
+    Refusal,
+    call,
+    fix_input,
+    hand_back,
+)
 
 LEASE_DIAL = "foreman.leaseMinutes"
 #: Superseded sessions kept; the longest superseded are forgotten first.
 SUPERSEDED_KEPT = 500
+#: Where the lane keeps the live lease's token digest, apart from the lease ``lane-status`` shows.
+PROOF = "foremanProof"
+#: The field of a taking call's result that carries the lease's token.
+TOKEN = "foremanToken"
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _issue(lane: dict[str, Any], session: str) -> None:
+    """Inside the transaction that takes a new lease: make its token, keep only its digest and
+    hand the token back to this call's caller."""
+    token = _new_token()
+    lane[PROOF] = {"session": session, "digest": _digest(token)}
+    hand_back(TOKEN, token)
+
+
+def _proven(lane: dict[str, Any], lease: dict[str, Any], token: str | None) -> bool:
+    """Whether ``token`` is the one handed to the session that took ``lease``."""
+    proof = lane.get(PROOF)
+    return (
+        token is not None
+        and isinstance(proof, dict)
+        and proof.get("session") == lease["session"]
+        and isinstance(proof.get("digest"), str)
+        and hmac.compare_digest(proof["digest"], _digest(token))
+    )
 
 
 def _live(lease: dict[str, Any] | None, now: datetime) -> bool:
@@ -132,6 +195,7 @@ def take(state: dict[str, Any], session: str, command: str, now: datetime) -> di
     if not kept:
         _supersede(state["lane"], previous, session, format_time(now))
         state["lane"].pop("lastForeman", None)
+        _issue(state["lane"], session)
     state["lane"]["foreman"] = {
         "session": session,
         "since": lease["since"] if kept else format_time(now),
@@ -286,8 +350,16 @@ def renew(factory: Factory, session: str) -> None:
         hold(factory, session, "lane-wait")
 
 
-def handoff(factory: Factory, session: str, to: str | None = None) -> dict[str, Any]:
-    """Release the lease: the holder's own session, or anyone once it has run out. With ``to``,
+def handoff(
+    factory: Factory,
+    session: str,
+    to: str | None = None,
+    token: str | None = None,
+    owner: bool = False,
+) -> dict[str, Any]:
+    """Release the lease: a live one with the holder's session and the token its taking call was
+    handed (or, with ``owner``, a person's confirmation through MCP), a lapsed one for anyone.
+    With ``to``,
     that session is no longer superseded, so it may take the lane again (a webhook-bound
     thread, whose session never changes); ``restored`` says whether it was. ``to`` needs the
     session that holds the lane, or held it last, whether or not its lease ran out."""
@@ -297,6 +369,13 @@ def handoff(factory: Factory, session: str, to: str | None = None) -> dict[str, 
             "session is empty",
             "Pass the holder's session",
             recovery=fix_input("session"),
+        )
+    if token is not None and not token.strip():
+        raise Refusal(
+            "VALIDATION_ERROR",
+            "token is empty",
+            "Pass the foremanToken your call that took the lane returned, or leave it out",
+            recovery=fix_input("token"),
         )
     if to is not None and (not to.strip() or to == session):
         raise Refusal(
@@ -333,7 +412,31 @@ def handoff(factory: Factory, session: str, to: str | None = None) -> dict[str, 
                 holder=lease["session"],
                 until=lease["until"],
             )
+        if _live(lease, now) and not _proven(state["lane"], lease, token):
+            if owner and token is None and is_human_confirmed():
+                factory.store.log({"kind": "foreman-handoff-confirmed", "session": session})
+            elif owner and token is None:
+                raise Refusal(
+                    "CONFIRMATION_REQUIRED",
+                    f"Freeing session {session}'s live lease without its token needs a person's "
+                    "confirmation",
+                    "Stop and ask the owner: only a person confirms this, in their own MCP "
+                    "client; otherwise wait for the lease to run out",
+                    recovery=EXTERNAL,
+                )
+            else:
+                raise Refusal(
+                    "NOT_FOREMAN",
+                    f"Session {session} holds the lane until {lease['until']}, and handing a "
+                    "live lease over needs the token its holder was given when it took the lane",
+                    "Only the holder hands over, with the foremanToken its taking call returned; "
+                    "otherwise wait for its lease to run out",
+                    recovery=STOP,
+                    holder=lease["session"],
+                    until=lease["until"],
+                )
         state["lane"].pop("foreman")
+        state["lane"].pop(PROOF, None)
         # The next session to take the lane supersedes this one.
         state["lane"]["lastForeman"] = lease["session"]
         factory.store.log({"kind": "foreman-handoff", "session": lease["session"]})

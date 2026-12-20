@@ -18,18 +18,23 @@ One foreman per lane. Pass your own `session` (your T3 Code thread id) to `cell_
 `lane_wait(consumer="foreman")`, `dial_set`, `ejection_excuse`, `gate_allow`, `cell_park`,
 `lane_drop`, `lane_prioritize` and `lane_revert`:
 the first takes the lane's lease and each renews it for `foreman.leaseMinutes` (waiting renews
-it too). Each checks the session again inside the change it makes, and a wait checks it again
-before it is given events, so a session that lost the lane meanwhile changes nothing and its
-open wait leaves the events to its successor. Another session is refused
+it too). The call that takes the lease returns `foremanToken`: keep it, since handing a live
+lease over needs it (no renewal returns it again, and no refusal carries it), and take the lane
+first with `lane_wait(consumer="foreman", timeout_ms=0, session)`, which refuses nothing once it
+has taken the lease but a failure to read or write the lane's state, so a refused first command
+never loses the token. Never read another session's thread for its token. Each checks the
+session again inside the change it makes, and a wait checks it again before it is given events,
+so a session that lost the lane meanwhile changes nothing and its open wait leaves the events to
+its successor. Another session is refused
 `FOREMAN_BUSY` (naming the holder and when its lease runs out): stop, and leave the lane to it.
 A session another one took the lane from (after its lease ran out, or a `foreman_handoff`) is
 superseded: its foreman commands are refused `FOREMAN_STALE` (naming the newer session and
 when), since its brief may be out of date. Stop and report; a foreman that should run again
 starts in a new session, or, for the webhook wake's bound thread, the session handing over
-names it in `foreman_handoff(session, to)`. A session whose lease was handed over or ran out
-between the check and the change (a wait without `timeout_ms` keeps no lease) is refused
-`FOREMAN_LOST` and changes nothing: read `lane_status`, then call again if no other session
-holds the lane.
+names it in `foreman_handoff(session, to=..., token=...)`. A session whose lease was handed over
+or ran out between the check and the change (a wait without `timeout_ms` keeps no lease) is
+refused `FOREMAN_LOST` and changes nothing: read `lane_status`, then call again if no other
+session holds the lane.
 `gate_allow` and `ejection_excuse` are the live foreman's alone: they never take the lane, and a
 call that names no session, another session's, or comes while no session holds the lane, is
 refused `FOREMAN_REQUIRED`, which names neither the holder nor a way to take the lane. A cell's
@@ -73,8 +78,12 @@ the event is open; posting answers nothing, so `lane_wait` still gets every even
 webhook stops nothing (`lane_status.webhook.failing`). A woken session reads `lane_status`, then
 takes the lane with `lane_wait(consumer="foreman", timeout_ms=0, session)` before any other call
 (a wake is recorded when it hands over events), stops without acting on `FOREMAN_BUSY` or
-`FOREMAN_STALE`, acts only on open events, and ends its turn with `foreman_handoff(session)`
-unless it left a `lane_wait`.
+`FOREMAN_STALE`, acts only on open events, and ends its turn with
+`foreman_handoff(session, token=...)`, passing the `foremanToken` that `lane_wait` returned, unless
+it left a `lane_wait`. A `lane_wait` that returns no `foremanToken` renewed a lease an earlier
+wake of the same thread left behind: end the turn without a hand-over and let the lease run out
+(each later wake of that thread renews it, so an interactive foreman is refused `FOREMAN_BUSY`
+until wakes pause for `foreman.leaseMinutes`).
 
 ## Events
 
@@ -484,11 +493,16 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   detail?, logPath?, status}` or `{events: [], timedOut: true}`. No limit without `timeout_ms`;
   over MCP pass at most 300000. As `foreman`, refuses `FOREMAN_STALE` for a superseded session
   and `FOREMAN_BUSY` while another session holds the lane, and `FOREMAN_LOST` when its session
-  lost the lease before events were given to it; with `session` it takes the lease,
-  and keeps it while waiting when `timeout_ms` is given.
-- `foreman_handoff(session, to?)` -> `released` (the lease, or null when none was held): frees the
-  lane for another foreman; the owner's call when a session has ended. It names the holder's
-  session, or any once the lease ran out; otherwise `NOT_FOREMAN`. With `to`, that session is no
+  lost the lease before events were given to it; with `session` it takes the lease (adding
+  `foremanToken` when this call took it), and keeps it while waiting when `timeout_ms` is given.
+- `foreman_handoff(session, to?, token?, owner?)` -> `released` (the lease, or null when none was
+  held): frees the lane for another foreman. A live lease needs the holder's session and the
+  `foremanToken` its taking call returned; the session alone, even learned from `FOREMAN_BUSY`,
+  is refused `NOT_FOREMAN` and changes nothing (#2609). With `owner` and no token, a person must
+  confirm through an MCP client with elicitation (`CONFIRMATION_REQUIRED` otherwise, and always
+  from `factory call`, which every foreman uses); no MCP server serves the factory host yet, so
+  until one does the owner waits for the lease to run out. A lease that ran out frees for any
+  session, with no token. With `to`, that session is no
   longer superseded (`restored`: it, or null when it was not), so the webhook wake's bound thread
   can take the lane again after an interactive foreman hands it back; only the session that
   holds the lane, or held it last, may name `to` (`NOT_FOREMAN`).

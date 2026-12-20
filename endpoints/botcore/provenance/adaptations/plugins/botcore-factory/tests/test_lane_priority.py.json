@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "63efbed41975c017371043292f79682b7ed232788cfad607cb2457d55c4b3d7b",
+  "current_import_sha256": "9b156df98f12b6655d92888aea985a74211c8d55d02f913de7e8d12b2a7ea31f",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "lane-prioritize: move a lane entry to the front of the factory queue"
+  "import_reason": "lane-prioritize: move a lane entry to the front of the factory queue; Hand a live foreman lease over only to its holder, with its lease token (lushly-dev/afd#2609)"
 }

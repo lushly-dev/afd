@@ -62,6 +62,8 @@ class Run:
         self.world_path = directory / "world.json"
         self.state_base = directory / "state"
         self.world, self.store = open_run(self.world_path, self.state_base, data)
+        #: The foreman lease's token each session's taking call was handed (#2609).
+        self.tokens: dict[str, str] = {}
 
     def host(
         self,
@@ -108,7 +110,15 @@ class Run:
         """Hold the lane as its foreman, as gate-allow and ejection-excuse need; the session."""
         taken = await self.call("lane_wait", consumer="foreman", timeout_ms=1, session=session)
         assert taken.success, taken.error
+        if "foremanToken" in taken.data:  # A renewal hands back none.
+            self.tokens[session] = taken.data["foremanToken"]
         return session
+
+    async def hand_over(self, session: str = FOREMAN, **arguments):
+        """``foreman-handoff`` as the holder: its session and the token ``take_lane`` kept."""
+        return await self.call(
+            "foreman_handoff", session=session, token=self.tokens.get(session), **arguments
+        )
 
     def world_data(self) -> dict:
         return json.loads(self.world_path.read_text(encoding="utf-8"))

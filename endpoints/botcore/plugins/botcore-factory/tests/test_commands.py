@@ -828,6 +828,53 @@ async def test_owner_dial_set_requires_human_confirmation_and_rejects_agent_ack(
         assert (await run.call("dial_get", key="review.enabled")).data["value"] is False
 
 
+async def test_owner_handoff_of_a_live_lease_requires_human_confirmation(make_run):
+    """#2609: over MCP, owner frees a live lease without its token only on a person's
+    confirmation; an agent's acknowledgement is refused, and no other hand-over asks anyone."""
+    import json
+
+    import mcp_types as types
+    from botcore.host_surfaces import create_host_mcp_server
+    from mcp import Client
+
+    run = make_run()
+    await run.take_lane("thread-a")
+    server = create_host_mcp_server(
+        run.host(),
+        confirmations="require-human",
+        confirmation_key=b"factory-confirm-key-32-bytes-000",
+        instances="single",
+        skills=None,
+    )
+
+    def reply(raw):
+        return json.loads(raw.content[0].text)
+
+    def handoff(**arguments):
+        return {"command": "foreman_handoff", "input": arguments}
+
+    before = run.snapshot()
+    async with Client(server, mode="auto") as agent:
+        # Without owner nothing asks a person: the handler refuses the holder's session alone.
+        plain = reply(await agent.call_tool("afd-call", handoff(session="thread-a")))
+        assert plain["error"]["code"] == "NOT_FOREMAN"
+        acked = reply(
+            await agent.call_tool(
+                "afd-call", {**handoff(session="thread-a", owner=True), "confirm": True}
+            )
+        )
+        assert acked["error"]["code"] == "CONFIRMATION_REQUIRED"
+    assert run.snapshot() == before
+
+    async def accept(_ctx, params):
+        return types.ElicitResult(action="accept", content={"confirm": True})
+
+    async with Client(server, mode="auto", elicitation_callback=accept) as person:
+        freed = reply(await person.call_tool("afd-call", handoff(session="thread-a", owner=True)))
+    assert freed["success"] is True and freed["data"]["released"]["session"] == "thread-a"
+    assert run.state()["lane"].get("foreman") is None
+
+
 async def test_host_build_dir_takes_an_absolute_directory_or_empty_for_the_default(make_run):
     run = make_run()
     first = await run.call("dial_set", key="host.buildDir", value=" /Volumes/Dev ")
