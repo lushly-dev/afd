@@ -5,7 +5,7 @@ AFD treats agents as users. Design the job, expose it as commands and prove it t
 ## Every session
 
 - Start or resume with [`start-session`](.claude/skills/start-session/SKILL.md). Claim named issues through `scripts/issue-claim.mjs`. Use the Node version in `.nvmrc`. [SETUP.md](SETUP.md) covers installation, platforms and build commands.
-- Plan with `pnpm verify --list --files <paths>` before choosing files. Run `pnpm verify` before pushing. Report any gate you did not run.
+- Plan with `pnpm verify --list --files <paths>` before choosing files. Pass `pnpm verify` before pushing. Trillium-dispatched sessions on shared machines follow [prepare-pr](.claude/skills/prepare-pr/SKILL.md#full-mode) step 5 instead. Report unrun gates.
 - Keep top-level instructions here. Never add `CLAUDE.md`. Follow the local instructions in [Alfred](alfred/AGENTS.md) and [Botcore](endpoints/botcore/AGENTS.md) when working there.
 - Skills live in [`.claude/skills/`](.claude/skills). `.agents/skills` links there. Load the relevant skill when you need it. [Saved workflows](.claude/workflows) declare their write scope in their headers.
 
