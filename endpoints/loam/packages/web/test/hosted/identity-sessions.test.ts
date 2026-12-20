@@ -50,7 +50,7 @@ import {
 	resourceOf,
 	signedInShell,
 } from './identity-support';
-import { type Fixture, startAfdFixture } from './relay-fixtures';
+import { type Fixture, type Logged, startAfdFixture } from './relay-fixtures';
 import { codeOf, fixtureEntry, modern, relayAs, toolCall } from './relay-support';
 import { hosted } from './support';
 
@@ -677,6 +677,38 @@ interface Connected {
 	acceptedAfterRevocation?: number;
 }
 
+/** A request the team instance received, as JSON-RPC: what the relay forwarded. */
+interface Forwarded {
+	id?: unknown;
+	method?: unknown;
+	params?: { name?: unknown; arguments?: { command?: unknown } };
+}
+
+/**
+ * The team instance's requests that carry this test's JSON-RPC id, whatever their method: the relay keeps the page's
+ * id, and each call here has its own. The shell's and the host's own discovery reach the same instance at their own
+ * times, so the log's length is not the test's to count.
+ */
+function sentWith(log: readonly Logged[], id: string): Forwarded[] {
+	return log.flatMap((request) => {
+		if (request.method !== 'POST') return [];
+		try {
+			const message = JSON.parse(request.body) as Forwarded;
+			return message?.id === id ? [message] : [];
+		} catch {
+			return [];
+		}
+	});
+}
+
+/** The relay forwards every command decision through `afd-call` (`rebuild.ts`), never under its bare name. */
+function expectNotesGet(forwarded: Forwarded[]): void {
+	expect(forwarded).toHaveLength(1);
+	expect(forwarded[0]?.method).toBe('tools/call');
+	expect(forwarded[0]?.params?.name).toBe('afd-call');
+	expect(forwarded[0]?.params?.arguments?.command).toBe('notes-get');
+}
+
 /**
  * A person signed in to a shell, with a connected agent whose refresh token has rotated twice (so a rotated token's
  * grant works before the revocation), and each of the three requests the revocation must refuse shown to pass first.
@@ -716,12 +748,12 @@ async function connected(email: string): Promise<Connected> {
 		await agent.transport.disconnect();
 	}
 	expect((await sessionsWith(cookie)).status).toBe(200);
-	const from = team.log.length;
-	const relayed = await relayAs(host, undefined, 'team', toolCall('notes-get', {}, modern), {
+	const id = `p3-h4-before-${email}`;
+	const relayed = await relayAs(host, undefined, 'team', toolCall('notes-get', {}, modern, id), {
 		headers: { cookie },
 	});
 	expect(relayed.status, relayed.body).toBe(200);
-	expect(team.log.length).toBe(from + 1);
+	expectNotesGet(sentWith(team.log, id));
 	return {
 		email,
 		shell: page,
@@ -753,21 +785,66 @@ async function refusedAtOnce(person: Connected, mcpCode: string): Promise<void> 
 		await agent.transport.disconnect();
 	}
 	expect((await sessionsWith(person.cookie)).status, person.email).toBe(401);
-	const from = team.log.length;
+	const id = `p3-h4-after-${person.email}`;
 	// The cookie the session had, not the browser's jar, which the revocation may already have cleared.
 	const relayed = codeOf(
-		await relayAs(host, undefined, 'team', toolCall('notes-get', {}, modern), {
+		await relayAs(host, undefined, 'team', toolCall('notes-get', {}, modern, id), {
 			headers: { cookie: person.cookie },
 		})
 	);
 	expect(relayed.status, person.email).toBe(401);
 	expect(relayed.marked, person.email).toBe('1');
-	expect(team.log.length, person.email).toBe(from);
+	// Never forwarded, under any method or command.
+	expect(sentWith(team.log, id), person.email).toHaveLength(0);
 	const refreshed = await refreshWith(person.refresh);
 	expect(refreshed.status, person.email).toBe(400);
 	expect(refreshed.error, person.email).toBe('invalid_grant');
 	expect(refreshed.access, person.email).toBeUndefined();
 }
+
+describe("P3-H4: the relayed-call count matches the test's own call", () => {
+	const at = 0;
+	const post = (body: unknown): Logged => ({
+		method: 'POST',
+		headers: {},
+		body: typeof body === 'string' ? body : JSON.stringify(body),
+		at,
+	});
+	/** A call as the relay forwards it: through `afd-call`. */
+	const call = (id: string | number, command = 'notes-get') =>
+		post(toolCall('afd-call', { command, input: {} }, modern, id));
+	const id = 'p3-h4-before-dee@acme.example';
+	/** What the shell's and the host's discovery, and the other person's call, put in the same log. */
+	const unrelated: Logged[] = [
+		post({ jsonrpc: '2.0', id: 'server-discover-probe-1', method: 'server/discover' }),
+		post(toolCall('afd-help', { format: 'full' }, modern, 0)),
+		call(1),
+		call('p3-h4-before-cam@acme.example'),
+		{ method: 'DELETE', headers: {}, body: '', at },
+		post('not json'),
+	];
+
+	it('counts the intended call once beside an unrelated entry, in either order', () => {
+		for (const other of unrelated) {
+			expectNotesGet(sentWith([other, call(id)], id));
+			expectNotesGet(sentWith([call(id), other], id));
+		}
+	});
+
+	it('still fails when the intended call is missing, doubled or forwarded as anything else', () => {
+		expect(() => expectNotesGet(sentWith(unrelated, id))).toThrow();
+		expect(() => expectNotesGet(sentWith([...unrelated, call(id), call(id)], id))).toThrow();
+		expect(() => expectNotesGet(sentWith([...unrelated, call(id, 'notes-list')], id))).toThrow();
+		expect(() =>
+			expectNotesGet(sentWith([...unrelated, post(toolCall('notes-get', {}, modern, id))], id))
+		).toThrow();
+		// After the revocation, a forward under the call's id fails whatever its method.
+		expect(sentWith(unrelated, id)).toHaveLength(0);
+		expect(sentWith([...unrelated, post({ jsonrpc: '2.0', id, method: 'ping' })], id)).toHaveLength(
+			1
+		);
+	});
+});
 
 describe('P3-H4: revocation on the hosted lane', () => {
 	const revoked: Connected[] = [];
