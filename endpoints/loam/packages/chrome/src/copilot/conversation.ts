@@ -26,6 +26,9 @@ export interface CopilotPanelHostV1 {
 	expectRun(session: string, runId: string): void;
 }
 
+/** Errors a send threw after `#fail` said why: the client's `onError` hears them too, and says nothing more. */
+const reported = new WeakSet<Error>();
+
 /** The notice when no model is configured (4.1): what is missing and where to set it. */
 export const NO_MODEL_NOTICE =
 	'No model is set up for the copilot. Add a provider under [copilot] in loam.deployment.toml, then run deployment write.';
@@ -37,6 +40,14 @@ export const DESKTOP_NO_MODEL_NOTICE =
 /** Desktop notice when a configured provider's API key is missing (amendment, 8.3). */
 export const DESKTOP_KEY_MISSING_NOTICE =
 	'Open Loam → Copilot Models… to set the API key for this provider.';
+
+/**
+ * The notice when a turn fails, for instance when the model's provider refuses the call: the run's code, and what to
+ * do, so a failed turn never ends in silence (phase 8's Trial B: a newcomer saw empty replies and gave up on it).
+ */
+export function turnFailedNotice(code: string): string {
+	return `The copilot could not finish that (${code}). Send it again, and if it keeps failing, ask your workspace's owner to check the copilot's model provider.`;
+}
 
 /** What the conversation tells its view. */
 export interface ConversationViewV1 {
@@ -257,7 +268,9 @@ export class CopilotConversation {
 				if (!current()) throw new Error('The conversation was reset');
 				if (!sent.success || !sent.data) {
 					this.#fail(sent.error);
-					throw new Error(sent.error?.message ?? 'The copilot did not answer');
+					const told = new Error(sent.error?.message ?? 'The copilot did not answer');
+					reported.add(told);
+					throw told;
 				}
 				turn(sent.data.turn.seq);
 			},
@@ -276,8 +289,16 @@ export class CopilotConversation {
 			onFinish: () => {
 				if (current()) this.view.status('ready');
 			},
-			onError: () => {
-				if (current()) this.view.status('ready');
+			onError: (error: unknown) => {
+				// A refusal `#fail` already said, with its suggestion, is not said again as a failed run.
+				if (!current() || reported.has(error as Error)) return;
+				this.view.status('ready');
+				const message = error instanceof Error ? error.message : String(error ?? '');
+				// A code is a whole word with an underscore, as the kernel's are: a message ending "invalid JSON" names none.
+				const code = /\b([A-Z][A-Z0-9]*_[A-Z0-9_]{1,62})\s*$/.exec(message)?.[1] ?? 'RUN_ERROR';
+				// The desktop's missing key already says where to set it.
+				if (desktop && code === 'COPILOT_KEY_MISSING') return;
+				this.view.notice(turnFailedNotice(code));
 			},
 		} as never);
 	}

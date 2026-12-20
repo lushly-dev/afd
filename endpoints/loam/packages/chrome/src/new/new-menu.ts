@@ -360,8 +360,8 @@ export class LoamNewMenu extends FASTElement {
 		});
 		app.dataset.new = 'app';
 		if (offer.items.length === 0) {
-			// Of the document types: App still follows.
-			children.push(item('Nothing to create here'));
+			// No document type offers anything here, but App always follows, so the menu never says there is nothing
+			// to create (phase 8's Trial B): only where a project-only type can be made.
 			if (offer.elsewhere) children.push(item(offer.elsewhere));
 		} else if (groups.size === 1) {
 			children.push(...[...groups.values()].flatMap((group) => group.items));

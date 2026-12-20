@@ -297,12 +297,22 @@ fn anthropic_text(block: &Map<String, Value>) -> Checked {
     optional(block.get("cache_control"), cache_control)
 }
 
-/// A message's content block: text, a tool's use, or its result. No image, document, file, thinking, server
-/// tool or MCP block.
-fn anthropic_block(value: &Value) -> Checked {
+/// A message's content block: text, a tool's use, or its result, and in an assistant's message the thinking the
+/// model returned, passed back as it came: a model that thinks before a tool call refuses the next turn without it.
+/// No image, document, file, server tool or MCP block.
+fn anthropic_block(value: &Value, assistant: bool) -> Checked {
     let block = object(value)?;
     match block.get("type").and_then(Value::as_str) {
         Some("text") => anthropic_text(block),
+        Some("thinking") if assistant => {
+            only(block, &["type", "thinking", "signature"])?;
+            string(block.get("thinking"))?;
+            string(block.get("signature"))
+        }
+        Some("redacted_thinking") if assistant => {
+            only(block, &["type", "data"])?;
+            string(block.get("data"))
+        }
         Some("tool_use") => {
             only(block, &["type", "id", "name", "input", "cache_control"])?;
             string(block.get("id"))?;
@@ -340,12 +350,12 @@ fn anthropic_block(value: &Value) -> Checked {
     }
 }
 
-fn anthropic_content(value: &Value) -> Checked {
+fn anthropic_content(value: &Value, assistant: bool) -> Checked {
     match value {
         Value::String(_) => Ok(()),
-        Value::Array(blocks) if blocks.len() <= 10_000 => {
-            blocks.iter().try_for_each(anthropic_block)
-        }
+        Value::Array(blocks) if blocks.len() <= 10_000 => blocks
+            .iter()
+            .try_for_each(|block| anthropic_block(block, assistant)),
         _ => refuse(),
     }
 }
@@ -405,13 +415,14 @@ fn anthropic_body(body: &Map<String, Value>) -> Checked {
     for message in array(body.get("messages").ok_or(BODY_REFUSED)?, 100_000)? {
         let message = object(message)?;
         only(message, &["role", "content"])?;
-        if !matches!(
-            message.get("role").and_then(Value::as_str),
-            Some("user" | "assistant")
-        ) {
+        let role = message.get("role").and_then(Value::as_str);
+        if !matches!(role, Some("user" | "assistant")) {
             return refuse();
         }
-        anthropic_content(message.get("content").ok_or(BODY_REFUSED)?)?;
+        anthropic_content(
+            message.get("content").ok_or(BODY_REFUSED)?,
+            role == Some("assistant"),
+        )?;
     }
     optional(body.get("system"), |system| match system {
         Value::String(_) => Ok(()),
@@ -589,7 +600,10 @@ fn openai_body(body: &Map<String, Value>) -> Checked {
 }
 
 /// The body to send: `body` checked against `kind`'s allow-list, with `model` set to the configured one, or
-/// `MODEL_BODY_REFUSED`. Nothing of a refused body is kept.
+/// `MODEL_BODY_REFUSED`. Nothing of a refused body is kept. For `openai` alone the checked `max_tokens` travels as
+/// `max_completion_tokens`: OpenAI's own endpoint refuses `max_tokens` for its current models
+/// (`unsupported_parameter`) and takes `max_completion_tokens` for every model, while an `openai-compatible` server
+/// may know only `max_tokens`.
 pub fn checked_body(kind: Kind, model: &str, body: Value) -> Result<Vec<u8>, &'static str> {
     let Value::Object(mut map) = body else {
         return Err(BODY_REFUSED);
@@ -600,6 +614,11 @@ pub fn checked_body(kind: Kind, model: &str, body: Value) -> Result<Vec<u8>, &'s
             anthropic_body(&map)?;
         }
         Kind::Openai | Kind::OpenaiCompatible => openai_body(&map)?,
+    }
+    if kind == Kind::Openai
+        && let Some(tokens) = map.remove("max_tokens")
+    {
+        map.insert("max_completion_tokens".into(), tokens);
     }
     map.insert("model".into(), Value::String(model.to_owned()));
     // Streamed, and for the Chat Completions kinds with its usage: the turn's token limits are counted from the

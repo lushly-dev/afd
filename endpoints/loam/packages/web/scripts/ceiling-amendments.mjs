@@ -1225,4 +1225,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4985',
 		approvedOn: '2026-12-12',
 	},
+	{
+		row: 'builderMinified',
+		from: 21_130,
+		to: 22_400,
+		measured: 22_170,
+		reason:
+			"Phase 8 step 6 (#4993, Trial B): the builder stage's Publish form, a changelog field that runs `app-publish` of the checked revision the stage shows",
+		amendment:
+			'endpoints/loam/docs/phases/8-guides/spec.md#72-amended-2026-12-20-step-6s-builderminified-ceiling',
+		approvedBy: 'owner',
+		approval: 'D250',
+		approvedOn: '2026-12-20',
+	},
 ]);

@@ -33,10 +33,11 @@ looks is in `loam-design`'s worker-views reference.
    path (`null` deletes it) and answers the new `revision`. On
    `APP_REVISION_CONFLICT`, read again and write on the current revision.
    On `APP_INPUT_TOO_LARGE`, split writes. Every write ends the preview.
-3. **Check.** `app-check` links the modules and checks the draft. Read every
-   refusal and warning: each has a code, a message, the file or manifest key,
-   and a suggestion. Fix them all and check again until `ok` is true; the
-   draft is then `checked` at that revision.
+3. **Check.** After every write, in the same turn, run `app-check`: never end
+   a turn on a write you have not checked. It links the modules and checks
+   the draft. Read every refusal and warning: each has a code, a message, the
+   file or manifest key, and a suggestion. Fix them all and check again until
+   `ok` is true; the draft is then `checked` at that revision.
 4. **Preview.** `app-preview { revision }` with the revision that passed
    (`APP_CHECK_FAILED` before a pass). It runs the draft in this session
    only, with a store of its own and none of the person's data; what an

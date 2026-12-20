@@ -323,13 +323,14 @@ describe(`P8-G4 & P8-G3: guide walkthroughs in ${ENGINE}`, () => {
 		await expect.poll(() => sandboxFrameText(page, sandboxOrigin), POLL).toContain('Oats');
 		expect(await sandboxFrameText(page, sandboxOrigin)).toContain('Shelf');
 
-		// 5. Publish to self (`app-publish`) and verify the live published app runs with its own store.
-		const published = (await kernelCall(page, 'app-publish', {
-			artifact: artifactId,
-			revision: 3,
-			changelog: 'Initial shelf tracker',
-		})) as Result;
-		expect(published.success, JSON.stringify(published)).toBe(true);
+		// 5. Publish to self from the stage's Publish (`app-publish`), and verify the live published app runs with its
+		// own store.
+		await builder(page).getByRole('button', { name: 'Publish', exact: true }).click();
+		await builder(page).getByLabel('Changelog').fill('Initial shelf tracker');
+		await builder(page).getByRole('button', { name: 'Publish version' }).click();
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Published version 1 to you');
 
 		const liveAdd = (await kernelCall(page, addCmd, { name: 'Tea' })) as Result;
 		expect(liveAdd.success, JSON.stringify(liveAdd)).toBe(true);
@@ -382,6 +383,11 @@ describe(`P8-G4 & P8-G3: guide walkthroughs in ${ENGINE}`, () => {
 		} finally {
 			await rm(tmpRoot, { recursive: true, force: true });
 		}
+
+		// 7. The published app is in the rail without a reload, and opens on its view with its own store's item, not
+		// the console (phase 8's Trial B found both missing).
+		await openApp(page, instance);
+		await expect.poll(() => sandboxFrameText(page, sandboxOrigin), POLL).toContain('Tea');
 
 		expect(errors).toEqual([]);
 		expect(violations).toEqual([]);

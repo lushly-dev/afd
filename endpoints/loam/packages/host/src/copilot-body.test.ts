@@ -85,6 +85,20 @@ describe('P5-C5: the model body allow-list (4.2, 10.2.3 step 3)', () => {
 		}
 	});
 
+	it("P5-C5: sends OpenAI's own endpoint max_completion_tokens, which its current models require, and a compatible server max_tokens", () => {
+		const openai = checkedModelBody('openai', 'gpt-6.3-astra', OPENAI);
+		expect(openai?.max_completion_tokens).toBe(OPENAI.max_tokens);
+		expect(Object.hasOwn(openai ?? {}, 'max_tokens')).toBe(false);
+		const compatible = checkedModelBody('openai-compatible', 'local', OPENAI);
+		expect(compatible?.max_tokens).toBe(OPENAI.max_tokens);
+		expect(Object.hasOwn(compatible ?? {}, 'max_completion_tokens')).toBe(false);
+		// Still capped first, then renamed.
+		expect(
+			checkedModelBody('openai', 'm', { ...OPENAI, max_tokens: OUTPUT_TOKENS_MAX })
+				?.max_completion_tokens
+		).toBe(HOSTED_OUTPUT_TOKENS);
+	});
+
 	it('P5-C5: validates max_tokens first (1..131072, a whole number, present), then caps it at 16384', () => {
 		for (const max_tokens of [undefined, 0, -1, 1.5, '10', OUTPUT_TOKENS_MAX + 1, Number.NaN])
 			expect(
@@ -95,7 +109,41 @@ describe('P5-C5: the model body allow-list (4.2, 10.2.3 step 3)', () => {
 			checkedModelBody('anthropic', 'm', { ...ANTHROPIC, max_tokens: OUTPUT_TOKENS_MAX })
 				?.max_tokens
 		).toBe(HOSTED_OUTPUT_TOKENS);
-		expect(checkedModelBody('openai', 'm', { ...OPENAI, max_tokens: 1 })?.max_tokens).toBe(1);
+		expect(
+			checkedModelBody('openai', 'm', { ...OPENAI, max_tokens: 1 })?.max_completion_tokens
+		).toBe(1);
+	});
+
+	it("P5-C5: passes back an assistant's thinking as it came, and refuses it anywhere else", () => {
+		// A model that thinks before its tool calls returns a signed thinking block, empty unless asked to show it;
+		// the next turn refuses a tool round without it (seen in phase 8's Trial B).
+		const thinking = { type: 'thinking', thinking: '', signature: 'c2ln' };
+		const redacted = { type: 'redacted_thinking', data: 'ZW5j' };
+		const assistant = (content: unknown[]) => ({
+			...ANTHROPIC,
+			messages: [
+				{ role: 'user', content: 'hi' },
+				{ role: 'assistant', content },
+			],
+		});
+		const tool = { type: 'tool_use', id: 't1', name: 'project-list', input: {} };
+		const out = checkedModelBody('anthropic', 'm', assistant([thinking, redacted, tool]));
+		expect(out).toBeDefined();
+		expect((out?.messages as Array<{ content: unknown }> | undefined)?.[1]?.content).toEqual([
+			thinking,
+			redacted,
+			tool,
+		]);
+		for (const body of [
+			{ ...ANTHROPIC, messages: [{ role: 'user', content: [thinking] }] },
+			{ ...ANTHROPIC, messages: [{ role: 'user', content: [redacted] }] },
+			assistant([{ ...thinking, cache_control: { type: 'ephemeral' } }]),
+			assistant([{ type: 'thinking', thinking: '' }]),
+			assistant([{ type: 'redacted_thinking', data: 1 }]),
+		])
+			expect(checkedModelBody('anthropic', 'm', body), JSON.stringify(body).slice(0, 120)).toBe(
+				undefined
+			);
 	});
 
 	it('P5-C5: refuses every Anthropic key, block, tool and choice outside the allow-list', () => {

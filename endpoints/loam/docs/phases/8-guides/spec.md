@@ -348,6 +348,10 @@ Transcript summaries and any defects fixed are recorded in the phase 8 exit sess
 
 Phase 8 step 3b (`#4990`, D241, approved in [#4985](https://github.com/lushly-dev/afd/pull/4985)) adds the new `inboundSkillsMinified` row in `endpoints/loam/packages/web/scripts/budget.mjs` for the desktop-only lazy `inbound-skills` chunk (`@lushly-dev/afd-server/direct-skills` including YAML frontmatter parsing, WebCrypto SHA-256 hashing, `skills-index.json` validation, and the embedded `use-loam` shell skill). Measured at **117,945** bytes minified; ceiling set to **119,260** bytes (within ~2% headroom, rounded up to 10 bytes per D161). First paint (`jsMinified` / `jsGzip`), `inboundMinified` (`45,996` of `46,110`), and `copilotBuilderMinified` remain unchanged.
 
+### 7.2 Amended 2026-12-20: step 6's `builderMinified` ceiling
+
+Phase 8 step 6's Trial B ([#4993](https://github.com/lushly-dev/afd/issues/4993), 6.2) found no way to publish from the builder: a newcomer took "Promotion steps" for it, then typed the artifact's id and revision into the palette's `app-publish` form. The builder's stage gains Publish, a form of one changelog field that runs `app-publish` of the checked revision the stage shows. The `builder` chunk measures **22,170** bytes minified with it; `builderMinified` rises from **21,130** to **22,400** bytes, approved by the owner as D250.
+
 ## 8. Out of scope, and the seams reserved
 
 | Item | When | Seam |

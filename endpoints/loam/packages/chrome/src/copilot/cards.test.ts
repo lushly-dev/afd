@@ -270,6 +270,8 @@ describe('the panel’s card words (6.2)', () => {
 			},
 		]);
 		expect(region.hidden).toBe(false);
+		// Failures alone wait on nobody: the region is not named as if they did (phase 8's Trial B).
+		expect(region.attrs['aria-label']).toBe('About this conversation');
 		expect(region.children).toHaveLength(3);
 		expect(region.children.map((c) => c.className)).toEqual([
 			'card unit-failure',

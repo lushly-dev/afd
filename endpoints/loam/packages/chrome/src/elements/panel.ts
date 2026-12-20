@@ -94,9 +94,12 @@ const styles = [
 		::slotted(:not(loam-copilot-panel)) {
 			flex-shrink: 0;
 		}
+		/* The copilot fills the part, at least its minimum, and never grows with its conversation: its thread scrolls,
+		   so the message box stays in view (phase 8's Trial B lost it below a long builder session). */
 		::slotted(loam-copilot-panel) {
 			flex: 1 0 var(--violet-shell-size-panel-min);
 			block-size: auto;
+			min-block-size: 0;
 		}
 		[hidden] {
 			display: none;

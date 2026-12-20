@@ -6,7 +6,7 @@ The builder produces sandboxed worker apps (`kind = "view"`, `runtime = "worker"
 
 ## 1. Open the builder and create a draft
 
-1. In Loam's titlebar, open **New** and choose **App**.
+1. In Loam's titlebar, open **New** and choose **App**. To come back later to an app you are building, open the palette (**Ctrl+K** or **Cmd+K**) and choose **Open builder**: it lists your apps.
 2. Focus lands in the **Title** input. Enter a short title (for example, **Shelf**) and press **Enter** or click **Create**.
 3. The shell runs `app-create`, assigns a stable instance id, scaffolds a starter draft (`loam-app.toml`, `src/handlers.js`, `src/view.js`, `README.md`), and opens the builder stage on Revision 1.
 
@@ -81,21 +81,21 @@ Click **Check** (`app-check`). The shell links `src/handlers.js` and `src/view.j
 
 - If a finding appears — for example, requesting a disallowed grant such as `http` (`APP_GRANT_REFUSED`), or using a disallowed manifest key such as `confirm_prompt` (`APP_MANIFEST_KEY_REFUSED`) — the stage lists each refusal with its code, file/key, and suggestion.
 - Fix the draft with `app-draft-write` (or press **Ask the builder to fix**) and run **Check** again until the summary reads `Revision N passed its check`.
-- **Run with my confirmation** stays disabled (`aria-disabled="true"`) until the current revision passes its check.
+- **Preview** stays disabled (`aria-disabled="true"`) until the current revision passes its check.
 
 ## 4. Preview in the Console and View tabs
 
-Click **Run with my confirmation** (`app-preview`). Only a person's direct click or keypress confirms a preview; scripted clicks and agent calls cannot confirm it on your behalf.
+Click **Preview** (`app-preview`). Only a person's direct click or keypress confirms a preview; scripted clicks and agent calls cannot confirm it on your behalf. Pressed from the Files tab, it moves to View (or Console, when the app has no view); from Console, View or Export it keeps the tab you are on.
 
 - The preview runs in its own isolated store namespace (none of your workspace data is exposed), and its handlers execute in a dedicated worker inside a `sandbox="allow-scripts"` frame on the deployment's `sandbox_origin`.
 - **Console tab:** choose `<instance>-item-add`, type `Oats` into the `name` input field (or toggle **Edit as JSON** to supply `{"name": "Oats"}`), and press **Run**. Confirm the result reports succeeded, then run `<instance>-item-list` and confirm `"Oats"` appears.
 - **View tab:** switch to **View** to confirm your worker view renders on the sandbox origin and reflects the preview state.
 - **Logs:** `app-draft-log-list` returns console output from the worker (such as `Added Oats`) and any renderer refusals.
-- **Files tab:** inspect the draft files read-only. Writing a new revision or leaving the builder automatically ends the running preview.
+- **Files tab:** inspect the draft files read-only. To change one, press **Ask the copilot** beside **Preview** (when the deployment has a copilot): it opens the copilot's panel with focus in its message field, and the copilot works on the app the stage shows. Writing a new revision or leaving the builder automatically ends the running preview.
 
 ## 5. Publish to self
 
-When the preview behaves as expected, publish the checked revision for your own workspace use with `app-publish { artifact, revision, changelog }`:
+When the preview behaves as expected, publish the checked revision for your own workspace use: press **Publish** beside **Preview**, write what changed in **Changelog**, and press **Publish version** (`app-publish { artifact, revision, changelog }`). Publish stays disabled until the revision passes its check. An agent calls `app-publish` itself; the stage's line under the app's title shows the `artifact` id (`art_…`) and revision it takes.
 
 - `app-publish` installs the immutable version for you alone and binds it to your real workspace store (separate from the preview store).
 - Open the published app or call `<instance>-item-add` and `<instance>-item-list` against the workspace (without `{ copy: 'preview' }`) to verify your real data persists.
@@ -103,9 +103,9 @@ When the preview behaves as expected, publish the checked revision for your own 
 
 ## 6. Export and build locally
 
-Open the **Export** tab (or press **Promote** to jump straight to the export and promotion checklist):
+Open the **Export** tab (or press **Promotion steps** to jump straight to the export and promotion checklist):
 
-1. Select either the current draft or a published version in **What to export**.
+1. Select either the current draft or a published version in **What to export**. The newest published version is chosen first, when there is one.
 2. Click **Download .zip** (backed by `app-export`). The browser downloads `<instance>-v1.zip` (or `<instance>-draft-rN.zip`) containing `loam-app.toml`, `src/handlers.js`, `src/view.js`, `vite.config.js`, `package.json`, and `README.md`.
 3. Unpack the `.zip`. While `@lushly-dev/loam-sdk` remains `private: true` (quarantined, D112), the exported `package.json` declares `"@lushly-dev/loam-sdk": "*"` as a peer dependency; link `@lushly-dev/loam-sdk` and local `vite` offline from your built AFD workspace (`LOAM_PACKAGES`, built with `pnpm -F "@lushly-dev/loam-cli..." -F "@lushly-dev/loam-testing..." build`), then run `pnpm build` and validate with the built `loam` CLI:
 

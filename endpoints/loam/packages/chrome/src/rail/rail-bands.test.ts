@@ -102,3 +102,18 @@ describe('RailBands: the live region (7.8)', () => {
 		expect(rail.emphasis).toEqual([]);
 	});
 });
+
+describe('RailBands: what it hears', () => {
+	it('reads the apps again when a version is published, installed or revoked, not on a draft write (phase 8 Trial B)', () => {
+		const rail = new RailBands(shellAt(null) as unknown as LoamShell);
+		const refresh = vi.spyOn(rail, 'refresh').mockResolvedValue(undefined);
+		const heard = (command: string) =>
+			rail.heard({ command, success: true, mutation: true } as never);
+		for (const command of ['app-publish', 'app-install', 'app-uninstall', 'app-revoke-self'])
+			heard(command);
+		expect(refresh).toHaveBeenCalledTimes(4);
+		heard('app-draft-write');
+		heard('app-check');
+		expect(refresh).toHaveBeenCalledTimes(4);
+	});
+});

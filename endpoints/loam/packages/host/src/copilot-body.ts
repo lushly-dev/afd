@@ -90,12 +90,27 @@ function anthropicText(block: Json): void {
 	optional(block, 'cache_control', cacheControl);
 }
 
-/** Text, a tool's use, or its result: no image, document, file, thinking, server-tool or MCP block. */
-function anthropicBlock(value: unknown): void {
+/**
+ * Text, a tool's use, or its result, and in an assistant's message the thinking the model returned, passed back as it
+ * came: a model that thinks before a tool call refuses the next turn without it. No image, document, file,
+ * server-tool or MCP block.
+ */
+function anthropicBlock(value: unknown, assistant: boolean): void {
 	const block = object(value);
 	switch (block.type) {
 		case 'text':
 			anthropicText(block);
+			return;
+		case 'thinking':
+			if (!assistant) refuse();
+			only(block, ['type', 'thinking', 'signature']);
+			string(block.thinking);
+			string(block.signature);
+			return;
+		case 'redacted_thinking':
+			if (!assistant) refuse();
+			only(block, ['type', 'data']);
+			string(block.data);
 			return;
 		case 'tool_use':
 			only(block, ['type', 'id', 'name', 'input', 'cache_control']);
@@ -124,9 +139,9 @@ function anthropicBlock(value: unknown): void {
 	}
 }
 
-function anthropicContent(value: unknown): void {
+function anthropicContent(value: unknown, assistant: boolean): void {
 	if (typeof value === 'string') return;
-	for (const block of array(value, 10_000)) anthropicBlock(block);
+	for (const block of array(value, 10_000)) anthropicBlock(block, assistant);
 }
 
 /** TanStack's adapter sends `cache_control: null` on all but the last of each: removed, as if never sent. */
@@ -174,7 +189,7 @@ function anthropicBody(body: Json): void {
 		const message = object(value);
 		only(message, ['role', 'content']);
 		if (message.role !== 'user' && message.role !== 'assistant') refuse();
-		anthropicContent(required(message, 'content'));
+		anthropicContent(required(message, 'content'), message.role === 'assistant');
 	}
 	optional(body, 'system', (system) => {
 		if (typeof system === 'string') return;
@@ -317,7 +332,10 @@ function openaiBody(body: Json): void {
 /**
  * The body to send for `kind`, as `models.rs`' `checked_body`: checked whole against the kind's allow-list, then
  * `max_tokens` capped at the hosted turn's budget, `model` set to the configured one and `stream` on, with usage for
- * the Chat Completions kinds. `undefined` when it is refused; the caller answers `MODEL_BODY_REFUSED`.
+ * the Chat Completions kinds. For `openai` alone the cap travels as `max_completion_tokens`: OpenAI's own endpoint
+ * refuses `max_tokens` for its current models (`unsupported_parameter`) and takes `max_completion_tokens` for every
+ * model, while an `openai-compatible` server may know only `max_tokens`. `undefined` when it is refused; the caller
+ * answers `MODEL_BODY_REFUSED`.
  */
 export function checkedModelBody(
 	kind: ModelKind,
@@ -332,6 +350,10 @@ export function checkedModelBody(
 			anthropicBody(map);
 		} else openaiBody(map);
 		map.max_tokens = Math.min(map.max_tokens as number, HOSTED_OUTPUT_TOKENS);
+		if (kind === 'openai') {
+			map.max_completion_tokens = map.max_tokens;
+			delete map.max_tokens;
+		}
 		map.model = model;
 		map.stream = true;
 		if (kind !== 'anthropic') map.stream_options = { include_usage: true };

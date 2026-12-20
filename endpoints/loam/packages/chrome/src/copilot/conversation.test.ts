@@ -11,6 +11,7 @@ import {
 	DESKTOP_KEY_MISSING_NOTICE,
 	DESKTOP_NO_MODEL_NOTICE,
 	NO_MODEL_NOTICE,
+	turnFailedNotice,
 } from './conversation.js';
 
 function fakes(providers = 1) {
@@ -109,6 +110,65 @@ describe('the copilot panel’s conversation', () => {
 		await conversation.checkProviders();
 		expect(made.notices).toEqual([NO_MODEL_NOTICE]);
 		expect(NO_MODEL_NOTICE).toContain('loam.deployment.toml');
+	});
+
+	it('says a failed turn and what to do, never an empty reply (phase 8 Trial B)', async () => {
+		const made = fakes();
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		void conversation.submit('Hello');
+		await vi.waitFor(() => expect(made.runs).toHaveLength(1));
+		made.emit({ type: 'RUN_STARTED', runId: made.runs[0], threadId: 'cps_0000000000000001' });
+		made.emit({
+			type: 'RUN_ERROR',
+			runId: made.runs[0],
+			threadId: 'cps_0000000000000001',
+			message: 'The turn failed: MODEL_REFUSED',
+		});
+		await vi.waitFor(() => expect(made.notices).toContain(turnFailedNotice('MODEL_REFUSED')));
+		expect(turnFailedNotice('MODEL_REFUSED')).toContain('Send it again');
+
+		// A message that ends in a capital word with no underscore names no code: the run's own stands in.
+		const other = fakes();
+		const plain = new CopilotConversation(other.kernel, other.host, other.view);
+		void plain.submit('Hello');
+		await vi.waitFor(() => expect(other.runs).toHaveLength(1));
+		other.emit({ type: 'RUN_STARTED', runId: other.runs[0], threadId: 'cps_0000000000000001' });
+		other.emit({
+			type: 'RUN_ERROR',
+			runId: other.runs[0],
+			threadId: 'cps_0000000000000001',
+			message: 'The provider answered invalid JSON',
+		});
+		await vi.waitFor(() => expect(other.notices).toContain(turnFailedNotice('RUN_ERROR')));
+	});
+
+	it("keeps a send's refusal and its suggestion, never replaced by a failed run's notice (phase 8 Trial B)", async () => {
+		const made = fakes();
+		const call = made.kernel.call.bind(made.kernel);
+		made.kernel.call = async <T>(name: string, input?: unknown) =>
+			name === 'copilot-message-send'
+				? ({
+						success: false,
+						error: {
+							code: 'COPILOT_TURN_RUNNING',
+							message: 'A turn is still running in this session',
+							suggestion: 'Wait for it to end, or stop it',
+						},
+					} as never)
+				: call<T>(name, input);
+		const conversation = new CopilotConversation(made.kernel, made.host, made.view);
+		await conversation.submit('Hello');
+		await vi.waitFor(() =>
+			expect(made.notices).toContain(
+				'A turn is still running in this session. Wait for it to end, or stop it'
+			)
+		);
+		// The client hears the thrown send too: give it its turn, and nothing replaces the refusal.
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(made.notices.at(-1)).toBe(
+			'A turn is still running in this session. Wait for it to end, or stop it'
+		);
+		expect(made.notices).not.toContain(turnFailedNotice('RUN_ERROR'));
 	});
 
 	it('uses desktop setup suggestions on desktop for missing provider and missing API key (amendment 8.3)', async () => {

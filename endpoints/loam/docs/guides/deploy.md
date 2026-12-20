@@ -2,8 +2,8 @@
 
 Reader: **Deployer**. Loam ships one shell across three hosts: a static site for local browser workspaces, a hosted
 server (`loam-host` and its OCI image) for teams with identity and MCP, and a desktop application
-(`loam-desktop`). The rules behind each host are in the
-[phase 6 specification](../phases/6-hosts/spec.md).
+(`loam-desktop`). This page gives each host's rules in full; nothing outside these guides is
+needed to follow it.
 
 Nothing in this repository is published or hosted for you (D107, D112). Deployers build and run
 their own site, container, or signed installers from the workspace.
@@ -60,6 +60,53 @@ Configure your static file host with five rules:
    exported apps) run exclusively inside `sandbox/renderer/` under `rendererFramePolicy`, so any
    deployment that hosts worker apps or the in-shell builder must serve `sandbox/` on its second
    origin with this path-scoped header.
+
+### Trying the site on your own machine
+
+To open a written `dist/site` in a browser on `127.0.0.1`, save this as `serve.mjs` and run
+`node serve.mjs dist/site 8080`. It follows rules 1 to 3 (SPA fallback, the response headers
+including the shell's CSP, and caching), which is enough for native apps and the Console. It
+serves one origin only, so it does not meet rule 4: view apps, worker apps and the builder need
+the second-origin sandbox of a real deployment.
+
+```js
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+
+const [dir = 'dist/site', port = '8080'] = process.argv.slice(2);
+const root = resolve(dir);
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json',
+  '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.wasm': 'application/wasm' };
+const index = await readFile(join(root, 'index.html'), 'utf8');
+const csp = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i.exec(index)?.[1];
+
+createServer(async (req, res) => {
+  const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+  let file = normalize(join(root, pathname === '/' ? 'index.html' : pathname));
+  if (file !== root && !file.startsWith(root + sep)) return res.writeHead(403).end();
+  let body = await readFile(file).catch(() => null);
+  if (!body && (req.headers.accept ?? '').includes('text/html')) {
+    file = join(root, 'index.html'); // rule 1: SPA fallback with status 200
+    body = await readFile(file);
+  }
+  if (!body) return res.writeHead(404).end();
+  const name = file.slice(root.length + 1);
+  const headers = {
+    'Content-Type': types[extname(file)] ?? 'application/octet-stream',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cache-Control': name.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+  };
+  if (name === 'index.html' || name === '404.html') {
+    if (csp) headers['Content-Security-Policy'] = `${csp}; frame-ancestors 'none'`;
+    headers['Permissions-Policy'] =
+      'camera=(), microphone=(), geolocation=(), local-network=(), loopback-network=()';
+  }
+  res.writeHead(200, headers).end(body);
+}).listen(Number(port), '127.0.0.1', () => console.log(`http://127.0.0.1:${port}/`));
+```
 
 ## 2. Hosted server (`loam-host`)
 

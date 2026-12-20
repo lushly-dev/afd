@@ -449,6 +449,100 @@ export function mountedTool(tool: MountedToolV1): CopilotToolV1 | undefined {
 	};
 }
 
+/** The keywords OpenAI's Chat Completions refuses at a tool schema's top level (`invalid_function_parameters`). */
+const TOP_LEVEL_REFUSED = ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'] as const;
+
+/** One property's schema where two variants give it differently: their values as one `enum`, else `anyOf`. */
+function mergeProperty(a: unknown, b: unknown): unknown {
+	if (JSON.stringify(a) === JSON.stringify(b)) return a;
+	const values = (schema: unknown): unknown[] | undefined => {
+		if (!isRecord(schema)) return undefined;
+		const keys = Object.keys(schema).filter((key) => key !== 'type' && key !== 'description');
+		if (keys.length !== 1) return undefined;
+		if (keys[0] === 'const') return [schema.const];
+		if (keys[0] === 'enum' && Array.isArray(schema.enum)) return schema.enum;
+		return undefined;
+	};
+	const left = values(a);
+	const right = values(b);
+	if (left && right && isRecord(a) && isRecord(b) && a.type === b.type) {
+		return {
+			...(a.type !== undefined ? { type: a.type } : {}),
+			enum: [...new Set([...left, ...right])],
+		};
+	}
+	const options = (schema: unknown) =>
+		isRecord(schema) && Array.isArray(schema.anyOf) && Object.keys(schema).length === 1
+			? schema.anyOf
+			: [schema];
+	return { anyOf: [...options(a), ...options(b)] };
+}
+
+/**
+ * A tool's input schema as every model provider takes it: a plain `type: 'object'` at the top level. OpenAI refuses
+ * a top-level `oneOf`, `anyOf`, `allOf`, `enum`, `const` or `not` even beside `type: 'object'`, which a union input
+ * such as `popover-open`'s is. The variants become one object: their properties merged (a property they give
+ * differently is the `enum` of their values or an `anyOf`), required only where every `anyOf`/`oneOf` variant
+ * requires it, and closed only when every variant is. The command still validates its own input, so a call the
+ * looser listing allows and the union does not is refused with the command's own suggestion.
+ */
+export function objectTopLevel(schema: Record<string, unknown>): Record<string, unknown> {
+	if (!TOP_LEVEL_REFUSED.some((key) => key in schema)) {
+		return schema.type === 'object' ? schema : { ...schema, type: 'object' };
+	}
+	const { oneOf, anyOf, allOf, enum: _enum, const: _const, not: _not, ...rest } = schema;
+	const list = (value: unknown) =>
+		(Array.isArray(value) ? value : []).filter(isRecord).map(objectTopLevel);
+	const variants = [...list(oneOf), ...list(anyOf)];
+	const parts = list(allOf);
+	// A map: a property named `constructor` or `__proto__` is a name like any other, never the object's prototype's.
+	const properties = new Map<string, unknown>(
+		isRecord(rest.properties) ? Object.entries(rest.properties) : []
+	);
+	const required = new Set(
+		(Array.isArray(rest.required) ? rest.required : []).filter(
+			(name): name is string => typeof name === 'string'
+		)
+	);
+	const add = (from: Record<string, unknown>) => {
+		if (!isRecord(from.properties)) return;
+		for (const [name, value] of Object.entries(from.properties))
+			properties.set(
+				name,
+				properties.has(name) ? mergeProperty(properties.get(name), value) : value
+			);
+	};
+	const requiredOf = (from: Record<string, unknown>) =>
+		new Set(
+			(Array.isArray(from.required) ? from.required : []).filter(
+				(name): name is string => typeof name === 'string'
+			)
+		);
+	for (const part of parts) {
+		add(part);
+		for (const name of requiredOf(part)) required.add(name);
+	}
+	for (const variant of variants) add(variant);
+	if (variants.length > 0) {
+		const [first, ...others] = variants.map(requiredOf);
+		for (const name of first ?? [])
+			if (others.every((names) => names.has(name))) required.add(name);
+	}
+	const out: Record<string, unknown> = {
+		...rest,
+		type: 'object',
+		properties: Object.fromEntries(properties),
+	};
+	if (required.size > 0) out.required = [...required];
+	else delete out.required;
+	if (variants.length > 0) {
+		if (variants.every((variant) => variant.additionalProperties === false))
+			out.additionalProperties = false;
+		else delete out.additionalProperties;
+	}
+	return out;
+}
+
 /**
  * 4.5's list: `commands` less those `excluded`, each mounted one (`mountOf` gives its entry, `null` for one the kernel
  * cannot read, undefined for any other command) as {@link mountedTool} gives it, at most `max`.
@@ -473,7 +567,7 @@ export function listTools(
 		const listed = mount
 			? mountedTool({ name: command.name, ...mount, description: command.description, inputSchema })
 			: { name: command.name, description: command.description, inputSchema };
-		if (listed) tools.push(listed);
+		if (listed) tools.push({ ...listed, inputSchema: objectTopLevel(listed.inputSchema) });
 		if (tools.length >= max) break;
 	}
 	return tools;

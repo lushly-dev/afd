@@ -70,8 +70,8 @@ input_schema = { type = "object", properties = { name = { type = "string", minLe
   path = "dist/view.js"
   ```
 
-  With no resource the app is headless: its commands run from the console and
-  the copilot.
+  An installed version opens on its view. With no resource the app is
+  headless: its commands run from the console and the copilot.
 - **Only these keys** (`APP_MANIFEST_KEY_REFUSED` for any other, a table's
   line named): the root's `manifest_version`, `protocol`, `afd_contract`,
   `plugin`, `view`, `grants`, `commands` and `ui`; `plugin`'s `id`, `title`,

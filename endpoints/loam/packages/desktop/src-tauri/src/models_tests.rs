@@ -66,6 +66,17 @@ fn p5_a3_the_adapters_bodies_pass_with_the_configured_model_set() {
     );
 }
 
+#[test]
+fn p5_a3_openai_gets_max_completion_tokens_and_a_compatible_server_max_tokens() {
+    // OpenAI's own endpoint refuses `max_tokens` for its current models; a compatible server may know only it.
+    let own = sent(Kind::Openai, openai()).unwrap();
+    assert_eq!(own["max_completion_tokens"], 100);
+    assert!(own.get("max_tokens").is_none());
+    let compatible = sent(Kind::OpenaiCompatible, openai()).unwrap();
+    assert_eq!(compatible["max_tokens"], 100);
+    assert!(compatible.get("max_completion_tokens").is_none());
+}
+
 fn with(mut body: Value, pointer: &str, value: Value) -> Value {
     let (parent, key) = pointer.rsplit_once('/').unwrap();
     let target = if parent.is_empty() {
@@ -164,6 +175,48 @@ fn p5_a3_anthropic_refuses_provider_tools_mcp_servers_urls_unlisted_keys_and_oth
     untyped["tools"][0].as_object_mut().unwrap().remove("type");
     assert!(sent(Kind::Anthropic, untyped).is_ok());
     assert!(sent(Kind::Anthropic, json!([anthropic()])).is_err());
+}
+
+#[test]
+fn p5_a3_anthropic_passes_back_an_assistants_thinking_and_nowhere_else() {
+    // A model that thinks before its tool calls returns a signed thinking block, empty unless asked to show it;
+    // the next turn refuses a tool round without it (seen in phase 8's Trial B).
+    let thinking = json!({ "type": "thinking", "thinking": "", "signature": "c2ln" });
+    let redacted = json!({ "type": "redacted_thinking", "data": "ZW5j" });
+    let mut body = anthropic();
+    let blocks = body["messages"][3]["content"].as_array_mut().unwrap();
+    blocks.insert(0, redacted.clone());
+    blocks.insert(0, thinking.clone());
+    assert_eq!(
+        sent(Kind::Anthropic, body.clone()).unwrap()["messages"],
+        body["messages"]
+    );
+    let refused = [
+        with(anthropic(), "/messages/4/content/x", thinking.clone()),
+        with(anthropic(), "/messages/4/content/x", redacted),
+        with(
+            anthropic(),
+            "/messages/3/content/x",
+            json!({ "type": "thinking", "thinking": "", "signature": "c2ln", "cache_control": { "type": "ephemeral" } }),
+        ),
+        with(
+            anthropic(),
+            "/messages/3/content/x",
+            json!({ "type": "thinking", "thinking": "" }),
+        ),
+        with(
+            anthropic(),
+            "/messages/3/content/x",
+            json!({ "type": "redacted_thinking", "data": 1 }),
+        ),
+    ];
+    for body in refused {
+        assert_eq!(
+            sent(Kind::Anthropic, body.clone()).err(),
+            Some(BODY_REFUSED),
+            "{body}"
+        );
+    }
 }
 
 #[test]

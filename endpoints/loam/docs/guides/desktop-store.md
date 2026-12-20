@@ -3,8 +3,7 @@
 Reader: **Operator**. Loam on the desktop keeps your workspace in one file, `loam.sqlite`, which the app itself
 owns. This guide says where it is, how to back it up and restore it, how a script or an agent
 can read it, and what happens the first time a profile that kept its data in the webview moves
-into it. The rules behind it are in the phase 6 specification's
-[10.5](../phases/6-hosts/spec.md#105-the-store-and-d52s-measurement).
+into it.
 
 ## Where it is
 

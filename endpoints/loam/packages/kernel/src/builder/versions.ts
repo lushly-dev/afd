@@ -230,8 +230,14 @@ export function structuralSchema(schema: unknown): unknown {
  */
 export function installedManifest(manifest: unknown, instance: string): ManifestV5 {
 	const read = manifest as ManifestV5;
+	// An artifact may not declare `ui.surfaces` (3.7's allow-list), so its view, the one resource it may have, is its
+	// main surface: an installed app opens on the view its preview showed, not the console (phase 8's Trial B).
+	const view = read.ui?.resources?.[0]?.uri;
 	return {
 		...read,
+		...(view !== undefined && read.ui?.surfaces === undefined
+			? { ui: { ...read.ui, surfaces: { main: { resource: view } } } }
+			: {}),
 		commands: (read.commands ?? []).map((command) => ({
 			...command,
 			description: `A command of ${instance}, an app built in this workspace`,

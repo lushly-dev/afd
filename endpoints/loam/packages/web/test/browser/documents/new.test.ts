@@ -403,7 +403,7 @@ describe('P2-D8: New', () => {
 });
 
 describe('P2-D8: New with only a project-only type', () => {
-	it('P2-D8: says Nothing to create here at workspace level, naming the project-only type, and offers it in a project', async () => {
+	it('P2-D8: names the project-only type at workspace level, beside App, and offers it in a project', async () => {
 		const site = await serveDeployment({
 			config: deploymentFile(deploymentEntry('memos', memosAlone)),
 		});
@@ -413,12 +413,14 @@ describe('P2-D8: New with only a project-only type', () => {
 		await newButton(page).click();
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(['Nothing to create here', 'Choose a project to create a Memo']);
+			.toEqual(['Choose a project to create a Memo']);
 		expect(
 			await menuItems(page).evaluateAll((items) =>
 				items.map((item) => item.hasAttribute('disabled'))
 			)
-		).toEqual([true, true]);
+		).toEqual([true]);
+		// App always follows, so the menu never says there is nothing to create (phase 8's Trial B).
+		expect(await page.locator('loam-new-menu violet-menu-item[data-new="app"]').count()).toBe(1);
 		await page.keyboard.press('Escape');
 		await kernelCall(page, 'project-create', { name: 'Atlas' });
 		await kernelCall(page, 'scope-set', { project: 'atlas' });
