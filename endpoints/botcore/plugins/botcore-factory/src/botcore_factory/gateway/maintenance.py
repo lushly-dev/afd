@@ -72,11 +72,14 @@ def ack_path(data_dir: Path) -> Path:
 def _write_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     partial = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.partial")
-    with partial.open("w", encoding="utf-8") as file:
-        file.write(json.dumps(payload, sort_keys=True))
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(partial, path)
+    try:
+        with partial.open("w", encoding="utf-8") as file:
+            file.write(json.dumps(payload, sort_keys=True))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def read_hold(data_dir: Path) -> dict[str, Any] | None:
@@ -119,11 +122,11 @@ def place_hold(
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     hold = {"id": hold_id, "revision": revision, "createdAt": time.time() if now is None else now}
     partial = path.with_name(f".{HOLD}.{os.getpid()}.partial")
-    with partial.open("w", encoding="utf-8") as file:
-        file.write(json.dumps(hold, sort_keys=True))
-        file.flush()
-        os.fsync(file.fileno())
     try:
+        with partial.open("w", encoding="utf-8") as file:
+            file.write(json.dumps(hold, sort_keys=True))
+            file.flush()
+            os.fsync(file.fileno())
         # A link is made whole or not at all, and never over a hold already there.
         os.link(partial, path)
     except FileExistsError:

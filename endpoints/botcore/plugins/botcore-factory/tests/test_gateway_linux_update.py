@@ -40,9 +40,10 @@ PY = sys.executable
 TIMEOUTS = {"DRAIN_SECONDS=330\n": 3, "VERIFY_SECONDS=60\n": 3}
 
 # The synthetic service: the real maintenance module, acknowledging every 0.1 s, and a writer's
-# requests admitted through it. A request holds its write open for its `seconds`.
+# requests admitted through it. A request holds its write open for its `seconds`. As the gateway
+# does, it finishes the acknowledgment it is writing before a SIGTERM ends it.
 SERVICE = r"""
-import json, os, sys, threading, time
+import json, os, signal, sys, threading, time
 from pathlib import Path
 from botcore_factory.gateway.maintenance import Held, Maintenance
 
@@ -50,6 +51,21 @@ data, requests, deliveries = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv
 acks, honors, revision = sys.argv[4] == "1", sys.argv[5] == "1", sys.argv[6]
 acks_lifted = sys.argv[7] == "1"  # Whether it still acknowledges once the hold is lifted.
 held = Maintenance(data)
+began = time.time()
+stopping = []
+signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+
+# While `park-ack` exists, an acknowledgment waits between its partial file and its replace.
+park, replace = requests / "park-ack", os.replace
+
+def parking_replace(partial, path):
+    if Path(path).name == "ack.json" and park.exists():
+        (requests / "ack-parked").touch()
+        while park.exists() and time.time() - began < 300:
+            time.sleep(0.01)
+    replace(partial, path)
+
+os.replace = parking_replace
 
 def result(request, **fields):
     partial = request.with_suffix(".res.partial")
@@ -86,8 +102,7 @@ def work(request, ask):
 
 seen = set()
 # A killed test run never tears its world down: the service ends itself after five minutes.
-began = time.time()
-while time.time() - began < 300:
+while not stopping and time.time() - began < 300:
     if acks and (acks_lifted or held.hold() is not None):
         held.acknowledge()
     for request in sorted(requests.glob("*.req")):
@@ -572,6 +587,25 @@ class UpdateWorld:
         if pid:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+    def stop_during_ack(self, timeout: float = 30.0) -> list[str]:
+        """Stop the service by SIGTERM while an acknowledgment is written but not yet in place,
+        and wait until it has exited by itself: what is in ``maintenance`` then is what its
+        writer left. Returns the names that were there during the write."""
+        pid = self.world()["service"]["pid"]
+        requests = self.tmp / "requests"
+        deadline = time.time() + timeout
+        (requests / "park-ack").touch()
+        while not (requests / "ack-parked").exists():
+            assert time.time() < deadline, "the synthetic service wrote no acknowledgment"
+            time.sleep(0.01)
+        during = sorted(p.name for p in (self.root.data / "maintenance").iterdir())
+        os.kill(pid, signal.SIGTERM)
+        (requests / "park-ack").unlink()
+        while self.tool("systemctl", "show", "-p", "MainPID", "--value") != "0":
+            assert time.time() < deadline, "the synthetic service did not stop"
+        self.set("service", {"pid": 0, "revision": None, "answers": False})
+        return during
 
     def events(self, kind: str) -> list[dict]:
         return [e for e in self.world()["trace"] if e["event"] == kind]
