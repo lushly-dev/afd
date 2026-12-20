@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "ee6607fd3432b99bd0a78c22289319978b16d46b14b2efd9f954017f5becde9f",
+  "current_import_sha256": "6d652bfd23c28d4c3e6e32a8a2a8f05e642d52addaa441f1411ae6dec1c06609",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433)"
+  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Wait for a zero-duration retry's answer, not its admission, in the Linux update harness (#5451)"
 }
