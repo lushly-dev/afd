@@ -41,6 +41,7 @@ import {
 	commandRunsIn,
 	narrowedVitest,
 	narrowJsSteps,
+	pytestProofStep,
 	pythonSetupSteps,
 	suitesOf,
 	touchesPythonEnv,
@@ -895,9 +896,10 @@ async function runGroup(
 					shell: `${step.shell}${/\s--(?:\s|$)/.test(step.shell) ? '' : ' --'} ${filters.join(' ')}`,
 				};
 			// pytest -q names only failures: -rA lists each case that passed as well.
-			else if (!group.command && step.kind === 'test' && /\bpytest\b/.test(step.shell ?? ''))
-				run = { ...step, shell: `${step.shell} -rA` };
-			else if (vitest) run = verboseVitest(step);
+			else if (!group.command && step.kind === 'test' && /\bpytest\b/.test(step.shell ?? '')) {
+				run = pytestProofStep(step, jobs, worktree);
+				if (!run) continue;
+			} else if (vitest) run = verboseVitest(step);
 			if (run.shell) run.label = run.shell;
 			steps.push(run.label);
 			const file = log(`step-${n}`);

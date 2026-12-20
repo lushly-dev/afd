@@ -314,6 +314,53 @@ describe('the check a test file belongs to', () => {
 		assert.equal(stepKind('ctest --preset dev'), 'test');
 	});
 
+	it('bounds added pytest proofs to collected files relative to the step (#5452)', () => {
+		const cwd = 'endpoints/botcore/plugins/botcore-factory';
+		const shell = 'uv run --frozen pytest -q';
+		const step = { kind: 'test', cwd, shell, label: shell };
+		const file = 'tests/test_gateway_maintenance.py';
+		const added = (path) => ({ source: 'added', tests: [`${cwd}/${path}`] });
+		const jobs = [added(file)];
+		const run = findingsChecks.pytestProofStep(step, jobs);
+		assert.equal(run.cwd, cwd);
+		assert.equal(run.file, 'uv');
+		assert.deepEqual(run.args, ['run', '--frozen', 'pytest', '-q', '-rA', file]);
+		assert.deepEqual(
+			findingsChecks.pytestProofStep(step, [added('-test.py'), added('@test.py')]).args.slice(-2),
+			['./-test.py', './@test.py']
+		);
+		const nested = 'tests/deep/test_a b.py';
+		const scoped = 'uv run --locked pytest tests/ --ignore=tests/live --ignore tests/slow -q';
+		const multiple = findingsChecks.pytestProofStep({ ...step, shell: scoped }, [
+			...jobs,
+			added(nested),
+			added('tests/live/test_a.py'),
+			added('tests/slow/test_b.py'),
+			added('other/test_c.py'),
+		]);
+		assert.deepEqual(multiple.args, [
+			'run',
+			'--locked',
+			'pytest',
+			'--ignore=tests/live',
+			'--ignore',
+			'tests/slow',
+			'-q',
+			'-rA',
+			file,
+			nested,
+		]);
+		assert.equal(
+			findingsChecks.pytestProofStep({ ...step, shell: scoped }, [added('tests/live/test_a.py')]),
+			null
+		);
+		assert.equal(
+			findingsChecks.pytestProofStep(step, [{ source: 'review', tests: [file] }]).shell,
+			`${shell} -rA`
+		);
+		assert.equal(step.shell, shell);
+	});
+
 	it('reads which files a pytest command collects', () => {
 		const run = 'uv run --frozen pytest tests/ --ignore=tests/integration -q';
 		assert.ok(pytestRuns(run, 'tests/test_a.py'));
@@ -4127,6 +4174,43 @@ describe('clockWatch', () => {
 });
 
 describe('proveAddedFiles & report-test-changes --prove-added', () => {
+	it('limits a bare pytest replay to added files within configured testpaths (#5452)', async () => {
+		const fx = fixture();
+		const files = ['py/tests/deep/test_a.py', 'py/examples/test_b.py'];
+		const base = {
+			'pnpm-workspace.yaml': 'packages: []\n',
+			'.github/workflows/python.yml': 'on:\n  pull_request:\n    paths:\n      - "py/**"\n',
+			'scripts/affected/suites.generated.mjs': `export const SUITES = [{
+				workflow: 'python.yml', tools: [], steps: [{ cwd: 'py', run: 'node runner.mjs pytest -q' }]
+			}];`,
+			'py/pyproject.toml': '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+			'py/runner.mjs': `import assert from 'node:assert/strict';
+				assert.deepEqual(process.argv.slice(2), ['pytest', '-q', '-rA', 'tests/deep/test_a.py']);
+				console.log('PASSED tests/deep/test_a.py::test_x[1]');`,
+		};
+		for (const [path, text] of Object.entries(base)) {
+			mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+			writeFileSync(join(fx.root, path), text);
+		}
+		fx.git(['add', '.']);
+		fx.git(['commit', '-qm', 'base pytest suite']);
+		for (const path of files) {
+			mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+			writeFileSync(join(fx.root, path), 'def test_x(): assert True\n');
+		}
+		const proofRoot = `${fx.root}-pytest-proofs`;
+		temporary.push(proofRoot);
+		const { byFile } = await proveAddedFiles({
+			root: fx.root,
+			mergeBase: 'HEAD',
+			files,
+			proofRoot,
+			botcore: fakeBotcore(fx.root, []),
+		});
+		assert.equal(byFile.get(files[0]).result, 'passed-without-the-change');
+		assert.equal(byFile.get(files[1]).result, 'failed-otherwise');
+	});
+
 	it('proves real added cases and catches a planted tautology in the same file against base', async () => {
 		const fx = fixture();
 		const write = (files) => {
