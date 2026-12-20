@@ -277,7 +277,12 @@ function evaluateArrayAssertions(
 	}
 	const shared = Math.min(items.length, expected.length);
 	for (let index = 0; index < shared; index++) {
-		for (const result of evaluateValue(`${path}[${index}]`, items[index], expected[index])) {
+		const itemPath = `${path}[${index}]`;
+		if (!Object.hasOwn(items, index)) {
+			results.push(evaluateAssertion(itemPath, undefined, true, 'exists'));
+			continue;
+		}
+		for (const result of evaluateValue(itemPath, items[index], expected[index])) {
 			results.push(result);
 		}
 	}
@@ -548,6 +553,9 @@ function describeAssertion(
 	passed: boolean
 ): string {
 	const status = passed ? '✓' : '✗';
+	if (matcher === 'length') {
+		return `${status} ${path}.length equals ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
+	}
 	const actualStr = formatValue(actual);
 	const expectedStr = formatValue(expected);
 
@@ -562,8 +570,6 @@ function describeAssertion(
 			return `${status} ${path} ${expected ? 'exists' : 'does not exist'} (got ${actualStr})`;
 		case 'notExists':
 			return `${status} ${path} ${expected ? 'does not exist' : 'exists'} (got ${actualStr})`;
-		case 'length':
-			return `${status} ${path}.length equals ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
 		case 'minLength':
 			return `${status} ${path}.length >= ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
 		case 'maxLength':

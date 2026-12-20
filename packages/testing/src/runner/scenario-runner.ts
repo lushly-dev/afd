@@ -254,6 +254,10 @@ function formatAssertionFailures(failures: AssertionResult[]): string {
 }
 
 function formatAssertionFailure(failure: AssertionResult): string {
+	// Formatting the array again would read inherited items in sparse results.
+	if (failure.matcher === 'length' && Array.isArray(failure.actual) && failure.description) {
+		return failure.description;
+	}
 	// An unreadable recovery can look like the expected one, so say why it fails.
 	if (failure.matcher === 'readable' && failure.description) {
 		return `${failure.description}; got ${formatValue(failure.actual)}`;
