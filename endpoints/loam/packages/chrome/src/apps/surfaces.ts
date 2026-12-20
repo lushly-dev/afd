@@ -28,6 +28,7 @@ import type { LoamNotice } from '../elements/notice.js';
 import { type LoamPartHeader, PART_ACTION_EVENT } from '../elements/part-header.js';
 import type { LoamShell, ShellApps } from '../elements/shell.js';
 import { STATUS_ACTION_EVENT } from '../elements/status-action.js';
+import type { LoamTitlebar } from '../elements/titlebar.js';
 import type { AppListV2 } from '../rail/rail-bands.js';
 import type { MainStateV1 } from '../url-sync.js';
 import type { LoamViewFrame } from '../view/view-frame.js';
@@ -628,17 +629,9 @@ export class AppSurfaces implements ShellApps {
 	#applyToggles(): void {
 		// With no app, the projects section's chunk marks the toggles itself, as it declares main alone (7.7).
 		if (this.#declared === null && this.#part<HTMLElement>('main').dataset.section) return;
-		const titlebar = this.#part<HTMLElement>('titlebar');
+		const titlebar = this.#part<LoamTitlebar>('titlebar');
 		for (const part of PARTS) {
-			const toggle = titlebar.shadowRoot?.querySelector(`[data-toggle="${part}"]`);
-			if (!toggle) continue;
-			if (this.undeclared(part)) {
-				toggle.setAttribute('aria-disabled', 'true');
-				toggle.setAttribute('title', `This app has no ${part}`);
-			} else {
-				toggle.removeAttribute('aria-disabled');
-				toggle.removeAttribute('title');
-			}
+			titlebar.setToggleReason(part, this.undeclared(part) ? `This app has no ${part}` : '');
 		}
 	}
 

@@ -63,6 +63,7 @@ function createFakeShell(options: {
 	isConnected?: () => boolean;
 }): LoamShell {
 	const elementStub = {
+		setToggleReason: vi.fn(),
 		hidden: false,
 		isOpen: false,
 		children: [],

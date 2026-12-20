@@ -121,7 +121,7 @@ describe('P2-E13: E9: layout and persistence with apps', () => {
 	});
 
 	it('refuses an undeclared part, and its toggle and chord do nothing', async () => {
-		const opened = await openShell(browser, site.origin);
+		const opened = await openShell(browser, site.origin, { hasTouch: true });
 		const { page } = opened;
 		await openApp(page, 'tally');
 		const refused = (await kernelCall(page, 'layout-set', { sidebar: { open: true } })) as {
@@ -131,6 +131,23 @@ describe('P2-E13: E9: layout and persistence with apps', () => {
 		const toggle = page.locator('loam-titlebar [data-toggle="sidebar"]');
 		expect(await toggle.getAttribute('aria-disabled')).toBe('true');
 		const before = (await journal(page)).length;
+		const reason = page.getByText('This app has no sidebar', { exact: true });
+		await page.mouse.move(500, 400);
+		await page.locator('loam-titlebar .inbox').focus();
+		await page.keyboard.press('Tab');
+		expect(await toggle.evaluate((button) => button.matches(':focus'))).toBe(true);
+		expect(await reason.isVisible()).toBe(true);
+		expect(await toggle.getAttribute('aria-describedby')).toBe(await reason.getAttribute('id'));
+		await page.keyboard.press('Escape');
+		expect(await reason.isVisible()).toBe(false);
+		expect(await toggle.evaluate((button) => button.matches(':focus'))).toBe(true);
+		await page.keyboard.press('Enter');
+		expect(await reason.isVisible()).toBe(true);
+		await page.keyboard.press('Tab');
+		expect(await page.locator('loam-titlebar [data-toggle="panel"]:focus').count()).toBe(1);
+		expect(await reason.isVisible()).toBe(false);
+		await toggle.tap({ force: true });
+		expect(await reason.isVisible()).toBe(true);
 		await toggle.click({ force: true });
 		await page.keyboard.press('ControlOrMeta+B');
 		await surfacesIdle(page);
@@ -140,12 +157,74 @@ describe('P2-E13: E9: layout and persistence with apps', () => {
 		const panelToggle = page.locator('loam-titlebar [data-toggle="panel"]');
 		expect(await panelToggle.getAttribute('aria-disabled')).toBe(null);
 
+		await openApp(page, 'hello');
+		expect(await toggle.getAttribute('aria-disabled')).toBe(null);
+		expect(await reason.count()).toBe(0);
+		expect(await toggle.getAttribute('aria-describedby')).toBe(null);
+		await toggle.click();
+		await expect.poll(async () => (await layoutOf(page)).sidebar.open).toBe(false);
+
+		await openApp(page, 'tally');
+
 		// With no app, every part is available again.
 		await kernelCall(page, 'app-close');
 		await surfacesIdle(page);
 		expect(await toggle.getAttribute('aria-disabled')).toBe(null);
 		expect(await page.locator('loam-main h1').textContent()).toBe('Choose an app');
 		await opened.context.close();
+	});
+
+	it('dismisses a focused toggle explanation and a hovered rail tooltip together', async () => {
+		const { page, context } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		// Opening Tally dismisses its tooltip. Hover another entry while Tally stays active.
+		await page.locator('loam-rail loam-app-entry[instance="hello"]').hover();
+		const railTip = page.locator('loam-rail loam-tooltip');
+		await railTip.waitFor();
+		expect(await railTip.textContent()).toBe('Hello');
+		await page.locator('loam-titlebar .inbox').focus();
+		await page.keyboard.press('Tab');
+		const reason = page.getByText('This app has no sidebar', { exact: true });
+		expect(await reason.isVisible()).toBe(true);
+		expect(await railTip.isVisible()).toBe(true);
+		await page.keyboard.press('Escape');
+		expect(await railTip.isVisible()).toBe(false);
+		expect(await reason.isVisible()).toBe(false);
+		await context.close();
+	});
+
+	it('keeps the toggle explanation above the inspector and dismisses it first', async () => {
+		const { page, context } = await openShell(browser, site.origin, {
+			viewport: { width: 860, height: 690 },
+		});
+		await openApp(page, 'hello');
+		await page.mouse.move(500, 400);
+		const panelToggle = page.locator('loam-titlebar [data-toggle="panel"]');
+		// At medium width Hello's inspector overlays main. Escape dismisses the reason first.
+		await kernelCall(page, 'experiment-enable', {
+			experiment: 'hello.inspector-v2',
+			audience: 'person',
+		});
+		await agentCall(page, 'layout-set', { inspector: { open: true } });
+		await page.locator('hello-inspector').waitFor();
+		await panelToggle.focus();
+		const panelReason = page.getByText('This app has no panel', { exact: true });
+		expect(
+			await panelReason.evaluate((note) => {
+				const { x, y, width, height } = note.getBoundingClientRect();
+				return (
+					(note.getRootNode() as ShadowRoot).elementFromPoint(x + width / 2, y + height / 2) ===
+					note
+				);
+			})
+		).toBe(true);
+		await page.keyboard.press('Escape');
+		expect(await panelReason.isVisible()).toBe(false);
+		expect((await layoutOf(page)).inspector.open).toBe(true);
+		await page.keyboard.press('Escape');
+		await expect.poll(async () => (await layoutOf(page)).inspector.open).toBe(false);
+
+		await context.close();
 	});
 
 	// The agent's second write asks and the person confirms it in the inbox, or runs under the person's `act` row (#1936).
