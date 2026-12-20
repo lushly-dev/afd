@@ -2347,6 +2347,48 @@ describe('P2-D5: the editor area, native half', () => {
 		await opened.context.close();
 	}, 120_000);
 
+	it('P2-D5: sign-out cancels a close prompt in personal scope while the agent-closed tab still owes a save', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'person@example.com',
+			password: 'x',
+		});
+		const document = await createNote(page, 'One');
+		await open(page, document);
+		await failSaves(page, ['t1']);
+		await typeInto(page, 't1', 'Draft');
+		await tabOf(page, 'One').focus();
+		await page.keyboard.press('Delete');
+		await expect
+			.poll(() => page.evaluate(() => (window as FailedSaves).heldSaves?.length ?? 0))
+			.toBeGreaterThan(0);
+		await settleOldest(page, 't1', 'fail');
+		await page.locator('loam-modal button', { hasText: 'Discard' }).waitFor();
+
+		// Sign-out removes the prompt without changing scope. Only the leave save still protects the draft.
+		await agentCall(page, 'editor-close', { tab: 't1', discard: true });
+		await framesGone(page, ['t1']);
+		await expect
+			.poll(() => page.evaluate(() => (window as FailedSaves).heldSaves?.length ?? 0))
+			.toBeGreaterThan(0);
+		await editorIdle(page);
+		expect(await agentCall(page, 'document-trash', { document })).toMatchObject({
+			error: { code: 'EDITOR_TAB_DIRTY' },
+		});
+		await kernelCall(page, 'auth-sign-out');
+		await settleSaves(page, 't1', 'pass');
+		await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'person@example.com',
+			password: 'x',
+		});
+		await editorIdle(page);
+		expect(await agentCall(page, 'document-trash', { document })).toMatchObject({ success: true });
+		await opened.context.close();
+	}, 120_000);
+
 	it('P2-D5: the person’s close whose modal the kernel cancels, as a sign-out moves the scope, ends and holds no mark', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;

@@ -664,10 +664,10 @@ export class EditorController implements FrameListener {
 
 	#onEvent(event: KernelEvent): void {
 		// A change of person, as the shell counts one (phase 3 specification, 4.4).
-		if (
+		const personChanged =
 			event.actorChanged ||
-			(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'))
-		) {
+			(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'));
+		if (personChanged) {
 			this.#persons++;
 			if (this.#shell.identity) void this.#readPerson();
 		}
@@ -686,8 +686,11 @@ export class EditorController implements FrameListener {
 				});
 			}
 		}
-		// A modal the kernel closed, as a change of scope cancels the shell's, answers Cancel.
-		if (this.#modals.size && (event.scopeChanged || event.command === 'overlay-dismiss'))
+		// A change of person also closes the shell’s prompts when the scope stays the same (#5471).
+		if (
+			this.#modals.size &&
+			(personChanged || event.scopeChanged || event.command === 'overlay-dismiss')
+		)
 			void lostModals(this.#kernel, this.#modals);
 		if (!event.scopeChanged && !event.experiments && !(event.success && event.mutation)) return;
 		// A record's title, status or scope may have changed: each is read again.
