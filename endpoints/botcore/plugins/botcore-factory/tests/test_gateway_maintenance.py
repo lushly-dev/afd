@@ -113,6 +113,24 @@ def test_a_hold_that_cannot_be_read_still_holds(tmp_path, text):
         place_hold(tmp_path, "run-1", REV)
 
 
+def test_an_acknowledgment_survives_a_reader_blocking_replacement(tmp_path, monkeypatch):
+    service = Maintenance(tmp_path)
+    before = service.acknowledge()
+    place_hold(tmp_path, "run-1", REV)
+    replace = os.replace
+
+    def busy_once(source, target):
+        # Windows refuses replacement while the admin CLI has the old file open.
+        monkeypatch.setattr(os, "replace", replace)
+        assert read_ack(tmp_path) == before
+        raise PermissionError("ack.json is open for reading")
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    after = service.acknowledge()
+    assert read_ack(tmp_path) == after and after["holdId"] == "run-1"
+    assert not list((tmp_path / "maintenance").glob("*.partial"))
+
+
 @pytest.mark.parametrize(
     ("kind", "step"), [("ack", "fsync"), ("ack", "replace"), ("hold", "fsync"), ("hold", "link")]
 )

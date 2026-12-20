@@ -36,6 +36,8 @@ from typing import Any
 
 from afd import CommandResult, Recovery, error
 
+from botcore_factory.lock import replace_file
+
 DIRECTORY = "maintenance"
 HOLD = "hold.json"
 ACK = "ack.json"
@@ -77,7 +79,7 @@ def _write_atomic(path: Path, payload: dict[str, Any]) -> None:
             file.write(json.dumps(payload, sort_keys=True))
             file.flush()
             os.fsync(file.fileno())
-        os.replace(partial, path)
+        replace_file(partial, path)
     finally:
         partial.unlink(missing_ok=True)
 
