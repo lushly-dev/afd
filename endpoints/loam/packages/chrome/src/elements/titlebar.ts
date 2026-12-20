@@ -24,10 +24,30 @@ const toggle = (part: 'sidebar' | 'inspector' | 'panel', label: string) => html<
 		type="button"
 		data-toggle="${() => part}"
 		aria-pressed="${(x) => String(x.shown(part))}"
-		@click="${(x) => dispatchAction(x, { action: 'toggle', part })}"
+		@keydown="${(_, c) => {
+			const button = c.event.currentTarget as HTMLButtonElement;
+			if (
+				(c.event as KeyboardEvent).key !== 'Escape' ||
+				button.ariaDisabled !== 'true' ||
+				button.hasAttribute('data-dismissed')
+			)
+				return true;
+			button.setAttribute('data-dismissed', '');
+			c.event.stopPropagation();
+			return false;
+		}}"
+		@blur="${(_, c) => (c.event.currentTarget as HTMLElement).removeAttribute('data-dismissed')}"
+		@click="${(x, c) => {
+			const button = c.event.currentTarget as HTMLButtonElement;
+			if (button.ariaDisabled === 'true') {
+				button.removeAttribute('data-dismissed');
+				button.focus();
+			} else dispatchAction(x, { action: 'toggle', part });
+		}}"
 	>
 		${() => label}
 	</button>
+	<span class="reason" id="${() => `reason-${part}`}"></span>
 `;
 
 // The search button's label carries the shortcut it shows, so its name contains its visible text
@@ -167,6 +187,24 @@ const styles = [
 			display: inline-flex;
 			gap: var(--violet-space-inline-tight);
 		}
+		.reason {
+			display: none;
+			position: fixed;
+			inset-block-start: var(--violet-shell-size-titlebar);
+			inset-inline-end: calc(var(--violet-size-target-comfortable) + var(--violet-space-inline-group));
+			z-index: calc(var(--violet-z-index-popover) + 1);
+			background: var(--violet-color-surface-floating);
+			color: var(--violet-color-text-primary);
+			border-radius: var(--violet-radius-control);
+			box-shadow: var(--violet-shadow-floating);
+			padding: var(--violet-space-stack-tight) var(--violet-space-inline-group);
+			font-size: var(--violet-type-label-size);
+			line-height: var(--violet-type-label-line);
+			font-weight: var(--violet-type-label-weight);
+		}
+		.toggle[aria-describedby]:focus:not([data-dismissed]) + .reason {
+			display: block;
+		}
 		.actor {
 			font-size: var(--violet-type-label-size);
 			line-height: var(--violet-type-label-line);
@@ -189,6 +227,11 @@ const styles = [
 			}
 		}
 		@media (forced-colors: active) {
+			.reason {
+				border: 1px solid CanvasText;
+				background: Canvas;
+				color: CanvasText;
+			}
 			:host {
 				background: Canvas;
 				color: CanvasText;
@@ -247,6 +290,28 @@ export class LoamTitlebar extends FASTElement {
 		super.connectedCallback();
 		this.setAttribute('role', 'banner');
 		this.setAttribute('aria-label', 'Loam');
+	}
+
+	/** Sections clear only their own explanation when an app or another section takes over. */
+	setToggleReason(
+		part: 'sidebar' | 'inspector' | 'panel',
+		reason: string,
+		previous?: string
+	): void {
+		const button = this.shadowRoot?.querySelector(`[data-toggle="${part}"]`);
+		const note = this.shadowRoot?.getElementById(`reason-${part}`);
+		if (!button || !note || (previous && note.textContent !== previous)) return;
+		if (note.textContent !== reason) button.removeAttribute('data-dismissed');
+		note.textContent = reason;
+		if (reason) {
+			button.setAttribute('aria-disabled', 'true');
+			button.setAttribute('title', reason);
+			button.setAttribute('aria-describedby', note.id);
+		} else {
+			button.removeAttribute('aria-disabled');
+			button.removeAttribute('title');
+			button.removeAttribute('aria-describedby');
+		}
 	}
 
 	/** Move focus to a part's toggle, for when the part that held focus closes. */

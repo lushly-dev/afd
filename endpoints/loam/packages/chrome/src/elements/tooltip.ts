@@ -202,6 +202,15 @@ export class LoamTooltip extends FASTElement {
 		this.#dismissed = true;
 		this.#close();
 		event.preventDefault();
+		// The pointer can stay over the rail while Tab reveals a title-bar explanation.
+		// Let the focused toggle dismiss it on the same Escape, before the shell sees it.
+		const target = event.composedPath()[0];
+		if (
+			target instanceof HTMLButtonElement &&
+			target.matches('[data-toggle][aria-describedby]:not([data-dismissed])') &&
+			(target.getRootNode() as ShadowRoot).host?.localName === 'loam-titlebar'
+		)
+			return;
 		event.stopPropagation();
 	}
 

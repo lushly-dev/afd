@@ -9,6 +9,7 @@
 import { css, type FASTElement, Updates } from '@lushly-dev/fast-element';
 import type { LoamKernel, ProjectV1 } from '@lushly-dev/loam-kernel';
 import type { LoamShell } from '../elements/shell.js';
+import type { LoamTitlebar } from '../elements/titlebar.js';
 import { LoamProjectsSection, projectsSectionDefinition } from './projects-section.js';
 
 const NAME = projectsSectionDefinition.name;
@@ -60,17 +61,10 @@ function focusMain(shell: LoamShell, main: HTMLElement): void {
 
 /** The title bar's toggles, `aria-disabled` while the section shows; a mark another left stays. */
 function markToggles(shell: LoamShell, on: boolean): void {
-	const titlebar = shell.shadowRoot?.querySelector('loam-titlebar');
+	const titlebar = shell.shadowRoot?.querySelector<LoamTitlebar>('loam-titlebar');
 	for (const part of PARTS) {
-		const toggle = titlebar?.shadowRoot?.querySelector(`[data-toggle="${part}"]`);
-		if (!toggle) continue;
-		if (on) {
-			toggle.setAttribute('aria-disabled', 'true');
-			toggle.setAttribute('title', toggleTitle(part));
-		} else if (toggle.getAttribute('title') === toggleTitle(part)) {
-			toggle.removeAttribute('aria-disabled');
-			toggle.removeAttribute('title');
-		}
+		if (on) titlebar?.setToggleReason(part, toggleTitle(part));
+		else titlebar?.setToggleReason(part, '', toggleTitle(part));
 	}
 }
 

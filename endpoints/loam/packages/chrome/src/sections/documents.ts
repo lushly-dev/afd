@@ -11,6 +11,7 @@
 import { css, type FASTElement, Updates } from '@lushly-dev/fast-element';
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type { LoamShell } from '../elements/shell.js';
+import type { LoamTitlebar } from '../elements/titlebar.js';
 import { syncInspector } from './documents-inspector.js';
 import { documentsSectionDefinition, LoamDocumentsSection } from './documents-section.js';
 import { documentsSidebarDefinition, LoamDocumentsSidebar } from './documents-sidebar.js';
@@ -50,24 +51,14 @@ function define(): Promise<unknown> {
  * while the active tab's type has one (5.1); a mark another left stays.
  */
 function markToggles(shell: LoamShell, on: boolean, inspector = false): void {
-	const titlebar = shell.shadowRoot?.querySelector('loam-titlebar');
+	const titlebar = shell.shadowRoot?.querySelector<LoamTitlebar>('loam-titlebar');
 	for (const part of PARTS) {
-		const toggle = titlebar?.shadowRoot?.querySelector(`[data-toggle="${part}"]`);
-		if (!toggle) continue;
-		if (on && !(inspector && part === 'inspector')) {
-			toggle.setAttribute('aria-disabled', 'true');
-			toggle.setAttribute('title', toggleTitle(part));
-		} else if (toggle.getAttribute('title') === toggleTitle(part)) {
-			toggle.removeAttribute('aria-disabled');
-			toggle.removeAttribute('title');
-		}
+		if (on && !(inspector && part === 'inspector'))
+			titlebar?.setToggleReason(part, toggleTitle(part));
+		else titlebar?.setToggleReason(part, '', toggleTitle(part));
 	}
 	// The sidebar is the section's: a mark another section left on it goes.
-	const sidebar = titlebar?.shadowRoot?.querySelector('[data-toggle="sidebar"]');
-	if (on && sidebar?.getAttribute('title')?.endsWith('has no sidebar')) {
-		sidebar.removeAttribute('aria-disabled');
-		sidebar.removeAttribute('title');
-	}
+	if (on) titlebar?.setToggleReason('sidebar', '');
 }
 
 /** Main, or the panel when a maximized panel has made main inert, written here so this chunk shares no module. */
