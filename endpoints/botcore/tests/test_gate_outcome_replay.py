@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2726,6 +2727,331 @@ def test_reg_42_python_node_workflow_guard_parity() -> None:
     assert py_globs == node_out["globs"]
     assert py_globs[0] is False  # `foo**/bar` must NOT match `foobar`
     assert py_exprs == node_out["exprs"]
+
+
+def _archive_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "CI"}
+
+
+def _archive_git(repo: Path, *args: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True, text=True, env=_archive_env(),
+    )  # fmt: skip
+    return done.stdout.strip()
+
+
+def _archive_workflow(pr: list[str], push: list[str]) -> str:
+    def listed(paths: list[str]) -> str:
+        return "".join(f"      - '{one}'\n" for one in paths)
+
+    return (
+        "name: Scenarios\non:\n"
+        f"  pull_request:\n    paths:\n{listed(pr)}"
+        f"  push:\n    branches: [main]\n    paths:\n{listed(push)}"
+        "  merge_group:\n"
+        "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo test\n"
+    )
+
+
+_ARCHIVE_FILES = ("happy.scenario.yaml", "refusal.scenario.yaml", "fixtures/bed.json")
+
+
+def _archive_case(  # noqa: C901, PLR0912 - one fixture per refusal Node proves
+    tmp: Path, name: str, feature: str, how: str
+) -> dict[str, str]:
+    """A synthetic repository whose last commit drops `feature`'s active scenarios glob.
+
+    `how` picks the archive: `earlier` (an earlier base commit made the whole move), `same` (the
+    move lands with the drop), or a refused variant: `partial`, `changed`, `narrowed`, `split`,
+    `shallow`, `shallow-partial` (a deletion hidden behind the shallow boundary), `pr-only`,
+    `unmodelled`, `ignored` (a `paths-ignore` list beside the new paths) or `missing-base`."""
+    old = f"docs/features/active/{feature}/scenarios"
+    new = f"docs/features/complete/{feature}/scenarios"
+    repo = tmp / name
+    repo.mkdir()
+    _archive_git(repo, "init", "-q", "-b", "main")
+
+    def write(rel: str, text: str) -> None:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+
+    def move(names: tuple[str, ...]) -> None:
+        for one in names:
+            (repo / new / one).parent.mkdir(parents=True, exist_ok=True)
+            _archive_git(repo, "mv", f"{old}/{one}", f"{new}/{one}")
+
+    def commit(message: str) -> str:
+        _archive_git(repo, "add", "-A")
+        _archive_git(repo, "commit", "-q", "--allow-empty", "-m", message)
+        return _archive_git(repo, "rev-parse", "HEAD")
+
+    wf = ".github/workflows/scenarios.yml"
+    write("src/a.txt", "a\n")
+    for one in _ARCHIVE_FILES:
+        write(f"{old}/{one}", f"{one}\n")
+    before = _archive_workflow(["src/**", f"{old}/**"], ["src/**", f"{old}/**"])
+    write(wf, before)
+    commit("feat: live feature")
+    if how in ("earlier", "shallow", "split", "shallow-partial"):
+        if how == "split":
+            move(_ARCHIVE_FILES[2:])
+            commit("docs: move the fixture first")
+            move(_ARCHIVE_FILES[:2])
+        elif how == "shallow-partial":
+            _archive_git(repo, "rm", "-q", f"{old}/{_ARCHIVE_FILES[2]}")
+            commit("docs: drop the fixture")
+            move(_ARCHIVE_FILES[:2])
+        else:
+            move(_ARCHIVE_FILES)
+        before = _archive_workflow(
+            ["src/**", f"{old}/**", f"{new}/**"], ["src/**", f"{old}/**", f"{new}/**"]
+        )
+        write(wf, before)
+        commit("docs: archive to complete/")
+    if how in ("shallow", "shallow-partial"):
+        depth = "1" if how == "shallow" else "2"  # 2 keeps the move's parent, not the deletion's
+        origin, repo = repo, tmp / f"{name}-shallow"
+        subprocess.run(  # noqa: S603
+            ["git", "clone", "-q", "--depth", depth, origin.as_uri(), str(repo)],  # noqa: S607
+            check=True, env=_archive_env(),
+        )  # fmt: skip
+    base = _archive_git(repo, "rev-parse", "HEAD")
+    pr = push = ["src/**", f"{new}/**"]
+    if how in ("same", "changed", "narrowed", "pr-only", "unmodelled", "ignored", "missing-base"):
+        move(_ARCHIVE_FILES)
+    if how == "partial":
+        move(_ARCHIVE_FILES[:2])
+        _archive_git(repo, "rm", "-q", f"{old}/{_ARCHIVE_FILES[2]}")
+    if how == "changed":
+        write(f"{new}/{_ARCHIVE_FILES[0]}", "edited on the way\n")
+    if how == "narrowed":
+        push = ["src/**", f"{new}/*.yaml"]  # leaves fixtures/bed.json uncovered
+    if how == "pr-only":
+        push = ["src/**", f"{old}/**", f"{new}/**"]
+    if how == "unmodelled":
+        pr = ["src/**", f"{new}/**", "docs/?.md"]
+    if how == "missing-base":
+        base = "0" * 40
+    after = _archive_workflow(pr, push)
+    if how == "ignored":
+        after = after.replace(
+            "  merge_group:\n", "    paths-ignore:\n      - 'docs/**/*.md'\n  merge_group:\n"
+        )
+    write(wf, after)
+    head = commit("ci: drop the archived filter")
+    return {
+        "dir": str(repo),
+        "base": base,
+        "head": head,
+        "pattern": f"{old}/**",
+        "before": before,
+        "after": after,
+    }
+
+
+def test_reg_42b_python_node_archive_move_parity(tmp_path: Path) -> None:
+    """#5423: the report's archive-move proof agrees with Node's `proveArchivedScenarioMove`
+    (#4961) on the outside-trust and test-effectiveness moves on `pull_request` and `push`, and
+    `_diff_workflow_narrowings` drops a removal only when the move is proved. Missing history, a
+    partial or split move, a content change and narrowed coverage stay undecided."""
+    import shutil
+
+    from botcore.commands.gate_outcome.archive_moves import (
+        archived_move_proofs,
+        prove_archived_scenario_move,
+    )
+    from botcore.commands.gate_outcome.report_decisions import (
+        _diff_workflow_narrowings,
+        _parse_workflow_full,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    base_mjs = repo_root / "scripts/gate-decisions-base.mjs"
+    wf_mjs = repo_root / "scripts/gate-decisions-workflows.mjs"
+    node = shutil.which("node")
+    assert node is not None
+    expected = {
+        "outside-trust-earlier": ("outside-trust", "earlier", None),
+        "test-effectiveness-same": ("test-effectiveness", "same", None),
+        "partial": ("test-effectiveness", "partial", "an earlier commit removed|no destination"),
+        "changed": ("test-effectiveness", "changed", "changed mode or content"),
+        "narrowed": ("outside-trust", "narrowed", "push.paths does not cover .*fixtures/bed.json"),
+        "split": ("outside-trust", "split", "an earlier commit removed files from"),
+        "shallow": ("outside-trust", "shallow", "no commit on the base touched"),
+        "pr-only": ("outside-trust", "pr-only", "push still lists it"),
+        "unmodelled": ("outside-trust", "unmodelled", "syntax this proof does not model: docs/"),
+        "ignored": ("outside-trust", "ignored", "push also has paths-ignore"),
+        "missing-base": ("outside-trust", "missing-base", r"^git could not read the move \("),
+        "shallow-partial": ("outside-trust", "shallow-partial", "the history is shallow"),
+    }
+    cases = {
+        name: _archive_case(tmp_path, name, feature, how)
+        for name, (feature, how, _reason) in expected.items()
+    }
+    script = (
+        "import { execFileSync } from 'node:child_process';"
+        f"import {{ proveArchivedScenarioMove }} from {json.dumps(base_mjs.as_uri())};"
+        f"import {{ parseWorkflow }} from {json.dumps(wf_mjs.as_uri())};"
+        "const cases = JSON.parse(process.argv[1]);"
+        "const out = {};"
+        "for (const [name, c] of Object.entries(cases)) {"
+        "  const git = (args) => execFileSync('git', args,"
+        "    { cwd: c.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });"
+        "  const r = proveArchivedScenarioMove({ git, base: c.base, head: c.head,"
+        "    pattern: c.pattern, before: parseWorkflow(c.before), after: parseWorkflow(c.after) });"
+        "  out[name] = { proved: r.proved, reason: r.reason ?? '' };"
+        "}"
+        "console.log(JSON.stringify(out));"
+    )
+    done = subprocess.run(  # noqa: S603
+        [node, "--input-type=module", "-e", script, json.dumps(cases)],
+        capture_output=True, text=True, check=True, env=_archive_env(),
+    )  # fmt: skip
+    node_out = json.loads(done.stdout)
+
+    for name, (_feature, _how, reason) in expected.items():
+        case = cases[name]
+        repo, pattern = Path(case["dir"]), case["pattern"]
+        before = _parse_workflow_full(case["before"])
+        after = _parse_workflow_full(case["after"])
+        assert before is not None and after is not None
+        py = prove_archived_scenario_move(
+            repo, base=case["base"], head=case["head"], pattern=pattern, before=before, after=after
+        )
+        # The report reads landed commits and has no index, so only Node names it.
+        node_reason = node_out[name]["reason"].replace(" and in the index", "")
+        if name == "missing-base":  # git's own message differs between the two readers
+            assert not node_out[name]["proved"]
+            assert node_reason.startswith("git could not read the move ("), node_reason
+        else:
+            assert (py.proved, py.reason) == (node_out[name]["proved"], node_reason), name
+        if reason is None:
+            assert py.proved, f"{name}: {py.reason}"
+            assert len(py.moves) == len(_ARCHIVE_FILES)
+        else:
+            assert not py.proved
+            assert re.search(reason, py.reason), f"{name}: {py.reason}"
+
+        proofs = archived_move_proofs(
+            repo, base=case["base"], head=case["head"], before=before, after=after
+        )
+        changes = [found[0] for found in _diff_workflow_narrowings(before, after, proofs)]
+        removals = {
+            event: [
+                one
+                for one in changes
+                if one.startswith(f'narrowed {event}.paths by removing "{pattern}"')
+            ]
+            for event in ("pull_request", "push")
+        }
+        if py.proved:
+            assert changes == [], f"{name}: {changes}"
+        else:
+            # Each event that dropped the glob still asks for a decision, and says why.
+            dropped = [
+                ev
+                for ev in ("pull_request", "push")
+                if pattern not in (after.filters[ev].paths or [])
+            ]
+            assert dropped, name
+            for event in dropped:
+                assert len(removals[event]) == 1, f"{name} {event}: {changes}"
+                assert f"(archive move not proved: {py.reason})" in removals[event][0]
+
+
+def test_reg_42c_undecided_skips_proved_archive_moves(bench: Bench) -> None:
+    """#5423: `find_undecided` leaves out a dropped archived scenarios glob once git proves the
+    move, as Node's workflow guard does, and still reports an unproved one with its reason."""
+    _seed_workflows(bench)
+
+    def feature_files(feature: str) -> dict[str, str]:
+        old = f"docs/features/active/{feature}/scenarios"
+        return {f"{old}/{one}": f"{feature} {one}\n" for one in _ARCHIVE_FILES}
+
+    def both(*paths: str) -> str:
+        return _archive_workflow(list(paths), list(paths))
+
+    def old_new(feature: str) -> tuple[str, str]:
+        return (
+            f"docs/features/active/{feature}/scenarios",
+            f"docs/features/complete/{feature}/scenarios",
+        )
+
+    def move(feature: str) -> None:
+        old, new = old_new(feature)
+        for one in _ARCHIVE_FILES:
+            (bench.checkout / new / one).parent.mkdir(parents=True, exist_ok=True)
+            _git(bench.checkout, "mv", f"{old}/{one}", f"{new}/{one}")
+
+    ot_old, ot_new = old_new("outside-trust")
+    te_old, te_new = old_new("test-effectiveness")
+    ch_old, ch_new = old_new("changed-bench")
+    _commit_at(
+        bench,
+        {
+            **feature_files("outside-trust"),
+            **feature_files("test-effectiveness"),
+            **feature_files("changed-bench"),
+            ".github/workflows/factory.yml": both("src/**", f"{ot_old}/**"),
+            ".github/workflows/botcore.yml": both("src/**", f"{te_old}/**"),
+            ".github/workflows/changed.yml": both("src/**", f"{ch_old}/**"),
+        },
+        "feat: three live features",
+        NOW - timedelta(days=6),
+    )
+    # outside-trust: archived by an earlier commit that kept the old glob beside the new one.
+    move("outside-trust")
+    _commit_at(
+        bench,
+        {".github/workflows/factory.yml": both("src/**", f"{ot_old}/**", f"{ot_new}/**")},
+        "docs: archive outside-trust",
+        NOW - timedelta(days=5),
+    )
+    _commit_at(
+        bench,
+        {".github/workflows/factory.yml": both("src/**", f"{ot_new}/**")},
+        "ci: drop outside-trust's archived filter",
+        NOW - timedelta(days=4),
+    )
+    # test-effectiveness: the move lands with the drop.
+    move("test-effectiveness")
+    _commit_at(
+        bench,
+        {".github/workflows/botcore.yml": both("src/**", f"{te_new}/**")},
+        "docs: archive test-effectiveness and drop its filter",
+        NOW - timedelta(days=3),
+    )
+    # changed-bench: a file changes on the way, so the move is not proved.
+    move("changed-bench")
+    _commit_at(
+        bench,
+        {
+            f"{ch_new}/{_ARCHIVE_FILES[0]}": "edited on the way\n",
+            ".github/workflows/changed.yml": both("src/**", f"{ch_new}/**"),
+        },
+        "docs: archive changed-bench, editing a scenario",
+        NOW - timedelta(days=2),
+    )
+    _add_ci(
+        bench,
+        workflow="shed.yml",
+        event="pull_request",
+        head_num=431,
+        created=NOW - timedelta(days=1),
+        files=["endpoints/shed/src/a.ts"],
+    )
+    _ok(gate_outcome_collect(since_days=7))
+    rep = _ok(gate_outcome_report(days=30, by="decision"))
+    flagged = {(u["workflow"], u["change"]) for u in rep["undecided"]}
+    assert not any(wf in ("factory.yml", "botcore.yml") for wf, _ in flagged), flagged
+    changed = sorted(change for wf, change in flagged if wf == "changed.yml")
+    assert len(changed) == 2, changed  # noqa: PLR2004 - pull_request and push
+    for event, change in zip(("pull_request", "push"), changed, strict=True):
+        assert change.startswith(f'narrowed {event}.paths by removing "{ch_old}/**"')
+        assert "(archive move not proved: " in change
+        assert "changed mode or content in the move" in change
 
 
 def test_reg_43_find_undecided_single_git_log_no_diff_tree(bench: Bench) -> None:

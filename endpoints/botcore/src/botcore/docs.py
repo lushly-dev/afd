@@ -837,9 +837,10 @@ branch tip as of today in both windows rather than historical snapshots.
   `contradicted_by` on `moved-to-daily` (when a scheduled run fails and does not pass on another
   attempt at the same commit), `since` (`{runs_skipped, minutes}`) on narrowing kinds, and
   `failures_elsewhere` on `trigger-narrowed`. Top-level `undecided` lists workflow narrowings
-  landed on the default branch in the window without a covering narrowing decision entry.
-  Filters: `area`, `check`, `due`. `totals`: `decisions`, `kinds`, `holding`, `kept`,
-  `contradicted`, `superseded`, `due`, `undecided`.
+  landed on the default branch in the window without a covering narrowing decision entry; an
+  archived feature's dropped `active/<name>/scenarios/**` glob is left out when git proves its
+  whole move, and an unproved one says why. Filters: `area`, `check`, `due`. `totals`:
+  `decisions`, `kinds`, `holding`, `kept`, `contradicted`, `superseded`, `due`, `undecided`.
 - `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:
   `sources.ci` (`read` when every moment of the window was listed and every run that ran has
   its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`
