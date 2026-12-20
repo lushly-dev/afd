@@ -861,6 +861,21 @@ describe("3.7: an installed copy's commands carry no author prose", () => {
 		});
 	});
 
+	it('opens an installed view on its one resource as main, and leaves a headless app on the console (phase 8 Trial B)', () => {
+		const viewed = installedManifest(
+			{
+				plugin: { id: 'waterlog', kind: 'view' },
+				ui: { resources: [{ uri: 'ui://waterlog/main', path: 'dist/view.js' }] },
+			},
+			'waterlog'
+		);
+		expect(viewed.ui?.surfaces).toEqual({ main: { resource: 'ui://waterlog/main' } });
+		expect(viewed.ui?.resources).toEqual([{ uri: 'ui://waterlog/main', path: 'dist/view.js' }]);
+		expect(
+			installedManifest({ plugin: { id: 'stepcount', kind: 'view' } }, 'stepcount').ui
+		).toBeUndefined();
+	});
+
 	it("3.7: a copilot reads the structural schema, while the author's validates the call, its default and patternProperties kept", async () => {
 		const { kernel } = await seed();
 		const schema =

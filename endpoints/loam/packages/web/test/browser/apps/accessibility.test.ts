@@ -196,7 +196,7 @@ describe('P2-E13: E11: the keyboard with apps', () => {
 		await opened.context.close();
 	});
 
-	it("shows a rail entry's tooltip on hover and focus, and Escape dismisses it", async () => {
+	it("shows a rail entry's tooltip on hover and focus, and Escape or a press dismisses it", async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;
 		const entry = page.locator('loam-rail loam-app-entry[instance="hello"]');
@@ -223,6 +223,12 @@ describe('P2-E13: E11: the keyboard with apps', () => {
 		await page.keyboard.press('Shift+Tab');
 		await page.keyboard.press('Tab');
 		await expect.poll(tipShows).toBe(true);
+		// A press opens the app, and its tooltip goes, so it never lies over the app's own controls (phase 8 Trial B).
+		await page.mouse.move(800, 400);
+		await entry.hover();
+		await expect.poll(tipShows).toBe(true);
+		await entry.locator('button').click();
+		await expect.poll(tipShows).toBe(false);
 		await opened.context.close();
 	});
 

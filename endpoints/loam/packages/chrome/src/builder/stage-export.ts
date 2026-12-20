@@ -1,10 +1,10 @@
 /**
  * @fileoverview The builder stage's Export tab (phase 7 specification, 11.1 and 11.3, #4592), a chunk of its own loaded
  * when the tab first opens, measured by its own row beside the section's `builder` chunk (14.2, 14.10). It chooses the draft or a
- * version (`app-version-list`), runs `app-export` and writes its package as a `.zip` in the page, saved as a download;
- * and it lists promotion's steps, which happen outside the shell, as the stage's Promote opens them. On the hosted
- * lane it offers the version chosen to the team (`app-publish-team`, 10.5). A version's changelog is its author's text
- * (3.7): an option's text, never markup.
+ * version (`app-version-list`), the newest version first chosen when there is one, runs `app-export` and writes its
+ * package as a `.zip` in the page, saved as a download; and it lists promotion's steps, which happen outside the shell,
+ * as the stage's "Promotion steps" opens them. On the hosted lane it offers the version chosen to the team
+ * (`app-publish-team`, 10.5). A version's changelog is its author's text (3.7): an option's text, never markup.
  */
 
 import type { AppArtifactMetadataV1, AppVersionV1, LoamKernel } from '@lushly-dev/loam-kernel';
@@ -55,33 +55,12 @@ function el(
 	return element;
 }
 
-const STYLES = `
-	.promote {
-		display: grid;
-		gap: var(--violet-space-stack-tight);
-	}
-	ol {
-		display: grid;
-		gap: var(--violet-space-stack-tight);
-		margin: 0;
-		padding-inline-start: var(--violet-space-inline-group);
-	}
-	select {
-		min-block-size: var(--violet-size-target-natural);
-		max-inline-size: 100%;
-		padding-inline: var(--violet-space-inline-group);
-		border: 1px solid var(--violet-color-field-border);
-		border-radius: var(--violet-radius-control);
-		background: var(--violet-color-field-background);
-		color: var(--violet-color-field-text);
-		font: inherit;
-	}
-	select:focus-visible,
-	h3:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: var(--violet-space-inline-hairline);
-	}
-`;
+// Compact per-rule CSS literals, as the builder's, so Rolldown constant-folds them without template whitespace (#4668).
+const STYLES =
+	'.promote{display:grid;gap:var(--violet-space-stack-tight)}' +
+	'ol{display:grid;gap:var(--violet-space-stack-tight);margin:0;padding-inline-start:var(--violet-space-inline-group)}' +
+	'select{min-block-size:var(--violet-size-target-natural);max-inline-size:100%;padding-inline:var(--violet-space-inline-group);border:1px solid var(--violet-color-field-border);border-radius:var(--violet-radius-control);background:var(--violet-color-field-background);color:var(--violet-color-field-text);font:inherit}' +
+	'select:focus-visible,h3:focus-visible{outline:var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);outline-offset:var(--violet-space-inline-hairline)}';
 
 const adopted = new WeakSet<ShadowRoot>();
 
@@ -105,8 +84,11 @@ export const exportFilename = (
 export class ExportPanel {
 	/** The artifact's published versions, oldest first. */
 	#versions: Array<Pick<AppVersionV1, 'version' | 'changelog'>> = [];
-	/** What Download exports: the draft, or a version by its number. */
-	#from: 'draft' | number = 'draft';
+	/**
+	 * What Download exports: the draft, or a version by its number, as the person chose; null until they choose, for
+	 * the newest version, or the draft when there is none (phase 8's Trial B: the published version was expected).
+	 */
+	#from: 'draft' | number | null = null;
 	/** An export is being written, so a second press waits for it. */
 	#exporting = false;
 	/** Counts reads of the versions, so an older answer never overwrites a newer one. */
@@ -133,13 +115,18 @@ export class ExportPanel {
 		this.#team = team.success;
 		if (!answer.success) this.host.say(this.host.failed(answer));
 		this.#versions = answer.success ? (answer.data?.versions ?? []) : [];
-		if (this.#from !== 'draft' && !this.#versions.some((v) => v.version === this.#from))
-			this.#from = 'draft';
+		if (typeof this.#from === 'number' && !this.#versions.some((v) => v.version === this.#from))
+			this.#from = null;
+	}
+
+	/** What Download exports now: the person's choice, or the newest version, or the draft. */
+	#chosen(): 'draft' | number {
+		return this.#from ?? this.#versions.at(-1)?.version ?? 'draft';
 	}
 
 	/**
 	 * The tab's content (11.1, 11.3): what to export, the draft (as it is, checked or not, as `app-export` gives it) or a
-	 * version, newest first; Download; and promotion's steps.
+	 * version, newest first, the newest chosen until the person chooses; Download; and promotion's steps.
 	 */
 	render(record: AppArtifactMetadataV1): HTMLElement[] {
 		const from = el('select', { id: 'builder-export-from', name: 'from' }) as HTMLSelectElement;
@@ -151,7 +138,8 @@ export class ExportPanel {
 					el('option', { value: String(v.version) }, `Version ${v.version}: ${v.changelog}`)
 				)
 		);
-		from.value = String(this.#from);
+		const chosen = this.#chosen();
+		from.value = String(chosen);
 		from.addEventListener('change', () => {
 			this.#from = from.value === 'draft' ? 'draft' : Number(from.value);
 			// Offer to the team shows for a version alone.
@@ -169,13 +157,7 @@ export class ExportPanel {
 				`A package folder, ${zipFolder(record.instance)}, with package.json and vite.config.js. In it, run vite build, then loam app check and loam app pack.`
 			),
 			el('label', { for: 'builder-export-from' }, 'What to export'),
-			el(
-				'div',
-				{ class: 'row' },
-				from,
-				save,
-				...(this.#team && this.#from !== 'draft' ? [offer] : [])
-			),
+			el('div', { class: 'row' }, from, save, ...(this.#team && chosen !== 'draft' ? [offer] : [])),
 			el(
 				'section',
 				{ class: 'promote', 'aria-labelledby': 'builder-promote' },
@@ -210,7 +192,7 @@ export class ExportPanel {
 		const host = this.host;
 		const answer = (await host.kernel.call('app-publish-team', {
 			artifact: this.artifact,
-			version: this.#from,
+			version: this.#chosen(),
 		})) as Answer;
 		if (host.active()) host.say(answer.success ? 'Offered to the team' : host.failed(answer));
 	}
@@ -220,7 +202,7 @@ export class ExportPanel {
 		const host = this.host;
 		const record = host.record();
 		if (!record || record.id !== this.artifact || this.#exporting) return;
-		const from = this.#from;
+		const from = this.#chosen();
 		this.#exporting = true;
 		host.say('Exporting…');
 		host.rerender();

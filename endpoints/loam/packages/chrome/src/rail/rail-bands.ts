@@ -91,7 +91,13 @@ export class RailBands {
 			event.mainChanged ||
 			// The person changed with no command (phase 3 specification, 4.4): every band reads again.
 			event.actorChanged ||
-			(event.success && event.mutation && /^(project-|workspace-app-set$)/.test(event.command))
+			(event.success && event.mutation && /^(project-|workspace-app-set$)/.test(event.command)) ||
+			// What can install an app version for its person or take one away (phase 7's section 10): publishing, to self
+			// or the team, with its approval, an install, an uninstall, a revocation and a deletion. Publishing showed
+			// nothing in the rail until a reload (phase 8's Trial B).
+			(event.success &&
+				event.mutation &&
+				/^app-(publish|install|uninstall|revoke|artifact-delete)/.test(event.command))
 		) {
 			void this.refresh(event.scopeChanged);
 		}

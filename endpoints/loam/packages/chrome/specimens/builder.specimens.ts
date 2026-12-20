@@ -1,7 +1,8 @@
 /**
  * Phase 7 step 7's captures (phase 7 specification, 7.1 and 7.2): the builder section in main with no apps yet; its
- * stage on a draft whose check failed, each finding with its code, message and suggestion, Run held back by the check;
- * the stage's read-only files; and its Export tab, with a version to choose and promotion's steps (11.1, 11.3, #4592).
+ * stage on a draft whose check failed, each finding with its code, message and suggestion, Preview held back by the
+ * check; the stage's read-only files; and its Export tab, the newest version chosen, and promotion's steps (11.1, 11.3,
+ * #4592).
  * Each over a kernel that answers the section's reads, as the documents section's captures are, in both densities;
  * Specimen renders each in the light, dark and high-contrast contexts (D53), and the web package's Chromium suite
  * captures them with axe. A hostile title or changelog renders as text (3.7).
@@ -178,7 +179,7 @@ export const [BuilderEmpty, BuilderEmptyCompact] = both(async (wrapper) => {
 	await builder(wrapper, [], '');
 });
 
-/** Pantry's stage: its check failed, a refusal and a warning with their suggestions, Run held back; a hostile title in the list. */
+/** Pantry's stage: its check failed, a refusal and a warning with their suggestions, Preview held back; a hostile title in the list. */
 export const [BuilderStage, BuilderStageCompact] = both(async (wrapper) => {
 	const element = await builder(wrapper, LIST, PANTRY_ID);
 	await until(() => (element.shadowRoot?.querySelectorAll('.finding').length ?? 0) === 2);
@@ -193,7 +194,7 @@ export const [BuilderFiles, BuilderFilesCompact] = both(async (wrapper) => {
 	await until(() => root.querySelector('pre') !== null);
 });
 
-/** The stage's Export tab: the draft and each version, newest first, a hostile changelog as text, and promotion's steps. */
+/** The stage's Export tab: the draft and each version, newest first, the newest chosen, a hostile changelog as text, and promotion's steps. */
 export const [BuilderExport, BuilderExportCompact] = both(async (wrapper) => {
 	const element = await builder(wrapper, LIST, PANTRY_ID);
 	const root = element.shadowRoot as ShadowRoot;

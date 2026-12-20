@@ -5,8 +5,10 @@
  * confirmation, and shows its console, whose commands run on the preview copy, its worker view in a renderer frame on
  * the sandbox origin, and its files, read only (7.2); a write ends the preview, and so does leaving the builder. Axe
  * scans the section with the stage open. Every person's action is a press, so each is the kernel's command. Its Export
- * tab downloads the draft or a version as a `.zip` written in the page, and Promote opens it on promotion's steps (11.1,
- * 11.3, #4592).
+ * tab downloads the draft or a version as a `.zip` written in the page, the newest version first chosen, and
+ * "Promotion steps" opens it on promotion's steps (11.1, 11.3, #4592). Phase 8's Trial B named Preview (once "Run with
+ * my confirmation"), put the artifact's id on the stage and added "Ask the copilot", which opens the copilot's panel
+ * with focus in its message field (#4993).
  */
 
 import { readFile } from 'node:fs/promises';
@@ -32,6 +34,8 @@ let browser: Browser;
 let site: DeploymentSite;
 /** A deployment that lists an app, so the shell loads the app runtime a publish installs with (step 8). */
 let listed: DeploymentSite;
+/** A deployment whose `[copilot]` names the test provider, so the stage offers "Ask the copilot" (phase 8's Trial B). */
+let copilot: DeploymentSite;
 const POLL = { timeout: 15_000 };
 
 beforeAll(async () => {
@@ -40,6 +44,22 @@ beforeAll(async () => {
 		sandbox: true,
 		config: deploymentFile(deploymentEntry('hello', await packApp('hello'), { order: 10 })),
 	});
+	copilot = await serveDeployment({
+		sandbox: true,
+		config: [
+			'deployment_version = 4',
+			'',
+			'[apps]',
+			'',
+			'[copilot]',
+			'default = "scripted"',
+			'',
+			'[[copilot.providers]]',
+			'id = "scripted"',
+			'kind = "test"',
+			'model = "script"',
+		].join('\n'),
+	});
 	browser = await launchEngine();
 }, 120_000);
 
@@ -47,6 +67,7 @@ afterAll(async () => {
 	await browser?.close();
 	await site?.close();
 	await listed?.close();
+	await copilot?.close();
 });
 
 type Result = { success: boolean; data?: Record<string, unknown>; error?: { code: string } };
@@ -207,6 +228,45 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(errors).toEqual([]);
 	}, 120_000);
 
+	it("phase 8's Trial B: the palette's Open builder row opens the builder, where the person's apps are", async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Pantry' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		await page.keyboard.press('ControlOrMeta+K');
+		await expect.poll(async () => (await focused(page)).tag, POLL).toBe('input');
+		// Two letters inside its name are not a start of it: "de" offers no Open builder above a document command.
+		await page.keyboard.type('de');
+		// The "de" search has answered once its best match leads: a title starting "De", as no empty query's first is.
+		await expect
+			.poll(
+				async () =>
+					((await page.locator('loam-palette violet-option').first().textContent()) ?? '').trim(),
+				POLL
+			)
+			.toMatch(/^De/);
+		expect(
+			await page.locator('loam-palette violet-option[data-command="builder:open"]').count()
+		).toBe(0);
+		await page.keyboard.press('Backspace');
+		await page.keyboard.press('Backspace');
+		await page.keyboard.type('builder');
+		const row = page.locator('loam-palette violet-option').first();
+		await expect.poll(() => row.getAttribute('data-command'), POLL).toBe('builder:open');
+		expect((await row.locator('.result-name').textContent())?.trim()).toBe('Open builder');
+		await page.keyboard.press('Enter');
+		await expect
+			.poll(
+				() =>
+					builder(page)
+						.getByRole('button', { name: /^Pantry/ })
+						.count(),
+				POLL
+			)
+			.toBe(1);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
 	it('7.2: the stage checks a draft, runs it with the person’s confirmation, shows its console, view and files, and a write or leaving ends the preview', async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		const created = (await kernelCall(page, 'app-create', { title: 'Shelf' })) as Result;
@@ -225,8 +285,8 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			.poll(() => builder(page).getByRole('heading', { name: 'Shelf', level: 2 }).count(), POLL)
 			.toBe(1);
 		expect(await builder(page).getByText('Revision 1 is not checked').count()).toBe(1);
-		// Not checked: Run says why it cannot, by the check's summary.
-		const run = builder(page).getByRole('button', { name: 'Run with my confirmation' });
+		// Not checked: Preview says why it cannot, by the check's summary.
+		const run = builder(page).getByRole('button', { name: 'Preview', exact: true });
 		expect(await run.getAttribute('aria-disabled')).toBe('true');
 
 		// A check of the bare starter: whatever it finds is shown with its code, message and suggestion.
@@ -310,7 +370,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(rewritten.success, JSON.stringify(rewritten)).toBe(true);
 		await expect
 			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
-			.toBe('Revision 3 is the draft now. Run it to try it.');
+			.toBe('Revision 3 is the draft now. Preview it to try it.');
 		await expect.poll(() => console.count(), POLL).toBe(0);
 		expect(((await previewCall(page, `${artifact.instance}-item-count`)) as Result).success).toBe(
 			false
@@ -339,7 +399,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(errors).toEqual([]);
 	}, 180_000);
 
-	it("7.2: only the person's press runs a draft; Check and Run keep focus, the tabs follow APG's keys, and opening another app ends the preview", async () => {
+	it("7.2: only the person's press runs a draft; Check and Preview keep focus, the tabs follow APG's keys, and opening another app ends the preview", async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		const make = async (title: string) => {
 			const created = (await kernelCall(page, 'app-create', { title })) as Result;
@@ -365,7 +425,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		const runs = async () => ((await previewCall(page, name)) as Result).success;
 		await countPreviews(page);
 
-		// The unchecked Cellar: its held-back Run, pressed from the keyboard, opens nothing.
+		// The unchecked Cellar: its held-back Preview, pressed from the keyboard, opens nothing.
 		expect(
 			((await kernelCall(page, 'section-open', { section: 'builder', path: cellar.id })) as Result)
 				.success
@@ -406,7 +466,10 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(await previews(page)).toBe(0);
 		expect(await runs()).toBe(false);
 
-		// The person's press runs it, and focus stays on the button, now Run again.
+		// The person's press runs it, and focus stays on the button, now Preview again. Pressed from Files, it shows
+		// what it runs: the view (phase 8 Trial B).
+		const tab = (label: string) => builder(page).getByRole('tab', { name: label });
+		await tab('Files').click();
 		await run.focus();
 		await page.keyboard.press('Enter');
 		await expect
@@ -414,11 +477,11 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			.toBe('Running revision 2');
 		expect(await previews(page)).toBe(1);
 		expect(await runs()).toBe(true);
-		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Run again');
+		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Preview again');
+		expect(await tab('View').getAttribute('aria-selected')).toBe('true');
 
 		// The tabs: arrows wrap, Home and End go to the ends, and each selects as it moves.
-		const tab = (label: string) => builder(page).getByRole('tab', { name: label });
-		await tab('Console').focus();
+		await tab('Console').click();
 		for (const [key, label] of [
 			['ArrowRight', 'View'],
 			['End', 'Export'],
@@ -458,7 +521,9 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(agent.success, JSON.stringify(agent)).toBe(true);
 		await expect
 			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
-			.toBe('This preview ended or was opened again without your confirmation. Run it to try it.');
+			.toBe(
+				'This preview ended or was opened again without your confirmation. Preview it to try it.'
+			);
 		expect(await previewState(page, larder.id)).toBe('APP_PREVIEW_UNCONFIRMED');
 		// Leaving the builder ends the agent's preview as well as the person's.
 		expect(((await kernelCall(page, 'section-open', { section: 'inbox' })) as Result).success).toBe(
@@ -529,7 +594,87 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(errors).toEqual([]);
 	});
 
-	it("11.1, 11.3: Export downloads the draft or a version as a .zip of app-export's package, and Promote opens it on promotion's steps", async () => {
+	it("phase 8's Trial B: Publish opens a form on the changelog, refuses an empty one in words, and publishes the checked revision to the person", async () => {
+		// Publishing installs the version, which needs the shell's app runtime: a deployment that lists an app (step 8).
+		const { page, errors } = await openShell(browser, listed.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Pantry shelf' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as {
+			id: string;
+			instance: string;
+			files: Record<string, string>;
+		};
+		const opened = (await kernelCall(page, 'section-open', {
+			section: 'builder',
+			path: artifact.id,
+		})) as Result;
+		expect(opened.success, JSON.stringify(opened)).toBe(true);
+		const publish = builder(page).getByRole('button', { name: 'Publish', exact: true });
+		// Not checked: Publish says why it cannot, as Preview does, and opens nothing.
+		await expect.poll(() => publish.getAttribute('aria-disabled'), POLL).toBe('true');
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 1,
+			files: {
+				'loam-app.toml': `${artifact.files['loam-app.toml']}${command(artifact.instance)}`,
+				'src/handlers.js': HANDLERS,
+			},
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		expect(
+			((await kernelCall(page, 'app-check', { artifact: artifact.id })) as Result).success
+		).toBe(true);
+		await expect.poll(() => publish.getAttribute('aria-disabled'), POLL).toBe(null);
+		expect(await publish.getAttribute('aria-expanded')).toBe('false');
+
+		// The press opens the form, focus on its changelog.
+		await publish.click();
+		await expect.poll(() => publish.getAttribute('aria-expanded'), POLL).toBe('true');
+		const changelog = builder(page).getByLabel('Changelog');
+		await expect
+			.poll(
+				() =>
+					changelog.evaluate(
+						(field) => (field.getRootNode() as ShadowRoot).activeElement === field
+					),
+				POLL
+			)
+			.toBe(true);
+
+		// An empty changelog is refused in words, on the field, and nothing is published.
+		await builder(page).getByRole('button', { name: 'Publish version' }).click();
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Write what changed in this version');
+		expect(await changelog.getAttribute('aria-invalid')).toBe('true');
+
+		await changelog.fill('First shelf');
+		// Two submits at once, as a double press makes them: one version, not two.
+		await builder(page)
+			.locator('#builder-publish')
+			.evaluate((form) => {
+				(form as HTMLFormElement).requestSubmit();
+				(form as HTMLFormElement).requestSubmit();
+			});
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Published version 1 to you');
+		const versions = (await kernelCall(page, 'app-version-list', {
+			artifact: artifact.id,
+		})) as Result;
+		expect(
+			((versions.data?.versions ?? []) as Array<{ version: number; changelog: string }>).map(
+				(row) => [row.version, row.changelog]
+			),
+			JSON.stringify(versions)
+		).toEqual([[1, 'First shelf']]);
+		// The form closes, and focus goes back to Publish.
+		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Publish');
+		expect(await publish.getAttribute('aria-expanded')).toBe('false');
+		expect(errors).toEqual([]);
+	}, 120_000);
+
+	it("11.1, 11.3: Export downloads the draft or a version as a .zip of app-export's package, the newest version first, and Promotion steps opens it on promotion's steps", async () => {
 		// Publishing installs the version, which needs the shell's app runtime: a deployment that lists an app (step 8).
 		const { page, errors } = await openShell(browser, listed.origin);
 		const created = (await kernelCall(page, 'app-create', { title: 'Pantry shelf' })) as Result;
@@ -579,16 +724,16 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			)
 			.toBe(1);
 
-		// Promote is not a command (11.3): it opens Export, focus on its steps, and changes nothing.
+		// Promotion is not a command (11.3): "Promotion steps" opens Export, focus on its steps, and changes nothing.
 		await countPreviews(page);
-		await builder(page).getByRole('button', { name: 'Promote' }).click();
+		await builder(page).getByRole('button', { name: 'Promotion steps' }).click();
 		await expect
 			.poll(
 				() => builder(page).getByRole('tab', { name: 'Export' }).getAttribute('aria-selected'),
 				POLL
 			)
 			.toBe('true');
-		// The Promote button has the same name, so the poll waits for the heading itself, not the name alone.
+		// The poll waits for the heading itself, not a name alone.
 		await expect
 			.poll(async () => {
 				const at = await focused(page);
@@ -609,8 +754,11 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			undefined
 		);
 		expect(await axe(page)).toEqual([]);
+		// A published version is what Export first offers (phase 8's Trial B); the draft stays a choice.
+		expect(await from.inputValue()).toBe('1');
 
 		// The draft's .zip: app-export's files under the app's folder.
+		await from.selectOption('draft');
 		const draft = (await kernelCall(page, 'app-export', { artifact: artifact.id })) as Result;
 		expect(draft.success, JSON.stringify(draft)).toBe(true);
 		const press = async () => {
@@ -652,7 +800,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		expect(errors).toEqual([]);
 	}, 180_000);
 
-	it('11.1: Run from the Export tab leaves Export and its panel as they are; the console opens in its own tab', async () => {
+	it('11.1: Preview from the Export tab leaves Export and its panel as they are; the console opens in its own tab', async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		const created = (await kernelCall(page, 'app-create', { title: 'Pantry shelf' })) as Result;
 		expect(created.success, JSON.stringify(created)).toBe(true);
@@ -709,4 +857,57 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			.toBe(1);
 		expect(errors).toEqual([]);
 	}, 180_000);
+
+	it("phase 8's Trial B: the stage shows the artifact's id, and Ask the copilot opens the copilot's panel with focus in its message field", async () => {
+		const { page, errors } = await openShell(browser, copilot.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Seed tray' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as { id: string; files: Record<string, string> };
+		expect(
+			(
+				(await kernelCall(page, 'section-open', {
+					section: 'builder',
+					path: artifact.id,
+				})) as Result
+			).success
+		).toBe(true);
+		await expect
+			.poll(() => builder(page).getByRole('heading', { name: 'Seed tray', level: 2 }).count(), POLL)
+			.toBe(1);
+		// The id `app-publish` and the other artifact commands take, as text on the stage.
+		expect(await builder(page).getByText(artifact.id, { exact: false }).count()).toBe(1);
+		// The stage's head is drawn again on each read; focus on Ask the copilot stays there across one.
+		const ask = builder(page).getByRole('button', { name: 'Ask the copilot' });
+		await ask.focus();
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 1,
+			files: { 'loam-app.toml': `${artifact.files['loam-app.toml']}\n` },
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		await expect
+			.poll(() => builder(page).getByText('Revision 2', { exact: false }).count(), POLL)
+			.toBeGreaterThan(0);
+		expect((await focused(page)).label).toBe('Ask the copilot');
+		// Files names the way to change one: the copilot, by its button.
+		await builder(page).getByRole('tab', { name: 'Files' }).click();
+		await expect
+			.poll(() => builder(page).getByText('press Ask the copilot', { exact: false }).count(), POLL)
+			.toBe(1);
+
+		await builder(page).getByRole('button', { name: 'Ask the copilot' }).click();
+		await expect
+			.poll(async () => {
+				const at = await focused(page);
+				return `${at.hosts.includes('loam-copilot-panel')} ${at.tag}`;
+			}, POLL)
+			.toBe('true textarea');
+		// The panel's next message is the builder session's on the artifact shown (section 8).
+		expect(
+			await page.evaluate(
+				() => (document.querySelector('loam-shell') as HTMLElement | null)?.dataset.builder
+			)
+		).toBe(artifact.id);
+		expect(errors).toEqual([]);
+	}, 120_000);
 });

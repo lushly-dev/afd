@@ -524,8 +524,10 @@ describe('P2-E13: E2: what a hostile view can reach', () => {
 			const { page } = opened;
 			await openApp(page, 'fixture');
 			const { inner } = await viewFrames(page);
-			// A hover loads the rail's tooltip. The pointer then leaves the rail, so no pointer event of its is
-			// still on its way when the view opens a modal, which makes the rail inert.
+			// A hover loads the rail's tooltip. The press that opened the app dismissed it until the pointer left
+			// the entry, so the pointer leaves first. It then leaves the rail, so no pointer event of its is still
+			// on its way when the view opens a modal, which makes the rail inert.
+			await page.locator('loam-view-frame').hover();
 			await page.locator('loam-rail loam-app-entry[instance="fixture"] button').hover();
 			const tip = page.locator('loam-rail loam-tooltip');
 			await expect.poll(() => tip.evaluate((el) => el.matches(':popover-open'))).toBe(true);

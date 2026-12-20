@@ -208,6 +208,53 @@ function boundPanel(holdStarts = false) {
 	return { panel, shown, starts, sends, stops, release, startRelease };
 }
 
+describe('LoamCopilotPanel while a turn runs on between streams (phase 8 Trial B)', () => {
+	it('is working while the kernel says the latest turn runs, and stops when it ends', async () => {
+		vi.useFakeTimers();
+		renderCardsMock.mockReset();
+		let state = 'running';
+		let seq = 1;
+		const kernel = {
+			call: vi.fn((name: string) =>
+				Promise.resolve(
+					name === 'copilot-session-get'
+						? {
+								success: true,
+								data: {
+									session: { id: 'cps_1', taint: [] },
+									turns: [{ seq, state }],
+									confirmations: [],
+									suggestions: [],
+								},
+							}
+						: { success: true, data: {} }
+				)
+			),
+		};
+		const panel = new LoamCopilotPanel();
+		panel.kernel = kernel as never;
+		Object.defineProperty(panel, 'shadowRoot', {
+			value: { querySelector: () => ({}) },
+			configurable: true,
+		});
+		Object.defineProperty(panel, 'session', { get: () => 'cps_1', configurable: true });
+		await panel.refresh();
+		expect(panel.working).toBe(true);
+		state = 'done';
+		await panel.refresh();
+		expect(panel.working).toBe(false);
+		// A later turn still running when its reads' allowance is spent (330 of them) is no longer shown as working.
+		state = 'running';
+		seq = 2;
+		for (let read = 0; read < 330; read += 1) await panel.refresh();
+		expect(panel.working).toBe(true);
+		await panel.refresh();
+		expect(panel.working).toBe(false);
+		panel.reset();
+		vi.useRealTimers();
+	});
+});
+
 describe('LoamCopilotPanel bound to the builder (phase 7, section 8)', () => {
 	it('sends a message only to the session of the artifact the builder shows, across a slow stop and a second rebinding', async () => {
 		const { panel, shown, starts, sends, stops, release } = boundPanel();

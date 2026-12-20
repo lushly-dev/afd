@@ -4,16 +4,19 @@
  * one the path names. The list, with a form that creates a new app from the title the person types (7.1); the stage,
  * with the draft's state, its check result with each finding's suggestion, and three tabs: the console, which runs a
  * checked revision's commands on its preview copy (7.2, D48), the view, in a renderer frame, when the manifest has one,
- * and the draft's files, read only. "Run with my confirmation" runs `app-preview` as the person, which confirms the
- * preview (3.7); a write ends it, and so does leaving the builder or opening another artifact (7.2). A fourth tab, Export,
- * downloads the draft or a version as a `.zip` and lists promotion's steps, which Promote opens (11.1, 11.3); it is
- * the `stage-export` chunk's, loaded when the tab first opens. The console and the view of a running preview load from
- * the `preview-surface` chunk (14.10).
+ * and the draft's files, read only. Preview (named "Run with my confirmation" until phase 8's Trial B) runs `app-preview`
+ * as the person, which confirms the preview (3.7) and moves Files to the view; a write ends it, and so does
+ * leaving the builder or opening another artifact (7.2). A fourth tab, Export, downloads the draft or a version as a
+ * `.zip` and lists promotion's steps, which "Promotion steps" opens (11.1, 11.3); it is the `stage-export` chunk's,
+ * loaded when the tab first opens. The console and the view of a running preview load from the `preview-surface` chunk
+ * (14.10). Publish (phase 8's Trial B) runs `app-publish` of a checked revision with the changelog the person writes,
+ * and "Ask the copilot" opens the copilot's panel, whose next message starts the builder session on the artifact shown
+ * (section 8).
  *
- * Every read and write is a command: `app-artifact-list`, `app-artifact-get`, `app-draft-read`, `app-create`, `app-check`
- * and `app-preview`, so an agent does the same by calling them. An artifact's text is its author's (3.7): rendered as
- * text by the DOM API, never markup. Native controls on a constructable sheet, tokens only, as the inbox's are, so the
- * chunk shares no module with first paint but what it imports by type (2.4).
+ * Every read and write is a command: `app-artifact-list`, `app-artifact-get`, `app-draft-read`, `app-create`,
+ * `app-check`, `app-preview` and `app-publish`, so an agent does the same by calling them. An artifact's text is its
+ * author's (3.7): rendered as text by the DOM API, never markup. Native controls on a constructable sheet, tokens only,
+ * as the inbox's are, so the chunk shares no module with first paint but what it imports by type (2.4).
  */
 
 import type {
@@ -44,7 +47,7 @@ import {
 interface Answer<T = unknown> {
 	success: boolean;
 	data?: T;
-	error?: { code?: string; message?: string; suggestion?: string };
+	error?: { code?: string; message?: string; suggestion?: string; details?: { version?: number } };
 }
 
 type Tab = 'console' | 'view' | 'files' | 'export';
@@ -60,6 +63,10 @@ function el(
 	element.append(...children);
 	return element;
 }
+
+/** A required text field, as the section's forms take one. */
+const field = (id: string, name: string, maxlength: string) =>
+	el('input', { id, name, required: '', maxlength, autocomplete: 'off' }) as HTMLInputElement;
 
 /** A failure in words: its message and what to do, never a code alone. */
 const failed = (answer: Answer): string =>
@@ -135,6 +142,10 @@ export class LoamBuilder extends HTMLElement {
 	#shown = 0;
 	/** The artifact the path names is being read: its stage shows nothing of the last one meanwhile. */
 	#loading = false;
+	/** Publish's form is open under the stage's actions. */
+	#publishing = false;
+	/** An `app-publish` is on its way: a second press publishes nothing more. */
+	#publishBusy = false;
 	/** Why the running preview's console or view, or the Export tab, did not open, shown in the panel. */
 	#note: string | null = null;
 	/** Why the draft's files could not be read, shown in the Files tab. */
@@ -150,6 +161,10 @@ export class LoamBuilder extends HTMLElement {
 	/** The tab panel, kept across renders so the running console or view in it is never detached. */
 	#panel: HTMLElement;
 	#title: HTMLInputElement;
+	/** Publish's changelog, kept across renders so what the person typed stays. */
+	#changelog: HTMLInputElement;
+	/** Publish's form, kept across renders as its field is. */
+	#publish: HTMLElement;
 	/** The console or view element on the stage, rebuilt only when the running preview changes. */
 	#surface: HTMLElement | null = null;
 
@@ -161,31 +176,24 @@ export class LoamBuilder extends HTMLElement {
 		// The shell's action buttons, then the section's own rules, which come after them.
 		actionButton.addStylesTo(root);
 		root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
-		this.#title = el('input', {
-			id: 'builder-title',
-			name: 'title',
-			required: '',
-			maxlength: '80',
-			autocomplete: 'off',
-		}) as HTMLInputElement;
-		const create = el(
-			'form',
-			{ 'aria-labelledby': 'builder-new', novalidate: '' },
-			el('h2', { id: 'builder-new' }, 'New app'),
-			el('label', { for: 'builder-title' }, 'Title'),
-			el(
-				'div',
-				{ class: 'row' },
-				this.#title,
-				this.#button('Create', () => undefined, true)
-			)
+		this.#title = field('builder-title', 'title', '80');
+		const create = this.#form(
+			{ 'aria-labelledby': 'builder-new' },
+			this.#title,
+			'Title',
+			'Create',
+			() => this.#create(),
+			el('h2', { id: 'builder-new' }, 'New app')
 		);
-		(create.querySelector('button') as HTMLButtonElement).type = 'submit';
-		// The form's own Enter and its Create button submit it, never a keydown on whatever has focus.
-		create.addEventListener('submit', (event) => {
-			event.preventDefault();
-			void this.#create();
-		});
+		// The kernel's `CHANGELOG_MAX`, which the chunk cannot import: it takes the kernel's types alone (2.4).
+		this.#changelog = field('builder-changelog', 'changelog', '2000');
+		this.#publish = this.#form(
+			{ id: 'builder-publish', 'aria-label': 'Publish' },
+			this.#changelog,
+			'Changelog',
+			'Publish version',
+			() => this.#publishVersion()
+		);
 		this.#list = el('ul', { 'aria-label': 'Your apps' });
 		this.#empty = el('p', { class: 'empty' }, 'No apps yet. Give a new one a title to start.');
 		this.#status = el('p', { class: 'status', role: 'status' });
@@ -232,6 +240,7 @@ export class LoamBuilder extends HTMLElement {
 					this.#note = null;
 					this.#title.value = '';
 					this.#title.removeAttribute('aria-invalid');
+					this.#closePublish();
 					this.#say('');
 					this.#loading = true;
 					this.#render();
@@ -266,22 +275,34 @@ export class LoamBuilder extends HTMLElement {
 		else delete shell?.dataset.builder;
 	}
 
-	/** "Ask the builder to fix" (7.2): the panel opens, and the builder session is sent the check's findings. */
-	async #ask(report: AppCheckReportV1): Promise<void> {
-		// The report is this artifact's: once the stage shows another, or none, it goes to no session.
+	/**
+	 * The copilot's panel, opened (7.2), once it is there; null once the stage shows another artifact, or none, so what
+	 * was for this one goes to no session, or when it did not open.
+	 */
+	async #copilot(): Promise<{
+		submit(text: string): Promise<void>;
+		focusInput(): void;
+	} | null> {
 		const artifact = this.#artifact;
 		const shell = this.shell;
 		await this.kernel?.call('layout-set', copilotOpening(shell?.dataset.layoutClass));
 		for (let tries = 0; tries < 100; tries += 1) {
-			if (this.#artifact !== artifact) return;
+			if (this.#artifact !== artifact) return null;
 			const panel = shell?.shadowRoot?.querySelector('loam-copilot-panel') as {
-				submit?(text: string): Promise<void>;
+				submit(text: string): Promise<void>;
+				focusInput(): void;
 			} | null;
-			if (panel?.submit) return panel.submit(fixMessage(report));
+			if (panel?.submit) return panel;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 		// Slow to load, or no model: the panel, once open, says which.
 		this.#say('The copilot did not open: ask it in its panel');
+		return null;
+	}
+
+	/** "Ask the builder to fix" (7.2): the panel opens, and the builder session is sent the check's findings. */
+	async #ask(report: AppCheckReportV1): Promise<void> {
+		await (await this.#copilot())?.submit(fixMessage(report));
 	}
 
 	/**
@@ -307,7 +328,7 @@ export class LoamBuilder extends HTMLElement {
 		this.#note = null;
 		this.#dropSurface();
 		this.#say(
-			'This preview ended or was opened again without your confirmation. Run it to try it.'
+			'This preview ended or was opened again without your confirmation. Preview it to try it.'
 		);
 		this.#renderStage();
 	}
@@ -341,6 +362,7 @@ export class LoamBuilder extends HTMLElement {
 			this.#tab = 'console';
 			this.#export = null;
 			this.#note = null;
+			this.#closePublish();
 			this.#say('');
 			// The last artifact's controls go at once, so none acts on the next one before it shows.
 			this.#loading = artifact !== null;
@@ -360,6 +382,13 @@ export class LoamBuilder extends HTMLElement {
 		await this.#read();
 	}
 
+	/** Publish's form closes, what was typed in it gone, as another artifact or person shows. */
+	#closePublish(): void {
+		this.#publishing = false;
+		this.#changelog.value = '';
+		this.#changelog.removeAttribute('aria-invalid');
+	}
+
 	/** `section-open` of the builder at `path`: an artifact, or the Team view. */
 	#open(path: string) {
 		return this.kernel?.call('section-open', { section: 'builder', path });
@@ -375,11 +404,38 @@ export class LoamBuilder extends HTMLElement {
 			{ type: 'button', class: primary ? 'action primary' : 'action' },
 			label
 		) as HTMLButtonElement;
-		// "Run with my confirmation" confirms the preview (3.7): the person's own press alone, never a script's `click()`.
+		// Preview confirms the preview (3.7): the person's own press alone, never a script's `click()`.
 		made.addEventListener('click', (event) => {
 			if (!trusted || event.isTrusted) void run();
 		});
 		return made;
+	}
+
+	/** A form of one required field: its own Enter and its submit button submit it, never a keydown elsewhere. */
+	#form(
+		attributes: Record<string, string>,
+		input: HTMLInputElement,
+		label: string,
+		submit: string,
+		run: () => unknown,
+		...head: HTMLElement[]
+	): HTMLElement {
+		const button = this.#button(submit, () => undefined, true);
+		button.type = 'submit';
+		// The stage's head is drawn again on every read, and keeps focus on a control by its id.
+		button.id = `${input.id}-submit`;
+		const form = el(
+			'form',
+			{ ...attributes, novalidate: '' },
+			...head,
+			el('label', { for: input.id }, label),
+			el('div', { class: 'row' }, input, button)
+		);
+		form.addEventListener('submit', (event) => {
+			event.preventDefault();
+			void run();
+		});
+		return form;
 	}
 
 	/** Read the list and the artifact the path names, then render; a later read wins. */
@@ -411,7 +467,7 @@ export class LoamBuilder extends HTMLElement {
 			this.#note = null;
 			this.#dropSurface();
 			// A write or a restore moved the draft on: the kernel ended the preview (3.7), and the stage says so.
-			if (record) this.#say(`Revision ${record.revision} is the draft now. Run it to try it.`);
+			if (record) this.#say(`Revision ${record.revision} is the draft now. Preview it to try it.`);
 			// The artifact could not be read: the stage shows no preview, so none stays open behind it.
 			else if (artifact !== null) this.kernel?.previewEnd(artifact);
 		}
@@ -476,14 +532,24 @@ export class LoamBuilder extends HTMLElement {
 		const check = this.#button('Check', () => this.#check());
 		check.id = 'builder-do-check';
 		const run = this.#button(
-			this.#running === record.revision ? 'Run again' : 'Run with my confirmation',
+			this.#running === record.revision ? 'Preview again' : 'Preview',
 			() => (runnable ? this.#run() : undefined),
 			true,
 			true
 		);
 		run.id = 'builder-do-run';
+		// Publish opens its form, with focus on the changelog, or closes it.
+		const publish = this.#button('Publish', () => {
+			if (!runnable) return;
+			this.#publishing = !this.#publishing;
+			this.#renderStage();
+			if (this.#publishing) this.#changelog.focus();
+		});
+		publish.id = 'builder-do-publish';
+		publish.setAttribute('aria-expanded', String(this.#publishing && runnable));
+		publish.setAttribute('aria-controls', 'builder-publish');
 		// Promotion is not a command (11.3): it opens Export, whose steps happen outside the shell.
-		const promote = this.#button('Promote', async () => {
+		const promote = this.#button('Promotion steps', async () => {
 			this.#select('export');
 			const shown = this.#shown;
 			await this.#loadExport();
@@ -491,21 +557,41 @@ export class LoamBuilder extends HTMLElement {
 				this.#panel.querySelector<HTMLElement>('#builder-promote')?.focus();
 		});
 		promote.id = 'builder-do-promote';
-		if (!runnable) {
-			run.setAttribute('aria-disabled', 'true');
-			run.setAttribute('aria-describedby', 'builder-check-summary');
-		}
+		if (!runnable)
+			for (const held of [run, publish]) {
+				held.setAttribute('aria-disabled', 'true');
+				held.setAttribute('aria-describedby', 'builder-check-summary');
+			}
 		// The head is drawn again on every read: focus on one of its controls stays on that control.
 		const focused = (this.shadowRoot?.activeElement as HTMLElement | null) ?? null;
 		const refocus = focused && this.#head.contains(focused) ? focused.id : '';
 		this.#head.replaceChildren(
 			el('h2', { id: 'builder-stage', tabindex: '-1' }, record.title),
+			// Its id as text, for the commands that take one, `app-publish`'s and the palette's.
 			el(
 				'p',
 				{ class: 'meta' },
-				`${record.instance} · Revision ${record.revision} · ${artifactMeta(record)}`
+				`${record.instance} · ${record.id} · Revision ${record.revision} · ${artifactMeta(record)}`
 			),
-			el('div', { class: 'row' }, check, run, promote),
+			el(
+				'div',
+				{ class: 'row' },
+				check,
+				run,
+				publish,
+				promote,
+				// The copilot is the builder's agent (section 8): the way to change a file, read only here.
+				...(this.shell?.copilot
+					? [
+							Object.assign(
+								this.#button('Ask the copilot', async () => (await this.#copilot())?.focusInput()),
+								// The head is drawn again on every read, and keeps focus on a control by its id.
+								{ id: 'builder-do-ask' }
+							),
+						]
+					: [])
+			),
+			...(this.#publishing && runnable ? [this.#publish] : []),
 			this.#renderCheck(record),
 			this.#renderTabs(resource !== null)
 		);
@@ -626,7 +712,9 @@ export class LoamBuilder extends HTMLElement {
 				el(
 					'p',
 					{ class: 'meta' },
-					'Read only: ask the builder to change a file, or export and import it.'
+					this.shell?.copilot
+						? 'Read only: press Ask the copilot to change a file, or export and import it.'
+						: 'Read only: export a file to change it, and import it.'
 				),
 				choose,
 				file === null
@@ -659,8 +747,8 @@ export class LoamBuilder extends HTMLElement {
 					: this.#running === record.revision
 						? (this.#note ?? 'Opening…')
 						: this.#tab === 'view'
-							? `Run revision ${record.revision} to see its view.`
-							: `Run revision ${record.revision} to try its commands here.`
+							? `Preview revision ${record.revision} to see its view.`
+							: `Preview revision ${record.revision} to try its commands here.`
 			)
 		);
 	}
@@ -764,6 +852,49 @@ export class LoamBuilder extends HTMLElement {
 		await this.#read();
 	}
 
+	/** `app-publish` of the checked revision the stage shows, with the changelog the person wrote (section 6). */
+	async #publishVersion(): Promise<void> {
+		const kernel = this.kernel;
+		const record = this.#record;
+		const input = this.#changelog;
+		const changelog = input.value.trim();
+		if (!kernel || !record || this.#publishBusy) return;
+		if (changelog === '') {
+			input.setAttribute('aria-invalid', 'true');
+			this.#say('Write what changed in this version');
+			input.focus();
+			return;
+		}
+		input.removeAttribute('aria-invalid');
+		this.#say('Publishing…');
+		this.#publishBusy = true;
+		// The person left the builder or this artifact while it ran, or another person came: say nothing, move nothing.
+		const shown = this.#shown;
+		const moved = () => shown !== this.#shown || record.id !== this.#artifact || !this.isConnected;
+		let answer: Answer<{ version: { version: number } }>;
+		try {
+			answer = (await kernel.call<{ version: { version: number } }>('app-publish', {
+				artifact: record.id,
+				revision: record.revision,
+				changelog,
+			})) as Answer<{ version: { version: number } }>;
+		} finally {
+			this.#publishBusy = false;
+		}
+		if (moved()) return;
+		// A version made, even one that could not then be installed, closes the form: pressing again would make another.
+		const made = answer.data?.version.version ?? answer.error?.details?.version;
+		if (made !== undefined) {
+			input.value = '';
+			this.#publishing = false;
+		}
+		this.#say(answer.success ? `Published version ${made} to you` : failed(answer));
+		await this.#read();
+		// The form closed, its button with it: focus goes back to Publish.
+		if (made !== undefined && !moved())
+			this.#head.querySelector<HTMLElement>('#builder-do-publish')?.focus();
+	}
+
 	/** `app-preview` as the person, which confirms it (3.7), of the revision the stage shows (section 6). */
 	async #run(): Promise<void> {
 		const kernel = this.kernel;
@@ -793,6 +924,9 @@ export class LoamBuilder extends HTMLElement {
 		}
 		this.#running = record.revision;
 		this.#note = null;
+		// Preview shows what it runs: from the read-only Files, its view, or its console when it has none (phase 8's
+		// Trial B). Export keeps its tab, where a download may be under way (11.1).
+		if (this.#tab === 'files') this.#tab = 'view';
 		this.#dropSurface();
 		this.#say(`Running revision ${record.revision}`);
 		this.#renderStage();

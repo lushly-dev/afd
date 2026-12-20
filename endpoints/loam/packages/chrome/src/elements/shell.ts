@@ -569,6 +569,9 @@ export class LoamShell extends FASTElement {
 			// What E1 reads: everything requested before this mark is the first paint (2.2).
 			view.performance?.mark?.('loam-stage-b');
 			void kernel.startApps();
+			// A panel restored open: boot's `#present` ran before the part rendered, so the copilot mounts here,
+			// after first paint (phase 8's Trial B found it pressed and empty after a reload).
+			if (this.presentation.panel !== 'closed') this.#openCopilot();
 			// Its chunk loads beside stage B; it starts once stage B ends.
 			if (this.appCount > 0) void this.#loadApps();
 			whenIdle(view, () => {
@@ -926,6 +929,30 @@ export class LoamShell extends FASTElement {
 			);
 	}
 
+	/**
+	 * Focus the copilot's message box once its panel has mounted; with no copilot, nothing moves. The part, the chunk and
+	 * the composer's own field each arrive in their own time, so it tries until focus lands, for a few seconds at most, and
+	 * stops once the panel closes or focus has moved anywhere else: where the person put it, it stays.
+	 */
+	async #focusCopilot(): Promise<void> {
+		if (!this.copilot) return;
+		const from = deepActiveElement(this.ownerDocument);
+		const until = performance.now() + 5000;
+		// Read afresh after each wait: the person can close the panel, or the shell leave the page, meanwhile.
+		const closed = () => !this.$fastController.isConnected || this.presentation.panel === 'closed';
+		while (performance.now() < until && !closed()) {
+			this.#openCopilot();
+			await this.#copilot;
+			if (closed() || deepActiveElement(this.ownerDocument) !== from) return;
+			const panel = this.#q('loam-panel > loam-copilot-panel') as {
+				focusInput?(): boolean;
+			} | null;
+			if (panel?.focusInput?.()) return;
+			// A timer, not a frame: a page the browser does not paint runs no frames.
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	}
+
 	/** Safe reload guard called by desktop `setup_apply_reload` (phase 5 no-terminal amendment, 9.2 step 6). */
 	requestReload(): Promise<'reloaded' | 'prompted'> {
 		return this.#copilotChunk().then((m) => m.requestShellReload(this));
@@ -1112,7 +1139,12 @@ export class LoamShell extends FASTElement {
 				void import('../new/new-menu.js').then(({ openNew }) => openNew(this, detail.key));
 				break;
 			case 'toggle':
-				void this.toggle(detail.part);
+				void this.toggle(detail.part).then(() => {
+					// Opening the panel from its button moves focus to the copilot's message box: left on the button, the
+					// person's Enter closed the panel again (phase 8's Trial B).
+					if (detail.part === 'panel' && this.presentation.panel !== 'closed')
+						void this.#focusCopilot();
+				});
 				break;
 			case 'close':
 				void this.#closePart(detail.part);

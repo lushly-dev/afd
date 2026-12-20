@@ -39,6 +39,7 @@ const workerEnv = await createAppTestKernel({
 ### Key options and rules
 
 - **Determinism with `await replay()` and `kernel.dispose()`:** call `await replay()` at the end of every test that runs commands. It replays the recorded journal on a fresh kernel with the same stepping clock and seeded PRNG, throws on any divergence, and returns `{ report: { diverged: false, ... } }`. Always read time and randomness from `context.now()` and `context.random()`, never `Date.now()` or `Math.random()`. Call `await kernel.dispose()` (for example in `finally`) to close in-process worker channels and timers cleanly.
+- **The test kernel's clock and randomness:** `context.now()` returns epoch milliseconds from a stepping clock that starts at 2026-01-01T00:00:00Z (`1767225600000`) and advances 1 ms on every reading, the kernel's own included, so assert the order of timestamps rather than exact values. `context.random()` returns a number in `[0, 1)` from a pseudo-random source seeded with the app's id, so the same calls give the same values on every run and in `replay()`.
 - **Testing narrowed grants (`grants`):** pass a subset of grant names to verify that optional capabilities degrade cleanly when a deployer withholds a grant.
 - **Testing agent autonomy (`agents: 'ask'`):** switch `agents` to `'ask'` and invoke commands through `kernel.agent.call(...)` to verify that mutating or destructive commands return `CONFIRMATION_PENDING` until the person approves them.
 - **Mounted apps (`kind = "mounted"`):** `createAppTestKernel` refuses mounted manifests with `MOUNT_TRANSPORT_UNAVAILABLE` because no remote MCP transport runs in-process. Verify mounted manifests with `loam app check` and `loam app pack`, and test live mounts through a deployment or `.loam-plugin` integration test.
@@ -62,7 +63,7 @@ Good command names, descriptions, and schemas let an agent choose the right tool
 }
 ```
 
-Pass the app's parsed manifest (`readAppManifest`), the `tests/affordance.json` text (or parsed object), and an `AffordanceModelV1` (a deterministic stub in offline CI, or a live model during authoring) to `gradeAffordance` (matching the worker scaffold in `endpoints/loam/packages/cli/src/templates.ts`):
+Pass the app's parsed manifest (`readAppManifest`), the `tests/affordance.json` text (or parsed object), and an `AffordanceModelV1` (a deterministic stub in offline CI, or a live model during authoring) to `gradeAffordance`, as the test that `loam app new --kind view --runtime worker` writes does:
 
 ```ts
 import { readFile } from 'node:fs/promises';

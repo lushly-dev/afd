@@ -30,21 +30,24 @@ interface PaletteShell extends NewHost {
 }
 
 /**
- * A row that is not a plain command: a document to open, a setting to show, what New creates, the inbox, background
- * tasks, a command run as a background task (Mail step F8e, §9.1), or a command that needs input, which the palette's
- * input prompt asks for (7.1).
+ * A row that is not a plain command: a document to open, a setting to show, what New creates, the inbox, the builder,
+ * background tasks, a command run as a background task (Mail step F8e, §9.1), or a command that needs input, which the
+ * palette's input prompt asks for (7.1).
  */
 type Row =
 	| { document: string }
 	| { setting: string }
 	| { item: NewItemV1 }
 	| { inbox: true }
+	| { builder: true }
 	| { taskPanel: true }
 	| { task: string }
 	| { input: string };
 
 /** The "Open inbox" row's name, no command's (a command's name has no colon). */
 const OPEN_INBOX = 'inbox:open';
+/** The "Open builder" row's name, no command's (phase 8's Trial B). */
+const OPEN_BUILDER = 'builder:open';
 /** The "Open background tasks" row's name, no command's (Mail step F8e, §9.1). */
 const OPEN_TASKS = 'tasks:open';
 
@@ -52,6 +55,21 @@ const OPEN_TASKS = 'tasks:open';
 const asksInbox = (query: string): boolean => {
 	const wanted = query.trim().toLowerCase();
 	return wanted.length > 1 && ('open inbox'.includes(wanted) || /inbox|notif|notice/.test(wanted));
+};
+
+/**
+ * Whether a query asks for the builder, a part of "Open builder" or a word for what it holds: phase 8's Trial B found
+ * New's App the only way back to an app being built.
+ */
+const asksBuilder = (query: string): boolean => {
+	const wanted = query.trim().toLowerCase();
+	// A start of its name, never any two letters of it: "de" is the start of a document command, not the builder.
+	return (
+		wanted.length > 1 &&
+		('open builder'.startsWith(wanted) ||
+			'builder'.startsWith(wanted) ||
+			/build|\bapps\b/.test(wanted))
+	);
 };
 
 /** Whether a query explicitly asks for the background tasks panel (promoted above app commands). */
@@ -155,6 +173,15 @@ export class ShellPalette {
 				name: OPEN_INBOX,
 				title: 'Open inbox',
 				description: 'Your notices, and what is waiting for you',
+				disabled: false,
+			});
+		}
+		if (asksBuilder(query)) {
+			this.#rows.set(OPEN_BUILDER, { builder: true });
+			rows.unshift({
+				name: OPEN_BUILDER,
+				title: 'Open builder',
+				description: 'The apps you build: check, preview, publish and export them',
 				disabled: false,
 			});
 		}
@@ -283,9 +310,11 @@ export class ShellPalette {
 					? await kernel.call('palette-run', { command: row.task, asTask: true })
 					: 'inbox' in row
 						? await kernel.call('section-open', { section: 'inbox' })
-						: 'setting' in row
-							? await kernel.call('section-open', { section: 'settings', target: row.setting })
-							: await kernel.call('document-open', { document: row.document, preview: false });
+						: 'builder' in row
+							? await kernel.call('section-open', { section: 'builder' })
+							: 'setting' in row
+								? await kernel.call('section-open', { section: 'settings', target: row.setting })
+								: await kernel.call('document-open', { document: row.document, preview: false });
 		if (!result.success) {
 			if (shellKey) {
 				await kernel.call('toast-show', {

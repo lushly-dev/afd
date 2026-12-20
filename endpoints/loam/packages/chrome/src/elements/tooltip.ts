@@ -9,7 +9,7 @@
  *
  * It shows on hover and on keyboard focus, stays while the pointer moves onto it, and Escape dismisses it
  * wherever focus is, until the pointer and focus have both left (WCAG 1.4.13). A press of a dimmed entry
- * shows it too. It is `aria-hidden`: an entry names itself, and a dimmed one describes itself.
+ * shows it too; a press of any other dismisses it, as Escape does. It is `aria-hidden`: an entry names itself, and a dimmed one describes itself.
  */
 
 import { css, FASTElement, html } from '@lushly-dev/fast-element';
@@ -139,6 +139,12 @@ export class LoamTooltip extends FASTElement {
 		else if (type === 'pointerover') this.#show(target);
 		else if (type === 'click') {
 			if (target.dimmed) this.#show(target, true);
+			else {
+				// A press opens what the entry names: its tooltip goes, as Escape's does, so it never lies over the app
+				// it opened (phase 8's Trial B found one over a view's button).
+				this.#dismissed = true;
+				this.#close();
+			}
 		} else if ((path[0] as Element).matches(':focus-visible')) this.#show(target);
 	}
 

@@ -458,4 +458,9 @@ export function renderCards(
 	if (taint) cards.push(text('p', taint, 'taint'));
 	region.replaceChildren(...cards);
 	region.hidden = cards.length === 0;
+	// Named by what it holds: a taint mark or a failure alone waits on nobody (phase 8's Trial B read it as waiting).
+	const asks =
+		records?.confirmations.some((card) => card.state === 'pending') ||
+		records?.suggestions.some((card) => !card.ran);
+	region.setAttribute('aria-label', asks ? 'Waiting for you' : 'About this conversation');
 }

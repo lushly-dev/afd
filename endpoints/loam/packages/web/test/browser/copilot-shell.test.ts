@@ -14,6 +14,7 @@ import {
 	axe,
 	type DeploymentSite,
 	deploymentEntry,
+	focused,
 	kernelCall,
 	openApp,
 	openShell,
@@ -213,6 +214,121 @@ describe('the copilot named by the deployment (step 2)', () => {
 		}
 		const p95 = [...times].sort((a, b) => a - b)[Math.ceil(0.95 * times.length) - 1] as number;
 		expect(p95).toBeLessThan(PANEL_OPEN_P95_MS);
+	});
+
+	it('moves focus to the copilot’s message box when Panel opens it, so Enter does not close it again (phase 8 Trial B)', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		await page.locator('loam-titlebar button[data-toggle="panel"]').click();
+		const landed = async () => {
+			const at = await focused(page);
+			return `${at.hosts.includes('loam-copilot-panel')} ${at.tag}`;
+		};
+		await expect
+			.poll(landed)
+			.toBe('true textarea')
+			.catch(async (error: Error) => {
+				// Where the panel stood when focus did not land, since only a CI runner has shown it.
+				const state = await page
+					.evaluate(() => {
+						const shell = document.querySelector('loam-shell');
+						const panel = shell?.shadowRoot?.querySelector('loam-panel loam-copilot-panel');
+						const composer = panel?.shadowRoot?.querySelector('violet-chat-composer') as
+							| (HTMLElement & { textareaEl?: Element | null })
+							| null
+							| undefined;
+						return {
+							panel: (shell as HTMLElement | null)?.dataset.panel,
+							mounted: Boolean(panel),
+							disabled: composer?.hasAttribute('disabled'),
+							field: Boolean(composer?.textareaEl),
+							visibility: document.visibilityState,
+							focus: document.hasFocus(),
+						};
+					})
+					// A page that crashed or closed keeps the assertion's own message.
+					.catch((reason: unknown) => ({ unread: String(reason) }));
+				throw new Error(
+					`${error.message}; ${JSON.stringify(state)}; errors ${JSON.stringify(opened.errors)}`
+				);
+			});
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('mounts the copilot in a panel restored open after a reload, not an empty part (phase 8 Trial B)', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		await openPanel(page);
+		await page.reload();
+		await page.waitForFunction(
+			() =>
+				Boolean(
+					document
+						.querySelector('loam-shell')
+						?.shadowRoot?.querySelector('loam-panel > loam-copilot-panel')
+				),
+			undefined,
+			{ timeout: 10_000 }
+		);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('keeps the message box in view when the conversation outgrows the panel: the thread scrolls (phase 8 Trial B)', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		const { page } = opened;
+		await agentCall(page, 'layout-set', { panel: { open: true, height: 240 } });
+		await openPanel(page);
+		// A conversation taller than the part, as Trial B's builder session grew.
+		await page.evaluate(() => {
+			const tall = document.createElement('div');
+			tall.style.blockSize = '2000px';
+			document
+				.querySelector('loam-shell')
+				?.shadowRoot?.querySelector('loam-copilot-panel')
+				?.shadowRoot?.querySelector('.thread')
+				?.append(tall);
+		});
+		await surfacesIdle(page);
+		const box = await page.evaluate(() => {
+			const shell = document.querySelector('loam-shell')?.shadowRoot;
+			const body = shell
+				?.querySelector('loam-panel')
+				?.shadowRoot?.querySelector('.body') as HTMLElement;
+			const composer = shell
+				?.querySelector('loam-copilot-panel')
+				?.shadowRoot?.querySelector('.composer') as HTMLElement;
+			return {
+				inside: composer.getBoundingClientRect().bottom <= body.getBoundingClientRect().bottom + 1,
+				scrolls: body.scrollHeight > body.clientHeight + 1,
+			};
+		});
+		expect(box).toEqual({ inside: true, scrolls: false });
+		// The working line is a status always in the tree, empty while idle, so its words are announced as they come.
+		const line = (working: boolean) =>
+			page.evaluate((on) => {
+				const panel = document
+					.querySelector('loam-shell')
+					?.shadowRoot?.querySelector('loam-copilot-panel') as
+					| (HTMLElement & { working: boolean })
+					| null;
+				if (panel) panel.working = on;
+				return new Promise<string | null>((resolve) =>
+					requestAnimationFrame(() =>
+						resolve(
+							panel?.shadowRoot?.querySelector('p.working[role="status"]')?.textContent ?? null
+						)
+					)
+				);
+			}, working);
+		expect(await line(false)).toBe('');
+		expect(await line(true)).toBe('The copilot is working…');
+		expect(await line(false)).toBe('');
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
 	});
 
 	it('leaves the copilot’s panel in the part when apps switch: it is the shell’s, not the app’s', async () => {

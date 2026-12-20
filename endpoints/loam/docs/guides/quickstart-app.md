@@ -11,7 +11,7 @@ While `@lushly-dev/loam-*` packages remain `private: true` (quarantined), export
 - `LOAM_PACKAGES` — absolute path to `endpoints/loam/packages` (built with `pnpm -F "@lushly-dev/loam-cli..." -F "@lushly-dev/loam-testing..." build`, which compiles `loam-cli`, `loam-sdk`, `loam-kernel`, and `loam-testing`).
 - `LOAM_WEB_DIST` — absolute path to `endpoints/loam/packages/web/dist` (built with `pnpm -F "@lushly-dev/loam-web..." -F "!@lushly-dev/loam-host" build`).
 
-In an offline environment (such as CI or a clean sandbox with no registry access), set `LOAM_TOOLCHAIN_SETUP` to a helper that symlinks `node_modules` from your workspace, or run `pnpm --dir ./ledger install --offline` against a pre-populated store.
+In an offline environment (such as CI or a clean sandbox with no registry access), set `LOAM_TOOLCHAIN_SETUP` to a helper that symlinks `node_modules` from your workspace, or run `pnpm --dir ./ledger install --offline` against a pre-populated store. Either way, the first `pnpm --dir ledger <script>` may print a short offline install (`Packages: +N`) before it runs the script: pnpm is completing the linked tree from its store, and nothing is downloaded from a registry.
 
 ## 1. Scaffold the app outside Loam
 
@@ -36,9 +36,21 @@ fi
 
 `loam app new` wrote a version 5 manifest (`ledger/loam-app.toml`), a starter handler (`ledger/src/app.ts`), a JSON Schema (`ledger/schemas/ledger-ping.input.json`), and a Vitest suite (`ledger/test/app.test.ts`).
 
+The manifest's top-level `description` is a placeholder (`"The Ledger app; describe what it is for."`). `loam app check` does not flag it, but people and agents read it to decide what the app is for, so replace it with one sentence of your own before you publish.
+
 ## 2. Add a state-changing command and input schema
 
-Add the `store` and `clock` grants and two commands — `ledger-entry-add` (mutating, `effects = ["store-write"]`) and `ledger-entry-list` (read-only, `effects = ["inspect"]`) — along with closed JSON Schemas (`additionalProperties: false`). Valid `effects` values are `"inspect"` (read-only), `"store-write"`, `"plugin-state"`, and `"external"`. Start each command's `description` with a standard action verb (such as `Creates`, `Lists`, `Updates`, `Deletes`, or `Retrieves`) so `loam app check`'s surface-quality check passes with zero warnings. Use `context.now()` (provided by the `clock` grant, returning epoch milliseconds) instead of `Date.now()` so `replay()` stays deterministic. `defineApp` types `handlers` as `Record<string, AppCommandHandlerV1<never>>` so each handler can explicitly annotate its `input` parameter without a cast:
+Add the `store` and `clock` grants and two commands — `ledger-entry-add` (mutating, `effects = ["store-write"]`) and `ledger-entry-list` (read-only, `effects = ["inspect"]`) — along with closed JSON Schemas (`additionalProperties: false`). Valid `effects` values are `"inspect"` (read-only), `"store-write"`, `"plugin-state"`, and `"external"`. Start each command's `description` with a standard action verb (such as `Creates`, `Lists`, `Updates`, `Deletes`, or `Retrieves`) so `loam app check`'s surface-quality check passes with zero warnings. Use `context.now()` (provided by the `clock` grant, returning epoch milliseconds) instead of `Date.now()` so `replay()` stays deterministic. `defineApp` types `handlers` as `Record<string, AppCommandHandlerV1<never>>` so each handler can explicitly annotate its `input` parameter without a cast.
+
+A handler returns `success(data, { reasoning })` or `failure({ code, message, suggestion })`, both exported by `@lushly-dev/loam-sdk`. Give every failure a `SCREAMING_SNAKE_CASE` `code` and a `suggestion` that tells the caller what to do next; `ledger-entry-add` below refuses a duplicate label that way.
+
+The handler's second argument, `AppCallContextV1`, carries what the manifest's grants allow, each optional because a deployer can withhold a grant:
+
+- `context.now()` (grant `clock`): the current time in epoch milliseconds.
+- `context.random()` (grant `random`): a number in `[0, 1)`, like `Math.random()`.
+- `context.store` (grant `store`): the app's scoped key-value store, with `get(key)`, `put(key, value)`, `delete(key)` and `list(prefix)`.
+
+`loam app check` also scores each input schema's complexity and warns (`SURFACE_SCHEMA_COMPLEXITY`) at a score of 13 or more; a command that declares `examples` gets an informational finding instead. The score counts 1 per property, 3 per level of nesting (the top-level object is level 1), 5 per union (`anyOf`/`oneOf`), 2 per `allOf`, 1 per `enum`, 2 per `pattern`, 1 per bound (`minLength`, `maxLength`, `minimum`, `maximum`, `minItems`, `maxItems`), and up to 4 more for the share of optional properties. A flat schema with four bounded properties can reach 13: drop bounds the handler does not need, or split the command.
 
 <!-- guide-run -->
 ```sh
@@ -92,7 +104,7 @@ input_schema = "schemas/ledger-entry-list.input.json"
 EOF
 
 cat <<'EOF' > ledger/src/app.ts
-import { type AppCallContextV1, defineApp, success } from '@lushly-dev/loam-sdk';
+import { type AppCallContextV1, defineApp, failure, success } from '@lushly-dev/loam-sdk';
 
 interface LedgerEntry {
   label: string;
@@ -111,6 +123,13 @@ export default defineApp({
       context: AppCallContextV1
     ) => {
       const existing = (await context.store?.get<LedgerEntry[]>(ENTRIES_KEY)) ?? [];
+      if (existing.some((entry) => entry.label === input.label)) {
+        return failure({
+          code: 'LEDGER_ENTRY_EXISTS',
+          message: `An entry labeled ${input.label} already exists.`,
+          suggestion: 'Choose a different label, or call ledger-entry-list to see existing entries.',
+        });
+      }
       const entry: LedgerEntry = {
         label: input.label,
         cents: input.cents,
@@ -132,7 +151,7 @@ EOF
 
 ## 3. Test with `createAppTestKernel` and `replay()`
 
-Always import `@lushly-dev/loam-testing` **before** importing your app module so the test kit's global custom element registry watch can fail closed if top-level code touches the DOM (`APP_GLOBAL_ELEMENT`). Update `ledger/test/app.test.ts` to test both commands and verify replay determinism:
+Always import `@lushly-dev/loam-testing` **before** importing your app module so the test kit's global custom element registry watch can fail closed if top-level code touches the DOM (`APP_GLOBAL_ELEMENT`). Update `ledger/test/app.test.ts` to test both commands and the duplicate refusal, and to verify replay determinism. As in the scaffold's test, each case checks `(await replay()).report.diverged` and then calls `kernel.dispose()`:
 
 <!-- guide-run -->
 <!-- guide-expect: 2 passed -->
@@ -150,10 +169,11 @@ describe('ledger', () => {
   it('answers ping and replays deterministically', async () => {
     const manifest = await readAppManifest(APP_DIR);
     const { kernel, replay } = await createAppTestKernel({ manifest, definition });
-    const result = await kernel.call('ledger-ping', {});
+    const result = await kernel.call('ledger-ping');
     expect(result.success).toBe(true);
     expect(result.data).toEqual({ pong: true });
-    await replay();
+    expect((await replay()).report.diverged).toBe(false);
+    await kernel.dispose();
   });
 
   it('records and lists ledger entries deterministically', async () => {
@@ -163,6 +183,11 @@ describe('ledger', () => {
     const added = await kernel.call('ledger-entry-add', { label: 'Coffee beans', cents: 1450 });
     expect(added.success).toBe(true);
 
+    const duplicate = await kernel.call('ledger-entry-add', { label: 'Coffee beans', cents: 99 });
+    expect(duplicate.success).toBe(false);
+    expect(duplicate.error?.code).toBe('LEDGER_ENTRY_EXISTS');
+    expect(duplicate.error?.suggestion).toBeTruthy();
+
     const listed = await kernel.call<{ entries: Array<{ label: string; cents: number }>; totalCents: number }>(
       'ledger-entry-list',
       {}
@@ -171,7 +196,8 @@ describe('ledger', () => {
     expect(listed.data?.totalCents).toBe(1450);
     expect(listed.data?.entries[0]?.label).toBe('Coffee beans');
 
-    await replay();
+    expect((await replay()).report.diverged).toBe(false);
+    await kernel.dispose();
   });
 });
 EOF
@@ -229,7 +255,7 @@ loam deployment write \
 
 ## 6. Boot the static site and run the packed command
 
-Verify that the static site serves `index.html`, its shell module script, `deployment.json`, `apps/ledger/app-manifest.json`, and `apps/ledger/dist/native.js` over HTTP, then boot the packed production bundle (`dist/site/apps/ledger/dist/native.js`) through `createAppTestKernel` and run `ledger-entry-add` and `ledger-entry-list` (the exact commands Loam's Console invokes; CI's Chromium suite in `endpoints/loam/packages/web/test/browser/apps/builder-guide.test.ts` additionally boots this written `dist/site` in Chromium and drives `ledger-entry-add` and `ledger-entry-list` through `<loam-console>`):
+Serve `dist/site` on `127.0.0.1`, check that it answers `index.html`, its shell module script, `deployment.json`, `apps/ledger/app-manifest.json`, and `apps/ledger/dist/native.js`, then boot the bundle **exactly as served** (the response body, imported from a `data:` URL, which works because the built native bundle has no imports of its own) through `createAppTestKernel` and run `ledger-entry-add` and `ledger-entry-list`, the same commands Loam's Console invokes:
 
 <!-- guide-run -->
 <!-- guide-expect: Coffee beans -->
@@ -272,7 +298,8 @@ if (!scriptRes.ok || (await scriptRes.text()).trim().length === 0) {
 const projection = await (await fetch(`${base}/deployment.json`)).json();
 const manifest = await (await fetch(`${base}/apps/ledger/app-manifest.json`)).json();
 const bundleRes = await fetch(`${base}/apps/ledger/dist/native.js`);
-if (!bundleRes.ok || (await bundleRes.text()).trim().length === 0) {
+const bundle = bundleRes.ok ? await bundleRes.text() : "";
+if (bundle.trim().length === 0) {
   throw new Error("Expected packed native.js over HTTP");
 }
 server.close();
@@ -286,7 +313,7 @@ const { createAppTestKernel } = await import(
   pathToFileURL(resolve("ledger/node_modules/@lushly-dev/loam-testing/dist/index.js")).href
 );
 const { default: definition } = await import(
-  pathToFileURL(resolve("dist/site/apps/ledger/dist/native.js")).href
+  `data:text/javascript;base64,${Buffer.from(bundle).toString("base64")}`
 );
 
 const { kernel, replay } = await createAppTestKernel({ manifest, definition });

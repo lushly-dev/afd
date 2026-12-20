@@ -160,6 +160,7 @@ describe('P5-A8: the panel’s cards, from the kernel’s records (6.2)', () => 
 		await mountCards(page);
 		const region = cards(page);
 		await region.locator('violet-approval-card').waitFor();
+		expect(await region.getAttribute('aria-label')).toBe('Waiting for you');
 		// Every value is text: the header's markup and the input's are shown, never parsed.
 		expect(await region.locator('.card-header').textContent()).toBe('Copilot, for <b>you</b>');
 		expect(await region.locator('violet-approval-card .card-input').textContent()).toBe(

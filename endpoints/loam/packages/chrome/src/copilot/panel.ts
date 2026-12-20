@@ -59,17 +59,21 @@ export function toolState(part: Part): 'Asked' | 'Running' | 'Done' | 'Failed' {
 	return 'Asked';
 }
 
+/** The working line's words, while the panel's stream is open or the kernel's latest turn runs (phase 8's Trial B). */
+const WORKING = 'The copilot is working…';
+
 const template = html<LoamCopilotPanel>`
 	<section class="copilot" aria-label="Copilot">
 		<p class="notice" role="status" ?hidden="${(x) => x.notice === ''}">${(x) => x.notice}</p>
 		<violet-conversation-thread
 			class="thread"
 			?empty="${(x) => x.empty}"
-			?busy="${(x) => x.status === 'streaming'}"
+			?busy="${(x) => x.status === 'streaming' || x.working}"
 		>
 			<p slot="empty" class="empty">Ask the copilot to do something with Loam’s commands.</p>
 		</violet-conversation-thread>
-		<div class="cards" role="region" aria-label="Waiting for you" hidden></div>
+		<p class="working" role="status">${(x) => (x.status === 'streaming' || x.working ? WORKING : '')}</p>
+		<div class="cards" role="region" aria-label="Waiting for you" tabindex="0" hidden></div>
 		<violet-chat-composer
 			class="composer"
 			label="Message the copilot"
@@ -105,13 +109,19 @@ const styles = css`
 		min-block-size: 0;
 	}
 	.notice,
+	.working,
 	.empty,
 	.tool,
 	.taint {
 		margin: 0;
 		color: var(--violet-color-text-secondary);
 	}
-	/* The cards wait below the thread, above the composer; a long set scrolls in a focusable region of its own. */
+	/* The working line stays in the tree, so its text is announced as it comes; empty, it takes no place in the column. */
+	.working:empty {
+		position: absolute;
+	}
+	/* The cards wait below the thread, above the composer; a long set scrolls in a focusable region of its own, even
+	   one of text alone, as a taint mark is. */
 	.cards {
 		display: flex;
 		flex-direction: column;
@@ -173,6 +183,8 @@ const styles = css`
 export class LoamCopilotPanel extends FASTElement {
 	declare notice: string;
 	declare status: 'ready' | 'streaming';
+	/** The kernel's turn runs on after the panel's own stream ended (a continuation after a tool call): still working. */
+	declare working: boolean;
 	declare empty: boolean;
 	declare unavailable: boolean;
 	kernel: CopilotPanelKernelV1 | null = null;
@@ -184,6 +196,7 @@ export class LoamCopilotPanel extends FASTElement {
 		super();
 		this.notice = '';
 		this.status = 'ready';
+		this.working = false;
 		this.empty = true;
 		this.unavailable = false;
 	}
@@ -277,6 +290,19 @@ export class LoamCopilotPanel extends FASTElement {
 		this.#conversation?.stop();
 	}
 
+	/**
+	 * Focus the message field, as the builder's "Ask the copilot" does once the panel is open, and say whether it holds
+	 * focus: until the composer's own field has rendered, there is nothing to focus.
+	 */
+	focusInput(): boolean {
+		const field = this.shadowRoot?.querySelector<HTMLElement & { textareaEl?: HTMLElement | null }>(
+			'.composer'
+		)?.textareaEl;
+		if (!field) return false;
+		field.focus();
+		return (field.getRootNode() as ShadowRoot).activeElement === field;
+	}
+
 	#reads = 0;
 	#polls = 0;
 	/** The turn the allowance is for. */
@@ -298,6 +324,7 @@ export class LoamCopilotPanel extends FASTElement {
 		if (!region || !this.kernel) return;
 		const mine = ++this.#reads;
 		if (!session) {
+			this.working = false;
 			renderCards(region, null, this.kernel, () => {});
 			return;
 		}
@@ -354,6 +381,8 @@ export class LoamCopilotPanel extends FASTElement {
 			(id) => ownerTitle(apps, id)
 		);
 		const last = records?.turns.at(-1);
+		// Phase 8's Trial B saw no sign of work while a turn ran on between streams.
+		this.working = last?.state === 'running';
 		// A fresh allowance for each turn (the re-check's improvement): a later turn's wait is read as long as its own.
 		if (last && last.seq !== this.#polled) {
 			this.#polled = last.seq;
@@ -366,7 +395,7 @@ export class LoamCopilotPanel extends FASTElement {
 			this.#polls += 1;
 			clearTimeout(this.#timer);
 			this.#timer = setTimeout(() => void this.refresh(), 2_000);
-		}
+		} else this.working = false;
 	}
 
 	/** Forget the session and its thread, as a change of person does: the next person never sees it (3.2). */
@@ -383,6 +412,7 @@ export class LoamCopilotPanel extends FASTElement {
 		const region = this.shadowRoot?.querySelector<HTMLElement>('.cards');
 		if (region && this.kernel) renderCards(region, null, this.kernel, () => {});
 		this.unavailable = false;
+		this.working = false;
 		void this.#conversation?.checkProviders();
 	}
 
@@ -423,6 +453,7 @@ export class LoamCopilotPanel extends FASTElement {
 
 observable(LoamCopilotPanel.prototype, 'notice');
 observable(LoamCopilotPanel.prototype, 'status');
+observable(LoamCopilotPanel.prototype, 'working');
 observable(LoamCopilotPanel.prototype, 'empty');
 observable(LoamCopilotPanel.prototype, 'unavailable');
 

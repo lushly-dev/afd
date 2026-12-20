@@ -755,6 +755,18 @@ describe('the agent port’s kernel half (3.2, P5-A2)', () => {
 			expect(names, hidden).not.toContain(hidden);
 		expect(tools.length).toBeLessThanOrEqual(128);
 		expect(tools.every((tool) => typeof tool.inputSchema === 'object')).toBe(true);
+		// OpenAI's Chat Completions refuses the whole turn when one tool's schema is not a plain object at its top
+		// level (`invalid_function_parameters`), as `popover-open`'s union was until phase 8's Trial B.
+		const topLevelRefused = ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'];
+		expect(
+			tools
+				.filter((tool) => {
+					const schema = tool.inputSchema as Record<string, unknown>;
+					return schema.type !== 'object' || topLevelRefused.some((key) => key in schema);
+				})
+				.map((tool) => tool.name)
+		).toEqual([]);
+		expect(names).toContain('popover-open');
 	});
 
 	it('never reads another caller’s confirmation.input via notification-list (#1868)', async () => {

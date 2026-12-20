@@ -822,7 +822,7 @@ const BUILDER_CAPTURES: [string, string[]][] = [
 			'list "Findings"',
 			'GRANT_UNKNOWN',
 			'Name a grant from app-kit-list',
-			'button "Run with my confirmation" [disabled]',
+			'button "Preview" [disabled]',
 			'tab "Console" [selected]',
 		],
 	],
@@ -831,7 +831,7 @@ const BUILDER_CAPTURES: [string, string[]][] = [
 		'builder-export',
 		[
 			'tab "Export" [selected]',
-			'combobox "What to export": The draft, revision 4',
+			'combobox "What to export": "Version 2: ',
 			'button "Download .zip"',
 			'heading "Promote" [level=3]',
 			'set runtime = ',
