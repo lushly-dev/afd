@@ -30,21 +30,83 @@ function verifyRepository(command, root, units) {
 			throw new Error('GitHub repository does not match approved publisher authority');
 	}
 }
-function remoteTarget(output, tag) {
-	const lines = output
-		.trim()
-		.split('\n')
-		.filter(Boolean)
-		.map((line) => line.split(/\s+/));
-	if (!lines.length) return null;
-	const peeled = lines.find(([, ref]) => ref === `refs/tags/${tag}^{}`);
-	const direct = lines.find(([, ref]) => ref === `refs/tags/${tag}`);
-	if (
-		!direct ||
-		lines.some(([, ref]) => ![`refs/tags/${tag}`, `refs/tags/${tag}^{}`].includes(ref))
-	)
-		throw new Error(`Unexpected remote tag response: ${tag}`);
-	return (peeled ?? direct)[0];
+/**
+ * Read-only remote tag lookups get bounded recovery from a confirmed timeout, nothing else. Each
+ * attempt is cut at `timeoutMs`; the 3.3.0 read instead waited out curl's own 300,000 ms connect
+ * timeout and held finalization (#5467). Three attempts and two pauses take at most 280 seconds,
+ * under that single read, and one batched read replaces one per tag. A push or a release is never
+ * retried.
+ */
+export const TAG_READ = Object.freeze({ attempts: 3, timeoutMs: 90_000, delayMs: 5_000 });
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const TIMEOUT_DIAGNOSTIC =
+	/^fatal: unable to access '[^']*': (?:(?:Connection|Operation) timed out after \d+ milliseconds|Failed to connect to \S+ port \d+ after \d+ ms: Connection timed out)$/;
+const AUTHORIZATION_FAILURE =
+	/Authentication failed|could not read (?:Username|Password)|returned error: 40[13]\b/;
+/**
+ * A timeout this process imposed, or git's terminating diagnostic naming curl's own timeout. An
+ * authorization failure anywhere in stderr is never one, and neither is any other failure.
+ */
+export function tagReadTimedOut(error) {
+	const lines = String(error?.stderr ?? '')
+		.split(/\r?\n/)
+		.filter(Boolean);
+	if (lines.some((line) => AUTHORIZATION_FAILURE.test(line))) return false;
+	return error?.code === 'ETIMEDOUT' || TIMEOUT_DIAGNOSTIC.test(lines.at(-1) ?? '');
+}
+/** Each tag's target from one `ls-remote` response: the peeled commit, or a lightweight tag's own. */
+export function remoteTargets(output, tags) {
+	const wanted = new Map(
+		tags.flatMap((tag) => [
+			[`refs/tags/${tag}`, tag],
+			[`refs/tags/${tag}^{}`, tag],
+		])
+	);
+	const found = new Map();
+	// Only empty output means no tag; every record, blank or not, must be exact.
+	const records = output === '' ? [] : output.replace(/\r?\n$/, '').split(/\r?\n/);
+	for (const line of records) {
+		const [, id, ref] = /^([0-9a-f]{40}|[0-9a-f]{64})\t(\S+)$/.exec(line) ?? [];
+		if (
+			!wanted.has(ref) ||
+			found.has(ref) ||
+			[...found.values()].some((other) => other.length !== id.length)
+		)
+			throw new Error(`Unexpected remote tag response: ${wanted.get(ref) ?? 'unrequested ref'}`);
+		found.set(ref, id);
+	}
+	return new Map(
+		tags.map((tag) => {
+			const direct = found.get(`refs/tags/${tag}`);
+			const peeled = found.get(`refs/tags/${tag}^{}`);
+			if (peeled && !direct) throw new Error(`Unexpected remote tag response: ${tag}`);
+			return [tag, peeled ?? direct ?? null];
+		})
+	);
+}
+function readRemoteTags(command, root, tags, read) {
+	const { attempts, timeoutMs, delayMs, sleep = pause } = { ...TAG_READ, ...read };
+	const args = [
+		'ls-remote',
+		'--tags',
+		'origin',
+		...tags.flatMap((tag) => [`refs/tags/${tag}`, `refs/tags/${tag}^{}`]),
+	];
+	for (let attempt = 1; ; attempt++) {
+		let output;
+		try {
+			output = command('git', args, root, { timeout: timeoutMs });
+		} catch (error) {
+			if (!tagReadTimedOut(error)) throw error;
+			if (attempt >= attempts)
+				throw new Error(
+					`Remote tag read timed out ${attempt} times within its budget: ${error.message}`
+				);
+			sleep(delayMs);
+			continue;
+		}
+		return remoteTargets(output, tags);
+	}
 }
 function releaseFor(command, root, tag) {
 	try {
@@ -74,6 +136,7 @@ export function finalizeRelease({
 	command = run,
 	readback = readPublished,
 	pushRoot = root,
+	tagRead = {},
 }) {
 	if (!receiptFile) throw new Error('Finalization requires a durable receipt path');
 	if (
@@ -106,7 +169,7 @@ export function finalizeRelease({
 	const head = command('git', ['rev-parse', 'HEAD'], root).trim();
 	if (head !== plan.sourceRevision) throw new Error('Finalization candidate revision changed');
 	const seen = new Set();
-	const expected = receipt.publishedPackages.map((entry) => {
+	const verified = receipt.publishedPackages.map((entry) => {
 		const artifact = plan.artifacts.find(
 			(artifact) => artifact.name === entry.name && artifact.version === entry.version
 		);
@@ -126,14 +189,16 @@ export function finalizeRelease({
 		if (target !== head)
 			throw new Error(`Local tag does not resolve to approved candidate: ${entry.tag}`);
 		verifyPublished(artifact, readback);
-		const remote = remoteTarget(
-			command(
-				'git',
-				['ls-remote', '--tags', 'origin', `refs/tags/${entry.tag}`, `refs/tags/${entry.tag}^{}`],
-				root
-			),
-			entry.tag
-		);
+		return entry;
+	});
+	const remotes = readRemoteTags(
+		command,
+		root,
+		verified.map((entry) => entry.tag),
+		tagRead
+	);
+	const expected = verified.map((entry) => {
+		const remote = remotes.get(entry.tag);
 		if (remote && remote !== head) throw new Error(`Remote tag differs; reconcile ${entry.tag}`);
 		const release = releaseFor(command, root, entry.tag);
 		verifyRelease(release, entry);
@@ -162,21 +227,14 @@ export function finalizeRelease({
 				],
 				pushRoot
 			);
+			const pushed = readRemoteTags(
+				command,
+				root,
+				missing.map((item) => item.entry.tag),
+				tagRead
+			);
 			for (const item of missing) {
-				const remote = remoteTarget(
-					command(
-						'git',
-						[
-							'ls-remote',
-							'--tags',
-							'origin',
-							`refs/tags/${item.entry.tag}`,
-							`refs/tags/${item.entry.tag}^{}`,
-						],
-						root
-					),
-					item.entry.tag
-				);
+				const remote = pushed.get(item.entry.tag);
 				if (remote !== head) throw new Error(`Remote tag readback failed: ${item.entry.tag}`);
 				item.remote = remote;
 			}
