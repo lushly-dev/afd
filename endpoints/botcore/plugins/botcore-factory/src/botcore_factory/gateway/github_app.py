@@ -43,6 +43,7 @@ from botcore_factory.gateway.github import (
     MergeMethodNotAllowed,
     UnusableFile,
 )
+from botcore_factory.gateway.pull_artifacts import PullArtifactReads
 from botcore_factory.gateway.secrets import STATELESS_GITHUB_TOKEN
 from botcore_factory.labels import ACCEPTED
 from botcore_factory.private_files import (
@@ -71,7 +72,7 @@ _METHODS = {"merge": "MERGE", "squash": "SQUASH", "rebase": "REBASE"}
 _REVERT_BRANCH = re.compile(r"^revert-(\d+)-")
 
 
-class GitHubApp:
+class GitHubApp(PullArtifactReads):
     """The GitHub port as one App installation."""
 
     def __init__(  # noqa: PLR0913 - keyword-only App config and test doubles

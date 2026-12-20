@@ -214,13 +214,14 @@ def test_the_write_list_names_every_write_the_ports_have():
     reads = {
         "issue", "issues", "pull", "pull_rest", "pulls", "branch_pulls", "repo_labels", "comments",
         "ref", "has_commit", "on_main", "check_runs", "commit_statuses", "variable", "issue_events",
-        "comment_feed",
+        "comment_feed", "pull_artifacts",
         "actions_status", "rate_limit", "ages", "now", "issue_types", "workflow_runs", "file",
     }  # fmt: skip
     # Not GitHub writes: the App's credentials and its local mirror, and the fake's file read.
     local = {"token", "token_age", "key_age", "read_only_token_age", "fetch_main", "refresh"}
     for port in (GitHub, GitHubApp, FakeGitHub):
-        methods = {name for name in vars(port) if not name.startswith("_")}
+        # dir(), not vars(): the App inherits some of its methods, and a write there counts too.
+        methods = {name for name in dir(port) if not name.startswith("_")}
         assert methods - reads - local == WRITES, port.__name__
     assert set(NUMBERED) <= WRITES  # A misspelt name there would only ever drop the scan.
 

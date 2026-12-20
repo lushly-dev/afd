@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_walkthrough.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fdd19ffa8b4fe5903314f0a627bc78bfd11b15b93f0e1e870734009ed9512751",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Check-only walkthrough mode of evidence-publish: the installed App's artifact read, document and attachment support apart (#5456)"
+}

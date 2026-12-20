@@ -363,6 +363,27 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+### 2026-12-20 · [#5456](https://github.com/lushly-dev/afd/issues/5456) check-only walkthrough mode
+
+PR #5460, branch `t3/factory-installed-app-capability-check`. The issue stays open: this is its first step,
+offline only. Nothing was probed, uploaded or deployed.
+
+- **Added.** `evidence-publish` takes `check_walkthrough {pr, pilot?}`. After the usual claim and
+  holder checks it reads the pull request and its artifacts, writes nothing and reports the artifact
+  read, the document publication and the native attachment apart (`gateway/walkthrough.py`,
+  `gateway/pull_artifacts.py`). Image publishing is unchanged.
+- **What counts.** Only the App's own `UI walkthrough` for the tested, current head of the holder's
+  open pull request. An attachment also needs a pilot's receipt, which is the caller's word, so it is
+  at most `reported`. Saved Markdown whose clip failed or is missing is refused
+  `WALKTHROUGH_PARTIAL`. A check takes no write lock, and the audit of writes leaves it out.
+- **Open.** Whether the App's installation token can upload a clip outside Actions. GitHub's public
+  documents do not say, and the pilot recorded so far was a signed-in user's upload. It needs an
+  authorized pilot; until then `uploads` is `off` and the alternative is stills plus the coverage
+  and gap in the pull request. How GitHub names an App as an artifact's creator is also only assumed
+  (the bot's login, as elsewhere); a different name reads as `unproven`, never as support.
+- **Not started.** The publish itself: the scoped target, temporary H.264 storage and cleanup, and
+  the upsert of the same artifact.
+
 ### 2026-12-19 · [#5040](https://github.com/lushly-dev/afd/issues/5040) writes held through a Linux update
 
 Branch `t3/factory-gateway`, [PR #5417](https://github.com/lushly-dev/afd/pull/5417). The approach is

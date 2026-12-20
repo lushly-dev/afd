@@ -8,6 +8,9 @@ of images (PNG, JPEG, WebP, GIF, each matching its type's leading bytes) and an 
 keeps the earlier commits, and the links that name them, reachable. The ref is built from the
 issue's number, so no other ref is in reach, and only the holder of that issue's claim (or the
 owner) publishes it. The journal keeps the write under ``issue#<n>``.
+
+With ``walkthrough`` it publishes nothing: it checks the same claim, then reports whether the
+installed App can publish a pull request's video (``gateway/walkthrough.py``, #5456).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from afd import CommandResult, success
 
 from botcore_factory.gateway import claim_makers, writers
 from botcore_factory.gateway import claims as claim_rules
+from botcore_factory.gateway import walkthrough as walkthrough_check
 from botcore_factory.gateway.github import HeadMoved
 from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.uploads import MAX_INSPECTED_ENTRIES
@@ -142,8 +146,9 @@ def evidence_publish(  # noqa: PLR0913 - the command's inputs
     number: int,
     holder: dict[str, Any],
     head: str,
-    bundle: str,
+    bundle: str | None,
     expected_head: str | None,
+    walkthrough: dict[str, Any] | None = None,
 ) -> CommandResult[Any]:
     from botcore_factory.gateway.service import refuse
 
@@ -151,6 +156,24 @@ def evidence_publish(  # noqa: PLR0913 - the command's inputs
     gw.text(**{f"holder.{key}": value for key, value in holder.items()})
     require_writable(gw.state, repo, holder["branch"], head=head, issues=[number])
     writers.check_holder(gw, repo, holder)
+    if walkthrough is not None:
+        if bundle is not None or expected_head is not None:
+            raise refuse(
+                "VALIDATION_ERROR",
+                "check_walkthrough publishes nothing, so it takes no bundle or expected_head",
+                "Leave both out to check, or leave check_walkthrough out to publish images",
+            )
+        _holds_or_refuse(gw, repo, number, holder)
+        return walkthrough_check.check(
+            gw, repo, walkthrough["pr"], head, holder["branch"], walkthrough["pilot"]
+        )
+    if bundle is None:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "bundle is required to publish captures; nothing was published",
+            "Bundle the capture commit, upload it through POST /uploads and pass the id",
+            missingFields=["bundle"],
+        )
     ref = f"{EVIDENCE_PREFIX}{number}"
     if ref in gw.config.protected_refs:
         raise refuse(
