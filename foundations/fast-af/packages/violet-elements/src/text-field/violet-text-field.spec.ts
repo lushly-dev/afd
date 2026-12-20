@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 import "./violet-text-field.define";
 import type { VioletTextField } from "./violet-text-field";
@@ -216,15 +216,35 @@ describe("violet-text-field", () => {
       // With no theme installed these are the light theme's values (Loam's D159).
       expect(style.getPropertyValue("--_field-border").trim().toLowerCase()).toBe("#6b7d6e");
       expect(style.getPropertyValue("--_field-placeholder").trim().toLowerCase()).toBe("#48534b");
-      // The painted line: the frame's inset top rule is the strong border.
       const frame = () => field.shadowRoot?.querySelector(".control-frame") as HTMLElement;
-      expect(getComputedStyle(frame()).boxShadow).toContain("rgb(107, 125, 110)");
-      // The pointer can rest over the field from an earlier test, and the hover line is darker: move it off.
-      const away = document.body.appendChild(document.createElement("div"));
-      away.style.cssText =
-        "position: fixed; inset-block-end: 0; inset-inline-end: 0; inline-size: 4px; block-size: 4px";
-      await userEvent.hover(away);
-      away.remove();
+      // Control: a pointer over the field, which an earlier test can leave there, paints the darker hover line.
+      await userEvent.hover(frame());
+      expect(frame().matches(":hover")).toBe(true);
+      await vi.waitFor(() =>
+        expect(getComputedStyle(frame()).boxShadow).toContain("rgb(72, 83, 75)"),
+      );
+      // Move it off, to a target in the flow under the field: a fixed corner of the frame can lie outside the
+      // page's viewport. Find it by test id: an unmarked div is found by its position, so a div inserted
+      // ahead of it before the locator resolves, like this decoy, takes its place (#5436).
+      const away = document.createElement("div");
+      away.dataset.testid = "pointer-away";
+      away.style.blockSize = "24px";
+      const decoy = document.createElement("div");
+      document.body.append(away);
+      try {
+        const hovering = userEvent.hover(page.getByTestId("pointer-away"));
+        document.body.prepend(decoy);
+        await hovering;
+        expect(away.matches(":hover")).toBe(true);
+        expect(frame().matches(":hover")).toBe(false);
+      } finally {
+        away.remove();
+        decoy.remove();
+      }
+      // The painted line: the frame's inset top rule is the strong border, once the hover line has eased out.
+      await vi.waitFor(() =>
+        expect(getComputedStyle(frame()).boxShadow).toContain("rgb(107, 125, 110)"),
+      );
       field.removeAttribute("readonly");
       await nextFrame();
       expect(getComputedStyle(field).getPropertyValue("--_field-border").trim().toLowerCase()).toBe(
