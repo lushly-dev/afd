@@ -2038,3 +2038,156 @@ describe('#2781: a sponsor withdraws an active agent member (8.2, 8.3)', () => {
 		});
 	});
 });
+
+describe('#5439: a warm palette index after restricted project access is revoked, never rebuilt', () => {
+	const at = (project = ATLAS) => ({ workspace: 'personal', project });
+	type Result = { success: boolean; data?: unknown; error?: { code?: string } | null };
+	const documentTitles = (result: Result) =>
+		((result.data as { items?: Array<{ kind?: string; title?: string }> } | undefined)?.items ?? [])
+			.filter((row) => row.kind === 'document')
+			.map((row) => row.title)
+			.sort();
+	const listedTitles = (result: Result) =>
+		((result.data as { documents?: Array<{ title: string }> } | undefined)?.documents ?? [])
+			.map((row) => row.title)
+			.sort();
+
+	/**
+	 * Bea, signed in, writes one title in Atlas and one in Vault (restricted to Olu and Bea). `warmed` runs the first
+	 * search, which builds the palette's index from the document table; `reused` runs a later call, the revocation itself
+	 * or a search, and requires that it read the table not at all, so no index was built again and every later answer
+	 * came from the one the first search built.
+	 */
+	async function ledgers(agents: AgentMemberV1[] = []) {
+		const made = await provider({
+			agents,
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		await signIn(made.kernel, 'bea@example.com');
+		for (const [project, title] of [
+			['atlas', 'Atlas ledger'],
+			['vault', 'Vault ledger'],
+		] as const) {
+			const created = await made.kernel.call('document-create', { type: 'probe', project, title });
+			expect(created.success, JSON.stringify(created.error)).toBe(true);
+		}
+		const reads = vi.spyOn(made.store, 'list');
+		const documentReads = () => reads.mock.calls.filter(([table]) => table === 'document').length;
+		const counted = async (call: () => Promise<Result>, expected: number) => {
+			const before = documentReads();
+			const result = await call();
+			expect(documentReads() - before, 'reads of the document table').toBe(expected);
+			return result;
+		};
+		return {
+			made,
+			warmed: (call: () => Promise<Result>) => counted(call, 1),
+			reused: (call: () => Promise<Result>) => counted(call, 0),
+		};
+	}
+
+	it('#5439: a member who leaves Vault while signed in loses its title at once; Olu still sees it', async () => {
+		const { made, warmed, reused } = await ledgers();
+		const { kernel } = made;
+		const search = (input: object) => () => kernel.call('palette-search', input);
+		// Warm: the index is built for Bea, who may read both titles.
+		expect(documentTitles(await warmed(search({ query: 'ledger' })))).toEqual([
+			'Atlas ledger',
+			'Vault ledger',
+		]);
+		// Bea removes only herself (D110) and stays signed in.
+		const left = await reused(() =>
+			kernel.call('project-update', {
+				project: VAULT,
+				access: { mode: 'restricted', members: [OLU] },
+			})
+		);
+		expect(left.success, JSON.stringify(left.error)).toBe(true);
+		expect((await kernel.call('auth-session-get')).data).toMatchObject({
+			status: 'authenticated',
+		});
+		// Each query: what Bea sees now, and what Olu, still a member, sees below.
+		const queries = [
+			[{ query: 'ledger' }, ['Atlas ledger'], ['Atlas ledger', 'Vault ledger']],
+			[{ query: 'ledger', kind: 'document' }, ['Atlas ledger'], ['Atlas ledger', 'Vault ledger']],
+			[{ query: 'vault' }, [], ['Vault ledger']],
+		] as const;
+		// The same index answers, across projects and by kind, with no denied title.
+		for (const [input, bea] of queries) {
+			const found = await reused(search(input));
+			expect(found.success, JSON.stringify(found.error)).toBe(true);
+			expect(documentTitles(found), JSON.stringify(input)).toEqual(bea);
+			expect(JSON.stringify(found.data), JSON.stringify(input)).not.toContain('Vault ledger');
+		}
+		// Vault, named by id or slug or as the call's scope, answers as a missing project; listing every project leaves
+		// its title out.
+		const missing = await kernel.call('document-list', { project: 'prj_nowhere' });
+		expect(missing.error?.code).toBe('PROJECT_NOT_FOUND');
+		for (const project of [VAULT, 'vault']) {
+			const refused = await kernel.call('document-list', { project });
+			expect(refused.error?.code, project).toBe('PROJECT_NOT_FOUND');
+			expect(JSON.stringify(refused.error), project).toBe(JSON.stringify(missing.error));
+		}
+		const missingScope = await kernel.call('document-list', {}, { scope: at('prj_nowhere') });
+		const refusedScope = await kernel.call('document-list', {}, { scope: at(VAULT) });
+		expect(refusedScope.error?.code).toBe('PROJECT_NOT_FOUND');
+		expect(refusedScope.data).toBeUndefined();
+		expect(JSON.stringify(refusedScope.error)).toBe(JSON.stringify(missingScope.error));
+		expect(listedTitles(await kernel.call('document-list', { project: 'all' }))).toEqual([
+			'Atlas ledger',
+		]);
+		// Olu, still a member and unaffected, sees the title from the same index; Cy, never a member, does not.
+		await switchTo(kernel, 'olu@example.com');
+		for (const [input, , olu] of queries) {
+			expect(documentTitles(await reused(search(input))), JSON.stringify(input)).toEqual(olu);
+		}
+		await switchTo(kernel, 'cy@example.com');
+		expect(documentTitles(await reused(search({ query: 'ledger' })))).toEqual(['Atlas ledger']);
+	});
+
+	it('#5439: a withdrawn agent member that saw a Vault title is refused as inactive; its sponsor and another agent still see it', async () => {
+		const access = { workspace: true, projects: [ATLAS, VAULT] };
+		const { made, warmed, reused } = await ledgers([
+			agentMember({ access }),
+			agentMember({ id: OTHER, name: 'Writer', access }),
+		]);
+		const { kernel } = made;
+		// Warm, as the agent member while it is active and may read Vault.
+		const before = await warmed(() => asAgentMember(made, 'palette-search', { query: 'ledger' }));
+		expect(before.success, JSON.stringify(before.error)).toBe(true);
+		expect(documentTitles(before)).toEqual(['Atlas ledger', 'Vault ledger']);
+		expect(listedTitles(await asAgentMember(made, 'document-list', {}, at(VAULT)))).toEqual([
+			'Vault ledger',
+		]);
+		// Bea withdraws it; she stays signed in, and its access is kept on the record.
+		const withdrawn = await reused(() => kernel.call('agent-member-withdraw', { agent: AGENT }));
+		expect(withdrawn.data).toMatchObject({ status: 'suspended', access });
+		// The inactive actor's existing contract: refused before any handler, the shell's own commands included.
+		for (const [name, input, scope] of [
+			['palette-search', { query: 'ledger' }, undefined],
+			['palette-search', { query: 'vault', kind: 'document' }, undefined],
+			['palette-search', { query: 'ledger' }, at(VAULT)],
+			['document-list', {}, at(VAULT)],
+			['document-list', { project: 'all' }, undefined],
+			['document-list', { project: VAULT }, at(ATLAS)],
+		] as const) {
+			const label = `${name} ${JSON.stringify(input)} ${JSON.stringify(scope)}`;
+			const refused = await asAgentMember(made, name, input, scope);
+			expect(refused.error?.code, label).toBe('PROJECT_NOT_FOUND');
+			expect(refused.data, label).toBeUndefined();
+			expect(JSON.stringify(refused), label).not.toContain('Vault ledger');
+		}
+		// Bea, and the other agent member with the same access, are unaffected and see the title from the same index.
+		expect(
+			documentTitles(await reused(() => kernel.call('palette-search', { query: 'ledger' })))
+		).toEqual(['Atlas ledger', 'Vault ledger']);
+		expect(
+			documentTitles(
+				await reused(() =>
+					asAgentMember(made, 'palette-search', { query: 'ledger' }, undefined, OTHER)
+				)
+			)
+		).toEqual(['Atlas ledger', 'Vault ledger']);
+	});
+});
