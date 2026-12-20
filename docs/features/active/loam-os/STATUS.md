@@ -673,7 +673,36 @@ product bug.
 
 ## M1 measurements
 
+### 2026-12-20: the image with `ss` deployed on the lane host (#5443)
+
+The image recorded in the
+[next entry](#2026-12-20-the-image-with-ss-built-and-checked-not-yet-deployed-5443) is live on
+Ghostwheel: `sha256:bee9aae1defdf2de33d8945e443516251353d8061d7923501362236d6ef83874`.
+
+- **Switch (13:35:07Z):** with Factory Manager's clearance, the lane paused and the foreman's
+  confirmation, the service was stopped. Its lock was free, and no live machine or run record,
+  container or machine volume was left (the shared package cache volume stays). Only the digest in
+  `umbel.toml` was then changed, and the service was started: one stop and one start, healthy at
+  13:35:08Z. `workspace-doctor` passed all 41 checks, and `host-status` answered with the new digest,
+  the runtime reachable, no machine active or held, and a journal with 0 dropped and 0 pending.
+- **Why stopped first:** while the service is stopped nothing listens, and the command line refuses
+  every `loamos` command with `SERVICE_UNAVAILABLE` (`workspace-doctor` and other local commands
+  still run). So no machine can arrive between the last check and the start, as one could with
+  `systemctl --user restart`. The host has no way to keep other callers out after the start.
+- **One machine through the host:** `cell` size, at `88ef34fdb0b95419f549ecc66f1b06ff4238552f`, every
+  step under `registries`, run `r-wiw7n6win5` on the new digest: `ss -Htnpi` as `agent` exited 0,
+  `pnpm install --frozen-lockfile` took 6 s, and `scripts/checkout-recovery.test.mjs` passed 10 of 10
+  in 10 s. The machine was destroyed, with no container or volume of its own left.
+- **No run was lost.** The previous image (`sha256:f9ef8e0b…`) and its configuration,
+  `umbel.toml.prev-f9ef8e0b`, stay on the host for rollback.
+- **Not run:** a lane validation on the new image, or a rollback on the host.
+
 ### 2026-12-20: the image with `ss` built and checked, not yet deployed (#5443)
+
+Superseded as to deployment by
+[the entry above](#2026-12-20-the-image-with-ss-deployed-on-the-lane-host-5443), which also did what
+is listed here as open, by a stop, a check and a start instead of the restart below. Roll back the
+same way.
 
 Built and checked on Ghostwheel from merged `main`, after
 [#5445](https://github.com/lushly-dev/afd/pull/5445) added `iproute2`. This entry records the image
@@ -727,7 +756,9 @@ its service had not been restarted since 2026-12-17.
 
 Superseded by
 [2026-12-20](#2026-12-20-the-image-with-ss-built-and-checked-not-yet-deployed-5443): the image is
-built and checked, and the deployed digest's build commit and re-pin are recorded there.
+built and checked, has been
+[deployed](#2026-12-20-the-image-with-ss-deployed-on-the-lane-host-5443) since 13:35Z that day.
+The build commit and re-pin of the digest below are recorded there too.
 
 - **Deployed:** `sha256:f9ef8e0b83bd86d693bdeece6a3a33c663ab00ae768c93361908ad2f4f5d6c0f`, as
   [#5443](https://github.com/lushly-dev/afd/issues/5443) reports it. It has no `ss`, so
@@ -1437,7 +1468,8 @@ Rebuilt and re-pinned the session image on Ghostwheel during an idle-lane window
 `c00ee7b42` with an empty queue) so [#3262](https://github.com/lushly-dev/afd/issues/3262) (kept
 step exit codes) and [#4464](https://github.com/lushly-dev/afd/issues/4464) (resuming a step in
 flight across a restart) take effect on the lane. Superseded as the deployed digest by the one under
-[2026-12-19](#2026-12-19-ss-in-the-session-images-source-not-yet-deployed-5443).
+[2026-12-19](#2026-12-19-ss-in-the-session-images-source-not-yet-deployed-5443), and since by
+[2026-12-20's](#2026-12-20-the-image-with-ss-deployed-on-the-lane-host-5443).
 
 - **Build:** `docker buildx build --platform linux/amd64 --load` from fresh `origin/main` at
   `c00ee7b427514639d1b9214e5bdfc58abd87b1e4` (`loam-os-session:c00ee7b`), 4 s (base layers cached;
@@ -1682,4 +1714,4 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-12-11 | M2 step 1 session ([#4873](https://github.com/lushly-dev/afd/issues/4873)) | Finished the Ghostwheel checkpoint measurements started by the prior #4873 session (on prior pinned image `sha256:6dc0c3ee…`): analysed `m2m-b3` one-merge-ahead (`eca549e3a`, 198/205 passed, 9,781 s under load 61.33, 18.72 GB / 17.43 GiB unshared), verified `ck.digest` unchanged after `b3`, ran live checkpoint-removal tests for overlay (unsafe: `ENOENT` and failed restart) and reflink (safe: 6.93 s, `m2m-b3` intact and restartable), confirmed XFS reflink copy for M2 steps 2–4, recorded all findings (including #4900, multi-tool `install.sh` vs `checkpointSteps`, `UV_CACHE_DIR` in `/loam/downloads`, `docker system df` overcounting, re-pin overlap caveat on the 16.1% saving, and `FIEMAP_EXTENT_SHARED` limits) in `STATUS.md` and `m2.plan.md`; Ghostwheel `m2m-*` and `/dev-work/m2-measure` cleanup pending until after the PR |
 | 2026-12-12 | M2 step 2 session ([#4874](https://github.com/lushly-dev/afd/issues/4874)) | Implemented M2 step 2: full `checkpoint_steps` and `[checkpoints]` (`keep`, optional `path`) config/schema/doctor checks, raised `host.json` `maxTimeoutSeconds` and warm fixtures' `build` timeout to `18,000 s` with `build` under `registries` (matching `examples/umbel.toml` and owner's 2026-12-10 decision), added `CheckpointRecord` storage in `FileRecords`/`MemoryRecords`, added `Runtime` XFS reflink checkpoint operations on `CliRuntime` (Docker only; Podman refuses as unsupported) and `FakeRuntime`, implemented droppable `checkpoint-list` with `current`/`stale` classification, accounted for checkpoint volumes in `host-status`/`host-prune`, and wired `warm`/`warm-red` fixtures into the scenario harness (scenario 13's `checkpoint-list` step passes alone) |
 | 2026-12-14 | M2 step 3 session ([#4875](https://github.com/lushly-dev/afd/issues/4875)) | Implemented M2 step 3 (`checkpoint-create`): pinned the full refusal table (`NOT_FOUND`, `RUN_ACTIVE`, `NOT_ON_BASE`, `RUN_NOT_PASSED`, `RUN_NOT_CONFIGURED`, `MACHINE_NOT_READY` including broken/destroyed/missing-container/non-cold `from`/shared mount, `MACHINE_HELD`, `CHECKPOINT_IN_PROGRESS`, `CHECKPOINTS_UNSUPPORTED` naming `podman`, `REPOSITORY_NOT_ALLOWED`, `RUNTIME_UNAVAILABLE`, `RECORDS_UNREADABLE`/`RECORDS_UNWRITABLE`, `JOURNAL_UNAVAILABLE`), recorded host-read `base_branch_head` on `RunRecord` at `run-start`, added `Runtime::halt` / `halt_owned` to stop without restarting before copy, implemented machine reservation (`MachineRecord.checkpointing`) across copy with rollback on copy failure and discard on `machine-destroy --force`, wired `JournalPolicy::Required` (`keep = []`) and `host-recover` restart cleanup for interrupted `Creating` records/reservations/unsettled intents, kept real shared-mount machines refused, and advanced M2 scenarios 12 and 13 to their first two steps using fake machines |
-| 2026-12-20 | Session image with `ss` ([#5443](https://github.com/lushly-dev/afd/issues/5443)) | Built and checked the image from `88ef34fdb` on Ghostwheel and recorded it [above](#2026-12-20-the-image-with-ss-built-and-checked-not-yet-deployed-5443). Not deployed |
+| 2026-12-20 | Session image with `ss` ([#5443](https://github.com/lushly-dev/afd/issues/5443)) | Built and checked the image from `88ef34fdb` on Ghostwheel and recorded it [above](#2026-12-20-the-image-with-ss-built-and-checked-not-yet-deployed-5443), then [deployed it](#2026-12-20-the-image-with-ss-deployed-on-the-lane-host-5443) |
