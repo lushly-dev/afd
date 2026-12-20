@@ -945,7 +945,7 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
     };
 
     // 1. aad == 2 paired with Keyfile descriptor (not Wrapped).
-    let bad_keyfile_aad2 = mixed_items
+    let bad_keyfile_aad2: Vec<ArchiveItem> = mixed_items
         .iter()
         .cloned()
         .map(|item| match item {
@@ -958,6 +958,33 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
             other => other,
         })
         .collect();
+    // With `id2`'s key supplied live, the seal check before commit leaves an AD v2 record to
+    // this check, which names the cause (#4735).
+    let full_keys = umbel_store_embedded::read_keyfile_entries(
+        &src_keys_path,
+        None,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    assert!(matches!(
+        full_keys.entries.get(&id2),
+        Some(umbel_store_embedded::ExportedKeyEntry::Live(_))
+    ));
+    let mut sorted: Vec<ArchiveItem> = bad_keyfile_aad2.clone();
+    sorted.sort_by_key(ArchiveItem::sort_key);
+    let keyed_backend = EmbeddedBackend::new(dir.path().join("bad-aad2-keyed"), opts());
+    let keyed = keyed_backend.open_space_concrete("main").unwrap();
+    let mut stream = sorted.into_iter().map(Ok);
+    match keyed
+        .admin
+        .import_with_memory_keys(&mut stream, Some(&full_keys))
+    {
+        Err(StoreError::Invalid(reason)) => assert!(
+            reason.contains("without a wrapped key descriptor"),
+            "aad2-with-keyfile, keyed: got `{reason}`"
+        ),
+        other => panic!("aad2-with-keyfile, keyed: expected Invalid, got {other:?}"),
+    }
     check_rejected(
         "aad2-with-keyfile",
         "without a wrapped key descriptor",

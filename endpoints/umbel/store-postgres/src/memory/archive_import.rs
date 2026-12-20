@@ -278,15 +278,7 @@ impl<'a> StreamingMemoryImporter<'a> {
                         .ok_or_else(|| StoreError::invalid("memory metadata missing `envelope`"))?,
                     &id,
                 )?;
-                let body_b64 = sealed
-                    .get("body")
-                    .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
-                let body_blob = base64url_decode(body_b64)?;
-                if body_blob.is_empty() {
-                    return Err(StoreError::invalid(
-                        "live memory sealed.body must not be empty",
-                    ));
-                }
+                let body_blob = umbel_store::archive::archived_memory_body(&sealed)?;
                 for (k, v) in &sealed {
                     if k != "body" {
                         base64url_decode(v)?;
@@ -507,13 +499,15 @@ impl<'a> StreamingMemoryImporter<'a> {
                             if aad_v == AAD_VERSION_V2 {
                                 let arch_sm = archived_rec_mirror_blob
                                     .ok_or_else(|| StoreError::SealInvalid { id: id.clone() })?;
+                                // A mirror that does not open is the archive's damage (#4735).
                                 let (opened_m, sha) = open_mirror::<MemoryRecordMirror>(
                                     rk,
                                     self.space_id,
                                     "memory_records",
                                     AAD_VERSION_V2,
                                     &arch_sm,
-                                )?;
+                                )
+                                .map_err(|_| StoreError::SealInvalid { id: id.clone() })?;
                                 verify_archived_record_mirror(&id, &opened_m, &rec_mirror)?;
                                 let plain = open_memory_part(
                                     rk,
@@ -797,7 +791,8 @@ impl<'a> StreamingMemoryImporter<'a> {
                             "memory_versions",
                             AAD_VERSION_V2,
                             &arch_vsm,
-                        )?;
+                        )
+                        .map_err(|_| StoreError::SealInvalid { id: id.clone() })?;
                         verify_archived_version_mirror(&id, &opened_vm, &ver_mirror)?;
                         (opened_vm, Some(arch_vsm), Some(sha))
                     } else {

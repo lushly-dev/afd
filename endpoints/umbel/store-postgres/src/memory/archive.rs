@@ -495,13 +495,17 @@ pub(crate) async fn bind_one_staged_memory_record_in_tx(
             let arch_sm = archived_rec_sm.ok_or_else(|| StoreError::SealInvalid {
                 id: rec_mirror.record_id.clone(),
             })?;
+            // The mirror came from the archive: one that does not open is its damage (#4735).
             let (opened_m, sha) = open_mirror::<MemoryRecordMirror>(
                 rk,
                 space_id,
                 "memory_records",
                 AAD_VERSION_V2,
                 &arch_sm,
-            )?;
+            )
+            .map_err(|_| StoreError::SealInvalid {
+                id: rec_mirror.record_id.clone(),
+            })?;
             verify_archived_record_mirror(&rec_mirror.record_id, &opened_m, &rec_mirror)?;
             let plain = zeroize::Zeroizing::new(
                 open_memory_part(
@@ -693,7 +697,10 @@ pub(crate) async fn bind_one_staged_memory_record_in_tx(
                 "memory_versions",
                 AAD_VERSION_V2,
                 &arch_vsm,
-            )?;
+            )
+            .map_err(|_| StoreError::SealInvalid {
+                id: rec_mirror.record_id.clone(),
+            })?;
             verify_archived_version_mirror(&rec_mirror.record_id, &opened_vm, &ver_mirror)?;
             (opened_vm, Some(arch_vsm), Some(sha))
         } else {

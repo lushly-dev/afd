@@ -87,6 +87,13 @@ impl MemoryKeyCoverage {
         Ok(())
     }
 
+    /// The descriptor `id` has so far, if any: an importer that opens records as the archive
+    /// streams opens only those whose descriptor it can resolve (#4735).
+    #[must_use]
+    pub fn descriptor(&self, id: &str) -> Option<&KeyDescriptor> {
+        self.keys.get(id)
+    }
+
     /// Check coverage once every item has been seen.
     ///
     /// # Errors

@@ -10,8 +10,8 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use umbel_store::archive::{
     ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ArchivedDecisionSeqs, ArchivedKindDecls,
-    ArchivedOwn, ArchivedStanding, ChangeLogCheck, MemoryArchiveState, MemoryKeyCoverage,
-    base64url_decode,
+    ArchivedOwn, ArchivedStanding, ChangeLogCheck, KeyDescriptor, MemoryArchiveState,
+    MemoryKeyCoverage, base64url_decode,
 };
 use umbel_store::{
     AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
@@ -29,6 +29,7 @@ use super::lane::{import_own, import_standing};
 use super::wrapped;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
 use crate::error::{Fail, to_i64};
+use crate::memory::import_seals::{ImportKeys, check_imported_seals};
 use crate::memory::keys::{self, KeyFile, KeyfileExport};
 use crate::memory::schema::{MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION};
 use crate::move_gate::{GateContext, GatePurpose, check_unlocked};
@@ -561,6 +562,39 @@ pub(crate) fn import_archive_verified(
                         .map_err(Fail::Sql)?;
                 }
             }
+        }
+
+        // Every live record whose key this import holds opens under it, as on PostgreSQL (#4735):
+        // a damaged sealed part refuses the whole archive with `SealInvalid`, before either
+        // database commits and before the archive-wide checks, as PostgreSQL authenticates while
+        // the archive streams.
+        if let Some(pending) = &pending_mem {
+            let file_store_id = match (provided_keys, crate::admin::is_file_checked(&keys_path)?) {
+                (None, true) => {
+                    let named = keys::identity_of(&keys_path, timeout)?;
+                    // A key file that is not the archive's is `check_key_file`'s to refuse.
+                    mem_store_id
+                        .as_deref()
+                        .is_none_or(|own| own == named)
+                        .then_some(named)
+                }
+                _ => None,
+            };
+            let archive_keys = |sid: &str| mem_store_id.as_deref().is_none_or(|own| own == sid);
+            let import_keys = match (provided_keys, file_store_id.as_deref()) {
+                // A bundle that is not the archive's key file is refused below (`KeysMismatch`).
+                (Some(bundle), _) if !archive_keys(&bundle.store_id) => ImportKeys::Missing,
+                (Some(bundle), _) => ImportKeys::Bundle(bundle),
+                (None, Some(store_id)) => ImportKeys::File {
+                    path: &keys_path,
+                    store_id,
+                    timeout,
+                },
+                (None, None) => ImportKeys::Missing,
+            };
+            check_imported_seals(pending.conn()?, space, &import_keys, &|id| {
+                matches!(coverage.descriptor(id), Some(KeyDescriptor::Keyfile { .. }))
+            })?;
         }
 
         // Every live memory record has exactly one key descriptor (#4539 row 26, case a).

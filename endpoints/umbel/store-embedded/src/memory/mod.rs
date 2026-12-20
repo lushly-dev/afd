@@ -22,6 +22,7 @@ mod change;
 pub(crate) mod erase;
 pub(crate) mod exclusion;
 mod filters;
+pub(crate) mod import_seals;
 mod inspect;
 pub(crate) mod keys;
 mod outbox;
