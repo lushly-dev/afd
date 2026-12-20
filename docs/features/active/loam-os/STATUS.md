@@ -673,6 +673,22 @@ product bug.
 
 ## M1 measurements
 
+### 2026-12-19: `ss` in the session image's source, not yet deployed (#5443)
+
+- **Deployed:** `sha256:f9ef8e0b83bd86d693bdeece6a3a33c663ab00ae768c93361908ad2f4f5d6c0f`, as
+  [#5443](https://github.com/lushly-dev/afd/issues/5443) reports it. It has no `ss`, so
+  `scripts/checkout-recovery.test.mjs` fails in it with `ss: command not found`, and with it the
+  check step of any run that selects that suite. The last pin recorded here is
+  [2026-12-11's](#2026-12-11-session-image-rebuilt-and-re-pinned-on-the-lane-host-3262-4464)
+  `sha256:1edc3794…`. This digest's build commit and re-pin are not recorded in this file.
+- **Source:** the [container file](../../../../endpoints/loam-os/image/Containerfile) now installs
+  `iproute2`, and its build runs `ss -V` as `agent`. No image was built from it here, and no pin,
+  configuration or host was changed.
+- **Open:** IT builds the image from merged `main` and checks it by the
+  [runbook](../../../operations/loam-os-image.md#check-it-before-use), with `ss -Htnpi` and the
+  recovery test run as `agent`, before any pin moves. Until then the deployed digest above still
+  lacks `ss`.
+
 ### 2026-12-15 · Botcore release tags in validation checkouts
 
 In progress on `t3/preserve-botcore-v-tags` ([#5284](https://github.com/lushly-dev/afd/issues/5284)).
@@ -1366,7 +1382,8 @@ branches ([#2925](https://github.com/lushly-dev/afd/issues/2925)).
 Rebuilt and re-pinned the session image on Ghostwheel during an idle-lane window (lane paused on
 `c00ee7b42` with an empty queue) so [#3262](https://github.com/lushly-dev/afd/issues/3262) (kept
 step exit codes) and [#4464](https://github.com/lushly-dev/afd/issues/4464) (resuming a step in
-flight across a restart) take effect on the lane.
+flight across a restart) take effect on the lane. Superseded as the deployed digest by the one under
+[2026-12-19](#2026-12-19-ss-in-the-session-images-source-not-yet-deployed-5443).
 
 - **Build:** `docker buildx build --platform linux/amd64 --load` from fresh `origin/main` at
   `c00ee7b427514639d1b9214e5bdfc58abd87b1e4` (`loam-os-session:c00ee7b`), 4 s (base layers cached;
