@@ -55,14 +55,19 @@ began = time.time()
 stopping = []
 signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
 
-# While `park-ack` exists, an acknowledgment waits between its partial file and its replace.
-park, replace = requests / "park-ack", os.replace
-
-def parking_replace(partial, path):
-    if Path(path).name == "ack.json" and park.exists():
-        (requests / "ack-parked").touch()
+def pause(point):
+    # While `park-<point>` exists, the service waits here, and says so in `<point>-parked`.
+    park = requests / f"park-{point}"
+    if park.exists():
+        (requests / f"{point}-parked").touch()
         while park.exists() and time.time() - began < 300:
             time.sleep(0.01)
+
+replace = os.replace
+
+def parking_replace(partial, path):
+    if Path(path).name == "ack.json":
+        pause("ack")  # Between its partial file and its replace.
     replace(partial, path)
 
 os.replace = parking_replace
@@ -77,6 +82,7 @@ def result(request, **fields):
 done = data / "synthetic-done"
 
 def deliver(request, ask):
+    pause("lookup")  # Between a write's admission and the journal's answer.
     if ask["id"] in (done.read_text().split() if done.exists() else []):
         result(request, status="duplicate")
         return
@@ -233,12 +239,17 @@ def submit(world, work, seconds=0.0, wait=True, lose=False):
     if not wait:
         event(world, "submitted", work=work)
         return
+    # A long write is in flight once admitted; the writer does not wait it out. One that takes no
+    # time is answered only by what became of it: its admission comes before the journal's answer.
+    final = ("refused", "delivered", "duplicate") + (("admitted",) if seconds else ())
     for _ in range(200):
         res = request.with_suffix(".res")
         if res.exists():
             answer = json.loads(res.read_text())
-            # A long write is in flight once admitted; the writer does not wait it out.
-            if answer["status"] in ("refused", "delivered", "admitted", "duplicate"):
+            if answer["status"] == "admitted" and (REQUESTS / "lookup-parked").exists():
+                # Read, and the lookup a test parked is waiting: it may go on.
+                (REQUESTS / "park-lookup").unlink(missing_ok=True)
+            if answer["status"] in final:
                 break
         time.sleep(0.02)
     else:
@@ -983,10 +994,14 @@ def test_a_write_whose_reply_was_lost_is_delivered_once_when_retried(world, targ
     assert done.returncode == (1 if target else 0), done.stdout + done.stderr
     assert w.events("stop")[0]["inFlight"] == []
     assert w.world()["kept"] == ["W-lost"]
+    # The retry's lookup waits until the writer has read its admission, which is not its answer.
+    (w.tmp / "requests/park-lookup").touch()
     w.retry_kept()
+    assert (w.tmp / "requests/lookup-parked").exists()
     assert [e["work"] for e in w.events("duplicate")] == ["W-lost"]
     _exactly_once(w, "W-lost")
     assert w.deliveries()["W-lost"][0]["revision"] == PRIOR_REV
+    assert w.world()["service"]["revision"] == (PRIOR_REV if target else TARGET_REV)
 
 
 def test_a_rollback_that_cannot_be_proved_keeps_the_hold_for_it(world):
