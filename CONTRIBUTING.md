@@ -230,6 +230,7 @@ To propose a change:
 ### PR Guidelines
 
 - Keep PRs focused on a single concern
+- For UI changes or anything that needs a person's judgment, include a [walkthrough of the final behavior](docs/operations/pr-walkthroughs.md) so someone can review it without running the branch
 - Include tests for new behaviour that can break, by [what to test](#what-to-test)
 - Update documentation if behavior changes — see `AGENTS.md` for the routing table and `.claude/skills/` for deep topic guides
 - All Lefthook hooks must pass
