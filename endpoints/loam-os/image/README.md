@@ -24,6 +24,7 @@ says where.
 | Python | 3.12.16, uv's managed build, first on `PATH` | CI's single-version Python jobs (3.12); Ubuntu's own `python3` is 3.14 |
 | uv | 0.13.10, by index digest | CI does not pin uv; the newest release when the image was written |
 | Git | 2.53 | Ubuntu 26.04's archive; prints `%aI` in UTC as `Z`, as CI's Git does |
+| `ss` | iproute2 6.19 | Ubuntu 26.04's archive; for `queue.yml`'s checkout recovery step, which `scripts/checkout-recovery.test.mjs` runs |
 | C and C++ | GCC 15, CMake 4.2, OpenSSL 3.5 headers | `packages/cpp` needs CMake 3.25 and C++20 |
 | Playwright | 1.65.1 Chromium and Firefox in `~/.cache/ms-playwright`, with their system libraries | `pnpm-lock.yaml`; Firefox for loam-web's `test:firefox` |
 | WebKitGTK | 2.52.6 (4.1 API), with WebKitWebDriver, xvfb and dbus-x11 | `loam-desktop.yml`'s Linux packages |
