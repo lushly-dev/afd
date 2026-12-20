@@ -3,8 +3,9 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { evaluateResult } from '../runner/evaluator.js';
+import { evaluateStep } from '../runner/scenario-runner.js';
 import type { Expectation } from '../types/scenario.js';
 
 describe('Evaluator', () => {
@@ -127,6 +128,48 @@ describe('Evaluator', () => {
 					'data.violations[0].rule',
 					'data.violations[1].number',
 				]);
+			});
+
+			function sparseResult(length: number) {
+				const getter = vi.fn(() => ({ id: 7 }));
+				const prototype = Object.create(Array.prototype);
+				Object.defineProperty(prototype, 0, { get: getter });
+				const items = new Array(length);
+				Object.setPrototypeOf(items, prototype);
+				return { actual: { success: true, data: { items } }, getter };
+			}
+
+			it.each([1, 2])(
+				'reject inherited items without reading them at array length %i',
+				(length) => {
+					const { actual, getter } = sparseResult(length);
+					const indexed = evaluateResult(actual, { success: true, data: { 'items[0].id': 7 } });
+					const nested = evaluateResult(actual, { success: true, data: { items: [{ id: 7 }] } });
+
+					expect(indexed.passed).toBe(false);
+					expect(nested.passed).toBe(false);
+					expect(getter).not.toHaveBeenCalled();
+				}
+			);
+
+			it('report a step length mismatch without reading inherited items', () => {
+				const { actual, getter } = sparseResult(2);
+				const step = {
+					command: 'item-list',
+					expect: { success: true, data: { items: [{ id: 7 }] } },
+				};
+				expect(evaluateStep(step, 'list', actual, 1).outcome).toBe('fail');
+				expect(getter).not.toHaveBeenCalled();
+			});
+
+			it('require an own slot even when the matcher accepts undefined', () => {
+				const { actual, getter } = sparseResult(1);
+				const expected = { success: true, data: { items: [{ exists: false }] } };
+				expect(evaluateResult(actual, expected).passed).toBe(false);
+				expect(getter).not.toHaveBeenCalled();
+				expect(
+					evaluateResult({ success: true, data: { items: [undefined] } }, expected).passed
+				).toBe(true);
 			});
 
 			it('fail on a wrong field or matcher, naming the item', () => {
