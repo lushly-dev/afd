@@ -85,7 +85,7 @@ Build two small Specimen examples using the existing [slider](../../../../founda
 | Gesture or outcome | Observable result |
 | --- | --- |
 | Drag, then release | Preview locally on `input`. On `change` request one edit if the normalized value changed. |
-| Interrupt a drag | The [slider](../../../../foundations/fast-af/packages/violet-elements/src/slider/violet-slider.ts) treats `pointercancel` as release. Record the last preview before interruption. Require that exact value and one edit if changed. Report a mismatch as a separate slider issue. |
+| Interrupt a drag | On `pointercancel` the [slider](../../../../foundations/fast-af/packages/violet-elements/src/slider/violet-slider.ts) commits the last preview without reading the cancellation coordinates. Require that exact value and one edit if changed. |
 | Press or hold an arrow on the slider | One changed step is one edit, including key repeats. Violet emits both events for each step. Record whether repeated undo becomes a problem. |
 | Step the exact field with an arrow | Use `type="number"` with the same minimum, maximum and step. Each changed step requests one edit and adds one undo entry on acceptance. A subsequent blur adds none. |
 | Type a valid value, press Enter, then leave the field | Commit once. Reflect the accepted value in both controls without echoing a change. |
