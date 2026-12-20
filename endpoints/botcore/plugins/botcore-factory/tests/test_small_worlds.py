@@ -141,6 +141,14 @@ def test_the_worlds_judge_the_same_refusals_ok_within_the_budget(report):
     assert report.calls < CALL_BUDGET, report.calls
 
 
+def test_only_the_holder_with_its_token_hands_a_live_lease_over(report):
+    """#2609 over every transition the worlds made: a live lease changes hands only by its
+    holder's own foreman-handoff with its token; one with the holder's session alone, or
+    another's, is refused and changes nothing, and the lane never keeps the token itself."""
+    assert report.lease_breaks == []
+    assert report.handed_over > 0 and report.handover_refused > 0
+
+
 def test_a_changed_refusal_passes_only_where_the_intended_call_is_proved_reachable(report):
     changed = [f for f in report.verdicts("ok") if f.then is not None]
     found = {(f.action.command, f.code, f.then) for f in changed}

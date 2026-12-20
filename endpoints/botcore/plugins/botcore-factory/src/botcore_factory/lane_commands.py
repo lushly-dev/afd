@@ -38,15 +38,26 @@ LANE_POLICIES: dict[str, CommandPolicy] = {
     "lane_host_set": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     "lane_report": CommandPolicy(("inspect",)),
     # Opens revert PRs for factory-merged PRs.
-    "lane_revert": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    # It and cell_park can take the foreman lease, returning its token (lushly-dev/afd#2609).
+    "lane_revert": CommandPolicy(("subprocess", "service", "history-write"), GIT, secret=True),
     # Completed scopes keep their claim and host occupancy.
     "cell_scope_receipt": CommandPolicy(("inspect",)),
     "cell_scope_hold": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     "cell_scope_resume": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     # Parks a cell waiting on an owner decision, freeing its seat.
-    "cell_park": CommandPolicy(("subprocess", "service", "history-write"), GIT),
-    # Frees the lane's foreman lease (lushly-dev/afd#1432).
-    "foreman_handoff": CommandPolicy(("history-write",)),
+    "cell_park": CommandPolicy(("subprocess", "service", "history-write"), GIT, secret=True),
+    # Frees the lane's foreman lease (lushly-dev/afd#1432). A live lease needs its holder's token,
+    # or, with owner, a person's confirmation through MCP (lushly-dev/afd#2609); it takes the token.
+    "foreman_handoff": CommandPolicy(
+        ("history-write",),
+        confirm=lambda args: args.get("owner") is True,
+        confirm_prompt=(
+            "Handing over the lane's live foreman lease without its holder's token frees the "
+            "lane for another foreman; confirm the owner intends this."
+        ),
+        require_human=True,
+        secret=True,
+    ),
     # Stops counting an ejection that was not the branch's fault.
     "ejection_excuse": CommandPolicy(("history-write",)),
     # Owner approval releasing a gate-change or measure-change held head to the queue.
@@ -160,15 +171,22 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             )
         )
 
-    async def foreman_handoff(session: str, to: str | None = None) -> CommandResult[Any]:
-        """Free the lane for another foreman session: the holder's own, or once its lease ran out.
+    async def foreman_handoff(
+        session: str, to: str | None = None, token: str | None = None, owner: bool = False
+    ) -> CommandResult[Any]:
+        """Free the lane for another foreman session: the holder's own, with its token, or once
+        its lease ran out.
 
         Args:
-            session: The session that holds the lane, as FOREMAN_BUSY names it.
+            session: The session that holds the lane.
             to: A session to give the lane back to: it is no longer refused FOREMAN_STALE (the
                 webhook wake's bound thread, after an interactive foreman took the lane).
+            token: The foremanToken the call that took the lane returned; a live lease is not
+                handed over without it.
+            owner: The owner frees a live lease without its token: a person must confirm
+                through an MCP client, and the command line confirms nothing.
         """
-        return await execute(lambda: success(foreman.handoff(get(), session, to)))
+        return await execute(lambda: success(foreman.handoff(get(), session, to, token, owner)))
 
     async def ejection_excuse(
         branch: str, reason: str, session: str | None = None

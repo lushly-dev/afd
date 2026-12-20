@@ -207,15 +207,16 @@ async def test_a_wake_while_another_session_holds_the_lane_is_refused_busy(make_
 async def test_a_thread_bound_wake_hands_the_lane_back_without_superseding_itself(make_run):
     run = await webhook_run(make_run)
     await run.take_lane("thread-wakes")
-    assert (await run.call("foreman_handoff", session="thread-wakes")).success
+    assert (await run.hand_over("thread-wakes")).success
 
     again = await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-wakes")
 
     assert again.success, again.error
+    run.tokens["thread-wakes"] = again.data["foremanToken"]  # A new lease, a new token.
     assert "thread-wakes" not in run.state()["lane"].get("supersededForemen", {})
     # Another task run in a new thread takes the lane once it is handed back, and the old
     # thread is then superseded: a late wake of it does nothing.
-    assert (await run.call("foreman_handoff", session="thread-wakes")).success
+    assert (await run.hand_over("thread-wakes")).success
     await run.take_lane("thread-next")
     late = await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-wakes")
     assert late.error.code == "FOREMAN_STALE"
@@ -348,9 +349,9 @@ async def test_a_superseded_wake_is_refused_at_its_first_call_before_acting(make
     """run-fleet's order: lane-status, then lane-wait with timeout 0, before any other call."""
     run = await webhook_run(make_run)
     await run.take_lane("thread-old-wake")
-    assert (await run.call("foreman_handoff", session="thread-old-wake")).success
+    assert (await run.hand_over("thread-old-wake")).success
     await run.take_lane("thread-new-wake")
-    assert (await run.call("foreman_handoff", session="thread-new-wake")).success
+    assert (await run.hand_over("thread-new-wake")).success
 
     claim = await run.call("lane_wait", consumer="foreman", timeout_ms=0, session="thread-old-wake")
 

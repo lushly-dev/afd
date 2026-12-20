@@ -277,8 +277,40 @@ def _base_trusted_authors_key(read: Callable[[str, str], str | None], head: str)
     return None
 
 
+#: What the command in progress gives back to its own caller only (``hand_back``).
+_HANDED_BACK: ContextVar[dict[str, str] | None] = ContextVar(
+    "botcore_factory_handed_back", default=None
+)
+
+
+def hand_back(key: str, value: str) -> None:
+    """Give ``value`` to the caller of the command in progress, as ``key`` in its successful
+    result's data and nowhere else: a refusal or failure drops it, and outside a command (a
+    direct Python call) it goes nowhere. For a secret only that caller may hold, such as the
+    foreman lease's hand-over token (lushly-dev/afd#2609)."""
+    handed = _HANDED_BACK.get()
+    if handed is not None:
+        handed[key] = value
+
+
 def guarded(run: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
-    """Run a command body, turning named refusals and outside failures into errors."""
+    """Run a command body, turning named refusals and outside failures into errors. What the body
+    hands back (``hand_back``) joins its successful result's data."""
+    handed: dict[str, str] = {}
+    token = _HANDED_BACK.set(handed)
+    try:
+        result = _guarded(run)
+    finally:
+        _HANDED_BACK.reset(token)
+    if handed and result.success:
+        if not isinstance(result.data, dict):
+            # Never a success without it: a caller that took the lease must get its token.
+            raise TypeError(f"{', '.join(handed)} handed back by a result whose data is no object")
+        result.data.update(handed)
+    return result
+
+
+def _guarded(run: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
     try:
         return run()
     except Refusal as refusal:

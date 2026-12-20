@@ -67,7 +67,9 @@ from unittest import mock
 from afd import CommandResult
 from botcore.context import ExecutionContext
 
-from botcore_factory import commands, lane_commands
+from botcore_factory import commands, foreman, lane_commands
+from botcore_factory.claims import parse_time
+from botcore_factory.fixture_parts import DEFAULT_NOW
 from botcore_factory.fixture_world import FixtureWorld, open_run
 from botcore_factory.hosts import build_factory_host
 from botcore_factory.runtime import guarded
@@ -196,6 +198,11 @@ FRESH_BRANCHES = ("fix/small-a", "fix/small-b")
 #: is the one the foreman-only commands (gate-allow, ejection-excuse) name: it holds the lease
 #: once a call of its own (cell-register, dial-set, lane-wait) has taken it.
 SESSIONS = ("s-a", "s-b")
+#: The foreman lease's token every taking call is handed here: a fresh random one would make each
+#: lease a new state. The explorer knows no callers, so the token is an input like any other:
+#: the holder's session with it hands over, and with none or another session it is refused
+#: (#2609); that different leases get different tokens is ``test_foreman``'s.
+LEASE_TOKEN = "small-worlds-lease-token"
 #: A head no branch has.
 NO_HEAD = "0000000"
 ROUTE = "sol/high"
@@ -346,7 +353,11 @@ def domain(files: dict[str, bytes]) -> Domain:
     probe("ejection-excuse", {**foreman, "branch": ejected, "reason": ""})
     for command in ("lane-drop", "lane-prioritize"):
         add(command, {"branch": known[0], "reason": "small worlds", "session": SESSIONS[1]})
-    add("foreman-handoff", *({"session": s} for s in SESSIONS))
+    add(
+        "foreman-handoff",
+        *({"session": s} for s in SESSIONS),
+        *({"session": s, "token": LEASE_TOKEN} for s in SESSIONS),
+    )
     probe("foreman-handoff", {"session": ""})
     add("lane-host-list")
     add("lane-host-probe")
@@ -477,6 +488,11 @@ class Report:
     called: set[Action] = field(default_factory=set)  # Every call made, in any world.
     findings: list[Finding] = field(default_factory=list)
     stop_candidates: list[str] = field(default_factory=list)
+    #: The foreman lease's invariants (#2609), over every transition made: how many live leases
+    #: were handed over, how many hand-overs of one were refused, and each break.
+    handed_over: int = 0
+    handover_refused: int = 0
+    lease_breaks: list[str] = field(default_factory=list)
 
     def verdicts(self, verdict: str) -> list[Finding]:
         return [f for f in self.findings if f.verdict == verdict]
@@ -504,6 +520,9 @@ class Report:
                 f"refused calls judged: {counts}, {sum(f.follows for f in self.findings)} follows",
                 f"ok: {bases['ok']}, {changed} after a changed refusal",
                 f"outside the bound: {bases['out-of-reach']}",
+                f"foreman lease: {self.handed_over} live hand-overs, {self.handover_refused} "
+                f"refused, {len(self.lease_breaks)} breaks",
+                *(f"lease break: {b}" for b in self.lease_breaks),
                 *(f"violation: {f}" for f in self.violations),
                 *(f"out of reach: {d}" for d in distinct),
                 *(f"stop to review: {s}" for s in self.stop_candidates),
@@ -874,6 +893,50 @@ class Explorer:
         return None
 
 
+def _lane(files: Files) -> dict[str, Any]:
+    [path] = [p for p in files if p.endswith("/state.json")]
+    lane: dict[str, Any] = json.loads(files[path])["lane"]
+    return lane
+
+
+def check_lease(world: str, explorer: Explorer, transition: Transition, report: Report) -> None:
+    """The foreman lease's invariants on one transition (#2609): a live lease changes hands only
+    by its holder's own hand-over with its token; a refused hand-over changes nothing; the lane
+    never keeps the token itself."""
+    before, after = explorer.snapshots[transition.state], explorer.snapshots[transition.next]
+    action, outcome = transition.action, transition.outcome
+    where = f"[{world}] {action}"
+    if any(LEASE_TOKEN.encode() in data for data in after.values()):
+        report.lease_breaks.append(f"{where} wrote the lease's token itself")
+    lease = _lane(before).get("foreman")
+    now = parse_time(json.loads(before["world.json"]).get("now") or DEFAULT_NOW)
+    if action.command == "foreman-handoff" and not outcome.success:
+        if transition.next != transition.state:
+            report.lease_breaks.append(f"{where} was refused {outcome.code} and changed the state")
+        if lease is not None and parse_time(lease["until"]) > now:
+            report.handover_refused += 1
+    if lease is None or parse_time(lease["until"]) <= now:  # Lapsed leases free for anyone.
+        return
+    lane = _lane(after)
+    kept = lane.get("foreman")
+    if kept is not None and kept["session"] == lease["session"]:
+        if lane.get(foreman.PROOF) != _lane(before).get(foreman.PROOF):
+            report.lease_breaks.append(f"{where} replaced a kept lease's token")
+        return
+    arguments = action.arguments
+    if (
+        action.command == "foreman-handoff"
+        and outcome.success
+        and arguments.get("session") == lease["session"]
+        and arguments.get("token") == LEASE_TOKEN
+    ):
+        report.handed_over += 1
+        if foreman.PROOF in lane:
+            report.lease_breaks.append(f"{where} kept the released lease's token digest")
+        return
+    report.lease_breaks.append(f"{where} took {lease['session']}'s live lease")
+
+
 async def explore_worlds(
     worlds: dict[str, dict[str, Any]], scratch: Path, target: Path, *, depth: int = 2
 ) -> Report:
@@ -881,7 +944,10 @@ async def explore_worlds(
     # Single-process recovery exploration over FixtureWorld makes thousands of calls; lock and
     # state suites cover crash-durability fsyncs. Patching only os.fsync skips hardware disk
     # flushes while keeping all file writes, renames, and POSIX directory checks intact (#5169).
-    with mock.patch.object(os, "fsync", lambda _fd: None):
+    with (
+        mock.patch.object(os, "fsync", lambda _fd: None),
+        mock.patch.object(foreman, "_new_token", lambda: LEASE_TOKEN),
+    ):
         return await _explore_worlds(worlds, scratch, target, depth=depth)
 
 
@@ -922,6 +988,8 @@ async def _explore_worlds(
                     report.stop_candidates.append(
                         f"[{name}] {transition.action} -> {key[0]} succeeds after {other}"
                     )
+        for transition in explorer.edges.values():
+            check_lease(name, explorer, transition, report)
         report.called.update(action for _, action in explorer.edges)
         report.states += len(explorer.snapshots)
         report.transitions += len(explorer.edges)

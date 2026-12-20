@@ -40,7 +40,9 @@ POLICIES: dict[str, CommandPolicy] = {
     "issue_check": CommandPolicy(("subprocess",), capabilities=GITHUB),
     # Reads GitHub and (when lane.slots > 1) host records on origin; notices a dead lane.
     "lane_status": CommandPolicy(("subprocess", "history-write"), capabilities=GIT),
-    "cell_register": CommandPolicy(("subprocess", "service", "history-write"), GITHUB),
+    # The seven calls that can take the foreman lease return its token (foremanToken), so AFD's
+    # journal never records them without redaction (lushly-dev/afd#2609).
+    "cell_register": CommandPolicy(("subprocess", "service", "history-write"), GITHUB, secret=True),
     "dial_get": CommandPolicy(("inspect",)),
     "dial_set": CommandPolicy(
         lambda args: (
@@ -60,20 +62,21 @@ POLICIES: dict[str, CommandPolicy] = {
             "confirm the owner intends this."
         ),
         require_human=True,
+        secret=True,
     ),
     # Runs git and the adapter's checks in the worktree, pushes the head to origin.
     "lane_enqueue": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     "review_record": CommandPolicy(("subprocess", "service"), GIT),
     # Marks events delivered; their compact status reads GitHub.
-    "lane_wait": CommandPolicy(("subprocess", "history-write"), GITHUB),
+    "lane_wait": CommandPolicy(("subprocess", "history-write"), GITHUB, secret=True),
     "event_resolve": CommandPolicy(("history-write",)),
     "lane_pause": CommandPolicy(("history-write",)),
     "lane_resume": CommandPolicy(("history-write",)),
     "cell_attach": CommandPolicy(("history-write",)),
     "gate_allow": CommandPolicy(("history-write",)),
-    "lane_drop": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    "lane_drop": CommandPolicy(("subprocess", "service", "history-write"), GIT, secret=True),
     # Reorders the lane's queue in its state; reads and writes nothing else.
-    "lane_prioritize": CommandPolicy(("history-write",)),
+    "lane_prioritize": CommandPolicy(("history-write",), secret=True),
     # Reads T3 Code's usage caches on this machine.
     "plan_list": CommandPolicy(("inspect",)),
     # Local Trunk: read-only merge check against the trunk tip and indexed change record read.

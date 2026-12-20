@@ -231,7 +231,7 @@ async def test_only_the_foreman_and_the_owner_may_reorder(make_run):
     busy = await run.call("lane_prioritize", branch=TARGET, reason=REASON, session="thread-b")
     assert busy.error.code == "FOREMAN_BUSY" and busy.error.suggestion
     assert run.snapshot() == before
-    assert (await run.call("foreman_handoff", session=FOREMAN)).success
+    assert (await run.hand_over(FOREMAN)).success
     await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="thread-b")
     stale = await run.call("lane_prioritize", branch=TARGET, reason=REASON, session=FOREMAN)
     assert stale.error.code == "FOREMAN_STALE"

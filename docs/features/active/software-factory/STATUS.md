@@ -1394,7 +1394,9 @@ differently still ejects as `conflict`.
 [#1432](https://github.com/lushly-dev/afd/issues/1432): a second foreman took a seat on the same
 lane. The foreman now names its session on `cell-register`, `lane-wait` and `dial-set`, which
 takes a lease (`foreman.leaseMinutes`, 30); another session is refused `FOREMAN_BUSY`, and
-`foreman-handoff` frees the lane.
+`foreman-handoff` frees the lane. Since [#2609](https://github.com/lushly-dev/afd/issues/2609),
+a live lease is handed over only with the `foremanToken` its taking call returned (or a person's
+confirmation through MCP), not by naming the holder's session.
 [#1308](https://github.com/lushly-dev/afd/issues/1308) (#1444): the lane checks each review
 itself with `main`'s verifier before validating, ejecting as `review-unverified`. Fixed by hand,
 not by a cell, since the changes are to the lane that would merge them. Not yet seen in a fleet
