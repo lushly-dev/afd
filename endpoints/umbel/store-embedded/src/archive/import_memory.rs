@@ -80,9 +80,8 @@ pub(super) fn insert_memory_item(
 
             let is_first_version = !inserted_records.contains(id);
             if is_first_version {
-                let agent_json = obj
-                    .get("agent")
-                    .filter(|v| !v.is_null())
+                let agent_json = umbel_store::archive::archived_memory_agent(metadata)?
+                    .as_ref()
                     .map(serde_json::to_string)
                     .transpose()
                     .map_err(|e| StoreError::invalid(format!("agent json: {e}")))?;

@@ -20,10 +20,28 @@ use umbel_store_postgres::{
 use crate::differential_archive::{export, write_corpus};
 use crate::pair::PgTestEnv;
 
-/// The corpus record written with an agent: the archive's last memory record.
+/// The corpus record written with a fully specified agent.
 const WITH_AGENT: u64 = 9;
 
 fn write_with_agent(memory: &dyn MemoryStore) {
+    let mut anonymous = samples::memory_entry(
+        WITH_AGENT + 1,
+        "human:ada",
+        &["space"],
+        "Unnamed agent",
+        "An agent checks the timetable",
+    );
+    anonymous.scope.agent = Some(Actor {
+        kind: ActorKind::Agent,
+        id: None,
+        label: None,
+        on_behalf_of: None,
+    });
+    samples::agree(&mut anonymous);
+    memory
+        .write(samples::memory_batch(samples::MEMORY_AT, vec![anonymous]))
+        .expect("write an agent without an id");
+
     let mut entry = samples::memory_entry(
         WITH_AGENT,
         "human:ada",
@@ -103,16 +121,22 @@ fn refuse_then_restore(backend: &str, admin: &dyn StoreAdmin, source: &[ArchiveI
             m.as_object_mut().expect("an object").remove("agent");
         },
     );
-    import(admin, absent).unwrap_or_else(|e| panic!("{backend}: {e:?}"));
+    // The source exports the canonical Actor. Import the equivalent explicit null (#5484).
+    let noncanonical = edited(
+        &absent,
+        |_, agent| *agent == json!({"kind": "agent"}),
+        |m| m["agent"]["id"] = Value::Null,
+    );
+    import(admin, noncanonical).unwrap_or_else(|e| panic!("{backend}: {e:?}"));
     assert_eq!(
         export(admin),
         source,
-        "{backend}: the valid archive comes back whole, an absent agent as null"
+        "{backend}: an absent agent exports as null and a null Actor id is omitted"
     );
 }
 
 #[test]
-fn a_malformed_memory_agent_late_in_an_archive_refuses_it_on_both_backends() {
+fn embedded_refuses_malformed_memory_agents_and_exports_canonical_actors() {
     let dir = tempfile::tempdir().unwrap();
     let source = EmbeddedBackend::new(dir.path().join("source"), StoreOptions::default())
         .open_space("main")
@@ -128,7 +152,10 @@ fn a_malformed_memory_agent_late_in_an_archive_refuses_it_on_both_backends() {
     )
     .expect("carry memory.keys");
     refuse_then_restore("embedded", &*target.admin, &export(&*source.admin));
+}
 
+#[test]
+fn postgres_refuses_malformed_memory_agents_and_exports_canonical_actors() {
     let pg = PgTestEnv::start();
     let cache = tempfile::tempdir().unwrap();
     let ctx = pg.provision_space("main", cache.path());

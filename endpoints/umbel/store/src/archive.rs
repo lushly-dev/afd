@@ -33,6 +33,7 @@ pub use standing::{
     ArchivedStanding, ArchivedVector, IndexedStandingPlan, StandingImportPlan, parse_rfc3339_ms,
     unindexed_standing_json,
 };
+pub use validate::archived_memory_agent;
 
 /// The space archive format version (`schemas/space-archive.v1.json`).
 pub const ARCHIVE_VERSION: u32 = 1;

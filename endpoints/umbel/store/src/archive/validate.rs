@@ -147,14 +147,15 @@ fn check_memory_enums(metadata: &Value) -> Result<()> {
     Ok(())
 }
 
-/// A live memory record's `agent`, when it is not null, against the [`Actor`] its reader parses
-/// (#5450, D245), so both importers refuse a malformed one alike, before either commits anything.
-/// An absent or null `agent` is a record written without one.
-fn check_memory_agent(metadata: &Value) -> Result<()> {
-    if let Some(agent) = metadata.get("agent").filter(|agent| !agent.is_null()) {
-        Actor::deserialize(agent).map_err(|e| StoreError::invalid(format!("memory agent: {e}")))?;
-    }
-    Ok(())
+/// Parse a live archive item's agent for validation and storage on both backends (D245).
+/// An absent or null agent means no actor. Serializing the returned [`Actor`] omits null fields.
+pub fn archived_memory_agent(metadata: &Value) -> Result<Option<Actor>> {
+    metadata
+        .get("agent")
+        .filter(|agent| !agent.is_null())
+        .map(Actor::deserialize)
+        .transpose()
+        .map_err(|e| StoreError::invalid(format!("memory agent: {e}")))
 }
 
 fn check_object(what: &str, value: &Value) -> Result<()> {
@@ -446,7 +447,7 @@ impl ArchiveItem {
                 // A tombstone's or destroyed marker's metadata is not read back as a record.
                 if *state == MemoryArchiveState::Live {
                     check_memory_enums(metadata)?;
-                    check_memory_agent(metadata)?;
+                    archived_memory_agent(metadata)?;
                 }
                 for blob in sealed.values() {
                     base64url_decode(blob)?;

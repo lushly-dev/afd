@@ -17,7 +17,7 @@ use umbel_store::archive::{
     ArchiveMemoryKey, KeySupply, MemoryArchiveState, MemoryKeyCoverage, base64url_decode,
 };
 use umbel_store::memory::MemoryFlag;
-use umbel_store::{AccessSet, Actor, Rev, StoreError};
+use umbel_store::{AccessSet, Rev, StoreError};
 
 use crate::archive_keys::DestroyedMemoryKey;
 use crate::error::map_pg_error;
@@ -341,12 +341,7 @@ impl<'a> StreamingMemoryImporter<'a> {
                     RecordCopy::new(aad_v, body_blob.clone(), archived_rec_mirror_blob.clone());
                 let first_copy = copy.digest();
                 if !self.inserted_records.contains_key(&id) {
-                    let agent_obj: Option<Actor> = obj
-                        .get("agent")
-                        .filter(|v| !v.is_null())
-                        .map(|v| serde_json::from_value(v.clone()))
-                        .transpose()
-                        .map_err(|e| StoreError::invalid(format!("memory agent: {e}")))?;
+                    let agent_obj = umbel_store::archive::archived_memory_agent(&metadata)?;
                     let flag_names: Vec<String> = obj
                         .get("flags")
                         .cloned()
