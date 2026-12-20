@@ -18,6 +18,7 @@ mod import_assurance;
 mod import_keys;
 mod import_memory_confirmation;
 mod import_rollback;
+mod import_seals;
 mod index;
 mod index_suite_detects;
 mod lane_batch;

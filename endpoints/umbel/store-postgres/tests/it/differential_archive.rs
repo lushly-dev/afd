@@ -45,17 +45,9 @@ pub(crate) struct Known {
     issue: u32,
 }
 
-const KNOWN: &[Known] = &[
-    // Surfaced by settling row 26 (D251), not in the review's table: with each import now given
-    // its keys, PostgreSQL authenticates a live record's sealed bytes as it binds the key and
-    // refuses damage (`SealInvalid`), while embedded copies the sealed bytes as given and finds
-    // the damage only on read. Before, PostgreSQL staged the record unbound and accepted it too.
-    Known {
-        fault: "memory-sealed-damaged",
-        row: 26,
-        issue: 4735,
-    },
-];
+// Empty: `memory-sealed-damaged` (#4735) left it once both importers refused a damaged sealed
+// memory record with `SealInvalid` (decided 2026-12-19, pinned by `archive_seal_parity`).
+const KNOWN: &[Known] = &[];
 
 /// The faults of the section 4 rows #4539 and #4808 settled, and of #4700, by refusing the archive
 /// on both backends, each with words both backends' refusal holds, so an earlier check refusing it
@@ -108,7 +100,11 @@ const SETTLED_REFUSED: [(&str, &[&str], &str); 10] = [
 ];
 
 /// The corpus both backends hold: documents, plugin records, their graph and memory records.
-fn write_corpus(documents: &dyn DocumentStore, graph: &dyn GraphStore, memory: &dyn MemoryStore) {
+pub(crate) fn write_corpus(
+    documents: &dyn DocumentStore,
+    graph: &dyn GraphStore,
+    memory: &dyn MemoryStore,
+) {
     let docs = [
         ("notes/a", vec!["space"], "Tea is better than coffee"),
         (
@@ -227,7 +223,7 @@ fn write_corpus(documents: &dyn DocumentStore, graph: &dyn GraphStore, memory: &
         .expect("memory forget");
 }
 
-fn export(admin: &dyn StoreAdmin) -> Vec<ArchiveItem> {
+pub(crate) fn export(admin: &dyn StoreAdmin) -> Vec<ArchiveItem> {
     let mut items = Vec::new();
     admin
         .export(&mut |item| {

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use umbel_store::archive::{MemoryArchiveState, base64url_decode};
+use umbel_store::archive::{MemoryArchiveState, archived_memory_body, base64url_decode};
 use umbel_store::memory::MemoryFlag;
 use umbel_store::{AccessSet, Rev, StoreError};
 
@@ -63,14 +63,13 @@ pub(super) fn insert_memory_item(
             )
             .map_err(|e| StoreError::invalid(format!("memory access: {e}")))?;
             let access_set = AccessSet::new(access_arr)?;
-            let body_b64 = sealed
-                .get("body")
-                .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
-            let body_blob = base64url_decode(body_b64)?;
+            let body_blob = archived_memory_body(sealed)?;
+            // An empty version blob is no sealed part, as PostgreSQL's importer reads it (#4735).
             let version_blob = sealed
                 .get("version")
                 .map(|b64| base64url_decode(b64))
-                .transpose()?;
+                .transpose()?
+                .filter(|blob| !blob.is_empty());
             let envelope = obj
                 .get("envelope")
                 .ok_or_else(|| StoreError::invalid("memory metadata missing `envelope`"))?;

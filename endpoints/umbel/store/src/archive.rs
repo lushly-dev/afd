@@ -692,6 +692,24 @@ pub fn archived_memory_created_rev(raw: i64, id: &str) -> Result<Rev> {
     })
 }
 
+/// A live archived memory item's sealed body, decoded: present and never empty, which both
+/// importers require in the same words before either opens it (#4735, D245).
+///
+/// # Errors
+/// `Invalid` when `sealed.body` is missing, not base64url or empty.
+pub fn archived_memory_body(sealed: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+    let body = sealed
+        .get("body")
+        .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
+    let body = base64url_decode(body)?;
+    if body.is_empty() {
+        return Err(StoreError::invalid(
+            "live memory sealed.body must not be empty",
+        ));
+    }
+    Ok(body)
+}
+
 /// An archived memory version's envelope, parsed and checked by
 /// [`check_archived_memory_envelope`].
 pub fn archived_memory_envelope(value: &Value, id: &str) -> Result<Envelope> {
@@ -809,6 +827,29 @@ impl MoveAuxState {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_live_items_sealed_body_is_present_and_never_empty() {
+        let sealed = |body: Option<&str>| -> BTreeMap<String, String> {
+            body.map(|b| ("body".to_owned(), b.to_owned()))
+                .into_iter()
+                .collect()
+        };
+        assert_eq!(
+            archived_memory_body(&sealed(Some(&base64url_encode(b"sealed")))),
+            Ok(b"sealed".to_vec())
+        );
+        assert_eq!(
+            archived_memory_body(&sealed(None)),
+            Err(StoreError::invalid("live memory missing sealed.body"))
+        );
+        assert_eq!(
+            archived_memory_body(&sealed(Some(""))),
+            Err(StoreError::invalid(
+                "live memory sealed.body must not be empty"
+            ))
+        );
+    }
 
     #[test]
     fn an_archived_memory_confirmation_is_checked_as_memory_writes_one() {

@@ -393,7 +393,8 @@ pub trait StoreAdmin: Send + Sync {
     /// gives them: a repeat or a step back is refused as `Invalid` (D253, checked by
     /// [`crate::archive::ArchiveOrder`]).
     /// # Errors
-    /// `Conflict` when the target space is not empty, `Invalid`, `Corrupt`, `Frozen`, `Retired`,
+    /// `Conflict` when the target space is not empty, `Invalid`, `SealInvalid` when a live memory
+    /// record's sealed parts do not open under its key (#4735), `Corrupt`, `Frozen`, `Retired`,
     /// `Busy`, `Unavailable`, `Io`.
     fn import(&self, items: &mut dyn Iterator<Item = Result<ArchiveItem>>) -> Result<()>;
 
