@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -483,6 +485,65 @@ def test_the_service_acknowledges_the_revision_it_started_as(tmp_path, monkeypat
 
 
 # ── The admin command line ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("arrival", "misses_first_wait"),
+    [
+        pytest.param(100.19, False, id="before-second-poll"),
+        pytest.param(100.25, False, id="seen-at-final-poll"),
+        pytest.param(100.41, True, id="after-final-poll"),
+    ],
+)
+def test_wait_reports_the_last_acknowledgment_it_could_observe(
+    tmp_path, monkeypatch, arrival, misses_first_wait
+):
+    path = maintenance.ack_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(json.dumps(_ack(at=99.0)), encoding="utf-8")
+    now = 100.0
+
+    def advance(seconds):
+        nonlocal now
+        if now < arrival <= now + seconds:
+            path.write_text(json.dumps(_ack(at=arrival, revision="cb243290c")), encoding="utf-8")
+        now += seconds
+
+    def wait():
+        started = now
+        # maintenance_wait imports time locally. Leave the process clock untouched.
+        with monkeypatch.context() as patch:
+            patch.setitem(sys.modules, "time", SimpleNamespace(time=lambda: now, sleep=advance))
+            result = CliRunner().invoke(
+                admin_cli,
+                [
+                    "maintenance",
+                    "wait",
+                    "--data",
+                    str(tmp_path),
+                    "--id",
+                    "run-1",
+                    "--pid",
+                    "42",
+                    "--revision",
+                    REV,
+                    "--timeout",
+                    "0.3",
+                ],
+            )
+        assert result.exit_code == 1, result.output
+        assert "no acknowledgment within 0.3 seconds" in result.output
+        assert now - started >= 0.3
+        return result.output
+
+    output = wait()
+    stale = "predates this wait"
+    mismatch = f"runs cb243290c, not {REV}"
+    if misses_first_wait:
+        # The first poll past the deadline is at 100.4. The next wait sees the update.
+        assert stale in output and mismatch not in output
+        output = wait()
+    assert mismatch in output and stale not in output
 
 
 def test_the_admin_cli_holds_waits_and_releases(tmp_path, monkeypatch):
