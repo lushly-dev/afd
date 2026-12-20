@@ -9,12 +9,15 @@ Evaluates each format-2 workflow/check decision against collected runs:
   head paths and `failures_elsewhere` on skipped pull-request / merge-group changes.
 - `undecided`: scans `--first-parent` commits on the default branch in the report window for
   workflow narrowings (removed workflow/event/schedule, narrowed path/branch/types filter, or
-  added/narrowed event `if:` condition) without a covering narrowing gate decision entry.
+  added/narrowed event `if:` condition) without a covering narrowing gate decision entry. An
+  archived feature's dropped `docs/features/active/<name>/scenarios/**` glob is no narrowing when
+  git proves its move (`archive_moves`, as `scripts/gate-decisions-base.mjs` does, #5423).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +25,11 @@ from pathlib import Path
 import yaml
 
 from botcore.commands.disk.git import GitError, git_out
+from botcore.commands.gate_outcome.archive_moves import (
+    ARCHIVE_MOVE_EVENTS,
+    MoveProof,
+    archived_move_proofs,
+)
 from botcore.commands.gate_outcome.checks import (
     WORKFLOWS,
     Known,
@@ -814,10 +822,29 @@ def _covered_by_decision(  # noqa: PLR0913 - scope-accurate parity with coversJo
     return False
 
 
+_REMOVED_PATH = re.compile(r'by removing "([^"]+)"$')
+
+
+def _explain_unproved(reason: str | None, proofs: Mapping[str, MoveProof]) -> str | None:
+    """Add why an archived glob's move was not proved to the removal it caused."""
+    found = _REMOVED_PATH.search(reason or "")
+    proof = proofs.get(found[1]) if found else None
+    if reason is None or proof is None or proof.proved:
+        return reason
+    return f"{reason} (archive move not proved: {proof.reason})"
+
+
 def _diff_workflow_narrowings(  # noqa: C901, PLR0912 - mirrors gate-decisions-workflows.mjs
-    before: _ParsedWorkflow, after: _ParsedWorkflow | None
+    before: _ParsedWorkflow,
+    after: _ParsedWorkflow | None,
+    proofs: Mapping[str, MoveProof] | None = None,
 ) -> list[tuple[str, str | None, str | None, _ParsedStep | None, tuple[str, ...]]]:
-    """Return `(change_desc, job_id, job_name, step, allowed_kinds)` for each narrowing."""
+    """Return `(change_desc, job_id, job_name, step, allowed_kinds)` for each narrowing.
+
+    `proofs` maps archived scenarios globs to their move proofs (`archived_move_proofs`): a
+    proved glob dropped from `pull_request` or `push` is no narrowing, and an unproved one says
+    why, as in gate-decisions-workflows.mjs."""
+    proofs = proofs or {}
     found: list[tuple[str, str | None, str | None, _ParsedStep | None, tuple[str, ...]]] = []
     if after is None:
         return [("removed workflow", None, None, None, ("retired",))]
@@ -846,8 +873,13 @@ def _diff_workflow_narrowings(  # noqa: C901, PLR0912 - mirrors gate-decisions-w
             continue
         bf = before.filters.get(trigger, _ParsedFilter())
         af = after.filters.get(trigger, _ParsedFilter())
+        kept = (
+            bf.paths
+            if bf.paths is None or trigger not in ARCHIVE_MOVE_EVENTS
+            else [p for p in bf.paths if not (p in proofs and proofs[p].proved)]
+        )
         for reason in (
-            _describe_path_narrowing(bf.paths, af.paths, f"{trigger}.paths"),
+            _explain_unproved(_describe_path_narrowing(kept, af.paths, f"{trigger}.paths"), proofs),
             _describe_ignore_narrowing(bf.paths_ignore, af.paths_ignore, f"{trigger}.paths-ignore"),
             _describe_path_narrowing(bf.branches, af.branches, f"{trigger}.branches"),
             _describe_ignore_narrowing(
@@ -1017,7 +1049,14 @@ def find_undecided(  # noqa: C901, PLR0912 - first-parent workflow diff scan
                     if status_code.startswith("D")
                     else _parse_workflow_full(_git_show(root, sha, rel_path))
                 )
-            narrowings = _diff_workflow_narrowings(before_wf, after_wf)
+            proofs = (
+                None
+                if after_wf is None
+                else archived_move_proofs(
+                    root, base=parent, head=sha, before=before_wf, after=after_wf
+                )
+            )
+            narrowings = _diff_workflow_narrowings(before_wf, after_wf, proofs)
             if not narrowings:
                 continue
             for change, job_id, job_name, step_obj, allowed in narrowings:

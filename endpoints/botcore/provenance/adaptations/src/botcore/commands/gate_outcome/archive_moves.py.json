@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/archive_moves.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2c854f66ef8b3f2faed8d4fdce66468a2344870074708381156ef19bc5561d34",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Skip proved archive moves in gate-outcome-report's undecided narrowings, matching Node's proof (#5423)"
+}
