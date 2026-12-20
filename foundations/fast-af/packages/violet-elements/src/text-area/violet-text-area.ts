@@ -9,6 +9,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 const rowConverter = {
@@ -128,8 +129,7 @@ const styles = css`
 
     :host([disabled]) .control-frame,
     :host(:disabled) .control-frame {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
     }
 
     :host([disabled]) .control,

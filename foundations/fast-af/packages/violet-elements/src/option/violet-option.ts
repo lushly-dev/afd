@@ -8,8 +8,8 @@ import {
   observable,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-
 import { observeAttribute, reflectStringAttribute } from "../listbox/violet-selection-helpers";
+import { disabledStyles } from "../shared/disabled-styles";
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
 let violetOptionId = 0;
@@ -101,8 +101,7 @@ const styles = css`
 
     .control.disabled {
         color: var(--_text-secondary);
-        cursor: not-allowed;
-        opacity: 0.5;
+        ${disabledStyles}
     }
 
     .before,

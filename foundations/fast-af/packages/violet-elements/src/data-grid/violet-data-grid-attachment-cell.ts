@@ -9,8 +9,8 @@ import {
   Updates,
   when,
 } from "@lushly-dev/fast-element";
-
 import type { VioletFileUpload } from "../file-upload/violet-file-upload";
+import { disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
   attachmentItemsFromFiles,
@@ -68,8 +68,8 @@ const styles = css`
         --_size-font-sm: var(--violet-type-caption-size, 12px);
     }
 
-    :host([disabled]) {
-        opacity: 0.7;
+    :host([disabled]) .selection {
+        ${disabledStyles}
     }
 
     .root {

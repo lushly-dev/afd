@@ -22,6 +22,7 @@ import {
   type VioletCalendarCell,
 } from "../date-time/violet-date-utils";
 import { logicalArrowKey } from "../foundations/violet-direction";
+import { disabledStyles } from "../shared/disabled-styles";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletCalendarSelectionMode = "single" | "range";
@@ -85,7 +86,7 @@ const styles = css`
             background-color var(--_duration-fast) var(--_easing-standard);
     }
 
-    .nav:hover {
+    .nav:hover:not(:disabled) {
         background: var(--_surface-hover);
     }
 
@@ -165,9 +166,9 @@ const styles = css`
         border-color: color-mix(in srgb, var(--_calendar-accent) 35%, transparent);
     }
 
+    .nav:disabled,
     .day-button:disabled {
-        cursor: not-allowed;
-        opacity: 0.45;
+        ${disabledStyles}
     }
 
     @media (forced-colors: active) {

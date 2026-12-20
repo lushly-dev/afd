@@ -8,6 +8,7 @@ import {
   repeat,
   when,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
@@ -48,8 +49,8 @@ const styles = css`
         --_size-font-sm: var(--violet-type-caption-size, 12px);
     }
 
-    :host([disabled]) {
-        opacity: 0.68;
+    :host([disabled]) .control {
+        ${disabledStyles}
     }
 
     .root {

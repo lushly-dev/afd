@@ -45,7 +45,7 @@ const styles = css`
         --_carousel-gap: var(--_space-md);
         --_carousel-slide-gap: var(--_space-sm);
         --_carousel-slides-per-view: 1;
-        --_carousel-radius: calc(var(--_radius-md) * 2);
+        --_carousel-radius: var(--_radius-lg);
         --_carousel-surface: var(--_surface-card);
         --_carousel-border: var(--_border-subtle);
         --_carousel-shadow: var(--_shadow-card);

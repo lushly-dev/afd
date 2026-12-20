@@ -7,6 +7,7 @@ import {
   type PartialFASTElementDefinition,
   ref,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -83,8 +84,7 @@ const styles = css`
 
     :host([disabled]) .row {
         color: var(--_text-muted);
-        cursor: not-allowed;
-        opacity: 0.5;
+        ${disabledStyles}
     }
 
     .toggle {

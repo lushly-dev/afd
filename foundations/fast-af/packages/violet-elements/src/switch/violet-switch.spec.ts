@@ -57,7 +57,7 @@ describe("violet-switch", () => {
     document.body.innerHTML = "";
   });
 
-  it("dims a disabled switch's control and label but keeps its supporting text readable", async () => {
+  it("marks a disabled switch without dimming its label or supporting text", async () => {
     const element = await renderSwitch({
       label: "Enable harvest sync",
       supporting: "Unavailable while the field audit is in progress.",
@@ -67,8 +67,8 @@ describe("violet-switch", () => {
 
     const opacity = (selector: string) =>
       getComputedStyle(element.shadowRoot?.querySelector(selector) as Element).opacity;
-    expect(opacity(".control-shell")).toBe("0.5");
-    expect(opacity(".label")).toBe("0.5");
+    expect(opacity(".control-shell")).toBe("1");
+    expect(opacity(".label")).toBe("1");
     expect(opacity(".supporting")).toBe("1");
     expect(opacity(".root")).toBe("1");
   });

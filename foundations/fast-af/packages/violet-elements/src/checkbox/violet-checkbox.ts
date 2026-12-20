@@ -10,6 +10,7 @@ import {
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import { syncHostDescribedBy } from "../shared/described-by";
+import { disabledMarkStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 const styles = css`
@@ -169,9 +170,9 @@ const styles = css`
     }
 
     /* Supporting text often says why the control is unavailable, so it stays readable. */
-    :host([disabled]) :is(.control-shell, .label),
-    :host(:disabled) :is(.control-shell, .label) {
-        opacity: 0.5;
+    :host([disabled]) .box,
+    :host(:disabled) .box {
+        ${disabledMarkStyles}
     }
 
     /*
