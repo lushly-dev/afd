@@ -16,6 +16,7 @@ use crate::seal::{
 };
 use crate::space::{EpochKeyMap, PgSpaceContext};
 
+use super::archive_copies::RecordCopy;
 use super::codec::{
     KEY_SELECT, MemoryVersionExtra, PendingKeyMirror, RECORD_SELECT_ALIASED,
     VERSION_SELECT_ALIASED, epoch_to_i64, is_pending_mirror, is_v1_epoch_envelope, lookup_epoch,
@@ -377,10 +378,10 @@ pub(crate) async fn load_live_record_key_and_cols_in_tx(
 /// (`insert_key = false`, used by `bind_pending_memory_rows`).
 ///
 /// Strips pending-only staging metadata (`_pendingArchiveDigest`, `_archivedKeyfileStoreId`,
-/// `_archivedRecordMirror`, `_archivedVersionMirror`) from bound mirrors. When
-/// `preserved_wrapped_key` is `None`, reseals staged AD v1 rows to native AD v2 with bucketed
-/// `stored_bytes` while preserving `_archivedStoredBytes` for content-digest stability (D250,
-/// #4749); when `Some(_)`, preserves AD v1 via `wrap_v1_blob_keyed` so same-keyring verbatim
+/// `_archivedRecordMirror`, `_archivedVersionMirror`, a later version's [`RecordCopy`]) from bound
+/// mirrors. When `preserved_wrapped_key` is `None`, reseals staged AD v1 rows to native AD v2 with
+/// bucketed `stored_bytes` while preserving `_archivedStoredBytes` for content-digest stability
+/// (D250, #4749); when `Some(_)`, preserves AD v1 via `wrap_v1_blob_keyed` so same-keyring verbatim
 /// restores keep their exact `archive_digest`.
 ///
 /// Returns `Ok(Some(tok_counts))` when a `memory_records` row was found and bound, or `Ok(None)`
@@ -676,10 +677,15 @@ pub(crate) async fn bind_one_staged_memory_record_in_tx(
             ver_aad,
             &ver_sm_blob,
         )?;
-        let archived_ver_sm: Option<Vec<u8>> = ver_mirror
-            .meta
-            .as_mut()
-            .and_then(Value::as_object_mut)
+        let mut ver_meta = ver_mirror.meta.as_mut().and_then(Value::as_object_mut);
+        // This version's own copy of the record's sealed parts, kept when it differs from the
+        // stored one, must open too (#5424).
+        if let Some(meta) = ver_meta.as_deref_mut()
+            && let Some(copy) = RecordCopy::take(ver_aad, meta)?
+        {
+            copy.authenticate(rk, space_id, &rec_mirror.record_id, &rec_mirror.owner)?;
+        }
+        let archived_ver_sm: Option<Vec<u8>> = ver_meta
             .and_then(|m| m.remove("_archivedVersionMirror"))
             .and_then(|v| v.as_str().map(str::to_owned))
             .map(|b64| base64url_decode(&b64))

@@ -93,38 +93,29 @@ pub(super) fn record_memory_item(
             )?;
         }
     } else {
-        let existing: Option<(i64, Option<Vec<u8>>)> = conn
+        // A `recordMirror` that differs from the first version's is no disagreement (#5424): a
+        // reseal gives each version fresh bytes. This store holds no epoch key to open one with,
+        // so the record is refused for that (`EpochMissing`, D251) or erased with its key.
+        let existing: Option<i64> = conn
             .query_row(
-                "SELECT aad_version, record_mirror FROM pending_wrapped_records WHERE id = ?1",
+                "SELECT aad_version FROM pending_wrapped_records WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()?;
-        match existing {
-            Some((prev_aad, prev_rm)) => {
-                if prev_aad != aad_i || prev_rm != record_mirror {
-                    return Err(StoreError::invalid(format!(
-                        "live memory `{id}` version {version} disagrees with earlier versions on aad or recordMirror"
-                    ))
-                    .into());
-                }
-            }
-            None => {
-                if aad != 1 || record_mirror.is_some() {
-                    return Err(StoreError::invalid(format!(
-                        "live memory `{id}` version {version} disagrees with earlier versions on aad or recordMirror"
-                    ))
-                    .into());
-                }
-                if version_mirror.is_some() {
-                    conn.execute(
-                        "INSERT INTO pending_wrapped_records
-                             (id, epoch, wrapped_key, aad_version, record_mirror)
-                         VALUES (?1, NULL, NULL, 1, NULL)",
-                        [id],
-                    )?;
-                }
-            }
+        if existing.unwrap_or(1) != aad_i {
+            return Err(StoreError::invalid(format!(
+                "live memory `{id}` version {version} disagrees with earlier versions on aad"
+            ))
+            .into());
+        }
+        if existing.is_none() && version_mirror.is_some() {
+            conn.execute(
+                "INSERT INTO pending_wrapped_records
+                     (id, epoch, wrapped_key, aad_version, record_mirror)
+                 VALUES (?1, NULL, NULL, 1, NULL)",
+                [id],
+            )?;
         }
     }
 

@@ -10,6 +10,7 @@ use umbel_store::{AccessSet, Rev, StoreError};
 
 use super::wrapped;
 use crate::error::{Fail, to_i64};
+use crate::memory::import_seals::stage_body_copy;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn insert_memory_item(
@@ -157,6 +158,8 @@ pub(super) fn insert_memory_item(
                     }
                 }
                 inserted_records.insert(id.to_owned());
+            } else if aad == 1 {
+                stage_body_copy(conn, id, version, &body_blob)?;
             }
 
             let has_nonempty_version = version_blob.as_ref().is_some_and(|b| !b.is_empty());

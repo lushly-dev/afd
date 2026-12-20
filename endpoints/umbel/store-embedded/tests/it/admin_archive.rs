@@ -1040,8 +1040,44 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
         bad_orphan,
     );
 
-    // 4. Conflicting `recordMirror` across versions of the same record.
-    let bad_conflict_rm = mixed_items
+    // 4. Versions of one record sealed at different AD versions.
+    let bad_mixed_aad = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version: 2,
+                state,
+                metadata,
+                mut sealed,
+                capture_erased,
+                ..
+            } if id == id2 => {
+                sealed.remove("recordMirror");
+                ArchiveItem::Memory {
+                    id,
+                    version: 2,
+                    state,
+                    metadata,
+                    sealed,
+                    aad: 1,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "mixed-aad",
+        "disagrees with earlier versions on aad",
+        bad_mixed_aad,
+    );
+
+    // A `recordMirror` that differs across versions is no conflict (#5424): a reseal gives each
+    // version fresh bytes. Without its key the record is refused for the missing epoch, as the
+    // archive above is, and with its key destroyed it restores erased.
+    let differing_rm: Vec<ArchiveItem> = mixed_items
         .iter()
         .cloned()
         .map(|item| match item {
@@ -1071,11 +1107,43 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
             other => other,
         })
         .collect();
-    check_rejected(
-        "conflicting-record-mirror",
-        "disagrees with earlier versions on aad or recordMirror",
-        bad_conflict_rm,
+    let differing = EmbeddedBackend::new(dir.path().join("differing-mirror"), opts());
+    let differing_space = differing.open_space_concrete("main").unwrap();
+    let mut unresolved = umbel_store_embedded::read_keyfile_entries(
+        &src_keys_path,
+        None,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    unresolved.entries.retain(|k, _| k == &id1);
+    let mut stream = differing_rm.clone().into_iter().map(Ok);
+    assert_eq!(
+        differing_space
+            .admin
+            .import_with_memory_keys(&mut stream, Some(&unresolved))
+            .unwrap_err(),
+        StoreError::EpochMissing { epoch: 7 }
     );
+    let mut stream = differing_rm.into_iter().map(Ok);
+    differing_space
+        .admin
+        .import_with_memory_keys(&mut stream, Some(&partial_keys))
+        .expect("a differing recordMirror does not keep a destroyed record from restoring erased");
+    let mut states = Vec::new();
+    differing_space
+        .admin
+        .snapshot()
+        .unwrap()
+        .export(&mut |item| {
+            if let ArchiveItem::Memory { id, state, .. } = item
+                && id == id2
+            {
+                states.push(state);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(states, [MemoryArchiveState::Tombstone]);
 
     // 5. aad == 2 missing `versionMirror`.
     let bad_missing_vm = mixed_items
