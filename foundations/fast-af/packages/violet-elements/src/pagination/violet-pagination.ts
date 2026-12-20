@@ -5,6 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -105,8 +106,7 @@ const styles = css`
     }
 
     .button[disabled] {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
     }
 
     .ellipsis {

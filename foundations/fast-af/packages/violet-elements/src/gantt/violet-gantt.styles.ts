@@ -12,6 +12,7 @@ export const violetGanttStyles = css`
     container-type: inline-size;
 
     --_gantt-name-width: var(--violet-gantt-name-column-width, 16rem);
+    --_surface-page: var(--violet-color-surface-page, #f4f0ea);
     --_gantt-row-height: 64px;
     --_gantt-header-height: 52px;
     --_gantt-work: var(--violet-gantt-work-background, #526b4e);
@@ -557,12 +558,14 @@ export const violetGanttStyles = css`
     }
 
     .root,
+    .viewport,
     .header,
     .name-header,
     .row-header,
     .status,
     .item,
     .item-geometry,
+    .narrow-interval .item-label,
     .item-overflow,
     .overflow-step {
       forced-color-adjust: none;

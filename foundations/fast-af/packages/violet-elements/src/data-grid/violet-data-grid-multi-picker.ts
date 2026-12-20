@@ -9,8 +9,8 @@ import {
   Updates,
   when,
 } from "@lushly-dev/fast-element";
-
 import type { VioletListbox } from "../listbox/violet-listbox";
+import { disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import type { VioletDataGridEditorOption } from "./violet-data-grid";
 import {
@@ -70,8 +70,8 @@ const styles = css`
         --_size-font-sm: var(--violet-type-caption-size, 12px);
     }
 
-    :host([disabled]) {
-        opacity: 0.7;
+    :host([disabled]) .selection {
+        ${disabledStyles}
     }
 
     .root {

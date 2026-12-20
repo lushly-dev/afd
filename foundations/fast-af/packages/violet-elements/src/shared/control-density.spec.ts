@@ -106,6 +106,20 @@ describe("control density and legacy size compatibility (#2120)", () => {
         expect(readTargetSize(canonical)).toBe(EXPECTED_TARGET_PX[value]);
         expect(readLabelFontSize(canonical)).toBe(EXPECTED_LABEL_PX[value]);
 
+        // Measure the hit target, not just the density token. Extra copy belongs below it.
+        for (const host of [canonical, legacy]) {
+          const root = host.shadowRoot!;
+          const control = root.querySelector(".control-frame, .trigger, .browse-button")!;
+          const bounds = control.getBoundingClientRect();
+          expect(bounds.height).toBe(parseFloat(EXPECTED_TARGET_PX[value]));
+          if (tag === "violet-file-upload" || tag === "violet-color-picker") {
+            const detail = root.querySelector(".trigger-meta, .button-copy")!;
+            const shell = root.querySelector(".surface, .control-shell")!;
+            expect(bounds.top).toBe(shell.getBoundingClientRect().top);
+            expect(detail.getBoundingClientRect().top).toBeGreaterThanOrEqual(bounds.bottom);
+          }
+        }
+
         expect(legacy.size).toBe(value);
         expect(legacy.density).toBe(value);
         expect(legacy.getAttribute("size")).toBe(value);

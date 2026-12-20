@@ -26,6 +26,7 @@ import {
 } from "../listbox/violet-selection-helpers";
 import type { VioletOption } from "../option/violet-option";
 import { syncHostDescribedBy } from "../shared/described-by";
+import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -108,8 +109,7 @@ const styles = css`
 
     :host([disabled]) .trigger,
     :host(:disabled) .trigger {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
     }
 
     :host([invalid]) .trigger {

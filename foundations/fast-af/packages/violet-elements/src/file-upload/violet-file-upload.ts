@@ -48,14 +48,13 @@ const styles = css`
         --_upload-surface-active: color-mix(in srgb, var(--_focus-ring) 10%, var(--_field-background));
         --_upload-border: var(--_field-border);
         --_upload-gap: var(--_space-stack-sm);
-        --_upload-radius: calc(var(--_radius-md) * 1.5);
+        --_upload-radius: var(--_radius-lg);
         --_upload-space-2xs: var(--_space-stack-2xs);
         --_upload-space-sm: var(--_space-inline-sm);
         --_upload-space-md: calc(var(--_space-inline-md) * 1.5);
         --_upload-space-lg: calc(var(--_space-inline-md) * 2.5);
         --_upload-stack-md: calc(var(--_space-stack-sm) * 1.5);
         --_upload-stack-lg: calc(var(--_space-stack-sm) * 2);
-        --_upload-padding: clamp(var(--_upload-space-md), 2vw, var(--_upload-space-lg));
         --_upload-title-size: var(--_control-body-size);
         --_upload-summary-size: var(--_control-caption-size);
         --_upload-icon-size: max(1rem, calc(var(--_target-size) * 0.4));
@@ -64,7 +63,7 @@ const styles = css`
 
     .field {
         display: grid;
-        gap: var(--_space-stack-sm);
+        gap: var(--_space-field-gap);
     }
 
     .label {
@@ -80,7 +79,6 @@ const styles = css`
         display: grid;
         gap: var(--_upload-stack-md);
         inline-size: 100%;
-        padding: var(--_upload-padding);
         border: 1px solid var(--_upload-border);
         border-radius: var(--_upload-radius);
         background: var(--_upload-surface);
@@ -129,12 +127,23 @@ const styles = css`
         box-shadow: var(--_field-shadow-focus);
     }
 
+    .surface.button {
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        transform: none;
+    }
+
+    :host([invalid]) .surface.button,
+    :host([data-invalid]) .surface.button {
+        outline: 1px solid var(--_danger-border);
+        outline-offset: 2px;
+    }
+
     .button-layout {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        align-items: center;
-        gap: var(--_upload-space-lg);
-        min-block-size: calc(var(--_target-size) * 1.45);
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--_space-field-gap);
     }
 
     .dropzone-layout {
@@ -151,7 +160,7 @@ const styles = css`
         align-self: center;
     }
 
-    .browse-button::part(control) {
+    .dropzone .browse-button::part(control) {
         min-inline-size: max-content;
     }
 
@@ -174,7 +183,7 @@ const styles = css`
         justify-content: center;
         inline-size: calc(var(--_target-size) * 0.95);
         block-size: calc(var(--_target-size) * 0.95);
-        border-radius: calc(var(--_radius-md) * 1.25);
+        border-radius: var(--_radius-md);
         background: color-mix(in srgb, var(--_focus-ring) 10%, var(--_surface-subtle));
         color: var(--_text-secondary);
         flex: 0 0 auto;
@@ -207,6 +216,7 @@ const styles = css`
     }
 
     .button-copy {
+        overflow-wrap: anywhere;
         gap: var(--_space-stack-2xs);
     }
 
@@ -265,7 +275,7 @@ const styles = css`
         gap: var(--_upload-space-md);
         padding: var(--_upload-space-md) var(--_upload-space-lg);
         border: 1px solid var(--_border-subtle);
-        border-radius: calc(var(--_radius-md) * 1.25);
+        border-radius: var(--_radius-md);
         background: color-mix(in srgb, var(--_surface-subtle) 45%, var(--_surface-page));
         box-shadow: var(--_shadow-control);
     }
@@ -276,7 +286,7 @@ const styles = css`
         justify-content: center;
         inline-size: calc(var(--_target-size) * 0.8);
         block-size: calc(var(--_target-size) * 0.8);
-        border-radius: calc(var(--_radius-md) * 1.15);
+        border-radius: var(--_radius-md);
         background: color-mix(in srgb, var(--_focus-ring) 8%, var(--_surface-page));
         color: var(--_text-secondary);
     }
@@ -306,7 +316,6 @@ const styles = css`
     }
 
     @media (max-width: 40rem) {
-        .button-layout,
         .dropzone-layout {
             grid-template-columns: minmax(0, 1fr);
         }
@@ -343,6 +352,11 @@ const styles = css`
         /* It reaches into the embedded buttons' shadow roots too: give them back their own forced colours. */
         :is(.surface, .file-item) :is(violet-button, violet-icon-button) {
             forced-color-adjust: auto;
+        }
+
+        :host([invalid]) .surface.button,
+        :host([data-invalid]) .surface.button {
+            outline-color: LinkText;
         }
 
         .surface:hover {

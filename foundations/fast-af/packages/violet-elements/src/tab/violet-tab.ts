@@ -5,6 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import {
   violetFieldTokenDefaults,
@@ -64,10 +65,10 @@ const styles = css`
         color: var(--_text-primary);
     }
 
-    :host([disabled]),
-    :host([aria-disabled="true"]) {
-        cursor: not-allowed;
-        opacity: 0.5;
+    :host([disabled]) .surface,
+    :host([aria-disabled="true"]) .surface {
+        border-radius: inherit;
+        ${disabledStyles}
     }
 
     :host(:focus-visible) {
@@ -150,7 +151,7 @@ const styles = css`
     :host([data-appearance="mixed"][aria-selected="true"]) {
         margin-block-end: -1px;
         border-color: var(--_tab-border);
-        border-radius: calc(var(--_radius-md) + 2px) calc(var(--_radius-md) + 2px) 0 0;
+        border-radius: var(--_radius-md) var(--_radius-md) 0 0;
     }
 
     :host([data-appearance="closed"]) {
@@ -217,7 +218,7 @@ const styles = css`
     :host([data-orientation="vertical"][data-appearance="mixed"][aria-selected="true"]) {
         margin-block-end: 0;
         margin-inline-end: -1px;
-        border-radius: calc(var(--_radius-md) + 2px) 0 0 calc(var(--_radius-md) + 2px);
+        border-radius: var(--_radius-md) 0 0 var(--_radius-md);
     }
 
     :host([data-orientation="vertical"][data-appearance="closed"][aria-selected="true"]),

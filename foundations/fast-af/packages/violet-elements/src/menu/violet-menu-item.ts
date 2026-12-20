@@ -5,6 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -55,8 +56,7 @@ const styles = css`
 
     .control[aria-disabled="true"] {
         color: var(--_text-secondary);
-        cursor: not-allowed;
-        opacity: 0.5;
+        ${disabledStyles}
     }
 
     .control[aria-disabled="true"]:hover {

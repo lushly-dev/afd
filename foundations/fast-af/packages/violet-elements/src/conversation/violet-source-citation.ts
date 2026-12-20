@@ -51,7 +51,8 @@ const styles = css`
 
     .link {
         color: var(--_text-link, var(--violet-color-accent-text, #1b5f80));
-        text-decoration: none;
+        text-decoration: underline;
+        text-underline-offset: 0.12em;
         max-inline-size: var(--_citation-max-width);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -59,12 +60,12 @@ const styles = css`
     }
 
     .link:hover {
-        text-decoration: underline;
+        text-decoration-thickness: 2px;
     }
 
     .link:focus-visible {
-        outline: none;
-        box-shadow: 0 0 0 2px var(--_focus-ring);
+        outline: 2px solid var(--_focus-ring);
+        outline-offset: 2px;
         border-radius: var(--_radius-sm);
     }
 

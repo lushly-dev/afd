@@ -148,6 +148,11 @@
 			},
 			{
 				"basis": "declared",
+				"default": "var(--violet-color-surface-page, #f4f0ea)",
+				"name": "--_surface-page"
+			},
+			{
+				"basis": "declared",
 				"description": "Non-color-only underline for actual provenance.",
 				"name": "--violet-gantt-actual-border"
 			},

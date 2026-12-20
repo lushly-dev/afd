@@ -11,6 +11,7 @@ import {
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import { syncHostDescribedBy } from "../shared/described-by";
+import { disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletTextFieldType =
@@ -112,8 +113,7 @@ const styles = css`
 
     :host([disabled]) .control-frame,
     :host(:disabled) .control-frame {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
     }
 
     :host([disabled]) .control,

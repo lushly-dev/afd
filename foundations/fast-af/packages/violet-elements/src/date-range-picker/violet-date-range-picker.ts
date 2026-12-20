@@ -8,7 +8,6 @@ import {
   type PartialFASTElementDefinition,
   when,
 } from "@lushly-dev/fast-element";
-
 import type { VioletCalendar } from "../calendar/violet-calendar";
 import { formatDisplayDate } from "../date-time/violet-date-utils";
 import {
@@ -25,6 +24,7 @@ import {
   violetControlDensityStyles,
 } from "../shared/control-density";
 import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
+import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -102,8 +102,7 @@ const styles = css`
     }
 
     :host([disabled]) .trigger {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
     }
 
     :host([invalid]) .trigger {

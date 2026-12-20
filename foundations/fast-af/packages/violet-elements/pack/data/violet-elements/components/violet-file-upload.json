@@ -229,12 +229,7 @@
 			},
 			{
 				"basis": "declared",
-				"default": "clamp(var(--_upload-space-md), 2vw, var(--_upload-space-lg))",
-				"name": "--_upload-padding"
-			},
-			{
-				"basis": "declared",
-				"default": "calc(var(--_radius-md) * 1.5)",
+				"default": "var(--_radius-lg)",
 				"name": "--_upload-radius"
 			},
 			{

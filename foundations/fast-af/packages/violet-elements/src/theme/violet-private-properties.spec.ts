@@ -65,10 +65,9 @@ const HOOKS: Readonly<Record<string, { readers: readonly string[]; why: string; 
       readers: ["../option/violet-option.ts"],
       why: "inherited from an open select/combobox or focused listbox; transparent at rest",
     },
-    // The interface has no link colour, so the citation falls back to --violet-color-accent-text (#1b5f80 in light) until it does (#2237).
     "--_text-link": {
       readers: ["../conversation/violet-source-citation.ts"],
-      why: "the citation's link colour override hook: falls back to --violet-color-accent-text (#1b5f80 in light) while the interface has no link colour",
+      why: "preserve the citation override for consumers; links otherwise use the theme accent (#2237)",
       token: "--violet-color-accent-text",
     },
   };
@@ -77,14 +76,7 @@ const HOOKS: Readonly<Record<string, { readers: readonly string[]; why: string; 
  * Reads with no fallback that are known to be dropped and are left so, each with why and the
  * issue that tracks it. An entry the scan no longer finds fails the spec.
  */
-const KNOWN_DROPPED: Readonly<Record<string, string>> = {
-  // The gantt includes the surface block, which has no page surface. Its viewport and a narrow
-  // item's label therefore take no background, and a selected item's ring is not drawn.
-  // Defining the alias paints the page surface over the card the gantt's body shows today,
-  // which is a change of design the Refined port did not make.
-  "../gantt/violet-gantt.styles.ts: var(--_surface-page)":
-    "repaints the gantt's body; needs a design decision (#2237)",
-};
+const KNOWN_DROPPED: Readonly<Record<string, string>> = {};
 
 const DECLARED = /(--_[a-z0-9-]+)\s*:/g;
 const SET_FROM_SCRIPT = /setProperty\(\s*["'`](--_[a-z0-9-]+)["'`]/g;

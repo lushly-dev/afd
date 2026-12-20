@@ -46,11 +46,6 @@ const styles = css`
         min-inline-size: 0;
     }
 
-    :host([disabled]) .group,
-    :host(:disabled) .group {
-        opacity: 0.5;
-    }
-
     :host([invalid]) .group {
         box-shadow: inset 0 0 0 1px var(--_danger-border);
     }

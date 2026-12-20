@@ -8,6 +8,7 @@ import {
 } from "@lushly-dev/fast-element";
 import { isRtl, stepRangeInputInVisualDirection } from "../foundations/violet-direction";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -247,7 +248,7 @@ const styles = css`
 
     :host([disabled]) .visual,
     :host(:disabled) .visual {
-        opacity: 0.5;
+        ${disabledStyles}
     }
 
     :host([disabled]) .rail,

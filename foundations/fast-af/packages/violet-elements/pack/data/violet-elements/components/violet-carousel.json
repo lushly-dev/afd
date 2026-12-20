@@ -111,7 +111,7 @@
 			},
 			{
 				"basis": "declared",
-				"default": "calc(var(--_radius-md) * 2)",
+				"default": "var(--_radius-lg)",
 				"name": "--_carousel-radius"
 			},
 			{

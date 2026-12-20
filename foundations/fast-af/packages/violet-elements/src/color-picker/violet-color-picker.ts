@@ -9,7 +9,6 @@ import {
   repeat,
   when,
 } from "@lushly-dev/fast-element";
-
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import {
   controlDensityExtensions,
@@ -18,6 +17,7 @@ import {
   violetControlDensityStyles,
 } from "../shared/control-density";
 import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
+import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { TriggerPress } from "../shared/trigger-press";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
@@ -89,7 +89,7 @@ const styles = css`
         inline-size: 100%;
         min-block-size: var(--_target-size);
         padding-inline: max(var(--_space-inline-md), calc(var(--_target-size) * 0.375));
-        padding-block: calc(var(--_space-stack-xs) + 2px);
+        padding-block: 0;
         border: 1px solid var(--_border-subtle);
         border-radius: var(--_radius-md);
         background: var(--_field-background);
@@ -115,8 +115,7 @@ const styles = css`
 
     :host([disabled]) .trigger,
     :host(:disabled) .trigger {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
     }
 
     :host([invalid]) .trigger,
@@ -148,6 +147,7 @@ const styles = css`
     }
 
     .trigger-meta {
+        margin-block-start: var(--_space-field-gap);
         font-size: var(--_control-caption-size);
         line-height: var(--_type-caption-line);
         color: var(--_text-muted);
@@ -176,7 +176,7 @@ const styles = css`
         max-inline-size: calc(100vw - 16px);
         padding: var(--_space-stack-sm);
         border: 1px solid var(--_border-subtle);
-        border-radius: calc(var(--_radius-md) * 2);
+        border-radius: var(--_radius-lg);
         background: var(--_surface-card);
         box-shadow: var(--_shadow-floating);
         color: inherit;
@@ -444,7 +444,6 @@ const template = html<VioletColorPicker>`
                 ></violet-color-swatch>
                 <span class="trigger-copy">
                     <span class="${(x) => x.triggerValueClass}" id="${(x) => x.valueId}">${(x) => x.triggerValueText}</span>
-                    <span class="trigger-meta" id="${(x) => x.metaId}">${(x) => x.triggerMetaText}</span>
                 </span>
                 <span class="trigger-icon" aria-hidden="true">
                     <violet-icon icon="system/chevron-right" decorative></violet-icon>
@@ -565,6 +564,7 @@ const template = html<VioletColorPicker>`
                 <slot name="presets"></slot>
             </div>
         </div>
+        <span class="trigger-meta" id="${(x) => x.metaId}">${(x) => x.triggerMetaText}</span>
         ${when(
           (x) => Boolean(x.supportingText) && !x.displayErrorText,
           html<VioletColorPicker>`<p class="supporting" part="supporting-text" id="${(x) => x.supportingId}">${(x) => x.supportingText}</p>`,

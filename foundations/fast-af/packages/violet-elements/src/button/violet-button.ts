@@ -7,6 +7,7 @@ import {
   type PartialFASTElementDefinition,
   Updates,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -64,11 +65,11 @@ const styles = css`
         box-shadow: var(--_shadow-control);
     }
 
-    .control[data-appearance="primary"]:hover {
+    .control[data-appearance="primary"]:enabled:hover {
         background: var(--_action-primary-hover);
     }
 
-    .control[data-appearance="primary"]:active {
+    .control[data-appearance="primary"]:enabled:active {
         background: var(--_action-primary-pressed);
         box-shadow: none;
     }
@@ -79,11 +80,11 @@ const styles = css`
         border-color: var(--_action-secondary-border);
     }
 
-    .control[data-appearance="secondary"]:hover {
+    .control[data-appearance="secondary"]:enabled:hover {
         background: var(--_action-secondary-hover);
     }
 
-    .control[data-appearance="secondary"]:active {
+    .control[data-appearance="secondary"]:enabled:active {
         background: var(--_action-secondary-pressed);
     }
 
@@ -93,11 +94,11 @@ const styles = css`
         background: transparent;
     }
 
-    .control[data-appearance="quiet"]:hover {
+    .control[data-appearance="quiet"]:enabled:hover {
         background: var(--_action-secondary-background);
     }
 
-    .control[data-appearance="quiet"]:active {
+    .control[data-appearance="quiet"]:enabled:active {
         background: var(--_action-secondary-pressed);
     }
 
@@ -107,18 +108,17 @@ const styles = css`
         box-shadow: var(--_shadow-control);
     }
 
-    .control[data-appearance="danger"]:hover {
+    .control[data-appearance="danger"]:enabled:hover {
         background: var(--_action-danger-hover);
     }
 
-    .control[data-appearance="danger"]:active {
+    .control[data-appearance="danger"]:enabled:active {
         background: var(--_action-danger-pressed);
         box-shadow: none;
     }
 
     .control[disabled] {
-        opacity: 0.5;
-        cursor: not-allowed;
+        ${disabledStyles}
         box-shadow: none;
     }
 
@@ -148,11 +148,11 @@ const styles = css`
         background: transparent;
     }
 
-    .control[data-appearance="transparent"]:hover {
+    .control[data-appearance="transparent"]:enabled:hover {
         background: var(--_action-secondary-background);
     }
 
-    .control[data-appearance="transparent"]:active {
+    .control[data-appearance="transparent"]:enabled:active {
         background: var(--_action-secondary-pressed);
     }
 `;

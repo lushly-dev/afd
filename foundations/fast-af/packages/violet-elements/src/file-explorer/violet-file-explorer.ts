@@ -10,6 +10,7 @@ import {
   Updates,
   when,
 } from "@lushly-dev/fast-element";
+import { disabledStyles } from "../shared/disabled-styles";
 
 import {
   violetFieldTokenDefaults,
@@ -261,8 +262,7 @@ const styles = css`
 
     .row[aria-disabled="true"] {
         color: var(--_text-muted);
-        cursor: not-allowed;
-        opacity: 0.75;
+        ${disabledStyles}
     }
 
     .row-icon {
@@ -369,6 +369,11 @@ const styles = css`
         .row:focus-visible {
             box-shadow: inset 0 0 0 2px Highlight;
             outline: 2px solid Highlight;
+        }
+
+        .row[aria-disabled="true"]:focus-visible {
+            /* Keep the gap in the double disabled outline visible. */
+            box-shadow: none;
         }
     }
 `;
