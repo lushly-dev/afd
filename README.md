@@ -15,3 +15,12 @@ Tab focuses the source link. The schedule shows a narrow label across the April 
 Additional disabled calendar, grid editor, tab, radio and keyboard-focused menu item captures are named before- and after- with the disabled suffix. The forced-colors comparison shows the double Highlight edge during focus and a double GrayText edge on inactive calendar buttons.
 
 The [pointer focus comparison before the final review fix](before-pointer-fix.png) and [after the fix](after-pointer-fix.png) isolates the last change on a focused disabled menu item in forced colors.
+
+## Integrated focus check
+
+In forced colors, a click on disabled listbox padding keeps a double GrayText edge. ArrowDown from Available to Unavailable draws a double Highlight edge with a visible gap.
+
+| Interaction | Before the shared focus fix | After |
+|---|---|---|
+| Pointer | [Listbox](review-list.png) | [Listbox](fixed-list.png) |
+| Keyboard | [File row](review-row.png) | [File row](fixed-row.png) |
