@@ -7,6 +7,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse as parseToml } from 'smol-toml';
 import { resolveScope } from './affected/scope.mjs';
 import { SUITES } from './affected/suites.generated.mjs';
 import { readWorkspace } from './affected/workspace.mjs';
@@ -47,31 +48,73 @@ export async function suitesOf(worktree) {
 	}
 }
 
-/**
- * Whether a pytest command run from its step's folder collects `rel`: no `--ignore` covers it, and
- * when the command names paths, one of them holds it.
- */
-const VALUED = new Set(['--deselect', '--rootdir', '--confcutdir', '--basetemp', '--maxfail']);
-export function pytestRuns(run, rel) {
-	if (!/\bpytest\b/.test(run)) return false;
-	// A quoted value is one word: `-m "not live"`.
-	const words = run.slice(run.search(/\bpytest\b/) + 6).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-	const ignored = words
-		.filter((word) => word.startsWith('--ignore='))
-		.map((word) => word.slice(9).replace(/\/$/, ''));
-	if (ignored.some((dir) => inside(rel, dir))) return false;
-	// Paths are the words that are not options or an option's value (`-m "not live"`, `-p x`).
+// Separate collection roots from options once, so narrowing preserves option values.
+const VALUED = new Set([
+	'--ignore',
+	'--deselect',
+	'--rootdir',
+	'--confcutdir',
+	'--basetemp',
+	'--maxfail',
+]);
+function pytestCommand(run, directory) {
+	const words = tokenizeSimpleCommand(run);
+	const index = words?.indexOf('pytest') ?? -1;
+	if (index < 0) return null;
+	const command = words.slice(0, index + 1);
+	const ignored = [];
 	const named = [];
-	for (let i = 0; i < words.length; i++) {
+	for (let i = index + 1; i < words.length; i++) {
 		const word = words[i];
-		if (/^-[mkpcoWn]$/.test(word) || /^--[a-z-]+$/.test(word)) {
-			if (/^-[mkpcoWn]$/.test(word) || VALUED.has(word)) i += 1;
+		if (!word.startsWith('-')) {
+			named.push(posix.normalize(word).replace(/\/$/, ''));
 			continue;
 		}
-		if (word.startsWith('-') || /^["']/.test(word)) continue;
-		named.push(word.replace(/\/$/, ''));
+		command.push(word);
+		if (word.startsWith('--ignore=')) ignored.push(word.slice(9));
+		if (/^-[mkpcoWn]$/.test(word) || VALUED.has(word)) {
+			if (++i === words.length) return null;
+			command.push(words[i]);
+			if (word === '--ignore') ignored.push(words[i]);
+		}
 	}
-	return named.length === 0 || named.some((dir) => dir === '.' || inside(rel, dir));
+	// Passing explicit files overrides pytest's default search roots. Preserve the
+	// reviewed project's testpaths when the suite did not supply its own paths.
+	if (!named.length && directory) {
+		const manifest = join(directory, 'pyproject.toml');
+		if (existsSync(manifest)) {
+			const config = parseToml(readFileSync(manifest, 'utf8')).tool?.pytest;
+			const roots = config?.ini_options?.testpaths ?? config?.testpaths ?? [];
+			for (const root of Array.isArray(roots) ? roots : roots.split(/\s+/))
+				named.push(posix.normalize(root).replace(/\/$/, ''));
+		}
+	}
+	const excludes = ignored.map((dir) => posix.normalize(dir).replace(/\/$/, ''));
+	const collects = (rel) =>
+		!excludes.some((dir) => inside(rel, dir)) &&
+		(!named.length || named.some((dir) => inside(rel, dir)));
+	return { command, collects };
+}
+
+export function pytestRuns(run, rel) {
+	return pytestCommand(run)?.collects(rel) ?? false;
+}
+
+/** Keep review replays whole. Only added-test proofs replace collection roots with file arguments. */
+export function pytestProofStep(step, jobs, worktree) {
+	if (!jobs.every((job) => job.source === 'added')) return { ...step, shell: `${step.shell} -rA` };
+	const parsed = pytestCommand(step.shell, worktree && join(worktree, step.cwd));
+	if (!parsed) return null;
+	const targets = jobs
+		.flatMap((job) => job.tests)
+		.filter((path) => inside(path, step.cwd))
+		.map((path) => posix.relative(step.cwd, path))
+		.filter(parsed.collects);
+	if (!targets.length) return null;
+	// Keep repository filenames out of the shell, including spaces and metacharacters.
+	const [file, ...args] = parsed.command;
+	args.push('-rA', ...targets.map((path) => (/^[-@]/.test(path) ? `./${path}` : path)));
+	return { kind: step.kind, cwd: step.cwd, file, args, label: [file, ...args].join(' ') };
 }
 
 /**
