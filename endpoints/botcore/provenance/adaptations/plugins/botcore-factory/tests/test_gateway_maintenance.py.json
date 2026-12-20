@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f454268e10a53d386d445306e5736c1c0814d44c41c01d5426fcf4aa06da38a4",
+  "current_import_sha256": "d5d3a6d50067a1e359a4efa3123c1fe334b79ecd1887eaa44ec34f4e5dbef72f",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Retry a maintenance acknowledgment blocked by a Windows reader of ack.json"
+  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Retry a maintenance acknowledgment blocked by a Windows reader of ack.json; Check delayed maintenance acknowledgment diagnostics across the wait deadline (#5476)"
 }
