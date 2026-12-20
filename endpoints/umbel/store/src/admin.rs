@@ -394,7 +394,8 @@ pub trait StoreAdmin: Send + Sync {
     /// [`crate::archive::ArchiveOrder`]).
     /// # Errors
     /// `Conflict` when the target space is not empty, `Invalid`, `SealInvalid` when a live memory
-    /// record's sealed parts do not open under its key (#4735), `Corrupt`, `Frozen`, `Retired`,
+    /// record's sealed parts, or a later version's copy of them, do not open under its key (#4735,
+    /// #5424), `Corrupt`, `Frozen`, `Retired`,
     /// `Busy`, `Unavailable`, `Io`.
     fn import(&self, items: &mut dyn Iterator<Item = Result<ArchiveItem>>) -> Result<()>;
 

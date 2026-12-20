@@ -36,6 +36,7 @@ use super::archive::{
     insert_pending_memory_version_in_tx, load_live_record_key_and_cols_in_tx,
     verify_archived_record_mirror, verify_archived_version_mirror,
 };
+use super::archive_copies::RecordCopy;
 use super::codec::{
     MARKER_CAPTURE_ERASURE, MARKER_IDEMPOTENCY, MARKER_TOMBSTONE_ERASE, MARKER_TOMBSTONE_FORGET,
     MARKER_TOMBSTONE_RECOVERED, MemoryChangePayload, MemoryMarkerPayload, MemoryRecordExtra,
@@ -59,6 +60,8 @@ struct InsertedRecordState {
     bound: bool,
     tok_counts: [i32; 3],
     access: Vec<String>,
+    /// [`RecordCopy::digest`] of the first version's copy, the one stored (#5424).
+    first_copy: [u8; 32],
 }
 
 struct EraseTargetEntry {
@@ -330,11 +333,14 @@ impl<'a> StreamingMemoryImporter<'a> {
                         agent_id: agent_id.clone(),
                     });
 
+                let archived_rec_mirror_blob = sealed
+                    .get("recordMirror")
+                    .map(|b| base64url_decode(b))
+                    .transpose()?;
+                let copy =
+                    RecordCopy::new(aad_v, body_blob.clone(), archived_rec_mirror_blob.clone());
+                let first_copy = copy.digest();
                 if !self.inserted_records.contains_key(&id) {
-                    let archived_rec_mirror_blob = sealed
-                        .get("recordMirror")
-                        .map(|b| base64url_decode(b))
-                        .transpose()?;
                     let agent_obj: Option<Actor> = obj
                         .get("agent")
                         .filter(|v| !v.is_null())
@@ -602,6 +608,7 @@ impl<'a> StreamingMemoryImporter<'a> {
                                 bound: true,
                                 tok_counts,
                                 access: canonical_access.clone(),
+                                first_copy,
                             },
                         );
                     } else {
@@ -700,12 +707,13 @@ impl<'a> StreamingMemoryImporter<'a> {
                                 bound: false,
                                 tok_counts: [0, 0, 0],
                                 access: canonical_access.clone(),
+                                first_copy,
                             },
                         );
                     }
                 }
 
-                let (row_ep, is_bound, tok_counts) = {
+                let (row_ep, is_bound, tok_counts, later_copy) = {
                     let state_entry = self.inserted_records.get(&id).ok_or_else(|| {
                         StoreError::Corrupt(format!("missing inserted record state for `{id}`"))
                     })?;
@@ -716,6 +724,7 @@ impl<'a> StreamingMemoryImporter<'a> {
                         state_entry.row_ep,
                         state_entry.bound,
                         state_entry.tok_counts,
+                        (state_entry.first_copy != first_copy).then_some(copy),
                     )
                 };
 
@@ -781,6 +790,11 @@ impl<'a> StreamingMemoryImporter<'a> {
                     let (_, rk, cols) = self.last_live_cache.as_ref().ok_or_else(|| {
                         StoreError::Corrupt(format!("missing cached record key for `{id}`"))
                     })?;
+                    if let Some(copy) = &later_copy {
+                        // Under the stored record's owner, whatever this version's metadata says.
+                        let stored = self.max_ver_by_record.get(&id).map(|e| e.owner.as_str());
+                        copy.authenticate(rk, self.space_id, &id, stored.unwrap_or(&owner))?;
+                    }
                     let (_, lk_row) = lookup_epoch(keys, row_ep)?;
                     let (effective_vm, exact_vsm, ver_sha) = if aad_v == AAD_VERSION_V2 {
                         let arch_vsm = archived_ver_mirror_blob
@@ -882,13 +896,17 @@ impl<'a> StreamingMemoryImporter<'a> {
                     )
                     .await?;
                 } else {
-                    if let Some(arch_b64) = sealed.get("versionMirror")
-                        && let Some(obj_map) = ver_extra_val.as_object_mut()
-                    {
-                        obj_map.insert(
-                            "_archivedVersionMirror".to_owned(),
-                            Value::String(arch_b64.clone()),
-                        );
+                    if let Some(obj_map) = ver_extra_val.as_object_mut() {
+                        if let Some(arch_b64) = sealed.get("versionMirror") {
+                            obj_map.insert(
+                                "_archivedVersionMirror".to_owned(),
+                                Value::String(arch_b64.clone()),
+                            );
+                        }
+                        // Opened as the key binds the record.
+                        if let Some(copy) = &later_copy {
+                            copy.stage(obj_map);
+                        }
                         ver_mirror.meta = Some(ver_extra_val);
                     }
                     insert_pending_memory_version_in_tx(

@@ -119,6 +119,29 @@ fn read_archive_items(dir: &Path) -> Vec<umbel_store::archive::ArchiveItem> {
     items
 }
 
+/// Damage `part` (the last byte of its tag) on the last version item of the memory record `id`, then
+/// make every digest of the archive in `dir` valid again.
+fn damage_last_memory_copy(dir: &Path, id: &str, part: &str) {
+    let path = dir.join("memory.jsonl");
+    let mut items: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let of_record: Vec<usize> = (0..items.len())
+        .filter(|&i| items[i]["id"] == json!(id))
+        .collect();
+    assert_eq!(of_record.len(), 2, "two version items of {id}");
+    let blob = &mut items[of_record[1]]["sealed"][part];
+    let mut bytes = umbel_store::archive::base64url_decode(blob.as_str().unwrap()).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    *blob = json!(umbel_store::archive::base64url_encode(&bytes));
+    let text: String = items.iter().map(|item| format!("{item}\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    recompute_manifest_digests(dir);
+}
+
 fn pg_key_admin(content: &PgCluster, keyring: Arc<Keyring>, space_id: &str) -> PgKeyAdmin {
     let schema = space_schema_name(&keyring, space_id);
     let pool = runtime_pool(content);
@@ -812,6 +835,37 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 m.data.unwrap()["ids"][0].as_str().unwrap().to_owned()
             });
 
+            // A record with a second version, whose archive items each repeat its sealed parts.
+            let id_pg_versions = rt.block_on(async {
+                let host = seal_combined(ws_pg_probe.path(), None);
+                let m = call(
+                    &host,
+                    human("ada"),
+                    "mem-remember",
+                    json!({
+                        "space": "main",
+                        "args": {
+                            "n": 6,
+                            "subject": "pg-native-versions",
+                            "text": "Native PG AD v2 record with two versions.",
+                            "tags": ["pg"]
+                        }
+                    }),
+                )
+                .await;
+                assert!(m.success, "PG native versioned write failed: {m:?}");
+                let id = m.data.unwrap()["ids"][0].as_str().unwrap().to_owned();
+                let changed = call(
+                    &host,
+                    human("ada"),
+                    "mem-change",
+                    json!({ "space": "main", "args": { "op": "invalidate", "id": id } }),
+                )
+                .await;
+                assert!(changed.success, "PG native invalidate failed: {changed:?}");
+                id
+            });
+
             // Back up PG space via real `umbel` binary.
             let (pb_out, pb_json) = run_umbel_json(
                 ws_pg_cli.path(),
@@ -964,6 +1018,45 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 "wrapped-key unwrap auth failure must name memory-keys.jsonl: {wt_json}"
             );
 
+            // A damaged copy of the sealed parts on a later version item, with every digest valid,
+            // is refused whichever backend the archive is restored into, and nothing is written
+            // (#5424). Both targets then take the intact archive (here and in step 6).
+            let ws_emb_from_pg = support::workspace(EMBEDDED_CLI_TOML);
+            let pg_ws_arg = ws_pg_cli.path().display().to_string();
+            for part in ["body", "recordMirror"] {
+                let name = format!("backups/from-pg-later-{part}");
+                for ws in [ws_pg_cli.path(), ws_emb_from_pg.path()] {
+                    copy_dir_recursive(&pg_archive, &ws.join(&name));
+                    damage_last_memory_copy(&ws.join(&name), &id_pg_versions, part);
+                }
+                let path_arg = format!("path={name}");
+                for (ws, keys) in [
+                    (ws_pg_cli.path(), None),
+                    (ws_emb_from_pg.path(), Some(&pg_ws_arg)),
+                ] {
+                    let mut args = vec!["call", "store-restore", path_arg.as_str()];
+                    if let Some(keys) = keys {
+                        args.extend(["--keys", keys.as_str()]);
+                    }
+                    let (out, res) = run_umbel_json(ws, &args);
+                    assert_no_secrets_leaked(&out, &all_secrets);
+                    assert!(!out.status.success(), "{part}: {res}");
+                    assert_eq!(res["error"]["code"], json!("STORE_RESTORE_INVALID"));
+                    assert_eq!(
+                        res["error"]["details"]["file"],
+                        json!("memory.jsonl"),
+                        "{part}: {res}"
+                    );
+                }
+            }
+            assert!(
+                !ws_emb_from_pg
+                    .path()
+                    .join("state/spaces/main/store/store.sqlite3")
+                    .exists(),
+                "a refused restore must not create store.sqlite3"
+            );
+
             // Genuine PG -> PG restore into freshly re-initialized space (brand-new `store_id`,
             // same keyring): first verify rewrap when epoch 2 is not yet live on target, then
             // re-init with live epochs [1, 2] and verify verbatim `archiveDigest` preservation.
@@ -1049,7 +1142,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             });
 
             // 6. Direction 3: PostgreSQL -> Embedded (`--keys <ws_pg_cli>`, AD v2 -> AD v1 re-seal!).
-            let ws_emb_from_pg = support::workspace(EMBEDDED_CLI_TOML);
             copy_dir_recursive(&pg_archive, &ws_emb_from_pg.path().join("backups/from-pg"));
 
             // Omitting `--keys` when no `[keyring]` is configured must refuse with
@@ -1073,7 +1165,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 "refused PG->Embedded without keyring must not create store.sqlite3"
             );
 
-            let pg_ws_arg = ws_pg_cli.path().display().to_string();
             let (p2e_out, p2e_json) = run_umbel_json(
                 ws_emb_from_pg.path(),
                 &[

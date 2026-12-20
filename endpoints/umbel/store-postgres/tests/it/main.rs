@@ -34,6 +34,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod archive_copy_parity;
 mod archive_keys;
 mod archive_memory_confirmation;
 mod archive_seal_parity;

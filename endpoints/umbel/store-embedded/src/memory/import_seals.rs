@@ -14,11 +14,15 @@
 //! the checks that already cover them, so this check refuses nothing PostgreSQL accepts for a
 //! reason other than a seal. A record whose key is a destroyed marker is erased and has nothing
 //! left to open, so it is skipped, as a read skips it.
+//!
+//! An archive repeats a record's body on each of its versions, and the importer stores the first.
+//! A later copy with other bytes is staged by [`stage_body_copy`] and must open as well (#5424). It
+//! is not refused for differing: a cross-backend restore or a move reseals each version on its own.
 
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use umbel_store::memory::format::{decode_body_plain, merge_version_envelope};
 use umbel_store::{Envelope, StoreError};
 
@@ -41,13 +45,49 @@ pub(crate) enum ImportKeys<'a> {
     Missing,
 }
 
+/// Create the staging table for differing body copies if this connection has none. It is a
+/// temporary table, so it ends with the import's connection and never reaches the database file;
+/// it holds only sealed bytes.
+fn ensure_body_copies(conn: &Connection) -> Result<(), Fail> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS import_body_copies (
+             id TEXT NOT NULL,
+             record_version INTEGER NOT NULL,
+             sealed BLOB NOT NULL,
+             PRIMARY KEY (id, record_version)
+         )",
+    )?;
+    Ok(())
+}
+
+/// Keep `body`, record `id`'s body as its later `version` repeats it, for
+/// [`check_imported_seals`] to open, unless it is the stored copy byte for byte.
+pub(crate) fn stage_body_copy(
+    conn: &Connection,
+    id: &str,
+    version: u32,
+    body: &[u8],
+) -> Result<(), Fail> {
+    let stored: bool = conn
+        .prepare_cached("SELECT sealed = ?2 FROM records WHERE id = ?1")?
+        .query_row(params![id, body], |r| r.get(0))?;
+    if !stored {
+        ensure_body_copies(conn)?;
+        conn.execute(
+            "INSERT INTO temp.import_body_copies (id, record_version, sealed) VALUES (?1, ?2, ?3)",
+            params![id, version, body],
+        )?;
+    }
+    Ok(())
+}
+
 /// Open each live record staged on `conn` (the import's open `memory.sqlite3` transaction) for
 /// `space` that `described` accepts (its archive descriptor names a key file) and whose key `keys`
 /// holds live.
 ///
 /// # Errors
-/// [`StoreError::SealInvalid`] for a record whose body or a version does not open, or opens to
-/// plaintext the shared rules refuse; and the key file's own errors.
+/// [`StoreError::SealInvalid`] for a record whose body, a later copy of it or a version does not
+/// open, or opens to plaintext the shared rules refuse; and the key file's own errors.
 pub(crate) fn check_imported_seals(
     conn: &Connection,
     space: &str,
@@ -71,6 +111,10 @@ pub(crate) fn check_imported_seals(
         "SELECT r.id, r.owner, r.sealed FROM records r \
          WHERE NOT EXISTS (SELECT 1 FROM pending_wrapped_records w WHERE w.id = r.id) \
          ORDER BY r.rowid",
+    )?;
+    ensure_body_copies(conn)?;
+    let mut copies = conn.prepare_cached(
+        "SELECT sealed FROM temp.import_body_copies WHERE id = ?1 ORDER BY record_version",
     )?;
     let mut versions = conn.prepare_cached(
         "SELECT record_version, envelope, sealed FROM versions WHERE id = ?1 \
@@ -99,14 +143,15 @@ pub(crate) fn check_imported_seals(
         };
         let owner: String = row.get(1)?;
         let body: Vec<u8> = row.get(2)?;
-        open_record(&mut versions, space, &id, &owner, &body, key)?;
+        open_record(&mut copies, &mut versions, space, &id, &owner, &body, key)?;
     }
     Ok(())
 }
 
-/// Open record `id`'s sealed body and each version's sealed part under `key`, and read their
-/// plaintext as a read does.
+/// Open record `id`'s sealed body, each staged copy of it and each version's sealed part under
+/// `key`, and read their plaintext as a read does.
 fn open_record(
+    copies: &mut rusqlite::CachedStatement<'_>,
     versions: &mut rusqlite::CachedStatement<'_>,
     space: &str,
     id: &str,
@@ -121,6 +166,11 @@ fn open_record(
         part,
     };
     decode_body_plain(id, &seal(Part::Body).open(key, body)?)?;
+    let mut rows = copies.query([id])?;
+    while let Some(row) = rows.next()? {
+        let copy: Vec<u8> = row.get(0)?;
+        decode_body_plain(id, &seal(Part::Body).open(key, &copy)?)?;
+    }
     let mut rows = versions.query([id])?;
     while let Some(row) = rows.next()? {
         let number: u32 = row.get(0)?;
