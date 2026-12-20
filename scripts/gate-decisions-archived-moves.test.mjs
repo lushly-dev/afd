@@ -71,12 +71,12 @@ function repository(dir = realpathSync(mkdtempSync(join(tmpdir(), 'archived-move
 }
 
 /** `main` holds the live feature: scenarios under active/ and the old glob in both events. */
-function liveFeature() {
+function liveFeature(names = SCENARIOS) {
 	const repo = repository();
 	repo.git(['init', '-q', '-b', 'main']);
 	repo.write(`${FOLDER}/README.md`, '# Gate decisions\n');
 	repo.write('src/bed.mjs', 'export const bed = 1;\n');
-	for (const name of SCENARIOS) repo.write(`${ACTIVE}/${name}`, `${name}\n`);
+	for (const name of names) repo.write(`${ACTIVE}/${name}`, `${name}\n`);
 	repo.write(WORKFLOW, both(['src/**', OLD]));
 	repo.commit('feat: bench');
 	return repo;
@@ -198,6 +198,24 @@ describe('archived scenario filter: refused without proof', () => {
 		const repo = repository(dir);
 		onWork(repo, (r) => r.write(WORKFLOW, both(['src/**', NEW])));
 		assertRefused(repo.check().problems, /no commit on the base touched/);
+	});
+
+	it('refuses a partial archive when a depth-two boundary hides an earlier deletion', () => {
+		const origin = liveFeature([...SCENARIOS, 'lost.scenario.yaml']);
+		origin.git(['rm', '-q', `${ACTIVE}/lost.scenario.yaml`]);
+		origin.commit('docs: delete one scenario');
+		origin.move();
+		origin.write(WORKFLOW, both(['src/**', OLD, NEW]));
+		origin.commit('docs: archive the remaining scenarios');
+
+		const repo = repository();
+		repo.git(['clone', '-q', '--no-local', '--depth', '2', origin.dir, '.']);
+		assert.equal(repo.git(['rev-list', '--count', 'HEAD']).trim(), '2');
+		onWork(repo, (r) => r.write(WORKFLOW, both(['src/**', NEW])));
+		assertRefused(
+			repo.check().problems,
+			new RegExp(`the history is shallow, so earlier removals from ${ACTIVE} cannot be read`)
+		);
 	});
 
 	it('refuses when the move commit has no parent to read', () => {

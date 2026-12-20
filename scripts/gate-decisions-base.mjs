@@ -85,7 +85,8 @@ function trackedUnder(git, rev, dir) {
  * old folder tracked just before the move: at the base when it still holds them (a move in this
  * change, landing at HEAD), else at the single parent of the last base commit that touched the
  * folder (an empty glob today proves nothing), and no other commit on the base may have removed a
- * file from the folder. Each source must arrive unchanged (same mode and
+ * file from the folder. Git must confirm the repository is not shallow to prove this.
+ * Each source must arrive unchanged (same mode and
  * object) at its own `docs/features/complete/<name>/scenarios/` path, in a folder that held nothing
  * before the move, so an archive split over commits is not proved; each destination must still be
  * tracked at HEAD and in the index and be selected by the `after` workflow's `paths` on both
@@ -139,6 +140,10 @@ export function proveArchivedScenarioMove({ git, base, head = 'HEAD', pattern, b
 			if (trackedUnder(git, destination, oldDir).size)
 				return refuse(`${oldDir} still held files after ${commit.slice(0, 8)}`);
 		}
+
+		// A shallow boundary looks like a root commit and can hide a deletion.
+		if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false')
+			return refuse(`the history is shallow, so earlier removals from ${oldDir} cannot be read`);
 
 		// Any earlier removal from the old folder (a delete, or part of the move) is unproved.
 		// A merge's own removals count too; `--diff-merges` brings a patch, so print names only and
