@@ -114,9 +114,14 @@ script's own failure.
    goes on to the next. A case counts as run only when the output shows it: cargo's `test <name> ...
    ok|FAILED` row under the `Running` line of one of the crate's own test binaries, the C++ test
    target's active case list (`ctest --show-only=json-v1` and `--list-test-cases` / `--list-tests` /
-   `--gtest_list_tests`) with a completed run, the test file named in a vitest or pytest step's output (`-rA` is added to
-   `pytest` so it lists the cases that passed), or the file given to `node --test`. A finding whose
-   cases no step showed running is `failed-otherwise`.
+   `--gtest_list_tests`) with a completed run, the test file named in a pytest step's output (`-rA` is
+   added to `pytest` so it lists the cases that passed), a narrowed vitest step's passed mark on the
+   file's own line (`✓ <file> > <case>` or `✓ <file> (<n> tests)`: `--reporter=verbose --no-color`
+   replaces any reporter the step forwards, since vitest 5 out of a terminal prints only the summary
+   for a passing file and a coloured project name loses its `|name|` form, and green counts, a
+   skipped `↓` case or the command line are no evidence), the file named in an unnarrowed vitest
+   step's output, or the file given to `node --test`. A finding whose cases no step showed running is
+   `failed-otherwise`.
 7. Botcore's failing-test reader (`botcore failing-tests-read --exit-code <n> --json`, given the
    output of the step that failed on standard input) names the failing tests in it. The output is
    not passed with `--file`, which reads only inside the call's target: the logs live outside both

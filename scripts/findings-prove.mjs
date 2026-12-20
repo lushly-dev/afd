@@ -39,10 +39,12 @@ import {
 import {
 	checkFor,
 	commandRunsIn,
+	narrowedVitest,
 	narrowJsSteps,
 	pythonSetupSteps,
 	suitesOf,
 	touchesPythonEnv,
+	verboseVitest,
 } from './findings-checks.mjs';
 import { CLOCK_SAMPLE_MS, clockWatch, intervalTicker, LONG_GAP_MS } from './findings-clock.mjs';
 import {
@@ -73,6 +75,7 @@ import {
 	runsPythonTool,
 	rustOwn,
 	slashed,
+	vitestPassedFile,
 	wasThere,
 } from './findings-prove-classify.mjs';
 import {
@@ -125,6 +128,7 @@ export {
 	stepSpawnSpec,
 	stopProcessTree,
 	taskkillCommand,
+	vitestPassedFile,
 	wasThere,
 };
 
@@ -869,6 +873,7 @@ async function runGroup(
 			}
 			let run = step;
 			let narrowed = false;
+			const vitest = narrowedVitest(step);
 			if (integration && /^cargo\s+test\b/.test(step.shell ?? '')) {
 				const narrow = narrowCargo(step.shell, {
 					...integration,
@@ -892,6 +897,7 @@ async function runGroup(
 			// pytest -q names only failures: -rA lists each case that passed as well.
 			else if (!group.command && step.kind === 'test' && /\bpytest\b/.test(step.shell ?? ''))
 				run = { ...step, shell: `${step.shell} -rA` };
+			else if (vitest) run = verboseVitest(step);
 			if (run.shell) run.label = run.shell;
 			steps.push(run.label);
 			const file = log(`step-${n}`);
@@ -915,7 +921,9 @@ async function runGroup(
 				for (const name of ranHere) seen.add(name);
 				for (const job of pending) {
 					if (!job.pairs.some((pair) => pair.target)) {
-						if (namesFile(text, job.rels)) shown.add(job);
+						// A Vitest file ran only where a passed mark names it (#5431).
+						if (vitest ? vitestPassedFile(text, job.rels) : namesFile(text, job.rels))
+							shown.add(job);
 						continue;
 					}
 					// A Rust integration file ran only when a case of its own did (#3910): its target's

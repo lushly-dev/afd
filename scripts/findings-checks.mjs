@@ -768,6 +768,29 @@ export function narrowVitestStep(worktree, step, { pkgName, pkgDir, targetFiles 
 	return steps;
 }
 
+/** Whether `step` is a Vitest run `narrowVitestStep` made (`pnpm exec vitest run ... <files>`). */
+export const narrowedVitest = (step) =>
+	step.kind === 'test' &&
+	step.file === 'pnpm' &&
+	step.args?.[0] === 'exec' &&
+	step.args[1] === 'vitest' &&
+	step.args[2] === 'run';
+
+/**
+ * A narrowed Vitest step with only the verbose reporter, which names each case under its file,
+ * passed or not: Vitest 5's default reporter prints no line for a passing file when its output is
+ * not a terminal, so the proof could not tell that the file ran (lushly-dev/afd#5431). A forwarded
+ * reporter goes (`dot` writes its marks on the line a verbose row starts), and `--no-color` keeps a
+ * project's name in its `|name|` form: in colour it is a bare word on a coloured background.
+ */
+export function verboseVitest(step) {
+	const kept = step.args
+		.slice(3)
+		.filter((arg, i, rest) => !/^--reporter(?:=|$)/.test(arg) && rest[i - 1] !== '--reporter');
+	const args = [...step.args.slice(0, 3), '--reporter=verbose', '--no-color', ...kept];
+	return { ...step, args, label: ['pnpm', ...args].join(' ') };
+}
+
 /** Narrows supported Vitest test steps in `steps` for a workspace JS/TS check group. */
 export function narrowJsSteps(worktree, steps, js, jobs) {
 	if (!js || !jobs?.length) return steps;
