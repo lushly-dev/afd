@@ -20,6 +20,7 @@ AFD treats agents as users. Design the job, expose it as commands and prove it t
 | Adding or changing commands | `afd`, then the language skill. Write scenarios first. Use `domain-action`, return `CommandResult` with a `suggestion` on failure and check [parity](docs/language-parity.md). |
 | Writing `violet-*` markup | Call `components-brief` once per page before writing. See [Umbel setup](endpoints/umbel/plugins/components/README.md#use-in-this-repository). In Loam, then follow `loam-design`, which takes precedence. |
 | Writing or requesting tests | [What to test](CONTRIBUTING.md#what-to-test) |
+| Changing UI or another experience someone needs to judge | Plan the [PR walkthrough](docs/operations/pr-walkthroughs.md) before running the affected scenarios. |
 | Changing CI, hooks, `scripts/affected`, dependencies or imported units | [Gates](.claude/skills/prepare-pr/references/gates.md). Edit FAST-AF, Violet, Specimen, Botcore and Health here and record provenance. |
 | Editing docs or skills | `manage-documentation` or `manage-skills`. For Botcore projections edit `endpoints/botcore/src/botcore/skills/` and run `pnpm skills:sync`. |
 | Delegating or selecting a model | [Model routing](docs/operations/model-routing.md) |
