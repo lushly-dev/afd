@@ -1,0 +1,2893 @@
+{
+	"$comment": "Shared, offline contract for the copilot model relays (#5447): the hosted server's checkedModelBody (endpoints/loam/packages/host/src/copilot-body-contract.test.ts) and the desktop's checked_body (endpoints/loam/packages/desktop/src-tauri/tests/copilot_body_contract.rs) both run every case. Every request and response is invented; no case reaches a provider. bodies: each is sent with the configured model below; \"sent\" is the exact body forwarded upstream, \"refused\" is MODEL_BODY_REFUSED. max_tokens stays under the hosted output cap, so the two relays forward the same bytes. refusals: a provider's 4xx answer, which both relays end as MODEL_REFUSED with its status and never its body (a 5xx is MODEL_UNREACHABLE, not covered here).",
+	"configuredModel": "example-reasoner-configured",
+	"bodies": [
+		{
+			"name": "permitted control: a reasoning model's tool turn without reasoning_effort (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "The only shape that passes: function tools, a tool round, a plain-object top-level schema. The cap travels as max_completion_tokens for OpenAI's own endpoint.",
+			"expect": {
+				"outcome": "sent",
+				"sent": {
+					"model": "example-reasoner-configured",
+					"messages": [
+						{
+							"role": "system",
+							"content": "You are an invented assistant."
+						},
+						{
+							"role": "user",
+							"content": "List two notes."
+						},
+						{
+							"role": "assistant",
+							"content": null,
+							"tool_calls": [
+								{
+									"id": "call_ex1",
+									"type": "function",
+									"function": {
+										"name": "note-list",
+										"arguments": "{\"limit\":2}"
+									}
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"tool_call_id": "call_ex1",
+							"content": "two invented notes"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "note-list",
+								"description": "Lists notes",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"limit": {
+											"type": ["number", "null"]
+										}
+									},
+									"required": ["limit"],
+									"additionalProperties": false
+								},
+								"strict": true
+							}
+						}
+					],
+					"tool_choice": "auto",
+					"parallel_tool_calls": false,
+					"stream": true,
+					"stream_options": {
+						"include_usage": true
+					},
+					"max_completion_tokens": 2048
+				}
+			}
+		},
+		{
+			"name": "permitted control: the same turn to a compatible server keeps max_tokens (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "A compatible server may know only max_tokens.",
+			"expect": {
+				"outcome": "sent",
+				"sent": {
+					"model": "example-reasoner-configured",
+					"max_tokens": 2048,
+					"messages": [
+						{
+							"role": "system",
+							"content": "You are an invented assistant."
+						},
+						{
+							"role": "user",
+							"content": "List two notes."
+						},
+						{
+							"role": "assistant",
+							"content": null,
+							"tool_calls": [
+								{
+									"id": "call_ex1",
+									"type": "function",
+									"function": {
+										"name": "note-list",
+										"arguments": "{\"limit\":2}"
+									}
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"tool_call_id": "call_ex1",
+							"content": "two invented notes"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "note-list",
+								"description": "Lists notes",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"limit": {
+											"type": ["number", "null"]
+										}
+									},
+									"required": ["limit"],
+									"additionalProperties": false
+								},
+								"strict": true
+							}
+						}
+					],
+					"tool_choice": "auto",
+					"parallel_tool_calls": false,
+					"stream": true,
+					"stream_options": {
+						"include_usage": true
+					}
+				}
+			}
+		},
+		{
+			"name": "permitted control: a custom tool round (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "Custom tools alone; the configured model replaces the runtime's.",
+			"expect": {
+				"outcome": "sent",
+				"sent": {
+					"model": "example-reasoner-configured",
+					"max_tokens": 2048,
+					"system": [
+						{
+							"type": "text",
+							"text": "You are an invented assistant.",
+							"cache_control": {
+								"type": "ephemeral"
+							}
+						}
+					],
+					"messages": [
+						{
+							"role": "user",
+							"content": "List two notes."
+						},
+						{
+							"role": "assistant",
+							"content": [
+								{
+									"type": "tool_use",
+									"id": "tu_ex1",
+									"name": "note-list",
+									"input": {
+										"limit": 2
+									}
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": [
+								{
+									"type": "tool_result",
+									"tool_use_id": "tu_ex1",
+									"content": "two invented notes"
+								}
+							]
+						}
+					],
+					"tools": [
+						{
+							"name": "note-list",
+							"type": "custom",
+							"description": "Lists notes",
+							"input_schema": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": "number"
+									}
+								}
+							}
+						}
+					],
+					"tool_choice": {
+						"type": "auto"
+					},
+					"stream": true
+				}
+			}
+		},
+		{
+			"name": "reasoning_effort beside function tools (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning_effort": "high"
+			},
+			"why": "Not on either allow-list: the relays never send it, so the reasoning-model tool refusal cannot be avoided or caused by the page.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "reasoning_effort beside function tools (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning_effort": "high"
+			},
+			"why": "Not on either allow-list: the relays never send it, so the reasoning-model tool refusal cannot be avoided or caused by the page.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "reasoning_effort \"none\" beside function tools (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning_effort": "none"
+			},
+			"why": "Option 2 of #5447 is not live: no relay forwards it today.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "reasoning_effort \"none\" beside function tools (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning_effort": "none"
+			},
+			"why": "Option 2 of #5447 is not live: no relay forwards it today.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a Responses-style reasoning object (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning": {
+					"effort": "medium"
+				}
+			},
+			"why": "A Responses API key.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a Responses-style reasoning object (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning": {
+					"effort": "medium"
+				}
+			},
+			"why": "A Responses API key.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a Responses-style input beside messages (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"input": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					}
+				]
+			},
+			"why": "A Responses API key: only Chat Completions bodies pass.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a Responses-style input beside messages (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"input": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					}
+				]
+			},
+			"why": "A Responses API key: only Chat Completions bodies pass.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a caller-set max_completion_tokens (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"max_completion_tokens": 2048
+			},
+			"why": "Only the relay renames max_tokens; a caller cannot set the cap.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a caller-set max_completion_tokens (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"max_completion_tokens": 2048
+			},
+			"why": "Only the relay renames max_tokens; a caller cannot set the cap.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a function tool whose parameters are not an object (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"parameters": []
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "A top-level schema is a plain object.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a function tool whose parameters are not an object (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"parameters": []
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "A top-level schema is a plain object.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: web search (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "web_search_preview"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: web search (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "web_search_preview"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: file search (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "file_search",
+						"vector_store_ids": ["vs_invented"]
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool over files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: file search (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "file_search",
+						"vector_store_ids": ["vs_invented"]
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool over files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: code interpreter (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "code_interpreter",
+						"container": {
+							"type": "auto"
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: code interpreter (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "code_interpreter",
+						"container": {
+							"type": "auto"
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: remote MCP server (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "mcp",
+						"server_label": "invented",
+						"server_url": "https://mcp.example.invalid/sse"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool reaching a URL.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: remote MCP server (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					},
+					{
+						"type": "mcp",
+						"server_label": "invented",
+						"server_url": "https://mcp.example.invalid/sse"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Provider-side tool reaching a URL.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "web_search_options (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"web_search_options": {}
+			},
+			"why": "Provider-side search.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "web_search_options (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"web_search_options": {}
+			},
+			"why": "Provider-side search.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part by id (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "file",
+								"file": {
+									"file_id": "file-invented"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part by id (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "file",
+								"file": {
+									"file_id": "file-invented"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part inline (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "file",
+								"file": {
+									"filename": "invented.pdf",
+									"file_data": "data:application/pdf;base64,SW52ZW50ZWQ="
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part inline (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "file",
+								"file": {
+									"filename": "invented.pdf",
+									"file_data": "data:application/pdf;base64,SW52ZW50ZWQ="
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an image URL part (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "image_url",
+								"image_url": {
+									"url": "https://images.example.invalid/a.png"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "URLs.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an image URL part (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "image_url",
+								"image_url": {
+									"url": "https://images.example.invalid/a.png"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "URLs.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an audio part (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "input_audio",
+								"input_audio": {
+									"data": "SW52ZW50ZWQ=",
+									"format": "wav"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Media.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an audio part (openai-compatible)",
+			"kind": "openai-compatible",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "input_audio",
+								"input_audio": {
+									"data": "SW52ZW50ZWQ=",
+									"format": "wav"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Media.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: web search (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "web_search_20250305",
+						"name": "web_search"
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: code execution (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"type": "code_execution_20250522",
+						"name": "code_execution"
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: computer (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "computer",
+						"type": "computer_20250124",
+						"input_schema": {
+							"type": "object"
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "Provider-side tool.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a custom tool whose input_schema is not an object (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"input_schema": []
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "A top-level schema is a plain object.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "mcp_servers (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true,
+				"mcp_servers": [
+					{
+						"type": "url",
+						"url": "https://mcp.example.invalid/sse",
+						"name": "invented"
+					}
+				]
+			},
+			"why": "Remote MCP server by URL.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "thinking configuration (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "tu_ex1",
+								"name": "note-list",
+								"input": {
+									"limit": 2
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "tu_ex1",
+								"content": "two invented notes"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true,
+				"thinking": {
+					"type": "enabled",
+					"budget_tokens": 1024
+				}
+			},
+			"why": "Not on the allow-list.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a document by file id (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "document",
+								"source": {
+									"type": "file",
+									"file_id": "file_invented"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "Files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a document by URL (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "document",
+								"source": {
+									"type": "url",
+									"url": "https://docs.example.invalid/a.pdf"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "URLs.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an image by URL (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "image",
+								"source": {
+									"type": "url",
+									"url": "https://images.example.invalid/a.png"
+								}
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "URLs.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a container upload (anthropic)",
+			"kind": "anthropic",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"system": [
+					{
+						"type": "text",
+						"text": "You are an invented assistant.",
+						"cache_control": {
+							"type": "ephemeral"
+						}
+					}
+				],
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "See this."
+							},
+							{
+								"type": "container_upload",
+								"file_id": "file_invented"
+							}
+						]
+					}
+				],
+				"tools": [
+					{
+						"name": "note-list",
+						"type": "custom",
+						"description": "Lists notes",
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": "number"
+								}
+							}
+						}
+					}
+				],
+				"tool_choice": {
+					"type": "auto"
+				},
+				"stream": true
+			},
+			"why": "Files.",
+			"expect": {
+				"outcome": "refused"
+			}
+		}
+	],
+	"refusals": [
+		{
+			"name": "reasoning model refuses function tools on Chat Completions",
+			"status": 400,
+			"body": "{\"error\":{\"message\":\"Function tools with reasoning_effort are not supported for example-reasoner-1 in /v1/chat/completions. Please use /v1/responses instead or set reasoning_effort to 'none'.\",\"type\":\"invalid_request_error\",\"param\":\"tools\",\"code\":\"unsupported_parameter\"}}",
+			"mustNotEcho": ["reasoning_effort", "example-reasoner-1", "/v1/responses"],
+			"expect": {
+				"code": "MODEL_REFUSED",
+				"upstreamStatus": 400
+			}
+		},
+		{
+			"name": "a refusal quoting the key it was sent",
+			"status": 401,
+			"body": "{\"error\":{\"message\":\"Incorrect API key provided: sk-ex****************1234\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}",
+			"mustNotEcho": ["sk-ex", "Incorrect API key"],
+			"expect": {
+				"code": "MODEL_REFUSED",
+				"upstreamStatus": 401
+			}
+		}
+	]
+}
