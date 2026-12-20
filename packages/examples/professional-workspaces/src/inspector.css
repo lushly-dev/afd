@@ -1,0 +1,188 @@
+/* The bench owns layout only. Leave Violet's target size and keyboard behavior intact. */
+body:has(> #specimen-root .property-bench) {
+	margin: 0;
+}
+
+.property-bench {
+	box-sizing: border-box;
+	min-block-size: 100vh;
+	--edge: var(--violet-color-border-subtle);
+	--muted: var(--violet-color-text-secondary);
+	font: 400 0.9375rem / 1.45 var(--violet-font-family-body, "Segoe UI", sans-serif);
+	font-variant-numeric: tabular-nums;
+	background: var(--violet-color-surface-page);
+	color: var(--violet-color-text-primary);
+	padding: clamp(0.5rem, 4vw, 3rem);
+}
+
+.property-bench article {
+	container-type: inline-size;
+	max-inline-size: 45rem;
+	margin-inline: auto;
+	background: var(--violet-color-surface-card);
+	border: 1px solid var(--edge);
+	border-radius: 1.25rem;
+	box-shadow: 0 12px 32px -18px rgb(20 26 43 / 22%);
+}
+
+.property-bench :is(h1, h2, p, figure, ol, dl, dd) {
+	margin: 0;
+}
+
+.property-bench :is(header, .actions) {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	flex-wrap: wrap;
+}
+
+.property-bench header {
+	justify-content: space-between;
+	padding: 1.25rem 1.5rem;
+}
+
+.property-bench h1 {
+	font-size: 1.35rem;
+	line-height: 1.25;
+	letter-spacing: -0.025em;
+	font-weight: 650;
+}
+
+.property-bench .kind {
+	display: block;
+	color: var(--muted);
+	font-size: 0.76rem;
+	font-weight: 600;
+	letter-spacing: 0.07em;
+	text-transform: uppercase;
+	margin-block-end: 0.25rem;
+}
+
+.property-bench figure {
+	position: relative;
+	margin-inline: 0.75rem;
+	border-radius: 0.75rem;
+	overflow: hidden;
+}
+
+.property-bench canvas {
+	display: block;
+	inline-size: 100%;
+	aspect-ratio: 720 / 246;
+	block-size: auto;
+	min-block-size: 10rem;
+	object-fit: cover;
+}
+
+.property-bench figcaption {
+	position: absolute;
+	inset-block-start: 1rem;
+	inset-inline-end: 1rem;
+	font-weight: 600;
+	color: white;
+	background: #141a32;
+	border-radius: 0.5rem;
+	padding: 0.35rem 0.75rem;
+	border: 1px solid #ffffff42;
+}
+
+.property-bench .editor {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 10rem;
+	align-items: start;
+	gap: 1.25rem;
+	padding: 1.5rem;
+}
+
+.property-bench [role="status"]:not(:empty) {
+	padding: 0 1.5rem 1rem;
+}
+
+.property-bench dl {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 1rem;
+	padding: 1rem 1.5rem;
+	border-block-start: 1px solid var(--edge);
+}
+
+.property-bench :is(dt, h2) {
+	color: var(--muted);
+	font-size: 0.825rem;
+	font-weight: 500;
+}
+
+.property-bench dd {
+	font-size: 1.25rem;
+	font-weight: 600;
+}
+
+.property-bench summary {
+	cursor: pointer;
+	padding: 1rem 1.5rem;
+	border-block-start: 1px solid var(--edge);
+	font-size: 0.9rem;
+	font-weight: 600;
+}
+
+.property-bench .diagnostics {
+	padding: 0.5rem 1.5rem 1.5rem;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 2rem;
+}
+
+.property-bench form {
+	display: grid;
+	gap: 0.75rem;
+}
+
+.property-bench ol {
+	padding: 0;
+}
+
+.property-bench li {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+	justify-content: space-between;
+	padding-block: 0.35rem;
+	border-block-end: 1px solid var(--edge);
+}
+
+@media (forced-colors: active) {
+	.property-bench
+		:is(violet-slider, violet-text-field, violet-button, violet-checkbox):focus-within {
+		outline: 2px solid Highlight;
+		outline-offset: 3px;
+	}
+}
+
+@container (width < 28rem) {
+	.property-bench :is(.editor, .diagnostics) {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
+	}
+
+	.property-bench dl {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.property-bench :is(header, .editor, dl, summary, .diagnostics) {
+		padding-inline: 1rem;
+	}
+}
+
+@container (width < 11rem) {
+	.property-bench dl {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0.5rem;
+	}
+
+	.property-bench dl > div {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+	}
+}

@@ -18,6 +18,7 @@ packages:
   - "packages/examples/todo-directclient/frontend"
   - "packages/examples/seed-library"
   - "packages/examples/pond"
+  - "packages/examples/professional-workspaces"
   - "packages/examples/showcase/backend"
   # Private stubs that hold a release track's version for Changesets (scripts/release/tracks.mjs);
   # endpoints/botcore, packages/rust and packages/cpp are the others, under "endpoints/*" and "packages/*".

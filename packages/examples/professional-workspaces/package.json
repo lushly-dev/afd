@@ -1,0 +1,27 @@
+{
+	"name": "@afd/example-professional-workspaces",
+	"private": true,
+	"version": "0.0.0",
+	"description": "A Specimen bench for precise edits with Violet controls",
+	"type": "module",
+	"scripts": {
+		"build": "tsc --noEmit",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest run",
+		"test:bench": "node scripts/check-bench.mjs"
+	},
+	"dependencies": {
+		"@lushly-dev/afd-view-state": "workspace:*",
+		"@lushly-dev/fast-element": "workspace:*",
+		"@lushly-dev/violet-elements": "workspace:*",
+		"zod": "^4.6.6"
+	},
+	"devDependencies": {
+		"@lushly-dev/specimen": "workspace:*",
+		"@types/node": "^26.6.11",
+		"playwright": "^1.65.1",
+		"typescript": "^7.0.2",
+		"vite": "8.3.5",
+		"vitest": "^5.1.2"
+	}
+}

@@ -1,0 +1,49 @@
+{
+	"pattern": "property-editor",
+	"summary": "Adjust one bounded number by dragging or typing an exact value, with local previews and one edit per change.",
+	"status": "preview",
+	"scope": "composition",
+	"facets": { "purpose": ["editing"], "structure": ["inline"] },
+	"useWhen": [
+		{
+			"id": "property-editor.use",
+			"text": "Use for an inspector row such as layer opacity or track gain when a person needs both a visual preview and exact entry."
+		}
+	],
+	"avoidWhen": [
+		{
+			"id": "property-editor.avoid",
+			"text": "Use a single field when there is no meaningful preview or no bounded range."
+		}
+	],
+	"keep": [
+		{
+			"id": "property-editor.labels",
+			"text": "Name both keyboard targets. Include units in both labels and in the slider’s accessible value. Keep the exact number editable without a suffix."
+		},
+		{
+			"id": "property-editor.range",
+			"text": "Share the minimum, maximum and step. Preserve invalid drafts for correction. Escape restores the accepted value."
+		},
+		{
+			"id": "property-editor.commit",
+			"text": "Preview locally on slider input. Request one application edit on a changed commit. Reflect undo or rejection in both controls without a second request."
+		},
+		{
+			"id": "property-editor.agent",
+			"text": "Expose a single writable numeric property to agents and protect the person's unfinished draft."
+		}
+	],
+	"customize": [
+		{
+			"id": "property-editor.layout",
+			"text": "Stack the exact field below the slider when horizontal space runs out. Keep both names visible and retain touch sizing."
+		},
+		{
+			"id": "property-editor.preview",
+			"text": "Choose a preview that shows the effect of the edit. Keep the application in charge of undo and acceptance."
+		}
+	],
+	"setups": {},
+	"gates": {}
+}

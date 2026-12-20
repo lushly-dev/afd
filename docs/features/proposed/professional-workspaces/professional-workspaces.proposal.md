@@ -6,7 +6,7 @@ created: 2026-12-19
 
 # Professional Workspaces in AFD
 
-**Decision requested.** Approve a pattern trial for one inspector interaction in two examples. Use it to test how Violet could grow through optional extension kits. A supported kit requires separate evidence from two real applications. No package publication, additional kits or base changes are requested.
+**Trial result.** The [two Specimen examples and evaluation](../../../../packages/examples/professional-workspaces/README.md) demonstrate precise editing with Violet controls. Keep the pattern and its small binding local to the examples. A supported kit still needs evidence from two independently maintained applications. The proposal remains open for that decision.
 
 ## What a person should be able to do
 
@@ -76,7 +76,7 @@ A kit describes a related set of capabilities. It need not map one-to-one to an 
 
 ## Pilot — one adjustable property
 
-Build two small Specimen examples using the existing [slider](../../../../foundations/fast-af/packages/violet-elements/src/slider/violet-slider.guide.json) and [text field](../../../../foundations/fast-af/packages/violet-elements/src/text-field/violet-text-field.guide.json). Use opacity from 0 to 100 in steps of 1 and gain from −24 to +6 in steps of 0.5. Each app supplies the range, step, labels, units, authoritative value and local preview. Include units in the field label and the slider’s `value-text`. Keep the numeric field editable without a suffix.
+Build two small Specimen examples using the existing [slider](../../../../foundations/fast-af/packages/violet-elements/src/slider/violet-slider.guide.json) and [text field](../../../../foundations/fast-af/packages/violet-elements/src/text-field/violet-text-field.guide.json). Use opacity from 0 to 100 in steps of 1 and gain from −24 to +6 in steps of 0.5. Each app supplies the range, step, labels, units, authoritative value and local preview. Include units in both labels and the slider’s `value-text`. Keep the numeric field editable without a suffix.
 
 1. **Start with a pattern.** Lay out a label, slider and exact field. Retain two clearly named keyboard targets. Stack the field if the row cannot fit. Let the controls handle focus and their own arrow keys. Record the CSS and event handling that each example still needs.
 2. **Extract only repeated behavior.** If both examples require custom synchronization, compare a local controller with the app-specific implementations. It coordinates a temporary value and an edit request. The app translates a request into its existing command, owns undo and supplies the accepted value. Only one path writes to the app. No command on every pointer movement.
