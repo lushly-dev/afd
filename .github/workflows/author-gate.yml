@@ -8,13 +8,17 @@ name: Author gate
 #
 # The rule's script and the list it reads come from the base commit, as in ci-ok. A ruleset
 # workflow ignores event filters and runs on its events' default activity types, so a pull
-# request's title edit does not start it. The repository also runs this file as an ordinary
-# workflow from the change; that run judges the same way and ci-ok's merge-group verdict waits for
-# it. No concurrency group: the ruleset run and the ordinary one share a workflow name, and
-# neither may cancel the other.
+# request's title edit does not start it. ci-ok's merge-group verdict waits for a run of this
+# file's path, and the ruleset's run is one.
+#
+# Don't count on a run of the change's own copy: #5402 edited this file, and its head and
+# its merge group each had one Author gate run, of main's copy (#5432). So an edit here may first
+# run on GitHub after it lands, when a mistake can fail every pull request, its revert included.
+# The prepare-pr skill's references/gates.md says what to show before then. No concurrency group:
+# if GitHub does start both runs, they share a workflow name, and neither may cancel the other.
 #
 # After the owner's `Trusted authors change: approved at <sha>` comment, re-run every failed
-# Author gate run on the head (the ruleset's and the repository's own), then ci-ok.
+# Author gate run on the head, then ci-ok.
 on:
   pull_request:
     branches: [main]
