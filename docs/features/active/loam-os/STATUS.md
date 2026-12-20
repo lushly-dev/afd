@@ -673,7 +673,61 @@ product bug.
 
 ## M1 measurements
 
+### 2026-12-20: the image with `ss` built and checked, not yet deployed (#5443)
+
+Built and checked on Ghostwheel from merged `main`, after
+[#5445](https://github.com/lushly-dev/afd/pull/5445) added `iproute2`. This entry records the image
+before any lane uses it. **It is not deployed:** on 2026-12-20 the host still pinned
+`sha256:f9ef8e0b83bd86d693bdeece6a3a33c663ab00ae768c93361908ad2f4f5d6c0f`, which has no `ss`, and
+its service had not been restarted since 2026-12-17.
+
+- **Build:** `docker buildx build --platform linux/amd64 --load` from
+  `88ef34fdb0b95419f549ecc66f1b06ff4238552f` (`loam-os-session:88ef34fdb`), finished within 4 m 24 s
+  beside a test compile, 5,549,612,626 bytes, digest
+  `loam-os-session@sha256:bee9aae1defdf2de33d8945e443516251353d8061d7923501362236d6ef83874`.
+- **What differs from the deployed image:** in the container file, only `iproute2` and a build-time
+  `ss -V`. The Node, pnpm and Rust versions are unchanged, so the configuration's toolchain list
+  stays as it is. Most layers were rebuilt, so unversioned Ubuntu packages may be newer too.
+- **Checks (all against that digest, in plain containers or the host's own tests; none went through
+  the deployed host):**
+  - `ss -Htnpi` as `agent`: exit 0, from `/usr/bin/ss` (iproute2 6.19.0).
+  - `real_network` passed in 28.24 s, `real_kept_exits` in 1.05 s and `real_resumed_step` in 4.96 s.
+  - `node --test scripts/checkout-recovery.test.mjs` as `agent`: 10 of 10 passed, including
+    "stops a stalled first fetch and leaves nothing of it for the repeat", the case that failed
+    without `ss`.
+  - The runbook's check in a clean clone (`--init --shm-size=2g --ulimit core=0 --cpus 6
+    --cpu-shares 128 --memory 16g --memory-swap 16g`): `pnpm verify --all --keep-going` passed **216
+    of 216 steps, 0 failed**, ending with `[verify] recorded the pass for
+    88ef34fdb0b95419f549ecc66f1b06ff4238552f; pre-push will accept it`. Clone, install, recovery test
+    and verify took 15,113 s together (4 h 12 m, 07:30Z to 11:42Z).
+- **The clean-clone check differs from a `lane` machine:** 6 processors, not 8, and a low processor
+  share, to leave room for other work on the host. Fewer processors stretch the times and may also
+  hide some memory pressure. It had Docker's default network and capabilities; a machine has
+  no network of its own, only the step wrapper's two capabilities (`SETUID` and `SETGID`), and
+  `no-new-privileges`. Disk use was not measured. `memory.peak`, which counts file cache, reached the
+  16 GiB limit; `oom_kill` was 0 at the last sample, 9 s before the end.
+- **The image it replaces, not recorded here before:** `sha256:f9ef8e0b…` was built from
+  `7f796ca83a0b24b004e1e591dd100566e2c4ec24` on 2026-12-11. `real_network` passed in 20.22 s,
+  `real_kept_exits` in 0.95 s and `real_resumed_step` in 4.73 s. A T3 Code restart killed the first
+  `pnpm verify --all`; the second passed, 205 of 205 steps in 11,558 s with 8 processors, so its time
+  is not comparable with the one above. The host's configuration was changed and its service
+  restarted at 2026-12-12 00:18Z.
+- **Open, each after Factory Manager's and the foreman's confirmation:**
+  - The pin and one restart of the host, by the steps of
+    [2026-12-11](#2026-12-11-session-image-rebuilt-and-re-pinned-on-the-lane-host-3262-4464): first
+    copy `umbel.toml` to `umbel.toml.prev-f9ef8e0b`, which does not exist yet, then change the
+    digest, run `systemctl --user restart loam-os` with no machine active or held, and read
+    `workspace-doctor` and `host-status`. To roll back, restore that copy, restart under the same
+    condition and read both again. The old image stays on the host for it.
+  - One machine created through the host on the new image, running `ss` as `agent` and
+    `scripts/checkout-recovery.test.mjs`, the test #5443 reports failing. It will be that test's
+    first run on this image in a machine with no network of its own.
+
 ### 2026-12-19: `ss` in the session image's source, not yet deployed (#5443)
+
+Superseded by
+[2026-12-20](#2026-12-20-the-image-with-ss-built-and-checked-not-yet-deployed-5443): the image is
+built and checked, and the deployed digest's build commit and re-pin are recorded there.
 
 - **Deployed:** `sha256:f9ef8e0b83bd86d693bdeece6a3a33c663ab00ae768c93361908ad2f4f5d6c0f`, as
   [#5443](https://github.com/lushly-dev/afd/issues/5443) reports it. It has no `ss`, so
@@ -1628,3 +1682,4 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-12-11 | M2 step 1 session ([#4873](https://github.com/lushly-dev/afd/issues/4873)) | Finished the Ghostwheel checkpoint measurements started by the prior #4873 session (on prior pinned image `sha256:6dc0c3ee…`): analysed `m2m-b3` one-merge-ahead (`eca549e3a`, 198/205 passed, 9,781 s under load 61.33, 18.72 GB / 17.43 GiB unshared), verified `ck.digest` unchanged after `b3`, ran live checkpoint-removal tests for overlay (unsafe: `ENOENT` and failed restart) and reflink (safe: 6.93 s, `m2m-b3` intact and restartable), confirmed XFS reflink copy for M2 steps 2–4, recorded all findings (including #4900, multi-tool `install.sh` vs `checkpointSteps`, `UV_CACHE_DIR` in `/loam/downloads`, `docker system df` overcounting, re-pin overlap caveat on the 16.1% saving, and `FIEMAP_EXTENT_SHARED` limits) in `STATUS.md` and `m2.plan.md`; Ghostwheel `m2m-*` and `/dev-work/m2-measure` cleanup pending until after the PR |
 | 2026-12-12 | M2 step 2 session ([#4874](https://github.com/lushly-dev/afd/issues/4874)) | Implemented M2 step 2: full `checkpoint_steps` and `[checkpoints]` (`keep`, optional `path`) config/schema/doctor checks, raised `host.json` `maxTimeoutSeconds` and warm fixtures' `build` timeout to `18,000 s` with `build` under `registries` (matching `examples/umbel.toml` and owner's 2026-12-10 decision), added `CheckpointRecord` storage in `FileRecords`/`MemoryRecords`, added `Runtime` XFS reflink checkpoint operations on `CliRuntime` (Docker only; Podman refuses as unsupported) and `FakeRuntime`, implemented droppable `checkpoint-list` with `current`/`stale` classification, accounted for checkpoint volumes in `host-status`/`host-prune`, and wired `warm`/`warm-red` fixtures into the scenario harness (scenario 13's `checkpoint-list` step passes alone) |
 | 2026-12-14 | M2 step 3 session ([#4875](https://github.com/lushly-dev/afd/issues/4875)) | Implemented M2 step 3 (`checkpoint-create`): pinned the full refusal table (`NOT_FOUND`, `RUN_ACTIVE`, `NOT_ON_BASE`, `RUN_NOT_PASSED`, `RUN_NOT_CONFIGURED`, `MACHINE_NOT_READY` including broken/destroyed/missing-container/non-cold `from`/shared mount, `MACHINE_HELD`, `CHECKPOINT_IN_PROGRESS`, `CHECKPOINTS_UNSUPPORTED` naming `podman`, `REPOSITORY_NOT_ALLOWED`, `RUNTIME_UNAVAILABLE`, `RECORDS_UNREADABLE`/`RECORDS_UNWRITABLE`, `JOURNAL_UNAVAILABLE`), recorded host-read `base_branch_head` on `RunRecord` at `run-start`, added `Runtime::halt` / `halt_owned` to stop without restarting before copy, implemented machine reservation (`MachineRecord.checkpointing`) across copy with rollback on copy failure and discard on `machine-destroy --force`, wired `JournalPolicy::Required` (`keep = []`) and `host-recover` restart cleanup for interrupted `Creating` records/reservations/unsettled intents, kept real shared-mount machines refused, and advanced M2 scenarios 12 and 13 to their first two steps using fake machines |
+| 2026-12-20 | Session image with `ss` ([#5443](https://github.com/lushly-dev/afd/issues/5443)) | Built and checked the image from `88ef34fdb` on Ghostwheel and recorded it [above](#2026-12-20-the-image-with-ss-built-and-checked-not-yet-deployed-5443). Not deployed |
