@@ -129,7 +129,7 @@ pnpm check    # Lint, build, typecheck and tests with coverage for the packages 
 pnpm verify   # pnpm check, then every area suite your change would trigger in CI
 ```
 
-`pnpm check` is the same gate CI runs for TypeScript. It doesn't run a browser, and it doesn't cover Python, Rust or C++; those areas have suites of their own, which `pnpm verify` runs for you when your change reaches them. Pass `pnpm verify` before you push, so CI confirms a green result instead of finding failures one push at a time.
+Pass `pnpm verify` before pushing. It adds browser, Python, Rust and C++ suites to `pnpm check` as needed. Trillium-dispatched sessions on shared machines follow [prepare-pr](.claude/skills/prepare-pr/SKILL.md#full-mode) step 5 instead.
 
 ### Alfred Quality Bot
 
