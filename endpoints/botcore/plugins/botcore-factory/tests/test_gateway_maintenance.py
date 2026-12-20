@@ -113,6 +113,39 @@ def test_a_hold_that_cannot_be_read_still_holds(tmp_path, text):
         place_hold(tmp_path, "run-1", REV)
 
 
+@pytest.mark.parametrize(
+    ("kind", "step"), [("ack", "fsync"), ("ack", "replace"), ("hold", "fsync"), ("hold", "link")]
+)
+def test_a_write_that_fails_leaves_no_partial_and_changes_nothing(
+    tmp_path, monkeypatch, kind, step
+):
+    held = Maintenance(tmp_path)
+    before = held.acknowledge()
+    during: list[list[str]] = []
+
+    def names() -> list[str]:
+        return sorted(p.name for p in (tmp_path / "maintenance").iterdir())
+
+    def write() -> None:
+        held.acknowledge() if kind == "ack" else place_hold(tmp_path, "run-1", REV)
+
+    def fail(*_args) -> None:
+        during.append(names())
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(maintenance.os, step, fail)
+        with pytest.raises(OSError, match="disk full"):
+            write()
+    [[partial, *rest]] = during
+    assert partial.startswith(f".{kind}.json.") and rest == ["ack.json"]
+    assert names() == ["ack.json"]
+    assert read_ack(tmp_path) == before and read_hold(tmp_path) is None
+    # The next one goes through, and leaves no partial either.
+    write()
+    assert names() == (["ack.json"] if kind == "ack" else ["ack.json", "hold.json"])
+
+
 # ── Writes under a hold ─────────────────────────────────────────────────
 
 

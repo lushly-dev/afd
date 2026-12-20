@@ -811,7 +811,11 @@ def test_import_moves_the_other_hosts_data_into_place(sibling):
         "tokens.json",
         "tokens.json.lock",
     ]
-    # The hold is lifted; what is left is the started process's own acknowledgment.
+    # The hold is lifted; what is left is the started process's own acknowledgment. It writes one
+    # every 0.1 s, so a partial file is there during a write and none once the writer is done.
+    pid = w.world()["service"]["pid"]
+    partial, *rest = w.stop_during_ack()
+    assert partial.startswith(f".ack.json.{pid}.") and rest == ["ack.json"]
     assert sorted(p.name for p in (w.root.data / "maintenance").iterdir()) == ["ack.json"]
     mirror = w.root.data / "mirrors" / "example-org__example-repo.git"
     git = ["git", "--git-dir", str(mirror)]
