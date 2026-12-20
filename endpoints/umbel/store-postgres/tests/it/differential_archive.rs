@@ -53,7 +53,7 @@ const KNOWN: &[Known] = &[];
 /// on both backends, each with words both backends' refusal holds, so an earlier check refusing it
 /// does not pass for the row's. Row 24 (D253): items out of canonical order are refused, whatever
 /// else the archive holds.
-const SETTLED_REFUSED: [(&str, &[&str], &str); 10] = [
+const SETTLED_REFUSED: [(&str, &[&str], &str); 14] = [
     ("row 18", &["graph-label-too-long"], "a node label"),
     (
         "row 19",
@@ -97,6 +97,28 @@ const SETTLED_REFUSED: [(&str, &[&str], &str); 10] = [
     ),
     // Row 26(a), D251: a live record whose key descriptor is gone.
     ("row 26", &["memory-key-dropped"], "has no descriptor"),
+    // #5441, D245: a live record's enum metadata outside its known values, refused by the one
+    // rule in `umbel-store` before either importer stores it.
+    (
+        "#5441",
+        &["memory-unknown-inv-reason"],
+        "memory metadata `invReason` `no-such-reason` is invalid",
+    ),
+    (
+        "#5441",
+        &["memory-unknown-class"],
+        "memory metadata `class` `no-such-class` is invalid",
+    ),
+    (
+        "#5441",
+        &["memory-unknown-sensitivity"],
+        "memory metadata `sensitivity` `no-such-sensitivity` is invalid",
+    ),
+    (
+        "#5441",
+        &["memory-unknown-authority"],
+        "memory metadata `authority` `no-such-authority` is invalid",
+    ),
 ];
 
 /// The corpus both backends hold: documents, plugin records, their graph and memory records.
@@ -254,6 +276,10 @@ pub(crate) const FAULTS: &[&str] = &[
     "memory-sealed-damaged",
     "memory-change-dropped",
     "memory-unknown-flag",
+    "memory-unknown-inv-reason",
+    "memory-unknown-class",
+    "memory-unknown-sensitivity",
+    "memory-unknown-authority",
     "memory-later-version-created-past-head",
     "memory-created-rev-negative",
     "memory-capture-erased-on-live",
@@ -430,6 +456,27 @@ pub(crate) fn apply_fault(
             },
             _ => false,
         },
+        // #5441: an invalidated version's reason, then each live record's other enum fields.
+        "memory-unknown-inv-reason" => match nth(&mut items, pick, |i| {
+            matches!(i, ArchiveItem::Memory { state: MemoryArchiveState::Live, metadata, .. }
+                if metadata.get("invReason").is_some_and(Value::is_string))
+        }) {
+            Some(ArchiveItem::Memory { metadata, .. }) => {
+                metadata["invReason"] = json!("no-such-reason");
+                true
+            }
+            _ => false,
+        },
+        "memory-unknown-class" | "memory-unknown-sensitivity" | "memory-unknown-authority" => {
+            let field = fault.trim_start_matches("memory-unknown-");
+            match nth(&mut items, pick, is_live_memory) {
+                Some(ArchiveItem::Memory { metadata, .. }) => {
+                    metadata[field] = json!(format!("no-such-{field}"));
+                    true
+                }
+                _ => false,
+            }
+        }
         "memory-later-version-created-past-head" => match nth(&mut items, pick, |i| {
             matches!(
                 i,

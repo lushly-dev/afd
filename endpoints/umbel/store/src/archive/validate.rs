@@ -1,5 +1,6 @@
 //! Strict v1 validation for [`ArchiveManifest`] and [`ArchiveItem`] matching
-//! `schemas/space-archive.v1.json` and `schemas/archive-item.v1.json`.
+//! `schemas/space-archive.v1.json` and `schemas/archive-item.v1.json`, plus the store rules the
+//! schemas leave open: a live memory item's enum metadata (D245, #5441).
 
 use std::collections::BTreeSet;
 
@@ -10,11 +11,13 @@ use crate::access::validate_token;
 use crate::backend::BackendKind;
 use crate::canonical::ContentHash;
 use crate::document::is_slug;
+use crate::envelope::{Authority, Sensitivity};
 use crate::error::{Result, StoreError};
+use crate::memory::{InvalidationReason, MemoryClass};
 
 use super::{
     ARCHIVE_FILES, ARCHIVE_VERSION, ArchiveItem, ArchiveManifest, ArchiveMemoryKey,
-    ArchiveMemoryKeys, base64url_decode,
+    ArchiveMemoryKeys, MemoryArchiveState, base64url_decode,
 };
 
 const SENSITIVITIES: &[&str] = &["public", "internal", "confidential", "restricted"];
@@ -117,6 +120,31 @@ fn check_document_id(id: &str) -> Result<()> {
             "document id `{id}` must be <collection>/<path> with a valid collection slug"
         )))
     }
+}
+
+/// A live memory record's enum metadata, each against the values its reader parses (#5441,
+/// D245): both importers store these strings as given and both readers answer `Corrupt` for an
+/// unknown one, so the archive is refused here, before either backend stores anything. Only a
+/// string is checked: an absent or non-string field is left to each importer's own `missing`
+/// refusal (for `class`, `sensitivity` and `authority`) or optional read (for `invReason`).
+fn check_memory_enums(metadata: &Value) -> Result<()> {
+    let known = |field: &str, text: &str| match field {
+        "class" => MemoryClass::parse(text).is_some(),
+        "sensitivity" => Sensitivity::parse(text).is_some(),
+        "authority" => Authority::parse(text).is_some(),
+        "invReason" => InvalidationReason::parse(text).is_some(),
+        other => unreachable!("no enum rule for memory metadata `{other}`"),
+    };
+    for field in ["class", "sensitivity", "authority", "invReason"] {
+        if let Some(text) = metadata.get(field).and_then(Value::as_str)
+            && !known(field, text)
+        {
+            return Err(StoreError::invalid(format!(
+                "memory metadata `{field}` `{text}` is invalid"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_object(what: &str, value: &Value) -> Result<()> {
@@ -242,7 +270,9 @@ fn check_access_list(label: &str, access: &[String]) -> Result<()> {
 }
 
 impl ArchiveItem {
-    /// Validate every v1 schema constraint (`schemas/archive-item.v1.json`).
+    /// Validate every v1 schema constraint (`schemas/archive-item.v1.json`), and a live memory
+    /// item's `class`, `sensitivity`, `authority` and `invReason` against the values the readers
+    /// parse, which the schema leaves open (D245, #5441).
     ///
     /// # Errors
     /// [`StoreError::Invalid`] naming the violated rule.
@@ -386,6 +416,7 @@ impl ArchiveItem {
             Self::Memory {
                 id,
                 version,
+                state,
                 metadata,
                 sealed,
                 aad,
@@ -402,6 +433,10 @@ impl ArchiveItem {
                     ));
                 }
                 check_object("memory metadata", metadata)?;
+                // A tombstone's or destroyed marker's metadata is not read back as a record.
+                if *state == MemoryArchiveState::Live {
+                    check_memory_enums(metadata)?;
+                }
                 for blob in sealed.values() {
                     base64url_decode(blob)?;
                 }
@@ -546,5 +581,121 @@ impl ArchiveItem {
         let value: Value = serde_json::from_str(text)
             .map_err(|e| StoreError::invalid(format!("archive item json: {e}")))?;
         Self::from_value(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::archive::ArchiveItem;
+    use crate::envelope::{Authority, Sensitivity};
+    use crate::error::StoreError;
+    use crate::memory::{InvalidationReason, MemoryClass};
+
+    /// A memory item in `state` whose metadata holds `fields`.
+    fn memory(state: &str, fields: &[(&str, Value)]) -> Value {
+        let metadata: serde_json::Map<String, Value> = fields
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        json!({
+            "kind": "memory",
+            "id": "mem-000000000000000000000001",
+            "version": 1,
+            "state": state,
+            "metadata": metadata,
+            "sealed": {},
+            "aad": 1
+        })
+    }
+
+    fn live_ok() -> Vec<(&'static str, Value)> {
+        vec![
+            ("class", json!("semantic")),
+            ("sensitivity", json!("internal")),
+            ("authority", json!("person")),
+            ("invReason", json!("outdated")),
+        ]
+    }
+
+    fn with(field: &str, value: Value) -> Vec<(&'static str, Value)> {
+        live_ok()
+            .into_iter()
+            .map(|(k, v)| (k, if k == field { value.clone() } else { v }))
+            .collect()
+    }
+
+    #[test]
+    fn a_live_memory_item_takes_every_known_enum_value() {
+        let fields: [(&str, Vec<&str>); 4] = [
+            ("class", MemoryClass::ALL.map(MemoryClass::as_str).to_vec()),
+            (
+                "sensitivity",
+                Sensitivity::ALL.map(Sensitivity::as_str).to_vec(),
+            ),
+            ("authority", Authority::ALL.map(Authority::as_str).to_vec()),
+            (
+                "invReason",
+                InvalidationReason::ALL
+                    .map(InvalidationReason::as_str)
+                    .to_vec(),
+            ),
+        ];
+        for (field, values) in fields {
+            for value in values {
+                ArchiveItem::from_value(memory("live", &with(field, json!(value))))
+                    .unwrap_or_else(|e| panic!("{field} `{value}`: {e:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_live_memory_item_with_an_unknown_enum_value_is_invalid() {
+        for field in ["class", "sensitivity", "authority", "invReason"] {
+            assert_eq!(
+                ArchiveItem::from_value(memory("live", &with(field, json!("bogus")))),
+                Err(StoreError::invalid(format!(
+                    "memory metadata `{field}` `bogus` is invalid"
+                ))),
+                "{field}"
+            );
+            // Spelling is exact, as each reader parses it.
+            let known = live_ok().into_iter().find(|(k, _)| *k == field).unwrap().1;
+            let upper = json!(known.as_str().unwrap().to_uppercase());
+            assert!(
+                matches!(
+                    ArchiveItem::from_value(memory("live", &with(field, upper))),
+                    Err(StoreError::Invalid(_))
+                ),
+                "{field} in another case"
+            );
+        }
+    }
+
+    #[test]
+    fn an_absent_or_non_string_enum_field_is_left_to_the_importer() {
+        // No invalidation: `invReason` absent or null, as an export writes it.
+        let mut fields = live_ok();
+        fields.retain(|(k, _)| *k != "invReason");
+        ArchiveItem::from_value(memory("live", &fields)).expect("invReason absent");
+        ArchiveItem::from_value(memory("live", &with("invReason", Value::Null)))
+            .expect("invReason null");
+        // A required field absent or not a string is each importer's `missing` refusal, as before.
+        ArchiveItem::from_value(memory("live", &[])).expect("empty metadata");
+        for field in ["class", "sensitivity", "authority", "invReason"] {
+            ArchiveItem::from_value(memory("live", &with(field, json!(7))))
+                .unwrap_or_else(|e| panic!("{field} as a number: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn a_tombstone_or_destroyed_marker_keeps_its_metadata_unchecked() {
+        for state in ["tombstone", "destroyed"] {
+            for field in ["class", "sensitivity", "authority", "invReason"] {
+                ArchiveItem::from_value(memory(state, &with(field, json!("bogus"))))
+                    .unwrap_or_else(|e| panic!("{state}, {field}: {e:?}"));
+            }
+        }
     }
 }

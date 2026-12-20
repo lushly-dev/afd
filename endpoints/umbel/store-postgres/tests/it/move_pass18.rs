@@ -826,7 +826,7 @@ fn reseal_archived_memory_v1_to_v2_charges_exact_ciphertext_len_and_round_trips(
             "validUntil": serde_json::Value::Null,
             "recordedAt": 1_700_000_000_000_i64,
             "recordedUntil": serde_json::Value::Null,
-            "authority": "direct",
+            "authority": "person",
             "invAt": serde_json::Value::Null,
             "invBy": serde_json::Value::Null,
             "invReason": serde_json::Value::Null,

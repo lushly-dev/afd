@@ -37,6 +37,7 @@
 mod archive_copy_parity;
 mod archive_keys;
 mod archive_memory_confirmation;
+mod archive_memory_enums;
 mod archive_seal_parity;
 mod archive_standing;
 mod archive_streaming;
