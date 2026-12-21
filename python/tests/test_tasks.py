@@ -60,6 +60,7 @@ from afd.server import (  # noqa: E402
 )
 from afd.server.principal import principal_binding  # noqa: E402
 from afd.server.tasks_runtime import due_task_stop, token_expired_error  # noqa: E402
+from tests.mcp_compat import modern_handler_error_status  # noqa: E402
 
 MCP = ExposeOptions(mcp=True)
 MODERN = "2026-07-28"
@@ -1552,7 +1553,7 @@ async def test_http_mcp_name_mismatch_and_discover_cache_hint_and_hook_guards():
             "tasks/get",
             {"taskId": task_id},
             headers={"x-verified-user": "refused"},
-            expected_status=400,
+            expected_status=modern_handler_error_status(),
         )
         assert refused["error"]["code"] == -32600
         assert refused["error"]["data"]["code"] == "FORBIDDEN"

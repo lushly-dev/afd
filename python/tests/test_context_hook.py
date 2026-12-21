@@ -51,6 +51,7 @@ from afd.server import (  # noqa: E402
     create_approval_middleware,
     create_server,
 )
+from tests.mcp_compat import modern_handler_error_status  # noqa: E402
 
 MCP = ExposeOptions(mcp=True)
 MODERN = "2026-07-28"
@@ -732,9 +733,10 @@ async def test_confirmation_state_binds_hook_actor_on_one_shared_server():
             headers=alice,
             request_state=_tampered(state),
             input_responses=accept,
-            expected_status=400,
+            expected_status=modern_handler_error_status(),
         )
         assert tampered["error"]["code"] == -32602
+        assert tampered["error"]["data"] == {"reason": "invalid_request_state"}
 
         # Different id, different on_behalf_of, different kind -> identical refusal.
         for other in (
@@ -748,7 +750,7 @@ async def test_confirmation_state_binds_hook_actor_on_one_shared_server():
                 headers=other,
                 request_state=state,
                 input_responses=accept,
-                expected_status=400,
+                expected_status=modern_handler_error_status(),
             )
             assert refused["error"] == tampered["error"], other
         assert runs == []
