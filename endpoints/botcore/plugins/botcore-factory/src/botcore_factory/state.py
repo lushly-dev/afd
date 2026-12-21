@@ -46,6 +46,7 @@ from botcore_factory.lock import (
     LockSnapshot,
     atomic_write_text,
     fsync_dir,
+    read_atomic_text,
     read_lock_snapshot,
     replace_file,
     replace_stale_lock,
@@ -359,7 +360,7 @@ class StateStore:
     def read(self) -> dict[str, Any]:
         """The current state; an absent file is the empty state."""
         try:
-            raw = self.state_path.read_text(encoding="utf-8")
+            raw = read_atomic_text(self.state_path)
         except FileNotFoundError:
             return empty_state()
         except OSError as exc:

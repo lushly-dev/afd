@@ -96,6 +96,24 @@ def atomic_write_text(target: Path, content: str) -> None:
         raise
 
 
+def read_atomic_text(target: Path, *, attempts: int = _WINDOWS_UNLINK_ATTEMPTS) -> str:
+    """Read UTF-8 text from a file replaced by ``atomic_write_text``.
+
+    Windows briefly refuses ``open`` with ``PermissionError`` while another thread or process
+    is replacing ``target`` via ``os.replace``. Retry briefly on Windows; persistent access
+    denial or any non-Windows ``PermissionError`` still raises.
+    """
+    total = max(1, attempts)
+    for attempt in range(total):
+        try:
+            return target.read_text(encoding="utf-8")
+        except PermissionError:
+            if not _WINDOWS or attempt == total - 1:
+                raise
+            time.sleep(0.05)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def read_lock_snapshot(path: Path) -> LockSnapshot | None:
     """Read a lock file's ``(dev, ino, mtime, bytes)`` from a single open descriptor.
 
