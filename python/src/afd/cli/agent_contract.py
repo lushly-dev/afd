@@ -11,6 +11,7 @@ same contract as the TypeScript CLI's (``packages/cli/src/output.ts``).
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from collections.abc import Mapping, Sequence
@@ -175,6 +176,70 @@ def usage_failure(
     return CliFailure("usage", "INVALID_COMMAND_ARGS", message, suggestion)
 
 
+def _node_text(node: BaseException) -> str:
+    """Return a non-group exception's text, preferring a non-blank ``.message``."""
+    message = getattr(node, "message", None)
+    if isinstance(message, str):
+        stripped = message.strip()
+        if stripped:
+            return stripped
+    return str(node).strip()
+
+
+def _exception_detail(exc: BaseException) -> str:
+    """Return a concise description of ``exc``, unwrapping any ``ExceptionGroup`` wrappers."""
+    leaves: list[BaseException] = []
+    seen: set[int] = set()
+
+    def _collect(node: BaseException) -> None:
+        node_id = id(node)
+        if node_id in seen:
+            return
+        seen.add(node_id)
+
+        if isinstance(node, BaseExceptionGroup):
+            for sub in node.exceptions:
+                _collect(sub)
+            return
+
+        text = _node_text(node)
+        for attr in ("cause", "__cause__"):
+            inner = getattr(node, attr, None)
+            if not isinstance(inner, BaseException) or id(inner) in seen:
+                continue
+            if not text:
+                if isinstance(inner, asyncio.CancelledError):
+                    continue
+                _collect(inner)
+                return
+            if isinstance(inner, BaseExceptionGroup):
+                inner_text = str(inner).strip()
+                inner_msg = getattr(inner, "message", "")
+                inner_msg_text = inner_msg.strip() if isinstance(inner_msg, str) else ""
+                if text == inner_text or (
+                    inner_msg_text and (text == inner_msg_text or inner_text in text)
+                ):
+                    _collect(inner)
+                    return
+            elif text == _node_text(inner):
+                _collect(inner)
+                return
+
+        leaves.append(node)
+
+    _collect(exc)
+
+    preferred = [leaf for leaf in leaves if not isinstance(leaf, asyncio.CancelledError)]
+    candidates = preferred or leaves
+    for leaf in candidates:
+        text = _node_text(leaf)
+        if text:
+            return text
+    if candidates:
+        return type(candidates[0]).__name__
+    return str(exc).strip() or type(exc).__name__
+
+
 def failure_from_exception(
     kind: ExitKind,
     prefix: str,
@@ -188,8 +253,7 @@ def failure_from_exception(
 
     from afd.cli.credentials import redact_urls_in_text
 
-    message = getattr(exc, "message", None)
-    detail = message if isinstance(message, str) and message else str(exc) or type(exc).__name__
+    detail = _exception_detail(exc)
     code = getattr(exc, "code", None)
     suggestion = getattr(exc, "suggestion", None)
     return CliFailure(

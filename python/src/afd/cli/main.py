@@ -25,6 +25,7 @@ from afd.cli.agent_contract import (
     AgentGroup,
     CliFailure,
     ExitKind,
+    _exception_detail,
     default_format,
     exit_code,
     failure_from_exception,
@@ -1074,7 +1075,12 @@ def stream(
                                 "code": e.code
                                 if isinstance(e, OAuthFlowError)
                                 else "STREAM_FAILED",
-                                "message": redact_urls_in_text(str(e)),
+                                "message": redact_urls_in_text(
+                                    e.message
+                                    if isinstance(e, (OAuthFlowError, TokenStoreError))
+                                    and e.message
+                                    else _exception_detail(e)
+                                ),
                                 "suggestion": (
                                     redact_urls_in_text(e.suggestion)
                                     if isinstance(e, (OAuthFlowError, TokenStoreError))
@@ -1171,12 +1177,13 @@ def stream(
     except Exception as e:
         from afd.cli.credentials import redact_urls_in_text
 
+        detail = _exception_detail(e)
         if json_output:
             dump(
                 stream_error_chunk(
                     {
                         "code": "STREAM_FAILED",
-                        "message": redact_urls_in_text(str(e)),
+                        "message": redact_urls_in_text(detail),
                         "suggestion": "Check the connection and retry the stream",
                     },
                     0,
@@ -1184,7 +1191,7 @@ def stream(
                 )
             )
         else:
-            _fail(f"Stream failed: {e}")
+            _fail(f"Stream failed: {detail}")
         sys.exit(1)
     if interrupted or (cancel is not None and cancel.is_set()):
         printer.clear_progress()

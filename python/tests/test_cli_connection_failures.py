@@ -4,16 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit, urlunsplit
 
 import click
 import pytest
+from click.testing import CliRunner
 
+import afd.cli.main  # noqa: F401
+from afd.cli.agent_contract import FORMAT_ENV, failure_from_exception
+from afd.cli.batch_stream import unknown_outcome_batch
 from afd.cli.failures import _call_failure, _connection_failure, _fail_with_hint
+from afd.cli.main import cli
 from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.token_store import TokenStoreError
 from afd.transports.base import HttpStatusError, TransportError
 from tests.test_cli_agent_contract import afd, closed_port_url
+
+_cli_main = sys.modules["afd.cli.main"]
 
 SECRETS = ("hunter2", "s3cret")
 
@@ -291,4 +300,217 @@ async def test_closed_port_connect_status_and_validate_report_redacted_cause(tmp
     assert error["retryable"] is True
     assert shown in error["suggestion"]
     _assert_cause_detail(error["message"], shown)
+    _assert_no_secrets(out, err)
+
+
+def test_failure_from_exception_unwraps_exception_groups_and_preserves_oauth_and_timeout() -> None:
+    raw_url = "http://127.0.0.1:9999/mcp"
+    url = _with_credentials(raw_url)
+    shown = _redacted(raw_url)
+
+    # Direct BaseExceptionGroup exposes .message ("unhandled errors in a TaskGroup"); unwrap it.
+    single_group = BaseExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [ConnectionRefusedError(f"Connection refused for {url}")],
+    )
+    direct = failure_from_exception(
+        "failure", "Validation failed", single_group, "COMMAND_FAILED", "Try again"
+    )
+    assert direct.kind == "failure"
+    assert direct.error["code"] == "COMMAND_FAILED"
+    assert direct.error["suggestion"] == "Try again"
+    assert "TaskGroup" not in direct.error["message"]
+    assert direct.error["message"] == f"Validation failed: Connection refused for {shown}"
+    _assert_no_secrets(direct.error["message"], direct.error["suggestion"])
+
+    # Nested ExceptionGroup wrapped inside TransportError.
+    nested_group = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [ExceptionGroup("inner", [ConnectionRefusedError(f"Connect failed for {url}")])],
+    )
+    wrapped = TransportError(str(nested_group), cause=nested_group)
+    wrapped_failure = failure_from_exception(
+        "failure", "Command failed", wrapped, "COMMAND_FAILED", "Try again"
+    )
+    assert "TaskGroup" not in wrapped_failure.error["message"]
+    assert wrapped_failure.error["message"] == f"Command failed: Connect failed for {shown}"
+    _assert_no_secrets(wrapped_failure.error["message"], wrapped_failure.error["suggestion"])
+
+    # TimeoutError() chained from CancelledError() preserves TimeoutError.
+    wait_for_timeout = TimeoutError()
+    wait_for_timeout.__cause__ = asyncio.CancelledError()
+    timeout_group = ExceptionGroup("unhandled errors in a TaskGroup", [wait_for_timeout])
+    for exc in (wait_for_timeout, timeout_group):
+        failure = failure_from_exception(
+            "failure", "Command failed", exc, "COMMAND_FAILED", "Retry"
+        )
+        assert failure.error["message"] == "Command failed: TimeoutError"
+
+    # OAuthFlowError and TokenStoreError preserve their code, redacted message, and suggestion.
+    oauth_err = OAuthFlowError(
+        "OAUTH_TOKEN_EXPIRED",
+        f"Token expired for {url}",
+        f"Run afd auth login {url}",
+    )
+    oauth_failure = failure_from_exception("failure", "Auth failed", oauth_err, "OAUTH_FAILED", "x")
+    assert oauth_failure.error["code"] == "OAUTH_TOKEN_EXPIRED"
+    assert oauth_failure.error["message"] == f"Auth failed: Token expired for {shown}"
+    assert oauth_failure.error["suggestion"] == f"Run afd auth login {shown}"
+    _assert_no_secrets(oauth_failure.error["message"], oauth_failure.error["suggestion"])
+
+    store_err = TokenStoreError(
+        f"Token store unreadable for {url}",
+        f"Check permissions for {url}",
+    )
+    store_failure = failure_from_exception(
+        "failure", "Auth failed", store_err, "TOKEN_STORE_ERROR", "fallback"
+    )
+    assert store_failure.error["code"] == "TOKEN_STORE_ERROR"
+    assert store_failure.error["message"] == f"Auth failed: Token store unreadable for {shown}"
+    assert store_failure.error["suggestion"] == f"Check permissions for {shown}"
+    _assert_no_secrets(store_failure.error["message"], store_failure.error["suggestion"])
+
+    # Custom non-group exception with .message distinct from str(exc) still prefers .message.
+    class StructuredError(Exception):
+        def __init__(self) -> None:
+            super().__init__("raw fallback")
+            self.message = f"structured detail for {url}"
+
+    structured = failure_from_exception(
+        "failure", "Command failed", StructuredError(), "COMMAND_FAILED", "Retry"
+    )
+    assert structured.error["message"] == f"Command failed: structured detail for {shown}"
+    _assert_no_secrets(structured.error["message"], structured.error["suggestion"])
+
+
+def test_unknown_outcome_batch_unwraps_exception_groups_and_preserves_timeout_and_shape() -> None:
+    raw_url = "http://127.0.0.1:9999/mcp"
+    url = _with_credentials(raw_url)
+    shown = _redacted(raw_url)
+    commands = [{"id": "cmd-0", "command": "todo-list", "input": {}}]
+
+    eg = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [ExceptionGroup("inner", [ConnectionRefusedError(f"Connection refused for {url}")])],
+    )
+    for cause in (eg, TransportError(str(eg), cause=eg)):
+        result = unknown_outcome_batch(commands, "2026-01-01T00:00:00Z", cause)
+        assert result["success"] is False
+        assert result["summary"]["total"] == 1
+        assert result["summary"]["failureCount"] == 0
+        error = result["error"]
+        assert error["code"] == "OUTCOME_UNKNOWN"
+        assert error["retryable"] is False
+        assert error["details"] == {"cause": "CONNECTION_ERROR"}
+        assert "TaskGroup" not in error["message"]
+        assert "TaskGroup" not in result["reasoning"]
+        assert f"Connection refused for {shown}" in error["message"]
+        assert error["message"] == result["reasoning"]
+        _assert_no_secrets(error["message"], error["suggestion"], result["reasoning"])
+
+    # TimeoutError() chained from CancelledError() preserves TimeoutError.
+    wait_for_timeout = TimeoutError()
+    wait_for_timeout.__cause__ = asyncio.CancelledError()
+    timeout_group = ExceptionGroup("unhandled errors in a TaskGroup", [wait_for_timeout])
+    for cause in (wait_for_timeout, timeout_group):
+        result = unknown_outcome_batch(commands, "2026-01-01T00:00:00Z", cause)
+        assert "TaskGroup" not in result["error"]["message"]
+        assert "CancelledError" not in result["error"]["message"]
+        assert "(TimeoutError)" in result["error"]["message"]
+
+
+def test_legacy_stream_auth_json_unwraps_exception_groups_and_preserves_oauth_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_url = "http://127.0.0.1:9999/mcp"
+    url = _with_credentials(raw_url)
+    shown = _redacted(raw_url)
+    monkeypatch.delenv(FORMAT_ENV, raising=False)
+
+    eg = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [ConnectionRefusedError(f"Connection refused for {url}")],
+    )
+    monkeypatch.setattr(
+        _cli_main,
+        "resolve_connection_auth",
+        AsyncMock(side_effect=TransportError(str(eg), cause=eg)),
+    )
+    outcome = CliRunner().invoke(cli, ["stream", "foo", "-s", url, "-f", "json"])
+    assert outcome.exit_code == 1
+    lines = outcome.output.splitlines()
+    assert len(lines) == 1, outcome.output
+    chunk = json.loads(lines[0])
+    assert chunk["type"] == "error"
+    assert chunk["chunksBeforeError"] == 0
+    assert chunk["recoverable"] is True
+    assert chunk["error"]["code"] == "STREAM_FAILED"
+    assert "TaskGroup" not in chunk["error"]["message"]
+    assert chunk["error"]["message"] == f"Connection refused for {shown}"
+    _assert_no_secrets(outcome.output)
+
+    oauth_err = OAuthFlowError(
+        "OAUTH_TOKEN_EXPIRED",
+        f"Token expired for {url}",
+        f"Run afd auth login {url}",
+    )
+    monkeypatch.setattr(
+        _cli_main,
+        "resolve_connection_auth",
+        AsyncMock(side_effect=oauth_err),
+    )
+    oauth_outcome = CliRunner().invoke(cli, ["stream", "foo", "-s", url, "-f", "json"])
+    assert oauth_outcome.exit_code == 1
+    oauth_chunk = json.loads(oauth_outcome.output.strip())
+    assert oauth_chunk["error"]["code"] == "OAUTH_TOKEN_EXPIRED"
+    assert oauth_chunk["error"]["message"] == f"Token expired for {shown}"
+    assert oauth_chunk["error"]["suggestion"] == f"Run afd auth login {shown}"
+    _assert_no_secrets(oauth_outcome.output)
+
+    store_err = TokenStoreError(
+        f"Token store unreadable for {url}",
+        f"Check permissions for {url}",
+    )
+    monkeypatch.setattr(
+        _cli_main,
+        "resolve_connection_auth",
+        AsyncMock(side_effect=store_err),
+    )
+    store_outcome = CliRunner().invoke(cli, ["stream", "foo", "-s", url, "-f", "json"])
+    assert store_outcome.exit_code == 1
+    store_chunk = json.loads(store_outcome.output.strip())
+    assert store_chunk["error"]["code"] == "STREAM_FAILED"
+    assert store_chunk["error"]["message"] == f"Token store unreadable for {shown}"
+    assert store_chunk["error"]["suggestion"] == f"Check permissions for {shown}"
+    _assert_no_secrets(store_outcome.output)
+
+
+async def test_closed_port_legacy_stream_reports_redacted_cause_without_taskgroup(tmp_path) -> None:
+    raw_url = closed_port_url()
+    target = _with_credentials(raw_url)
+
+    # Legacy text mode (no AFD_FORMAT): stderr reports the underlying cause, no TaskGroup wrapper.
+    code, out, err = await afd("stream", "foo", "-s", target, home=tmp_path, fmt=None)
+    assert code == 1, out + err
+    assert out == ""
+    assert "TaskGroup" not in err, err
+    plain_err = click.unstyle(err).strip()
+    assert plain_err.startswith("✗ Error: Stream failed: "), err
+    assert plain_err.removeprefix("✗ Error: Stream failed: ").strip(), err
+    _assert_no_secrets(out, err)
+
+    # Legacy JSON mode (-f json without AFD_FORMAT): STREAM_FAILED chunk with unwrapped cause.
+    code, out, err = await afd("stream", "foo", "-s", target, "-f", "json", home=tmp_path, fmt=None)
+    assert code == 1, out + err
+    lines = out.splitlines()
+    assert len(lines) == 1, out
+    chunk = json.loads(lines[0])
+    assert chunk["type"] == "error"
+    assert chunk["chunksBeforeError"] == 0
+    assert chunk["recoverable"] is True
+    error = chunk["error"]
+    assert error["code"] == "STREAM_FAILED"
+    assert error["message"].strip(), chunk
+    assert "TaskGroup" not in error["message"], chunk
+    assert error["suggestion"] == "Check the connection and retry the stream"
     _assert_no_secrets(out, err)

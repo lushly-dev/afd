@@ -175,9 +175,10 @@ def unknown_outcome_batch(
 ) -> dict[str, Any]:
     """A batch whose answer never arrived: some or all of its commands may have run,
     so no command gets a status and every count but ``total`` is zero."""
+    from afd.cli.agent_contract import _exception_detail
     from afd.cli.credentials import redact_urls_in_text
 
-    message = redact_urls_in_text(str(cause) or type(cause).__name__)
+    message = redact_urls_in_text(_exception_detail(cause))
     error_message = (
         f"No batch result was received ({message}). "
         "The server may have run some or all of its commands."
