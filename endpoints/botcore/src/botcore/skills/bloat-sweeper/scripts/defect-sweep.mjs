@@ -234,7 +234,7 @@ export function measureTargets(root, settings, area, paths) {
 		date: new Date().toISOString().slice(0, 10),
 		churnDays: settings.churnDays,
 		threshold: settings.threshold,
-		area: area ?? hotspots[0]?.area ?? null,
+		area: area ?? (pulls.known ? (hotspots[0]?.area ?? null) : null),
 		hotspots,
 		skippedOpenPrCount,
 		pullRequestsKnown: pulls.known,
@@ -242,9 +242,14 @@ export function measureTargets(root, settings, area, paths) {
 }
 
 export function formatTargets(report, top) {
+	const areaLine =
+		report.area ??
+		(report.pullRequestsKnown
+			? 'none: no free hotspot candidates'
+			: 'unknown: open pull requests could not be completely read; decline automatic claims');
 	const lines = [
 		`Defect sweep hotspots @ ${report.head} (${report.date})`,
-		`  area: ${report.area ?? 'none: no free hotspot candidates'}`,
+		`  area: ${areaLine}`,
 		`  window: ${report.churnDays} days, size threshold: ${report.threshold} lines`,
 		'',
 		`Hotspots, by lines x (1 + commits in ${report.churnDays} days):`,
@@ -262,7 +267,10 @@ export function formatTargets(report, top) {
 		lines.push(`  (${report.skippedOpenPrCount} hotspot(s) skipped due to open pull requests)`);
 	}
 	if (!report.pullRequestsKnown) {
-		lines.push('', 'Open pull requests were not read (`gh` failed): check candidates by hand.');
+		lines.push(
+			'',
+			'Open pull requests were not completely read (`gh` failed or results were truncated): decline automatic claims and check candidates by hand.'
+		);
 	}
 	return lines.join('\n');
 }

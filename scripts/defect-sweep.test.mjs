@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import cp, { execFileSync, spawnSync } from 'node:child_process';
 import {
 	copyFileSync,
 	mkdirSync,
@@ -9,6 +9,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -1246,8 +1247,96 @@ describe('defect-sweep', () => {
 		git(['commit', '-q', '-m', 'init pkg']);
 
 		const targetsJson = JSON.parse(main(['targets', '--top', '5', '--json'], dir));
-		assert.equal(targetsJson.area, 'pkg');
+		assert.equal(targetsJson.pullRequestsKnown, false);
+		assert.equal(targetsJson.area, null);
 		assert.equal(targetsJson.hotspots[0].path, 'pkg/src/hot.ts');
+		const targetsText = main(['targets', '--top', '5'], dir);
+		assert.match(targetsText, /area: unknown:/);
+		assert.match(targetsText, /decline automatic claims/);
+
+		// With complete PR visibility (small list), targets selects the free area.
+		const realExecFileSync = cp.execFileSync;
+		const readEmptyPrs = t.mock.method(cp, 'execFileSync', (tool, args, options) => {
+			if (tool !== 'gh') return realExecFileSync.call(cp, tool, args, options);
+			return '[]';
+		});
+		syncBuiltinESMExports();
+		try {
+			const knownTargets = JSON.parse(main(['targets', '--top', '5', '--json'], dir));
+			assert.equal(knownTargets.pullRequestsKnown, true);
+			assert.equal(knownTargets.area, 'pkg');
+			assert.equal(knownTargets.hotspots[0].path, 'pkg/src/hot.ts');
+		} finally {
+			readEmptyPrs.mock.restore();
+			syncBuiltinESMExports();
+		}
+
+		// With 201 open PRs where PR #201 touches pkg/src/hot.ts:
+		// truncated CLI declines auto-area, while GraphQL pagination skips the hotspot.
+		const prs201 = [
+			...Array.from({ length: 200 }, (_, i) => ({
+				number: i + 1,
+				changedFiles: 1,
+				files: [{ path: `other/${i + 1}.ts` }],
+			})),
+			{ number: 201, changedFiles: 1, files: [{ path: 'pkg/src/hot.ts' }] },
+		];
+		const readTruncated = t.mock.method(cp, 'execFileSync', (tool, args, options) => {
+			if (tool !== 'gh') return realExecFileSync.call(cp, tool, args, options);
+			if (args[0] === 'pr' && args[1] === 'list') {
+				return JSON.stringify(prs201.slice(0, Number(args[args.indexOf('--limit') + 1])));
+			}
+			throw new Error('graphql unavailable');
+		});
+		syncBuiltinESMExports();
+		try {
+			const truncatedTargets = JSON.parse(main(['targets', '--top', '5', '--json'], dir));
+			assert.equal(truncatedTargets.pullRequestsKnown, false);
+			assert.equal(truncatedTargets.area, null);
+		} finally {
+			readTruncated.mock.restore();
+			syncBuiltinESMExports();
+		}
+
+		const readPaginated = t.mock.method(cp, 'execFileSync', (tool, args, options) => {
+			if (tool !== 'gh') return realExecFileSync.call(cp, tool, args, options);
+			if (args[0] === 'pr' && args[1] === 'list') {
+				return JSON.stringify(prs201.slice(0, Number(args[args.indexOf('--limit') + 1])));
+			}
+			if (args[0] === 'api' && args[1] === 'graphql') {
+				const afterArg = args.find((a) => a.startsWith('after='));
+				const offset = afterArg ? Number(afterArg.slice('after=pr:'.length)) : 0;
+				const slice = prs201.slice(offset, offset + 100);
+				const next = offset + slice.length;
+				const hasNextPage = next < prs201.length;
+				return JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: {
+								pageInfo: { hasNextPage, endCursor: hasNextPage ? `pr:${next}` : null },
+								nodes: slice.map((pr) => ({
+									number: pr.number,
+									changedFiles: pr.changedFiles,
+									files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: pr.files },
+								})),
+							},
+						},
+					},
+				});
+			}
+			throw new Error(`unexpected gh args: ${args.join(' ')}`);
+		});
+		syncBuiltinESMExports();
+		try {
+			const paginatedTargets = JSON.parse(main(['targets', '--top', '5', '--json'], dir));
+			assert.equal(paginatedTargets.pullRequestsKnown, true);
+			assert.equal(paginatedTargets.skippedOpenPrCount, 1);
+			assert.equal(paginatedTargets.hotspots.length, 0);
+			assert.equal(paginatedTargets.area, null);
+		} finally {
+			readPaginated.mock.restore();
+			syncBuiltinESMExports();
+		}
 
 		const { exec, ghCalls } = makeFakeExec({ realRoot: dir });
 		const dryOut = main(
