@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -562,3 +564,80 @@ async def test_racing_hand_overs_release_a_lease_once_and_only_for_its_holder(ma
             assert run.state()["lane"]["supersededForemen"][session]["by"] == f"other-{round_}"
         else:
             assert taker.error.code == "FOREMAN_BUSY" and held is None
+
+
+async def test_waiting_foreman_retries_transient_windows_state_read_during_handover(
+    make_run, monkeypatch
+):
+    """lushly-dev/afd#5525: a transient Windows PermissionError while reading state.json during
+    concurrent foreman handovers must not surface STATE_UNAVAILABLE to the waiting foreman,
+    while persistent access denial still surfaces STATE_UNAVAILABLE."""
+    from botcore_factory import lock as lock_mod
+
+    run = make_run()
+    session = "thread-0"
+    run.change_world(now="2030-01-01T00:00:00Z")
+    token = await take(run, session)
+
+    real_read_text = Path.read_text
+    real_hold = foreman.hold
+    taker_tid: int | None = None
+    transient_hits = 0
+
+    def track_hold(factory, sess, command, owner_may=False):
+        nonlocal taker_tid
+        if sess == "other-0":
+            taker_tid = threading.get_ident()
+        return real_hold(factory, sess, command, owner_may)
+
+    def flaky_read_text(self: Path, *args, **kwargs):
+        nonlocal transient_hits
+        if (
+            self == run.store.state_path
+            and threading.get_ident() == taker_tid
+            and transient_hits < 2
+        ):
+            transient_hits += 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(lock_mod, "_WINDOWS", True)
+    monkeypatch.setattr(foreman, "hold", track_hold)
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+
+    intruder, holder, again, taker = await asyncio.gather(
+        run.call("foreman_handoff", session=session),
+        run.call("foreman_handoff", session=session, token=token),
+        run.call("foreman_handoff", session=session, token=token),
+        run.call("lane_wait", consumer="foreman", timeout_ms=1, session="other-0"),
+    )
+    assert transient_hits == 2
+    assert (
+        intruder.data == {"released": None}
+        if intruder.success
+        else (intruder.error.code == "NOT_FOREMAN")
+    )
+    released = [r for r in (intruder, holder, again) if r.success and r.data["released"]]
+    assert len(released) == 1 and released[0] is not intruder
+    held = lease(run)
+    if taker.success:
+        assert held["session"] == "other-0"
+        assert run.state()["lane"]["supersededForemen"][session]["by"] == "other-0"
+        # Cleanly release the successor lease to confirm no leaked lease remains.
+        done = await run.call(
+            "foreman_handoff", session="other-0", token=taker.data["foremanToken"]
+        )
+        assert done.success and lease(run) is None
+    else:
+        assert taker.error.code == "FOREMAN_BUSY" and held is None
+
+    # Persistent access denial (not a transient replace) still reports STATE_UNAVAILABLE.
+    def permanent_denied(self: Path, *args, **kwargs):
+        if self == run.store.state_path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(lock_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(Path, "read_text", permanent_denied)
+    unavailable = await run.call("lane_wait", consumer="foreman", timeout_ms=1, session="other-1")
+    assert not unavailable.success and unavailable.error.code == "STATE_UNAVAILABLE"

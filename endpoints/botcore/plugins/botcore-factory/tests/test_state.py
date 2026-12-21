@@ -311,6 +311,69 @@ def test_access_denied_for_good_is_not_mistaken_for_a_held_lock(tmp_path, monkey
     assert len(refused) == 1
 
 
+def test_state_read_retries_transient_windows_permission_error_during_replace(
+    tmp_path, monkeypatch
+):
+    """lushly-dev/afd#5525: Windows briefly refuses reads while os.replace swaps state.json."""
+    from botcore_factory import lock as lock_mod
+
+    lane = store(tmp_path)
+    with lane.update("seed") as state:
+        state["dials"]["cells.max"] = 2
+
+    real_read_text = Path.read_text
+    refused = 0
+
+    def flaky_read_text(self: Path, *args, **kwargs):
+        nonlocal refused
+        if self == lane.state_path and refused < 2:
+            refused += 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(lock_mod, "_WINDOWS", True)
+    monkeypatch.setattr(lock_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+
+    assert lane.read()["dials"] == {"cells.max": 2}
+    assert refused == 2
+
+
+def test_persistent_or_non_windows_permission_error_reading_state_still_fails(
+    tmp_path, monkeypatch
+):
+    """Persistent access denial (or any non-Windows PermissionError) still raises StateError."""
+    from botcore_factory import lock as lock_mod
+
+    lane = store(tmp_path)
+    with lane.update("seed") as state:
+        state["dials"]["cells.max"] = 2
+
+    real_read_text = Path.read_text
+    attempts = 0
+
+    def denied_read_text(self: Path, *args, **kwargs):
+        nonlocal attempts
+        if self == lane.state_path:
+            attempts += 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(lock_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(Path, "read_text", denied_read_text)
+
+    monkeypatch.setattr(lock_mod, "_WINDOWS", True)
+    with pytest.raises(StateError, match="Cannot read"):
+        lane.read()
+    assert attempts == lock_mod._WINDOWS_UNLINK_ATTEMPTS
+
+    attempts = 0
+    monkeypatch.setattr(lock_mod, "_WINDOWS", False)
+    with pytest.raises(StateError, match="Cannot read"):
+        lane.read()
+    assert attempts == 1
+
+
 def test_unreadable_existing_lock_honors_timeout_instead_of_spinning(tmp_path, monkeypatch):
     from botcore_factory import lock as lock_mod
     from botcore_factory import state as state_mod
