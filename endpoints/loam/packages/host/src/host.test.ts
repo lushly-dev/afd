@@ -2,11 +2,12 @@ import { execFile } from 'node:child_process';
 import { pbkdf2 } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { createServer, request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
+import { bindFreeDevPort } from './dev-files.js';
 import { HostError } from './errors.js';
 import { createLoamHost, type LoamHost, type LoamHostConfig } from './host.js';
 import { bindServer, createHostServer, HOST_INTERNALS } from './internal.js';
@@ -664,25 +665,52 @@ describe('a failed start leaves nothing half-built', () => {
 	});
 
 	it('closes what started when a listener fails, and listens again once it can', async () => {
+		const closeServer = (server: Server) =>
+			new Promise<void>((done) => (server.listening ? server.close(() => done()) : done()));
 		const blocker = createServer();
-		await new Promise<void>((done) => blocker.listen(0, '127.0.0.1', done));
-		const taken = (blocker.address() as AddressInfo).port;
-		const root = await temporaryDirectory();
-		const host = await createLoamHost({
-			server: serverConfig(join(root, 'data'), {
-				sandbox: { origin: SANDBOX_ORIGIN, listen: `127.0.0.1:${taken}` },
-			}),
-			deployment: await deploymentFile(root, `[sandbox]\norigin = "${SANDBOX_ORIGIN}"\n\n`),
-			dist: await fixtureDist(root),
-		});
-		hosts.push(host);
-		await expect(host.listen()).rejects.toMatchObject({ code: 'EADDRINUSE' });
-		expect(() => boundAddresses(host)).toThrow('not listening');
-		await new Promise<void>((done) => blocker.close(() => done()));
-		await host.listen();
-		const { shell, sandbox } = boundAddresses(host);
-		expect(sandbox?.port).toBe(taken);
-		expect((await raw(shell.port, '/index.html', { host: SHELL_HOST })).status).toBe(200);
+		const shellProbe = createServer();
+		try {
+			// Draw both fixed ports from this worker's non-ephemeral band within this Vitest run
+			// (#4491, #5508) rather than `listen(0)`: an ephemeral port closed and rebound can be
+			// taken in the gap by another worker's `listen(0)` / outbound socket or by the host's
+			// own shell listener.
+			const taken = await bindFreeDevPort(blocker);
+			const shellPort = await bindFreeDevPort(shellProbe, { exclude: new Set([taken]) });
+			await closeServer(shellProbe);
+
+			const root = await temporaryDirectory();
+			const host = await createLoamHost({
+				server: serverConfig(join(root, 'data'), {
+					listen: `127.0.0.1:${shellPort}`,
+					sandbox: { origin: SANDBOX_ORIGIN, listen: `127.0.0.1:${taken}` },
+				}),
+				deployment: await deploymentFile(root, `[sandbox]\norigin = "${SANDBOX_ORIGIN}"\n\n`),
+				dist: await fixtureDist(root),
+			});
+			hosts.push(host);
+
+			await expect(host.listen()).rejects.toMatchObject({ code: 'EADDRINUSE', port: taken });
+			expect(() => boundAddresses(host)).toThrow('not listening');
+			// Confirm the shell listener bound before the sandbox failed was actually closed, not leaked.
+			const verifyShellFreed = createServer();
+			try {
+				await bindServer(verifyShellFreed, '127.0.0.1', shellPort);
+			} finally {
+				await closeServer(verifyShellFreed);
+			}
+
+			await closeServer(blocker);
+			await host.listen();
+			const { shell, sandbox } = boundAddresses(host);
+			expect(shell.port).toBe(shellPort);
+			expect(sandbox?.port).toBe(taken);
+			expect((await raw(shell.port, '/index.html', { host: SHELL_HOST })).status).toBe(200);
+			expect(
+				(await raw(sandbox?.port as number, '/sandbox/proxy.html', { host: SANDBOX_HOST })).status
+			).toBe(200);
+		} finally {
+			await Promise.all([closeServer(blocker), closeServer(shellProbe)]);
+		}
 	});
 });
 
