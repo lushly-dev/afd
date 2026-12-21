@@ -46,6 +46,8 @@ KINDS = sorted(SCRIPTS)
 TIMEOUTS = {"DRAIN_SECONDS": ("330", 8), "VERIFY_SECONDS": ("60", 3)}
 #: A configuration the synthetic world can tell from the installed one.
 NEW_CONFIG_MARK = '"writeOverlap": 5'
+#: Polls of alive(pid) after SIGTERM before stop() escalates to SIGKILL (at 0.02 s each).
+STOP_POLL_ATTEMPTS = 250
 
 
 def _patch(text: str, old: str, new: str) -> str:
@@ -106,12 +108,12 @@ SIBLING_WORLD = _patch(
     "            if not alive(pid):\n"
     "                break\n"
     "            time.sleep(0.02)\n",
-    "        for _ in range(250):\n"
+    f"        for _ in range({STOP_POLL_ATTEMPTS}):\n"
     "            if not alive(pid):\n"
     "                break\n"
     "            time.sleep(0.02)\n"
     "        if alive(pid):\n"
-    "            os.kill(pid, signal.SIGKILL)\n"
+    "            send_signal(pid, signal.SIGKILL)\n"
     "        while alive(pid):\n"
     "            time.sleep(0.02)\n",
 )
@@ -556,6 +558,127 @@ def test_a_state_systemd_fails_to_report_is_drained_like_a_running_service(sibli
     assert w.events("stop")[0]["inFlight"] == [] and w.world()["interrupted"] == []
     _lifted_after_proof(w, old_pid)
     _exactly_once(w, "W-in-flight")
+
+
+@pytest.mark.parametrize("race", ["sigterm", "sigkill"])
+def test_reconfigure_persists_stop_event_when_service_exits_before_signal(sibling, race):
+    """#5524: if the synthetic service exits and is reaped between alive(pid) and os.kill()
+    during stop(), the harness must not abort before locked() persists the stop event.
+    SIGKILL after a slow exit is the inferred CI failure path; SIGTERM exercises the same
+    unguarded os.kill defect at the sibling signal call."""
+    w = sibling("reconfigure")
+    old_pid = w.start_old()
+    w.in_flight("W-in-flight", 0.5)
+    w.set("state-fails", 1)
+    race_hit = w.tmp / "race-hit"
+
+    # Wrap world.py's signal and liveness probes so stop() deterministically hits a real kernel
+    # ProcessLookupError right when sending SIGTERM or SIGKILL, without waiting 5 s.
+    world_path = w.tmp / "world.py"
+    world_src = world_path.read_text(encoding="utf-8")
+    if race == "sigterm":
+        hook = (
+            f"\n_real_kill = os.kill\n"
+            f"def _racing_kill(pid, sig):\n"
+            f"    if pid == {old_pid} and sig == signal.SIGTERM:\n"
+            f"        try:\n"
+            f"            _real_kill(pid, signal.SIGKILL)\n"
+            f"        except ProcessLookupError:\n"
+            f"            pass\n"
+            f"        deadline = time.monotonic() + 15.0\n"
+            f"        while Path(f'/proc/{{pid}}').exists() and time.monotonic() < deadline:\n"
+            f"            time.sleep(0.01)\n"
+            f"        try:\n"
+            f"            return _real_kill(pid, sig)\n"
+            f"        except ProcessLookupError:\n"
+            f"            Path({str(race_hit)!r}).write_text('esrch')\n"
+            f"            raise\n"
+            f"    return _real_kill(pid, sig)\n"
+            f"os.kill = _racing_kill\n"
+        )
+    else:
+        hook = (
+            f"\n_real_kill = os.kill\n"
+            f"_real_alive = alive\n"
+            f"_real_sleep = time.sleep\n"
+            f"_state = {{'saw_term': False, 'checks': 0}}\n"
+            f"def _racing_alive(pid):\n"
+            f"    if (\n"
+            f"        pid == {old_pid}\n"
+            f"        and _state['saw_term']\n"
+            f"        and _state['checks'] < {STOP_POLL_ATTEMPTS + 1}\n"
+            f"    ):\n"
+            f"        _state['checks'] += 1\n"
+            f"        return True\n"
+            f"    return _real_alive(pid)\n"
+            f"def _fast_sleep(seconds):\n"
+            f"    if _state['saw_term'] and _state['checks'] <= {STOP_POLL_ATTEMPTS}:\n"
+            f"        return\n"
+            f"    _real_sleep(seconds)\n"
+            f"def _racing_kill(pid, sig):\n"
+            f"    if pid == {old_pid} and sig == signal.SIGTERM:\n"
+            f"        _state['saw_term'] = True\n"
+            f"        return _real_kill(pid, sig)\n"
+            f"    if pid == {old_pid} and sig == signal.SIGKILL:\n"
+            f"        try:\n"
+            f"            _real_kill(pid, signal.SIGKILL)\n"
+            f"        except ProcessLookupError:\n"
+            f"            pass\n"
+            f"        deadline = time.monotonic() + 15.0\n"
+            f"        while Path(f'/proc/{{pid}}').exists() and time.monotonic() < deadline:\n"
+            f"            _real_sleep(0.01)\n"
+            f"        try:\n"
+            f"            return _real_kill(pid, sig)\n"
+            f"        except ProcessLookupError:\n"
+            f"            Path({str(race_hit)!r}).write_text('esrch')\n"
+            f"            raise\n"
+            f"    return _real_kill(pid, sig)\n"
+            f"alive = _racing_alive\n"
+            f"time.sleep = _fast_sleep\n"
+            f"os.kill = _racing_kill\n"
+        )
+    marker = "\nmain()\n"
+    assert world_src.count(marker) == 1
+    world_path.write_text(world_src.replace(marker, hook + marker), encoding="utf-8")
+
+    done = w.go()
+    assert done.returncode == 0, _out(done)
+    assert race_hit.exists(), f"did not exercise ProcessLookupError on {race}"
+    stops = w.events("stop")
+    assert len(stops) == 1, w.world()["trace"]
+    assert stops[0]["pid"] == old_pid
+    assert stops[0]["inFlight"] == [] and w.world()["interrupted"] == []
+    assert "stop factory-gateway.service" in w.world()["systemctl"]
+    _lifted_after_proof(w, old_pid)
+    _exactly_once(w, "W-in-flight")
+
+
+@pytest.mark.parametrize(
+    ("stat_text", "expected"),
+    [
+        ("123 (python) S 1 1 1", True),
+        ("123 (python) Z 1 1 1", False),
+        ("123 (python) X 1 1 1", False),
+        ("123 (python) x 1 1 1", False),
+    ],
+)
+def test_synthetic_alive_handles_dead_proc_stat(stat_text, expected):
+    """#5524: alive() treats dead/zombie /proc/<pid>/stat states (Z, X, x) as not alive."""
+    snippet = SIBLING_WORLD[
+        SIBLING_WORLD.index("def alive(pid):") : SIBLING_WORLD.index("\ndef locked(")
+    ]
+    ns: dict[str, object] = {}
+
+    class _FakePath:
+        def __init__(self, _value: str) -> None:
+            pass
+
+        def read_text(self) -> str:
+            return stat_text
+
+    ns["Path"] = _FakePath
+    exec(snippet, ns)  # noqa: S102
+    assert ns["alive"](123) is expected  # type: ignore[operator]
 
 
 @pytest.mark.parametrize("kind", KINDS)
