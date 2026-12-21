@@ -575,6 +575,7 @@ def _inspect_ownership(
         gw.config,
         decision_now,
         closed_at=claim_rules.reopened_close_at(issue),
+        void=claim_rules.void(gw.state),
     )
     claim_marker = _claim_marker_fingerprint(standing, releases_by_holder, last_release)
     live_claims = [c for c in standing if not c.stale(decision_now)]

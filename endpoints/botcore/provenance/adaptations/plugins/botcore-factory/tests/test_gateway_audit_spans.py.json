@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "0ee444f8349dd6a8ee01c88ebe1724372e9795b177ed7f2d28102e8148a3d115",
+  "current_import_sha256": "11ea7a8b274df1fc4e10050e750aa03a912d64cf1b5d052bf18491b5a7d541cc",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "botcore-factory bug sweep: one test file per review finding, so each proof is its own"
+  "import_reason": "botcore-factory bug sweep: one test file per review finding, so each proof is its own; Let the gateway operator recover an ordinary claim GitHub never recorded (lushly-dev/afd#5501)"
 }

@@ -274,12 +274,18 @@ class Gateway:
     def claim(self, repo: str, number: int) -> Claim | Release | None:
         issue = self.github.issue(repo, number)
         comments = issue.get("comments", []) if issue else self.github.comments(repo, number)
+        return self._claim_in(number, issue, comments)
+
+    def _claim_in(
+        self, number: int, issue: dict[str, Any] | None, comments: list[dict[str, Any]]
+    ) -> Claim | Release | None:
         return claim_rules.read_claim(
             number,
             comments,
             self.config,
             self.now(),
             closed_at=claim_rules.reopened_close_at(issue),
+            void=claim_rules.void(self.state),
         )
 
     def labels_known(self, repo: str, labels: list[str]) -> None:
@@ -452,13 +458,7 @@ class Gateway:
         issue = self.issue_or_refuse(repo, number)
         # The issue read carries every comment (the port pages past the last 100), as
         # claim-list reads them, so the claim needs no second read.
-        record = claim_rules.read_claim(
-            number,
-            issue.get("comments", []),
-            self.config,
-            self.now(),
-            closed_at=claim_rules.reopened_close_at(issue),
-        )
+        record = self._claim_in(number, issue, issue.get("comments", []))
         pulls = sorted(issue.get("closedBy", []))
         data = {
             "number": number,
@@ -529,13 +529,7 @@ class Gateway:
         for issue in sorted(self.scans.cached_issues(repo), key=lambda i: i["number"]):
             if issue["state"] != "open":
                 continue
-            record = claim_rules.read_claim(
-                issue["number"],
-                issue.get("comments", []),
-                self.config,
-                self.now(),
-                closed_at=claim_rules.reopened_close_at(issue),
-            )
+            record = self._claim_in(issue["number"], issue, issue.get("comments", []))
             if isinstance(record, Claim):
                 row = self._claim_row(record, issue)
                 if stale is None or row["stale"] == stale:
@@ -666,6 +660,7 @@ class Gateway:
                 self.config,
                 now,
                 closed_at=claim_rules.reopened_close_at(issue),
+                void=claim_rules.void(self.state),
             )
             live_claims = [c for c in standing if not c.stale(now)]
             own_live = next(
@@ -753,6 +748,7 @@ class Gateway:
             self.config,
             now,
             closed_at=claim_rules.reopened_close_at(issue),
+            void=claim_rules.void(self.state),
         )
         live_standing = [c for c in standing if not c.stale(now)]
         same = (holder["branch"], holder["machine"])

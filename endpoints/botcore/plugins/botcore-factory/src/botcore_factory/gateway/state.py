@@ -33,7 +33,15 @@ from botcore_factory.gateway.maintenance import Maintenance
 from botcore_factory.gateway.reviews import review_key
 from botcore_factory.gateway.write_gate import StateLock, WriteGate
 
-STATE_KEYS = {"uploads", "reviews", "journal", "verifications", "lanes", "reservationState"}
+STATE_KEYS = {
+    "uploads",
+    "reviews",
+    "journal",
+    "verifications",
+    "lanes",
+    "reservationState",
+    "claimState",
+}
 
 
 class GatewayState:
@@ -71,6 +79,8 @@ class GatewayState:
             "auditSeed": fixture["journal"] if isinstance(fixture.get("journal"), list) else [],
             "delivered": {},
             "writes": [],
+            # Unresolved claims, their makers and recoveries, by their own state keys (#5501).
+            **fixture.get("claimState", {}),
         }
         (directory / "state.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
         return cls(directory)

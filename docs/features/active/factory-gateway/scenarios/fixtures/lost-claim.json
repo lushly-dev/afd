@@ -1,0 +1,63 @@
+{
+	"claimState": {
+		"ordinaryPending": {
+			"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e": {
+				"actor": "session@laptop",
+				"route": "session",
+				"tokenId": "example-session",
+				"repo": "example-org/example-repo",
+				"numbers": [104],
+				"holder": { "branch": "docs/commas", "machine": "laptop" },
+				"hours": null,
+				"until": "2030-02-03T09:50:00Z",
+				"renewals": [false]
+			},
+			"6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f": {
+				"actor": "session@laptop",
+				"route": "session",
+				"tokenId": "example-session",
+				"repo": "example-org/example-repo",
+				"numbers": [103],
+				"holder": { "branch": "fix/slow-parser", "machine": "laptop" },
+				"hours": null,
+				"until": "2030-02-03T05:00:00Z",
+				"renewals": [false]
+			}
+		},
+		"claimMakers": {
+			"example-org/example-repo#104": {
+				"docs/commas\nlaptop": {
+					"actor": "session@laptop",
+					"route": "session",
+					"leaseUntil": "2030-02-03T09:50:00Z",
+					"seal": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+				}
+			}
+		},
+		"ordinaryRecoveries": {
+			"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e": {
+				"actor": "session@laptop",
+				"route": "session",
+				"tokenId": "example-session",
+				"repo": "example-org/example-repo",
+				"numbers": [104],
+				"holder": { "branch": "docs/commas", "machine": "laptop" },
+				"hours": null,
+				"until": "2030-02-03T09:50:00Z",
+				"renewals": [false],
+				"state": "settling",
+				"openedAt": "2030-02-03T08:00:00Z",
+				"openedBy": { "actor": "owner", "tokenId": null }
+			}
+		}
+	},
+	"issueComments": [
+		{
+			"id": 9201,
+			"at": "2030-02-03T09:45:00Z",
+			"target": "issue#101",
+			"by": "example-factory[bot]"
+		}
+	],
+	"$comment": "GitHub recorded neither claim comment. Issue 104's recovery was opened two hours ago and the App has commented on another issue since it settled; issue 103's has not been opened."
+}

@@ -1,0 +1,127 @@
+# JTBD scenario for the operator's recovery of an ordinary claim (#5501).
+# Runs against the owner endpoint, the only one that serves it. The fixture is the gateway after
+# GitHub answered 502 to two claim comments it never recorded. A scenario cannot move the clock, so
+# issue 104's recovery is already open and settled, and issue 103's is opened here. The two ways
+# an answer is lost, late markers, renewals, batches, races and every refused read are covered by
+# tests/test_gateway_claim_recovery.py.
+name: Free a claim GitHub never recorded, only on proof
+description: >-
+  When GitHub loses a claim comment and its answer, so that the claim stays unresolved and holds
+  its issue for good, I want to free exactly that attempt once GitHub shows it can no longer
+  arrive, so that work continues without anyone editing the gateway's state and without two
+  holders on one issue.
+job: free-a-claim-github-never-recorded
+tags: [mvp]
+fixture:
+  file: fixtures/lost-claim.json
+  base: gateway.json
+steps:
+  - description: The unresolved claim holds its issue against everyone, though its lease is over
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/trailing-commas, machine: workstation }
+    expect:
+      success: false
+      error:
+        code: CLAIM_UNCERTAIN
+  - description: The operator reads the attempt's exact identity and where its recovery stands
+    command: issue-claim-pending
+    input: { repo: example-org/example-repo, number: 104 }
+    expect:
+      success: true
+      data:
+        pending:
+          - attempt: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+            numbers: [104]
+            holder: { branch: docs/commas, machine: laptop }
+            caller: { actor: session@laptop, route: session, tokenId: example-session }
+            state: settling
+            settlesAt: "2030-02-03T09:30:00Z"
+        recovered: []
+  - description: Another holder's name does not recover it
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/trailing-commas, machine: workstation }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+    expect:
+      success: false
+      error:
+        code: CLAIM_RECOVERY_MISMATCH
+        suggestion: { contains: issue-claim-pending }
+  - description: A first call on the other claim only opens its recovery, though its lease ended long ago
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [103]
+      holder: { branch: fix/slow-parser, machine: laptop }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f
+    expect:
+      success: true
+      data:
+        state: settling
+        changed: { exists: false }
+  - description: The settled one resolves on the App's later comment and whole reads without its marker
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/commas, machine: laptop }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+    expect:
+      success: true
+      data:
+        state: resolved
+        changed: true
+        evidence:
+          witness: { comment: 9201, target: "issue#101", at: "2030-02-03T09:45:00Z" }
+  - description: Repeating it changes nothing
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/commas, machine: laptop }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+    expect:
+      success: true
+      data:
+        state: resolved
+        changed: false
+  - description: The decision stays on record
+    command: issue-claim-pending
+    input: { repo: example-org/example-repo, number: 104 }
+    expect:
+      success: true
+      data:
+        pending: []
+        recovered:
+          - attempt: 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+            state: resolved
+  - description: The freed issue can be claimed
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/trailing-commas, machine: workstation }
+    expect:
+      success: true
+      data:
+        claims:
+          - { number: 104, holder: { branch: docs/trailing-commas } }
+  - description: The other claim is still unresolved and still holds its issue
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [103]
+      holder: { branch: fix/faster-parser, machine: workstation }
+    expect:
+      success: false
+      error:
+        code: CLAIM_UNCERTAIN

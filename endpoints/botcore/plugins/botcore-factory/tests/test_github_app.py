@@ -2176,6 +2176,31 @@ def test_issue_marks_closed_by_truncated_on_has_next_page_or_null_node(github):
     assert got_unreadable["closedBy"] == [42]
     assert got_unreadable["closedByTruncated"] is True
 
+    # No list at all, as partial data gives it -> truncated, never "nobody closes it" (#5501).
+    for absent in (None, {"pageInfo": {"hasNextPage": False}, "nodes": None}):
+        node = _issue(13) | {"closedByPullRequestsReferences": absent}
+        mock.graphql.append({"data": {"repository": {"issue": node}}})
+        assert app.issue(REPO, 13)["closedByTruncated"] is True
+
+
+def test_one_issue_names_the_authors_of_its_deleted_comments_or_says_nothing(github):
+    """#5501: a list GitHub gave in part must not read as no deletion."""
+    app, mock, _ = github
+    bot = {"deletedCommentAuthor": {"__typename": "Bot", "login": "example-factory"}}
+    gone, whole = {"deletedCommentAuthor": None}, {"hasPreviousPage": False}
+    for deletions, expected in [
+        ({"pageInfo": whole, "nodes": []}, []),
+        ({"pageInfo": whole, "nodes": [bot, gone]}, ["example-factory[bot]", None]),
+        ({"pageInfo": {"hasPreviousPage": True}, "nodes": [bot]}, "unknown"),
+        ({"pageInfo": whole, "nodes": [bot, None]}, "unknown"),
+        ({"pageInfo": whole, "nodes": None}, "unknown"),
+        (None, "unknown"),
+    ]:
+        node = _issue(5) | {"deletions": deletions}
+        mock.graphql.append({"data": {"repository": {"issue": node}}})
+        assert app.issue(REPO, 5).get("deletedComments", "unknown") == expected
+    assert "COMMENT_DELETED_EVENT" in json.loads(mock.requests[-1].content)["query"]
+
 
 # ── G3 conditional REST ETag / If-None-Match polling (#3471) ────────────
 

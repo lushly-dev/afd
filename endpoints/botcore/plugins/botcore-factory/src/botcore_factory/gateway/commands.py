@@ -18,6 +18,7 @@ from botcore.host import CommandPolicy
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
 from botcore_factory.gateway import (
+    claim_recovery,
     evidence,
     issue_tree,
     maintenance,
@@ -46,6 +47,8 @@ LaneText = Annotated[
 #: A machine's name: one word, no spaces or line breaks.
 HostName = Annotated[str, StringConstraints(pattern=r"^\S{1,255}$")]
 Instance = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
+#: An ordinary claim attempt's id, which the gateway made.
+ClaimAttempt = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 #: An issue's number.
 Number = Annotated[int, Field(ge=1)]
 #: A strictly positive integer (never coercing JSON booleans).
@@ -74,6 +77,15 @@ class Holder(BaseModel):
     model_config = ConfigDict(extra="forbid")
     branch: Name
     machine: Name
+
+
+class ClaimCaller(BaseModel):
+    """The token that asked for an unresolved claim, as ``issue-claim-pending`` answers it."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    actor: Name
+    route: Literal["session", "foreman", "lane", "owner"]
+    token_id: Name | None = Field(default=None, alias="tokenId")
 
 
 class WalkthroughPilot(BaseModel):
@@ -155,6 +167,8 @@ READS = (
 )
 CLAIMS = ("issue-claim", "issue-release")
 RESERVATIONS = ("issue-reserve", "issue-reservation-release")
+#: The operator's recovery of a claim GitHub never recorded (#5501), on the owner route only.
+RECOVERY = ("issue-claim-pending", "issue-claim-recover")
 #: What each route serves. The foreman has no push, merge or validation, only pr-dequeue to take
 #: a pull request out of the merge queue (#4047); a cell pushes only its queue ref, records its
 #: review and files its follow-up issues (#4043). The lane also has pr-dequeue, to take out the
@@ -225,7 +239,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
 }
 # The owner has evidence-publish (#3963) and the cell's follow-up filing through the cell route.
-ROUTES["owner"] = tuple(dict.fromkeys([*ROUTES["foreman"], *ROUTES["lane"], *ROUTES["cell"]]))
+ROUTES["owner"] = tuple(
+    dict.fromkeys([*ROUTES["foreman"], *ROUTES["lane"], *ROUTES["cell"], *RECOVERY])
+)
 #: A lane's health report only. A lane runs queued branches' own code as its own process, so
 #: any token it holds can be read by that code: this route's token cannot push, merge or claim.
 ROUTES["heartbeat"] = ("gateway-status", "lane-heartbeat")
@@ -243,6 +259,7 @@ POLICIES: dict[str, CommandPolicy] = {
             "writer-revoke",
             "issue-reserve",
             "issue-reservation-release",
+            "issue-claim-recover",
         )
     },
     # Writer tokens live in the gateway's own token store; nothing reaches GitHub (#4365).
@@ -252,6 +269,9 @@ POLICIES: dict[str, CommandPolicy] = {
     # Pre-start reservations inspect live GitHub ownership and write only gateway state (#4976).
     "issue-reserve": CommandPolicy(("inspect", "history-write")),
     "issue-reservation-release": CommandPolicy(("history-write",)),
+    # The operator's recovery reads GitHub and writes only gateway state (#5501).
+    "issue-claim-pending": _READ,
+    "issue-claim-recover": CommandPolicy(("inspect", "history-write")),
     # Marks events delivered to its consumer.
     "gateway-wait": CommandPolicy(("history-write",)),
     # Keeps the lane's own report; nothing reaches GitHub.
@@ -1150,6 +1170,59 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
     }
 
 
+def _recovery_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
+    """issue-claim-pending and issue-claim-recover (#5501)."""
+    run, write = _run, _writer(get)
+
+    async def issue_claim_pending(repo: Repo, number: StrictPositiveInt) -> CommandResult[Any]:
+        """List an issue's ordinary claims GitHub left unanswered, with the exact identity
+        issue-claim-recover takes, and those already recovered (owner only).
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The issue number.
+        """
+        return await run(lambda: claim_recovery.issue_claim_pending(get(), repo, number))
+
+    async def issue_claim_recover(
+        repo: Repo,
+        numbers: Annotated[list[StrictPositiveInt], Field(min_length=1, max_length=20)],
+        holder: Holder,
+        caller: ClaimCaller,
+        attempt: ClaimAttempt,
+    ) -> CommandResult[Any]:
+        """Free the issues of one ordinary claim GitHub never recorded, on proof (owner only).
+
+        Call it twice, unchanged. The first call opens the recovery (state settling) and answers
+        settlesAt. A call after that resolves it, once GitHub shows a later comment by the
+        gateway and fresh, whole reads still lack this attempt's marker. It never writes to
+        GitHub, and a repeat after it resolved changes nothing.
+
+        Args:
+            repo: owner/name of the repository the claim named.
+            numbers: Every issue of the claim, in order, as issue-claim-pending answers them.
+            holder: The branch and machine the claim was for.
+            caller: The token that asked for the claim.
+            attempt: The attempt's id.
+        """
+        # Without keys it runs alone, so no claim, release or reservation can be in flight.
+        return await write(
+            lambda: claim_recovery.issue_claim_recover(
+                get(),
+                repo,
+                numbers,
+                holder.model_dump(),
+                caller.model_dump(by_alias=True),
+                attempt,
+            )
+        )
+
+    return {
+        "issue-claim-pending": issue_claim_pending,
+        "issue-claim-recover": issue_claim_recover,
+    }
+
+
 def make_commands(
     route: str, get: Callable[[], Gateway], host: str
 ) -> dict[str, Callable[..., Any]]:
@@ -1159,5 +1232,6 @@ def make_commands(
         **_lane_and_records(get),
         **_writer_commands(get),
         **_reservation_commands(route, get),
+        **_recovery_commands(get),
     }
     return {name: handlers[name] for name in ROUTES[route]}

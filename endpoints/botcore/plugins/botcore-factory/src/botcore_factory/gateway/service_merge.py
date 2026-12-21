@@ -675,6 +675,7 @@ def _release_recorded_claims(
             gw.config,
             gw.now(),
             closed_at=claim_rules.reopened_close_at(issue),
+            void=claim_rules.void(gw.state),
         )
         matched = next(
             (

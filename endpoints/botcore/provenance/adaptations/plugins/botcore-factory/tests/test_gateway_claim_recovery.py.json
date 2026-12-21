@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_claim_recovery.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "73fc1d993954f05d8276a0abefde60042f75275a2f716f38f76567bda3e473e6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Let the gateway operator recover an ordinary claim GitHub never recorded (lushly-dev/afd#5501)"
+}

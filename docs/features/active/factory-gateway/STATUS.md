@@ -30,7 +30,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-19: the Linux updater's maintenance hold, offline only
+- **Last verified:** 2026-12-20: the operator's recovery of an ordinary claim, offline only
+  ([#5501](https://github.com/lushly-dev/afd/issues/5501)), in the 2026-12-20 entry below.
+  2026-12-19: the Linux updater's maintenance hold, offline only
   ([#5040](https://github.com/lushly-dev/afd/issues/5040)), in the 2026-12-19 entry below.
   2026-12-12 (dates in this file are Pacific time): the read-only cell token
   rollout across all four cell hosts (`shadow-1`, `shadow-2`, `shadow-3`, `ghostwheel`) and a live
@@ -2327,6 +2329,20 @@ From the factory plugin, run `uv run --frozen pytest -q tests/test_gateway_recov
   Replacement and release invalidate the attempt seal before dispatch so a delayed
   marker cannot reestablish ownership after a lost reply or same-holder reacquisition.
   A trusted reader must supply the original binding. Production registration stays disabled.
+
+- 2026-12-20, [#5501](https://github.com/lushly-dev/afd/issues/5501), merged in
+  [#5502](https://github.com/lushly-dev/afd/pull/5502), offline only.
+  Reproduced first with the real commands over the fake GitHub. A 502 before the claim comment was
+  stored held the issue with `CLAIM_UNCERTAIN` for its caller, the owner and a forced release, past
+  the lease and across a restart. A reply lost after the comment was stored was finished by the
+  caller's own retry, as #5071 built it, and still is.
+  `issue-claim-pending` and `issue-claim-recover`, on the owner route only, free an attempt that
+  GitHub is shown never to have recorded
+  ([runbook](../../../operations/factory-gateway.md#recovering-a-claim-github-never-recorded)).
+  `tests/test_gateway_claim_recovery.py` covers late markers, restarts, expiry, repeats, races,
+  renewals, batches and each refused read, and job 23 walks it on the owner route.
+  Not deployed, and no live claim was recovered. A claim whose comment arrived but whose lease ran
+  out before its caller's retry, and a batch whose comments arrived in part, stay held.
 
 ## Follow-ups not yet issues
 

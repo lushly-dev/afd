@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -24,6 +25,8 @@ LUSHLY = "lushly-issue-claim"
 IN_PROGRESS = "status:in-progress"
 PLANNED = "status:planned"
 TRIAGE = "status:triage"
+#: Recoveries of ordinary claims (``claim_recovery``), in the gateway's private state.
+RECOVERIES = "ordinaryRecoveries"
 _MARKER = re.compile(r"<!--\s*([\w:.-]+)\s+(\{.*?\})\s*-->", re.DOTALL)
 _VALID_PRIOR_STATUS = re.compile(r"^status:[a-z-]{1,40}$")
 
@@ -32,6 +35,13 @@ def valid_prior_status(value: Any) -> str | None:
     if isinstance(value, str) and value != IN_PROGRESS and _VALID_PRIOR_STATUS.match(value):
         return value
     return None
+
+
+def void(state: Any) -> frozenset[str]:
+    """The attempts an operator proved GitHub never recorded (#5501). A marker of one that turns
+    up later is no claim: its caller was never told it succeeded, and another may hold the issue."""
+    rows = state.get(RECOVERIES, {})
+    return frozenset(seal for seal, row in rows.items() if row["state"] == "resolved")
 
 
 def parse_time(value: str | datetime | None) -> datetime | None:
@@ -162,6 +172,7 @@ def read_claims(
     config: GatewayConfig,
     now: datetime,
     *,
+    void: Collection[str],
     closed_at: datetime | None = None,
 ) -> tuple[list[Claim], dict[tuple[str, str], Release], Release | None]:
     """Every standing claim on ``number`` (by branch), the latest bot ``Release`` per holder
@@ -172,7 +183,8 @@ def read_claims(
     releases written strictly before ``cutover.start`` are honoured; after ``cutover.start``, the
     shared legacy account has no claim or release authority. Any claim recorded at or before
     ``closed_at`` (GitHub's authoritative ``ClosedEvent`` timestamp) is ended by the close so
-    reopening an issue never revives a pre-close lease.
+    reopening an issue never revives a pre-close lease. A bot claim whose attempt is in ``void``
+    never counts.
     """
     cutover = config.cutover
 
@@ -206,6 +218,8 @@ def read_claims(
         for kind, value in _markers(comment.get("body", "")):
             seq += 1
             if author == config.bot:
+                if kind == CLAIM and str(value.get("commitId")) in void:
+                    continue
                 if kind == CLAIM and {"branch", "machine", "leaseUntil"} <= set(value):
                     until = parse_time(value["leaseUntil"])
                     if until is not None:
@@ -278,6 +292,7 @@ def read_claim(
     config: GatewayConfig,
     now: datetime,
     *,
+    void: Collection[str],
     closed_at: datetime | None = None,
 ) -> Claim | Release | None:
     """The issue's current record: a live standing ``Claim`` (preferring live over stale), else
@@ -285,7 +300,9 @@ def read_claim(
 
     A legacy claim the cutover no longer honours, or one already lapsed, is not a claim.
     """
-    standing, _, last_release = read_claims(number, comments, config, now, closed_at=closed_at)
+    standing, _, last_release = read_claims(
+        number, comments, config, now, closed_at=closed_at, void=void
+    )
     live = [c for c in standing if not c.stale(now)]
     if live:
         return live[-1]

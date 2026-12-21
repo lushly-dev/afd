@@ -80,6 +80,11 @@ def clear_pending(gw: Gateway, repo: str, numbers: set[int]) -> None:
 
 def _overlap(gw: Gateway, repo: str, numbers: set[int]) -> list[dict[str, Any]]:
     clear_pending(gw, repo, numbers)
+    return reserved(gw, repo, numbers)
+
+
+def reserved(gw: Gateway, repo: str, numbers: set[int]) -> list[dict[str, Any]]:
+    """The live reservations covering any of ``numbers``; refuse one that cannot be read."""
     result = []
     now = epoch_ns(gw.now())
     for key, slot in gw.state.get(reservations.STATE_KEY, {}).items():
@@ -338,7 +343,12 @@ def verify_marker(
     ):
         raise uncertain()
     standing, _, _ = claims.read_claims(
-        n, issue["comments"], gw.config, gw.now(), closed_at=claims.reopened_close_at(issue)
+        n,
+        issue["comments"],
+        gw.config,
+        gw.now(),
+        closed_at=claims.reopened_close_at(issue),
+        void=claims.void(gw.state),
     )
     if (
         len(standing) != 1
