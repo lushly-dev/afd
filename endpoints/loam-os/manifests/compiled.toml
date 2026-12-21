@@ -51,7 +51,7 @@ examples = [{ title = "Read the host", input = {} }]
 
 [[commands]]
 name = "host-prune"
-description = "Remove what the host cannot account for and what is past its keeping time: containers and volumes carrying the host's label that no record names, runs' records and logs past the retention settings, destroyed machines' records, and mirror commits no record names; then trim the runtime's disk. Nothing of an active machine is removed. dryRun lists what would go and removes nothing."
+description = "Remove what the host cannot account for and what is past its keeping time: containers and volumes carrying the host's label that no record names, runs' records and logs past the retention settings, destroyed machines' records, ready checkpoints beyond each repository's keep count unless a live machine references them, and mirror commits no record names. Then trim the runtime's disk. Nothing of an active machine is removed. dryRun lists what would go and removes nothing."
 effects = ["plugin-state", "external"]
 input_schema = "schemas/host-prune.input.json"
 category = "host"

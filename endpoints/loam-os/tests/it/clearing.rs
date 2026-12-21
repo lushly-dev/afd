@@ -1506,7 +1506,7 @@ async fn nothing_of_an_active_machine_goes_and_a_destroyed_ones_runs_go_after_th
     assert_eq!(pruned["changed"], false, "{pruned}");
     assert_eq!(
         pruned["removed"],
-        json!({ "orphans": 0, "runs": 0, "logs": 0, "outputs": 0, "machines": 0, "commits": 0 })
+        json!({ "orphans": 0, "runs": 0, "logs": 0, "outputs": 0, "machines": 0, "checkpoints": 0, "commits": 0 })
     );
     assert!(log.is_file(), "an active machine's run keeps its log");
     assert!(seeded.records.run(&first).unwrap().is_some());
@@ -1550,7 +1550,7 @@ async fn nothing_of_an_active_machine_goes_and_a_destroyed_ones_runs_go_after_th
     let listed = ok(&seeded.host, "host-prune", json!({ "dryRun": true })).await;
     assert_eq!(
         listed["expired"],
-        json!({ "runs": 1, "logs": 1, "outputs": 0, "machines": 1, "commits": 2 }),
+        json!({ "runs": 1, "logs": 1, "outputs": 0, "machines": 1, "checkpoints": 0, "commits": 2 }),
         "{listed}"
     );
     assert_eq!(listed["changed"], false);
@@ -1568,7 +1568,7 @@ async fn nothing_of_an_active_machine_goes_and_a_destroyed_ones_runs_go_after_th
     );
     assert_eq!(
         pruned["removed"],
-        json!({ "orphans": 0, "runs": 1, "logs": 1, "outputs": 0, "machines": 1, "commits": 2 }),
+        json!({ "orphans": 0, "runs": 1, "logs": 1, "outputs": 0, "machines": 1, "checkpoints": 0, "commits": 2 }),
         "{pruned}"
     );
     assert_eq!(pruned["more"], false, "{pruned}");
@@ -2959,4 +2959,20 @@ async fn a_start_in_the_machine_waits_for_a_stopped_runs_last_restart() {
     let held = seeded.records.machine(&id).unwrap().unwrap();
     assert!(held.stop_pending, "the failed stop was not held: {held:?}");
     assert_eq!(held.last_run.as_deref(), Some(run.as_str()));
+}
+
+#[tokio::test]
+async fn a_clone_interrupted_before_recording_its_machine_has_no_known_physical_size() {
+    let seeded = seeded();
+    seeded.started().await;
+    let volume = loam_os_host::runtime::volume_name("m-interrupted", "work");
+    seeded
+        .runtime
+        .hold_volume(&volume, "m-interrupted", 90_000_000_000);
+    let dry = ok(&seeded.host, "host-prune", json!({"dryRun": true})).await;
+    assert_eq!(dry["orphans"][0]["name"], volume);
+    assert_eq!(dry["orphans"][0]["sizeGb"], Value::Null);
+    let pruned = ok(&seeded.host, "host-prune", json!({})).await;
+    assert_eq!(pruned["removed"]["orphans"], 1);
+    assert_eq!(pruned["freedGb"], Value::Null);
 }

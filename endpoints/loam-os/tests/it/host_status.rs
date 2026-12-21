@@ -571,3 +571,133 @@ fn the_example_refuses_a_stateless_installation_token_and_not_a_name_like_one() 
     let name = "ghp_build-and-release-notes-for-the-gateway-example";
     assert!(!rules.iter().any(|rule| rule.is_match(name)), "{name}");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn doctor_rejects_a_missing_checkpoint_filesystem() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent");
+    let config = EXAMPLE.replace("# path = \"/dev-work\"", &format!("path = {:?}", missing));
+    let (_dir, root) = workspace(&config);
+    let report = doctor(&host(&root, reachable())).await;
+    let found = check(&report, "plugins.config_checks");
+    assert_eq!(found["status"], "fail", "{found}");
+    assert!(
+        found["message"]
+            .as_str()
+            .unwrap()
+            .contains("CHECKPOINT_STORAGE_UNAVAILABLE")
+    );
+    assert!(!missing.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn checkpoint_storage_discovery_survives_removal_of_the_last_build_recipe() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("docker");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+case "$1" in
+  version) echo 29.9.3 ;;
+  info) exit 1 ;;
+  system) echo '{"Type":"Local Volumes","Size":"501GB"}' ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Existing checkpoints survive removal of all configured build recipes.
+    let config = with_config(&format!(
+        "[plugins.loamos.config.runtime]\nkind = \"docker\"\ncommand = {engine:?}"
+    ));
+    let (_dir, root) = workspace(&config);
+    let host = crate::support::host(&root, LoamOs::default(), None, None);
+    let result = call(&host, "host-status").await;
+    assert_eq!(result.data.unwrap()["capacity"]["usedGb"], Value::Null);
+    let report = doctor(&host).await;
+    assert_eq!(check(&report, "plugins.config_checks")["status"], "fail");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn explicit_checkpoint_disk_works_without_docker_discovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("podman");
+    std::fs::write(
+        &engine,
+        "#!/bin/sh\ncase \"$1\" in version) echo 5.0 ;; *) exit 1 ;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = with_config(&format!(
+        r#"[plugins.loamos.config.runtime]
+kind = "podman"
+command = {engine:?}
+[plugins.loamos.config.checkpoints]
+path = {:?}"#,
+        dir.path()
+    ));
+    let (_dir, root) = workspace(&config);
+    let host = crate::support::host(&root, LoamOs::default(), None, None);
+    let result = call(&host, "host-status").await;
+    assert!(result.data.unwrap()["capacity"]["usedGb"].is_number());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn podman_doctor_does_not_require_checkpoint_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    // df can measure a file's filesystem, but a probe cannot create a directory inside it.
+    let disk = dir.path().join("disk");
+    std::fs::write(&disk, b"").unwrap();
+    let config = with_config(&format!(
+        r#"[plugins.loamos.config.runtime]
+kind = "podman"
+[plugins.loamos.config.checkpoints]
+path = {disk:?}"#
+    ));
+    let (_workspace, root) = workspace(&config);
+    let host = host(&root, Arc::new(FakeRuntime::reachable("podman", "5.0")));
+    let report = doctor(&host).await;
+    let found = check(&report, "plugins.config_checks");
+    assert_eq!(found["status"], "pass", "{found}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn doctor_requires_a_path_for_checkpoint_recipes_on_an_unknown_docker_mount() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = dir.path().join("docker");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+case "$1" in
+  version) echo 29.9.3 ;;
+  info) echo /var/lib/docker ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = EXAMPLE.replace(
+        "kind = \"docker\"",
+        &format!("kind = \"docker\"\ncommand = {engine:?}"),
+    );
+    let (_dir, root) = workspace(&config);
+    let host = crate::support::host(&root, LoamOs::default(), None, None);
+    let report = doctor(&host).await;
+    let found = check(&report, "plugins.config_checks");
+    assert_eq!(found["status"], "fail", "{found}");
+    assert!(
+        found["message"]
+            .as_str()
+            .unwrap()
+            .contains("CHECKPOINT_STORAGE_UNAVAILABLE")
+    );
+}

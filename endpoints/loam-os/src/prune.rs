@@ -6,6 +6,8 @@
 //!   `host-status` counts them (retired legacy shared cache volumes are pruned once no active
 //!   machine mounts them). What carries another workspace's id, or none, is listed as unowned and
 //!   never touched.
+//! - **Expired checkpoints:** older ready checkpoints beyond each repository’s allowance,
+//!   once the last machine made from them is destroyed.
 //! - **Expired runs:** a run's record, with its log, outputs and bundle on the host's computer,
 //!   once it ended more than `retention.records_days` ago; and a run's log alone once it ended
 //!   more than `retention.logs_days` ago, marked on its record (`logExpired`). A log or an output
@@ -25,7 +27,7 @@
 //! machine is never active again, and a run's commits are fetched again under the mirror's own
 //! lock. It trims the runtime's data disk after it removes anything there, as a destroy does.
 //!
-//! **Order.** Least recently tried first, across every kind (leftovers, runs, logs, stray files,
+//! **Order.** Least recently tried first, across every kind (checkpoints, leftovers, runs, logs, stray files,
 //! machines' records, mirrors): what no call has tried yet, in that order, then the rest by the
 //! turn each was last tried at; a failure, and every scan of a mirror, takes a new, later turn
 //! ([`PruneMemory`], kept for each workspace). So whatever keeps failing, or is slow, takes its
@@ -55,7 +57,9 @@ use umbel_sdk::{Cx, Outcome, failure, success};
 use crate::config::Config;
 use crate::disk::{DiskGauge, Trimmer};
 use crate::machines::{gb, now_ms, parse, records_unreadable, runtime_unavailable};
-use crate::records::{MachineRecord, Records, RunRecord, is_policy_active, is_record_id};
+use crate::records::{
+    CheckpointRecord, MachineRecord, Records, RunRecord, is_policy_active, is_record_id,
+};
 use crate::runtime::{Disk, Runtime};
 use crate::source::Source;
 use crate::supervisor::Dirs;
@@ -158,6 +162,36 @@ fn ended(run: &RunRecord) -> Option<i64> {
     instant(run.ended_at.as_deref()).or_else(|| instant(run.started_at.as_deref()))
 }
 
+/// Only ready checkpoints count toward the repository's allowance. A live reference
+/// protects an older checkpoint in addition to the newest ones.
+fn expired_checkpoints<'a>(
+    checkpoints: &'a [CheckpointRecord],
+    machines: &[MachineRecord],
+    keep: u32,
+) -> Vec<&'a str> {
+    let live: BTreeSet<_> = machines
+        .iter()
+        .filter(|m| m.state.is_active())
+        .filter_map(|m| m.from.as_ref().map(|from| from.checkpoint.as_str()))
+        .collect();
+    let repositories: BTreeSet<_> = checkpoints
+        .iter()
+        .map(|cp| cp.repository.as_str())
+        .collect();
+    let mut expired = Vec::new();
+    for repository in repositories {
+        for (cp, _, _) in crate::checkpoints::classify(checkpoints, repository, None)
+            .into_iter()
+            .skip(keep as usize)
+        {
+            if !live.contains(cp.id.as_str()) {
+                expired.push(cp.id.as_str());
+            }
+        }
+    }
+    expired
+}
+
 /// One leftover on the runtime.
 struct Orphan {
     kind: &'static str,
@@ -167,6 +201,7 @@ struct Orphan {
 
 /// One thing a prune may remove.
 enum Work<'r> {
+    Checkpoint(&'r str),
     Orphan(&'r Orphan),
     Run(&'r RunRecord),
     Log(&'r RunRecord),
@@ -180,6 +215,7 @@ impl Work<'_> {
     /// Its key in [`PruneMemory`].
     fn key(&self) -> String {
         match self {
+            Self::Checkpoint(id) => format!("checkpoint:{id}"),
             Self::Orphan(orphan) => format!("orphan:{}:{}", orphan.kind, orphan.name),
             Self::Run(run) => format!("run:{}", run.id),
             Self::Log(run) => format!("log:{}", run.id),
@@ -211,6 +247,7 @@ struct Round<'a> {
 /// What a prune removed, and what it could not.
 #[derive(Default)]
 struct Tally {
+    checkpoints: usize,
     orphans: usize,
     runs: usize,
     logs: usize,
@@ -237,6 +274,7 @@ struct Tally {
 impl Tally {
     fn changed(&self) -> bool {
         self.orphans
+            + self.checkpoints
             + self.runs
             + self.logs
             + self.outputs
@@ -405,7 +443,13 @@ fn orphans_of(
                 .map(|name| Orphan {
                     kind: "volume",
                     name: name.clone(),
-                    bytes: size(name, true),
+                    // An interrupted warm clone can leave machine volumes before
+                    // its record exists. Either side of a reflink may share blocks.
+                    bytes: if name.starts_with("loam-os-cp-") || name.starts_with("loam-os-m-") {
+                        None
+                    } else {
+                        size(name, true)
+                    },
                 }),
         )
         .collect()
@@ -474,6 +518,12 @@ impl Prune<'_> {
             .records
             .runs()
             .map_err(|error| records_unreadable(&error))?;
+        let checkpoints = self
+            .records
+            .checkpoints()
+            .map_err(|error| records_unreadable(&error))?;
+        let expired_checkpoints =
+            expired_checkpoints(&checkpoints, &machines, self.config.checkpoints.keep);
         let labelled = self
             .runtime
             .labelled(self.host)
@@ -656,6 +706,7 @@ impl Prune<'_> {
         // comes to the front in time.
         let mut work: Vec<Work<'_>> = Vec::new();
         if !dry_run {
+            work.extend(expired_checkpoints.iter().map(|id| Work::Checkpoint(id)));
             work.extend(orphans.iter().map(Work::Orphan));
             work.extend(expired_runs.iter().map(|run| Work::Run(run)));
             work.extend(expired_logs.iter().map(|run| Work::Log(run)));
@@ -737,7 +788,7 @@ impl Prune<'_> {
         }
 
         if !dry_run {
-            if tally.orphans > 0 {
+            if tally.orphans > 0 || tally.checkpoints > 0 {
                 self.disk.invalidate();
                 // What was removed reaches the host's own disk only after a trim in the
                 // runtime's virtual machine; it runs on a thread of its own.
@@ -797,6 +848,7 @@ impl Prune<'_> {
             "orphans": listed_orphans,
             "orphansTotal": total,
             "expired": {
+                "checkpoints": expired_checkpoints.len(),
                 "runs": expired_runs.len(),
                 "logs": expired_log_count,
                 "outputs": stray_outputs.len(),
@@ -804,6 +856,7 @@ impl Prune<'_> {
                 "commits": if dry_run { commits_found } else { tally.commits },
             },
             "removed": {
+                "checkpoints": tally.checkpoints,
                 "orphans": tally.orphans,
                 "runs": tally.runs,
                 "logs": tally.logs,
@@ -859,6 +912,13 @@ impl Prune<'_> {
                     None => Attempt::Failed,
                 }
             }
+            Work::Checkpoint(id) => {
+                let Some(_held) = self.lock(round.begun) else {
+                    tally.partial = true;
+                    return None;
+                };
+                self.try_checkpoint(id, round.begun, tally)?
+            }
             // A leftover takes the lock again, goes only if no record of its kind names it now,
             // and is not started past the budget.
             Work::Orphan(orphan) => {
@@ -907,7 +967,7 @@ impl Prune<'_> {
             Work::StrayLog(id) => self.try_stray(id, false, tally),
             Work::StrayOutputs(id) => self.try_stray(id, true, tally),
             // Scanned by the caller, which keeps the pass.
-            Work::Mirror(_) => Attempt::Failed,
+            Work::Mirror(_) | Work::Checkpoint(_) => Attempt::Failed,
             Work::Machine(machine) => match self.records.remove_machine(&machine.id) {
                 Ok(true) => {
                     tally.machines += 1;
@@ -922,6 +982,68 @@ impl Prune<'_> {
                 }
             },
         }
+    }
+
+    /// Recheck under the lifecycle lock: a new machine may have claimed the checkpoint
+    /// since the snapshot. Retire the record first so a partial copy of the backing data
+    /// can never be selected for a warm start. Any surviving volumes become orphans.
+    fn try_checkpoint(&self, id: &str, begun: Instant, tally: &mut Tally) -> Option<Attempt> {
+        let snapshot = self.records.checkpoints().and_then(|checkpoints| {
+            self.records
+                .machines()
+                .map(|machines| (checkpoints, machines))
+        });
+        let (checkpoints, machines) = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                tally
+                    .warnings
+                    .push(("RECORDS_UNREADABLE", error.to_string()));
+                return Some(Attempt::Failed);
+            }
+        };
+        if !expired_checkpoints(&checkpoints, &machines, self.config.checkpoints.keep).contains(&id)
+        {
+            return Some(Attempt::Done);
+        }
+        if begun.elapsed() >= self.budget {
+            tally.partial = true;
+            return None;
+        }
+        match self.records.remove_checkpoint(id) {
+            Ok(true) => tally.checkpoints += 1,
+            Ok(false) => return Some(Attempt::Done),
+            Err(error) => {
+                tally
+                    .warnings
+                    .push(("RECORDS_UNWRITABLE", error.to_string()));
+                return Some(Attempt::Failed);
+            }
+        }
+        // Never infer physical bytes freed from apparent reflink sizes.
+        tally.unmeasured = true;
+        let listed = match crate::status::listed(self.config, Some(self.records), Some(self.host)) {
+            Ok(listed) => listed,
+            Err(error) => {
+                tally
+                    .warnings
+                    .push(("RECORDS_UNREADABLE", error.to_string()));
+                return Some(Attempt::Done);
+            }
+        };
+        for volume in crate::runtime::checkpoint_volumes(id).into_values() {
+            if listed.volumes.contains(&volume) {
+                continue;
+            }
+            if begun.elapsed() >= self.budget {
+                tally.partial = true;
+                break;
+            }
+            if self.runtime.remove_volume(&volume, self.host).is_err() {
+                tally.left.push(volume);
+            }
+        }
+        Some(Attempt::Done)
     }
 
     /// Remove a leftover; the caller holds the lock.

@@ -345,7 +345,7 @@ impl LoamOs {
                 );
                 Arc::new(match config.runtime.vm() {
                     Some(vm) => runtime.with_vm(vm),
-                    None => runtime,
+                    None => runtime.with_checkpoint_storage(config),
                 })
             }
         }
@@ -651,6 +651,37 @@ impl Plugin for LoamOs {
                 )
                 .with_retryable(true),
             );
+        }
+        #[cfg(target_os = "linux")]
+        if runtime.supports_checkpoints() {
+            let check = runtime
+                .checkpoint_filesystem()
+                .map_err(|error| error.message)
+                .and_then(|detected| {
+                    let Some(path) = config.checkpoints.path.as_deref().or(detected) else {
+                        if runtime.kind() == "docker"
+                            && config.runtime.vm.is_none()
+                            && config.repositories.values().any(|repo| repo.checkpoint_steps.is_some())
+                        {
+                            return Err("checkpoint steps are configured but Docker's checkpoint filesystem could not be identified".to_owned());
+                        }
+                        return Ok(());
+                    };
+                    let cp = CliRuntime::new(
+                        "cp",
+                        "/usr/bin/cp",
+                        Duration::from_millis(config.runtime.timeout_ms),
+                    );
+                    cp.probe_reflink(path)
+                        .map_err(|error| format!("cannot make a reflink in `{path}`: {error}"))
+                });
+            if let Err(error) = check {
+                return Some(failure(
+                    "CHECKPOINT_STORAGE_UNAVAILABLE",
+                    &error,
+                    "Set checkpoints.path to a writable directory on the reflink-capable filesystem holding Docker volumes, then run workspace-doctor again.",
+                ));
+            }
         }
         Some(success(json!({
             "repositories": config.repositories.len(),

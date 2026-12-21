@@ -58,6 +58,32 @@ fn unreadable(what: &str, out: &str) -> RuntimeError {
 }
 
 impl CliRuntime {
+    /// Exercise the same mandatory reflink as the volume helper, without touching a volume.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn probe_reflink(&self, path: &str) -> Result<(), String> {
+        let dir = tempfile::tempdir_in(path).map_err(|error| error.to_string())?;
+        let source = dir.path().join("source");
+        let copy = dir.path().join("copy");
+        std::fs::write(&source, b"loamos").map_err(|error| error.to_string())?;
+        self.run(&[
+            "--reflink=always",
+            "--",
+            &source.to_string_lossy(),
+            &copy.to_string_lossy(),
+        ])
+        .map_err(|error| error.message)?;
+        dir.close().map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn with_checkpoint_storage(mut self, config: &crate::config::Config) -> Self {
+        // Removing the last build recipe does not release existing reflinks.
+        if cfg!(target_os = "linux") && (config.checkpoints.path.is_some() || self.kind == "docker")
+        {
+            self.host_df = Some((config.checkpoints.path.clone(), DF.to_owned()));
+        }
+        self
+    }
+
     /// `colima ssh --profile <profile> -- <args>`, bounded by `timeout`.
     fn in_vm(&self, args: &[&str], timeout: std::time::Duration) -> Result<String, RuntimeError> {
         let Some(Vm::Colima { program, profile }) = &self.vm else {
@@ -416,6 +442,16 @@ pub(super) fn disk_usage(
         let out = runtime.in_vm(&["df", "-B1", "--output=used,avail", DOCKER_ROOT], timeout)?;
         let (used, available) =
             parse_df(&out).ok_or_else(|| unreadable("`df` in the virtual machine", &out))?;
+        (used, Some(available), Vec::new())
+    } else if machine.is_none()
+        && let Some((_, program)) = &runtime.host_df
+        && let Some(path) = super::Runtime::checkpoint_filesystem(runtime)?
+    {
+        // Reflink clones share blocks. Docker totals their apparent sizes, counting
+        // the same extents repeatedly. Use the filesystem for host admission instead.
+        let df = CliRuntime::new("df", program, runtime.timeout);
+        let out = df.run(&["-B1", "--output=used,avail", path])?;
+        let (used, available) = parse_df(&out).ok_or_else(|| unreadable("host df", &out))?;
         (used, Some(available), Vec::new())
     } else if let Some(machine) = machine {
         let out = runtime.run_for(
@@ -909,6 +945,88 @@ esac"#,
             "{:?}",
             script.calls()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn checkpoint_probe_requires_reflinks_and_cleans_up_on_failure() {
+        let _spawning = spawning();
+        let dir = tempfile::tempdir().unwrap();
+        for exit in ["exit 0", "exit 1"] {
+            let cp = script(exit, "");
+            let result = runtime(&cp, 5000).probe_reflink(dir.path().to_str().unwrap());
+            assert_eq!(result.is_ok(), exit == "exit 0");
+            assert!(cp.calls()[0].starts_with("--reflink=always -- "));
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_checkpoint_disk_uses_physical_bytes_even_with_shared_extents() {
+        let _spawning = spawning();
+        let engine = script(
+            r#"case "$1" in
+            version) echo 29.9.3 ;;
+            info) echo /dev-work/docker ;;
+            system) echo '{"Type":"Local Volumes","Size":"501GB"}' ;;
+        esac"#,
+            "",
+        );
+        let df = script(r#"printf 'Used Avail\n260000000000 15000000000\n'"#, "");
+        let config = crate::config::Config::from_value(serde_json::json!({
+            "repositories":{"afd":{"base":"main","source":"/repo","image":"session","size":"lane","checkpoint_steps":[{"label":"build","args":["true"],"network":"none"}]}}
+        })).unwrap();
+        let mut docker = runtime(&engine, 5000).with_checkpoint_storage(&config);
+        docker.host_df.as_mut().unwrap().1 = df.path.to_string_lossy().into_owned();
+        let usage = docker.disk_usage(None).unwrap();
+        assert_eq!(usage.used_bytes, 260_000_000_000);
+        assert_eq!(usage.available_bytes, Some(15_000_000_000));
+        assert!(usage.unmeasured.is_empty());
+        assert_eq!(df.calls(), ["-B1 --output=used,avail /dev-work"]);
+        // Even though the configured 400 GB budget has 140 GB left, df reports
+        // only 15 GB available. Both commands must see the physical measurement.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("umbel.toml"),
+            include_str!("../../examples/umbel.toml"),
+        )
+        .unwrap();
+        let host = crate::install(
+            umbel::HostBuilder::open(root.path()).unwrap(),
+            crate::LoamOs::default().with_runtime(std::sync::Arc::new(docker.clone())),
+            crate::journal_policies(),
+        )
+        .seal()
+        .unwrap();
+        let context =
+            || Some(host.context(afd::Actor::new(afd::ActorKind::Test).with_id("physical-disk")));
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let status = host
+                .registry()
+                .execute("host-status", serde_json::json!({}), context())
+                .await;
+            assert_eq!(status.data.unwrap()["capacity"]["usedGb"], 260.0);
+            let created = host
+                .registry()
+                .execute(
+                    "machine-create",
+                    serde_json::json!({"repository":"afd", "for":"fix/disk"}),
+                    context(),
+                )
+                .await;
+            let error = created.error.unwrap();
+            assert_eq!(error.code, "HOST_FULL");
+            let details = serde_json::to_value(error.details.unwrap()).unwrap();
+            assert_eq!(details["usedGb"], 260.0);
+            assert_eq!(details["freeGb"], 15.0);
+        });
+        let broken = script("echo unreadable", "");
+        docker.host_df = Some((
+            Some("/dev-work".to_owned()),
+            broken.path.to_string_lossy().into_owned(),
+        ));
+        assert!(docker.disk_usage(None).is_err());
     }
 
     #[test]

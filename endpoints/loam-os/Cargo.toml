@@ -18,6 +18,8 @@ name = "loam-os"
 path = "src/main.rs"
 
 [dependencies]
+# The doctor tests reflinks in a private directory on the configured filesystem.
+tempfile = "3"
 afd = { path = "../../packages/rust", default-features = false }
 # The command line's calls to the running host over loopback HTTP (M1 step 10): the client half of
 # the HTTP stack Umbel's server already builds on, so no new crate.
@@ -40,7 +42,6 @@ umbel-sdk = { version = "0.2.0", path = "../umbel/sdk" }
 umbel-sdk = { version = "0.2.0", path = "../umbel/sdk" }
 
 [dev-dependencies]
-tempfile = "3"
 umbel = { path = "../umbel", default-features = false, features = ["cli", "store-embedded", "testkit"] }
 # The scenario harness reads the feature's scenario files as Umbel's ideas plugin reads its own.
 yaml-rust2 = { version = "0.13", default-features = false }
