@@ -7,6 +7,7 @@ with a code and a suggestion; without it, each prints and exits as the CLI did
 before the contract.
 """
 
+import asyncio
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import NoReturn
@@ -20,6 +21,60 @@ from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.terminal import terminal_text
 from afd.cli.token_store import TokenStoreError
 from afd.transports.base import ToolInfo
+
+
+def _exception_detail(exc: BaseException) -> str:
+    """Return a concise description of ``exc``, unwrapping any ``ExceptionGroup`` wrappers."""
+    leaves: list[BaseException] = []
+    seen: set[int] = set()
+
+    def _collect(node: BaseException) -> None:
+        node_id = id(node)
+        if node_id in seen:
+            return
+        seen.add(node_id)
+
+        if isinstance(node, BaseExceptionGroup):
+            for sub in node.exceptions:
+                _collect(sub)
+            return
+
+        text = str(node).strip()
+        for attr in ("cause", "__cause__"):
+            inner = getattr(node, attr, None)
+            if not isinstance(inner, BaseException) or id(inner) in seen:
+                continue
+            if not text:
+                if isinstance(inner, asyncio.CancelledError):
+                    continue
+                _collect(inner)
+                return
+            if isinstance(inner, BaseExceptionGroup):
+                inner_text = str(inner).strip()
+                inner_msg = getattr(inner, "message", "")
+                inner_msg_text = inner_msg.strip() if isinstance(inner_msg, str) else ""
+                if text == inner_text or (
+                    inner_msg_text and (text == inner_msg_text or inner_text in text)
+                ):
+                    _collect(inner)
+                    return
+            elif text == str(inner).strip():
+                _collect(inner)
+                return
+
+        leaves.append(node)
+
+    _collect(exc)
+
+    preferred = [leaf for leaf in leaves if not isinstance(leaf, asyncio.CancelledError)]
+    candidates = preferred or leaves
+    for leaf in candidates:
+        text = str(leaf).strip()
+        if text:
+            return text
+    if candidates:
+        return type(candidates[0]).__name__
+    return str(exc).strip() or type(exc).__name__
 
 
 def _fail(message: str) -> None:
@@ -45,7 +100,7 @@ def _fail_with_hint(exc: Exception, *, url: str | None = None, prefix: str | Non
                 err=True,
             )
         return
-    redacted_exc = redact_urls_in_text(str(exc))
+    redacted_exc = redact_urls_in_text(_exception_detail(exc))
     _fail(f"{prefix}: {redacted_exc}" if prefix else redacted_exc)
     if url:
         hint = format_auth_failure_hint(url, exc)
@@ -90,7 +145,7 @@ def _call_failure(exc: Exception, tool: str, url: str | None) -> CliFailure:
             retryable=bool(error.get("retryable")),
             details=error.get("details"),
         )
-    detail = redact_urls_in_text(str(exc) or type(exc).__name__)
+    detail = redact_urls_in_text(_exception_detail(exc))
     return CliFailure(
         "outcome_unknown",
         "OUTCOME_UNKNOWN",
@@ -200,7 +255,7 @@ def _connection_failure(exc: Exception, url: str | None) -> CliFailure:
     oauth = isinstance(exc, (OAuthFlowError, TokenStoreError))
     unauthorized = oauth or is_unauthorized_error(exc)
     message = getattr(exc, "message", None) if oauth else None
-    detail = redact_urls_in_text(message or str(exc) or type(exc).__name__)
+    detail = redact_urls_in_text(message or _exception_detail(exc))
     hint = format_auth_failure_hint(url, exc) if url else None
     exc_suggestion = getattr(exc, "suggestion", None) if oauth else None
     if isinstance(exc_suggestion, str) and exc_suggestion:
