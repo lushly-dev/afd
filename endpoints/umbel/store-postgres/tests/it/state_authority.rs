@@ -735,6 +735,7 @@ struct FenceHookKeyring {
     inner: Arc<PostgresKeyring>,
     expose_pg_pool: bool,
     on_advance: std::sync::Mutex<Option<KeyringHookFn>>,
+    on_advance_after: std::sync::Mutex<Option<KeyringHookFn>>,
     on_verify: std::sync::Mutex<Option<KeyringHookFn>>,
     on_verify_after: std::sync::Mutex<Option<KeyringHookFn>>,
     advance_calls: std::sync::atomic::AtomicUsize,
@@ -747,6 +748,7 @@ impl FenceHookKeyring {
             inner,
             expose_pg_pool,
             on_advance: std::sync::Mutex::new(None),
+            on_advance_after: std::sync::Mutex::new(None),
             on_verify: std::sync::Mutex::new(None),
             on_verify_after: std::sync::Mutex::new(None),
             advance_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -905,8 +907,13 @@ impl KeyringBackend for FenceHookKeyring {
         if let Some(cb) = self.on_advance.lock().unwrap().as_ref() {
             cb();
         }
-        self.inner
-            .advance_state_authority_fence(p, cur_seq, cur_nonce, pending_nonce)
+        let res = self
+            .inner
+            .advance_state_authority_fence(p, cur_seq, cur_nonce, pending_nonce);
+        if let Some(cb) = self.on_advance_after.lock().unwrap().as_ref() {
+            cb();
+        }
+        res
     }
     fn verify_state_authority_fence(
         &self,
@@ -1295,11 +1302,17 @@ fn fence_retry_bounds_lock_wait_to_verify_deadline() {
 
     let locker_handle: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>> =
         Arc::new(std::sync::Mutex::new(None));
-    let fired = Arc::new(AtomicBool::new(false));
+    let fired_before = Arc::new(AtomicBool::new(false));
+    let fired_after = Arc::new(AtomicBool::new(false));
+    // The 2s retry deadline starts only after the initial Phase 2 keyring call returns the
+    // keyring-ahead mismatch, so measure from the end of `on_advance_after` rather than before
+    // the call (which includes initial Phase 1, peer setup advances, dedicated connections and
+    // lock acquisition — sibling of #4647 / #4751).
+    let retry_window_start: Arc<std::sync::Mutex<Option<Instant>>> =
+        Arc::new(std::sync::Mutex::new(None));
     {
         let peer_ctx = ctx1.clone();
-        let fired_cb = Arc::clone(&fired);
-        let handle_slot = Arc::clone(&locker_handle);
+        let fired_cb = Arc::clone(&fired_before);
         *hook.on_advance.lock().unwrap() = Some(Box::new(move || {
             if !fired_cb.swap(true, Ordering::AcqRel) {
                 let peer_conn = peer_ctx
@@ -1314,8 +1327,19 @@ fn fence_retry_bounds_lock_wait_to_verify_deadline() {
                     .key_admin()
                     .advance_authority_fence_on_for_test(&peer_conn)
                     .expect("peer advance 2");
+            }
+        }));
+    }
+    {
+        let lock_pool_outer = ctx1.pool().clone();
+        let fired_cb = Arc::clone(&fired_after);
+        let handle_slot = Arc::clone(&locker_handle);
+        let window_start_cb = Arc::clone(&retry_window_start);
+        *hook.on_advance_after.lock().unwrap() = Some(Box::new(move || {
+            if !fired_cb.swap(true, Ordering::AcqRel) {
                 let (tx, rx) = mpsc::channel();
-                let lock_pool = peer_ctx.pool().clone();
+                let (go_tx, go_rx) = mpsc::channel::<()>();
+                let lock_pool = lock_pool_outer.clone();
                 let jh = std::thread::spawn(move || {
                     let hold_conn = lock_pool.connect_dedicated().expect("hold lock conn");
                     hold_conn
@@ -1329,7 +1353,14 @@ fn fence_retry_bounds_lock_wait_to_verify_deadline() {
                                 .await
                                 .expect("hold deployment-instances EXCLUSIVE");
                             let _ = tx.send(());
-                            tokio::time::sleep(Duration::from_secs(4)).await;
+                            // Count the 4s hold from the same mark `elapsed` measures from so an
+                            // early release under load cannot let an unbounded wait pass.
+                            if tokio::task::spawn_blocking(move || go_rx.recv())
+                                .await
+                                .is_ok_and(|res| res.is_ok())
+                            {
+                                tokio::time::sleep(Duration::from_secs(4)).await;
+                            }
                             let _ = client
                                 .query_one(
                                     "SELECT pg_catalog.pg_advisory_unlock($1, $2)",
@@ -1343,22 +1374,28 @@ fn fence_retry_bounds_lock_wait_to_verify_deadline() {
                 rx.recv_timeout(Duration::from_secs(5))
                     .expect("wait for holder to acquire EXCLUSIVE lock");
                 *handle_slot.lock().unwrap() = Some(jh);
+                *window_start_cb.lock().unwrap() = Some(Instant::now());
+                go_tx.send(()).expect("start the 4s lock hold");
             }
         }));
     }
 
-    let started = Instant::now();
-    let err = opener_ctx
+    let res = opener_ctx
         .key_admin()
-        .advance_authority_fence_on_for_test(&opener_conn)
-        .expect_err("retry blocked on lock past 2s deadline must return Busy");
-    let elapsed = started.elapsed();
+        .advance_authority_fence_on_for_test(&opener_conn);
+    let elapsed = retry_window_start.lock().unwrap().map(|s| s.elapsed());
     *hook.on_advance.lock().unwrap() = None;
+    *hook.on_advance_after.lock().unwrap() = None;
     if let Some(jh) = locker_handle.lock().unwrap().take() {
         jh.join().expect("join lock holder");
     }
 
-    assert_eq!(err, StoreError::Busy, "expected Busy, got {err:?}");
+    assert_eq!(
+        res,
+        Err(StoreError::Busy),
+        "retry blocked on lock past 2s deadline must return Busy, got {res:?} in {elapsed:?}"
+    );
+    let elapsed = elapsed.expect("the contention hook ran");
     assert!(
         elapsed < Duration::from_millis(3_300),
         "retry lock wait must be bounded by 2s verify deadline, not 4-5s lock_timeout (elapsed={elapsed:?})"
