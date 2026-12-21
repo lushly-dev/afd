@@ -338,7 +338,7 @@ export function readMaxLength(element: DomElementLike): number | undefined {
 	return undefined;
 }
 
-function isOptionDisabled(option: DomOptionLike): boolean {
+export function isOptionDisabled(option: DomOptionLike): boolean {
 	if (option.disabled === true) return true;
 	const parent = option.parentElement;
 	if (parent && tagOf(parent) === 'OPTGROUP' && parent.disabled === true) return true;

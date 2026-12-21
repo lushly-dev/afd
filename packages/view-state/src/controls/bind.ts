@@ -28,6 +28,7 @@ import {
 	isElementHidden,
 	isElementReadOnly,
 	isElementRequired,
+	isOptionDisabled,
 	isSecretElement,
 	mutationObserverOf,
 	NON_BINDABLE_INPUT_TYPES,
@@ -361,7 +362,8 @@ function createNativeSingleHandler(
 						if (optionsList) {
 							for (let i = 0; i < optionsList.length; i++) {
 								const opt = optionsList[i] as DomOptionLike | undefined;
-								if (opt) opt.selected = chosen.has(String(opt.value ?? ''));
+								if (!opt || isOptionDisabled(opt)) continue;
+								opt.selected = chosen.has(String(opt.value ?? ''));
 							}
 						}
 					},
