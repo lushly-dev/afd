@@ -181,8 +181,16 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
     document.body.innerHTML = "";
   });
 
-  async function open(type = "modal", setBeforeOpen = true) {
+  async function open(
+    type = "modal",
+    setBeforeOpen = true,
+    options?: { mouseFocusableControls?: boolean },
+  ) {
     const parts = await fixture(type);
+    if (options?.mouseFocusableControls) {
+      parts.before.setAttribute("tabindex", "0");
+      parts.after.setAttribute("tabindex", "0");
+    }
     const invoker = document.createElement("button");
     invoker.textContent = "Invoker";
     document.body.prepend(invoker);
@@ -198,6 +206,52 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
     document.addEventListener("focusin", record);
     const stop = () => document.removeEventListener("focusin", record);
     return { ...parts, invoker, seen, stop };
+  }
+
+  /**
+   * Independently observes whether a genuine pointer click on a plain `<button>` (without
+   * `tabindex`) moves focus off a focused `<input>` on the current browser engine. Uses only
+   * native controls outside Violet so the expected focus target is never derived from the
+   * component under test.
+   */
+  async function nativePlainButtonFocusesOnClick(): Promise<boolean> {
+    const input = document.createElement("input");
+    input.setAttribute("aria-label", "Native probe input");
+    const button = document.createElement("button");
+    button.textContent = "Native probe button";
+    let clicks = 0;
+    button.addEventListener("click", () => {
+      clicks += 1;
+    });
+    document.body.append(input, button);
+    try {
+      await settle();
+      input.focus();
+      expect(document.activeElement).toBe(input);
+      await userEvent.click(button);
+      await settle();
+      expect(clicks).toBe(1);
+      const active = document.activeElement;
+      if (active === button) {
+        return true;
+      }
+      if (active === document.body) {
+        return false;
+      }
+      throw new Error(
+        `Expected native plain-button click to focus the button or blur to body, got ${active?.tagName ?? "null"}`,
+      );
+    } finally {
+      input.remove();
+      button.remove();
+    }
+  }
+
+  async function clickEmptyPage(): Promise<void> {
+    const empty = document.createElement("div");
+    empty.style.cssText = "position: fixed; right: 4px; bottom: 4px; width: 32px; height: 32px;";
+    document.body.append(empty);
+    await userEvent.click(empty);
   }
 
   type Parts = Awaited<ReturnType<typeof open>>;
@@ -287,29 +341,80 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
 
   it("a non-modal light dismiss on empty page returns focus", async () => {
     const parts = await open("non-modal");
-    await userEvent.click(document.body, { position: { x: 2, y: 2 } });
+    await clickEmptyPage();
     await settle();
     parts.stop();
     expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
     expect(document.activeElement).toBe(parts.invoker);
   });
 
-  it("a non-modal light dismiss by clicking another control leaves focus on that control", async () => {
-    const parts = await open("non-modal");
+  it("a non-modal light dismiss on empty page without returnFocusTo restores the recorded control", async () => {
+    const parts = await open("non-modal", false);
+    await clickEmptyPage();
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
+    expect(document.activeElement).toBe(parts.before);
+  });
+
+  it("a non-modal light dismiss by clicking another mouse-focusable control leaves focus on that control", async () => {
+    const parts = await open("non-modal", true, { mouseFocusableControls: true });
     await userEvent.click(parts.after);
     await settle();
     parts.stop();
     expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
     expect(document.activeElement).toBe(parts.after);
+    expect(parts.seen).not.toContain(parts.invoker);
   });
 
-  it("a non-modal light dismiss by clicking the recorded control leaves focus there", async () => {
-    const parts = await open("non-modal");
+  it("a non-modal light dismiss by clicking the recorded mouse-focusable control leaves focus there", async () => {
+    const parts = await open("non-modal", true, { mouseFocusableControls: true });
     await userEvent.click(parts.before);
     await settle();
     parts.stop();
     expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
     expect(document.activeElement).toBe(parts.before);
+    expect(parts.seen).not.toContain(parts.invoker);
+  });
+
+  it("a non-modal light dismiss by clicking a plain other button matches native button focus", async () => {
+    const nativeButtonTakesFocus = await nativePlainButtonFocusesOnClick();
+    const parts = await open("non-modal");
+    const expectedTarget = nativeButtonTakesFocus ? parts.after : parts.invoker;
+    await userEvent.click(parts.after);
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
+    expect(document.activeElement).toBe(expectedTarget);
+  });
+
+  it("a non-modal light dismiss by clicking the plain recorded button matches native button focus", async () => {
+    const nativeButtonTakesFocus = await nativePlainButtonFocusesOnClick();
+    const parts = await open("non-modal");
+    const expectedTarget = nativeButtonTakesFocus ? parts.before : parts.invoker;
+    await userEvent.click(parts.before);
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
+    expect(document.activeElement).toBe(expectedTarget);
+  });
+
+  it("a non-modal light dismiss by clicking a plain other button without returnFocusTo matches native button focus or restores the recorded fallback", async () => {
+    const nativeButtonTakesFocus = await nativePlainButtonFocusesOnClick();
+    const parts = await open("non-modal", false);
+    const expectedTarget = nativeButtonTakesFocus ? parts.after : parts.before;
+    await userEvent.click(parts.after);
+    await settle();
+    parts.stop();
+    expect(parts.native.open).toBe(false);
+    expect(parts.dialog.open).toBe(false);
+    expect(document.activeElement).toBe(expectedTarget);
   });
 
   it("hide() while focus is on another control outside a non-modal dialog leaves it there", async () => {
