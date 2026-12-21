@@ -143,7 +143,13 @@ def alive(pid):
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
         return False
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
+
+def send_signal(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
 
 def locked(change):
     with open(STATE, "r+") as handle:
@@ -192,7 +198,7 @@ def stop(world):
     cut = in_flight()
     event(world, "stop", pid=pid, inFlight=[stem.rsplit(".", 1)[0] for stem in cut])
     if alive(pid):
-        os.kill(pid, signal.SIGTERM)
+        send_signal(pid, signal.SIGTERM)
         for _ in range(100):
             if not alive(pid):
                 break
@@ -309,7 +315,7 @@ def main():
             if up and world.get("restart-after-ss") == svc["revision"]:
                 # systemd restarts it just after the run saw it listen: another process answers.
                 del world["restart-after-ss"]
-                os.kill(pid, signal.SIGKILL)
+                send_signal(pid, signal.SIGKILL)
                 while alive(pid):
                     time.sleep(0.02)
                 start(world)
@@ -323,7 +329,7 @@ def main():
             return 0, ""
         if tool == "kill-service":
             if alive(svc["pid"]):
-                os.kill(svc["pid"], signal.SIGKILL)
+                send_signal(svc["pid"], signal.SIGKILL)
             return 0, ""
         raise SystemExit(f"unknown synthetic tool {tool}")
     code, out = locked(change)

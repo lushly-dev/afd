@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "4f7463e2cf458b46f26a5a8eb5bc508e437b295a06b6015c760bf069c3917d16",
+  "current_import_sha256": "39cdf497e3ff61e4f04ffd1ea671f3b4bd6d8f5ff8acf8da5616f2a34b14a022",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Hold and drain writes in the Linux import and reconfigure scripts (#5416); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433)"
+  "import_reason": "Hold and drain writes in the Linux import and reconfigure scripts (#5416); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Guard synthetic host os.kill against ProcessLookupError and dead /proc stat states so stop events persist (#5524)"
 }
