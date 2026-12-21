@@ -1,0 +1,90 @@
+{
+	"claimState": {
+		"ordinaryPending": {
+			"7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a": {
+				"actor": "session@laptop",
+				"route": "session",
+				"tokenId": "example-session",
+				"repo": "example-org/example-repo",
+				"numbers": [104],
+				"holder": { "branch": "docs/commas", "machine": "laptop" },
+				"hours": null,
+				"until": "2030-02-03T07:00:00Z",
+				"renewals": [false]
+			},
+			"8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b": {
+				"actor": "session@laptop",
+				"route": "session",
+				"tokenId": "example-session",
+				"repo": "example-org/example-repo",
+				"numbers": [101, 102],
+				"holder": { "branch": "fix/empty-input", "machine": "laptop" },
+				"hours": null,
+				"until": "2030-02-03T05:00:00Z",
+				"renewals": [false, false]
+			}
+		},
+		"claimMakers": {
+			"example-org/example-repo#104": {
+				"docs/commas\nlaptop": {
+					"actor": "session@laptop",
+					"route": "session",
+					"leaseUntil": "2030-02-03T07:00:00Z",
+					"seal": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+				}
+			}
+		},
+		"ordinaryRecoveries": {
+			"7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a": {
+				"actor": "session@laptop",
+				"route": "session",
+				"tokenId": "example-session",
+				"repo": "example-org/example-repo",
+				"numbers": [104],
+				"holder": { "branch": "docs/commas", "machine": "laptop" },
+				"hours": null,
+				"until": "2030-02-03T07:00:00Z",
+				"renewals": [false],
+				"state": "settling",
+				"applied": { "104": "80001" },
+				"openedAt": "2030-02-03T08:00:00Z",
+				"openedBy": { "actor": "owner", "tokenId": null }
+			}
+		}
+	},
+	"claimComments": [
+		{
+			"number": 104,
+			"author": "example-factory[bot]",
+			"at": "2030-02-02T07:00:00Z",
+			"marker": "botcore-factory:claim",
+			"claim": {
+				"branch": "docs/commas",
+				"machine": "laptop",
+				"leaseUntil": "2030-02-03T07:00:00Z",
+				"commitId": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+			}
+		},
+		{
+			"number": 101,
+			"author": "example-factory[bot]",
+			"at": "2030-02-02T05:00:00Z",
+			"marker": "botcore-factory:claim",
+			"claim": {
+				"branch": "fix/empty-input",
+				"machine": "laptop",
+				"leaseUntil": "2030-02-03T05:00:00Z",
+				"commitId": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+			}
+		}
+	],
+	"issueComments": [
+		{
+			"id": 9201,
+			"at": "2030-02-03T09:45:00Z",
+			"target": "issue#103",
+			"by": "example-factory[bot]"
+		}
+	],
+	"$comment": "GitHub recorded issue 104's claim, whose lease ended at 07:00; its recovery was opened at 08:00 and the App has commented since it settled. Of the claim on 101 and 102 it recorded only 101's comment."
+}

@@ -49,6 +49,7 @@ ROUTES = {
     "21-give-each-writer-its-own-credential": "session",
     "22-reserve-issue-before-work-starts": "foreman",
     "23-free-a-claim-github-never-recorded": "owner",
+    "24-settle-a-recorded-claim-that-lapsed": "owner",
 }
 
 
