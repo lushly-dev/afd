@@ -52,6 +52,7 @@ from afd.server import (  # noqa: E402
     is_verified_credentials,
     jwks_key_source,
 )
+from tests.mcp_compat import modern_handler_error_status  # noqa: E402
 from tests.test_auth_verifier import ISSUER, JWKS, NOW, RESOURCE, _sign_jws  # noqa: E402
 from tests.test_mcp_auth import MODERN_HEADERS, MODERN_META, _raw_asgi_call  # noqa: E402
 
@@ -871,7 +872,7 @@ async def test_host_admit_and_pre_dispatch_check_forward_credentials_to_provider
                 json=_rpc("resources/list", {"_meta": MODERN_META}),
                 headers=_modern_headers("resources/list"),
             )
-            assert r_rpc_err.status_code == 400
+            assert r_rpc_err.status_code == modern_handler_error_status()
             assert r_rpc_err.json()["error"]["code"] == -32600
             assert r_rpc_err.json()["error"]["data"]["code"] == "INSUFFICIENT_SCOPE"
             assert len(provider.list_callers) == prev_lists

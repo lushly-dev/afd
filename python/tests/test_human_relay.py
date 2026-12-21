@@ -66,6 +66,7 @@ from afd.server.relay_evidence import (  # noqa: E402
     attach_relay_evidence,
     relay_evidence_of,
 )
+from tests.mcp_compat import modern_handler_error_status  # noqa: E402
 from tests.test_auth_verifier import ISSUER, JWKS, NOW, RESOURCE, _sign_jws  # noqa: E402
 
 MCP = ExposeOptions(mcp=True)
@@ -1348,9 +1349,10 @@ async def test_auth_principal_binding_scope_resolver_hidden_commands_and_context
         input_responses={RELAY_INPUT_KEY: {"action": "accept"}},
         extra_meta={"dev.example/tenant": "acme"},
         token=tok_high,
-        expected_status=400,
+        expected_status=modern_handler_error_status(),
     )
     assert hid_forged["error"]["code"] == -32602
+    assert hid_forged["error"]["data"] == {"reason": "invalid_request_state"}
 
     # 3. Missing required context_field fails fast with VALIDATION_ERROR before relay.begin.
     no_cf = await _http_call(server, "wire-send", {"amount": 10}, token=tok_high)
@@ -1543,9 +1545,10 @@ async def test_mixed_context_grouped_tool_preserves_form_confirmation_and_reject
         caps={"elicitation": {"form": {}, "url": {}}},
         request_state="forged",
         extra_meta={"dev.afd/context": "drafts"},
-        expected_status=400,
+        expected_status=modern_handler_error_status(),
     )
     assert forged_draft["error"]["code"] == -32602
+    assert forged_draft["error"]["data"] == {"reason": "invalid_request_state"}
 
     # 3. Non-string requestState on host-verified command MUST fail -32602 (never fall through to begin).
     bad_type = await _http_call(
@@ -1554,9 +1557,10 @@ async def test_mixed_context_grouped_tool_preserves_form_confirmation_and_reject
         {"action": "send", "params": {}},
         request_state=123,  # type: ignore[arg-type]
         extra_meta={"dev.afd/context": "payments"},
-        expected_status=400,
+        expected_status=modern_handler_error_status(),
     )
     assert bad_type["error"]["code"] == -32602
+    assert bad_type["error"]["data"] == {"reason": "invalid_request_state"}
     assert len(relay.begins) == 0
 
 
