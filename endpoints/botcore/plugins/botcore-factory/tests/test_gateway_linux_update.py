@@ -55,13 +55,15 @@ began = time.time()
 stopping = []
 signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
 
-def pause(point):
-    # While `park-<point>` exists, the service waits here, and says so in `<point>-parked`.
+def pause(point, until=None):
+    # While `park-<point>` exists (and `until` is not true), wait and signal `<point>-parked`.
     park = requests / f"park-{point}"
     if park.exists():
         (requests / f"{point}-parked").touch()
-        while park.exists() and time.time() - began < 300:
+        while park.exists() and (until is None or not until()) and time.time() - began < 300:
             time.sleep(0.01)
+        return True
+    return False
 
 replace = os.replace
 
@@ -98,10 +100,13 @@ def work(request, ask):
         time.sleep(ask["seconds"])
         deliver(request, ask)
         return
+    # Between request pickup and admission: released by a waiting handshake or once a hold lands.
+    pause(f"admit-{ask['id']}", until=lambda: held.hold() is not None)
     try:
         with held.admit():
             result(request, status="admitted")
-            time.sleep(ask["seconds"])
+            if not pause(f"in-flight-{ask['id']}"):
+                time.sleep(ask["seconds"])
             deliver(request, ask)
     except Held as refusal:
         result(request, status="refused", holdId=refusal.hold["id"])
@@ -232,17 +237,17 @@ def submit(world, work, seconds=0.0, wait=True, lose=False):
     attempt = len(list(REQUESTS.glob(f"{work}.*.res"))) + 1
     request = REQUESTS / f"{work}.{attempt}.req"
     request.write_text(json.dumps({"id": work, "seconds": seconds}))
-    if lose:  # The reply never reaches the writer, which keeps the work to retry.
-        world["kept"].append(work)
-        event(world, "reply-lost", work=work)
-        return
     if not wait:
         event(world, "submitted", work=work)
         return
     # A long write is in flight once admitted; the writer does not wait it out. One that takes no
     # time is answered only by what became of it: its admission comes before the journal's answer.
     final = ("refused", "delivered", "duplicate") + (("admitted",) if seconds else ())
-    for _ in range(200):
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if (REQUESTS / f"admit-{work}-parked").exists():
+            # The bounded handshake saw delayed admission before the hold; let it enter admit().
+            (REQUESTS / f"park-admit-{work}").unlink(missing_ok=True)
         res = request.with_suffix(".res")
         if res.exists():
             answer = json.loads(res.read_text())
@@ -254,6 +259,10 @@ def submit(world, work, seconds=0.0, wait=True, lose=False):
         time.sleep(0.02)
     else:
         raise SystemExit(f"synthetic writer: no answer for {work}")
+    if lose:  # The reply never reaches the writer, which keeps the work to retry.
+        world["kept"].append(work)
+        event(world, "reply-lost", work=work, status=answer["status"])
+        return
     if answer["status"] == "refused":
         world["kept"].append(work)
     event(world, answer["status"], work=work, holdId=answer.get("holdId"))
@@ -421,8 +430,8 @@ class UpdateWorld:
             b / "sudo",
             f'echo "$*" >> "{r.sudo_calls}"\n[ "$1" = -u ] || exit 97\nshift 2\n'
             # Work a test starts just before the run places its hold, so it is in flight then.
-            f'case "$*" in *" maintenance hold "*) {self.world_cmd} hook before-hold;;\n'
-            f'  *" maintenance wait --id "*) {self.world_cmd} hook before-wait;; esac\n'
+            f'case "$*" in *" maintenance hold "*) {self.world_cmd} hook before-hold || exit;;\n'
+            f'  *" maintenance wait --id "*) {self.world_cmd} hook before-wait || exit;; esac\n'
             'exec "$@"',
         )
         _stub(
@@ -523,11 +532,19 @@ class UpdateWorld:
         world["releases"][revision] = behaviour
         self.save(world)
 
-    def hook(self, name: str, *work: str, seconds: float = 0.0, lose: bool = False) -> None:
-        """Submit ``work`` when the run reaches ``name``: ``before-hold`` without waiting, as a
-        write in flight, ``before-stop`` waiting for the answer. ``lose`` drops the reply."""
+    def hook(
+        self,
+        name: str,
+        *work: str,
+        seconds: float = 0.0,
+        lose: bool = False,
+        wait: bool = True,
+    ) -> None:
+        """Submit ``work`` when the run reaches ``name``. With ``wait=True`` (the default), a
+        timed write waits for admission and a zero-second write waits for its final answer before
+        the run continues; ``wait=False`` submits without waiting to exercise admission races.
+        ``lose`` drops the reply so the writer keeps the work to retry."""
         world = self.world()
-        wait = name != "before-hold"
         world["hooks"][name] = [[item, seconds, wait, lose] for item in work]
         self.save(world)
 
@@ -752,24 +769,74 @@ def test_writes_in_flight_finish_and_writes_after_the_drain_are_refused_then_del
     _exactly_once(w, "W-in-flight", "W-after-drain")
 
 
+def test_a_write_whose_admission_loses_the_race_to_the_hold_is_refused_then_delivered(world):
+    """A write submitted concurrently with hold placement whose admission lands after the hold
+    (plus late writes during drain and before stop) is refused under the hold, never cut off, and
+    delivered once on the new release when retried."""
+    w = world()
+    w.start_old()
+    requests = w.tmp / "requests"
+    # Hold admission of the racing write until hold.json lands, then let it enter admit().
+    (requests / "park-admit-W-racing-hold").touch()
+    w.hook("before-hold", "W-racing-hold", seconds=2, wait=False)
+    w.hook("before-wait", "W-during-drain", seconds=2)
+    w.hook("before-stop", "W-after-drain", seconds=2)
+    try:
+        done = w.run()
+    finally:
+        (requests / "park-admit-W-racing-hold").unlink(missing_ok=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (requests / "admit-W-racing-hold-parked").exists()
+    assert w.events("stop")[0]["inFlight"] == [] and w.world()["interrupted"] == []
+    racing = json.loads((requests / "W-racing-hold.1.res").read_text(encoding="utf-8"))
+    assert racing["status"] == "refused"
+    hold_id = racing["holdId"]
+    assert hold_id and hold_id.startswith(f"update-{TARGET_REV}-")
+    refused = w.events("refused")
+    assert [e["work"] for e in refused] == ["W-during-drain", "W-after-drain"]
+    assert {e["holdId"] for e in refused} == {hold_id}
+    assert w.deliveries() == {}
+
+    # Writers retry every refused write once the hold lifts; each delivers once on TARGET_REV.
+    w.tool("writer", "W-racing-hold")
+    w.retry_kept()
+    _exactly_once(w, "W-racing-hold", "W-during-drain", "W-after-drain")
+    for item in ("W-racing-hold", "W-during-drain", "W-after-drain"):
+        assert w.deliveries()[item][0]["revision"] == TARGET_REV
+
+
 def test_a_write_that_never_drains_stops_nothing_and_lifts_the_hold(world):
     w = world()
     old_pid = w.start_old()
+    requests = w.tmp / "requests"
+    # Delay admission until the before-hold handshake observes it, and hold W-stuck open until
+    # after the updater refuses so neither setup nor host load can race the drain wait (#5506).
+    (requests / "park-admit-W-stuck").touch()
+    (requests / "park-in-flight-W-stuck").touch()
     w.hook("before-hold", "W-stuck", seconds=8)
-    done = w.run()
-    assert done.returncode == 1, done.stdout + done.stderr
-    assert "did not acknowledge the hold with no write in flight" in done.stderr
-    assert "The hold on writes is lifted: the service was never stopped." in done.stderr
-    assert "Failed before the service stopped" in done.stderr
-    assert w.events("stop") == [] and w.app() == str(w.old_release)
-    assert w.world()["service"]["pid"] == old_pid
-    assert w.hold() is None
-    # The new release was removed, and the old service takes writes again.
-    assert sorted(p.name for p in (w.root.opt / "releases").iterdir()) == [w.old_release.name]
-    w.await_ack(lambda a: not a["held"])
-    w.tool("writer", "W-next")
+    try:
+        done = w.run()
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert (requests / "admit-W-stuck-parked").exists()
+        assert (requests / "in-flight-W-stuck-parked").exists()
+        assert [e["work"] for e in w.events("admitted")] == ["W-stuck"]
+        assert w.events("refused") == []
+        assert "did not acknowledge the hold with no write in flight" in done.stderr
+        assert "The hold on writes is lifted: the service was never stopped." in done.stderr
+        assert "Failed before the service stopped" in done.stderr
+        assert w.events("stop") == [] and w.world()["interrupted"] == []
+        assert w.app() == str(w.old_release)
+        assert w.world()["service"]["pid"] == old_pid
+        assert w.hold() is None
+        # The new release was removed, and the old service takes writes again while W-stuck runs.
+        assert sorted(p.name for p in (w.root.opt / "releases").iterdir()) == [w.old_release.name]
+        w.await_ack(lambda a: not a["held"] and a["inFlight"] == 1)
+        w.tool("writer", "W-next")
+    finally:
+        (requests / "park-admit-W-stuck").unlink(missing_ok=True)
+        (requests / "park-in-flight-W-stuck").unlink(missing_ok=True)
     w.await_ack(lambda a: a["inFlight"] == 0, timeout=15)
-    _exactly_once(w, "W-next")
+    _exactly_once(w, "W-stuck", "W-next")
 
 
 # ── Prerequisites ───────────────────────────────────────────────────────

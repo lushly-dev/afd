@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "bd0d39ff346626992b24961bdbf100389969fda243f907279980bdd26eec8814",
+  "current_import_sha256": "41f24acf1c25392ed0b9dc803e250800bd46461e241398191c2b0a91bd46e86e",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Wait for a zero-duration retry's answer, not its admission, in the Linux update harness (#5451); Exercise first Linux upgrade refusals and retain pending attempts through expiry (#5503); Cover retained legacy releases, ambiguous holds and alternate rollback links (#5503); Prove that a power cut leaving an unlinked incomplete release blocks an ordinary Linux update (#5503)"
+  "import_reason": "Hold the factory gateway's writes through a Linux update: maintenance hold, drain acknowledgments, admin maintenance commands and the updater harness (#5040); Hold gateway writes through a Linux update: admit uploads and delivery cursors, read the revision once, review fixes (#5040); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Wait for a zero-duration retry's answer, not its admission, in the Linux update harness (#5451); Exercise first Linux upgrade refusals and retain pending attempts through expiry (#5503); Cover retained legacy releases, ambiguous holds and alternate rollback links (#5503); Prove that a power cut leaving an unlinked incomplete release blocks an ordinary Linux update (#5503); Wait for stuck write admission with a bounded before-hold handshake and cover delayed-admission races in the Linux update harness (#5506)"
 }
