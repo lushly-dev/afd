@@ -319,7 +319,7 @@ export function measureTests(
 	const allRanked = rankTestFiles(analyzed, settings.threshold);
 	const inArea = (path) => !area || areaOf(path) === area;
 	const ranked = allRanked.filter((file) => inArea(file.path));
-	const free = ranked.find((file) => file.openPullRequests.length === 0);
+	const free = pulls.known ? ranked.find((file) => file.openPullRequests.length === 0) : undefined;
 	const duplicatedGroups = duplicates.groups
 		.filter((group) => group.files.some(inArea))
 		.map((group) => ({
@@ -443,9 +443,14 @@ function formatMockShare(file) {
 
 export function formatTestSweep(report, _settings, top) {
 	const { metrics } = report;
+	const areaLine =
+		report.area ??
+		(report.pullRequestsKnown
+			? 'none: every measured test file has an open pull request'
+			: 'unknown: open pull requests could not be completely read; decline automatic claims');
 	const lines = [
 		`Test sweep report @ ${metrics.head} (${metrics.date})`,
-		`  area: ${report.area ?? 'none: every measured test file has an open pull request'}`,
+		`  area: ${areaLine}`,
 		`  test files: ${metrics.testFiles} (${metrics.testLines} lines; ${metrics.overThreshold} at or over ${metrics.threshold} lines, largest ${metrics.largestLines})`,
 		`  mock-heavy files (>=${Math.round(HIGH_MOCK_SHARE * 100)}% mock assertions, >=${HIGH_MOCK_MIN_ASSERTIONS} mock asserts): ${metrics.highMockFiles}`,
 		`  duplicated cases across files: ${metrics.duplicatedCases} in ${metrics.duplicatedCaseGroups} groups`,
@@ -475,7 +480,10 @@ export function formatTestSweep(report, _settings, top) {
 	}
 
 	if (!report.pullRequestsKnown) {
-		lines.push('', 'Open pull requests were not read (`gh` failed): check candidates by hand.');
+		lines.push(
+			'',
+			'Open pull requests were not completely read (`gh` failed or results were truncated): decline automatic claims and check candidates by hand.'
+		);
 	}
 	return lines.join('\n');
 }

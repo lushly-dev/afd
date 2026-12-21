@@ -1,7 +1,8 @@
 /** The bloat-sweeper skill's script, which Botcore ships to every repository that seeds the skill. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import cp, { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -17,6 +18,7 @@ import {
 	isMeasured,
 	isSeededSkill,
 	NOT_KEEPING_UP,
+	openPullRequestsByPath,
 	parseMetrics,
 	rankOversized,
 	readSettings,
@@ -679,4 +681,383 @@ test('test sweep: reproduces the output pinned before its parsers moved out (#49
 		},
 		expected
 	);
+});
+
+/** Build a local `gh` mock serving `pr list` (capped at --limit / 100 files) and optional GraphQL pagination. */
+function makeMockGh(prs, { graphql = false, onGraphql } = {}) {
+	const readVar = (args, name) => {
+		for (let i = 0; i < args.length - 1; i++) {
+			if ((args[i] === '-f' || args[i] === '-F') && args[i + 1].startsWith(`${name}=`)) {
+				return args[i + 1].slice(name.length + 1);
+			}
+		}
+		return undefined;
+	};
+	return (args) => {
+		if (args[0] === 'pr' && args[1] === 'list') {
+			const limit = Number(args[args.indexOf('--limit') + 1]);
+			return JSON.stringify(
+				prs.slice(0, limit).map((pr) => ({
+					number: pr.number,
+					changedFiles: pr.changedFiles ?? pr.files.length,
+					files: pr.files.slice(0, 100),
+				}))
+			);
+		}
+		if (args[0] === 'api' && args[1] === 'graphql') {
+			if (onGraphql) return onGraphql(args, readVar);
+			if (!graphql) throw new Error('graphql unavailable');
+			const query = readVar(args, 'query') ?? '';
+			const after = readVar(args, 'after');
+			if (query.includes('pullRequest(number:')) {
+				const number = Number(readVar(args, 'number'));
+				const pr = prs.find((item) => item.number === number);
+				const offset = after ? Number(after.replace('file:', '')) : 0;
+				const slice = (pr?.files ?? []).slice(offset, offset + 100);
+				const nextOffset = offset + slice.length;
+				const hasNextPage = nextOffset < (pr?.files.length ?? 0);
+				return JSON.stringify({
+					data: {
+						repository: {
+							pullRequest: {
+								files: {
+									pageInfo: {
+										hasNextPage,
+										endCursor: hasNextPage ? `file:${nextOffset}` : null,
+									},
+									nodes: slice,
+								},
+							},
+						},
+					},
+				});
+			}
+			const offset = after ? Number(after.replace('pr:', '')) : 0;
+			const slice = prs.slice(offset, offset + 100);
+			const nextOffset = offset + slice.length;
+			const hasNextPage = nextOffset < prs.length;
+			return JSON.stringify({
+				data: {
+					repository: {
+						pullRequests: {
+							pageInfo: {
+								hasNextPage,
+								endCursor: hasNextPage ? `pr:${nextOffset}` : null,
+							},
+							nodes: slice.map((pr) => ({
+								number: pr.number,
+								changedFiles: pr.changedFiles ?? pr.files.length,
+								files: {
+									pageInfo: {
+										hasNextPage: pr.files.length > 100,
+										endCursor: pr.files.length > 100 ? 'file:100' : null,
+									},
+									nodes: pr.files.slice(0, 100),
+								},
+							})),
+						},
+					},
+				},
+			});
+		}
+		throw new Error(`unexpected gh invocation: ${args.join(' ')}`);
+	};
+}
+
+test('openPullRequestsByPath covers 2 and 201 PRs or reports incomplete coverage (#5536)', (t) => {
+	for (const count of [2, 201]) {
+		const prs = Array.from({ length: count }, (_, i) => ({
+			number: i + 1,
+			changedFiles: 1,
+			files: [{ path: `src/${i + 1}.ts` }],
+		}));
+		const calls = [];
+		const read = t.mock.method(cp, 'execFileSync', (tool, args) => {
+			calls.push([tool, args.slice(0, 2)]);
+			if (args[0] === 'pr' && args[1] === 'list') {
+				return JSON.stringify(prs.slice(0, Number(args[args.indexOf('--limit') + 1])));
+			}
+			throw new Error('graphql unavailable');
+		});
+		syncBuiltinESMExports();
+		try {
+			const { known, byPath } = openPullRequestsByPath(process.cwd());
+			if (count === 2) {
+				assert.equal(known, true);
+				assert.deepEqual(calls, [['gh', ['pr', 'list']]]);
+			} else {
+				assert.equal(known, false);
+				assert.equal(byPath.size, 0);
+				assert.deepEqual(calls, [
+					['gh', ['pr', 'list']],
+					['gh', ['api', 'graphql']],
+				]);
+			}
+			assert.ok(!known || byPath.has(`src/${count}.ts`), 'known PR data omitted a changed path');
+		} finally {
+			read.mock.restore();
+			syncBuiltinESMExports();
+		}
+	}
+});
+
+test('openPullRequestsByPath paginates past 200 PRs and 100 files per PR via GraphQL (#5536)', (t) => {
+	const prs201 = Array.from({ length: 201 }, (_, i) => ({
+		number: i + 1,
+		changedFiles: 1,
+		files: [{ path: `src/${i + 1}.ts` }],
+	}));
+	const mock201 = makeMockGh(prs201, { graphql: true });
+	const tools201 = [];
+	const read201 = t.mock.method(cp, 'execFileSync', (tool, args) => {
+		tools201.push(tool);
+		return mock201(args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const { known, byPath } = openPullRequestsByPath(process.cwd());
+		assert.equal(known, true);
+		assert.deepEqual(byPath.get('src/201.ts'), [201]);
+		assert.equal(byPath.size, 201);
+		assert.ok(tools201.every((tool) => tool === 'gh'));
+	} finally {
+		read201.mock.restore();
+		syncBuiltinESMExports();
+	}
+
+	// Single PR with 105 changed files: `gh pr list` truncates `files` at 100, GraphQL paginates the rest.
+	const widePr = [
+		{
+			number: 77,
+			changedFiles: 105,
+			files: Array.from({ length: 105 }, (_, i) => ({ path: `src/wide-${i + 1}.ts` })),
+		},
+	];
+	const mockWide = makeMockGh(widePr, { graphql: true });
+	const toolsWide = [];
+	const readWide = t.mock.method(cp, 'execFileSync', (tool, args) => {
+		toolsWide.push(tool);
+		return mockWide(args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const { known, byPath } = openPullRequestsByPath(process.cwd());
+		assert.equal(known, true);
+		assert.deepEqual(byPath.get('src/wide-105.ts'), [77]);
+		assert.equal(byPath.size, 105);
+		assert.ok(toolsWide.every((tool) => tool === 'gh'));
+	} finally {
+		readWide.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+test('openPullRequestsByPath returns unknown on GraphQL errors, malformed JSON, capped files, or non-advancing cursor (#5536)', (t) => {
+	const prs200 = Array.from({ length: 200 }, (_, i) => ({
+		number: i + 1,
+		changedFiles: 1,
+		files: [{ path: `src/${i + 1}.ts` }],
+	}));
+	const widePr = [
+		{
+			number: 77,
+			changedFiles: 105,
+			files: Array.from({ length: 105 }, (_, i) => ({ path: `src/wide-${i + 1}.ts` })),
+		},
+	];
+	const cases = [
+		{ prs: prs200, onGraphql: () => JSON.stringify({ errors: [{ message: 'rate limited' }] }) },
+		{ prs: prs200, onGraphql: () => '{not valid json' },
+		{
+			prs: prs200,
+			onGraphql: () =>
+				JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: {
+								pageInfo: { hasNextPage: true, endCursor: 'stuck' },
+								nodes: [
+									{
+										number: 1,
+										changedFiles: 1,
+										files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'a.ts' }] },
+									},
+								],
+							},
+						},
+					},
+				}),
+		},
+		// GraphQL caps PullRequest.files below changedFiles while ending with hasNextPage: false.
+		{
+			prs: widePr,
+			onGraphql: () =>
+				JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: {
+								pageInfo: { hasNextPage: false, endCursor: null },
+								nodes: [
+									{
+										number: 77,
+										changedFiles: 105,
+										files: {
+											pageInfo: { hasNextPage: false, endCursor: null },
+											nodes: widePr[0].files.slice(0, 100),
+										},
+									},
+								],
+							},
+						},
+					},
+				}),
+		},
+		// Per-PR file pagination page 2 fails with GraphQL errors.
+		{
+			prs: widePr,
+			onGraphql: (args, readVar) => {
+				if ((readVar(args, 'query') ?? '').includes('pullRequest(number:')) {
+					return JSON.stringify({ errors: [{ message: 'files page failed' }] });
+				}
+				return makeMockGh(widePr, { graphql: true })(args);
+			},
+		},
+		// Per-PR file pagination page 2 repeats its cursor.
+		{
+			prs: widePr,
+			onGraphql: (args, readVar) => {
+				if ((readVar(args, 'query') ?? '').includes('pullRequest(number:')) {
+					return JSON.stringify({
+						data: {
+							repository: {
+								pullRequest: {
+									files: {
+										pageInfo: { hasNextPage: true, endCursor: 'file:100' },
+										nodes: [{ path: 'src/wide-101.ts' }],
+									},
+								},
+							},
+						},
+					});
+				}
+				return makeMockGh(widePr, { graphql: true })(args);
+			},
+		},
+	];
+	for (const { prs, onGraphql } of cases) {
+		const mockGh = makeMockGh(prs, { onGraphql });
+		const tools = [];
+		const read = t.mock.method(cp, 'execFileSync', (tool, args) => {
+			tools.push(tool);
+			return mockGh(args);
+		});
+		syncBuiltinESMExports();
+		try {
+			const { known, byPath } = openPullRequestsByPath(process.cwd());
+			assert.equal(known, false);
+			assert.equal(byPath.size, 0);
+			assert.ok(tools.every((tool) => tool === 'gh'));
+		} finally {
+			read.mock.restore();
+			syncBuiltinESMExports();
+		}
+	}
+});
+
+test('recordBody writes unknown area when pullRequestsKnown is false (#5536)', () => {
+	const body = recordBody({
+		metrics: {
+			date: '2026-12-21',
+			head: 'abc1234',
+			overThreshold: 1,
+			duplicatedLines: 0,
+			spreadingClones: 0,
+		},
+		area: undefined,
+		pullRequestsKnown: false,
+	});
+	assert.match(body, /area `unknown \(open PRs not fully read\)`/u);
+});
+
+test('bloat and tests sweeps decline auto-area on truncated PRs and respect PR 201 when paginated (#5536)', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-sweep-pr-coverage-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))
+	);
+	const realExecFileSync = cp.execFileSync;
+	const git = (args) => realExecFileSync('git', args, { cwd: dir, env, stdio: 'pipe' });
+	const write = (rel, content) => {
+		const full = join(dir, rel);
+		mkdirSync(dirname(full), { recursive: true });
+		writeFileSync(full, content, 'utf8');
+	};
+	git(['init', '-b', 'main']);
+	git(['config', 'user.email', 'test@example.com']);
+	git(['config', 'user.name', 'Test User']);
+	write('package.json', '{"name":"demo"}\n');
+	write('botcore.toml', 'file_size_warn = 5\n');
+	write('packages/core/package.json', '{"name":"core"}\n');
+	write(
+		'packages/core/src/big.ts',
+		`${Array.from({ length: 10 }, (_, i) => `export const v${i} = ${i};`).join('\n')}\n`
+	);
+	write('packages/core/src/big.test.ts', 'it("checks", () => { expect(1).toBe(1); });\n');
+	git(['add', '.']);
+	git(['commit', '-m', 'init']);
+
+	const prs = Array.from({ length: 200 }, (_, i) => ({
+		number: i + 1,
+		changedFiles: 1,
+		files: [{ path: `other/${i + 1}.ts` }],
+	}));
+	prs.push({
+		number: 201,
+		changedFiles: 2,
+		files: [{ path: 'packages/core/src/big.ts' }, { path: 'packages/core/src/big.test.ts' }],
+	});
+
+	// Truncated PR visibility (GraphQL fails): both sweeps decline auto-area and warn.
+	const truncatedGh = makeMockGh(prs, { graphql: false });
+	const readTruncated = t.mock.method(cp, 'execFileSync', (tool, args, options) => {
+		if (tool !== 'gh') return realExecFileSync.call(cp, tool, args, options);
+		return truncatedGh(args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const bloatOut = sweepMain(['bloat'], dir);
+		assert.match(bloatOut, /area: unknown:/u);
+		assert.match(bloatOut, /decline automatic claims/u);
+
+		const testsJson = JSON.parse(sweepMain(['tests', '--json'], dir));
+		assert.equal(testsJson.pullRequestsKnown, false);
+		assert.equal(testsJson.area, null);
+		const testsOut = sweepMain(['tests'], dir);
+		assert.match(testsOut, /area: unknown:/u);
+		assert.match(testsOut, /decline automatic claims/u);
+	} finally {
+		readTruncated.mock.restore();
+		syncBuiltinESMExports();
+	}
+
+	// Paginated PR visibility (GraphQL succeeds): PR #201 is seen and marks both files skipped.
+	const paginatedGh = makeMockGh(prs, { graphql: true });
+	const readPaginated = t.mock.method(cp, 'execFileSync', (tool, args, options) => {
+		if (tool !== 'gh') return realExecFileSync.call(cp, tool, args, options);
+		return paginatedGh(args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const bloatOut = sweepMain(['bloat'], dir);
+		assert.match(bloatOut, /\[open PR #201: skip\]/u);
+		assert.match(bloatOut, /area: none: every oversized file/u);
+
+		const testsJson = JSON.parse(sweepMain(['tests', '--json'], dir));
+		assert.equal(testsJson.pullRequestsKnown, true);
+		assert.equal(testsJson.area, null);
+		assert.deepEqual(testsJson.files[0].openPullRequests, [201]);
+	} finally {
+		readPaginated.mock.restore();
+		syncBuiltinESMExports();
+	}
 });

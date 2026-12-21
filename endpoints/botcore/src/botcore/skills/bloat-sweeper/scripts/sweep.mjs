@@ -469,9 +469,10 @@ function measuresOf(labels = {}) {
 }
 
 /** The comment `bloat --record` posts: the measures in words, then the machine line. */
-export function recordBody({ metrics, area }) {
+export function recordBody({ metrics, area, pullRequestsKnown = true }) {
+	const areaLabel = area ?? (pullRequestsKnown ? 'none' : 'unknown (open PRs not fully read)');
 	return [
-		`**Bloat sweep ${metrics.date}** at \`${metrics.head}\`, area \`${area ?? 'none'}\``,
+		`**Bloat sweep ${metrics.date}** at \`${metrics.head}\`, area \`${areaLabel}\``,
 		'',
 		...measuresOf(metrics.labels)
 			.filter(([key]) => typeof metrics[key] === 'number')
@@ -621,19 +622,210 @@ export function churnByPath(root, days) {
 	return churn;
 }
 
-/** Open pull requests by the paths they change; empty when `gh` cannot answer. */
+/** Max open PRs read in one `gh pr list` call before falling back to GraphQL pagination. */
+const PR_LIST_LIMIT = 200;
+/** Max changed files returned per PR in `gh pr list` and in one GraphQL page. */
+const PR_FILES_PAGE_LIMIT = 100;
+/** Upper bound on GraphQL pages fetched for PRs or for one PR's files (10,000 items). */
+const MAX_GRAPHQL_PAGES = 100;
+
+const OPEN_PRS_GRAPHQL = `query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: ${PR_FILES_PAGE_LIMIT}, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        changedFiles
+        files(first: ${PR_FILES_PAGE_LIMIT}) {
+          pageInfo { hasNextPage endCursor }
+          nodes { path }
+        }
+      }
+    }
+  }
+}`;
+
+const PR_FILES_GRAPHQL = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: ${PR_FILES_PAGE_LIMIT}, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path }
+      }
+    }
+  }
+}`;
+
+function addPullRequestPath(byPath, path, number) {
+	let numbers = byPath.get(path);
+	if (!numbers) {
+		numbers = new Set();
+		byPath.set(path, numbers);
+	}
+	numbers.add(number);
+}
+
+function finalizePullRequestPaths(byPath) {
+	const result = new Map();
+	for (const [path, numbers] of byPath) result.set(path, [...numbers]);
+	return result;
+}
+
+function parseJson(text) {
+	if (typeof text !== 'string' || !text.trim()) return undefined;
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
+
+function validPageInfo(pageInfo) {
+	return (
+		Boolean(pageInfo) &&
+		typeof pageInfo === 'object' &&
+		typeof pageInfo.hasNextPage === 'boolean' &&
+		(!pageInfo.hasNextPage || (typeof pageInfo.endCursor === 'string' && pageInfo.endCursor !== ''))
+	);
+}
+
+function readPullRequestFilesGraphql(root, number, changedFiles, initialFiles, byPath) {
+	if (
+		!initialFiles ||
+		typeof initialFiles !== 'object' ||
+		!Array.isArray(initialFiles.nodes) ||
+		!validPageInfo(initialFiles.pageInfo)
+	)
+		return false;
+	const seenPaths = new Set();
+	for (const file of initialFiles.nodes) {
+		if (!file || typeof file.path !== 'string' || !file.path) return false;
+		seenPaths.add(file.path);
+		addPullRequestPath(byPath, file.path, number);
+	}
+	const isComplete = () =>
+		!(typeof changedFiles === 'number' && Number.isInteger(changedFiles) && changedFiles >= 0) ||
+		seenPaths.size >= changedFiles;
+	if (!initialFiles.pageInfo.hasNextPage) return isComplete();
+	let after = initialFiles.pageInfo.endCursor;
+	const seenCursors = new Set([after]);
+	for (let page = 1; page < MAX_GRAPHQL_PAGES; page++) {
+		const raw = run(
+			root,
+			'gh',
+			[
+				'api',
+				'graphql',
+				'-F',
+				'owner={owner}',
+				'-F',
+				'name={repo}',
+				'-F',
+				`number=${number}`,
+				'-f',
+				`after=${after}`,
+				'-f',
+				`query=${PR_FILES_GRAPHQL}`,
+			],
+			{ allowFailure: true }
+		);
+		const parsed = parseJson(raw);
+		if (!parsed || (Array.isArray(parsed.errors) && parsed.errors.length > 0)) return false;
+		const files = parsed.data?.repository?.pullRequest?.files;
+		if (!files || !Array.isArray(files.nodes) || !validPageInfo(files.pageInfo)) return false;
+		for (const file of files.nodes) {
+			if (!file || typeof file.path !== 'string' || !file.path) return false;
+			seenPaths.add(file.path);
+			addPullRequestPath(byPath, file.path, number);
+		}
+		if (!files.pageInfo.hasNextPage) return isComplete();
+		after = files.pageInfo.endCursor;
+		if (seenCursors.has(after)) return false;
+		seenCursors.add(after);
+	}
+	return false;
+}
+
+function openPullRequestsByPathGraphql(root) {
+	const byPath = new Map();
+	let after = null;
+	const seenCursors = new Set();
+	for (let page = 0; page < MAX_GRAPHQL_PAGES; page++) {
+		const args = [
+			'api',
+			'graphql',
+			'-F',
+			'owner={owner}',
+			'-F',
+			'name={repo}',
+			'-f',
+			`query=${OPEN_PRS_GRAPHQL}`,
+		];
+		if (after !== null) args.push('-f', `after=${after}`);
+		const raw = run(root, 'gh', args, { allowFailure: true });
+		const parsed = parseJson(raw);
+		if (!parsed || (Array.isArray(parsed.errors) && parsed.errors.length > 0))
+			return { byPath: new Map(), known: false };
+		const connection = parsed.data?.repository?.pullRequests;
+		if (!connection || !Array.isArray(connection.nodes) || !validPageInfo(connection.pageInfo))
+			return { byPath: new Map(), known: false };
+		for (const pr of connection.nodes) {
+			if (!pr || typeof pr !== 'object' || !Number.isInteger(pr.number))
+				return { byPath: new Map(), known: false };
+			if (!readPullRequestFilesGraphql(root, pr.number, pr.changedFiles, pr.files, byPath))
+				return { byPath: new Map(), known: false };
+		}
+		if (!connection.pageInfo.hasNextPage) {
+			return { byPath: finalizePullRequestPaths(byPath), known: true };
+		}
+		after = connection.pageInfo.endCursor;
+		if (seenCursors.has(after)) return { byPath: new Map(), known: false };
+		seenCursors.add(after);
+	}
+	return { byPath: new Map(), known: false };
+}
+
+/**
+ * Open pull requests by the paths they change; empty with `known: false` when `gh` cannot answer,
+ * results are truncated, or GraphQL pagination cannot complete.
+ */
 export function openPullRequestsByPath(root) {
 	const output = run(
 		root,
 		'gh',
-		['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,files'],
+		[
+			'pr',
+			'list',
+			'--state',
+			'open',
+			'--limit',
+			String(PR_LIST_LIMIT),
+			'--json',
+			'number,changedFiles,files',
+		],
 		{ allowFailure: true }
 	);
+	const prs = parseJson(output);
+	if (!Array.isArray(prs)) return { byPath: new Map(), known: false };
+	if (prs.length >= PR_LIST_LIMIT) return openPullRequestsByPathGraphql(root);
 	const byPath = new Map();
-	if (!output) return { byPath, known: false };
-	for (const { number, files } of JSON.parse(output))
-		for (const { path } of files ?? []) byPath.set(path, [...(byPath.get(path) ?? []), number]);
-	return { byPath, known: true };
+	for (const pr of prs) {
+		if (!pr || typeof pr !== 'object' || !Number.isInteger(pr.number) || !Array.isArray(pr.files))
+			return { byPath: new Map(), known: false };
+		const filesTruncated =
+			typeof pr.changedFiles === 'number' &&
+			Number.isInteger(pr.changedFiles) &&
+			pr.changedFiles >= 0
+				? pr.files.length < pr.changedFiles
+				: pr.files.length >= PR_FILES_PAGE_LIMIT;
+		if (filesTruncated) return openPullRequestsByPathGraphql(root);
+		for (const file of pr.files) {
+			if (!file || typeof file.path !== 'string' || !file.path)
+				return { byPath: new Map(), known: false };
+			addPullRequestPath(byPath, file.path, pr.number);
+		}
+	}
+	return { byPath: finalizePullRequestPaths(byPath), known: true };
 }
 
 function cohesiveVerdicts(root, settings) {
@@ -703,7 +895,9 @@ function measureBloat(root, settings, area, paths) {
 	const candidates = oversized.filter(
 		(file) => inArea(file.path) && !isJudgedCohesive(file, verdicts)
 	);
-	const free = candidates.find((file) => file.openPullRequests.length === 0);
+	const free = pulls.known
+		? candidates.find((file) => file.openPullRequests.length === 0)
+		: undefined;
 	const repository = repositoryMeasures(root, settings);
 	const metrics = {
 		date: new Date().toISOString().slice(0, 10),
@@ -830,9 +1024,14 @@ const heldBy = (numbers) =>
 /** The report `bloat` prints: the measures first, the repository's own among them. */
 export function formatBloat(report, settings, top) {
 	const { metrics } = report;
+	const areaLine =
+		report.area ??
+		(report.pullRequestsKnown
+			? 'none: every oversized file is judged cohesive or has an open pull request'
+			: 'unknown: open pull requests could not be completely read; decline automatic claims');
 	const lines = [
 		`Bloat report @ ${metrics.head} (${metrics.date})`,
-		`  area: ${report.area ?? 'none: every oversized file is judged cohesive or has an open pull request'}`,
+		`  area: ${areaLine}`,
 		`  files at or over ${metrics.threshold} lines: ${metrics.overThreshold} (largest ${metrics.largestLines})`,
 		`  duplicated lines: ${metrics.duplicatedLines} in ${metrics.cloneGroups} copies, ${metrics.spreadingClones} of them in ${SPREADING_FILES}+ files`,
 		...Object.entries(metrics.labels ?? {}).map(([key, label]) => `  ${label}: ${metrics[key]}`),
@@ -859,7 +1058,10 @@ export function formatBloat(report, settings, top) {
 	if (report.repositoryLines.length)
 		lines.push('', 'Repository measures:', ...report.repositoryLines.map((line) => `  ${line}`));
 	if (!report.pullRequestsKnown)
-		lines.push('', 'Open pull requests were not read (`gh` failed): check candidates by hand.');
+		lines.push(
+			'',
+			'Open pull requests were not completely read (`gh` failed or results were truncated): decline automatic claims and check candidates by hand.'
+		);
 	return lines.join('\n');
 }
 

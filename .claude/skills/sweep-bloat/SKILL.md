@@ -7,7 +7,7 @@ description: >
 argument-hint: "[check] [defects | tests] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.4.2
+  version: 1.4.3
   portable: true
 ---
 
@@ -58,7 +58,7 @@ copied between files, widest spread first, marks anything an open pull request
 touches, and names an area: the nearest package (a directory with `package.json`,
 `pyproject.toml`, `Cargo.toml` or `go.mod`) holding the top free file. `--record`
 comments the measurement on the trend issue before anything changes, so the log
-shows the main branch as daily work left it. With no area given and none free, a
+shows the main branch as daily work left it. With no area given, none free, and open pull requests read (`pullRequestsKnown: true`), a
 scheduled pass can take `sweep.mjs area`: its first line is this week's area in a
 rotation through every area, and the rest lists the rotation. An `--area` that holds
 no measured source is refused with the areas meant most likely.
@@ -105,7 +105,10 @@ Take the top `budget` items in the named area, in this order:
    its feature warrants. Growth from new features is expected and is not a finding.
 
 Skip anything the report marks with an open pull request: a refactor under
-someone's open diff costs them a conflict.
+someone's open diff costs them a conflict. If the report says open pull requests
+were not completely read (`pullRequestsKnown: false`, for example when `gh` fails
+or pagination does not complete), decline automatic claims and verify candidates
+against open pull requests by hand before editing.
 
 ## 3. Judge before cutting
 
@@ -152,7 +155,8 @@ Also posted as a comment on the trend issue once the PR is open:
 Re-derived under MIT from Lushly's `do-sweep` defect mode (`lushly-dev/afd#1387`, `#2832`).
 This is a sweep mode, not a commit gate requiring a failing test before every fix.
 
-1. **Rank hotspots** in the chosen area (size weighted by recent churn, skipping files in open PRs):
+1. **Rank hotspots** in the chosen area (size weighted by recent churn, skipping files in open PRs;
+   if `pullRequestsKnown` is `false`, decline automatic hotspot claims and check open PRs by hand):
 
    ```bash
    node <this skill>/scripts/defect-sweep.mjs targets [--area <name>] [--top <n>]
@@ -238,7 +242,8 @@ tracked test files it skips.
 3. **Judge before acting:** signals flag a test file; they do not convict it. A large
    conformance suite, a file mapping every store method, or an integration suite with
    distinct behavioral assertions earns its place. Skip files touched by an open pull
-   request.
+   request; if `pullRequestsKnown` is `false`, decline automatic claims until open pull
+   requests are checked by hand.
 
 4. **Act by folding (up to `budget`):** acting on a candidate means folding its
    worthwhile cases into an existing test file or parameterized table (such as
