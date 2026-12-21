@@ -276,24 +276,300 @@ const request: McpRequest = createMcpRequest('tools/call', {
 ### Pipelines
 
 `executePipeline` runs chained steps; the server's `afd-pipe` tool and `DirectClient.pipe` both use it.
-Variable references follow [`spec/pipeline-variables.md`](https://github.com/lushly-dev/afd/blob/main/spec/pipeline-variables.md), which
-Python and Rust implement too:
+Variable references follow [`spec/pipeline-variables.md`](https://github.com/lushly-dev/afd/blob/main/spec/pipeline-variables.md)
+and the `PipelineResult` wire rules live in [`spec/schema/README.md`](https://github.com/lushly-dev/afd/blob/main/spec/schema/README.md#pipelineresult),
+which Python, Rust and C++ implement too.
+
+Per [`spec/schema/README.md`](https://github.com/lushly-dev/afd/blob/main/spec/schema/README.md#pipelineresult),
+`result.data` holds the **last successful step's** `data` (omitted when no step succeeded), and
+`result.metadata.confidence` is the minimum confidence across **successful** steps (defaulting to
+`1` when successful steps omit `confidence`, or `0` when none succeeded). If a conditional step is
+skipped or fails, `result.data` can still hold another successful step's answer—either an earlier
+step (as in the three-step example below) or a later step that succeeded after a false `when` or
+under `continueOnFailure`—and `result.metadata.confidence` can still be `1`.
+
+Give the requested step an alias (`as`) that no other step in the request uses, and inspect
+`result.steps` for both `command` and `status` before reporting success (the lookup returns the
+first matching alias):
+
+- **`success`**: the aliased step matches the requested `command` and has `status === 'success'`.
+- **`skipped`**: the aliased step matches `command` and has `status === 'skipped'`; `step.error` is
+  present when the step was skipped due to a pipeline timeout (`PIPELINE_TIMEOUT`) or caller
+  cancellation (`COMMAND_CANCELLED`), and absent for a false `when` condition or another step's
+  non-timeout failure (including `UNSUPPORTED_OPTION` on a later step). Any last successful step's
+  answer stays in `result.data`.
+- **`failed`**: the aliased step matches `command` and has `status === 'failure'`; inspect
+  `step.error` while any last successful step's answer stays in `result.data`.
+- **`missing`**: no step has that alias, or the step at that alias ran a different `command`. For a
+  pre-execution rejection (one synthetic step with `index: -1` and `command: ''`), check
+  `result.steps[0]` when `index === -1` and read its `error` (`code` and `suggestion`) to
+  distinguish a rejected request from a mistyped alias.
+
+Data truthiness cannot establish success. Checking `if (result.data)` mistakes another successful
+step for the requested step when the requested step was skipped or failed, and checking
+`if (step.data)` drops valid `false`, `0`, `""` or explicit `null` payloads. Establish success from
+`step.status` and `step.command` first; where data is expected, check presence instead of truthiness
+(`step.data !== undefined` in TypeScript; `'data' in step.model_fields_set` on a Python
+`StepResult`, or `'data' in step` on a wire dict from `to_wire`) so `false`, `0` and explicit `null`
+remain distinct from omitted `data`. The existing behavior vectors in
+[`spec/vectors/pipeline-variables.json`](https://github.com/lushly-dev/afd/blob/main/spec/vectors/pipeline-variables.json)
+and [`spec/vectors/batch-controls.json`](https://github.com/lushly-dev/afd/blob/main/spec/vectors/batch-controls.json)
+pin explicit `null` vs. omitted `data`, retained last-successful-step `data`, `PIPELINE_TIMEOUT`
+on skipped steps, and synthetic `index: -1` rejections across implementations.
+
+#### TypeScript example (effect-free local stub)
 
 ```typescript
-import { executePipeline } from '@lushly-dev/afd-core';
+import {
+  createError,
+  executePipeline,
+  failure,
+  success,
+  type CommandError,
+  type CommandExecutor,
+  type CommandResult,
+  type PipelineRequest,
+  type PipelineResult,
+} from '@lushly-dev/afd-core';
 
-const result = await executePipeline(
-  {
-    input: { userId: 'u-1' }, // any JSON value; steps read it as $input
-    steps: [
-      { command: 'user-get', input: { id: '$input.userId' }, as: 'user' },
-      { command: 'order-list', input: { userId: '$prev.id', currency: '$$USD' } },
-      { command: 'invoice-send', input: { email: '$steps.user.email' }, when: { $exists: '$prev.items[0]' } },
-    ],
-  },
-  (name, input, context) => registry.execute(name, input, context)
+function createLocalStub(options: {
+  items: Array<{ id: string }>;
+  invoiceResult?: CommandResult;
+}): CommandExecutor {
+  return async (name, input) => {
+    if (name === 'user-get') return success({ id: 'u-1', email: 'ada@example.com' });
+    if (name === 'order-list') {
+      const { currency } = input as { currency: string };
+      return success({ items: options.items, currency });
+    }
+    if (name === 'invoice-send') {
+      return options.invoiceResult ?? success({ sent: true });
+    }
+    return failure(
+      createError('COMMAND_NOT_FOUND', `Unknown command: ${name}`, {
+        suggestion: 'Check the step command name and try again',
+      })
+    );
+  };
+}
+
+type RequestedStepOutcome =
+  | { outcome: 'success'; hasData: boolean; data: unknown }
+  | {
+      outcome: 'skipped';
+      error: CommandError | undefined;
+      hasLastSuccessfulData: boolean;
+      lastSuccessfulData: unknown;
+    }
+  | {
+      outcome: 'failed';
+      error: CommandError | undefined;
+      hasLastSuccessfulData: boolean;
+      lastSuccessfulData: unknown;
+    }
+  | {
+      outcome: 'missing';
+      rejectionError: CommandError | undefined;
+      hasLastSuccessfulData: boolean;
+      lastSuccessfulData: unknown;
+    };
+
+function checkRequestedStep(
+  result: PipelineResult,
+  alias: string,
+  command: string
+): RequestedStepOutcome {
+  const hasLastSuccessfulData = result.data !== undefined;
+  const rejectionError = result.steps[0]?.index === -1 ? result.steps[0].error : undefined;
+  const step = result.steps.find((s) => s.alias === alias);
+  if (!step || step.command !== command) {
+    return {
+      outcome: 'missing',
+      rejectionError,
+      hasLastSuccessfulData,
+      lastSuccessfulData: result.data,
+    };
+  }
+  if (step.status === 'success') {
+    // Preserve false, 0 and explicit null while distinguishing omitted data.
+    return { outcome: 'success', hasData: step.data !== undefined, data: step.data };
+  }
+  if (step.status === 'skipped') {
+    return {
+      outcome: 'skipped',
+      error: step.error,
+      hasLastSuccessfulData,
+      lastSuccessfulData: result.data,
+    };
+  }
+  if (step.status === 'failure') {
+    return {
+      outcome: 'failed',
+      error: step.error,
+      hasLastSuccessfulData,
+      lastSuccessfulData: result.data,
+    };
+  }
+  return {
+    outcome: 'missing',
+    rejectionError,
+    hasLastSuccessfulData,
+    lastSuccessfulData: result.data,
+  };
+}
+
+const request: PipelineRequest = {
+  input: { userId: 'u-1' }, // any JSON value; steps read it as $input
+  steps: [
+    { command: 'user-get', input: { id: '$input.userId' }, as: 'user' },
+    { command: 'order-list', input: { userId: '$prev.id', currency: '$$USD' } },
+    {
+      command: 'invoice-send',
+      input: { email: '$steps.user.email' },
+      as: 'invoice',
+      when: { $exists: '$prev.items[0]' },
+    },
+  ],
+};
+
+// Skipped: order-list returns no items, result.data retains order-list's output, confidence is 1.
+const skipped = await executePipeline(request, createLocalStub({ items: [] }));
+checkRequestedStep(skipped, 'invoice', 'invoice-send');
+// { outcome: 'skipped', error: undefined, hasLastSuccessfulData: true, lastSuccessfulData: { items: [], currency: '$USD' } }
+
+// Failed: invoice-send fails, result.data still retains order-list's output, confidence is 1.
+const failed = await executePipeline(
+  request,
+  createLocalStub({
+    items: [{ id: 'ord-1' }],
+    invoiceResult: failure(
+      createError('INVOICE_DELIVERY_FAILED', 'Mailbox temporarily unavailable', {
+        suggestion: 'Retry invoice-send once mail delivery recovers',
+        retryable: true,
+      })
+    ),
+  })
 );
+checkRequestedStep(failed, 'invoice', 'invoice-send');
+// { outcome: 'failed', error: { code: 'INVOICE_DELIVERY_FAILED', ... }, hasLastSuccessfulData: true, lastSuccessfulData: { items: [{ id: 'ord-1' }], currency: '$USD' } }
 ```
+
+#### Python equivalent (effect-free local stub)
+
+```python
+from typing import Any
+
+from afd import CommandResult, error, success
+from afd.core.pipeline import (
+    PipelineRequest,
+    PipelineResult,
+    PipelineStep,
+    StepStatus,
+    execute_pipeline,
+)
+
+
+def make_local_stub(
+    items: list[dict[str, str]],
+    invoice_result: CommandResult[Any] | None = None,
+):
+    async def stub(name: str, input: dict[str, Any]) -> CommandResult[Any]:
+        if name == "user-get":
+            return success({"id": "u-1", "email": "ada@example.com"})
+        if name == "order-list":
+            return success({"items": items, "currency": input["currency"]})
+        if name == "invoice-send":
+            return invoice_result if invoice_result is not None else success({"sent": True})
+        return error(
+            "COMMAND_NOT_FOUND",
+            f"Unknown command: {name}",
+            suggestion="Check the step command name and try again",
+        )
+
+    return stub
+
+
+def check_requested_step(
+    result: PipelineResult[Any],
+    alias: str,
+    command: str,
+) -> dict[str, Any]:
+    has_last_successful = "data" in result.model_fields_set
+    rejection_error = (
+        result.steps[0].error if result.steps and result.steps[0].index == -1 else None
+    )
+    step = next((s for s in result.steps if s.alias == alias), None)
+    if step is None or step.command != command:
+        return {
+            "outcome": "missing",
+            "rejection_error": rejection_error,
+            "has_last_successful_data": has_last_successful,
+            "last_successful_data": result.data,
+        }
+    if step.status == StepStatus.SUCCESS:
+        # model_fields_set preserves False, 0 and explicit None while detecting omitted data.
+        return {
+            "outcome": "success",
+            "has_data": "data" in step.model_fields_set,
+            "data": step.data,
+        }
+    if step.status == StepStatus.SKIPPED:
+        return {
+            "outcome": "skipped",
+            "error": step.error,
+            "has_last_successful_data": has_last_successful,
+            "last_successful_data": result.data,
+        }
+    if step.status == StepStatus.FAILURE:
+        return {
+            "outcome": "failed",
+            "error": step.error,
+            "has_last_successful_data": has_last_successful,
+            "last_successful_data": result.data,
+        }
+    return {
+        "outcome": "missing",
+        "rejection_error": rejection_error,
+        "has_last_successful_data": has_last_successful,
+        "last_successful_data": result.data,
+    }
+
+
+request = PipelineRequest(
+    input={"userId": "u-1"},
+    steps=[
+        PipelineStep(command="user-get", input={"id": "$input.userId"}, as_="user"),
+        PipelineStep(command="order-list", input={"userId": "$prev.id", "currency": "$$USD"}),
+        PipelineStep(
+            command="invoice-send",
+            input={"email": "$steps.user.email"},
+            as_="invoice",
+            when={"$exists": "$prev.items[0]"},
+        ),
+    ],
+)
+
+skipped = await execute_pipeline(request, make_local_stub(items=[]))
+check_requested_step(skipped, "invoice", "invoice-send")
+# {'outcome': 'skipped', 'error': None, 'has_last_successful_data': True, 'last_successful_data': {'items': [], 'currency': '$USD'}}
+
+failed = await execute_pipeline(
+    request,
+    make_local_stub(
+        items=[{"id": "ord-1"}],
+        invoice_result=error(
+            "INVOICE_DELIVERY_FAILED",
+            "Mailbox temporarily unavailable",
+            suggestion="Retry invoice-send once mail delivery recovers",
+            retryable=True,
+        ),
+    ),
+)
+check_requested_step(failed, "invoice", "invoice-send")
+# {'outcome': 'failed', 'error': CommandError(...), 'has_last_successful_data': True, 'last_successful_data': {'items': [{'id': 'ord-1'}], 'currency': '$USD'}}
+```
+
+#### Reference and execution rules
 
 - A string is a reference only when the **whole string** is `$prev`, `$first`, `$steps[N]`,
   `$steps.<alias>` or `$input`, optionally followed by `.<path>` (`user.name`, `items[2]`, `items.2`).

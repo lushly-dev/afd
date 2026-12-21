@@ -1,11 +1,12 @@
 """Tests for pipeline types and execution."""
 
 import asyncio
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from afd import error, success
+from afd import CommandResult, error, success
 from afd.core.metadata import Source, Warning
 from afd.core.pipeline import (
     PipelineContext,
@@ -35,7 +36,8 @@ from afd.core.pipeline import (
     resolve_variables,
 )
 from afd.core.result import ResultMetadata
-from afd.core.wire import WIRE_ENVELOPE
+from afd.core.wire import WIRE_ENVELOPE, to_wire
+from tests.vector_support import load as load_vectors
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # TYPE TESTS
@@ -977,3 +979,407 @@ class TestCreatePipeline:
             input={"key": "value"},
         )
         assert pipeline.input == {"key": "value"}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# REQUESTED STEP INSPECTION (packages/core/README.md EXAMPLES & VECTORS)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _assert_exact_value(actual: Any, expected: Any) -> None:
+    assert type(actual) is type(expected)
+    assert actual == expected
+
+
+def _check_requested_step(
+    result: PipelineResult[Any],
+    alias: str,
+    command: str,
+) -> dict[str, Any]:
+    has_last_successful = "data" in result.model_fields_set
+    rejection_error = (
+        result.steps[0].error if result.steps and result.steps[0].index == -1 else None
+    )
+    step = next((s for s in result.steps if s.alias == alias), None)
+    if step is None or step.command != command:
+        return {
+            "outcome": "missing",
+            "rejection_error": rejection_error,
+            "has_last_successful_data": has_last_successful,
+            "last_successful_data": result.data,
+        }
+    if step.status == StepStatus.SUCCESS:
+        return {
+            "outcome": "success",
+            "has_data": "data" in step.model_fields_set,
+            "data": step.data,
+        }
+    if step.status == StepStatus.SKIPPED:
+        return {
+            "outcome": "skipped",
+            "error": step.error,
+            "has_last_successful_data": has_last_successful,
+            "last_successful_data": result.data,
+        }
+    if step.status == StepStatus.FAILURE:
+        return {
+            "outcome": "failed",
+            "error": step.error,
+            "has_last_successful_data": has_last_successful,
+            "last_successful_data": result.data,
+        }
+    return {
+        "outcome": "missing",
+        "rejection_error": rejection_error,
+        "has_last_successful_data": has_last_successful,
+        "last_successful_data": result.data,
+    }
+
+
+def _make_invoice_stub(
+    items: list[dict[str, str]],
+    invoice_result: CommandResult[Any] | None = None,
+):
+    calls: list[dict[str, Any]] = []
+
+    async def stub(name: str, input: dict[str, Any]) -> CommandResult[Any]:
+        calls.append({"command": name, "input": input})
+        if name == "user-get":
+            return success({"id": "u-1", "email": "ada@example.com"})
+        if name == "order-list":
+            return success({"items": items, "currency": input["currency"]})
+        if name == "invoice-send":
+            return invoice_result if invoice_result is not None else success({"sent": True})
+        return error(
+            "COMMAND_NOT_FOUND",
+            f"Unknown command: {name}",
+            suggestion="Check the step command name and try again",
+        )
+
+    return stub, calls
+
+
+def _invoice_request() -> PipelineRequest:
+    return PipelineRequest(
+        input={"userId": "u-1"},
+        steps=[
+            PipelineStep(command="user-get", input={"id": "$input.userId"}, as_="user"),
+            PipelineStep(command="order-list", input={"userId": "$prev.id", "currency": "$$USD"}),
+            PipelineStep(
+                command="invoice-send",
+                input={"email": "$steps.user.email"},
+                as_="invoice",
+                when={"$exists": "$prev.items[0]"},
+            ),
+        ],
+    )
+
+
+class TestRequestedStepInspection:
+    """Exercise the README conditional invoice-send examples and existing vectors."""
+
+    @pytest.mark.asyncio
+    async def test_reports_success_when_aliased_step_succeeds(self):
+        stub, calls = _make_invoice_stub(items=[{"id": "ord-1"}])
+        result = await execute_pipeline(_invoice_request(), stub)
+
+        assert calls == [
+            {"command": "user-get", "input": {"id": "u-1"}},
+            {"command": "order-list", "input": {"userId": "u-1", "currency": "$USD"}},
+            {"command": "invoice-send", "input": {"email": "ada@example.com"}},
+        ]
+        assert result.metadata.confidence == 1.0
+        assert result.metadata.completed_steps == 3
+        assert _check_requested_step(result, "invoice", "invoice-send") == {
+            "outcome": "success",
+            "has_data": True,
+            "data": {"sent": True},
+        }
+
+    @pytest.mark.asyncio
+    async def test_distinguishes_skipped_step_with_retained_previous_data_and_confidence_one(self):
+        stub, calls = _make_invoice_stub(items=[])
+        result = await execute_pipeline(_invoice_request(), stub)
+
+        assert [c["command"] for c in calls] == ["user-get", "order-list"]
+        assert result.data == {"items": [], "currency": "$USD"}
+        assert result.metadata.confidence == 1.0
+        assert result.metadata.completed_steps == 2
+        assert result.metadata.total_steps == 3
+        assert _check_requested_step(result, "invoice", "invoice-send") == {
+            "outcome": "skipped",
+            "error": None,
+            "has_last_successful_data": True,
+            "last_successful_data": {"items": [], "currency": "$USD"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_distinguishes_failed_step_with_retained_previous_data_and_confidence_one(self):
+        delivery_failure = error(
+            "INVOICE_DELIVERY_FAILED",
+            "Mailbox temporarily unavailable",
+            suggestion="Retry invoice-send once mail delivery recovers",
+            retryable=True,
+        )
+        stub, _ = _make_invoice_stub(items=[{"id": "ord-1"}], invoice_result=delivery_failure)
+        result = await execute_pipeline(_invoice_request(), stub)
+
+        assert result.data == {"items": [{"id": "ord-1"}], "currency": "$USD"}
+        assert result.metadata.confidence == 1.0
+        assert result.metadata.completed_steps == 2
+        assert result.metadata.total_steps == 3
+        checked = _check_requested_step(result, "invoice", "invoice-send")
+        assert checked["outcome"] == "failed"
+        assert checked["error"] is not None
+        assert checked["error"].code == "INVOICE_DELIVERY_FAILED"
+        assert checked["error"].suggestion == "Retry invoice-send once mail delivery recovers"
+        assert checked["has_last_successful_data"] is True
+        assert checked["last_successful_data"] == {"items": [{"id": "ord-1"}], "currency": "$USD"}
+
+    @pytest.mark.asyncio
+    async def test_reports_missing_for_absent_alias_command_mismatch_and_rejected_envelope(self):
+        from afd.server import create_server
+
+        stub, _ = _make_invoice_stub(items=[{"id": "ord-1"}])
+        result = await execute_pipeline(_invoice_request(), stub)
+
+        assert _check_requested_step(result, "nonexistent", "invoice-send") == {
+            "outcome": "missing",
+            "rejection_error": None,
+            "has_last_successful_data": True,
+            "last_successful_data": {"sent": True},
+        }
+        assert _check_requested_step(result, "user", "invoice-send") == {
+            "outcome": "missing",
+            "rejection_error": None,
+            "has_last_successful_data": True,
+            "last_successful_data": {"sent": True},
+        }
+
+        batch_controls = load_vectors("batch-controls.json")
+        blank_command = next(
+            entry
+            for entry in batch_controls["pipeline"]
+            if entry["name"] == "invalid envelope: a blank command name; no step runs"
+        )
+        server = create_server("requested-step-missing")
+        rejected = await server.call_tool("afd-pipe", blank_command["request"])
+        assert isinstance(rejected, PipelineResult)
+        assert rejected.steps[0].index == -1
+        assert rejected.steps[0].command == ""
+        checked_rejected = _check_requested_step(rejected, "invoice", "invoice-send")
+        assert checked_rejected["outcome"] == "missing"
+        assert checked_rejected["rejection_error"] is not None
+        assert checked_rejected["rejection_error"].code == "INVALID_PIPELINE_REQUEST"
+        assert checked_rejected["rejection_error"].suggestion is not None
+        assert checked_rejected["has_last_successful_data"] is False
+        assert checked_rejected["last_successful_data"] is None
+
+    @pytest.mark.asyncio
+    async def test_surfaces_timeout_error_on_skipped_step_and_later_success_in_result_data(self):
+        async def timeout_stub(name: str, input: dict[str, Any]) -> CommandResult[Any]:
+            if name == "order-list":
+                return success({"items": [{"id": "ord-1"}]})
+            if name == "slow-prepare":
+                await asyncio.Event().wait()
+                return success({"prepared": True})
+            return success({"sent": True})
+
+        timed_out = await execute_pipeline(
+            PipelineRequest(
+                steps=[
+                    PipelineStep(command="order-list"),
+                    PipelineStep(command="slow-prepare"),
+                    PipelineStep(command="invoice-send", as_="invoice"),
+                ],
+                options=PipelineOptions(timeout_ms=50),
+            ),
+            timeout_stub,
+        )
+        checked_timeout = _check_requested_step(timed_out, "invoice", "invoice-send")
+        assert checked_timeout["outcome"] == "skipped"
+        assert checked_timeout["error"] is not None
+        assert checked_timeout["error"].code == "PIPELINE_TIMEOUT"
+        assert checked_timeout["error"].retryable is True
+        assert checked_timeout["has_last_successful_data"] is True
+        assert checked_timeout["last_successful_data"] == {"items": [{"id": "ord-1"}]}
+
+        async def continue_stub(name: str, input: dict[str, Any]) -> CommandResult[Any]:
+            if name == "order-list":
+                return success({"items": []})
+            if name == "summary-build":
+                return success({"summary": "no-items"})
+            return success({"sent": True})
+
+        continued = await execute_pipeline(
+            PipelineRequest(
+                steps=[
+                    PipelineStep(command="order-list"),
+                    PipelineStep(
+                        command="invoice-send",
+                        as_="invoice",
+                        when={"$exists": "$prev.items[0]"},
+                    ),
+                    PipelineStep(command="summary-build"),
+                ]
+            ),
+            continue_stub,
+        )
+        assert _check_requested_step(continued, "invoice", "invoice-send") == {
+            "outcome": "skipped",
+            "error": None,
+            "has_last_successful_data": True,
+            "last_successful_data": {"summary": "no-items"},
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(False, id="false"),
+            pytest.param(0, id="zero"),
+            pytest.param(None, id="explicit-null"),
+        ],
+    )
+    async def test_preserves_falsy_and_explicit_null_data_on_success(self, value: Any):
+        stub, _ = _make_invoice_stub(items=[{"id": "ord-1"}], invoice_result=success(value))
+        result = await execute_pipeline(_invoice_request(), stub)
+
+        checked = _check_requested_step(result, "invoice", "invoice-send")
+        assert checked["outcome"] == "success"
+        assert checked["has_data"] is True
+        _assert_exact_value(checked["data"], value)
+
+        wire = to_wire(result)
+        assert "data" in wire["steps"][2]
+        _assert_exact_value(wire["steps"][2]["data"], value)
+
+        round_tripped = PipelineResult.model_validate(wire)
+        checked_wire = _check_requested_step(round_tripped, "invoice", "invoice-send")
+        assert checked_wire["outcome"] == "success"
+        assert checked_wire["has_data"] is True
+        _assert_exact_value(checked_wire["data"], value)
+
+    @pytest.mark.asyncio
+    async def test_distinguishes_omitted_void_data_from_explicit_null(self):
+        stub, _ = _make_invoice_stub(
+            items=[{"id": "ord-1"}],
+            invoice_result=CommandResult(success=True),
+        )
+        result = await execute_pipeline(_invoice_request(), stub)
+
+        assert _check_requested_step(result, "invoice", "invoice-send") == {
+            "outcome": "success",
+            "has_data": False,
+            "data": None,
+        }
+        wire = to_wire(result)
+        assert "data" not in wire["steps"][2]
+        round_tripped = PipelineResult.model_validate(wire)
+        assert _check_requested_step(round_tripped, "invoice", "invoice-send") == {
+            "outcome": "success",
+            "has_data": False,
+            "data": None,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "first_value",
+        [
+            pytest.param({"ready": False}, id="object"),
+            pytest.param(False, id="false"),
+            pytest.param(0, id="zero"),
+            pytest.param(None, id="explicit-null"),
+        ],
+    )
+    async def test_retains_previous_successful_answer_when_second_step_is_skipped_or_fails(
+        self, first_value: Any
+    ):
+        async def skip_stub(name: str, input: dict[str, Any]) -> CommandResult[Any]:
+            if name == "check-ready":
+                return success(first_value)
+            return success({"sent": True})
+
+        skipped_result = await execute_pipeline(
+            PipelineRequest(
+                steps=[
+                    PipelineStep(command="check-ready", as_="ready"),
+                    PipelineStep(
+                        command="invoice-send",
+                        as_="invoice",
+                        when={"$eq": ["$prev", "run-now"]},
+                    ),
+                ]
+            ),
+            skip_stub,
+        )
+        assert skipped_result.metadata.confidence == 1.0
+        skipped_checked = _check_requested_step(skipped_result, "invoice", "invoice-send")
+        assert skipped_checked["outcome"] == "skipped"
+        assert skipped_checked["error"] is None
+        assert skipped_checked["has_last_successful_data"] is True
+        _assert_exact_value(skipped_checked["last_successful_data"], first_value)
+
+        async def fail_stub(name: str, input: dict[str, Any]) -> CommandResult[Any]:
+            if name == "check-ready":
+                return success(first_value)
+            return error(
+                "INVOICE_DELIVERY_FAILED",
+                "Delivery failed",
+                suggestion="Retry invoice-send",
+            )
+
+        failed_result = await execute_pipeline(
+            PipelineRequest(
+                steps=[
+                    PipelineStep(command="check-ready", as_="ready"),
+                    PipelineStep(command="invoice-send", as_="invoice"),
+                ]
+            ),
+            fail_stub,
+        )
+        assert failed_result.metadata.confidence == 1.0
+        failed_checked = _check_requested_step(failed_result, "invoice", "invoice-send")
+        assert failed_checked["outcome"] == "failed"
+        assert failed_checked["error"] is not None
+        assert failed_checked["error"].code == "INVOICE_DELIVERY_FAILED"
+        assert failed_checked["has_last_successful_data"] is True
+        _assert_exact_value(failed_checked["last_successful_data"], first_value)
+
+    def test_matches_existing_pipeline_variables_vector_fixtures(self):
+        vectors = load_vectors("pipeline-variables.json")
+        steps = [
+            StepResult.model_validate(
+                {
+                    **step,
+                    "command": f"step-{step['index']}",
+                    "executionTimeMs": 0,
+                }
+            )
+            for step in vectors["context"]["steps"]
+        ]
+        fixture_result = PipelineResult(
+            metadata=PipelineMetadata(
+                confidence=1.0,
+                completed_steps=4,
+                total_steps=len(steps),
+            ),
+            steps=steps,
+        )
+
+        assert _check_requested_step(fixture_result, "empty", "step-3") == {
+            "outcome": "success",
+            "has_data": True,
+            "data": None,
+        }
+        assert _check_requested_step(fixture_result, "none", "step-4") == {
+            "outcome": "success",
+            "has_data": False,
+            "data": None,
+        }
+        assert _check_requested_step(fixture_result, "broken", "step-1") == {
+            "outcome": "failed",
+            "error": None,
+            "has_last_successful_data": False,
+            "last_successful_data": None,
+        }
