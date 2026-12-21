@@ -78,7 +78,7 @@
 		"@lushly-dev/loam-manifest": "workspace:*",
 		"@lushly-dev/loam-sdk": "workspace:*",
 		"@lushly-dev/local-db": "workspace:*",
-		"acorn": "^8.19.0",
+		"acorn": "^8.19.2",
 		"zod": "^4.6.6"
 	},
 	"devDependencies": {
