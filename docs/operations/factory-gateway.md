@@ -735,6 +735,9 @@ single pull-request probes so repeated polls do not burn REST rate-limit quota.
 
 ## Update the code
 
+On Linux, first check [whether the installed release supports holds](#first-linux-upgrade-from-a-release-without-holds).
+The ordinary update and recovery steps below require that support on both sides of a switch.
+
 The service runs the commit in `REVISION` until it is rebuilt; merging to `main` changes nothing
 on the host. Stage the new source as yourself:
 
@@ -782,11 +785,12 @@ script refuses an `etc/listen` that is missing, a link, not root's, writable by 
 its mode or an access control list, which `chmod -N` clears), or not one line `<address>
 <port>` with a loopback or tailnet address. It lists the data's active owner tokens and issues
 none; a gateway with none gets its first from `token owner --issue`
-([Callers and tokens](#callers-and-tokens)). If
-the build fails (it downloads Python packages) or a check does, the script removes the new
-release and ends with the old code still running; a first install has by then created the
-account and the directories. One install runs at a time: a run that finds `.install.lock` held
-ends, and one killed with `kill -9` leaves it for you to remove.
+([Callers and tokens](#callers-and-tokens)). If the build or a check fails, the old code
+keeps running. A first install may already have created the account and directories.
+One install runs at a time. A run that finds `.install.lock` held ends.
+On macOS, remove a stale lock only after confirming no run is active.
+If a power cut or a kill prevented cleanup on Linux, follow
+[Interrupted Linux builds](#interrupted-linux-builds) before any retry.
 
 On Linux the staged unit is checked the same way: it carries the placeholders as ExecStart's
 `--address` and `--port` values, it must run as `factorygw`, and `systemd-analyze verify` must
@@ -805,9 +809,9 @@ and start the daemon again. The switch counts once the daemon's address answers 
 waits up to 15 minutes while launchd shows the daemon running, and ends sooner once launchd shows
 it not running for 10 seconds or running under another process (it exited and launchd started it
 again). It then keeps the new release, the last one that answered before it and the one `app`
-pointed at, and removes the rest. A run that fails before the switch removes its own release.
-One that fails after it leaves its release, which a later run that succeeds removes once `app`
-no longer points at it.
+pointed at, and removes the rest. Before the switch, the installer's failure handler removes
+the release it was building. After the switch, it leaves the new release in place. A later
+successful update can prune it once the release links no longer point to it.
 
 On Linux, `systemctl enable` sets it to start at boot. The start counts only when the refusal
 (HTTP 401) comes from a socket the service's own process holds (`ss`), so another listener on
@@ -815,6 +819,9 @@ the port cannot pass for it, and the wait ends sooner once systemd shows the ser
 active for 10 seconds, restarted, or running under another process.
 
 ### Writes held through a Linux update
+
+A release without holds is refused. See [the first upgrade boundary](#first-linux-upgrade-from-a-release-without-holds)
+before using any update, import or reconfiguration procedure.
 
 On Linux the update loses no write and cuts none off
 ([#5040](https://github.com/lushly-dev/afd/issues/5040)). Before it changes anything,
@@ -855,17 +862,13 @@ cannot prove a release keeps the hold and prints how to lift it: see
 as `/etc/factory-gateway/gateway.json.before` and `factory-gateway.service.before` beside the
 unit, when it replaced them. A run never lifts or takes over another run's hold.
 
-The import and reconfigure scripts do not hold writes yet
-([#5416](https://github.com/lushly-dev/afd/issues/5416)). They stop or restart the service with
-no drain, and the import moves the data directory, hold included, aside. Never run either while
-a hold is in place.
-
-A release older than the hold cannot drain, so the run refuses it before it builds, holds or
-stops anything. It refuses the same way when the status command fails or answers something
-other than the hold's status. The script has no way to stop such a release anyway: a quiet period
-does not prove that nothing is in flight. Moving a release that predates the hold onto it is
-separate operator work and needs its own authorization. The release on the lane host on
-2026-12-19, `09b27a02a5`, predates the hold.
+On Linux, `import-data-linux.sh` and `reconfigure-linux.sh` also take the install lock and use
+maintenance holds ([#5416](https://github.com/lushly-dev/afd/issues/5416)). Both refuse an
+existing hold and require hold support from the release `app` names. They drain a running
+service before stopping it and require the restarted service to acknowledge their hold before
+lifting it. Import keeps the hold in both the incoming and saved data directories. Reconfigure
+also checks the service after a configuration rollback. Neither checks the full inventory of
+retained releases for the first upgrade.
 
 A refused write is known not to have run, so repeating it is safe. A write whose reply was lost
 before the hold is a separate case: the existing recovery covers it (callers read back, and keyed
@@ -875,7 +878,105 @@ whose reply was lost. The update's part is that such a write drains before the s
 data directory is kept through an update or a rollback, so that recovery still finds it; the
 updater's tests show both, with a synthetic service standing in for the gateway's dedupe.
 
+### Interrupted Linux builds
+
+The installer writes `REVISION` only after the build succeeds. A power cut during the build
+can leave an unlinked directory under `/opt/factory-gateway/releases` with no `REVISION`.
+Even with a healthy, hold-capable service, the next update refuses before building, holding
+writes, stopping the service or pruning releases. Removing `.install.lock` alone cannot
+identify that directory or prove that no writer can use it.
+
+**IT owns recovery.** Keep the lock, holds, release directories, logs and data intact while
+establishing what happened, even if import or reconfiguration suggests removing the lock.
+Clearing it admits both scripts without the installer's inventory check. Never manufacture
+a `REVISION`, redirect a link or run code from the suspect directory to identify it.
+
+An unlinked release with a `REVISION` may have reached the switch. Leave it with IT for
+investigation. For a confirmed ordinary update interrupted under a hold, first rule out
+[a first upgrade](#first-linux-upgrade-from-a-release-without-holds), then follow
+[Recover a held update](#recover-a-held-update). After that recovery IT may clear a confirmed
+stale lock only after verifying the service, the release inventory and the end of the hold,
+with active runs ruled out and competing starts excluded throughout.
+
+The steps below apply only to a suspected incomplete build.
+
+1. Establish that no installer, import, reconfiguration or build worker is still active and
+   prevent competing starts or changes throughout recovery. Match the interrupted run's
+   recorded build path and source to an independent build log or deployment record showing
+   it ended before completion and never reached a switch. A directory name, missing file or
+   idle service alone proves none of this.
+2. Account for every retained release. Resolve `app` and `app.last-good` and check the
+   running release, installed and saved units, boot and restart paths, and rollback records.
+   Rule out any past use of the suspect build, any writer still using it and any reference
+   that could start it or need it for rollback. **Stop** if evidence is missing or conflicts,
+   a path is unreadable, a hold or switch is unresolved, or a legacy writer is possible.
+   Preserve everything for investigation and keep stopped writers stopped.
+3. Only under an authorized recovery plan, IT can quarantine a proven unused partial build
+   intact outside the release inventory, preserving ownership, permissions and evidence.
+   Recheck the inventory and links under the same exclusion before clearing a confirmed stale
+   lock and retrying an ordinary install. Never discard a possible writer or rollback target.
+
+For a **clean first build**, empty `releases` and data directories can remain after cleanup,
+along with the required `listen` file. If IT confirms there was never an installation and
+there is no lock, hold, `app`, `app.last-good`, installed unit, key or `gateway.json`,
+normal first-install checks can run again. Even one partial release or leftover token store
+makes a missing `app` ambiguous. Do not empty either directory to make the checks pass.
+
+### First Linux upgrade from a release without holds
+
+**The first switch remains blocked** ([#5503](https://github.com/lushly-dev/afd/issues/5503)).
+IT owns operational planning. Do not stop the old service, redirect `app`, run a second copy,
+or use the fresh install, import, reconfigure or held recovery procedure to cross this boundary.
+If an attempt was interrupted, preserve existing protection and evidence. Keep a stopped writer
+stopped. Never start the old release for rollback or restore an earlier copy over current state.
+
+The lane host's recorded release on 2026-12-19 was `09b27a02a5`, which predates holds.
+The offline comparison used source `09b27a02a54cbb7418b3027af880636a5765d1a1` and target
+`127f2adc0e0c2a70fb32ee414e7343ebbc478229`. Verify each Git object and its archive against
+its own full ID independently of the installer checkout. Keep any prebuild separate from the
+switch, away from service paths and data. Keep write overlap at one.
+
+For a compatibility check, IT reads `REVISION` under `app`, `app.last-good` and every retained
+release in `/opt/factory-gateway/releases`. The installer refuses the known source even by an
+abbreviated revision anywhere in that inventory. Check each linked release's own
+`factory-gateway-admin maintenance status` against the same data directory. A failed or
+unrecognized response blocks the update. A working target admin cannot vouch for an old process.
+Neither a status response nor changing both links authorizes the first switch.
+
+Any future switch needs a reviewed plan for retiring retained legacy releases from all
+execution and rollback paths while preserving recovery evidence. A legacy release is never
+[incomplete build debris](#interrupted-linux-builds). Before a switch, the import and
+reconfiguration paths must enforce the same exclusion and release inventory checks or remain
+provably unavailable throughout the transition. Their ordinary holds cannot protect a release
+that ignores them.
+
+Two guarantees are missing in the supported setup.
+
+1. **Account for work through exit.** The source queues commands and uploads in worker threads.
+   A client can disconnect while its work continues, an upload can have a Git child, and an
+   existing connection can submit another request. The wake loop also reconciles merges.
+   Neither an idle stack nor a quiet listener accounts for queued work, a request between
+   steps or a detached worker. A partial freeze, changed membership, thaw, unreadable state,
+   signal timeout or ambiguous exit gives no proof of a drain.
+2. **Keep a second writer out continuously.** The source locks writes within one process.
+   Its startup can replay pending security reviews before it listens. The installer lock
+   serializes cooperating scripts only. An operator start, automatic restart or reboot can
+   race a check even while the unit appears inactive. The source ignores the target's hold.
+   Protection must cover the first guard, interruption, stop, rollback and staged reopening,
+   including another caller on the same host.
+
+Without both guarantees there is no consistent point to inventory pending work and verify a
+protected backup. A lost reply can mean GitHub recorded a write. Preserve the journal, pending
+attempts and their identities past lease expiry. Do not recover a claim as part of an upgrade.
+Any future switch needs a target held from startup, a fresh acknowledgment for the exact hold,
+revision and answering process with zero writes in flight, and a credential-free 401 from
+that process's own socket. None of those checks authorizes release. A first switch must never
+lift its hold automatically. The recovery steps below apply only to ordinary held updates.
+
 ### Recover a held update
+
+Only use this procedure after ruling out [a first upgrade](#first-linux-upgrade-from-a-release-without-holds).
+A linked or unreadable hold file leaves protection unverified. Preserve it for IT.
 
 Recovery is the operator's: IT on the lane host. A held gateway refuses every write. Callers
 keep their work, and nothing is lost while it waits.
@@ -919,7 +1020,8 @@ sudo launchctl kickstart -k system/dev.lushly.factory-gateway 2>/dev/null ||
   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.lushly.factory-gateway.plist
 ```
 
-On Linux:
+On Linux, only for a compatible release that honors the hold. Never use these commands to
+cross [the first upgrade boundary](#first-linux-upgrade-from-a-release-without-holds).
 
 ```bash
 ls /opt/factory-gateway/releases
@@ -1313,7 +1415,7 @@ pull request heads while keeping `factory/review` unchanged:
 | What you see | Likely cause | What to do |
 |---|---|---|
 | `GATEWAY_UNAVAILABLE` with `details.reason: "maintenance"` | An update holds writes ([Writes held through a Linux update](#writes-held-through-a-linux-update)); nothing was written | Keep the work and repeat the same call later. If the hold outlasts the update, [recover it](#recover-a-held-update) |
-| `install-linux.sh` says "Writes are held by an earlier run" | A run could not prove a release and kept its hold | [Recover a held update](#recover-a-held-update), then run the update again |
+| `install-linux.sh` reports an earlier hold or a linked hold file | A link can be dangling even while writes are accepted | Preserve it for IT. First [rule out a release without holds](#first-linux-upgrade-from-a-release-without-holds). Only an ordinary update with a verified hold can use [held recovery](#recover-a-held-update) |
 | `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on the gateway host (`systemctl status factory-gateway` and `journalctl -u factory-gateway` on Linux); the Tailscale app, or `tailscale status`, on both |
 | `UNAUTHORIZED` (HTTP 401) | No token, or one that was revoked or never issued here | Check the token file; issue a new token |
 | `lane-host-probe` lists "the owner token off disk (`~/.config/factory-gateway/owner.token` holds one)" | An install or import from before [#4175](https://github.com/lushly-dev/afd/issues/4175) wrote the owner's token there, or someone saved it there | Save the token in your password manager, delete each file it names, then probe again. If an agent may have read the file, [rotate the token](#callers-and-tokens) |

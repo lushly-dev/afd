@@ -36,8 +36,8 @@
 # operator's (the runbook's "Recover a held update"). A run that fails before the stop lifts its
 # own hold and leaves the service as it was. The release that runs now must be whole (its
 # REVISION and Python) and must answer the hold's own status command: a release older than the
-# hold, or one whose answer fails, is refused before anything changes. Moving such a release
-# onto the hold is separate, authorized operator work, not this script's.
+# hold, or one whose answer fails, is refused before anything changes. See the runbook's
+# "First Linux upgrade from a release without holds" for why even an inactive unit is unsafe.
 #
 # The address and port the service binds are the host's, in /etc/factory-gateway/listen (one
 # line, "<address> <port>", owned by root and writable by root alone). The tracked unit carries
@@ -203,8 +203,12 @@ cleanup() {
       elif [ -n "$STOPPING" ]; then
         echo "The stop did not finish: $(running_revision) may still run, held, with nothing" \
           "switched. Check it with: systemctl status $UNIT_NAME" >&2
+      elif [ -z "$REL" ]; then
+        # Preflight can fail on an unreadable release. Do not read it again or infer
+        # which writer is running from the link that failed verification.
+        echo "Stopped before building. No service change was attempted." >&2
       elif [ ! -e $OPT/app ]; then
-        echo "Failed before any code was installed: fix what it says and run again." >&2
+        echo "No installed release could be verified. Preserve any existing state for IT." >&2
       else
         echo "Failed before the service stopped: $(running_revision) still runs as it did." >&2
       fi
@@ -312,7 +316,8 @@ DROP_INS=$(drop_ins)
 # the data directory under this run.
 install -d -o root -g root -m 0755 $OPT
 mkdir "$LOCK" 2>/dev/null || {
-  echo "Another install is running, or one was killed: remove $LOCK once none runs" >&2; exit 2
+  echo "Leave $LOCK in place. A run may be active or interrupted." \
+    "See 'Interrupted Linux builds' in docs/operations/factory-gateway.md." >&2; exit 2
 }
 LOCKED=1
 
@@ -331,22 +336,71 @@ if [ ! -L $OPT/app ] || { [ -n "$PREV" ] && [ "$CURRENT" = "$PREV" ]; }; then GO
 
 # What an update needs before it changes anything (#5040): no hold another run left, the release
 # that runs now whole, since a failed update goes back to it, and able to hold writes.
-if [ -e $DATA/maintenance/hold.json ]; then
-  echo "Writes are held by an earlier run ($DATA/maintenance/hold.json): recover it first, by" \
-    "the runbook's \"Recover a held update\"" >&2
+if [ -L $DATA/maintenance/hold.json ]; then
+  echo "The hold file is a link. Write protection is unverified. Leave it in place for IT." >&2
   exit 2
 fi
-if [ -L $OPT/app ]; then
+if [ -e $DATA/maintenance/hold.json ]; then
+  echo "Writes are held by an earlier run on releases that honor $DATA/maintenance/hold.json." \
+    "Leave it in place. IT must rule out a release without holds before held recovery." >&2
+  exit 2
+fi
+# An interruption can leave app missing. Never turn that into a first install, which has no
+# previous release to probe or drain. A failed first build can leave empty directories.
+fresh_install() {
+  local path entry
+  for path in "$OPT/app" "$OPT/app.last-good" "$UNIT" "$ETC/gateway.json" "$ETC/app.pem"; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+  done
+  for path in "$DATA" "$RELEASES"; do
+    [ ! -L "$path" ] || return 1
+    [ -e "$path" ] || continue
+    [ -d "$path" ] || return 1
+    entry=$(find "$path" -mindepth 1 -maxdepth 1 -printf x -quit) || return 1
+    [ -z "$entry" ] || return 1
+  done
+}
+if [ ! -L $OPT/app ]; then
+  fresh_install || {
+    echo "Cannot identify the installed gateway without an intact $OPT/app link." \
+      "Refusing a fresh install over a possible writer or pending work. Leave recovery to IT." >&2
+    exit 2
+  }
+else
   [ -n "$CURRENT" ] ||
     { echo "$OPT/app names no release: there would be nothing to go back to" >&2; exit 2; }
-  [[ "$(cat "$CURRENT/REVISION" 2>/dev/null)" =~ ^[0-9a-f]{7,40}$ ]] ||
-    { echo "$CURRENT has no REVISION: going back to it could not be checked" >&2; exit 2; }
+  # Both links can have moved before a restart. Check the releases this run would prune
+  # too, without executing their code. Even a short revision can rule out the switch.
+  if [ -e $OPT/app.last-good ] || [ -L $OPT/app.last-good ]; then
+    [ -n "$PREV" ] || { echo "$OPT/app.last-good names no release" >&2; exit 2; }
+  fi
+  check_revision() {
+    local prior=$1 revision legacy=09b27a02a54cbb7418b3027af880636a5765d1a1
+    [ -d "$prior" ] && [ ! -L "$prior" ] && [ -f "$prior/REVISION" ] &&
+      [ ! -L "$prior/REVISION" ] && revision=$(cat "$prior/REVISION" 2>/dev/null) &&
+      [[ $revision =~ ^[0-9a-f]{7,40}$ ]] ||
+      { echo "$prior has no REVISION that can be verified" >&2; return 2; }
+    if [[ $legacy == "$revision"* ]]; then
+      echo "$prior may be the release without holds. Cannot prove a drain or exclude another" \
+        "writer through restart. See \"First Linux upgrade from a release without holds\"." >&2
+      return 2
+    fi
+  }
+  check_revision "$CURRENT"
+  if [ -n "$PREV" ] && [ "$PREV" != "$CURRENT" ]; then check_revision "$PREV"; fi
+  [ -d "$RELEASES" ] && [ ! -L "$RELEASES" ] &&
+    find "$RELEASES" -mindepth 1 -maxdepth 1 -print0 |
+      while IFS= read -r -d '' prior; do check_revision "$prior" || exit 2; done || {
+        echo "Cannot verify all retained releases. Leave them in place for IT." >&2
+        exit 2
+      }
   "$CURRENT/venv/bin/python" -I -c '' 2>/dev/null ||
     { echo "$CURRENT's Python does not run: there would be nothing to go back to" >&2; exit 2; }
   # Only an answer that parses as the hold's status counts: a release older than the hold, or
   # one whose command fails, could not drain, and stopping it could cut off a write in flight.
-  as_service "$CURRENT/venv/bin/factory-gateway-admin" maintenance status --data $DATA \
-    2>/dev/null | "$CURRENT/venv/bin/python" -I -c '
+  check_support() {
+    as_service "$1/venv/bin/factory-gateway-admin" maintenance status --data $DATA \
+      2>/dev/null | "$CURRENT/venv/bin/python" -I -c '
 import json, sys
 answer = json.load(sys.stdin)
 ok = isinstance(answer, dict) and {"hold", "ack"} <= answer.keys()
@@ -354,12 +408,14 @@ ok = isinstance(answer, dict) and {"hold", "ack"} <= answer.keys()
 ok = ok and answer["hold"] is None and (answer["ack"] is None or isinstance(answer["ack"], dict))
 sys.exit(0 if ok else 1)
 ' 2>/dev/null || {
-    echo "The running release, $(running_revision), cannot hold writes, or did not answer" \
-      "whether it can: stopping it could cut off a write in flight, so nothing was changed." \
-      "Moving it onto the hold is operator work (the runbook's \"Writes held through a Linux" \
-      "update\")" >&2
-    exit 2
+      echo "$1 cannot hold writes, or did not answer whether it can. Stopping a writer" \
+        "could cut off a write in flight, so nothing was changed. See the runbook's" \
+        "\"First Linux upgrade from a release without holds\"." >&2
+      return 2
+    }
   }
+  check_support "$CURRENT"
+  if [ -n "$PREV" ] && [ "$PREV" != "$CURRENT" ]; then check_support "$PREV"; fi
 fi
 
 echo "1. Service account $SVC, a system account with no login and no home"

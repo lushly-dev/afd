@@ -775,6 +775,159 @@ def test_a_write_that_never_drains_stops_nothing_and_lifts_the_hold(world):
 # ── Prerequisites ───────────────────────────────────────────────────────
 
 
+LEGACY = "09b27a02a54cbb7418b3027af880636a5765d1a1"
+FIRST_TARGET = "127f2adc0e0c2a70fb32ee414e7343ebbc478229"
+
+
+def _first_upgrade(world):
+    w = world(old_admin=OLD_ADMIN)
+    (w.old_release / "REVISION").write_text(LEGACY + "\n", encoding="ascii")
+    (w.stage / "src.rev").write_text(FIRST_TARGET + "\n", encoding="ascii")
+    return w
+
+
+@pytest.mark.parametrize(
+    "interrupted",
+    ["mixed-admin", "staged-link", "rollback", "guard", "unknown-last-good", "both", "other"],
+)
+def test_first_upgrade_staged_code_cannot_speak_for_the_legacy_writer(world, interrupted):
+    w = _first_upgrade(world)
+    app = w.root.opt / "app"
+    last = w.root.opt / "app.last-good"
+    # Prebuilding a target gives it a working admin. It says nothing about the old writer.
+    target = w.old_release.parent / FIRST_TARGET
+    shutil.copytree(w.old_release, target)
+    (target / "REVISION").write_text(FIRST_TARGET + "\n", encoding="ascii")
+    _stub(target / "venv/bin/factory-gateway-admin", ADMIN)
+    if interrupted == "mixed-admin":
+        _stub(w.old_release / "venv/bin/factory-gateway-admin", ADMIN)
+    elif interrupted == "staged-link":
+        (w.old_release / "REVISION").write_text(LEGACY[:10] + "\n", encoding="ascii")
+        app.unlink()
+        app.symlink_to(target)
+    elif interrupted == "rollback":
+        last.unlink()
+        last.symlink_to(target)
+    elif interrupted == "guard":
+        (w.root.opt / ".install.lock").mkdir()
+    else:
+        app.unlink()
+        app.symlink_to(target)
+        if interrupted == "both":
+            last.unlink()
+            last.symlink_to(target)
+        elif interrupted == "other":
+            (w.old_release / "REVISION").write_text(PRIOR_REV + "\n", encoding="ascii")
+        else:
+            (w.old_release / "REVISION").unlink()
+    links = app.readlink(), last.readlink()
+    done = w.run()
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "3. Build" not in done.stdout
+    assert w.events("stop") == w.events("start") == []
+    assert (app.readlink(), last.readlink()) == links
+    assert w.old_release.is_dir()
+    assert (w.root.opt / ".install.lock").exists() == (interrupted == "guard")
+    assert w.hold() is None
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["never-arrived", "reply-lost"])
+def test_first_upgrade_interrupted_before_guard_is_not_a_fresh_install(world, monkeypatch, stored):
+    """An interrupted removal of app can leave an inactive unit and a live claim attempt."""
+    from test_gateway_claim_recovery import HOLDER, REPO, Recovery, code, parse_time
+
+    w = _first_upgrade(world)
+    (w.tmp / "data").symlink_to(w.root.data)
+    h = Recovery(w.tmp)
+    h.lose(monkeypatch, [4128], stored=stored)
+    (pending,) = h.pending()["pending"]
+    (w.root.opt / "app").unlink()
+    # Retry after a simulated reboot and expiry. Neither attempt may change the inventory.
+    for _ in range(2):
+        before = {p: p.read_bytes() for p in w.root.data.rglob("*") if p.is_file()}
+        done = w.run()
+        assert done.returncode == 2, done.stdout + done.stderr
+        assert "3. Build" not in done.stdout
+        assert "Failed before any code was installed" not in done.stderr
+        assert not (w.root.opt / "app").is_symlink()
+        assert w.events("stop") == w.events("start") == []
+        assert {p: p.read_bytes() for p in w.root.data.rglob("*") if p.is_file()} == before
+        h.advance(hours=48)
+        h.restart()
+        assert h.clock() > parse_time(pending["leaseUntil"])
+        assert h.pending()["pending"] == [pending]
+        retry = h.call(h.session_a, "issue-claim", numbers=[4128], holder=HOLDER)
+        assert code(retry) == "CLAIM_UNCERTAIN"
+        assert len(h.github.comments(REPO, 4128)) == int(stored)
+
+
+def _empty_install(w):
+    (w.root.opt / "app").unlink()
+    (w.root.opt / "app.last-good").unlink()
+    shutil.rmtree(w.old_release)
+    (w.root.data / "tokens.json").unlink()
+    (w.root.etc / "gateway.json").replace(w.stage / "gateway.json")
+    w.root.unit.unlink()
+    shutil.copyfile(GATEWAY_DOCS / "factory-gateway.service", w.stage / "factory-gateway.service")
+
+
+def test_first_install_with_only_empty_build_directories_can_retry(world):
+    w = world()
+    _empty_install(w)
+    done = w.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert w.world()["starts"] == [TARGET_REV]
+    assert w.ack()["revision"] == TARGET_REV
+
+
+def test_unlinked_build_without_revision_blocks_an_ordinary_update(world):
+    """A power cut during uv sync leaves a release even after the stale lock is gone."""
+    w = world()
+    old_pid = w.start_old()
+    releases = w.old_release.parent
+    unfinished = releases / f"{TARGET_REV}-20261220T000000Z"
+    (unfinished / "src").mkdir(parents=True)
+    partial = unfinished / "venv" / "pyvenv.cfg"
+    partial.parent.mkdir()
+    partial.write_bytes(b"partial build")
+
+    done = w.run()
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert str(unfinished) in done.stderr and "REVISION" in done.stderr
+    assert "1. Service account" not in done.stdout
+    assert w.root.ran_as("factorygw") == []
+    assert not any(line.startswith("uv ") for line in w.root.called())
+    assert w.hold() is None and w.events("stop") == []
+    assert w.world()["service"]["pid"] == old_pid and w.world()["starts"] == [PRIOR_REV]
+    for link in ("app", "app.last-good"):
+        assert (w.root.opt / link).readlink() == w.old_release
+    assert set(releases.iterdir()) == {w.old_release, unfinished}
+    assert partial.read_bytes() == b"partial build" and not (unfinished / "REVISION").exists()
+    assert not (w.root.opt / ".install.lock").exists()
+
+
+@pytest.mark.parametrize("left", ["data", "release", "last-good", "directory", "unreadable"])
+def test_first_upgrade_even_one_trace_of_an_install_prevents_start(world, left):
+    w = _first_upgrade(world)
+    _empty_install(w)
+    if left == "data":
+        (w.root.data / ".partial").touch()
+    elif left == "release":
+        w.old_release.mkdir()
+    elif left == "last-good":
+        (w.root.opt / "app.last-good").symlink_to(w.old_release)
+    elif left == "directory":
+        (w.root.opt / "app").mkdir()
+    else:
+        _stub(w.root.bin / "find", "exit 1")
+    done = w.run()
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "3. Build" not in done.stdout
+    assert w.events("stop") == w.events("start") == []
+    assert w.hold() is None
+
+
 @pytest.mark.parametrize(
     ("breakage", "says"),
     [
@@ -813,6 +966,18 @@ def test_a_hold_another_run_left_is_never_taken_over(world):
     assert "Writes are held by an earlier run" in done.stderr
     assert w.hold()["id"] == "update-earlier"
     assert w.events("stop") == []
+
+
+def test_a_dangling_hold_is_preserved_without_claiming_writes_are_held(world):
+    w = world()
+    link = w.root.data / "maintenance/hold.json"
+    link.parent.mkdir()
+    link.symlink_to("gone")
+    done = w.run()
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert link.is_symlink() and w.hold() is None
+    assert "Writes are held" not in done.stderr
+    assert w.events("start") == w.events("stop") == []
 
 
 @pytest.mark.parametrize(
