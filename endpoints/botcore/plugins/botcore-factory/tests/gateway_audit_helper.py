@@ -35,12 +35,12 @@ def marker(kind: str, at: str, branch: str, until: str | None = None, author: st
     return {"at": at, "author": author, "body": f"<!-- {kind} {json.dumps(payload)} -->"}
 
 
-def spans(comments, **issue):
+def spans(comments, void=(), **issue):
     from types import SimpleNamespace
 
     from botcore_factory.gateway.records import claim_spans
 
-    found = claim_spans({"comments": comments, **issue}, SimpleNamespace(bot="bot"))
+    found = claim_spans({"comments": comments, **issue}, SimpleNamespace(bot="bot"), void)
     return sorted(
         (start.isoformat()[11:16], end.isoformat()[11:16] if end else None) for start, end in found
     )

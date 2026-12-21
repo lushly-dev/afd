@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/issue_refs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "64f8b9eb3bafcd4102bbdc8c5f3ff70b20b57585f6aee3ff94f8dd9e71de58be",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Let the gateway operator recover an ordinary claim GitHub never recorded (lushly-dev/afd#5501)"
+}

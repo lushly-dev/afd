@@ -50,7 +50,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
   pr-merge, pr-dequeue (the PR a queue final's attribution names, #4362), pr-revert,
   workflow-rerun, gateway-wait, lane-heartbeat, writer-revoke (any writer) and writer-list.
-- owner: everything, and issue-release with force.
+- owner: everything, issue-release with force, and issue-claim-pending and issue-claim-recover
+  (Recovering a claim GitHub never recorded, below).
 - heartbeat: gateway-status and lane-heartbeat only, for the token a lane's loop reads: a
   lane runs queued branches' code as its own process, so its health token must open nothing
   else.
@@ -184,6 +185,30 @@ issue the owner parked (status:parked) as NOT_DISPATCHABLE, a renewal included, 
 leaves status:parked on an issue the owner parked while it was claimed.
 pr-open and pr-merge refuse CLAIM_LOST when an issue in closes[] is held by another branch:
 stop, and let the foreman lane-drop the branch.
+
+### Recovering a claim GitHub never recorded
+
+When GitHub's answer to a claim comment is lost, the claim stays unresolved and its issues
+answer CLAIM_UNCERTAIN to everyone, past its lease and across restarts. The original caller
+repeats issue-claim unchanged first: a comment that landed, while its lease runs, finishes the
+claim (reconciled: true). When that still answers CLAIM_UNCERTAIN, stop and tell the gateway
+operator; retrying cannot help. The owner route alone settles one that never landed (#5501), and
+writes nothing to GitHub: issue-claim-pending {repo, number} lists the attempts with their exact
+numbers, holder, caller and attempt. issue-claim-recover {repo, numbers, holder, caller,
+attempt} takes those unchanged, twice. The first call opens the recovery (state settling,
+settlesAt 90 minutes on). A call after settlesAt frees the issues (state resolved) only when
+GitHub shows a comment by the App made since settlesAt, anywhere in the repository, while two
+whole reads of every issue lack the attempt's marker, no comment of the App's was deleted from
+one and nobody else holds one. A repeat answers changed: false. The attempt and its evidence are
+kept, and its marker counts for nothing should it still turn up.
+It refuses, changing nothing: CLAIM_RECOVERY_MISMATCH (another repository, issue list, holder,
+caller or attempt, or a reserved claim), CLAIM_APPLIED (the marker is there: the caller repeats
+its claim while the lease runs; a lapsed or partly recorded one stays held),
+CLAIM_EVIDENCE_MISSING (no later comment by the App yet, since a missing marker or elapsed time
+proves nothing alone), CLAIM_EVIDENCE_DELETED (a deleted comment may have been the claim's;
+calling again cannot clear it), OWNERSHIP_UNCERTAIN and OWNERSHIP_EVIDENCE_STALE (a read that is
+partial, inconsistent or old), OWNERSHIP_CONFLICT (another claim, status, assignee or pull
+request), RESERVATION_CONFLICT, and CLAIM_UNCERTAIN (another unresolved attempt on an issue).
 
 ## Reservations
 

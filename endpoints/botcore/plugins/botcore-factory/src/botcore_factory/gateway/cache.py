@@ -87,6 +87,7 @@ NUMBERED: dict[str, tuple[tuple[str, ...], tuple[int, ...] | None]] = {
 _ISSUE_ONLY = (
     "closedBy",
     "closedByTruncated",
+    "deletedComments",
     "type",
     "parent",
     "subIssues",

@@ -48,6 +48,7 @@ ROUTES = {
     "20-leave-outside-work-to-the-owner": "foreman",
     "21-give-each-writer-its-own-credential": "session",
     "22-reserve-issue-before-work-starts": "foreman",
+    "23-free-a-claim-github-never-recorded": "owner",
 }
 
 

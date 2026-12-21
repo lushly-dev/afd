@@ -83,6 +83,7 @@ def _holds_or_refuse(gw: Gateway, repo: str, number: int, holder: dict[str, Any]
         gw.config,
         now,
         closed_at=claim_rules.reopened_close_at(issue),
+        void=claim_rules.void(gw.state),
     )
     live = [claim for claim in standing if not claim.stale(now)]
     if not live:

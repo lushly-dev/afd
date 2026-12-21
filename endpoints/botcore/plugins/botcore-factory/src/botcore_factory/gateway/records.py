@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Collection
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +31,7 @@ from botcore_factory.gateway.claims import (
     parse_time,
 )
 from botcore_factory.gateway.claims import markers as claim_markers
+from botcore_factory.gateway.claims import void as voided_attempts
 from botcore_factory.gateway.github import FEED_SIZE
 from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.reviews import REVIEW, lane_name, lane_refusal, review_key
@@ -61,6 +63,7 @@ WRITE_COMMANDS = {
     "writer-revoke",
     "issue-reserve",
     "issue-reservation-release",
+    "issue-claim-recover",
 }
 EVENT_KINDS = (
     "pr-merged",
@@ -117,6 +120,9 @@ def _numbers(value: Any) -> bool:
     return isinstance(value, list) and all(_number(n) for n in value)
 
 
+#: An ordinary claim attempt's id, which the gateway made (``ordinary_claim.begin``).
+_ATTEMPT = re.compile(r"[0-9a-f]{32}")
+
 _AUDIT_INPUT: dict[str, Callable[[Any], bool]] = {
     "repo": _text,
     "number": _number,
@@ -147,6 +153,8 @@ def audit_record(record: JournalRecord) -> JournalRecord:
     }
     if record.command == "evidence-publish" and data.get("check_walkthrough") is not None:
         kept_input["checkOnly"] = True  # The fact alone, never the pilot's receipt.
+    if record.command == "issue-claim-recover" and _ATTEMPT.fullmatch(str(data.get("attempt"))):
+        kept_input["attempt"] = data["attempt"]  # The gateway's own id for it (#5501).
     result = record.result if isinstance(record.result, dict) else {}
     kept_result: dict[str, Any] = {"success": result.get("success") is True}
     outcome = result.get("data")
@@ -156,6 +164,13 @@ def audit_record(record: JournalRecord) -> JournalRecord:
             **(
                 {"dequeued": outcome["dequeued"]}
                 if isinstance(outcome.get("dequeued"), bool)
+                else {}
+            ),
+            # Whether a recovery was only opened ("settling") or decided ("resolved").
+            **(
+                {"state": outcome["state"]}
+                if record.command == "issue-claim-recover"
+                and outcome.get("state") in ("settling", "resolved")
                 else {}
             ),
             **(
@@ -248,11 +263,12 @@ _CLAIM_COMMANDS = {"issue-claim", "issue-release"}
 Span = tuple[datetime, datetime | None]
 
 
-def claim_spans(issue: dict[str, Any], config: Any) -> list[Span]:
+def claim_spans(issue: dict[str, Any], config: Any, void: Collection[str]) -> list[Span]:
     """When a gateway claim held ``issue``, from its claim and release markers (what GitHub
     holds, not when a command started): a claim opens a span, a renewal by the same branch
     extends it, a release ends it (a retried release changes nothing), and a lease that ran out
-    or the issue's last close ends it there. An open span (``None``) still holds."""
+    or the issue's last close ends it there. An open span (``None``) still holds. A claim whose
+    attempt is in ``void`` held nothing."""
     spans: list[Span] = []
     held: dict[str, tuple[datetime, datetime]] = {}  # branch: (start, leaseUntil)
     closed = parse_time(issue.get("lastClosedAt"))
@@ -267,6 +283,8 @@ def claim_spans(issue: dict[str, Any], config: Any) -> list[Span]:
         if at is None or comment.get("author") != config.bot:
             continue
         for kind, value in claim_markers(comment.get("body", "")):
+            if kind == CLAIM and str(value.get("commitId")) in void:
+                continue
             branch = str(value.get("branch", ""))
             if kind == CLAIM and (until := parse_time(value.get("leaseUntil"))) is not None:
                 if branch in held and held[branch][1] < at:
@@ -307,8 +325,9 @@ def _claimed_issues(gateway: Gateway, repo: str, start: datetime | None) -> dict
                     if number not in issues and (found := gateway.github.issue(repo, number)):
                         issues[number] = found
     claimed = {}
+    void = voided_attempts(gateway.state)
     for number, issue in issues.items():
-        spans = claim_spans(issue, gateway.config)
+        spans = claim_spans(issue, gateway.config, void)
         if spans:
             claimed[f"issue#{number}"] = spans
     return claimed

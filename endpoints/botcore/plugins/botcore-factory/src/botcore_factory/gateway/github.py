@@ -381,6 +381,7 @@ class FakeGitHub:
         if issue is not None:
             pulls = data.get("pullRequests", [])
             issue["closedBy"] = sorted(p["number"] for p in pulls if number in p.get("closes", []))
+            issue.setdefault("deletedComments", [])
             issue.setdefault("type", None)
             issue.setdefault("parent", None)
             issue["subIssues"] = sum(

@@ -32,7 +32,7 @@ from urllib.parse import quote
 import httpx
 import jwt
 
-from botcore_factory.gateway import uploads
+from botcore_factory.gateway import issue_refs, uploads
 from botcore_factory.gateway.etag_cache import ETAG_CACHE_MAX, ConditionalCache
 from botcore_factory.gateway.github import (
     FEED_SIZE,
@@ -377,19 +377,8 @@ class GitHubApp(PullArtifactReads):
         issue["subIssues"] = int((node.get("subIssuesSummary") or {}).get("total") or 0)
         self._older_intake_events(repo, number, node)
         issue["acceptedAt"], issue["editedAt"] = _intake_times(node, self.owner, self.bot)
-        closing_conn = node.get("closedByPullRequestsReferences") or {}
-        closing = closing_conn.get("nodes") or []
-        has_more = bool((closing_conn.get("pageInfo") or {}).get("hasNextPage"))
-        has_unreadable = any(not isinstance(pull, dict) for pull in closing)
-        issue["closedBy"] = sorted(
-            pull["number"]
-            for pull in closing
-            # A pull request the App may not read comes back as null.
-            if isinstance(pull, dict)
-            and (pull.get("repository") or {}).get("nameWithOwner", "").lower() == repo.lower()
-        )
-        if has_more or has_unreadable:
-            issue["closedByTruncated"] = True
+        issue.update(issue_refs.closing(node, repo))
+        issue.update(issue_refs.deletions(node, _login))
         return issue
 
     def _older_intake_events(self, repo: str, number: int, node: dict[str, Any]) -> None:
@@ -1411,7 +1400,8 @@ _INTAKE_NODES = """pageInfo { hasPreviousPage startCursor }
         ... on LabeledEvent { createdAt label { name } actor { __typename login } }
         ... on RenamedTitleEvent { createdAt }
       }"""
-_CLOSED_BY = """closedByPullRequestsReferences(first: 50, includeClosedPrs: true) {
+_CLOSED_BY = (
+    """closedByPullRequestsReferences(first: 50, includeClosedPrs: true) {
       pageInfo { hasNextPage }
       nodes { number repository { nameWithOwner } }
     }
@@ -1421,7 +1411,10 @@ _CLOSED_BY = """closedByPullRequestsReferences(first: 50, includeClosedPrs: true
     }
     issueType { name }
     parent { number repository { nameWithOwner } }
-    subIssuesSummary { total }""".replace("{_INTAKE_NODES}", _INTAKE_NODES)
+    subIssuesSummary { total }
+    """.replace("{_INTAKE_NODES}", _INTAKE_NODES)
+    + issue_refs.DELETIONS
+)
 #: The intake events before ``$before``, paged back by ``_older_intake_events``.
 _INTAKE_PAGE_QUERY = """query($owner: String!, $name: String!, $number: Int!, $before: String) {
   repository(owner: $owner, name: $name) {

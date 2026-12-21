@@ -237,6 +237,73 @@ status matches that attempt. A recovered result reports `reconciled: true`. Rese
 writes to GitHub. A committed replay returns `CLAIM_REPLAY`. Neither response is a signed
 admission proof. If proof is incomplete, preserve the state and refer the discrepancy to the
 gateway operator. Do not clear the journal, substitute a holder or replay partial writes.
+For an ordinary claim the operator then follows
+[Recovering a claim GitHub never recorded](#recovering-a-claim-github-never-recorded).
+
+### Recovering a claim GitHub never recorded
+
+When GitHub answers a claim comment with a 5xx, or the reply is lost, the gateway cannot know
+whether the comment was stored. It keeps the attempt pending, and every issue it names answers
+`CLAIM_UNCERTAIN` to everyone, past the lease and across restarts. `issue-claim-recover` frees an
+ordinary claim whose comment never arrived ([#5501](https://github.com/lushly-dev/afd/issues/5501)).
+Only the `owner` route serves it. It never writes to GitHub. Never edit `state.json` instead.
+
+1. **Have the original caller repeat its `issue-claim` unchanged.** If the comment arrived and its
+   lease still runs, that finishes the claim with `reconciled: true` and there is nothing to
+   recover.
+2. **Read the attempt**, with the owner's token:
+
+   ```bash
+   factory-gateway call issue-claim-pending --args '{"repo": "<owner/name>", "number": <n>}'
+   ```
+
+   Check with whoever `caller` names that the attempt is dead.
+3. **Open the recovery.** Pass `numbers`, `holder`, `caller` and `attempt` exactly as step 2
+   answered them:
+
+   ```bash
+   factory-gateway call issue-claim-recover --args '{"repo": "<owner/name>", "numbers": [<n>],
+     "holder": {"branch": "<branch>", "machine": "<alias>"},
+     "caller": {"actor": "<actor>", "route": "<route>", "tokenId": "<id>"},
+     "attempt": "<attempt>"}'
+   ```
+
+   It answers `state: settling` and `settlesAt`, 90 minutes on. The issues stay held.
+4. **Repeat the same call after `settlesAt`**, once the gateway has commented on any issue of the
+   repository since then (another claim does). It answers `state: resolved` with its evidence,
+   and the issues can be claimed again.
+
+**Why two calls.** A missing comment or elapsed time does not prove that GitHub stored nothing. The
+first call holds the gateway's write lock alone, so the attempt is no longer being sent. Anything
+still on its way carries an installation token made before then, which
+[expires after an hour](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
+and GitHub [ends a request after 10 seconds](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api).
+A comment by the App from after `settlesAt` then shows that its later writes arrive and can be
+read, while two whole reads of each issue still lack this one and GitHub lists no deleted comment
+that could have been it.
+
+| Refusal | Meaning | What to do |
+|---|---|---|
+| `CLAIM_RECOVERY_MISMATCH` | Some part of the identity differs, or the claim is a reserved one | Run step 2 again and copy every field. A reserved claim is never recovered here |
+| `CLAIM_APPLIED` | The comment is on GitHub | Step 1, while its lease runs. After that see the limits below |
+| `CLAIM_EVIDENCE_MISSING` | The App has not commented since `settlesAt` | Wait for its next comment on any issue, then call again. Do not post one by hand: only the App's counts |
+| `CLAIM_EVIDENCE_DELETED` | A comment by the App, or by an account GitHub no longer names, was deleted from an issue, and may have been this claim's. The gateway does not compare dates, so an old deletion refuses too | Keep the issues held and report it. Calling again cannot clear it |
+| `OWNERSHIP_UNCERTAIN`, `OWNERSHIP_EVIDENCE_STALE`, `GITHUB_UNAVAILABLE` | A read was partial, disagreed, was old or failed | Call again once GitHub answers |
+| `OWNERSHIP_CONFLICT` | Another claim, status, assignee or pull request is on an issue | Settle that with its holder |
+| `RESERVATION_CONFLICT`, `CLAIM_UNCERTAIN` | A reservation or another unresolved attempt covers an issue | Resolve that one first |
+
+A refusal changes nothing. The resolution drops the pending attempt and its private maker record in
+one write and keeps the attempt, who opened and resolved it, the evidence and the removed maker
+records in the gateway's state. `issue-claim-pending` shows it under `recovered`, and
+`gateway-audit` shows both calls. A renewal that never arrived gives the holder's earlier claim its
+maker back.
+
+**Limits.** This settles only a claim whose comments all never arrived. A claim whose comment
+arrived but whose lease ran out before its caller's retry, and a batch of which only some comments
+arrived, are refused with `CLAIM_APPLIED`. Nothing finishes either yet, so the issues stay held:
+report them to the Factory Manager and do not edit the state. A comment that turns up after the resolution grants nothing
+in the gateway. Readers of the public comments that do not ask the gateway, such as
+`scripts/issue-claim.mjs check`, may still show it until its lease ends.
 
 ### Comparing a reserved claim offline
 
@@ -1259,6 +1326,7 @@ pull request heads while keeping `factory/review` unchanged:
 | `GITHUB_REFUSED` | GitHub refused the write; the message is GitHub's own | Fix what it names: a permission the App lacks, a rule on the branch |
 | `gateway-status` shows a lane with `running: false` | With `stale: true`, the lane's loop stopped, hangs, or cannot reach the gateway; `reportedAt` is its last report (`null`: it never reported). With `stale: false`, the lane reported itself stopped | Check the lane on the host it names (its own status command there) and start it again |
 | A lane in `gateway-status` carries `otherHosts` | Another host's recent report for the same repository also says running: two lanes may both be merging | Stop the lane that should not run, on the host `host` or `otherHosts` names |
+| `CLAIM_UNCERTAIN` on an ordinary claim, still there when its own caller repeats it | GitHub lost the answer to a claim comment, and probably the comment | [Recover the claim](#recovering-a-claim-github-never-recorded). Do not edit `state.json` |
 | `VALIDATION_MISSING` from `pr-merge` | No passed `verification-record` for that exact head: none was made, the last one failed, or the branch was pushed again after its validation | Validate the head and record it, then merge. A record counts at once; the gateway keeps its own for a week, then reads the check run from GitHub |
 | `MERGE_METHOD_NOT_ALLOWED` | `mergeMethods` names a method the repository does not allow | [Merges and credit](#merges-and-credit) |
 | A pull request in the merge queue will fail every group built on it, and the foreman's `pr-merge` is `COMMAND_NOT_FOUND` | The foreman route has no `pr-merge`, by design | The foreman calls `pr-status` for the head, then `pr-dequeue {number, head}`, which only takes the pull request out of the queue (or turns its auto-merge off) and never merges or queues it ([#4047](https://github.com/lushly-dev/afd/issues/4047)). A gateway older than that change answers `COMMAND_NOT_FOUND` for `pr-dequeue` too until it is [updated](#update-the-code) |

@@ -162,7 +162,12 @@ def _member(
         return None
     now = gw.now()
     standing, _, _ = claims.read_claims(
-        n, issue["comments"], gw.config, now, closed_at=claims.reopened_close_at(issue)
+        n,
+        issue["comments"],
+        gw.config,
+        now,
+        closed_at=claims.reopened_close_at(issue),
+        void=claims.void(gw.state),
     )
     holder = ticket["holder"]
     live = [c for c in standing if not c.stale(now)]

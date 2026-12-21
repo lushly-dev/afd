@@ -889,6 +889,7 @@ runs against.
 | 17 | 17 | File an epic and its parts, and move a part between epics (added 2026-11-27 with `issue-set` for the owner's 2026-11-26 decision, [#2729](https://github.com/lushly-dev/afd/issues/2729)) | mvp |
 | 18 | 20 | Leave an outside account's issue to the owner (added 2026-12-04 with the `intake:accepted` refusal, [#4149](https://github.com/lushly-dev/afd/issues/4149); [outside trust](../../complete/outside-trust/outside-trust.proposal.md)) | mvp |
 | 19 | 21 | Give each writer its own credential, and keep a branch's review to its writer (added 2026-12-08 for the owner's decision on [#4365](https://github.com/lushly-dev/afd/issues/4365)) | records |
+| 20 | 23 | Free a claim GitHub never recorded, only on proof (added 2026-12-20 for the operator's recovery, [#5501](https://github.com/lushly-dev/afd/issues/5501)) | mvp |
 
 ### What writing them changed
 
