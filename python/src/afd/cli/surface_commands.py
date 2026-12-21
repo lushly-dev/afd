@@ -15,6 +15,7 @@ surface, and findings about them tell the user nothing they can fix.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from afd.core.builtin_names import is_afd_builtin_name
@@ -75,13 +76,14 @@ def approval_policy_warnings(tool: ToolInfo) -> list[dict[str, str]]:
     """A ``MISSING_APPROVAL_POLICY`` warning for each command in the listing that is
     ``mutation: true`` or ``destructive: true`` but declares no ``_meta.approval`` policy.
     For a grouped tool, each ``_meta.actions`` entry is a command of its own."""
-    entries: list[tuple[str, dict[str, Any]]] = [("_meta", tool.meta or {})]
-    actions = (tool.meta or {}).get("actions")
+    meta = tool.meta if isinstance(tool.meta, Mapping) else {}
+    entries: list[tuple[str, Mapping[str, Any]]] = [("_meta", meta)]
+    actions = meta.get("actions")
     if isinstance(actions, list):
         entries.extend(
             (f"_meta.actions[{index}]", action)
             for index, action in enumerate(actions)
-            if isinstance(action, dict)
+            if isinstance(action, Mapping)
         )
     return [
         {

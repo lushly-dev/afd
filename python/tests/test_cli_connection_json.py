@@ -75,20 +75,32 @@ async def test_each_command_prints_a_redacted_command_result(tmp_path):
         code, out, err = await afd("validate", home=tmp_path)
         assert code == 0, out + err
         report = json.loads(out)["data"]
-        assert {key: report[key] for key in ("mode", "valid", "strict")} == {
-            "mode": "connection",
+        assert {key: report[key] for key in ("mode", "valid", "executed", "strict")} == {
+            "mode": "commands",
             "valid": True,
+            "executed": False,
             "strict": False,
         }
-        assert report["toolCount"] > 0
-        assert [w["tool"] for w in report["warnings"]] == ["contract-write-lost"]
+        assert report["summary"]["total"] > 0
+        assert report["summary"]["failed"] == 0
+        assert report["summary"]["skipped"] == 0
+        approval_warned = [
+            entry["name"]
+            for entry in report["results"]
+            if any(w["code"] == "MISSING_APPROVAL_POLICY" for w in entry["warnings"])
+        ]
+        assert approval_warned == ["contract-write-lost"]
 
         code, out, err = await afd("validate", "--strict", home=tmp_path)
         assert code == 1, out + err
         error = json.loads(out)["error"]
         assert error["code"] == "VALIDATION_FAILED"
         assert error["suggestion"] and error["retryable"] is False
-        assert error["details"]["valid"] is False and error["details"]["strict"] is True
+        assert (
+            error["details"]["mode"] == "commands"
+            and error["details"]["valid"] is False
+            and error["details"]["strict"] is True
+        )
 
         code, out, err = await afd("validate", "--surface", home=tmp_path)
         assert code == 0, out + err

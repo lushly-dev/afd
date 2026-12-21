@@ -21,15 +21,16 @@ from afd.cli.agent_contract import (
     headers_option,
     opted_in,
     print_failure,
+    usage_failure,
     wants_json,
 )
 from afd.cli.connection import ConnectedTransport, infer_transport, run_with_oauth_retry
-from afd.cli.connection_results import connection_data, echo_success, echo_validation_failed
+from afd.cli.connection_results import connection_data, echo_success
 from afd.cli.credentials import redact_urls_in_text
 from afd.cli.failures import _connection_failure, _exit_error, _fail_with_hint
-from afd.cli.output import print_error, print_info, print_success, print_warning
-from afd.cli.surface_commands import approval_policy_warnings
+from afd.cli.output import print_error, print_info, print_success
 from afd.cli.surface_report import report_surface
+from afd.transports.base import ToolExecutionError, Transport, TransportError
 
 
 def _main() -> ModuleType:
@@ -108,6 +109,20 @@ def status(ctx: click.Context, headers: tuple[str, ...], output_format: str | No
 
 @click.command()
 @click.option("--server", "-s", help="Server to validate")
+@click.option(
+    "--category",
+    "-c",
+    default=None,
+    help='Validate only tools in this category (_meta.category, or "<name>-" name prefix)',
+)
+@click.option(
+    "--execute",
+    is_flag=True,
+    help=(
+        "Also call read-only tools and validate their CommandResult; "
+        "skips mutation/destructive and unmarked tools"
+    ),
+)
 @click.option("--surface", is_flag=True, help="Run cross-command surface validation")
 @click.option(
     "--similarity-threshold",
@@ -134,6 +149,8 @@ def status(ctx: click.Context, headers: tuple[str, ...], output_format: str | No
 def validate(
     ctx: click.Context,
     server: str | None,
+    category: str | None,
+    execute: bool,
     surface: bool,
     similarity_threshold: float,
     skip_category: tuple[str, ...],
@@ -144,16 +161,37 @@ def validate(
     output_format: str | None,
 ) -> None:
     """
-    Validate server connection/tools, or run cross-command surface validation.
+    Validate the server's tool listing against AFD standards, or run surface validation.
 
-    A mutation or destructive tool whose _meta has no approval policy gets a
+    By default, validate inspects tools/list: names, descriptions, input schemas,
+    _meta.examples and approval policies. No tool is executed. A mutation or
+    destructive tool whose _meta has no approval policy gets a
     MISSING_APPROVAL_POLICY warning (an error with --strict).
 
+    With --execute, only tools positively marked read-only
+    (annotations.readOnlyHint: true or _meta.mutation: false) are called and
+    their CommandResult validated. Tools marked mutation: true or destructive:
+    true, or carrying no read-only marker, are never called; they are reported
+    as skipped. Each call uses _meta.examples[0].input when advertised, else {}.
+
     With JSON, a pass is a CommandResult whose data is the report ({mode:
-    "connection", valid, strict, toolCount, warnings}, or mode "surface"); a
-    fail is VALIDATION_FAILED (exit 1) with the report in error.details.
+    "commands", valid, executed, strict, category?, summary, results}, or mode
+    "surface"); a fail is VALIDATION_FAILED (exit 1) with the report in
+    error.details.
     """
     json_output = wants_json(ctx, output_format)
+
+    if surface and execute:
+        conflict = usage_failure(
+            "--surface and --execute cannot be used together",
+            "Run afd validate --surface to lint the surface, "
+            "or afd validate --execute to call read-only tools",
+        )
+        if opted_in():
+            raise conflict
+        print_failure(conflict.error, json_output=json_output)
+        sys.exit(1)
+
     request_headers = _main()._resolve_headers(headers)
     target_url = _main()._resolve_target_url(server)
 
@@ -179,44 +217,97 @@ def validate(
             _fail_with_hint(exc, url=target_url, prefix=prefix)
         sys.exit(1)
 
-    async def _validate_connection() -> None:
+    async def _validate_commands() -> None:
+        from afd._client_errors import _classify_call_exception
+        from afd.cli.command_validation import (
+            ToolValidation,
+            get_execution_input,
+            get_execution_skip_reason,
+            matches_category,
+            report_command_validation,
+            validate_tool_listing,
+            validate_tool_result,
+        )
+        from afd.testing.validators import ValidationResult
+
         conn: ConnectedTransport | None = None
         try:
             conn, factory = await _main()._open_connected_transport(server, headers=request_headers)
             tools, conn = await run_with_oauth_retry(conn, lambda t: t.list_tools(), factory)
-            warnings = [
-                {"tool": tool.name, **warning}
-                for tool in tools
-                for warning in approval_policy_warnings(tool)
-            ]
-            failed = strict and bool(warnings)
 
-            if json_output:
-                report = {
-                    "mode": "connection",
-                    "valid": not failed,
-                    "strict": strict,
-                    "toolCount": len(tools),
-                    "warnings": warnings,
-                }
-                if failed:
-                    echo_validation_failed(
-                        f"Validation failed: {len(warnings)} warnings are errors with --strict",
-                        "Inspect error.details.warnings for the tools to fix",
-                        report,
+            if category:
+                tools = [tool for tool in tools if matches_category(tool, category)]
+
+            results: list[ToolValidation] = []
+            for tool in tools:
+                listing = validate_tool_listing(tool)
+                if not execute:
+                    results.append(ToolValidation(name=tool.name, validation=listing))
+                    continue
+
+                skipped = get_execution_skip_reason(tool)
+                if skipped is not None:
+                    results.append(
+                        ToolValidation(name=tool.name, validation=listing, skipped=skipped)
                     )
-                else:
-                    echo_success(report)
-            else:
-                print_success("Connection: OK")
-                print_success(f"Tools listed: {len(tools)}")
-                for warning in warnings:
-                    print_warning(f"{warning['tool']} {warning['path']}: {warning['message']}")
-                if failed:
-                    print_error("Validation failed: warnings are errors with --strict")
-                else:
-                    print_success("Validation passed!")
-            if failed:
+                    continue
+
+                exec_input = get_execution_input(tool)
+                tool_name = tool.name
+
+                async def _invoke(
+                    transport: Transport,
+                    *,
+                    name: str = tool_name,
+                    args: dict[str, Any] = exec_input,
+                ) -> Any:
+                    return await transport.call_tool(name, args)
+
+                try:
+                    raw, conn = await run_with_oauth_retry(conn, _invoke, factory)
+                    called = validate_tool_result(raw)
+                except ToolExecutionError as exc:
+                    called = validate_tool_result(
+                        {
+                            "success": False,
+                            "error": {
+                                "code": "TOOL_ERROR",
+                                "message": redact_urls_in_text(str(exc)) or "Tool execution failed",
+                                "suggestion": "Check the tool arguments and try again",
+                            },
+                        }
+                    )
+                except (TransportError, TimeoutError, OSError) as exc:
+                    cause, _ = _classify_call_exception(exc)
+                    called = validate_tool_result(cause)
+                except Exception as exc:
+                    results.append(
+                        ToolValidation(
+                            name=tool.name,
+                            validation=listing,
+                            error=redact_urls_in_text(str(exc) or type(exc).__name__),
+                        )
+                    )
+                    continue
+                results.append(
+                    ToolValidation(
+                        name=tool.name,
+                        validation=ValidationResult(
+                            valid=listing.valid and called.valid,
+                            errors=[*listing.errors, *called.errors],
+                            warnings=[*listing.warnings, *called.warnings],
+                        ),
+                    )
+                )
+
+            if not report_command_validation(
+                results,
+                execute=execute,
+                strict=strict,
+                category=category,
+                json_output=json_output,
+                verbose=verbose,
+            ):
                 sys.exit(1)
 
         except click.ClickException:
@@ -269,7 +360,7 @@ def validate(
                 await conn.transport.disconnect()
 
     try:
-        asyncio.run(_validate_surface() if surface else _validate_connection())
+        asyncio.run(_validate_surface() if surface else _validate_commands())
     except click.ClickException:
         raise
     except Exception as e:

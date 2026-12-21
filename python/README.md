@@ -736,15 +736,17 @@ With JSON (`AFD_FORMAT=json`, `--json`, or `-f json` on the command), `connect`,
 | `connect` | `{connected: true, url, transport, serverInfo: {name, version}}`, with `warnings` beside `data` when the URL carries credentials or headers were not saved |
 | `disconnect` | `{disconnected: true, url}`, or `{disconnected: false}` when nothing was connected |
 | `status` | `{connected: true, url, transport, serverInfo}`; `{connected: false}` when no server is saved; `{connected: false, url, transport, error: {code, message, suggestion, retryable}}` when the saved server cannot be reached, which exits 0: `code` is `CONNECTION_ERROR` (retryable) or `UNAUTHORIZED`, or `INVALID_COMMAND_ARGS` when the saved target is not a server URL |
-| `validate` | `{mode: "connection", valid, strict, toolCount, warnings}` |
+| `validate` | `{mode: "commands", valid, executed, strict, category?, summary: {total, passed, warnings, failed, skipped}, results: [{name, valid, errors, warnings, skipped?, error?}]}` |
 | `validate --surface` | `{mode: "surface", valid, strict, warnings, findings, summary, skills?}` |
 
 A refused argument or target is reported before the command runs, as a `CommandResult` only
 with `AFD_FORMAT`, as for every command. `transport` and `serverInfo` are left out for `mock`. `status` connects to the saved server to
 check it, and takes `-H` like the other commands. When `validate` does not pass, the result is
 a failure with code `VALIDATION_FAILED` (exit 1) and the same report in `error.details`.
-Python's `validate` checks the connection, the tool list and approval policies; it has no
-per-command checks, so its report is not TypeScript's `mode: "commands"` one.
+By default, `validate` inspects each tool's listing (name, description, `inputSchema`,
+`_meta.examples` and approval policies) without calling any tool; `--category` filters by
+`_meta.category` or `<name>-` prefix, and `--execute` calls only tools positively marked
+read-only (`annotations.readOnlyHint: true` or `_meta.mutation: false`).
 
 Arguments are one shell argument: a JSON object or `key=value` pairs (quote it when it holds
 several pairs or spaces), whose values are parsed as JSON when they can be (`count=2`,

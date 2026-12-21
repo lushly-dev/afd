@@ -23,7 +23,15 @@ def transport(monkeypatch, tmp_path):
     fake = MagicMock()
     fake.connect = AsyncMock()
     fake.disconnect = AsyncMock()
-    fake.list_tools = AsyncMock(return_value=[ToolInfo(name="todo-create", description="Create")])
+    fake.list_tools = AsyncMock(
+        return_value=[
+            ToolInfo(
+                name="todo-create",
+                description="Create a todo item",
+                input_schema={"type": "object", "properties": {}},
+            )
+        ]
+    )
     fake.call_tool = AsyncMock(return_value={"success": True, "data": {"ok": True}})
     fake.calls = []
 

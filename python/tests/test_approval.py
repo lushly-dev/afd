@@ -939,13 +939,21 @@ def test_afd_validate_reports_the_warning_and_fails_with_strict(monkeypatch):
     transport.connect = AsyncMock()
     transport.disconnect = AsyncMock()
     transport.list_tools = AsyncMock(
-        return_value=[ToolInfo(name="todo-clear", description="Clear", meta={"mutation": True})]
+        return_value=[
+            ToolInfo(
+                name="todo-clear",
+                description="Clear all completed todo items",
+                input_schema={"type": "object", "properties": {}},
+                meta={"mutation": True},
+            )
+        ]
     )
     monkeypatch.setattr(cli_main, "_get_transport", lambda server=None, **options: transport)
     runner = CliRunner()
     result = runner.invoke(cli_main.cli, ["--json", "validate", "-s", "mock"])
     assert result.exit_code == 0, result.output
     assert '"code": "MISSING_APPROVAL_POLICY"' in result.output
-    strict = runner.invoke(cli_main.cli, ["validate", "-s", "mock", "--strict"])
+    strict = runner.invoke(cli_main.cli, ["validate", "-s", "mock", "--strict", "--verbose"])
     assert strict.exit_code == 1
-    assert "todo-clear _meta.approval" in strict.output
+    assert "todo-clear" in strict.output
+    assert "_meta.approval:" in strict.output
