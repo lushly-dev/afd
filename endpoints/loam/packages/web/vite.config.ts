@@ -1,4 +1,4 @@
-import { cpSync, existsSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import {
@@ -79,9 +79,36 @@ const STAGED_DOMAIN_CHUNKS: ReadonlyArray<readonly [suffix: string, chunkName: s
 	['chrome/dist/copilot/index.js', 'assets/copilot-panel-[hash].js'],
 ];
 
+/** Use the title bar's mark in tabs, with its own contrasting canvas outside the shell theme. */
+function loamFavicon(): Plugin {
+	const mark = new URL(
+		'../../../../foundations/fast-af/packages/violet-elements/icons/sources/brand/icons/loam/outline-24.svg',
+		import.meta.url
+	);
+	return {
+		name: 'loam-favicon',
+		transformIndexHtml() {
+			const svg = readFileSync(mark, 'utf8')
+				.replace('fill="none"', 'fill="Canvas"')
+				.replace('stroke="currentColor"', 'stroke="CanvasText"');
+			return [
+				{
+					tag: 'link',
+					attrs: {
+						rel: 'icon',
+						type: 'image/svg+xml',
+						href: `data:image/svg+xml,${encodeURIComponent(svg)}`,
+					},
+				},
+			];
+		},
+	};
+}
+
 export default defineConfig({
 	base: './',
 	plugins: [
+		loamFavicon(),
 		zodJitlessByDefault(),
 		narrowZodFromJsonSchema(),
 		splitZodCore(),
@@ -92,7 +119,9 @@ export default defineConfig({
 		minifyCssTemplates(),
 		minifyHtmlTemplates(),
 		shortenPrivateCssProps({
-			exclude: ['--_sidebar-width', '--_inspector-width', '--_panel-height'],
+			// Chrome sets these by name through CSSOM, including from the lazy editor chunk.
+			exclude: JSON.parse(readFileSync(new URL('../chrome/package.json', import.meta.url), 'utf8'))
+				.loamLintTokens.stateProperties,
 		}),
 		copilotFrame(),
 		rendererFrame(),

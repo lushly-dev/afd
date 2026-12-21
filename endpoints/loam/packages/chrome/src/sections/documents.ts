@@ -1,7 +1,7 @@
 /**
  * @fileoverview The `documents` chunk (documents specification, 1 and 8): the documents section, shown when
  * `section-get` says `documents` and no app is active, loaded by the URL's chunk beside the editor area's,
- * which hears every change of scope and of main, so first paint holds none of it (scope and projects
+ * which hears every change of scope and of main. Project home also loads the sidebar on its own (scope and projects
  * specification, 2.4). Its sidebar is `loam-documents-sidebar`, the tree, in the shell's sidebar part, with
  * tabs open or not; main is the editor area while the scope's editor state has tabs and the section's list,
  * `loam-documents-section`, while it has none (5.1). The section's layout is `loam.layout.~documents`, which
@@ -89,12 +89,20 @@ async function sync(shell: LoamShell): Promise<void> {
 	const side = part.querySelector<LoamDocumentsSidebar>(SIDEBAR);
 	const held = main.querySelector<LoamDocumentsSection>(SECTION);
 	const empty = part.querySelector<HTMLElement>('loam-empty-state');
-	if (state.section !== 'documents' || state.active !== null) {
+	const documents = state.section === 'documents';
+	const project = state.scope.project;
+	// The list of projects and the account screen declare main alone. App surfaces own their own sidebar.
+	const inProject =
+		project &&
+		state.project &&
+		state.section !== 'account' &&
+		!(state.section === 'projects' && state.path);
+	if (state.active !== null || !(documents || inProject)) {
 		if (!side && !held) return;
 		const hadFocus = held?.matches(':focus-within') || side?.matches(':focus-within');
 		held?.remove();
 		side?.remove();
-		if (part.getAttribute('heading') === 'Documents') part.setAttribute('heading', 'Sidebar');
+		if (state.active === null) part.setAttribute('heading', 'Projects');
 		// The app surfaces show it again when an app opens with no sidebar of its own.
 		if (empty && state.active === null) empty.hidden = false;
 		markToggles(shell, false);
@@ -111,19 +119,27 @@ async function sync(shell: LoamShell): Promise<void> {
 	if (!sidebar) {
 		sidebar = shell.ownerDocument.createElement(SIDEBAR) as LoamDocumentsSidebar;
 		sidebar.kernel = kernel;
+		sidebar.host = shell;
 		part.prepend(sidebar);
 	}
 	sidebar.compact = shell.presentation.layoutClass === 'compact';
-	part.setAttribute('heading', 'Documents');
+	part.setAttribute('heading', state.project?.name ?? 'Documents');
 	if (empty) {
 		empty.hidden = true;
 		// Its own words again, after a failed load put the failure there (with a tab open).
 		if (empty.getAttribute('message') === 'Could not load. Reload to try again.') {
-			empty.setAttribute('message', "The active app's navigation will appear here.");
+			empty.setAttribute('message', '');
 		}
 	}
-	const project = state.scope.project;
 	void sidebar.show(`${state.workspace.id} ${project ?? ''}`);
+	if (!documents) {
+		const hadFocus = held?.matches(':focus-within');
+		held?.remove();
+		markToggles(shell, false);
+		await syncInspector(shell, false, () => void syncDocuments(shell));
+		if (hadFocus) focusMain(shell, main);
+		return;
+	}
 	// Main: the editor area while the scope's editor state has tabs, and the list while it has none (5.1).
 	const editor = await kernel.call<{ groups: Array<{ tabs: unknown[] }> }>('editor-get');
 	const tabs = editor.data?.groups.some((group) => group.tabs.length > 0) ?? false;

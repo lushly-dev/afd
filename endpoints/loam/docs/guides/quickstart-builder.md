@@ -6,7 +6,7 @@ The builder produces sandboxed worker apps (`kind = "view"`, `runtime = "worker"
 
 ## 1. Open the builder and create a draft
 
-1. In Loam's titlebar, open **New** and choose **App**. To come back later to an app you are building, open the palette (**Ctrl+K** or **Cmd+K**) and choose **Open builder**: it lists your apps.
+1. On Loam's rail, press the plus button (**New app**) after the apps. On a small screen it is in the bottom bar. To come back later to an app you are building, open the palette (**Ctrl+K** or **Cmd+K**) and choose **Open builder**: it lists your apps.
 2. Focus lands in the **Title** input. Enter a short title (for example, **Shelf**) and press **Enter** or click **Create**.
 3. The shell runs `app-create`, assigns a stable instance id, scaffolds a starter draft (`loam-app.toml`, `src/handlers.js`, `src/view.js`, `README.md`), and opens the builder stage on Revision 1.
 

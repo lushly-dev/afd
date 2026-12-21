@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -30,6 +31,7 @@ import {
 	settle,
 	surfacesIdle,
 } from '../harness';
+import { expectPressedToggle, expectSelectionMark } from '../selection-mark';
 
 let browser: Browser;
 let site: DeploymentSite;
@@ -115,6 +117,130 @@ const marked = (page: Page, selector: string) =>
 		.evaluate((element) => (element as unknown as { loamMark?: boolean }).loamMark === true);
 
 describe('P2-E3: two projects, and an app at each level', () => {
+	it('renders a distinct drawing for every admitted app icon after the lazy registration', async () => {
+		const opened = await withProjects();
+		try {
+			const { page } = opened;
+			await surfacesIdle(page);
+			// Include an unknown name as a control. A missing icon renders a real SVG too.
+			const drawings = await page.evaluate(
+				async (names) => {
+					const host = document.createElement('div');
+					host.hidden = true;
+					document.body.append(host);
+					try {
+						const icons = names.map((name) => {
+							const icon = document.createElement('violet-icon');
+							icon.setAttribute('icon', name);
+							host.append(icon);
+							return icon;
+						});
+						await new Promise(requestAnimationFrame);
+						return icons.map((icon) => icon.shadowRoot?.querySelector('svg')?.outerHTML);
+					} finally {
+						host.remove();
+					}
+				},
+				[...ICONS_V1, 'unknown/placeholder']
+			);
+			expect(drawings.every(Boolean)).toBe(true);
+			expect(new Set(drawings).size).toBe(ICONS_V1.length + 1);
+		} finally {
+			await opened.context.close();
+		}
+	});
+
+	it('mirrors the rail on the start page without dispatching a dimmed app', async () => {
+		const opened = await withProjects();
+		const { page } = opened;
+		const order = (part: 'rail' | 'main', band: string) =>
+			page
+				.locator(`loam-${part} .${band} loam-app-entry`)
+				.evaluateAll((entries) => entries.map((item) => item.getAttribute('instance')));
+		const tasks = entry(page, 'tasks', 'main').locator('button');
+		await tasks.waitFor();
+		for (const band of ['top', 'bottom']) {
+			expect(await order('main', band)).toEqual(await order('rail', band));
+		}
+		expect(await tasks.getAttribute('aria-disabled')).toBe('true');
+		expect(await tasks.getByText('Choose a project first', { exact: true }).isVisible()).toBe(true);
+		const before = (await journal(page)).length;
+		await tasks.focus();
+		await page.keyboard.press('Enter');
+		await settle(page);
+		expect((await journal(page)).slice(before).map(({ command }) => command)).not.toContain(
+			'app-open'
+		);
+
+		await entry(page, 'hello', 'main').locator('button').focus();
+		await page.keyboard.press('Enter');
+		await page.locator('hello-main').waitFor();
+		await surfacesIdle(page);
+		expect((await stateOf(page)).active).toBe('hello');
+		expect((await focused(page)).part).toBe('main');
+		expect(await tasks.isVisible()).toBe(false);
+		expect(
+			(await journal(page)).slice(before).filter(({ command }) => command === 'app-open')
+		).toHaveLength(1);
+		expect(opened.errors).toEqual([]);
+		expect(opened.violations).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('marks Settings current in the rail until an app opens', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 1280, height: 844 },
+		});
+		const { page } = opened;
+		try {
+			expect(await page.locator('loam-sidebar [section="settings"]').count()).toBe(0);
+			const settings = page.locator('loam-rail [section="settings"] button');
+			await settings.focus();
+			await page.keyboard.press('Enter');
+			await expect.poll(() => focused(page)).toMatchObject({ tag: 'h1', label: 'Settings' });
+			await expect.poll(() => settings.getAttribute('aria-current')).toBe('page');
+			const toggle = page.locator('loam-titlebar [data-toggle="sidebar"]');
+			const item = page.locator('loam-main [role=treeitem][aria-selected=true] > .label').first();
+			await item.waitFor();
+			for (const forcedColors of ['none', 'active'] as const) {
+				await page.emulateMedia({ forcedColors });
+				await settle(page);
+				await expectSelectionMark(settings);
+				await expectPressedToggle(toggle);
+				await expectSelectionMark(item);
+			}
+			await openApp(page, 'hello');
+			await expect.poll(() => settings.getAttribute('aria-current')).toBeNull();
+			expect(opened.errors).toEqual([]);
+		} finally {
+			await opened.context.close();
+		}
+	});
+
+	it('keeps a straight selection mark separate from the corners in both navigation layouts', async () => {
+		const opened = await withProjects();
+		const { page } = opened;
+		await openApp(page, 'hello');
+		for (const [width, nav] of [
+			[1200, 'rail'],
+			[390, 'tabbar'],
+		] as const) {
+			await page.setViewportSize({ width, height: 810 });
+			const selected = entry(page, 'hello', nav).locator('button[aria-current="page"]');
+			await selected.waitFor();
+			for (const [forcedColors, colorScheme] of [
+				['none', 'light'],
+				['active', 'light'],
+				['active', 'dark'],
+			] as const) {
+				await page.emulateMedia({ forcedColors, colorScheme });
+				await settle(page);
+				await expectSelectionMark(selected);
+			}
+		}
+		await opened.context.close();
+	});
+
 	it('P2-E3: places tally, tasks and hello by band, dims tasks with no project, and refuses its app-open', async () => {
 		const opened = await withProjects();
 		const { page } = opened;
@@ -296,13 +422,10 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		await expect
 			.poll(() => page.locator('loam-shell .announce').textContent())
 			.toBe('Project: Atlas');
-		// The status bar names the workspace and the project, whose item opens the project's home.
-		expect(await page.locator('loam-statusbar .workspace-status').textContent()).toContain(
-			'Personal'
-		);
-		const home = page.locator('loam-statusbar .project-home');
-		// Told apart from the switcher's "Project: Atlas", its visible text kept in its name (N3a).
-		expect(await home.getAttribute('aria-label')).toBe('Project: Atlas, home');
+		// The header switches projects. Projects on the rail takes us home.
+		const bar = page.locator('loam-statusbar');
+		expect(await bar.textContent()).not.toMatch(/Atlas|Personal|Signed out/);
+		const home = page.locator('loam-rail loam-section-entry[section="projects"] button');
 		const box = await home.boundingBox();
 		expect(box?.height).toBeGreaterThanOrEqual(24);
 		await home.click();
@@ -821,12 +944,12 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		await opened.context.close();
 	});
 
-	it("P2-E12: the project item keeps 4.5:1 in every theme and state, and leaving an app it focuses main's h1 (A4, N5a, R4)", async () => {
+	it("P2-E12: the project header keeps 4.5:1 in every theme and state, and All projects focuses main's h1 (A4, N5a, R4)", async () => {
 		const opened = await withProjects();
 		const { page } = opened;
 		await scopeTo(page, 'atlas');
 		await openApp(page, 'hello');
-		const home = page.locator('loam-statusbar .project-home');
+		const home = page.locator('loam-rail loam-project-switcher[variant="header"] button');
 		const away = async () => page.mouse.move(2, 2);
 		for (const theme of ['light', 'dark', 'high-contrast'] as const) {
 			await kernelCall(page, 'appearance-set', { theme });
@@ -866,6 +989,9 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		await settle(page);
 		await away();
 		await home.click();
+		await page
+			.locator('loam-rail loam-project-list violet-option', { hasText: 'All projects' })
+			.click();
 		await expect.poll(async () => (await stateOf(page)).active).toBeNull();
 		await expect.poll(async () => (await focused(page)).tag).toBe('h1');
 		await opened.context.close();
@@ -876,18 +1002,8 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		const { page } = opened;
 		await kernelCall(page, 'project-create', { name: 'Atlas' });
 		await scopeTo(page, 'atlas');
-		const home = page.locator('loam-statusbar .project-home');
+		const home = page.locator('loam-rail loam-project-switcher[variant="header"] button');
 		await page.mouse.move(2, 2);
-		// At rest it is a button on ButtonFace, as loam-status-action is, not the bar's Canvas.
-		const rest = await home.evaluate((button) => {
-			const probe = document.createElement('span');
-			probe.style.background = 'ButtonFace';
-			button.after(probe);
-			const face = getComputedStyle(probe).backgroundColor;
-			probe.remove();
-			return { face, own: getComputedStyle(button).backgroundColor };
-		});
-		expect(rest.own).toBe(rest.face);
 		await home.focus();
 		for (const state of ['focused', 'focused, hovered', 'focused, hovered, active'] as const) {
 			if (state !== 'focused') await home.hover();
@@ -903,22 +1019,22 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		await opened.context.close();
 	});
 
-	it('P2-E12: a one-letter project keeps the project item at 24 × 24, its name centred (R1, R4)', async () => {
+	it('P2-E12: a one-letter project keeps the project item at 24 × 24, its name vertically centred (R1, R4)', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await kernelCall(page, 'project-create', { name: 'Q' });
 		await scopeTo(page, 'q');
-		const measured = await measureHome(page.locator('loam-statusbar .project-home'));
+		const measured = await measureHome(
+			page.locator('loam-rail loam-project-switcher[variant="header"] button')
+		);
 		expect(measured.width).toBeGreaterThanOrEqual(24);
 		expect(measured.height).toBeGreaterThanOrEqual(24);
-		expect(Math.abs(measured.offsetX)).toBeLessThanOrEqual(1);
 		expect(Math.abs(measured.offsetY)).toBeLessThanOrEqual(1);
 		await opened.context.close();
 	});
 
-	it('a long project name ends in an ellipsis in the status bar, and the item keeps the whole name (#866)', async () => {
-		// The narrowest width with a status bar: below 640 the layout is compact and hides it.
-		const opened = await openShell(browser, site.root, { viewport: { width: 640, height: 480 } });
+	it('the project header elides a long name and keeps it in the accessible label (#866)', async () => {
+		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		// 80 characters, the most a name may have (records.ts), and wide ones.
 		const name = 'Quarterly Planning Workshop for the Northern Market, Warehouses and Many Members';
@@ -926,84 +1042,52 @@ describe('P2-E3: two projects, and an app at each level', () => {
 			success: true,
 		});
 		await scopeTo(page, 'quarterly');
-		const home = page.locator('loam-statusbar .project-home');
+		const home = page.locator('loam-rail loam-project-switcher[variant="header"] button');
 		await expect.poll(() => home.textContent()).toContain(name);
-		const shown = await home.evaluate((button) => {
-			const bar = (button.getRootNode() as ShadowRoot).querySelector('loam-statusbar') as Element;
-			const journal = bar.querySelector('.journal-status') as Element;
-			const style = getComputedStyle(button);
-			return {
-				truncated: button.scrollWidth > button.clientWidth,
-				textOverflow: style.textOverflow,
-				whiteSpace: style.whiteSpace,
-				width: button.getBoundingClientRect().width,
-				barEnd: bar.getBoundingClientRect().right,
-				journalStart: journal.getBoundingClientRect().left,
-				journalEnd: journal.getBoundingClientRect().right,
-				itemEnd: (button.closest('loam-status-item') as Element).getBoundingClientRect().right,
-			};
-		});
-		expect(shown.truncated).toBe(true);
-		expect(shown.textOverflow).toBe('ellipsis');
-		expect(shown.whiteSpace).toBe('nowrap');
-		expect(shown.width).toBeGreaterThanOrEqual(24);
-		// The project item gives way, and the journal's item at the end stays whole, inside the bar.
-		expect(shown.itemEnd).toBeLessThanOrEqual(shown.journalStart + 0.5);
-		expect(shown.journalEnd).toBeLessThanOrEqual(shown.barEnd + 0.5);
-		expect(await home.getAttribute('aria-label')).toBe(`Project: ${name}, home`);
+		const shown = await home.locator('.label').evaluate((label) => ({
+			truncated: label.scrollWidth > label.clientWidth,
+			textOverflow: getComputedStyle(label).textOverflow,
+			whiteSpace: getComputedStyle(label).whiteSpace,
+		}));
+		expect(shown).toEqual({ truncated: true, textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+		expect(await home.getAttribute('aria-label')).toBe(`Project: ${name}`);
+		const sidebar = await page.locator('loam-sidebar').boundingBox();
+		const box = await home.boundingBox();
+		expect(box?.x).toBeCloseTo(sidebar?.x ?? -1, 0);
+		expect(box?.width).toBeCloseTo(sidebar?.width ?? -1, 0);
+		expect(box?.y).toBe(0);
+		await home.click();
+		const menu = page.locator('loam-rail loam-project-list violet-listbox');
+		await expect
+			.poll(async () => (await menu.boundingBox())?.y ?? -1)
+			.toBeGreaterThanOrEqual(box?.height ?? Infinity);
 		await opened.context.close();
 	});
 
-	it('a long workspace name and account end in an ellipsis too, the labels and the journal whole (#1014)', async () => {
+	it('long workspace and account names stay readable in the persona menu and leave the journal clear (#1014)', async () => {
 		const opened = await openShell(browser, site.root, { viewport: { width: 640, height: 480 } });
 		const { page } = opened;
 		const workspace = 'Northern Region Operations and Planning Workspace for Partners';
 		const account = 'quarterly.planning.coordinator@northern-region.example.org';
 		// Set on the shell directly, once boot's session read is done so none resets them: what is
-		// measured is the bar's layout, not how the names arrive.
+		// measured is the menu's layout, not how the names arrive.
 		await settle(page);
 		await page.locator('loam-shell').evaluate((shell, names) => Object.assign(shell, names), {
 			workspaceName: workspace,
 			account,
 		});
 		const bar = page.locator('loam-statusbar');
-		await expect.poll(() => bar.locator('.actor-status').textContent()).toContain(account);
-		const shown = await bar.evaluate((element) => {
-			// overflow: hidden, nowrap and a block box are what make Chromium paint the ellipsis.
-			const box = (selector: string) => element.querySelector(selector)?.getBoundingClientRect();
-			const item = (selector: string) => {
-				const host = element.querySelector(selector) as Element;
-				const root = host.shadowRoot as ShadowRoot;
-				const value = root.querySelector('.value') as HTMLElement;
-				const label = root.querySelector('.label') as HTMLElement;
-				return {
-					truncated: value.scrollWidth > value.clientWidth,
-					textOverflow: getComputedStyle(value).textOverflow,
-					labelWhole: label.hidden || label.scrollWidth <= label.clientWidth + 0.5,
-					end: host.getBoundingClientRect().right,
-				};
-			};
-			return {
-				workspace: item('.workspace-status'),
-				actor: item('.actor-status'),
-				barEnd: element.getBoundingClientRect().right,
-				journalStart: box('.journal-status')?.left ?? 0,
-				journalEnd: box('.journal-status')?.right ?? 0,
-			};
-		});
-		for (const [which, item] of Object.entries({
-			workspace: shown.workspace,
-			actor: shown.actor,
-		})) {
-			expect(item.truncated, which).toBe(true);
-			expect(item.textOverflow, which).toBe('ellipsis');
-			expect(item.labelWhole, which).toBe(true);
-			expect(item.end, which).toBeLessThanOrEqual(shown.journalStart + 0.5);
-		}
-		expect(shown.journalEnd).toBeLessThanOrEqual(shown.barEnd + 0.5);
-		// The whole text stays in the item, for assistive technology.
-		expect(await bar.locator('.workspace-status').textContent()).toContain(workspace);
-		expect(await bar.locator('.actor-status').textContent()).toContain(account);
+		const persona = page.locator('loam-rail .account');
+		await expect.poll(() => persona.getAttribute('aria-label')).toContain(account);
+		await persona.click();
+		const who = page.locator('loam-account-menu .who');
+		await expect.poll(() => who.textContent()).toContain(account);
+		expect(await who.textContent()).toContain(workspace);
+		expect(await who.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+		expect(await bar.textContent()).not.toContain(account);
+		expect(await bar.textContent()).not.toContain(workspace);
+		const end = await bar.locator('.journal-status').boundingBox();
+		expect((end?.x ?? Infinity) + (end?.width ?? 0)).toBeLessThanOrEqual(640);
 		await opened.context.close();
 	});
 
@@ -1097,8 +1181,8 @@ describe('P2-E3: nothing of one project stays under another (7.6)', () => {
 });
 
 /**
- * The status bar's project button, measured: its text and its label against what they sit on, its ring
- * against its own background, its size, how far its text's centre is from its own, and its states.
+ * The project switcher, measured: its text and its label against what they sit on, its ring
+ * against its own background, its size, its vertical alignment, and its states.
  */
 function measureHome(home: ReturnType<Page['locator']>) {
 	return home.evaluate((button) => {
@@ -1118,22 +1202,21 @@ function measureHome(home: ReturnType<Page['locator']>) {
 			const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
 			return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
 		};
-		const item = button.parentElement as HTMLElement;
-		const bar = rgb(getComputedStyle(item.closest('loam-statusbar') as Element).backgroundColor);
+		const host = document.querySelector('loam-shell') as HTMLElement;
+		const bar = rgb(getComputedStyle(host).backgroundColor);
 		const style = getComputedStyle(button);
 		const background = over(rgb(style.backgroundColor), bar);
-		const label = item.shadowRoot?.querySelector('.label') as Element;
+		const label = button.querySelector('.label') as Element;
 		const range = document.createRange();
-		range.selectNodeContents(button);
+		range.selectNodeContents(label);
 		const text = range.getBoundingClientRect();
 		const own = button.getBoundingClientRect();
 		return {
 			value: ratio(rgb(style.color), background),
-			label: ratio(rgb(getComputedStyle(label).color), bar),
+			label: ratio(rgb(getComputedStyle(label).color), background),
 			outline: ratio(rgb(style.outlineColor), background),
 			width: own.width,
 			height: own.height,
-			offsetX: text.x + text.width / 2 - (own.x + own.width / 2),
 			offsetY: text.y + text.height / 2 - (own.y + own.height / 2),
 			hover: button.matches(':hover'),
 			active: button.matches(':active'),
@@ -1639,6 +1722,15 @@ describe('P2-E12: 40 rail entries at 600 pixels (7.5, #709)', () => {
 			await expect.poll(() => tip.textContent()).toBe(named);
 			expect(await tipShows(), label).toBe(true);
 		}
+		await page.keyboard.press('Tab');
+		expect((await focused(page)).label).toBe('New app');
+		const last = await page.locator('loam-rail loam-app-entry').last().boundingBox();
+		const add = await page.locator('loam-rail .new').boundingBox();
+		if (!last || !add) throw new Error('The last app and New app must both be present.');
+		expect(add.y).toBeGreaterThanOrEqual(last.y + last.height);
+		expect(add.y + add.height).toBeLessThanOrEqual(600);
+		await page.keyboard.press('Tab');
+		expect((await focused(page)).label).toBe('Account, signed out');
 		await page.keyboard.press('Tab');
 		expect((await focused(page)).label).toContain('Settings');
 		expect(opened.errors).toEqual([]);

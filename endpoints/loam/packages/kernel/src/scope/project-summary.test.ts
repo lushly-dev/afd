@@ -486,7 +486,25 @@ describe('P2-E9: (kernel unit) readProjectSummary and readResourceLink', () => {
 });
 
 describe('P2-E9: (kernel unit) loam.layout.~projects (7.6, 7.7)', () => {
-	it('is the projects section’s layout, with main alone, kept apart from an app’s and the no-app record', async () => {
+	it('shares the document sidebar with project home, separate from the project list and Account', async () => {
+		const { kernel } = await workspace();
+		expect((await kernel.call('scope-set', { project: 'atlas', app: null })).success).toBe(true);
+		const layout = async () => (await kernel.call<LayoutStateV0>('layout-get')).data;
+		expect((await layout())?.sidebar.open).toBe(true);
+		expect((await kernel.call('layout-set', { panel: { open: true } })).error?.code).toBe(
+			'LAYOUT_PART_UNDECLARED'
+		);
+		expect((await kernel.call('layout-set', { sidebar: { width: 350 } })).success).toBe(true);
+		await kernel.call('section-open', { section: 'documents' });
+		expect((await layout())?.sidebar).toMatchObject({ open: true, width: 350 });
+		await kernel.call('section-open', { section: 'account' });
+		expect((await layout())?.sidebar.open).toBe(false);
+		await kernel.call('section-open', { section: 'projects', path: 'all' });
+		expect((await layout())?.sidebar.open).toBe(false);
+		await kernel.call('section-open', { section: 'projects' });
+		expect((await layout())?.sidebar).toMatchObject({ open: true, width: 350 });
+	});
+	it('is the projects list’s layout, with main alone, kept apart from an app’s and the no-app record', async () => {
 		const { kernel } = await workspace();
 		const before = await kernel.call<LayoutStateV0>('layout-get');
 		expect(before.data?.sidebar.open).toBe(true);

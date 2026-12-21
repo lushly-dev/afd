@@ -1,0 +1,23 @@
+{
+  "meaning": "Show or hide the left pane",
+  "aliases": [],
+  "category": "",
+  "notes": "One of three layout controls. The shared frame shows the whole window and the divider picks out the affected pane.",
+  "alike": [
+    "panel-right",
+    "panel-bottom"
+  ],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "649738ca0049",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "Reads as a left pane at 16 pixels. The frame matches the right and bottom controls and the divider remains clear.",
+      "at": "2026-12-20T22:37:05.589Z"
+    }
+  ],
+  "approvals": {}
+}

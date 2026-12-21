@@ -177,6 +177,10 @@ describe('P2-E13: E11: the keyboard with apps', () => {
 		await page.keyboard.press('Tab');
 		expect((await focused(page)).label).toBe('Tally');
 		await page.keyboard.press('Tab');
+		expect((await focused(page)).label).toBe('New app');
+		await page.keyboard.press('Tab');
+		expect((await focused(page)).label).toBe('Account, signed out');
+		await page.keyboard.press('Tab');
 		expect((await focused(page)).label).toContain('Settings');
 
 		// F6 goes on, for what is present, through every part hello declares. Amended by phase 4's step 9 (P4-E14): its
@@ -261,11 +265,25 @@ describe('P2-E13: E11: the keyboard with apps', () => {
 		await expect
 			.poll(() => page.locator('hello-main x-card.selected').textContent())
 			.toContain('Selected: Bo');
-		const edge = await page.locator('loam-list violet-option[selected]').evaluate((option) => {
+		const selected = await page.locator('loam-list violet-option[selected]').evaluate((option) => {
 			const control = option.shadowRoot?.querySelector('[part="control"]') as Element;
-			return getComputedStyle(control).borderInlineStartWidth;
+			const row = getComputedStyle(control);
+			const check = getComputedStyle(control, '::after');
+			return {
+				evenEdges: row.borderInlineStartWidth === row.borderInlineEndWidth,
+				check: check.content,
+				size: Math.min(Number.parseFloat(check.width), Number.parseFloat(check.height)),
+				shape: check.clipPath,
+				ink: check.backgroundColor,
+				surface: row.backgroundColor,
+			};
 		});
-		expect(Number.parseFloat(edge)).toBeGreaterThan(1);
+		expect(selected.evenEdges).toBe(true);
+		expect(selected.check).toBe('""');
+		expect(selected.size).toBeGreaterThan(0);
+		expect(selected.shape).toMatch(/^polygon\(/);
+		expect(selected.ink).not.toBe('rgba(0, 0, 0, 0)');
+		expect(selected.ink).not.toBe(selected.surface);
 		await opened.context.close();
 	});
 });

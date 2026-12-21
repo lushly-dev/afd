@@ -106,12 +106,13 @@ export const Titlebar = part(
 	},
 	{ inline: '960px', block: 'auto' }
 );
-export const TitlebarSignedIn = part(
-	'loam-titlebar',
+export const RailSignedIn = part(
+	'loam-rail',
 	(element) => {
-		element.setAttribute('account', 'person');
+		element.setAttribute('account', 'Bea Lake');
+		element.setAttribute('persona', 'Reviewer');
 	},
-	{ inline: '960px', block: 'auto' }
+	{ inline: 'auto', block: '360px' }
 );
 export const TitlebarRunningTasks = part(
 	'loam-titlebar',

@@ -738,6 +738,33 @@ describe("violet-gantt", () => {
     expect(geometry.getBoundingClientRect().width).toBeCloseTo(4, 0);
   });
 
+  it.each(["2028-01-03", "2028-01-30"])(
+    "keeps the advisory edge straight at the interval start, ending %s",
+    async (endExclusive) => {
+      const item: VioletGanttItem = {
+        id: "notice",
+        rowId: "row",
+        label: "Notice",
+        time: { kind: "day-range", start: "2028-01-02", endExclusive },
+        presentation: "work",
+        provenance: "advisory",
+      };
+      const element = await renderGantt({
+        rows: [{ id: "row", label: "Row", itemIds: [item.id] }],
+        items: [item],
+        expandedRowIds: [],
+        viewport: { start: "2028-01-01", endExclusive: "2028-03-01", scale: "month" },
+      });
+      const interval = element.shadowRoot!.querySelector('[data-item-id="notice"]')!;
+      const narrow = endExclusive === "2028-01-03";
+      expect(interval.classList.contains("narrow-interval")).toBe(narrow);
+      const edge = getComputedStyle(narrow ? interval.querySelector(".item-geometry")! : interval);
+      expect(edge.borderInlineStartWidth).toBe("3px");
+      expect(edge.borderStartStartRadius).toBe("0px");
+      expect(edge.borderEndStartRadius).toBe("0px");
+    },
+  );
+
   it("uses only the explicit today value for Today requests", async () => {
     const element = await renderGantt();
     const details: VioletGanttViewportChangeDetail[] = [];

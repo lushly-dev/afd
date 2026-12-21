@@ -1,0 +1,20 @@
+{
+  "meaning": "Redo a change",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "c2816e205ee9",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The mirrored return and tail match undo and stay open beside the circular refresh icon at 16 pixels.",
+      "at": "2026-12-20T23:02:42.117Z"
+    }
+  ],
+  "approvals": {}
+}

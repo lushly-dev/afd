@@ -182,9 +182,12 @@ determinate `violet-progress`, never `violet-spinner` or an indeterminate
   bar, which is already subtle); pressed `color.action.*.pressed`; text on a
   hovered or pressed item `color.text.secondary` or stronger, never
   `color.text.muted` (it drops under 4.5:1); selected
-  `color.control.selected.{background,foreground}` plus a 2px
-  (`space.inline.hairline`) start-edge bar and `aria-selected`/`aria-current`/
-  `aria-pressed`; disabled `opacity: 0.55`, `cursor: not-allowed`, no hover,
+  `color.control.selected.{background,foreground}` with `aria-selected`,
+  `aria-current` or `aria-pressed`. Keep the checkmark on `violet-option`.
+  On toggle buttons, use the selected fill and foreground alone. Keep the
+  keyboard focus outline independent and omit edge marks. On navigation
+  entries and tree rows use `edgeMark`, a short straight stroke clear of
+  rounded corners. Disabled `opacity: 0.55`, `cursor: not-allowed`, no hover,
   native `disabled` or `aria-disabled="true"` when it must keep focus for a
   tooltip; invalid `color.field.border.invalid`, `aria-invalid="true"` and
   `error-text` rendered in `part="error-message"` in `color.state.danger.text`
@@ -236,7 +239,9 @@ fit a closable tab) and one tab panel.
 
 With no tab open the editor area hides, region and `h1` too, and
 `loam-documents-section` holds main; `loam-documents-sidebar`, a `loam-tree`,
-holds the sidebar part with tabs or without.
+holds the sidebar part with tabs or without. A project owns that sidebar from
+its home through every document. Its name is the heading. The workspace instead
+offers the projects the person can enter.
 
 - `loam-tree` is over `violet-tree` (APG's tree view), and is also an app's
   `tree` sidebar. Find a row's label and meta by class, never by position: an
@@ -253,7 +258,9 @@ holds the sidebar part with tabs or without.
   tokens; a checkbox beside a picker is a 24 px target in both densities.
 - What re-reads on kernel events hears mutations alone: a query's own event
   re-read on every event never settles.
-- The New button is text in first paint; `loam-new-menu` is a `violet-menu`
+- The rail's plus opens New app. Account and Settings stay at the end of the
+  rail, outside its scrolling list. The title bar has no creation or account menu.
+- New document belongs to the sidebar. Its `loam-new-menu` is a `violet-menu`
   laid over it, opening on its first item (ArrowUp: its last). Map `violet-menu-item`'s hover
   and pressed surfaces to contract colors, as the palette does its options'.
 
@@ -271,10 +278,10 @@ stories, and say so in the pull request.
 
 ## Icons
 
-`violet-icon` through `@lushly-dev/violet-elements/icon/define`. Always set `icon` (`system/<name>`; 16 system
-icons in version 1), and register each icon used: import
-`@lushly-dev/violet-elements/icons/system-<name>` and call its register function
-(`registerSystemSearchIcon()`); importing `violet-icon` registers none. Beside text it is 1em; alone, set `--violet-icon-size`
+Define `violet-icon` through `@lushly-dev/violet-elements/icon/define`.
+Use a registered name such as `system/search` or `brand/loam`. Import
+`@lushly-dev/violet-elements/icons/<source>-<name>` and call its register
+function (`registerSystemSearchIcon()`). Keep app manifest icons in `ICONS_V1`. Beside text it is 1em; alone, set `--violet-icon-size`
 from `type.caption.line` (title bar, status bar) or `type.body.line` (rail, tab bar,
 part headers). Color is `currentColor`. Inside a named control it is
 `decorative`; standing alone it takes a `label`. New icons go into

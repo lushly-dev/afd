@@ -1197,7 +1197,13 @@
 				"system/clock",
 				"system/document",
 				"system/folder",
+				"system/image",
+				"system/layout",
+				"system/music",
 				"system/search",
+				"system/shapes",
+				"system/type",
+				"system/video",
 				"system/warning"
 			]
 		},

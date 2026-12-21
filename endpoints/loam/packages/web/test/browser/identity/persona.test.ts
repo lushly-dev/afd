@@ -233,7 +233,7 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 		await page.emulateMedia({ forcedColors: 'none' });
 	});
 
-	it("P3-E2: a change of person never shows the leaving person's persona in the title bar or the rail", async () => {
+	it("P3-E2: a change of person never shows the leaving person's persona on the account button or app entries", async () => {
 		const shell = await openShell(browser, site.root);
 		opened.push(shell);
 		const { page } = shell;
@@ -248,12 +248,8 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 		})) as { data: { id: string } };
 		await kernelCall(page, 'persona-set', { persona: made.data.id });
 		await settle(page);
-		await page.waitForFunction(() =>
-			document
-				.querySelector('loam-shell')
-				?.shadowRoot?.querySelector('loam-titlebar')
-				?.shadowRoot?.textContent?.includes('Reviewer')
-		);
+		const account = page.locator('loam-rail button.account');
+		await expect.poll(() => account.getAttribute('aria-label')).toContain('Reviewer');
 		// From the moment the change of person is heard, every frame: neither Bea's title nor her emphasis.
 		await page.evaluate(() => {
 			const shell = document.querySelector('loam-shell') as unknown as {
@@ -283,10 +279,9 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 			// From the frame after the change is heard: the event's own frame paints after the shell's updates.
 			const look = () => {
 				if (heard && frames++ > 0) {
-					const bar =
-						shell.shadowRoot.querySelector('loam-titlebar')?.shadowRoot?.textContent ?? '';
-					if (bar.includes('Reviewer')) seen.push('title');
 					const rail = shell.shadowRoot.querySelector('loam-rail')?.shadowRoot;
+					const label = rail?.querySelector('button.account')?.getAttribute('aria-label');
+					if (label?.includes('Reviewer')) seen.push('title');
 					if (rail?.querySelector('loam-app-entry[emphasized]')) seen.push('emphasis');
 				}
 				if (performance.now() < until) requestAnimationFrame(look);
@@ -301,13 +296,10 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 		await settle(page);
 		await page.waitForTimeout(500);
 		expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual([]);
-		// Olu has no persona: the title bar names Olu alone.
-		const bar = await page.evaluate(
-			() =>
-				document.querySelector('loam-shell')?.shadowRoot?.querySelector('loam-titlebar')?.shadowRoot
-					?.textContent ?? ''
-		);
-		expect(bar).not.toContain('Reviewer');
+		// Olu has no persona. Name the new person without Bea's previous title.
+		const label = await account.getAttribute('aria-label');
+		expect(label).toBe('Account: olu');
+		expect(label).not.toContain('Reviewer');
 	});
 
 	it("the personas tab, reached by its address, holds main alone, and the form's groups start level", async () => {

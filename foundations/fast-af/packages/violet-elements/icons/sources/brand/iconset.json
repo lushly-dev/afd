@@ -1,0 +1,25 @@
+{
+  "id": "brand",
+  "title": "Product marks",
+  "description": "Single-color product identities for use alongside the Violet system icons.",
+  "prefix": "brand",
+  "brief": "brief.md",
+  "sizes": {
+    "24": {
+      "padding": 1,
+      "stroke": 2,
+      "keylines": {
+        "square": 18
+      }
+    }
+  },
+  "defaultSize": 24,
+  "stroke": {
+    "linecap": "round",
+    "linejoin": "round"
+  },
+  "surfaces": {
+    "light": "#f4f0ea",
+    "dark": "#181b1a"
+  }
+}

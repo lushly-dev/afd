@@ -1,0 +1,20 @@
+{
+  "meaning": "About or more information",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "a95747233481",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The dot, stem and foot read as a lowercase i at 16 pixels. The smaller outline separates it from the clock.",
+      "at": "2026-12-20T22:37:18.135Z"
+    }
+  ],
+  "approvals": {}
+}

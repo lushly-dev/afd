@@ -1,0 +1,23 @@
+{
+  "meaning": "Show or hide the bottom panel",
+  "aliases": [],
+  "category": "",
+  "notes": "One of three layout controls. The shared frame shows the whole window and the divider picks out the affected pane.",
+  "alike": [
+    "panel-left",
+    "panel-right"
+  ],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "7b33a42b0b0e",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The low horizontal divider distinguishes this panel from the two vertical pane controls at 16 pixels.",
+      "at": "2026-12-20T22:37:07.585Z"
+    }
+  ],
+  "approvals": {}
+}

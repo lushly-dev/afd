@@ -75,13 +75,14 @@ describe('P2-E13: E2: a replayed journal reproduces the layout', () => {
 		// only what ran after it: the status bar's number is the one thing that differs (7.1).
 		const journalNumber = (observation: Observation) =>
 			Number(/Journal (\d+)/.exec(observation.channels.a11y.snapshot)?.[1]);
-		expect(journalNumber(live)).toBe(50 + 2 + 3);
-		expect(journalNumber(replay)).toBe(2 + 3);
+		// Both sessions read the project picker once after the identity gate opens.
+		const startup = 2 + 3 + 1;
+		expect(journalNumber(live)).toBe(50 + startup);
+		expect(journalNumber(replay)).toBe(startup);
 		const diff = diffObservations(live, replay);
 		const outsideJournal = diff.differences.filter((difference) => {
-			// The journal's item: fourth from phase 2's step 6, after the workspace's, the project's (hidden
-			// with no project) and the actor's (7.4).
-			if (difference.target?.includes('loam-status-item:4')) return false;
+			// Shell status contains only the journal. Identity lives in the account menu.
+			if (difference.target?.includes('loam-status-item:1')) return false;
 			if (difference.target?.includes('loam-statusbar:1/shadow/span:2')) return false;
 			if (difference.channel === 'a11y' || difference.channel === 'dom') {
 				const strip = (value: unknown) =>
@@ -113,7 +114,7 @@ const CAPTURES: [string, string][] = [
 	['shell-compact-density', 'contentinfo "Status"'],
 	['shell-palette', 'Command palette'],
 	['titlebar', 'banner "Loam"'],
-	['titlebar-signed-in', 'button "Sign out"'],
+	['rail-signed-in', 'button "Account: Bea Lake · Reviewer"'],
 	['rail', 'navigation "Apps"'],
 	['tabbar', 'navigation "Apps"'],
 	['sidebar', 'complementary "Sidebar"'],
@@ -613,7 +614,7 @@ const DOCUMENTS_CAPTURES: [string, string[]][] = [
 	['documents-section-trash', ['heading "Trash" [level=1]', 'button "Restore Old plan"']],
 	['documents-section-loading', ['heading "Documents" [level=1]', 'Loading…']],
 	['documents-section-empty', ['No documents yet', 'button "New Blank jot"', 'button "New Chore"']],
-	['new-menu', ['menu "New"', 'group "Jots"', 'menuitem "Blank jot"', 'group "Chores"']],
+	['new-menu', ['menu "New document"', 'group "Jots"', 'menuitem "Blank jot"', 'group "Chores"']],
 ].flatMap(([id, expected]) => [
 	[id, expected] as [string, string[]],
 	[`${id}-compact`, expected] as [string, string[]],

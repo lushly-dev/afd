@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemArrowUpIcon = {
-  "name": "system/arrow-up",
-  "sourceId": "system",
-  "originalFile": "arrow-up.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 19.5 L12 4.5\"/><path d=\"M5.5 11 L12 4.5 L18.5 11\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemArrowUpIcon = /* @__PURE__ */ systemIcon("arrow-up", "<path d=\"M12 19.5 L12 4.5\"/><path d=\"M5.5 11 L12 4.5 L18.5 11\"/>");
 
 export function registerSystemArrowUpIcon(): VioletIconDefinition {
   return registerVioletIcon(systemArrowUpIcon);

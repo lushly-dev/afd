@@ -1,0 +1,20 @@
+{
+  "meaning": "Page layout and composition",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "4237da07126b",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "One wide panel and two smaller panes read as a composition at 16 px. The open gutters separate it from a panel toggle.",
+      "at": "2026-12-20T23:35:54.018Z"
+    }
+  ],
+  "approvals": {}
+}

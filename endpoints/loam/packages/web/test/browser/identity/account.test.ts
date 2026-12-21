@@ -753,7 +753,7 @@ describe('P3-E11: the account section by keyboard and under axe', () => {
 		const page = await open();
 		await addVirtualAuthenticator(page.page, { userVerified: true });
 		await signIn(page.page, 'olu@example.com');
-		await shadow(page.page, 'loam-titlebar .account').click();
+		await shadow(page.page, '[role="navigation"]:not([hidden]) .account').click();
 		await shadow(page.page, 'loam-account-menu').getByRole('menuitem', { name: 'Account' }).click();
 		const section = shadow(page.page, 'loam-main loam-account-section');
 		// The heading is there when the section is built; its tabs only once `show()`'s app list answers: wait for them.

@@ -121,7 +121,8 @@ const accountOf = (page: Page) =>
 	);
 
 async function signInWithPassword(page: Page, email: string): Promise<void> {
-	await shadow(page, 'loam-titlebar .account').click();
+	await shadow(page, '[role="navigation"]:not([hidden]) .account').click();
+	await shadow(page, 'loam-account-menu').getByRole('menuitem', { name: 'Sign in' }).click();
 	const dialog = shadow(page, 'loam-sign-in-dialog');
 	await dialog.locator('#email').fill(email);
 	await dialog.locator('#password').fill(PASSWORD);
@@ -191,7 +192,7 @@ describe('P3-E1: a person signs in with a passkey, through a test-only auth host
 		expect(first.cookies.length).toBeGreaterThan(0);
 		expect(first.tokens.length).toBeGreaterThan(0);
 		// Signed out through the account menu (its "Sign out", after "Account" since step 4).
-		await shadow(page.page, 'loam-titlebar .account').click();
+		await shadow(page.page, '[role="navigation"]:not([hidden]) .account').click();
 		await shadow(page.page, 'loam-account-menu')
 			.getByRole('menuitem', { name: 'Sign out' })
 			.click();
@@ -357,13 +358,19 @@ describe('P3-E1: a person signs in with a passkey, through a test-only auth host
 describe('P3-E11: the sign-in dialog and the account menu, under axe and by keyboard', () => {
 	it('P3-E11: opens the dialog with focus on the passkey button, passes axe, and Escape returns focus', async () => {
 		const page = await open();
-		await shadow(page.page, 'loam-titlebar .account').focus();
+		await shadow(page.page, '[role="navigation"]:not([hidden]) .account').focus();
+		await page.page.keyboard.press('Enter');
+		await shadow(page.page, 'loam-account-menu')
+			.getByRole('menuitem', { name: 'Sign in' })
+			.waitFor();
+		expect((await focused(page.page)).label).toBe('Sign in');
+		expect(await axe(page.page)).toEqual([]);
 		await page.page.keyboard.press('Enter');
 		await shadow(page.page, 'loam-sign-in-dialog dialog[open]').waitFor();
 		expect((await focused(page.page)).label).toBe('Sign in with a passkey');
 		expect(await axe(page.page)).toEqual([]);
 		await page.page.keyboard.press('Escape');
-		await expect.poll(async () => (await focused(page.page)).label).toBe('Sign in');
+		await expect.poll(async () => (await focused(page.page)).label).toBe('Account, signed out');
 	});
 
 	it('P3-E1: starts the passkey autofill when the dialog opens, only where the browser offers it', async () => {
@@ -406,7 +413,7 @@ describe('P3-E11: the sign-in dialog and the account menu, under axe and by keyb
 	it('P3-E11: the account menu is a menu button whose menu passes axe and closes on Escape', async () => {
 		const page = await open();
 		await signInWithPassword(page.page, BEA);
-		const button = shadow(page.page, 'loam-titlebar .account');
+		const button = shadow(page.page, '[role="navigation"]:not([hidden]) .account');
 		await button.focus();
 		await page.page.keyboard.press('Enter');
 		await shadow(page.page, 'loam-account-menu [role="menu"]').waitFor();
@@ -416,24 +423,51 @@ describe('P3-E11: the sign-in dialog and the account menu, under axe and by keyb
 		expect(await axe(page.page)).toEqual([]);
 		await page.page.keyboard.press('Escape');
 		expect(await button.getAttribute('aria-expanded')).toBe('false');
-		expect((await focused(page.page)).label).toBe('Bea');
+		expect((await focused(page.page)).label).toBe('Account: Bea');
 	});
 });
 
 describe('P3-E2: the persona switch in the account menu (6.3, 14)', () => {
+	it('P3-E2: leaving Account while personas load keeps focus on Settings', async () => {
+		const { page } = await open();
+		await signInWithPassword(page, BEA);
+		await page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, ...args: unknown[]): Promise<unknown> };
+			};
+			const call = kernel.call.bind(kernel);
+			kernel.call = async (name, ...args) => {
+				if (name === 'persona-list') {
+					kernel.call = call;
+					await new Promise<void>((resolve) =>
+						document.addEventListener('finish-personas', () => resolve(), { once: true })
+					);
+				}
+				return call(name, ...args);
+			};
+		});
+		const account = shadow(page, 'loam-rail .account');
+		await account.click();
+		await expect.poll(() => account.getAttribute('aria-expanded')).toBe('true');
+		await page.keyboard.press('Tab');
+		await page.evaluate(() => document.dispatchEvent(new Event('finish-personas')));
+		await expect.poll(() => account.getAttribute('aria-expanded')).toBe('false');
+		expect((await focused(page)).label).toContain('Settings');
+	});
+
 	it('P3-E2: P3-E11: a group of menuitemradio, default checked; choosing one switches, announces it and titles the account button', async () => {
 		const page = await open();
 		await signInWithPassword(page.page, BEA);
 		const made = (await kernelCall(page.page, 'persona-create', { title: 'Reviewer' })) as {
 			data: { id: string };
 		};
-		const button = shadow(page.page, 'loam-titlebar .account');
+		const button = shadow(page.page, '[role="navigation"]:not([hidden]) .account');
 		// Reached by Tab, as a keyboard user reaches the account button (14).
 		let reached = false;
 		for (let pressed = 0; pressed < 40 && !reached; pressed++) {
 			await page.page.keyboard.press('Tab');
 			const at = await focused(page.page);
-			reached = at.hosts.includes('loam-titlebar') && at.label === 'Bea';
+			reached = at.hosts.includes('loam-rail') && at.label === 'Account: Bea';
 		}
 		expect(reached).toBe(true);
 		await page.page.keyboard.press('Enter');
@@ -457,8 +491,9 @@ describe('P3-E2: the persona switch in the account menu (6.3, 14)', () => {
 				document.querySelector('loam-shell')?.shadowRoot?.querySelector('.announce')
 					?.textContent === 'Persona: Reviewer'
 		);
-		expect((await button.textContent())?.trim()).toBe('Bea · Reviewer');
-		expect((await focused(page.page)).label).toBe('Bea · Reviewer');
+		expect((await button.textContent())?.trim()).toBe('B');
+		expect(await button.getAttribute('aria-label')).toBe('Account: Bea · Reviewer');
+		expect((await focused(page.page)).label).toBe('Account: Bea · Reviewer');
 		const listed = (await kernelCall(page.page, 'persona-list')) as { data: { active: string } };
 		expect(listed.data.active).toBe(made.data.id);
 		// Open again: the switch shows the active one checked.

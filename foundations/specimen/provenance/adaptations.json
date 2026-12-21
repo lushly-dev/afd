@@ -3784,11 +3784,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "b0b4ef7175a1e839db3d244bff1f9bd05eab1d269b5332b618e4e13d7433c20d",
+      "current_import_sha256": "f1dfd35a38e6ea5d843b809671aca2a982736a6a93097b0253cb2eff74d2fe63",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Review page styling: the index grouped by component with a filter, the preview's layout, and the pages' own stylesheet with its ceiling; publication authority unchanged; Widen the review page to fit the Wide preset and drop the stage background; The review page's selects draw their own arrow, inset from the right edge; Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Pointing Slice 1.2 (#2042): add shared two-step meaningful-element climb, specimen: pointer URI parser/formatter (POINTER_INVALID), review page Pick mode, browser tests, and shell/total build ceiling adjustments"
+      "import_reason": "Review page styling: the index grouped by component with a filter, the preview's layout, and the pages' own stylesheet with its ceiling; publication authority unchanged; Widen the review page to fit the Wide preset and drop the stage background; The review page's selects draw their own arrow, inset from the right edge; Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Pointing Slice 1.2 (#2042): add shared two-step meaningful-element climb, specimen: pointer URI parser/formatter (POINTER_INVALID), review page Pick mode, browser tests, and shell/total build ceiling adjustments; Use even outlines on rounded notices and review cards and record the session."
     },
     {
       "path": "foundations/specimen/compat/elements/late-style.ts",
@@ -5825,11 +5825,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "aab530b26ed461d9c9a669989b6e8ab154fd78d0205ba03b2003913088724105",
+      "current_import_sha256": "4df0475296520bca9e662370ad9d175d9eb9c14bc8ba6ccc663cff114fa7079a",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210)"
+      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Use even outlines on rounded notices and review cards and record the session."
     },
     {
       "path": "foundations/specimen/src/compare.test.ts",
@@ -6533,11 +6533,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "50325614ad2d30bc9c11bce8aff2206e0672eb80cfa54a5029360e84a4238258",
+      "current_import_sha256": "55d35c6fbe125069fe8e3a47e223d065bba0e77c1924a8dc807a70d0158926fc",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212)"
+      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Use even outlines on rounded notices and review cards and record the session."
     },
     {
       "path": "foundations/specimen/src/review-schema.ts",
@@ -8950,11 +8950,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "5a93c4df6a4b569b20cba108ca6d1983f89f75975656c215f5c6ecba01ba0aad",
+      "current_import_sha256": "4f6ce4e4e765b6d51f04b49304059c19cc01dec85e5174c79c5b1a62a6540e87",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040)"
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509."
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",

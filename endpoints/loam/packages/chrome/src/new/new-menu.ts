@@ -1,6 +1,6 @@
 /**
- * @fileoverview The `new` chunk (documents specification, 7): `loam-new-menu`, the title bar's New button's
- * menu, loaded on its first press or on the palette's first `new` query, so first paint holds the button
+ * @fileoverview The `new` chunk (documents specification, 7): `loam-new-menu`, the project sidebar's
+ * New document menu, loaded on its first press or on the palette's first `new` query, so first paint holds the button
  * alone. A `violet-menu`, as APG's menu button pattern has it: Enter, Space, ArrowDown or a press on the
  * button opens it with focus on the first item, ArrowUp on the last; arrows, Home, End and type-ahead move; Enter or Space chooses; Escape closes it
  * and returns focus to the button, and Tab moves on. Its items are `new-list`'s, recents first, under a
@@ -111,38 +111,6 @@ export async function runNew(host: NewHost, item: NewItemV1): Promise<boolean> {
 	return true;
 }
 
-/**
- * New's App (phase 7 specification, 7.1): the builder opens, focus on the title the new app is created with, which
- * `app-create` takes when the person submits it. A failure is a `danger` toast. True when it opened.
- */
-export async function runApp(host: NewHost): Promise<boolean> {
-	const kernel = host.kernel;
-	if (!kernel) return false;
-	const opened = await kernel.call('section-open', { section: 'builder' });
-	if (!opened.success) {
-		void kernel.call('toast-show', {
-			tone: 'danger',
-			durationMs: 30_000,
-			message: `The builder could not open: ${opened.error?.message ?? 'it failed'}`.slice(0, 200),
-		});
-		return false;
-	}
-	const view = host.ownerDocument.defaultView ?? window;
-	// The builder's chunk loads after the state changes: its title field once it is there, for up to 10 s of a slow load
-	// (the section's own focus leaves focus already in it alone).
-	const deadline = view.performance.now() + 10_000;
-	while (view.performance.now() < deadline) {
-		const main = host.shadowRoot?.querySelector('loam-main');
-		const builder = main?.querySelector<HTMLElement & { focusTitle?(): void }>('loam-builder');
-		if (builder?.isConnected && builder.focusTitle) {
-			builder.focusTitle();
-			return true;
-		}
-		await new Promise((resolve) => view.requestAnimationFrame(resolve));
-	}
-	return true;
-}
-
 /** The editor area's controller, as the editor chunk sets it on the shell, read by its shape alone. */
 interface AreaLike {
 	readonly idle: Promise<void>;
@@ -164,7 +132,7 @@ async function focusEditor(host: NewHost, tab: string): Promise<void> {
 	}
 }
 
-const template = html<LoamNewMenu>`<violet-menu label="New"></violet-menu>`;
+const template = html<LoamNewMenu>`<violet-menu label="New document"></violet-menu>`;
 
 /*
  * New slots no trigger into its menu, so the menu's anchor is the button's box only when it fills the host. Left empty,
@@ -254,6 +222,15 @@ export class LoamNewMenu extends FASTElement {
 	/** The click that ended such a press: the open it asks for, which comes later, after the import, is skipped. */
 	#skip = false;
 	#opening: Promise<void> | null = null;
+	#watch = new AbortController();
+	#off?: () => void;
+	#revision = 0;
+
+	override disconnectedCallback(): void {
+		this.#off?.();
+		this.#watch.abort();
+		super.disconnectedCallback();
+	}
 
 	get menu(): VioletMenu {
 		return this.shadowRoot?.querySelector('violet-menu') as VioletMenu;
@@ -261,6 +238,14 @@ export class LoamNewMenu extends FASTElement {
 
 	override connectedCallback(): void {
 		super.connectedCallback();
+		// A template selected from a previous person's or project's menu must never create here.
+		this.#off = this.host?.kernel?.subscribe?.((event) => {
+			if (event.scopeChanged || event.personChanged || event.actorChanged) {
+				this.#revision++;
+				this.menu.hide();
+				this.menu.replaceChildren();
+			}
+		});
 		this.menu.addEventListener('open-change', (event) => {
 			const open = (event as CustomEvent<{ open: boolean }>).detail.open;
 			this.button?.setAttribute('aria-expanded', String(open));
@@ -301,7 +286,7 @@ export class LoamNewMenu extends FASTElement {
 					this.#pressClosed = false;
 				});
 			},
-			{ capture: true }
+			{ capture: true, signal: this.#watch.signal }
 		);
 	}
 
@@ -320,7 +305,9 @@ export class LoamNewMenu extends FASTElement {
 	async #open(key: string): Promise<void> {
 		const kernel = this.host?.kernel;
 		if (!kernel) return;
+		const revision = this.#revision;
 		const offer = await readNew(kernel);
+		if (!this.isConnected || this.#revision !== revision) return;
 		this.#render(offer);
 		// The menu's own way to open with focus on its first or last item, as those keys on its trigger do.
 		this.menu.handleTriggerKeydown(new KeyboardEvent('keydown', { key }));
@@ -354,15 +341,8 @@ export class LoamNewMenu extends FASTElement {
 			group.items.push(made);
 		}
 		const children: HTMLElement[] = [];
-		// The shell's own entry, App, which opens the builder (phase 7 specification, 7.1), after what the types offer.
-		const app = item('App', () => {
-			if (this.host) void runApp(this.host);
-		});
-		app.dataset.new = 'app';
 		if (offer.items.length === 0) {
-			// No document type offers anything here, but App always follows, so the menu never says there is nothing
-			// to create (phase 8's Trial B): only where a project-only type can be made.
-			if (offer.elsewhere) children.push(item(offer.elsewhere));
+			children.push(item(offer.elsewhere ?? 'No document templates available'));
 		} else if (groups.size === 1) {
 			children.push(...[...groups.values()].flatMap((group) => group.items));
 		} else {
@@ -380,7 +360,7 @@ export class LoamNewMenu extends FASTElement {
 				children.push(wrapper);
 			}
 		}
-		menu.replaceChildren(...children, app);
+		menu.replaceChildren(...children);
 	}
 }
 
@@ -394,13 +374,11 @@ const define = (): Promise<unknown> => {
 	return defined;
 };
 
-/** The shell's New button pressed: its menu, made once beside the button, opened. */
-export async function openNew(shell: NewHost, key?: string): Promise<void> {
+/** Create the menu beside the project sidebar's button on its first press. */
+export async function openNew(shell: NewHost, holder: HTMLElement, key?: string): Promise<void> {
 	await define();
-	const titlebar = shell.shadowRoot?.querySelector('loam-titlebar');
-	const holder = titlebar?.shadowRoot?.querySelector<HTMLElement>('.new');
-	const button = holder?.querySelector('button');
-	if (!holder || !button) return;
+	const button = holder.querySelector('button');
+	if (!holder.isConnected || !button) return;
 	let menu = holder.querySelector<LoamNewMenu>(newMenuDefinition.name);
 	if (!menu) {
 		menu = shell.ownerDocument.createElement(newMenuDefinition.name) as LoamNewMenu;

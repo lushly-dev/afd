@@ -1,6 +1,6 @@
 /**
- * @fileoverview `loam-statusbar`: `contentinfo`, "Status". Its left side shows the signed-in
- * actor or "Signed out", its right side the journal's last sequence number (5.1).
+ * @fileoverview `loam-statusbar`: `contentinfo`, "Status". App status items and the journal's
+ * last sequence number (5.1). Identity belongs to the account menu.
  */
 
 import { css, FASTElement, html } from '@lushly-dev/fast-element';

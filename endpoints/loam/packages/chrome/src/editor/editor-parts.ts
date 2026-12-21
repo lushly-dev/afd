@@ -37,6 +37,18 @@ export const PARKED_PER_GROUP = 10;
 /** How long the area waits for the app surfaces, which load beside stage B, before a frame fails. */
 export const SURFACES_WAIT_MS = 15_000;
 
+/** A single group shares the shell's top row. Split groups keep their own full-width strips.
+ * The inspector, when inline, already reserves some or all of the width under the actions. */
+export const shellWithEditor = css`
+	:host(:not([data-layout-class='compact']):not([data-panel='maximized'])) loam-main[data-room-for-tabs][data-section='documents']:not([route='not-found']):has(> loam-editor-area:not([hidden], [empty]) > loam-editor-group[data-lead]:only-of-type) {
+		grid-row: 1 / 3;
+		& loam-editor-group::part(strip) {
+			block-size: var(--violet-shell-size-titlebar);
+			margin-inline-end: var(--_actions-width);
+		}
+	}
+`;
+
 /** Added to `loam-main` from this chunk, so the empty shell's styles do not grow. */
 export const mainWithEditor = css`
 	:host([data-section='documents']) {

@@ -5,19 +5,15 @@
 
 export type ChromeAction =
 	| { action: 'palette-open' }
-	/**
-	 * The New button: its menu, with focus on its first item, or with `key` ArrowUp on its last (documents
-	 * specification, 7; APG's menu button).
-	 */
-	| { action: 'new'; key?: string }
+	| { action: 'new-app' }
 	| { action: 'toggle'; part: 'sidebar' | 'inspector' | 'panel' }
 	| { action: 'close'; part: 'sidebar' | 'inspector' | 'panel' }
 	| { action: 'maximize'; maximized: boolean }
 	| { action: 'sign-in' }
 	| { action: 'sign-out' }
 	| { action: 'invitations' }
-	/** A `provider` deployment's account button: the account menu (phase 3 specification, 5.1). */
-	| { action: 'account-menu' }
+	/** The persona button opens on the last item with ArrowUp. */
+	| { action: 'account-menu'; key?: string }
 	/** The title bar's inbox button: the inbox section (phase 4 specification, 10.3). */
 	| { action: 'inbox' }
 	/** The title bar's running tasks indicator: the background tasks panel (Mail step F8e, §9.1). */

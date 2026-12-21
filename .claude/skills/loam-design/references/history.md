@@ -144,8 +144,8 @@ The values above landed, for the theme and the components together:
 - WCAG 2.5.7: a click on a handle without dragging steps through the
   minimum, default and maximum sizes.
 - Quiet buttons: transparent at rest, `color.action.secondary.hover` and
-  `.pressed` with `color.text.primary`, the selected-control colors and a
-  start-edge mark when pressed. `pairs.ts` holds text on the hover and
+  `.pressed` with `color.text.primary`, and the selected-control fill and
+  foreground alone when pressed. `pairs.ts` holds text on the hover and
   pressed colors, and danger text on the floating surface.
 - `violet-option` reads `--color-surface-highlight`, not a contract id; the
   palette maps it to `color.surface.card` until the component is fixed.

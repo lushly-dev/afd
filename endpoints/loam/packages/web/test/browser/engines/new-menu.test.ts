@@ -1,5 +1,5 @@
 /**
- * New's menu by pointer in Firefox and WebKit (#4572): the panel of `loam-new-menu`, laid over the titlebar's New
+ * New's menu by pointer in Firefox and WebKit (#4572): the panel of `loam-new-menu`, laid over the sidebar's New document
  * button, opens below the button, and a click on one of its entries chooses it. Chromium's, and the menu by keyboard,
  * are P2-D8's (`documents/new.test.ts`), which `vitest.browser.config.ts` runs; `vitest.engines.config.ts` runs this
  * file in Firefox and WebKit.
@@ -33,7 +33,7 @@ afterAll(async () => {
 	await site?.close();
 });
 
-const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
+const newButton = (page: Page) => page.locator('loam-documents-sidebar .new > button');
 const entry = (page: Page, name: string) =>
 	page.locator('loam-new-menu violet-menu-item').filter({ hasText: name });
 
@@ -42,6 +42,7 @@ describe(`New by pointer in ${ENGINE}`, () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;
 		await surfacesIdle(page);
+		await page.locator('loam-rail').getByRole('button', { name: 'Documents', exact: true }).click();
 		await newButton(page).click();
 		await expect.poll(() => newButton(page).getAttribute('aria-expanded')).toBe('true');
 		const item = entry(page, 'Blank note');

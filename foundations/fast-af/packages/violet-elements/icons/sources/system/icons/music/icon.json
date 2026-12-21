@@ -1,0 +1,20 @@
+{
+  "meaning": "Music and audio tracks",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "93ead814838d",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "Both note heads and the space between the two beams stay open at 16 px in both themes.",
+      "at": "2026-12-20T23:35:55.016Z"
+    }
+  ],
+  "approvals": {}
+}

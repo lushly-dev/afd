@@ -113,7 +113,13 @@ export interface ManifestV1 {
 					| 'system/clock'
 					| 'system/document'
 					| 'system/folder'
+					| 'system/image'
+					| 'system/layout'
+					| 'system/music'
 					| 'system/search'
+					| 'system/shapes'
+					| 'system/type'
+					| 'system/video'
 					| 'system/warning';
 				order?: number;
 			};
@@ -429,7 +435,13 @@ export interface ManifestV2 {
 					| 'system/clock'
 					| 'system/document'
 					| 'system/folder'
+					| 'system/image'
+					| 'system/layout'
+					| 'system/music'
 					| 'system/search'
+					| 'system/shapes'
+					| 'system/type'
+					| 'system/video'
 					| 'system/warning';
 				order?: number;
 			};
@@ -635,7 +647,13 @@ export interface ManifestV2 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			content_schema:
 				| string
@@ -683,7 +701,13 @@ export interface ManifestV2 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			command: string;
 			/**
@@ -916,7 +940,13 @@ export interface ManifestV3 {
 					| 'system/clock'
 					| 'system/document'
 					| 'system/folder'
+					| 'system/image'
+					| 'system/layout'
+					| 'system/music'
 					| 'system/search'
+					| 'system/shapes'
+					| 'system/type'
+					| 'system/video'
 					| 'system/warning';
 				order?: number;
 			};
@@ -1122,7 +1152,13 @@ export interface ManifestV3 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			content_schema:
 				| string
@@ -1170,7 +1206,13 @@ export interface ManifestV3 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			command: string;
 			/**
@@ -1403,7 +1445,13 @@ export interface ManifestV4 {
 					| 'system/clock'
 					| 'system/document'
 					| 'system/folder'
+					| 'system/image'
+					| 'system/layout'
+					| 'system/music'
 					| 'system/search'
+					| 'system/shapes'
+					| 'system/type'
+					| 'system/video'
 					| 'system/warning';
 				order?: number;
 			};
@@ -1520,7 +1568,13 @@ export interface ManifestV4 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			content_schema:
 				| string
@@ -1576,7 +1630,13 @@ export interface ManifestV4 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			command: string;
 			/**
@@ -1854,7 +1914,13 @@ export interface ManifestV5 {
 					| 'system/clock'
 					| 'system/document'
 					| 'system/folder'
+					| 'system/image'
+					| 'system/layout'
+					| 'system/music'
 					| 'system/search'
+					| 'system/shapes'
+					| 'system/type'
+					| 'system/video'
 					| 'system/warning';
 				order?: number;
 			};
@@ -1971,7 +2037,13 @@ export interface ManifestV5 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			content_schema?:
 				| string
@@ -2031,7 +2103,13 @@ export interface ManifestV5 {
 				| 'system/clock'
 				| 'system/document'
 				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
 				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
 				| 'system/warning';
 			command: string;
 			/**

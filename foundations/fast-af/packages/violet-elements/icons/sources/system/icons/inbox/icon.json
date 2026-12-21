@@ -1,0 +1,20 @@
+{
+  "meaning": "Inbox and notifications",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "3107392f32cf",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The tray lip is legible at 16 pixels against both surfaces. The angled sides distinguish it from a folder.",
+      "at": "2026-12-20T22:37:08.422Z"
+    }
+  ],
+  "approvals": {}
+}

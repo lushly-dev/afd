@@ -1,23 +1,38 @@
 /** @fileoverview `ICONS_V1`, registered in the nav's lazy chunk (phase 1 specification, 4.2). */
 
-import { registerSystemAttachIcon } from '@lushly-dev/violet-elements/icons/system-attach';
-import { registerSystemCalendarIcon } from '@lushly-dev/violet-elements/icons/system-calendar';
-import { registerSystemCheckmarkIcon } from '@lushly-dev/violet-elements/icons/system-checkmark';
-import { registerSystemClockIcon } from '@lushly-dev/violet-elements/icons/system-clock';
-import { registerSystemDocumentIcon } from '@lushly-dev/violet-elements/icons/system-document';
-import { registerSystemFolderIcon } from '@lushly-dev/violet-elements/icons/system-folder';
-import { registerSystemWarningIcon } from '@lushly-dev/violet-elements/icons/system-warning';
+import { registerVioletIcons } from '@lushly-dev/violet-elements/icon-registry';
+import { systemAttachIcon } from '@lushly-dev/violet-elements/icons/system-attach';
+import { systemCalendarIcon } from '@lushly-dev/violet-elements/icons/system-calendar';
+import { systemCheckmarkIcon } from '@lushly-dev/violet-elements/icons/system-checkmark';
+import { systemClockIcon } from '@lushly-dev/violet-elements/icons/system-clock';
+import { systemDocumentIcon } from '@lushly-dev/violet-elements/icons/system-document';
+import { systemFolderIcon } from '@lushly-dev/violet-elements/icons/system-folder';
+import { systemImageIcon } from '@lushly-dev/violet-elements/icons/system-image';
+import { systemLayoutIcon } from '@lushly-dev/violet-elements/icons/system-layout';
+import { systemMusicIcon } from '@lushly-dev/violet-elements/icons/system-music';
+import { systemShapesIcon } from '@lushly-dev/violet-elements/icons/system-shapes';
+import { systemTypeIcon } from '@lushly-dev/violet-elements/icons/system-type';
+import { systemVideoIcon } from '@lushly-dev/violet-elements/icons/system-video';
+import { systemWarningIcon } from '@lushly-dev/violet-elements/icons/system-warning';
 
 let registered = false;
 
 export function registerAppIcons(): void {
 	if (registered) return;
 	registered = true;
-	registerSystemAttachIcon();
-	registerSystemCalendarIcon();
-	registerSystemCheckmarkIcon();
-	registerSystemClockIcon();
-	registerSystemDocumentIcon();
-	registerSystemFolderIcon();
-	registerSystemWarningIcon();
+	registerVioletIcons([
+		systemAttachIcon,
+		systemCalendarIcon,
+		systemCheckmarkIcon,
+		systemClockIcon,
+		systemDocumentIcon,
+		systemFolderIcon,
+		systemImageIcon,
+		systemLayoutIcon,
+		systemMusicIcon,
+		systemShapesIcon,
+		systemTypeIcon,
+		systemVideoIcon,
+		systemWarningIcon,
+	]);
 }

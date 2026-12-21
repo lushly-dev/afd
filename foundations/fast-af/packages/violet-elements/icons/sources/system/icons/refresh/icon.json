@@ -1,0 +1,20 @@
+{
+  "meaning": "Reload, refresh or run again",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "48315a44af66",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The return stays open on the right and the arrowhead reads at 16 pixels on both backgrounds.",
+      "at": "2026-12-20T23:02:49.327Z"
+    }
+  ],
+  "approvals": {}
+}

@@ -24,7 +24,9 @@ import '@lushly-dev/violet-elements/message-text/define';
 import '@lushly-dev/violet-elements/chat-composer/define';
 import '@lushly-dev/violet-elements/approval-card/define';
 import '@lushly-dev/violet-elements/button/define';
+import '@lushly-dev/violet-elements/icon/define';
 import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
+import { registerSystemSparkleIcon } from '@lushly-dev/violet-elements/icons/system-sparkle';
 import type { UIMessage } from '@tanstack/ai-client';
 import { renderCards, type SessionRecordsV1 } from './cards.js';
 import {
@@ -70,7 +72,10 @@ const template = html<LoamCopilotPanel>`
 			?empty="${(x) => x.empty}"
 			?busy="${(x) => x.status === 'streaming' || x.working}"
 		>
-			<p slot="empty" class="empty">Ask the copilot to do something with Loam’s commands.</p>
+			<p slot="empty" class="empty">
+				<strong><violet-icon icon="system/sparkle" decorative></violet-icon>Copilot</strong>
+				<span>Ask about this workspace or describe a task.</span>
+			</p>
 		</violet-conversation-thread>
 		<p class="working" role="status">${(x) => (x.status === 'streaming' || x.working ? WORKING : '')}</p>
 		<div class="cards" role="region" aria-label="Waiting for you" tabindex="0" hidden></div>
@@ -115,6 +120,18 @@ const styles = css`
 	.taint {
 		margin: 0;
 		color: var(--violet-color-text-secondary);
+	}
+	.empty, .empty strong {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-group);
+	}
+	.empty strong {
+		color: var(--violet-color-text-primary);
+		font-weight: var(--violet-weight-semibold);
+		--violet-icon-size: var(--violet-type-body-line);
 	}
 	/* The working line stays in the tree, so its text is announced as it comes; empty, it takes no place in the column. */
 	.working:empty {
@@ -194,6 +211,7 @@ export class LoamCopilotPanel extends FASTElement {
 
 	constructor() {
 		super();
+		registerSystemSparkleIcon();
 		this.notice = '';
 		this.status = 'ready';
 		this.working = false;

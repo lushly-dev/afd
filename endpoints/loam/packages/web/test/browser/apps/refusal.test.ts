@@ -245,6 +245,60 @@ describe('D66: nothing an app does stops the shell', () => {
 		await second.close();
 	});
 
+	it('discards an unfinished app attachment when the shell reconnects empty', async () => {
+		const site = await serveDeployment({
+			config: deploymentFile(deploymentEntry('hello', await packApp('hello'))),
+		});
+		const opened = await openShell(browser, site.origin);
+		try {
+			const { page } = opened;
+			await surfacesIdle(page);
+			const before = await page.evaluate(async () => {
+				const shell = document.querySelector('loam-shell') as HTMLElement & {
+					ready: Promise<void>;
+					rail: { fresh(): Promise<unknown> };
+					listsApps: boolean;
+					landing: string;
+				};
+				const parent = shell.parentElement as HTMLElement;
+				shell.remove();
+				// Hold prepare() after reading the first connection's app, before it can publish.
+				const read = Promise.withResolvers<void>();
+				const resume = Promise.withResolvers<void>();
+				const fresh = shell.rail.fresh.bind(shell.rail);
+				shell.rail.fresh = async () => {
+					const list = await fresh();
+					shell.rail.fresh = fresh;
+					read.resolve();
+					await resume.promise;
+					return list;
+				};
+				parent.append(shell);
+				await read.promise;
+				shell.remove();
+				shell.listsApps = false;
+				parent.append(shell);
+				await shell.ready;
+				const landing = shell.landing;
+				resume.resolve();
+				return landing;
+			});
+			expect(before).toBe('No apps yet');
+			await surfacesIdle(page);
+			expect(await page.locator('loam-main h1').textContent()).toBe('No apps yet');
+			expect(await page.locator('loam-app-entry').count()).toBe(0);
+			expect(
+				await page.evaluate(
+					() => (document.querySelector('loam-shell') as unknown as { apps: unknown }).apps === null
+				)
+			).toBe(true);
+			expect(opened.errors).toEqual([]);
+		} finally {
+			await opened.context.close();
+			await site.close();
+		}
+	});
+
 	it('shows a surface that names an undefined element, in its mount', async () => {
 		const manifest = await helloManifest((raw) => {
 			(raw.ui as { surfaces: { main: { element: string } } }).surfaces.main.element = 'hello-gone';

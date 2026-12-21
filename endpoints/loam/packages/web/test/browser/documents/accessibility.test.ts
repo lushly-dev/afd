@@ -16,9 +16,11 @@ import {
 	deploymentEntry,
 	deploymentFile,
 	kernelCall,
+	openApp,
 	openShell,
 	packApp,
 	serveDeployment,
+	surfacesIdle,
 } from '../harness';
 import { sheetPackage } from './sheet';
 import { createNote, editorIdle, editorView, settledAxe } from './support';
@@ -93,7 +95,117 @@ async function twoGroups(page: Page): Promise<void> {
 	await editorIdle(page);
 }
 
+it('moves the overflowing strip toward later tabs with a forward wheel in either direction', async () => {
+	const opened = await openShell(browser, site.root, { viewport: { width: 390, height: 844 } });
+	const { page } = opened;
+	try {
+		for (const name of ['Introduction', 'Images', 'Final paragraph']) {
+			await kernelCall(page, 'document-open', {
+				document: await createNote(page, `Winter issue · ${name}`),
+			});
+		}
+		await editorIdle(page);
+		const strip = page.locator('loam-editor-group .strip');
+		for (const direction of ['ltr', 'rtl']) {
+			await strip.evaluate((element, dir) => {
+				element.setAttribute('dir', dir);
+				element.scrollLeft = 0;
+			}, direction);
+			await strip.hover();
+			await page.mouse.wheel(0, 90);
+			await expect
+				.poll(
+					async () =>
+						(await strip.evaluate((element) => element.scrollLeft)) * (direction === 'rtl' ? -1 : 1)
+				)
+				.toBeGreaterThan(0);
+		}
+	} finally {
+		await opened.context.close();
+	}
+});
+
 describe('P2-D10: the editor area under axe', () => {
+	it('P2-D10: a departing workspace app leaves the project sidebar in place', async () => {
+		const workspace = await serveDeployment({
+			config: deploymentFile(
+				deploymentEntry('hello', await packApp('hello')),
+				deploymentEntry('notes', await packApp('notes'))
+			),
+		});
+		const { page, context } = await openShell(browser, workspace.root);
+		try {
+			await surfacesIdle(page);
+			await kernelCall(page, 'project-create', { name: 'Atlas' });
+			await kernelCall(page, 'scope-set', { project: 'atlas' });
+			const id = await createNote(page, 'Campaign');
+			await kernelCall(page, 'document-open', { document: id });
+			await editorIdle(page);
+			const tree = page.locator('loam-documents-sidebar');
+			await tree.waitFor();
+			await openApp(page, 'hello');
+			await tree.waitFor({ state: 'detached' });
+			// Allow the section to render before the app has finished releasing its own surfaces.
+			await page.evaluate(() => {
+				const { kernel } = document.querySelector('loam-shell') as unknown as {
+					kernel: { call(name: string, ...args: unknown[]): Promise<unknown> };
+				};
+				const call = kernel.call.bind(kernel);
+				kernel.call = async (name, ...args) => {
+					const reply = await call(name, ...args);
+					if (name === 'app-list')
+						await new Promise<void>((resolve) =>
+							document.addEventListener('release-app-list', () => resolve(), { once: true })
+						);
+					return reply;
+				};
+				document.addEventListener(
+					'release-app-list',
+					() => {
+						kernel.call = call;
+					},
+					{ once: true }
+				);
+			});
+			await page.locator('loam-rail loam-section-entry[section="projects"] button').click();
+			await tree.getByText('Campaign', { exact: true }).waitFor();
+			await page.evaluate(() => document.dispatchEvent(new Event('release-app-list')));
+			await surfacesIdle(page);
+			expect(await tree.isVisible()).toBe(true);
+			expect(await page.locator('loam-sidebar').getAttribute('heading')).toBe('Atlas');
+			expect(
+				await page.locator('loam-titlebar [data-toggle="sidebar"]').getAttribute('aria-disabled')
+			).toBeNull();
+			await openApp(page, 'hello');
+			expect(await tree.count()).toBe(0);
+		} finally {
+			await context.close();
+			await workspace.close();
+		}
+	});
+
+	it('P2-D10: a narrow sidebar gives the document title a full line above its type', async () => {
+		const { page, context } = await openShell(browser, site.root);
+		try {
+			const title = 'A proposal for a spring campaign and launch';
+			const id = await createNote(page, title);
+			await kernelCall(page, 'section-open', { section: 'documents' });
+			await editorIdle(page);
+			await kernelCall(page, 'layout-set', { sidebar: { width: 200 } });
+			const row = page.locator(`loam-documents-sidebar violet-tree-item[data-id="recent:${id}"]`);
+			await row.waitFor();
+			expect(await row.getAttribute('aria-label')).toBe(`${title}, Note`);
+			const label = await row.locator(':scope > .label').boundingBox();
+			const meta = await row.locator(':scope > .meta').boundingBox();
+			if (!label || !meta) throw new Error('Expected a visible title and type');
+			expect(label.height).toBeLessThanOrEqual(28);
+			expect(meta.y).toBeGreaterThanOrEqual(label.y + label.height - 1);
+			expect(await row.locator(':scope > .label').getAttribute('title')).toContain(title);
+		} finally {
+			await context.close();
+		}
+	});
+
 	it('P2-D10: two groups, the list with no tab and the tab menu have no violation, in each theme and density and under forced colors', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
@@ -149,7 +261,7 @@ describe('P2-D10: the editor area under axe', () => {
 				await page.keyboard.press('Shift+F10');
 				expect(await settledAxe(page), `${theme} ${density}, the row menu`).toEqual([]);
 				await page.keyboard.press('Escape');
-				await page.locator('loam-titlebar .new > button').click();
+				await page.locator('loam-documents-sidebar .new > button').click();
 				await page.locator('loam-new-menu violet-menu-item').first().waitFor();
 				expect(await settledAxe(page), `${theme} ${density}, the New menu`).toEqual([]);
 				await page.keyboard.press('Escape');
@@ -163,7 +275,7 @@ describe('P2-D10: the editor area under axe', () => {
 		await page.keyboard.press('Shift+F10');
 		expect(await settledAxe(page), 'forced colors, the row menu').toEqual([]);
 		await page.keyboard.press('Escape');
-		await page.locator('loam-titlebar .new > button').click();
+		await page.locator('loam-documents-sidebar .new > button').click();
 		await page.locator('loam-new-menu violet-menu-item').first().waitFor();
 		expect(await settledAxe(page), 'forced colors, the New menu').toEqual([]);
 		await page.emulateMedia({ forcedColors: 'none' });
@@ -179,7 +291,8 @@ describe('P2-D10: the editor area under axe', () => {
 		await editorIdle(page);
 		await page.locator('loam-documents-section h1').waitFor();
 		expect(await settledAxe(page), 'compact, the list').toEqual([]);
-		await page.locator('loam-titlebar .new > button').click();
+		await kernelCall(page, 'layout-set', { compact: { drawer: 'sidebar' } });
+		await page.locator('loam-documents-sidebar .new > button').click();
 		await page.locator('loam-new-menu violet-menu-item').first().waitFor();
 		expect(await settledAxe(page), 'compact, the New menu').toEqual([]);
 		await page.keyboard.press('Escape');

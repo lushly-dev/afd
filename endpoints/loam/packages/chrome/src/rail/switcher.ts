@@ -60,7 +60,7 @@ const template = html<LoamProjectList>`
 		(x) => !x.modal,
 		html<LoamProjectList>`<violet-popover
 			${ref('surface')}
-			positioning="after"
+			positioning="${(x) => (x.switcher?.variant === 'header' ? 'below' : 'after')}"
 			@open-change="${(x, c) => x.toggled((c.event as CustomEvent<{ open: boolean }>).detail.open)}"
 			>${rows}</violet-popover
 		>`
@@ -119,7 +119,7 @@ const styles = css`
 	violet-listbox::part(control):focus-visible {
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 	}
-	violet-listbox:focus-within violet-option[data-active]::part(control) {
+	:focus-within violet-option[data-active]::part(control) {
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 		outline-offset: calc(-1 * var(--violet-shell-size-focus));
 	}
@@ -127,7 +127,7 @@ const styles = css`
 		dialog {
 			border: 1px solid CanvasText;
 		}
-		violet-listbox:focus-within violet-option[data-active]::part(control) {
+		:focus-within violet-option[data-active]::part(control) {
 			outline-color: Highlight;
 		}
 	}

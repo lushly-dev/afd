@@ -1,0 +1,22 @@
+{
+  "meaning": "Upload or import a file",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [
+    "download"
+  ],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "f18c4cb01486",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The arrow points up and clears the shared tray on both swatches, including the small row.",
+      "at": "2026-12-20T23:02:46.846Z"
+    }
+  ],
+  "approvals": {}
+}

@@ -95,13 +95,14 @@ const list = html<LoamProjectsSection>`
 			appearance="primary"
 			aria-expanded="${(x) => String(x.formOpen)}"
 			@click="${(x) => x.openForm()}"
-			>New project</violet-button
+			><violet-icon slot="before" icon="system/plus" decorative></violet-icon>New project</violet-button
 		>
 	</header>
 	${when((x) => x.formOpen, createForm)}
 	<div class="tools">
 		<violet-text-field
 			label="Filter"
+			placeholder="Name or slug"
 			type="search"
 			:value="${(x) => x.filter}"
 			@input="${(x, c) => {
@@ -523,6 +524,7 @@ export class LoamProjectsSection extends FASTElement {
 						el(
 							'a',
 							{ href: this.homeOf(project), 'data-project': project.id, dir: 'auto' },
+							el('violet-icon', { icon: 'system/folder', decorative: '' }),
 							project.name
 						)
 					),

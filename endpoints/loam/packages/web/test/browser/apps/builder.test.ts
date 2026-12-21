@@ -1,5 +1,5 @@
 /**
- * Phase 7 step 7 (its section 7; implementation plan row 7): the builder section in a real shell. New's App opens the
+ * Phase 7 step 7 (its section 7; implementation plan row 7): the builder section in a real shell. The rail plus opens the
  * builder with focus on a new app's title, and Create runs `app-create` and opens the stage on the new artifact (7.1);
  * the stage checks the draft, shows each finding with its suggestion, runs a checked revision with the person's
  * confirmation, and shows its console, whose commands run on the preview copy, its worker view in a renderer frame on
@@ -73,7 +73,8 @@ afterAll(async () => {
 type Result = { success: boolean; data?: Record<string, unknown>; error?: { code: string } };
 
 const builder = (page: Page) => page.locator('loam-main loam-builder');
-const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
+const newButton = (page: Page) =>
+	page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name: 'New app' });
 
 /** A command and its handler for a new draft, as the builder agent would write them (`app-draft-write`). */
 const command = (instance: string) => `
@@ -185,10 +186,10 @@ function unzipStored(bytes: Buffer): Record<string, string> {
 }
 
 describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
-	it("7.1: New's App opens the builder on a new app's title; Create runs app-create and opens the stage on it", async () => {
+	it("7.1: The rail plus opens the builder on a new app's title; Create runs app-create and opens the stage on it", async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		await newButton(page).click();
-		await page.locator('loam-new-menu violet-menu-item[data-new="app"]').click();
+		expect(await page.locator('loam-new-menu').count()).toBe(0);
 		await expect.poll(() => builder(page).count(), POLL).toBe(1);
 		await expect.poll(async () => (await focused(page)).label, POLL).toBe('');
 		expect((await focused(page)).tag).toBe('input');

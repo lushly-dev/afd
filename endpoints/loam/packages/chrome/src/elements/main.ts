@@ -41,10 +41,8 @@ const template = html<LoamMain>`
 		html<LoamMain>`
 			<section class="landing" aria-labelledby="landing-heading">
 				<h1 id="landing-heading">${(x) => x.landing}</h1>
-				<p>
-					Press <kbd>${(x) => x.shortcut}</kbd> to open the command palette and run a shell
-					command.
-				</p>
+				<p>Press <kbd>${(x) => x.shortcut}</kbd> to search commands.</p>
+				<slot name="apps"></slot>
 				${when((x) => x.notice !== '', html<LoamMain>`<p role="note">${(x) => x.notice}</p>`)}
 			</section>
 		`
@@ -85,9 +83,11 @@ const styles = [
 			max-inline-size: var(--violet-shell-size-main-min);
 			margin-inline: auto;
 			margin-block-start: var(--violet-space-layout-page);
+			overflow-wrap: anywhere;
 		}
 		h1 {
 			margin: 0;
+			font-family: var(--violet-font-family-heading);
 			font-size: var(--violet-type-heading-page-size);
 			line-height: var(--violet-type-heading-page-line);
 			font-weight: var(--violet-type-heading-page-weight);
@@ -99,8 +99,12 @@ const styles = [
 			line-height: var(--violet-type-body-line);
 		}
 		kbd {
+			padding-inline: var(--violet-space-inline-tight);
+			border-radius: var(--violet-radius-inset);
+			background: var(--violet-color-surface-card);
+			border: 1px solid var(--violet-color-border-subtle);
 			font: inherit;
-			font-weight: var(--violet-weight-semibold);
+			font-size: var(--violet-type-caption-size);
 			color: var(--violet-color-text-primary);
 		}
 		a {
@@ -134,6 +138,13 @@ const styles = [
 ];
 
 export class LoamMain extends FASTElement {
+	readonly variant = 'main';
+
+	/** The start page's lists stay in light DOM while a gate or a missing route replaces its slot. */
+	band(band: 'top' | 'bottom'): HTMLUListElement | null {
+		return this.querySelector(`.chooser .${band}`);
+	}
+
 	/** `not-found` when the URL names nothing this person can open (phase 2 specification, 6.1). */
 	declare route: 'home' | 'not-found';
 	declare shortcut: string;

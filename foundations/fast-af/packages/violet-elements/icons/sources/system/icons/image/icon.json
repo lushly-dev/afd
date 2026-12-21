@@ -1,0 +1,20 @@
+{
+  "meaning": "A photograph or image editor",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "f8cf879adad4",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The sun and the rising diagonal stay distinct at 16 px. The nearly square frame avoids the panel proportions.",
+      "at": "2026-12-20T23:35:59.357Z"
+    }
+  ],
+  "approvals": {}
+}

@@ -15,6 +15,8 @@
 
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 
+import { quietButton } from '../elements/styles.js';
+
 /** One tab as the strip shows it. */
 export interface EditorTabView {
 	id: string;
@@ -54,7 +56,7 @@ const template = html<LoamEditorGroup>`
 		>${(x) => (x.mac ? 'Delete or Backspace closes the tab.' : 'Delete closes the tab.')} Shift+F10 opens its
 		menu.</span
 	>
-	<div class="strip">
+	<div class="strip" part="strip" @wheel="${(x, c) => x.scrollTabs(c.event as WheelEvent)}">
 		<div class="tabs" role="tablist" aria-label="${(x) => x.label}"></div>
 	</div>
 	<div
@@ -69,14 +71,14 @@ const template = html<LoamEditorGroup>`
 	<div class="menu" role="menu" popover="auto" aria-label="Tab actions"
 		@keydown="${(x, c) => x.menuKeydown(c.event as KeyboardEvent)}"
 	>
-		<button type="button" role="menuitem" tabindex="-1" data-action="pin" @click="${(x) => x.choose('pin')}">
+		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="pin" @click="${(x) => x.choose('pin')}">
 			${(x) => (x.menuTab?.pinned ? 'Unpin' : 'Pin')}
 		</button>
-		<button type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('close')}">Close</button>
-		<button type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('close-others')}">
+		<button class="quiet" type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('close')}">Close</button>
+		<button class="quiet" type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('close-others')}">
 			Close others
 		</button>
-		<button
+		<button class="quiet"
 			type="button"
 			role="menuitem"
 			tabindex="-1"
@@ -85,7 +87,7 @@ const template = html<LoamEditorGroup>`
 		>
 			Open beside
 		</button>
-		<button type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('new-group')}">
+		<button class="quiet" type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('new-group')}">
 			Move to a new group
 		</button>
 	</div>
@@ -107,17 +109,27 @@ const styles = css`
 	.strip {
 		flex: none;
 		overflow-x: auto;
-		border-block-end: 1px solid var(--violet-color-border-subtle);
+		box-sizing: border-box;
+		scrollbar-width: none;
 		background: var(--violet-color-surface-subtle);
 	}
 	.tabs {
 		display: flex;
 		inline-size: max-content;
+		min-block-size: 100%;
 	}
 	.item {
 		position: relative;
 		display: inline-flex;
 		align-items: center;
+		gap: var(--violet-space-inline-hairline);
+		padding-inline-end: var(--violet-space-inline-tight);
+	}
+	.item:not(:last-child):not(:has([aria-selected='true'])):not(:has(+ .item [aria-selected='true']))::before {
+		content: '';
+		position: absolute;
+		inset-inline-end: 0;
+		block-size: var(--violet-type-label-line);
 		border-inline-end: 1px solid var(--violet-color-border-subtle);
 	}
 	.item:has([aria-selected='true']) {
@@ -132,34 +144,30 @@ const styles = css`
 		block-size: var(--violet-space-inline-hairline);
 		background: var(--violet-color-control-selected-foreground);
 	}
-	button {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: var(--violet-space-inline-hairline);
-		min-block-size: var(--violet-size-target-natural);
-		min-inline-size: var(--violet-size-target-compact);
-		margin: 0;
-		border: 0;
-		border-radius: var(--violet-radius-control);
-		background: transparent;
-		color: var(--violet-color-text-secondary);
-		font: inherit;
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-		font-weight: var(--violet-type-label-weight);
-		cursor: pointer;
-		transition:
-			background-color var(--violet-duration-fast) var(--violet-easing-standard),
-			color var(--violet-duration-fast) var(--violet-easing-standard);
+	.tab[aria-selected='true'] {
+		color: var(--violet-color-text-primary);
+		font-weight: var(--violet-weight-semibold);
 	}
 	.tab {
+		align-self: stretch;
+		justify-content: start;
 		max-inline-size: calc(var(--violet-shell-size-sidebar-default) * 0.8);
-		padding-inline: var(--violet-space-inline-group) var(--violet-space-inline-hairline);
-		color: var(--violet-color-text-primary);
+		padding-inline-end: var(--violet-space-inline-hairline);
 	}
-	.icon {
+	.close, .more {
+		--violet-icon-size: var(--violet-type-label-size);
+		padding: 0;
+		min-inline-size: var(--violet-size-target-compact);
+		min-block-size: var(--violet-size-target-compact);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.item:not(:hover, :focus-within, :has([aria-selected='true'])) :is(.close, .more) {
+			visibility: hidden;
+		}
+	}
+	.icon, .dirty {
 		flex: none;
+		--violet-icon-size: var(--violet-type-label-line);
 	}
 	.title {
 		overflow: hidden;
@@ -171,18 +179,10 @@ const styles = css`
 		font-style: italic;
 	}
 	.dirty {
-		color: var(--violet-color-text-secondary);
-	}
-	button:hover {
-		background: var(--violet-color-action-secondary-hover);
-		color: var(--violet-color-text-primary);
-	}
-	button:active {
-		background: var(--violet-color-action-secondary-pressed);
-	}
-	button:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: calc(var(--violet-space-inline-hairline) * -1);
+		background: var(--violet-color-control-selected-foreground);
+		inline-size: var(--violet-space-inline-tight);
+		block-size: var(--violet-space-inline-tight);
+		border-radius: 50%;
 	}
 	.panel {
 		position: relative;
@@ -212,7 +212,6 @@ const styles = css`
 		color: var(--violet-color-text-primary);
 	}
 	@media (prefers-reduced-motion: reduce) {
-		button,
 		.menu {
 			transition: none;
 		}
@@ -220,17 +219,14 @@ const styles = css`
 	@media (forced-colors: active) {
 		:host,
 		.strip,
-		.item,
-		button {
+		.item {
 			background: Canvas;
 			color: CanvasText;
 			border-color: CanvasText;
 		}
-		.item:has([aria-selected='true'])::after {
+		.dirty, .item:has([aria-selected='true'])::after {
+			forced-color-adjust: none;
 			background: Highlight;
-		}
-		button:focus-visible {
-			outline-color: Highlight;
 		}
 		.menu {
 			border-color: CanvasText;
@@ -270,9 +266,35 @@ export class LoamEditorGroup extends FASTElement {
 		if (this.$fastController.isConnected) this.#renderTabs();
 	}
 
+	#stripSize?: ResizeObserver;
+
+	/** A standard mouse wheel can reach off-screen tabs. Let trackpads and zoom work natively. */
+	scrollTabs(event: WheelEvent): boolean {
+		const strip = event.currentTarget as HTMLElement;
+		if (event.ctrlKey || event.shiftKey || event.deltaX || strip.scrollWidth <= strip.clientWidth)
+			return true;
+		const before = strip.scrollLeft;
+		const direction = getComputedStyle(strip).direction === 'rtl' ? -1 : 1;
+		strip.scrollLeft += direction * event.deltaY * (event.deltaMode ? strip.clientHeight : 1);
+		return strip.scrollLeft === before;
+	}
+
+	/** Reveal the whole item, including its close and menu actions, without moving the editor. */
+	#reveal(): void {
+		const item = this.shadowRoot?.querySelector('.tab[aria-selected="true"]')?.parentElement;
+		const strip = item?.parentElement?.parentElement;
+		if (!item || !strip || strip.scrollWidth <= strip.clientWidth) return;
+		const view = strip.getBoundingClientRect();
+		const tab = item.getBoundingClientRect();
+		if (tab.left < view.left) strip.scrollLeft += tab.left - view.left;
+		else if (tab.right > view.right) strip.scrollLeft += tab.right - view.right;
+	}
+
 	override connectedCallback(): void {
 		super.connectedCallback();
 		this.#renderTabs();
+		this.#stripSize = new ResizeObserver(() => this.#reveal());
+		this.#stripSize.observe(this.shadowRoot?.querySelector('.strip') as Element);
 		// A light dismiss, a press outside the menu: focus goes back to its tab, as Escape takes it.
 		this.menu.addEventListener('toggle', this.#onToggle);
 	}
@@ -284,6 +306,7 @@ export class LoamEditorGroup extends FASTElement {
 	connectedMoveCallback(): void {}
 
 	override disconnectedCallback(): void {
+		this.#stripSize?.disconnect();
 		this.menu?.removeEventListener('toggle', this.#onToggle);
 		super.disconnectedCallback();
 	}
@@ -313,6 +336,7 @@ export class LoamEditorGroup extends FASTElement {
 	#renderTabs(): void {
 		const list = this.shadowRoot?.querySelector('.tabs');
 		if (!list) return;
+		const previous = list.querySelector('[aria-selected="true"]');
 		const kept = new Map(
 			[...list.children].map((item) => [
 				(item as HTMLElement).dataset.tab as string,
@@ -323,7 +347,7 @@ export class LoamEditorGroup extends FASTElement {
 		const button = (className: string, text: string) => {
 			const made = doc.createElement('button');
 			made.type = 'button';
-			made.className = className;
+			made.className = `quiet ${className}`;
 			made.textContent = text;
 			return made;
 		};
@@ -357,10 +381,13 @@ export class LoamEditorGroup extends FASTElement {
 				title.className = 'title';
 				const dirty = doc.createElement('span');
 				dirty.className = 'dirty';
-				dirty.textContent = '●';
 				main.append(icon, title, dirty);
 				main.setAttribute('aria-describedby', 'keys');
-				const close = button('close', '×');
+				const close = button('close', '');
+				const mark = doc.createElement('violet-icon');
+				mark.setAttribute('icon', 'system/close');
+				mark.setAttribute('decorative', '');
+				close.append(mark);
 				const more = button('more', '⋯');
 				for (const each of [close, more]) {
 					// For the pointer alone: hidden from assistive technology, out of the Tab order, and never
@@ -406,6 +433,7 @@ export class LoamEditorGroup extends FASTElement {
 		if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
 			focused.focus({ preventScroll: true });
 		}
+		if (previous !== list.querySelector('[aria-selected="true"]')) this.#reveal();
 	}
 
 	get activeTab(): EditorTabView | undefined {
@@ -544,4 +572,8 @@ attr({ mode: 'boolean' })(LoamEditorGroup.prototype, 'compact');
 observable(LoamEditorGroup.prototype, 'menuTab');
 observable(LoamEditorGroup.prototype, 'mac');
 
-export const editorGroupDefinition = { name: 'loam-editor-group', template, styles } as const;
+export const editorGroupDefinition = {
+	name: 'loam-editor-group',
+	template,
+	styles: [quietButton, styles],
+} as const;

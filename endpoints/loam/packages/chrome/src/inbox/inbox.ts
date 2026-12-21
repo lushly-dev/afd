@@ -13,6 +13,7 @@
 
 import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
+import { edgeMark } from '../elements/edge-mark.js';
 import type { LoamShell } from '../elements/shell.js';
 import { previewWords, visible } from '../preview-words.js';
 import { cutWords } from './inbox-cut.js';
@@ -139,12 +140,15 @@ const STYLES = `
 	.notice {
 		padding: var(--violet-space-inline-group);
 		border: 1px solid var(--violet-color-border-subtle);
-		border-inline-start: var(--violet-space-inline-hairline) solid transparent;
 		border-radius: var(--violet-radius-control);
 		background: var(--violet-color-surface-card);
 	}
 	.notice[data-unread] {
-		border-inline-start-color: var(--violet-color-action-primary-background);
+		position: relative;
+	}
+	.notice[data-unread]::before {
+		${edgeMark}
+		background: var(--violet-color-action-primary-background);
 	}
 	.notice[data-unread] h2 {
 		font-weight: var(--violet-weight-semibold);
@@ -210,8 +214,8 @@ const STYLES = `
 		font-weight: var(--violet-weight-semibold);
 	}
 	@media (forced-colors: active) {
-		.notice[data-unread] {
-			border-inline-start-color: Highlight;
+		.notice[data-unread]::before {
+			background: Highlight;
 		}
 		.action {
 			border-color: ButtonText;

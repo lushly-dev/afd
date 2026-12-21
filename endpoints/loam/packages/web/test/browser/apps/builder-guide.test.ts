@@ -49,7 +49,8 @@ const POLL = { timeout: 15_000 };
 type Result = { success: boolean; data?: Record<string, unknown>; error?: { code: string } };
 
 const builder = (page: Page) => page.locator('loam-main loam-builder');
-const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
+const newButton = (page: Page) =>
+	page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name: 'New app' });
 const shownArtifact = (page: Page) =>
 	page.evaluate(() => decodeURIComponent(location.href.split('/').pop() ?? ''));
 
@@ -207,9 +208,9 @@ describe(`P8-G4 & P8-G3: guide walkthroughs in ${ENGINE}`, () => {
 		const sandboxOrigin = site.sandbox?.origin ?? '';
 		expect(sandboxOrigin).not.toBe('');
 
-		// 1. New -> App -> Title "Shelf" -> Create (`app-create`).
+		// 1. New app -> Title "Shelf" -> Create (`app-create`).
 		await newButton(page).click();
-		await page.locator('loam-new-menu violet-menu-item[data-new="app"]').click();
+		expect(await page.locator('loam-new-menu').count()).toBe(0);
 		await expect.poll(() => builder(page).count(), POLL).toBe(1);
 		await builder(page).getByLabel('Title').fill('Shelf');
 		await page.keyboard.press('Enter');

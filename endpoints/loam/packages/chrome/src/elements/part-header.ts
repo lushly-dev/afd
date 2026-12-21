@@ -84,7 +84,10 @@ const styles = [
 			font-weight: var(--violet-weight-semibold);
 		}
 		.crumbs {
-			flex-basis: 100%;
+			flex: 1 1 auto;
+			min-inline-size: 0;
+			max-inline-size: 100%;
+			overflow-wrap: anywhere;
 			font-size: var(--violet-type-label-size);
 			line-height: var(--violet-type-label-line);
 		}
@@ -98,6 +101,7 @@ const styles = [
 			min-block-size: var(--violet-size-target-compact);
 		}
 		.actions {
+			margin-inline-start: auto;
 			display: inline-flex;
 			flex-wrap: wrap;
 			gap: var(--violet-space-inline-tight);

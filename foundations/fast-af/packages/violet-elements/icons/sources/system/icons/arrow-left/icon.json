@@ -1,0 +1,20 @@
+{
+  "meaning": "Previous or back",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "56de9dae494d",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "Matches the length and open point of arrow-up. The tail distinguishes it from a navigational chevron at 16 pixels.",
+      "at": "2026-12-20T23:02:38.527Z"
+    }
+  ],
+  "approvals": {}
+}

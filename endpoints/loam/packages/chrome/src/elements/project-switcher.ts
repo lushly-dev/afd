@@ -47,6 +47,33 @@ const styles = css`
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
 	}
+	:host([variant='header']) .entry {
+		inline-size: 100%;
+		block-size: 100%;
+		min-block-size: 0;
+		padding-inline: var(--violet-space-inline-group);
+		justify-content: space-between;
+		border-radius: 0;
+		font-size: var(--violet-type-body-size);
+		font-weight: var(--violet-weight-semibold);
+		color: var(--violet-color-text-primary);
+	}
+	:host([variant='header']) .icon { display: none; }
+	:host([variant='header']) .label {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	:host([variant='header']) .entry::after {
+		content: '';
+		flex: none;
+		inline-size: var(--violet-space-inline-tight);
+		block-size: var(--violet-space-inline-tight);
+		border: solid currentColor;
+		border-width: 0 1px 1px 0;
+		transform: rotate(45deg);
+		margin-inline: var(--violet-space-inline-tight);
+	}
 	@media (forced-colors: active) {
 		:host([project]:not([project=''])) .icon {
 			background: Highlight;
@@ -60,7 +87,7 @@ export class LoamProjectSwitcher extends FASTElement {
 	declare project: string;
 	declare icon: string;
 	declare expanded: boolean;
-	declare variant: 'rail' | 'tabbar';
+	declare variant: 'rail' | 'tabbar' | 'header';
 
 	constructor() {
 		super();

@@ -4982,6 +4982,42 @@ export function resolveVioletIcon(name: string): VioletIconDefinition | null;
 export function defineVioletIcon(registry?: CustomElementRegistry): Promise<void>;
 ```
 
+## `./icons/brand-loam`
+
+```ts
+export const brandLoamIcon: {
+	readonly "name": 'brand/loam';
+	readonly "sourceId": 'brand';
+	readonly "originalFile": 'loam.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.7 3.83 L17.11 2.31 A2.75 2.75 0 0 1 20.17 4.7 L21.69 17.11 A2.75 2.75 0 0 1 19.3 20.17 L6.89 21.69 A2.75 2.75 0 0 1 3.83 19.3 L2.31 6.89 A2.75 2.75 0 0 1 4.7 3.83 Z"/><path d="M7.19 17.93 h0 M10.86 17.48 h0 M14.53 17.03 h0 M18.2 16.58 h0 M8.61 14.33 h0 M12.28 13.88 h0 M15.95 13.43 h0 M6.36 11.18 h0 M13.7 10.28 h0 M17.38 9.83 h0"/></svg>';
+}
+export function registerBrandLoamIcon(): VioletIconDefinition;
+```
+
+## `./icons/system-arrow-left`
+
+```ts
+export function registerSystemArrowLeftIcon(): VioletIconDefinition;
+export const systemArrowLeftIcon: {
+	readonly "name": 'system/arrow-left';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'arrow-left.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12 H4.5"/><path d="M11 5.5 L4.5 12 L11 18.5"/></svg>';
+}
+```
+
+## `./icons/system-arrow-right`
+
+```ts
+export function registerSystemArrowRightIcon(): VioletIconDefinition;
+export const systemArrowRightIcon: {
+	readonly "name": 'system/arrow-right';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'arrow-right.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12 H19.5"/><path d="M13 5.5 L19.5 12 L13 18.5"/></svg>';
+}
+```
+
 ## `./icons/system-arrow-up`
 
 ```ts
@@ -5015,6 +5051,18 @@ export const systemCalendarIcon: {
 	readonly "sourceId": 'system';
 	readonly "originalFile": 'calendar.svg';
 	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.9 7.35 A2.25 2.25 0 0 1 6.15 5.1 L17.85 5.1 A2.25 2.25 0 0 1 20.1 7.35 L20.1 18.35 A2.25 2.25 0 0 1 17.85 20.6 L6.15 20.6 A2.25 2.25 0 0 1 3.9 18.35 Z"/><path d="M3.9 10 L20.1 10"/><path d="M8.5 3 L8.5 7"/><path d="M15.5 3 L15.5 7"/><circle cx="15.25" cy="15.25" r="1.4" fill="currentColor" stroke="none"/></svg>';
+}
+```
+
+## `./icons/system-chat`
+
+```ts
+export function registerSystemChatIcon(): VioletIconDefinition;
+export const systemChatIcon: {
+	readonly "name": 'system/chat';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'chat.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5.25 4 H18.75 A2.25 2.25 0 0 1 21 6.25 V14 A2.25 2.25 0 0 1 18.75 16.25 H11 L5.25 20 V16.25 A2.25 2.25 0 0 1 3 14 V6.25 A2.25 2.25 0 0 1 5.25 4 Z"/><path d="M8 10.25 H16"/></svg>';
 }
 ```
 
@@ -5066,6 +5114,30 @@ export const systemCloseIcon: {
 }
 ```
 
+## `./icons/system-copy`
+
+```ts
+export function registerSystemCopyIcon(): VioletIconDefinition;
+export const systemCopyIcon: {
+	readonly "name": 'system/copy';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'copy.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="7.25" width="11.5" height="13.75" rx="2"/><path d="M4.5 16.25 A2 2 0 0 1 3.5 14.52 V5 A2 2 0 0 1 5.5 3 H13.25 A2 2 0 0 1 14.98 4"/></svg>';
+}
+```
+
+## `./icons/system-delete`
+
+```ts
+export function registerSystemDeleteIcon(): VioletIconDefinition;
+export const systemDeleteIcon: {
+	readonly "name": 'system/delete';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'delete.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 6.75 H20.25 M9 6.75 V5 A2 2 0 0 1 11 3 H13 A2 2 0 0 1 15 5 V6.75 M5.75 6.75 L6.65 19.14 A2 2 0 0 0 8.65 21 H15.35 A2 2 0 0 0 17.35 19.14 L18.25 6.75 M10 11 L10.25 16.75 M14 11 L13.75 16.75"/></svg>';
+}
+```
+
 ## `./icons/system-dismiss`
 
 ```ts
@@ -5090,6 +5162,30 @@ export const systemDocumentIcon: {
 }
 ```
 
+## `./icons/system-download`
+
+```ts
+export function registerSystemDownloadIcon(): VioletIconDefinition;
+export const systemDownloadIcon: {
+	readonly "name": 'system/download';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'download.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 V15.5 M6.75 10.25 L12 15.5 L17.25 10.25"/><path d="M3.5 14 V18 A2 2 0 0 0 5.5 20 H18.5 A2 2 0 0 0 20.5 18 V14"/></svg>';
+}
+```
+
+## `./icons/system-edit`
+
+```ts
+export function registerSystemEditIcon(): VioletIconDefinition;
+export const systemEditIcon: {
+	readonly "name": 'system/edit';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'edit.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.62 14.54 L15.6 3.56 A2 2 0 0 1 18.43 3.56 L20.44 5.57 A2 2 0 0 1 20.44 8.4 L9.46 19.38 L3 21 Z"/><path d="M13 6.16 L17.84 11"/></svg>';
+}
+```
+
 ## `./icons/system-folder`
 
 ```ts
@@ -5099,6 +5195,210 @@ export const systemFolderIcon: {
 	readonly "sourceId": 'system';
 	readonly "originalFile": 'folder.svg';
 	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.9 6.4 A2 2 0 0 1 4.9 4.4 L8.5 4.4 A2 2 0 0 1 10 5.08 L11 6.22 A2 2 0 0 0 12.5 6.9 L19.1 6.9 A2 2 0 0 1 21.1 8.9 L21.1 17.6 A2 2 0 0 1 19.1 19.6 L4.9 19.6 A2 2 0 0 1 2.9 17.6 Z"/></svg>';
+}
+```
+
+## `./icons/system-grid`
+
+```ts
+export function registerSystemGridIcon(): VioletIconDefinition;
+export const systemGridIcon: {
+	readonly "name": 'system/grid';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'grid.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="6.75" height="6.75" rx="1.8"/><rect x="13.75" y="3.5" width="6.75" height="6.75" rx="1.8"/><rect x="3.5" y="13.75" width="6.75" height="6.75" rx="1.8"/><rect x="13.75" y="13.75" width="6.75" height="6.75" rx="1.8"/></svg>';
+}
+```
+
+## `./icons/system-grip`
+
+```ts
+export function registerSystemGripIcon(): VioletIconDefinition;
+export const systemGripIcon: {
+	readonly "name": 'system/grip';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'grip.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="5.5" r="1.45" fill="currentColor" stroke="none"/><circle cx="15" cy="5.5" r="1.45" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.45" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.45" fill="currentColor" stroke="none"/><circle cx="9" cy="18.5" r="1.45" fill="currentColor" stroke="none"/><circle cx="15" cy="18.5" r="1.45" fill="currentColor" stroke="none"/></svg>';
+}
+```
+
+## `./icons/system-image`
+
+```ts
+export function registerSystemImageIcon(): VioletIconDefinition;
+export const systemImageIcon: {
+	readonly "name": 'system/image';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'image.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="3.5" width="16.8" height="17" rx="2.25"/><circle cx="8.43" cy="8.65" r="1.43" fill="currentColor" stroke="none"/><path d="M4.32 19.89 L13.07 11.14 A2 2 0 0 1 15.9 11.14 L20.4 15.64"/></svg>';
+}
+```
+
+## `./icons/system-inbox`
+
+```ts
+export function registerSystemInboxIcon(): VioletIconDefinition;
+export const systemInboxIcon: {
+	readonly "name": 'system/inbox';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'inbox.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 L5.5 6 A2 2 0 0 1 7.38 4.67 H16.62 A2 2 0 0 1 18.5 6 L21 13 V17.33 A2 2 0 0 1 19 19.33 H5 A2 2 0 0 1 3 17.33 Z"/><path d="M3 13 H8.5 A3.5 3.5 0 0 0 15.5 13 H21"/></svg>';
+}
+```
+
+## `./icons/system-info`
+
+```ts
+export function registerSystemInfoIcon(): VioletIconDefinition;
+export const systemInfoIcon: {
+	readonly "name": 'system/info';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'info.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M10.75 11 H12 V16.5 M10 16.5 H14"/><circle cx="12" cy="7.8" r="1.1" fill="currentColor" stroke="none"/></svg>';
+}
+```
+
+## `./icons/system-layout`
+
+```ts
+export function registerSystemLayoutIcon(): VioletIconDefinition;
+export const systemLayoutIcon: {
+	readonly "name": 'system/layout';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'layout.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.2" width="9" height="15.6" rx="2"/><rect x="15.45" y="4.2" width="5.55" height="6.1" rx="1.6"/><rect x="15.45" y="13.7" width="5.55" height="6.1" rx="1.6"/></svg>';
+}
+```
+
+## `./icons/system-music`
+
+```ts
+export function registerSystemMusicIcon(): VioletIconDefinition;
+export const systemMusicIcon: {
+	readonly "name": 'system/music';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'music.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.35" cy="18.2" r="2.65"/><circle cx="17.35" cy="16.2" r="2.65"/><path d="M9 18.2 V6.42 A1.5 1.5 0 0 1 10.23 4.95 L18.82 3.38 A1 1 0 0 1 20 4.37 V16.2 M9 9.75 L20 7.75"/></svg>';
+}
+```
+
+## `./icons/system-panel-bottom`
+
+```ts
+export function registerSystemPanelBottomIcon(): VioletIconDefinition;
+export const systemPanelBottomIcon: {
+	readonly "name": 'system/panel-bottom';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'panel-bottom.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.25"/><path d="M3 14 H21"/></svg>';
+}
+```
+
+## `./icons/system-panel-left`
+
+```ts
+export function registerSystemPanelLeftIcon(): VioletIconDefinition;
+export const systemPanelLeftIcon: {
+	readonly "name": 'system/panel-left';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'panel-left.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.25"/><path d="M9 4 V20"/></svg>';
+}
+```
+
+## `./icons/system-panel-right`
+
+```ts
+export function registerSystemPanelRightIcon(): VioletIconDefinition;
+export const systemPanelRightIcon: {
+	readonly "name": 'system/panel-right';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'panel-right.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.25"/><path d="M15 4 V20"/></svg>';
+}
+```
+
+## `./icons/system-pause`
+
+```ts
+export function registerSystemPauseIcon(): VioletIconDefinition;
+export const systemPauseIcon: {
+	readonly "name": 'system/pause';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'pause.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="5" height="16" rx="1.5" fill="currentColor" stroke="none"/><rect x="14" y="4" width="5" height="16" rx="1.5" fill="currentColor" stroke="none"/></svg>';
+}
+```
+
+## `./icons/system-person`
+
+```ts
+export function registerSystemPersonIcon(): VioletIconDefinition;
+export const systemPersonIcon: {
+	readonly "name": 'system/person';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'person.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="3.9"/><path d="M4.5 20.6 V19 C4.5 16.1 7.8 14.5 12 14.5 S19.5 16.1 19.5 19 V20.6"/></svg>';
+}
+```
+
+## `./icons/system-play`
+
+```ts
+export function registerSystemPlayIcon(): VioletIconDefinition;
+export const systemPlayIcon: {
+	readonly "name": 'system/play';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'play.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8.55 3.99 L19 10.46 A1.8 1.8 0 0 1 19 13.54 L8.55 20.01 A1.8 1.8 0 0 1 5.8 18.47 V5.53 A1.8 1.8 0 0 1 8.55 3.99 Z"/></svg>';
+}
+```
+
+## `./icons/system-plus`
+
+```ts
+export function registerSystemPlusIcon(): VioletIconDefinition;
+export const systemPlusIcon: {
+	readonly "name": 'system/plus';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'plus.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12 H20 M12 4 V20"/></svg>';
+}
+```
+
+## `./icons/system-redo`
+
+```ts
+export function registerSystemRedoIcon(): VioletIconDefinition;
+export const systemRedoIcon: {
+	readonly "name": 'system/redo';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'redo.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15.25 3.5 L20.5 8.75 L15.25 14"/><path d="M20.5 8.75 H9 A5.5 5.5 0 0 0 9 19.75 H13.25"/></svg>';
+}
+```
+
+## `./icons/system-refresh`
+
+```ts
+export function registerSystemRefreshIcon(): VioletIconDefinition;
+export const systemRefreshIcon: {
+	readonly "name": 'system/refresh';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'refresh.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 3.75 V9.5 H14.75"/><path d="M20 9 A8.5 8.5 0 1 0 20.05 14.75"/></svg>';
+}
+```
+
+## `./icons/system-save`
+
+```ts
+export function registerSystemSaveIcon(): VioletIconDefinition;
+export const systemSaveIcon: {
+	readonly "name": 'system/save';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'save.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.75 5.75 A2 2 0 0 1 5.75 3.75 H14.9 L20.25 9.1 V18.25 A2 2 0 0 1 18.25 20.25 H5.75 A2 2 0 0 1 3.75 18.25 Z"/><path d="M8.25 7.75 H12.5 M7.75 20.25 V13.5 H16.25 V20.25"/></svg>';
 }
 ```
 
@@ -5126,6 +5426,18 @@ export const systemSettingsIcon: {
 }
 ```
 
+## `./icons/system-shapes`
+
+```ts
+export function registerSystemShapesIcon(): VioletIconDefinition;
+export const systemShapesIcon: {
+	readonly "name": 'system/shapes';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'shapes.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M11.18 3.3 A1 1 0 0 1 12.82 3.3 L16.4 8.7 A0.9 0.9 0 0 1 15.65 10.1 H8.35 A0.9 0.9 0 0 1 7.6 8.7 Z"/><rect x="3.5" y="13.53" width="6.68" height="6.68" rx="1.45"/><circle cx="17.15" cy="16.87" r="3.5"/></svg>';
+}
+```
+
 ## `./icons/system-sort-ascending`
 
 ```ts
@@ -5150,6 +5462,18 @@ export const systemSortDescendingIcon: {
 }
 ```
 
+## `./icons/system-sparkle`
+
+```ts
+export function registerSystemSparkleIcon(): VioletIconDefinition;
+export const systemSparkleIcon: {
+	readonly "name": 'system/sparkle';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'sparkle.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5 C10.6 11 12 12.4 18 13 C12 13.6 10.6 15 10 21 C9.4 15 8 13.6 2.97 13 C8 12.4 9.4 11 10 5 Z"/><path d="M18.25 3 V8.5 M15.5 5.75 H21"/></svg>';
+}
+```
+
 ## `./icons/system-stop`
 
 ```ts
@@ -5159,6 +5483,66 @@ export const systemStopIcon: {
 	readonly "sourceId": 'system';
 	readonly "originalFile": 'stop.svg';
 	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8.5 A2.5 2.5 0 0 1 8.5 6 L15.5 6 A2.5 2.5 0 0 1 18 8.5 L18 15.5 A2.5 2.5 0 0 1 15.5 18 L8.5 18 A2.5 2.5 0 0 1 6 15.5 Z" fill="currentColor" stroke="none"/></svg>';
+}
+```
+
+## `./icons/system-target`
+
+```ts
+export function registerSystemTargetIcon(): VioletIconDefinition;
+export const systemTargetIcon: {
+	readonly "name": 'system/target';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'target.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7.25"/><path d="M12 3 V6.5 M12 17.5 V21 M3 12 H6.5 M17.5 12 H21"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg>';
+}
+```
+
+## `./icons/system-type`
+
+```ts
+export function registerSystemTypeIcon(): VioletIconDefinition;
+export const systemTypeIcon: {
+	readonly "name": 'system/type';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'type.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 8 V5.75 A1.25 1.25 0 0 1 5.75 4.5 H18.25 A1.25 1.25 0 0 1 19.5 5.75 V8 M12 4.5 V19.5 M8.5 19.5 H15.5"/></svg>';
+}
+```
+
+## `./icons/system-undo`
+
+```ts
+export function registerSystemUndoIcon(): VioletIconDefinition;
+export const systemUndoIcon: {
+	readonly "name": 'system/undo';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'undo.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8.75 3.5 L3.5 8.75 L8.75 14"/><path d="M3.5 8.75 H15 A5.5 5.5 0 0 1 15 19.75 H10.75"/></svg>';
+}
+```
+
+## `./icons/system-upload`
+
+```ts
+export function registerSystemUploadIcon(): VioletIconDefinition;
+export const systemUploadIcon: {
+	readonly "name": 'system/upload';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'upload.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.5 V3.5 M6.75 8.75 L12 3.5 L17.25 8.75"/><path d="M3.5 14 V18 A2 2 0 0 0 5.5 20 H18.5 A2 2 0 0 0 20.5 18 V14"/></svg>';
+}
+```
+
+## `./icons/system-video`
+
+```ts
+export function registerSystemVideoIcon(): VioletIconDefinition;
+export const systemVideoIcon: {
+	readonly "name": 'system/video';
+	readonly "sourceId": 'system';
+	readonly "originalFile": 'video.svg';
+	readonly "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="12.8" height="14" rx="2.25"/><path d="M15.8 10 L20.05 7.2 A0.55 0.55 0 0 1 20.9 7.66 V16.34 A0.55 0.55 0 0 1 20.05 16.8 L15.8 14"/></svg>';
 }
 ```
 

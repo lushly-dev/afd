@@ -447,13 +447,13 @@ export const [NewMenu, NewMenuCompact] = both(
 	'loam-new-menu',
 	async (wrapper) => {
 		if (!customElements.get(newMenuDefinition.name)) await LoamNewMenu.define(newMenuDefinition);
-		// A stand-in for the title bar's New button, which the menu opens from.
+		// A stand-in for the sidebar's New document button, which the menu opens from.
 		const holder = document.createElement('span');
 		holder.style.setProperty('position', 'relative');
 		holder.style.setProperty('display', 'inline-block');
 		const button = document.createElement('button');
 		button.type = 'button';
-		button.textContent = 'New';
+		button.textContent = 'New document';
 		button.setAttribute('aria-haspopup', 'menu');
 		holder.append(button);
 		wrapper.append(holder);

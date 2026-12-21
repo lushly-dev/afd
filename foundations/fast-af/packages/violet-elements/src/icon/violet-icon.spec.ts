@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
+import * as generated from "./generated";
 import { hasVioletIcon, registerVioletIcon, resolveVioletIcon } from "./icon-registry";
 import "./violet-icon.define";
 import type { VioletIcon } from "./violet-icon";
@@ -49,7 +50,34 @@ function glyph(icon: VioletIcon): HTMLElement {
   return element;
 }
 
+// Check the reconstructed system frame and the independent brand drawing against the
+// same files a designer reviews. Neither registration nor the asset name may change.
+const drawings = import.meta.glob<string>(
+  "../../icons/sources/{system,brand}/icons/*/outline-24.svg",
+  { query: "?raw", import: "default", eager: true },
+);
+
 describe("violet-icon registry", () => {
+  it("keeps each generated definition identical to its normalized drawing", () => {
+    const definitions = Object.values(generated).filter(
+      (value) => typeof value === "object" && "name" in value,
+    );
+    expect(Object.keys(drawings).length).toBeGreaterThan(0);
+    for (const [path, source] of Object.entries(drawings)) {
+      const [, sourceId, id] = path.match(/sources\/([^/]+)\/icons\/([^/]+)\//) ?? [];
+      const name = `${sourceId}/${id}`;
+      expect(
+        definitions.find((icon) => icon.name === name),
+        name,
+      ).toEqual({
+        name,
+        sourceId,
+        originalFile: `${id}.svg`,
+        svg: source.trim().replace(/>\s+</g, "><").replace(/\s+/g, " "),
+      });
+    }
+  });
+
   it("resolves registered icons by name", () => {
     expect(hasVioletIcon("spec/square")).toBe(true);
     expect(resolveVioletIcon("spec/square")?.svg).toBe(squareSvg);

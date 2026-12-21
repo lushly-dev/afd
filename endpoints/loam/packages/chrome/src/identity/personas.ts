@@ -52,7 +52,10 @@ const EMPHASIS_APPS_MAX = 12;
  * names: imported, the kernel's and the manifest's modules would be parted into a chunk shared with this one (13).
  * The Chromium suite holds the form's options equal to them.
  */
-const AVATARS = 'attach calendar checkmark clock document folder search warning'.split(' ');
+const AVATARS =
+	'attach calendar checkmark clock document folder image layout music search shapes type video warning'.split(
+		' '
+	);
 const THEMES: Record<string, string> = {
 	system: 'System',
 	light: 'Light',

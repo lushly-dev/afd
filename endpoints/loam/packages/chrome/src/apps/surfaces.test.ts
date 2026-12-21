@@ -53,6 +53,7 @@ function createFakeMain() {
 		focus: vi.fn(),
 		$fastController: {
 			addStyles: vi.fn(),
+			removeStyles: vi.fn(),
 		},
 	};
 }
@@ -113,6 +114,8 @@ function createFakeShell(options: {
 		addEventListener: vi.fn(),
 		removeEventListener: vi.fn(),
 		$fastController: {
+			addStyles: vi.fn(),
+			removeStyles: vi.fn(),
 			get isConnected() {
 				return options.isConnected ? options.isConnected() : true;
 			},
@@ -138,8 +141,15 @@ describe('AppSurfaces.start() (#2444)', () => {
 
 		await expect(starting).resolves.toBeUndefined();
 		expect(main.$fastController.addStyles).toHaveBeenCalledTimes(1);
+		expect(shell.$fastController.addStyles).toHaveBeenCalledTimes(1);
 		expect(reported).toEqual([]);
 		surfaces.dispose();
+		expect(main.$fastController.removeStyles).toHaveBeenCalledWith(
+			main.$fastController.addStyles.mock.calls[0]?.[0]
+		);
+		expect(shell.$fastController.removeStyles).toHaveBeenCalledWith(
+			vi.mocked(shell.$fastController.addStyles).mock.calls[0]?.[0]
+		);
 	});
 
 	it('returns cleanly without throwing when the shell disconnects before parts render', async () => {

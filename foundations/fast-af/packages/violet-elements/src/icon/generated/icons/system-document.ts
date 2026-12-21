@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemDocumentIcon = {
-  "name": "system/document",
-  "sourceId": "system",
-  "originalFile": "document.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.9 4.9 A2 2 0 0 1 6.9 2.9 L12.92 2.9 A2 2 0 0 1 14.34 3.49 L18.51 7.66 A2 2 0 0 1 19.1 9.08 L19.1 19.1 A2 2 0 0 1 17.1 21.1 L6.9 21.1 A2 2 0 0 1 4.9 19.1 Z\"/><path d=\"M8.5 12.5 L15.5 12.5\"/><path d=\"M8.5 16.5 L12.5 16.5\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemDocumentIcon = /* @__PURE__ */ systemIcon("document", "<path d=\"M4.9 4.9 A2 2 0 0 1 6.9 2.9 L12.92 2.9 A2 2 0 0 1 14.34 3.49 L18.51 7.66 A2 2 0 0 1 19.1 9.08 L19.1 19.1 A2 2 0 0 1 17.1 21.1 L6.9 21.1 A2 2 0 0 1 4.9 19.1 Z\"/><path d=\"M8.5 12.5 L15.5 12.5\"/><path d=\"M8.5 16.5 L12.5 16.5\"/>");
 
 export function registerSystemDocumentIcon(): VioletIconDefinition {
   return registerVioletIcon(systemDocumentIcon);

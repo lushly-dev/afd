@@ -4,6 +4,8 @@
  * account section's are, so the chunk needs nothing of FAST's but what the console's form brings.
  */
 
+import { edgeMark } from '../elements/edge-mark.js';
+
 export type Child = Node | string;
 
 /** An element whose text is always text. */
@@ -105,7 +107,6 @@ export const STYLES = `
 		align-items: center;
 		min-block-size: var(--violet-size-target-natural);
 		padding-inline: var(--violet-space-inline-group);
-		border-inline-start: var(--violet-space-inline-hairline) solid transparent;
 		border-radius: var(--violet-radius-control);
 		cursor: pointer;
 	}
@@ -114,11 +115,14 @@ export const STYLES = `
 		cursor: default;
 	}
 	[role='treeitem'][aria-selected='true'] > .label {
-		border-inline-start-color: var(--violet-color-control-selected-foreground);
+		position: relative;
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
 	}
-	[role='treeitem']:not([aria-expanded]) > .label:hover {
+	[role='treeitem'][aria-selected='true'] > .label::before {
+		${edgeMark}
+	}
+	[role='treeitem']:not([aria-expanded]):not([aria-selected='true']) > .label:hover {
 		background: var(--violet-color-surface-subtle);
 	}
 	[role='tablist'] {

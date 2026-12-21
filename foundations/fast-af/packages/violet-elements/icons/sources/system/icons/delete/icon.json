@@ -1,0 +1,20 @@
+{
+  "meaning": "Delete an item",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "0a035abfb492",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The small bin still shows its handle, lid and inner bars at 16 pixels on both backgrounds.",
+      "at": "2026-12-20T22:37:14.133Z"
+    }
+  ],
+  "approvals": {}
+}

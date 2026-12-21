@@ -149,7 +149,7 @@ describe('names, roles and the palette keyboard', () => {
 		for (const line of [
 			'banner "Loam"',
 			'navigation "Apps"',
-			'complementary "Sidebar"',
+			'complementary "Projects"',
 			'main',
 			'complementary "Inspector"',
 			'region "Panel"',
@@ -253,8 +253,11 @@ describe('names, roles and the palette keyboard', () => {
 		const pressed = (part: string) =>
 			page.locator(`loam-titlebar button[data-toggle="${part}"]`).getAttribute('aria-pressed');
 		expect([await pressed('sidebar'), await pressed('inspector')]).toEqual(['true', 'false']);
-		await page.locator('loam-sidebar button.close').focus();
-		await page.keyboard.press('Enter');
+		// The project switcher replaces the inline heading and its close button.
+		const projects = page.locator('loam-sidebar').getByRole('button', { name: 'All projects' });
+		await projects.focus();
+		expect(await projects.evaluate((button) => button.matches(':focus'))).toBe(true);
+		await page.keyboard.press('ControlOrMeta+B');
 		await settle(page);
 		expect(await pressed('sidebar')).toBe('false');
 		const toggle = await page.evaluate(() => {

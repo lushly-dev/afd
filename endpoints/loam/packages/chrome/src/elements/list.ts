@@ -99,9 +99,8 @@ const styles = css`
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 		outline-offset: calc(-1 * var(--violet-shell-size-focus));
 	}
-	/* Selected: the control colors and a start-edge bar, since color alone is not enough. */
+	/* Violet already draws a checkmark on the selected option. Keep its shape and the row width. */
 	violet-option[selected]::part(control) {
-		border-inline-start: var(--violet-space-inline-hairline) solid var(--violet-color-control-selected-foreground);
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
 	}

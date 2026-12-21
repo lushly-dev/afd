@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemStopIcon = {
-  "name": "system/stop",
-  "sourceId": "system",
-  "originalFile": "stop.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 8.5 A2.5 2.5 0 0 1 8.5 6 L15.5 6 A2.5 2.5 0 0 1 18 8.5 L18 15.5 A2.5 2.5 0 0 1 15.5 18 L8.5 18 A2.5 2.5 0 0 1 6 15.5 Z\" fill=\"currentColor\" stroke=\"none\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemStopIcon = /* @__PURE__ */ systemIcon("stop", "<path d=\"M6 8.5 A2.5 2.5 0 0 1 8.5 6 L15.5 6 A2.5 2.5 0 0 1 18 8.5 L18 15.5 A2.5 2.5 0 0 1 15.5 18 L8.5 18 A2.5 2.5 0 0 1 6 15.5 Z\" fill=\"currentColor\" stroke=\"none\"/>");
 
 export function registerSystemStopIcon(): VioletIconDefinition {
   return registerVioletIcon(systemStopIcon);

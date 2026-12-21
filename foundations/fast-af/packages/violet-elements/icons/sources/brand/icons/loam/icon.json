@@ -1,0 +1,20 @@
+{
+  "meaning": "Loam, the workspace shell",
+  "aliases": [],
+  "category": "",
+  "notes": "The box and soil tilt together. Round line caps draw the dots at the same weight as the outline.",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "1dd90aa679a0",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The staggered rows and tilted outline stay distinct on both surfaces at 16 and 24 pixels. The dots stop below the open space and clear the frame.",
+      "at": "2026-12-20T22:37:04.629Z"
+    }
+  ],
+  "approvals": {}
+}

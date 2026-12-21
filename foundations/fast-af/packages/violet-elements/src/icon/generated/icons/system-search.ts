@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemSearchIcon = {
-  "name": "system/search",
-  "sourceId": "system",
-  "originalFile": "search.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"10.5\" cy=\"10.5\" r=\"6.75\"/><path d=\"M15.4 15.4 L20.5 20.5\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemSearchIcon = /* @__PURE__ */ systemIcon("search", "<circle cx=\"10.5\" cy=\"10.5\" r=\"6.75\"/><path d=\"M15.4 15.4 L20.5 20.5\"/>");
 
 export function registerSystemSearchIcon(): VioletIconDefinition {
   return registerVioletIcon(systemSearchIcon);

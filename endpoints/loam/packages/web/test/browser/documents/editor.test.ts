@@ -484,6 +484,91 @@ const drafts = async (page: Page) =>
 	);
 
 describe('P2-D5: the editor area, native half', () => {
+	it('returns the document list below the toolbar after closing the last tab', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		try {
+			await open(page, await createNote(page, 'Last'));
+			const main = page.locator('loam-main');
+			await expect.poll(async () => (await main.boundingBox())?.y).toBe(0);
+			await tabOf(page, 'Last').press('Delete');
+			await editorIdle(page);
+			await page.locator('loam-documents-section h1').waitFor();
+			await expect
+				.poll(async () => (await main.boundingBox())?.y)
+				.toBe((await page.locator('loam-titlebar').boundingBox())?.height);
+		} finally {
+			await opened.context.close();
+		}
+	});
+
+	it('shares the project header with scrollable tabs while room allows, keeping the active actions reachable', async () => {
+		const opened = await openShell(browser, site.root, { viewport: { width: 1120, height: 800 } });
+		const { page } = opened;
+		try {
+			await kernelCall(page, 'project-create', { name: 'Atlas' });
+			await kernelCall(page, 'scope-set', { project: 'atlas' });
+			for (const title of ['Research', 'Proposal', 'Storyboard', 'Schedule', 'Final draft']) {
+				await open(page, await createNote(page, `Quarterly release · ${title}`, 'atlas'));
+			}
+			const strip = page.locator('loam-editor-group .strip');
+			const top = page.locator('loam-titlebar');
+			const header = page.locator('loam-rail loam-project-switcher[variant="header"] button');
+			await expect.poll(() => header.getAttribute('aria-label')).toBe('Project: Atlas');
+			expect(await page.locator('loam-sidebar .header').isVisible()).toBe(false);
+			const group = page.locator('loam-editor-group');
+			const activeVisible = () =>
+				group.evaluate((host) => {
+					const root = host.shadowRoot as ShadowRoot;
+					const row = root.querySelector('.strip')?.getBoundingClientRect();
+					const selected = root
+						.querySelector('[aria-selected=true]')
+						?.parentElement?.getBoundingClientRect();
+					return (
+						!!row && !!selected && selected.left >= row.left - 1 && selected.right <= row.right + 1
+					);
+				});
+			await expect.poll(async () => (await strip.boundingBox())?.y).toBe(0);
+			expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+			await expect.poll(activeVisible).toBe(true);
+			const stripBox = await strip.boundingBox();
+			expect(stripBox?.x).toBe((await page.locator('loam-main').boundingBox())?.x);
+			expect((stripBox?.x ?? 0) + (stripBox?.width ?? 0)).toBeCloseTo(
+				(await top.locator('.actions').boundingBox())?.x ?? -1,
+				0
+			);
+			const current = group.locator('[aria-selected=true]');
+			await current.focus();
+			await page.keyboard.press('Home');
+			await editorIdle(page);
+			await expect.poll(() => current.textContent()).toContain('Research');
+			await expect.poll(activeVisible).toBe(true);
+			const second = group.locator('.item').nth(1);
+			await page.mouse.move(1, 1);
+			expect(await second.locator('.close').isVisible()).toBe(false);
+			await second.hover();
+			expect(await second.locator('.close').isVisible()).toBe(true);
+			await page.setViewportSize({ width: 680, height: 800 });
+			await expect
+				.poll(async () => (await strip.boundingBox())?.y)
+				.toBe((await top.boundingBox())?.height);
+			await expect.poll(activeVisible).toBe(true);
+			await top.locator('[data-toggle="sidebar"]').click();
+			await expect.poll(async () => (await strip.boundingBox())?.y).toBe(0);
+			expect(
+				await page.locator('loam-rail loam-project-switcher[variant="rail"] button').isVisible()
+			).toBe(true);
+			await page.setViewportSize({ width: 390, height: 800 });
+			await expect
+				.poll(async () => (await strip.boundingBox())?.y)
+				.toBe((await top.boundingBox())?.height);
+			await expect.poll(activeVisible).toBe(true);
+			expect(opened.errors).toEqual([]);
+		} finally {
+			await opened.context.close();
+		}
+	});
+
 	it('P2-D5: the strip by keyboard: arrows, Home and End move and activate, Enter enters the editor, Delete closes and focus goes to the next tab', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;

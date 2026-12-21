@@ -40,7 +40,8 @@ const styles = css`
 	}
 	.bar {
 		position: absolute;
-		background: var(--violet-shell-color-handle-rest);
+		/* The host already draws the resting hairline. Widen it on hover, focus and drag. */
+		background: transparent;
 		transition: background-color var(--violet-duration-fast) var(--violet-easing-standard);
 	}
 	:host([aria-orientation='vertical']) .bar {

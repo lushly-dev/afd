@@ -257,16 +257,16 @@ describe('P4-E6: the inbox', () => {
 });
 
 describe("P4-E13: the inbox's keyboard path from an announcement (15)", () => {
-	it("P4-E13: P4-E6: Tab, pressed from the title bar's name, reaches the bell in a few presses, and it opens the inbox", async () => {
+	it('P4-E13: P4-E6: Tab from the Loam mark reaches the bell in a few presses and opens the inbox', async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		await openApp(page, 'hello');
 		await helloCall(page, 'notification-push', { title: 'Bea left a note' });
 		await expect.poll(() => announced(page)).toContain('Open it from Inbox in the title bar');
-		// From a known point, the title bar's name, by real Tab presses alone, never a script's focus(): a press on text
-		// sets where sequential focus starts, so the path is the title bar's own controls before the bell.
+		// Click the non-interactive mark to start sequential focus just before Search.
+		// Real Tab presses should take the short path through the title bar's controls.
 		// Off the rail, where `openApp`'s click left the pointer, so no rail tooltip is open.
 		await page.mouse.move(700, 500);
-		await page.locator('loam-titlebar .name').click();
+		await page.locator('loam-titlebar violet-icon[icon="brand/loam"]').click();
 		const path: string[] = [];
 		for (let press = 0; press < 6; press++) {
 			await page.keyboard.press('Tab');
@@ -274,8 +274,8 @@ describe("P4-E13: the inbox's keyboard path from an announcement (15)", () => {
 			path.push(now.label);
 			if (now.hosts.includes('loam-titlebar') && now.label.startsWith('Inbox')) break;
 		}
-		// Short: New and Search, then the bell.
-		expect(path.length, path.join(' > ')).toBeLessThanOrEqual(3);
+		// Search, then the inbox.
+		expect(path.length, path.join(' > ')).toBeLessThanOrEqual(2);
 		const bell = await focused(page);
 		expect(bell.hosts, path.join(' > ')).toContain('loam-titlebar');
 		expect(bell.label).toBe('Inbox 1 unread');
@@ -321,7 +321,8 @@ describe('P4-E6: the inbox, after the reviews', () => {
 		await kernelCall(page, 'section-open', { section: 'inbox' });
 		await expect.poll(() => inbox(page).locator('.notice').count()).toBe(1);
 		await expect.poll(() => inboxButton(page).getAttribute('aria-label')).toBe('Inbox 1 unread');
-		await page.locator('loam-titlebar').locator('button.account').click();
+		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
+		await page.getByRole('menuitem', { name: 'Sign in', exact: true }).click();
 		await expect.poll(() => inboxButton(page).getAttribute('aria-label')).toBe('Inbox');
 		await expect.poll(() => inbox(page).locator('.notice').count()).toBe(0);
 		expect(errors).toEqual([]);

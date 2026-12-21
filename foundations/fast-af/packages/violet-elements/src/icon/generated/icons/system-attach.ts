@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemAttachIcon = {
-  "name": "system/attach",
-  "sourceId": "system",
-  "originalFile": "attach.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9.71 6.72 L5.37 11.89 A4.25 4.25 0 0 0 11.88 17.35 L19.35 8.45 A2.13 2.13 0 0 0 16.1 5.72 L8.79 14.43\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemAttachIcon = /* @__PURE__ */ systemIcon("attach", "<path d=\"M9.71 6.72 L5.37 11.89 A4.25 4.25 0 0 0 11.88 17.35 L19.35 8.45 A2.13 2.13 0 0 0 16.1 5.72 L8.79 14.43\"/>");
 
 export function registerSystemAttachIcon(): VioletIconDefinition {
   return registerVioletIcon(systemAttachIcon);

@@ -412,7 +412,6 @@ export const consoleStyles = css`
 		outline-offset: calc(-1 * var(--violet-space-inline-hairline));
 	}
 	violet-listbox violet-option[selected]::part(control) {
-		border-inline-start: var(--violet-space-inline-hairline) solid var(--violet-color-control-selected-foreground);
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
 	}

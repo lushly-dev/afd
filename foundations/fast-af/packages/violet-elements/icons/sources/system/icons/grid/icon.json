@@ -1,0 +1,20 @@
+{
+  "meaning": "Browse a collection or an app grid",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "41787028c54c",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "All four tiles stay separate at 16 pixels. Their corners match the other controls.",
+      "at": "2026-12-20T22:37:11.909Z"
+    }
+  ],
+  "approvals": {}
+}

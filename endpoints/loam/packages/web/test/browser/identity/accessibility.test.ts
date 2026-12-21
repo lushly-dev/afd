@@ -225,7 +225,7 @@ async function shellParts(
 	// Opened from the keyboard, as section 14's menu button is: a mouse left over the button keeps it hovered, and
 	// under forced colors axe measures the hover's fading background as if it lay over the text.
 	await page.mouse.move(0, 0);
-	await shadow(page, 'loam-titlebar .account').focus();
+	await shadow(page, '[role="navigation"]:not([hidden]) .account').focus();
 	await page.keyboard.press('Enter');
 	await shadow(page, 'loam-account-menu').getByRole('menuitem', { name: 'Sign out' }).waitFor();
 	expect(await axeAtRest(page), 'account menu').toEqual([]);

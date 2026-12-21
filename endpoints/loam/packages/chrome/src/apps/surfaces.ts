@@ -35,7 +35,7 @@ import type { LoamViewFrame } from '../view/view-frame.js';
 import { type AnchorOwner, findAnchor, nestedSurface } from './anchors.js';
 import { crumbsOf } from './crumbs.js';
 import { defineAppElements } from './define-elements.js';
-import { focusFallback, focusMainHeading } from './focus-fallback.js';
+import { focusFallback } from './focus-fallback.js';
 import { createKit } from './kit-loader.js';
 import { OverlaySurfaces } from './overlay-surfaces.js';
 import { type Parked, park, restore } from './parking.js';
@@ -89,6 +89,9 @@ interface HeldApp {
 
 /** Added to `loam-main` from this chunk, so the empty shell's styles do not grow. */
 const mainWithApp = css`
+	.landing:has(slot[name="apps"]) {
+		max-inline-size: calc(2 * var(--violet-shell-size-main-min));
+	}
 	:host([data-app]) {
 		display: flex;
 		flex-direction: column;
@@ -114,6 +117,80 @@ const mainWithApp = css`
 	}
 	::slotted(loam-notice) {
 		overflow: auto;
+	}
+`;
+
+/**
+ * Start-page entries use the rail's buttons, names, state and events. Style their parts here
+ * with the surfaces chunk so an empty shell loads neither the layout nor any app code.
+ */
+const chooser = css`
+	.chooser h2 {
+		margin-block: var(--violet-space-layout-page) var(--violet-space-stack-group);
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-weight-semibold);
+		color: var(--violet-color-text-secondary);
+	}
+	.chooser ul {
+		display: grid;
+		gap: var(--violet-space-layout-panel);
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--violet-shell-size-sidebar-default)), 1fr));
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.chooser ul:empty,
+	.chooser h2:has(+ ul:empty) {
+		display: none;
+	}
+	.chooser loam-app-entry::part(button) {
+		inline-size: 100%;
+		block-size: 100%;
+		text-align: start;
+		justify-content: start;
+		gap: var(--violet-space-layout-panel);
+		padding: var(--violet-space-layout-panel);
+		color: var(--violet-color-text-primary);
+		background: var(--violet-color-surface-card);
+		border-color: var(--violet-color-border-subtle);
+		font-weight: var(--violet-weight-semibold);
+		font-size: var(--violet-type-body-size);
+		line-height: var(--violet-type-body-line);
+	}
+	.chooser loam-app-entry::part(icon) {
+		padding: var(--violet-space-inline-group);
+		background: var(--violet-color-surface-subtle);
+		border-radius: var(--violet-radius-control);
+	}
+	.chooser loam-app-entry:not([dimmed])::part(button):hover {
+		border-color: var(--violet-color-border-strong);
+		background: var(--violet-color-surface-highlight);
+	}
+	.chooser loam-app-entry:not([dimmed])::part(button):active {
+		background: var(--violet-color-surface-pressed);
+	}
+	.chooser loam-app-entry[dimmed]::part(button) {
+		opacity: 1;
+		background: transparent;
+		color: var(--violet-color-text-secondary);
+	}
+	.chooser loam-app-entry[dimmed]::part(reason) {
+		display: block;
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+		font-weight: var(--violet-weight-regular);
+	}
+	@media (forced-colors: active) {
+		.chooser loam-app-entry::part(button) {
+			border-color: ButtonText;
+			color: ButtonText;
+			background: ButtonFace;
+		}
+		.chooser loam-app-entry[dimmed]::part(button) {
+			border-color: GrayText;
+			color: GrayText;
+		}
 	}
 `;
 
@@ -278,6 +355,7 @@ export class AppSurfaces implements ShellApps {
 	 */
 	async prepare(): Promise<void> {
 		this.#prepared = (await this.#shell.rail.fresh()) ?? { active: null, apps: [] };
+		if (this.#stopped()) return;
 		const { active, apps } = this.#prepared;
 		// With the late commands missing, the shell's "Could not load" is main's heading (2.2).
 		if (apps.length > 0 && !this.#kernel.lateFailure) this.#shell.landing = 'Choose an app';
@@ -305,6 +383,14 @@ export class AppSurfaces implements ShellApps {
 			throw new Error('AppSurfaces.start() requires loam-main in loam-shell shadowRoot');
 		}
 		main.$fastController.addStyles(mainWithApp);
+		shell.$fastController.addStyles(chooser);
+		const launcher = main.querySelector<HTMLElement>('.chooser');
+		if (launcher) launcher.hidden = false;
+		this.#cleanup.push(() => {
+			if (launcher) launcher.hidden = true;
+			shell.$fastController.removeStyles(chooser);
+			main.$fastController.removeStyles(mainWithApp);
+		});
 		this.#overlays.attach();
 		const lateStart = !this.#prepared;
 		if (lateStart) await this.prepare();
@@ -480,6 +566,7 @@ export class AppSurfaces implements ShellApps {
 	 */
 	async #sync(recreate = false, read = false): Promise<void> {
 		const list = await (read ? this.#shell.rail.refresh() : this.#shell.rail.fresh());
+		if (this.#stopped()) return;
 		if (!list) {
 			// The scope moved and the list could not be read: what was made in the scope left goes all the
 			// same, and the next read enters the app again.
@@ -507,16 +594,16 @@ export class AppSurfaces implements ShellApps {
 			if (this.#rescoped) this.#leave();
 			return;
 		}
-		// The status bar's project item left the app: main's heading, as the switcher's All projects (7.8).
-		const fromHome =
-			deepActiveElement(this.#shell.ownerDocument)?.classList.contains('project-home') === true;
+		// The selected tile will be hidden. Move focus only if it is still in the chooser.
+		if (active && this.#part<HTMLElement>('main').querySelector('.chooser:focus-within')) {
+			focusFallback(this.#shell);
+		}
 		const leftFocus = this.#leave();
 		this.#showing = active;
 		await this.#shell.readLayout();
 		await Updates.next();
 		const nowFocused = deepActiveElement(this.#shell.ownerDocument);
-		if (fromHome && active === null) focusMainHeading(this.#shell);
-		else if (
+		if (
 			leftFocus !== null &&
 			(!nowFocused ||
 				nowFocused === this.#shell.ownerDocument.body ||
@@ -596,7 +683,9 @@ export class AppSurfaces implements ShellApps {
 		delete main.dataset.app;
 		main.removeAttribute('aria-busy');
 		for (const part of ['sidebar', 'inspector'] as const) {
-			this.#part<HTMLElement>(part).setAttribute('heading', PART_HEADINGS[part]);
+			const element = this.#part<HTMLElement>(part);
+			if (part === 'sidebar' && element.querySelector('loam-documents-sidebar')) continue;
+			element.setAttribute('heading', part === 'sidebar' ? 'Projects' : PART_HEADINGS[part]);
 		}
 		this.#declared = null;
 		this.#applyToggles();
@@ -617,7 +706,10 @@ export class AppSurfaces implements ShellApps {
 	#setEmptyStates(shown: boolean): void {
 		for (const part of PARTS) {
 			const state = this.#part<HTMLElement>(part).querySelector('loam-empty-state');
-			if (state instanceof HTMLElement) state.hidden = !shown;
+			if (state instanceof HTMLElement)
+				state.hidden =
+					!shown ||
+					(part === 'sidebar' && !!state.parentElement?.querySelector('loam-documents-sidebar'));
 		}
 	}
 
@@ -627,9 +719,12 @@ export class AppSurfaces implements ShellApps {
 	}
 
 	#applyToggles(): void {
-		// With no app, the projects section's chunk marks the toggles itself, as it declares main alone (7.7).
-		if (this.#declared === null && this.#part<HTMLElement>('main').dataset.section) return;
 		const titlebar = this.#part<LoamTitlebar>('titlebar');
+		// The incoming section can have set its own reasons before the last app releases its parts.
+		if (this.#declared === null && this.#part<HTMLElement>('main').dataset.section) {
+			for (const part of PARTS) titlebar.setToggleReason(part, '', `This app has no ${part}`);
+			return;
+		}
 		for (const part of PARTS) {
 			titlebar.setToggleReason(part, this.undeclared(part) ? `This app has no ${part}` : '');
 		}
@@ -1161,13 +1256,20 @@ export class AppSurfaces implements ShellApps {
 }
 
 /** Create the controller, once the chunk's elements are defined. */
-export async function attachSurfaces(shell: LoamShell, kernel: LoamKernel): Promise<ShellApps> {
+export async function attachSurfaces(
+	shell: LoamShell,
+	kernel: LoamKernel,
+	signal: AbortSignal
+): Promise<ShellApps | null> {
 	await defineAppElements();
+	if (signal.aborted) return null;
 	// `ICONS_V1` is registered now: the rail's entries show their icons (2.4).
 	shell.rail.showIcons();
 	const surfaces = new AppSurfaces(shell, kernel);
+	// The constructor has already subscribed. Release it even if the shell disconnects during prepare().
+	signal.addEventListener('abort', () => surfaces.dispose(), { once: true });
 	// The chunk may load beside stage B; what it renders is what stage B read, never stage A's list.
 	await kernel.appsReady;
-	if (shell.appCount > 0) await surfaces.prepare();
+	if (!signal.aborted && shell.appCount > 0) await surfaces.prepare();
 	return surfaces;
 }

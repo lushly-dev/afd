@@ -22,6 +22,7 @@ vi.mock('@lushly-dev/violet-elements/message-text/define', () => ({}));
 vi.mock('@lushly-dev/violet-elements/chat-composer/define', () => ({}));
 vi.mock('@lushly-dev/violet-elements/approval-card/define', () => ({}));
 vi.mock('@lushly-dev/violet-elements/button/define', () => ({}));
+vi.mock('@lushly-dev/violet-elements/icon/define', () => ({}));
 vi.mock('./cards.js', () => ({
 	renderCards: (...args: unknown[]) => renderCardsMock(...args),
 }));

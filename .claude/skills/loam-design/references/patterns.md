@@ -105,14 +105,25 @@ A rail entry, list row or status item:
 	color: var(--violet-color-control-selected-foreground);
 }
 
-/* Selection is not color alone: a start-edge bar. */
+/* Toggle buttons use the selected surface and text or icon alone. */
+.item[aria-pressed='true'] {
+	background: var(--violet-color-control-selected-background);
+	color: var(--violet-color-control-selected-foreground);
+}
+
+/* On a positioned navigation row, reuse edgeMark from elements/edge-mark.ts.
+   Keep the checkmark on violet-option and skip this stroke there. */
 .item[aria-current='page']::before {
 	content: '';
 	position: absolute;
-	inset-block: var(--violet-space-stack-tight);
-	inset-inline-start: 0;
+	inset-inline-start: var(--violet-space-inline-hairline);
+	inset-block: 0;
+	margin-block: auto;
 	inline-size: var(--violet-space-inline-hairline);
-	background: var(--violet-color-control-selected-foreground);
+	block-size: min(50%, 100% - 2 * var(--violet-radius-control), var(--violet-type-body-line));
+	background: currentColor;
+	forced-color-adjust: none;
+	pointer-events: none;
 }
 
 :host([disabled]) .item {
@@ -122,11 +133,6 @@ A rail entry, list row or status item:
 }
 
 @media (forced-colors: active) {
-	.item[aria-current='page']::before {
-		forced-color-adjust: none;
-		background: Highlight;
-	}
-
 	:host([disabled]) .item {
 		color: GrayText;
 	}

@@ -10,7 +10,7 @@ Loam is an application shell for AFD applications: one chrome, one Violet design
 
 | Shape | Authoring place | When to pick it | Trust & isolation | Starting point |
 | --- | --- | --- | --- | --- |
-| **Builder app** | Inside Loam (**New → App**) | Personal or team tool built conversationally with zero local toolchain | Dedicated worker on second origin (`runtime = "worker"`, v5 allow-list, `ARTIFACT_GRANTS`) | [Quickstart: builder](quickstart-builder.md) |
+| **Builder app** | Inside Loam (**New app** on the rail) | Personal or team tool built conversationally with zero local toolchain | Dedicated worker on second origin (`runtime = "worker"`, v5 allow-list, `ARTIFACT_GRANTS`) | [Quickstart: builder](quickstart-builder.md) |
 | **Worker view** | Git repository (`--kind view --runtime worker`) | Outside-authored or portable v5 app with a sandboxed UI and version-controlled source | Dedicated worker on `sandbox/renderer/`, no DOM/network/`eval` | [App kinds](app-kinds.md#1-worker-view-runtime--worker) |
 | **Frame view** | Git repository (`--kind view --runtime frame`) | Deployer-authored first-party app needing full HTML/CSS inside a second-origin iframe (retains WebRTC, D185; use Worker view for outside authors, D189) | Single-file HTML (`dist/handlers.html`, `dist/main.html`) on `sandbox_origin` | [App kinds](app-kinds.md#2-frame-view-runtime--frame) |
 | **Native app** | Git repository (`--kind native`) | First-party or deployer-trusted app needing custom elements and rich Violet surfaces | ES module (`dist/native.js`) in the shell page with scoped custom element registry | [Quickstart: repository app](quickstart-app.md) |

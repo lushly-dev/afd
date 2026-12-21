@@ -17,6 +17,7 @@
  */
 
 import { attr, css, FASTElement, html, observable, Updates } from '@lushly-dev/fast-element';
+import { edgeMark } from '../elements/edge-mark.js';
 import '@lushly-dev/violet-elements/tree/define';
 import type { VioletTree } from '@lushly-dev/violet-elements/tree';
 import type { VioletTreeItem } from '@lushly-dev/violet-elements/tree-item';
@@ -103,7 +104,6 @@ const styles = css`
 	}
 	violet-tree-item::part(row) {
 		color: var(--violet-color-text-primary);
-		border-inline-start: var(--violet-space-inline-hairline) solid transparent;
 		border-radius: var(--violet-radius-control);
 		box-shadow: none;
 		transition: background-color var(--violet-duration-fast) var(--violet-easing-standard);
@@ -111,9 +111,12 @@ const styles = css`
 	violet-tree-item::part(row):hover {
 		background: var(--violet-color-surface-subtle);
 	}
-	/* Selected: the control colors and a start-edge bar, since color alone is not enough. */
+	/* Selected: the control colors and a short inset mark, since color alone is not enough. */
+	violet-tree-item[selected]::part(row)::before {
+		${edgeMark}
+	}
 	violet-tree-item[selected]::part(row) {
-		border-inline-start-color: var(--violet-color-control-selected-foreground);
+		position: relative;
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
 		box-shadow: none;
@@ -132,6 +135,22 @@ const styles = css`
 	}
 	.label {
 		overflow-wrap: anywhere;
+	}
+	/* A document gets the available column. Only its actions use the trailing slot.
+	   Putting a long type beside a title can leave one character per line at 200 px. */
+	violet-tree-item[aria-keyshortcuts] > .label,
+	.meta:not([slot]):not(:empty) {
+		display: block;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.meta:not([slot]) {
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+	}
+	violet-tree-item:not([selected]) > .meta:not([slot]) {
+		color: var(--violet-color-text-secondary);
 	}
 	.more {
 		min-inline-size: var(--violet-size-target-compact);
@@ -196,7 +215,6 @@ const styles = css`
 			color: ButtonText;
 		}
 		violet-tree-item[selected]::part(row) {
-			border-inline-start-color: Highlight;
 			background: Highlight;
 			color: HighlightText;
 		}
@@ -473,6 +491,8 @@ export class LoamTree extends FASTElement {
 				item.append(label, meta);
 				// Only a row with actions has the menu's button and its keys (A-S1).
 				if ((this.menu?.(node.id).length ?? 0) > 0) {
+					meta.removeAttribute('slot');
+					label.after(' ');
 					// For the pointer alone: hidden from assistive technology, out of the Tab order, never focused.
 					const more = doc.createElement('button');
 					more.type = 'button';
@@ -500,6 +520,9 @@ export class LoamTree extends FASTElement {
 			const label = item.querySelector<HTMLElement>(':scope > .label');
 			const meta = item.querySelector<HTMLElement>(':scope > .meta');
 			if (label) label.textContent = node.title;
+			if (label && item.hasAttribute('aria-keyshortcuts')) {
+				label.title = node.description ? `${node.title} · ${node.description}` : node.title;
+			}
 			if (meta) meta.textContent = node.description ?? '';
 			let icon = item.querySelector<HTMLElement>(':scope > violet-icon');
 			if (node.icon) {

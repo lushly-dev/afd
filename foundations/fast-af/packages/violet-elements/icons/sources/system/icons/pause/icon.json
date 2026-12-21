@@ -1,0 +1,20 @@
+{
+  "meaning": "Pause playback or a running task",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "9f0831e1bf08",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "Two distinct uprights read as pause at 16 pixels. They balance the filled stop in the row.",
+      "at": "2026-12-20T22:37:16.179Z"
+    }
+  ],
+  "approvals": {}
+}

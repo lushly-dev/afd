@@ -110,6 +110,8 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	let sections = false;
 	/** Whether the documents section has been shown, so the editor area's chunk follows every later state. */
 	let editor = false;
+	// Project home also needs the document tree, before any editor has loaded.
+	let documents = false;
 	/** Whether the account section has been shown, so the `account` chunk follows every later state (5.1). */
 	let account = false;
 	/** Whether the settings section has been shown, so the `settings` chunk follows every later state (phase 4's 3.5). */
@@ -294,6 +296,9 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 			};
 			// Destructured, so `failed` stays outside Vite's preload and the editor chunk keeps only what it exports here.
 			await import('./editor/editor.js').then(({ syncEditor }) => syncEditor(shell), failed);
+		}
+		if (documents || editor || (state.scope.project && state.active === null)) {
+			documents = true;
 			// Then the section's tree and, with no tab, its list, from a chunk of their own (8). Its failure is its
 			// own: main says it could not load, the editor area and its chunk stay as they are, and the next change
 			// of scope or of main tries the chunk again. Held apart from its `then`, so Vite's preload does not wrap the
@@ -305,8 +310,9 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 					const root = shell.shadowRoot;
 					const main = root?.querySelector<HTMLElement>('loam-main');
 					if (
+						state.section !== 'documents' ||
 						main?.querySelector<HTMLElement & { empty?: boolean }>('loam-editor-area')?.empty ===
-						false
+							false
 					) {
 						// A tab shows: the editor keeps main, and the sidebar, the tree's place, says so.
 						const empty = root?.querySelector<HTMLElement>('loam-sidebar loam-empty-state');
