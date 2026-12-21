@@ -1,21 +1,41 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadInventory } from './release/control.mjs';
+import { generateReport, reportPath, reportTargets } from './release/api-report.mjs';
+import { loadInventory, parseFragments } from './release/control.mjs';
 import { execTool, tarCommand } from './release/exec-tool.mjs';
+import { checkMajorWindows } from './release/major-windows.mjs';
+import { recordProvenance } from './release/provenance.mjs';
 import {
 	assertLatestNotPrerelease,
 	createPublishPlan,
+	intentStatus,
 	main,
 	readIntent,
 	saveIntent,
 	selectRelease,
 	versionSelected,
 } from './release-control.mjs';
-import { PNPM_NO_INSTALL_ENV, registryMiss, registryView } from './release-operations/shared.mjs';
+import { selectPairedPreview } from './release-operations/paired-preview.mjs';
+import {
+	hash,
+	PNPM_NO_INSTALL_ENV,
+	registryMiss,
+	registryView,
+	sourceDigest,
+} from './release-operations/shared.mjs';
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)));
 const { packageManager: repoPackageManager } = JSON.parse(
@@ -150,6 +170,517 @@ const versions = (f) =>
 	Object.fromEntries(
 		['p', 'h', 'd', 'm'].map((id) => [id, read(f.root, `packages/${id}/package.json`).version])
 	);
+
+// #5321: the six units on #4323 at d6f185e4. Give each a separate fragment so the
+// route's breadth can be distinguished from a coordinated fragment or missing peer.
+const previewBatch = [
+	'fast-element',
+	'specimen',
+	'specimen-afd',
+	'specimen-cli',
+	'violet-elements',
+	'violet-npm',
+];
+const violet = '@lushly-dev/violet-elements';
+const fast = '@lushly-dev/fast-element';
+const violetFragment = '.changeset/violet-elements.md';
+function previewFixture(t) {
+	const root = mkdtempSync(join(tmpdir(), 'afd-preview-selector-'));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const units = loadInventory(repository).units.filter(({ id }) => previewBatch.includes(id));
+	write(root, 'scripts/release/inventory.json', { schemaVersion: 1, units });
+	const current = { [violet]: '0.2.0-preview.8', [fast]: '3.1.4-preview.1' };
+	for (const { id, distributions } of units) {
+		for (const { manifest, name, initialVersion } of distributions) {
+			write(root, manifest, {
+				name,
+				version: current[name] ?? initialVersion,
+				...(name === violet ? { peerDependencies: { [fast]: 'workspace:^' } } : {}),
+			});
+		}
+		write(root, `.changeset/${id}.md`, `---\n"${distributions[0].name}": patch\n---\n\n${id}\n`);
+	}
+	write(root, '.changeset/config.json', {});
+	shell(root, 'git', ['init', '-b', 'main']);
+	commit(root);
+	const registryEvidence = [{ registry: 'npm', name: fast, versions: [current[fast]] }];
+	return { root, registryEvidence, route: 'npm-prerelease' };
+}
+
+test('the route includes extra previews while explicit Violet selection isolates one package', (t) => {
+	const options = previewFixture(t);
+	const batch = selectRelease(options);
+	assert.deepEqual(batch.selectedUnits, previewBatch);
+	assert.equal(batch.distributions.length, 15);
+	const selected = selectRelease({ ...options, selectedUnits: ['violet-elements'] });
+	assert.deepEqual(selected.selectedUnits, ['violet-elements']);
+	assert.deepEqual(
+		selected.distributions.map(({ name }) => name),
+		[violet]
+	);
+	assert.deepEqual(
+		selected.fragments.map(({ file }) => file),
+		[violetFragment]
+	);
+	assert.throws(
+		() => selectRelease({ ...options, selectedUnits: ['violet-elements', 'violet-elements'] }),
+		/distinct release units/
+	);
+});
+
+test('Violet alone requires a published FAST peer and cannot split a coordinated patch', (t) => {
+	const options = { ...previewFixture(t), selectedUnits: ['violet-elements'] };
+	const oldPeer = [{ registry: 'npm', name: fast, versions: ['3.1.4-preview.0'] }];
+	for (const registryEvidence of [[], oldPeer]) {
+		assert.throws(
+			() => selectRelease({ ...options, registryEvidence }),
+			/Unsatisfied prerequisite @lushly-dev\/fast-element@\^3\.1\.4-preview\.1/
+		);
+	}
+	const pair = selectRelease({
+		...options,
+		registryEvidence: oldPeer,
+		selectedUnits: ['fast-element', 'violet-elements'],
+	});
+	assert.deepEqual(
+		pair.distributions.map(({ name }) => name),
+		[fast, violet]
+	);
+
+	// The shared fragment on 460328c3 still requires both units even with the peer available.
+	write(options.root, grid, `---\n"${fast}": patch\n"${violet}": patch\n---\n\nGrid\n`);
+	assert.throws(() => selectRelease(options), /Incomplete coordinated release fragment/);
+});
+
+test('the closed-window check covers breaks both inside and outside the Violet plan', (t) => {
+	const options = previewFixture(t);
+	const { root } = options;
+	const inventory = loadInventory(root);
+	const holds = () => checkMajorWindows({ root, inventory, fragments: parseFragments(root) });
+	assert.deepEqual(holds(), []);
+	for (const name of [fast, violet]) {
+		write(root, '.changeset/held.md', `---\n"${name}": major\n---\n\nBreaking change\n`);
+		const plan = selectRelease({ ...options, selectedUnits: ['violet-elements'] });
+		assert.equal(
+			plan.fragments.some(({ file }) => file === '.changeset/held.md'),
+			name === violet
+		);
+		const problems = holds();
+		assert.equal(problems.length, 1);
+		assert.ok(problems[0].message.includes(name));
+	}
+});
+
+test('a retry refuses a changed, missing or added fragment and a different reviewed revision', (t) => {
+	const options = { ...previewFixture(t), selectedUnits: ['violet-elements'] };
+	const { root } = options;
+	const plan = selectRelease(options);
+	const inventory = loadInventory(root);
+	const retry = (proposal = plan) =>
+		versionSelected({ root, plan: proposal, inventory, invoke: assert.fail });
+	assert.throws(() => retry({ ...plan, selectedUnits: previewBatch }), /Stale version plan/);
+	const original = readFileSync(join(root, violetFragment), 'utf8');
+	write(root, violetFragment, `${original}Changed text\n`);
+	assert.throws(retry, /Stale version plan/);
+	rmSync(join(root, violetFragment));
+	assert.throws(retry, /Stale version plan/);
+	write(root, violetFragment, original);
+	write(root, '.changeset/extra.md', original);
+	assert.throws(retry, /Stale version plan/);
+	rmSync(join(root, '.changeset/extra.md'));
+	assert.equal(selectRelease(options).digest, plan.digest);
+	commit(root); // Same tree, different HEAD.
+	assert.throws(retry, /Stale version plan/);
+});
+
+test('an extra package write aborts atomically and the same preview can retry without widening', (t) => {
+	const options = { ...previewFixture(t), selectedUnits: ['violet-elements'] };
+	const { root } = options;
+	const inventory = loadInventory(root);
+	const plan = selectRelease(options);
+	const [{ manifest }] = plan.distributions;
+	const attempt = (invoke) => versionSelected({ root, plan, inventory, invoke });
+	// Simulate Changesets in the disposable candidate only. No CLI or registry access.
+	const candidateOutput = (dir) =>
+		write(dir, manifest, { ...read(dir, manifest), version: '0.2.0-preview.9' });
+	const other = inventory.units.find(({ id }) => id === 'specimen-cli').distributions[0];
+	assert.throws(
+		() =>
+			attempt((dir) => {
+				candidateOutput(dir);
+				write(dir, other.manifest, { ...read(dir, other.manifest), version: '2.2.0-preview.6' });
+			}),
+		/wrote outside selected release/
+	);
+	assert.equal(shell(root, 'git', ['status', '--porcelain']), '');
+	assert.equal(selectRelease(options).digest, plan.digest);
+	const result = attempt(candidateOutput);
+	assert.deepEqual(result.changed.sort(), [violetFragment, manifest].sort());
+	assert.deepEqual(
+		shell(root, 'git', ['diff', '--name-only']).trim().split('\n').sort(),
+		[violetFragment, manifest].sort()
+	);
+	assert.deepEqual(
+		selectRelease({ ...options, selectedUnits: undefined }).selectedUnits,
+		previewBatch.filter((id) => id !== 'violet-elements')
+	);
+	assert.throws(() => attempt(candidateOutput), /Stale version plan/);
+
+	saveIntent(root, result.selectedUnits);
+	commit(root);
+	const intent = readIntent(root);
+	assert.deepEqual(
+		intent.distributions.map(({ name, version }) => [name, version]),
+		[[violet, '0.2.0-preview.9']]
+	);
+	const registry = (name) => ({ registry: 'npm', name, versions: ['0.2.0-preview.9'] });
+	assert.deepEqual(intentStatus({ root, registry }), {
+		publishable: false,
+		state: 'fulfilled',
+		selectedUnits: ['violet-elements'],
+	});
+});
+
+const grid = '.changeset/violet-data-grid-virtualization-perf.md';
+const pair = ['fast-element', 'violet-elements'];
+const head = (root) => shell(root, 'git', ['rev-parse', 'HEAD']).trim();
+
+const adaptations = 'foundations/fast-af/provenance/adaptations.json';
+function copySnapshot(t, root) {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-paired-snapshot-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	shell(root, 'git', ['clone', '--quiet', '--no-local', root, dir]);
+	return dir;
+}
+
+// Independently construct both sides of the proposed diff. Never run version or publish.
+function pairedFixture(t, { editSource, editOutput, violetMinor = false } = {}) {
+	const { root } = previewFixture(t);
+	const inventory = loadInventory(root);
+	const targets = reportTargets(root, inventory, pair);
+	write(root, '.gitignore', 'node_modules/\n');
+	write(root, 'package.json', { name: 'fixture', private: true });
+	write(
+		root,
+		'pnpm-workspace.yaml',
+		`packages:\n${inventory.units
+			.flatMap(({ distributions }) =>
+				distributions.map(({ manifest }) => `  - ${dirname(manifest)}`)
+			)
+			.join('\n')}\n`
+	);
+	write(root, grid, `---\n"${fast}": patch\n"${violet}": patch\n---\n\nGrid\n`);
+	for (const { name, dir } of targets) {
+		write(
+			root,
+			`${dir}/CHANGELOG.md`,
+			`# ${name}\n\n## ${read(root, `${dir}/package.json`).version}\n\nPrior release\n`
+		);
+		const file = `${dir}/package.json`;
+		write(root, file, { ...read(root, file), exports: { '.': { types: './dist/index.d.ts' } } });
+		write(root, `${dir}/tsconfig.json`, {
+			compilerOptions: { rootDir: './src', outDir: './dist', types: [], lib: ['ES2022'] },
+			include: ['src'],
+		});
+		write(root, `${dir}/src/index.ts`, 'export type State = "on" | "off";\n');
+	}
+	const reports = () => {
+		for (const target of targets)
+			write(root, reportPath(target.name), generateReport(root, target, targets));
+	};
+	// Introduce each version separately, before API reports existed.
+	const files = targets.map(({ dir }) => `${dir}/package.json`);
+	const currentManifests = files.map((file) => read(root, file));
+	for (const [i, file] of files.entries())
+		write(root, file, {
+			...currentManifests[i],
+			version: ['3.1.4-preview.0', '0.2.0-preview.7'][i],
+		});
+	commit(root);
+	const baselines = {};
+	const baseline = {};
+	for (const [i, id] of pair.entries()) {
+		write(root, files[i], currentManifests[i]);
+		commit(root);
+		baseline[id] = head(root);
+		baselines[id] = copySnapshot(t, root);
+	}
+	reports();
+	if (violetMinor) {
+		write(root, violetFragment, `---\n"${violet}": minor\n---\n\nAdd a state\n`);
+		write(root, `${targets[1].dir}/src/index.ts`, 'export type State = "on" | "off" | "mixed";\n');
+		reports();
+	}
+	editSource?.(root, targets, inventory, reports);
+	write(root, adaptations, { files: [] });
+	write(root, 'foundations/fast-af/provenance/provenance.json', { records: { adaptations: {} } });
+	recordProvenance(root, 'fast-af', 'Fixture');
+	const records = read(root, adaptations);
+	for (const row of records.files) row.import_classification = 'modified-after-staging';
+	write(root, adaptations, records);
+	commit(root);
+	const revision = head(root);
+	const candidate = copySnapshot(t, root);
+	const fragments = parseFragments(root)
+		.filter(({ units }) => units.some((id) => pair.includes(id)))
+		.map(({ file, hash }) => ({ file, hash }));
+	for (const { file } of fragments) rmSync(join(candidate, file));
+	const packages = targets.map(({ name, dir }, i) => {
+		const manifest = `${dir}/package.json`;
+		const current = read(root, manifest);
+		const newVersion = ['3.1.4-preview.2', '0.2.0-preview.9'][i];
+		write(candidate, manifest, { ...current, version: newVersion });
+		const log = `${dir}/CHANGELOG.md`;
+		const previous = readFileSync(join(root, log), 'utf8');
+		write(candidate, log, previous.replace('## ', `## ${newVersion}\n\n- Grid\n\n## `));
+		return {
+			name,
+			version: current.version,
+			newVersion,
+			type: name === violet && violetMinor ? 'minor' : 'patch',
+		};
+	});
+	recordProvenance(
+		candidate,
+		'fast-af',
+		'Versioned for release by pnpm version-packages (fast-element, violet-elements)'
+	);
+	saveIntent(candidate, pair);
+	editOutput?.(candidate, targets);
+	commit(candidate);
+	const review = {
+		revision,
+		baseline,
+		output: head(candidate),
+		route: 'npm-prerelease',
+		distTag: 'preview',
+		selectedUnits: pair,
+		fragments,
+		packages,
+		peer: '^3.1.4-preview.2',
+		intentDigest: hash(readFileSync(join(candidate, '.release/npm-intent.json'))),
+	};
+	return { root, candidate, baselines, review };
+}
+
+test('paired preview recomputes an exact review without changing either tree or default selection', (t) => {
+	const fixture = pairedFixture(t);
+	const { root, candidate, review } = fixture;
+	const snapshot = () => [root, candidate].map((dir) => [head(dir), sourceDigest(dir)]);
+	const before = snapshot();
+	const defaults = () => selectRelease({ root, route: 'npm-prerelease' });
+	const batch = defaults();
+	assert.deepEqual(batch.selectedUnits, previewBatch);
+	assert.deepEqual(selectPairedPreview(fixture), review);
+	for (const patch of [
+		{ revision: review.baseline['fast-element'] },
+		{ output: review.revision },
+		{ baseline: 'HEAD' },
+		{ selectedUnits: previewBatch },
+		{ selectedUnits: pair.slice(1) },
+		{ route: 'npm-main' },
+		{ distTag: 'latest' },
+		{ fragments: [] },
+		{ fragments: review.fragments.slice(1) },
+		{ fragments: [...review.fragments, review.fragments[0]] },
+		{ fragments: review.fragments.map((item) => ({ ...item, hash: '0'.repeat(64) })) },
+		{ packages: review.packages.slice(1) },
+		{ packages: [...review.packages, review.packages[0]] },
+		{ packages: review.packages.map((item) => ({ ...item, newVersion: '1.0.0' })) },
+		{ peer: '*' },
+		{ intentDigest: '0'.repeat(64) },
+		{ unexpected: true },
+	]) {
+		assert.throws(
+			() => selectPairedPreview({ ...fixture, review: { ...review, ...patch } }),
+			/Paired preview refused/
+		);
+	}
+	assert.deepEqual(selectPairedPreview(fixture), review);
+	assert.deepEqual(defaults(), batch);
+	assert.deepEqual(snapshot(), before);
+	write(root, '.changeset/new.md', `---\n"${fast}": patch\n---\n\nExtra\n`);
+	assert.throws(() => selectPairedPreview(fixture), /dirty checkout/);
+	commit(root);
+	assert.throws(() => selectPairedPreview(fixture), /unreviewed revision/);
+});
+
+test('each compatibility baseline must introduce the package version, even after a break', (t) => {
+	const fixture = pairedFixture(t, {
+		editSource(root, [, { dir }], _inventory, reports) {
+			write(root, `${dir}/src/index.ts`, 'export type State = "off";\n');
+			reports();
+		},
+	});
+	const { review, root, baselines } = fixture;
+	review.baseline['violet-elements'] = review.revision;
+	baselines['violet-elements'] = root;
+	assert.throws(() => selectPairedPreview(fixture), /wrong compatibility baseline/);
+});
+
+test('an ignored subdirectory cannot impersonate the reviewed baseline checkout', (t) => {
+	const fixture = pairedFixture(t);
+	const base = fixture.baselines['violet-elements'];
+	const nested = join(base, 'node_modules');
+	cpSync(join(base, 'foundations'), join(nested, 'foundations'), { recursive: true });
+	fixture.baselines['violet-elements'] = nested;
+	assert.throws(() => selectPairedPreview(fixture), /checkout root/);
+});
+
+test('the exact FAST provenance refresh is required and unrelated records cannot change', (t) => {
+	const fixture = pairedFixture(t);
+	assert.deepEqual(selectPairedPreview(fixture), fixture.review);
+	const changed = pairedFixture(t, {
+		editOutput(dir) {
+			const records = read(dir, adaptations);
+			records.files[0].import_reason = 'Replaced';
+			write(dir, adaptations, records);
+		},
+	});
+	assert.throws(() => selectPairedPreview(changed), /unexpected FAST provenance/);
+});
+
+test('an additive Violet minor can accompany a FAST patch on the same preview lines', (t) => {
+	const fixture = pairedFixture(t, { violetMinor: true });
+	assert.deepEqual(selectPairedPreview(fixture), fixture.review);
+});
+
+test('symlinked parent paths identify the same clean preview snapshots', (t) => {
+	const fixture = pairedFixture(t);
+	const dir = mkdtempSync(join(tmpdir(), 'afd-pair-link-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const root = join(dir, 'checkout');
+	symlinkSync(fixture.root, root, 'junction');
+	assert.deepEqual(selectPairedPreview({ ...fixture, root }), fixture.review);
+	if (process.platform !== 'win32') {
+		mkdirSync(join(dir, 'snapshot')); // A distinct sibling if the path is trimmed.
+		const spaced = join(dir, 'snapshot ');
+		shell(dir, 'git', ['clone', '--quiet', '--no-local', fixture.root, spaced]);
+		assert.deepEqual(selectPairedPreview({ ...fixture, root: spaced }), fixture.review);
+	}
+});
+
+test('a consumed patch cannot become another unit’s fragment under its old path', (t) => {
+	const fixture = pairedFixture(t, {
+		editOutput: (dir) =>
+			write(dir, grid, '---\n"@lushly-dev/specimen": major\n---\n\nRepurposed\n'),
+	});
+	assert.throws(() => selectPairedPreview(fixture), /unexpected candidate files/);
+});
+
+test('an exact pair cannot truncate earlier releases in a changelog', (t) => {
+	const fixture = pairedFixture(t, {
+		editOutput: (dir, [target]) => {
+			write(dir, `${target.dir}/CHANGELOG.md`, `# ${fast}\n\n## 3.1.4-preview.2\n\n- Grid\n`);
+			saveIntent(dir, pair);
+		},
+	});
+	assert.throws(() => selectPairedPreview(fixture), /changelog history/);
+});
+
+test('a matching review cannot authorize a split, held, incompatible or expanded pair', (t) => {
+	for (const [editSource, reason] of [
+		[
+			(root, [, { dir }]) => {
+				const file = `${dir}/package.json`;
+				write(root, file, { ...read(root, file), exports: {} });
+			},
+			/breaking manifest/,
+		],
+		[
+			(root, [, { dir }]) => write(root, `${dir}/src/index.ts`, 'export type State = "on";\n'),
+			/stale API/,
+		],
+		[
+			(root, [, { dir }], _inventory, reports) => {
+				write(root, `${dir}/src/index.ts`, 'export type State = "on" | "off" | "mixed";\n');
+				reports();
+			},
+			/incompatible API/,
+		],
+		[(root) => rmSync(join(root, grid)), /missing or split/],
+		[(root) => write(root, grid, `---\n"${violet}": patch\n---\n\nSplit\n`), /missing or split/],
+		[
+			(root) => write(root, '.changeset/fast-element.md', `---\n"${fast}": minor\n---\n\nMinor\n`),
+			/incompatible bump/,
+		],
+		[
+			(root) =>
+				write(root, '.changeset/held.md', '---\n"@lushly-dev/specimen": major\n---\n\nHeld\n'),
+			/major window hold/,
+		],
+		[
+			(root) =>
+				write(
+					root,
+					grid,
+					`---\n"${fast}": patch\n"${violet}": patch\n"@lushly-dev/specimen": patch\n---\n\nMixed\n`
+				),
+			/Incomplete coordinated/,
+		],
+		[
+			(root, _targets, inventory) => {
+				const { manifest } = inventory.units.find(({ id }) => id === 'specimen-cli')
+					.distributions[0];
+				write(root, manifest, { ...read(root, manifest), dependencies: { [fast]: 'workspace:*' } });
+			},
+			/extra dependent/,
+		],
+		[
+			(root, [, { dir }]) => {
+				const file = `${dir}/package.json`;
+				write(root, file, { ...read(root, file), peerDependencies: { [fast]: '^4.0.0' } });
+			},
+			/Unsatisfied prerequisite/,
+		],
+		[
+			(root, [, { dir }], _inventory, reports) => {
+				write(root, `${dir}/src/index.ts`, 'export type State = "on";\n');
+				reports();
+			},
+			/incompatible API/,
+		],
+	]) {
+		const fixture = pairedFixture(t, { editSource });
+		assert.throws(() => selectPairedPreview(fixture), reason);
+	}
+});
+
+test('paired refresh refuses unrelated edits, incorrect outputs and widened intents', (t) => {
+	for (const [editOutput, reason] of [
+		[
+			(dir, [, target]) => {
+				const file = `${target.dir}/CHANGELOG.md`;
+				write(dir, file, readFileSync(join(dir, file), 'utf8').replace('- Grid', ''));
+				saveIntent(dir, pair);
+			},
+			/missing or ambiguous changelog entry/,
+		],
+		[
+			(dir) => write(dir, violetFragment, `---\n"${violet}": patch\n---\n\nLeft over\n`),
+			/unconsumed fragment/,
+		],
+		[(dir) => rmSync(join(dir, '.changeset/specimen.md')), /unexpected candidate files/],
+		[
+			(dir, [target]) => {
+				const file = `${target.dir}/package.json`;
+				write(dir, file, { ...read(dir, file), version: '3.1.4-preview.3' });
+				saveIntent(dir, pair);
+			},
+			/unexpected manifest output/,
+		],
+		[(dir) => saveIntent(dir, previewBatch), /wrong intent units/],
+		[
+			(dir, [target]) => rmSync(join(dir, target.dir, 'CHANGELOG.md')),
+			/unexpected candidate files/,
+		],
+	]) {
+		const fixture = pairedFixture(t, { editOutput });
+		const before = sourceDigest(fixture.candidate);
+		assert.throws(() => selectPairedPreview(fixture), reason);
+		assert.equal(sourceDigest(fixture.candidate), before);
+	}
+});
 
 test('a prerelease releases first; the main route waits for the next run', (t) => {
 	const f = fixture(t);
