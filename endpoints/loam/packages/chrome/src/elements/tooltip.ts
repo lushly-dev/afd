@@ -135,7 +135,12 @@ export class LoamTooltip extends FASTElement {
 		if (type === 'pointerout' || type === 'focusout') this.#settle();
 		else if (!target) return;
 		// The switcher's list open over its button: no tooltip, and Escape is the list's (7.2).
-		else if (type === TIP_CLOSE_EVENT || (target as { expanded?: boolean }).expanded) this.#close();
+		else if (
+			type === TIP_CLOSE_EVENT ||
+			target.ariaExpanded === 'true' ||
+			(target as { expanded?: boolean }).expanded
+		)
+			this.#close();
 		else if (type === 'pointerover') this.#show(target);
 		else if (type === 'click') {
 			if (target.dimmed) this.#show(target, true);
@@ -184,7 +189,7 @@ export class LoamTooltip extends FASTElement {
 	}
 
 	#focusVisible(): boolean {
-		const inner = this.#anchor?.shadowRoot?.activeElement;
+		const inner = this.#anchor?.shadowRoot?.activeElement ?? this.#anchor;
 		return inner?.matches(':focus-visible') === true;
 	}
 

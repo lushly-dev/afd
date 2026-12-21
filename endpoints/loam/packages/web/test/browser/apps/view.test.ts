@@ -1550,27 +1550,6 @@ describe('P2-E13: E2: conformance with @modelcontextprotocol/ext-apps', () => {
  */
 const AROUND_THE_FRAME = ['page-has-heading-one'];
 
-/**
- * What axe finds around the frame under forced colors: nothing, but in Firefox, where the title bar's pressed sidebar
- * toggle fails color-contrast (#2255). It is Playwright's stand-in palette, not the toggle: under `forcedColors`
- * Firefox gives `SelectedItemText` #ffffff on `SelectedItem` #3399ff, 2.94:1. Under each real Windows 11 contrast theme
- * (Aquatic, Desert, Dusk, Night sky; 2026-11-29), Firefox on its system colours turned forced colours on by itself and
- * axe found nothing around the frame, the toggle at 7.0:1 to 8.0:1; the stand-ins failed the same way under each. So
- * the toggle's styles stay, and this pin records the stand-ins. Pinned exactly, so a change of either shows. Linux
- * WebKit's same finding is #2254's.
- */
-const FORCED_COLORS_AROUND_THE_FRAME =
-	ENGINE === 'firefox'
-		? [
-				{
-					help: 'Elements must meet minimum color contrast ratio thresholds',
-					id: 'color-contrast',
-					impact: 'serious',
-					nodes: [{ target: [['loam-shell', 'loam-titlebar', 'button[data-toggle="sidebar"]']] }],
-				},
-			]
-		: [];
-
 describe('P2-E13: E2: accessibility', () => {
 	for (const theme of ['light', 'dark', 'high-contrast', 'high-contrast-dark'] as const)
 		for (const density of ['comfortable', 'compact'] as const)
@@ -1598,7 +1577,12 @@ describe('P2-E13: E2: accessibility', () => {
 		await openApp(page, 'hello');
 		const { inner } = await viewFrames(page);
 		expect(await axe(inner)).toEqual([]);
-		expect(await axe(page, AROUND_THE_FRAME)).toEqual(FORCED_COLORS_AROUND_THE_FRAME);
+		// The icon replaced the text that tripped Firefox's forced-color palette (#2255).
+		const sidebar = page
+			.locator('loam-titlebar')
+			.getByRole('button', { name: 'Sidebar', pressed: true });
+		expect(await sidebar.locator('violet-icon').isVisible()).toBe(true);
+		expect(await axe(page, AROUND_THE_FRAME)).toEqual([]);
 		await opened.context.close();
 	});
 

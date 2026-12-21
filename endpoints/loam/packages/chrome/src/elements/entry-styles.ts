@@ -21,6 +21,7 @@ export const entryBase = css`
 	}
 	:host([variant='tabbar']) .entry {
 		flex-direction: column;
+		padding-inline: var(--violet-space-inline-group);
 	}
 	.entry:not([aria-disabled]):hover {
 		background: var(--violet-color-action-secondary-hover);

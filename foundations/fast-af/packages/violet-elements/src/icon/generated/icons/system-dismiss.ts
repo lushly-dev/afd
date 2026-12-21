@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemDismissIcon = {
-  "name": "system/dismiss",
-  "sourceId": "system",
-  "originalFile": "dismiss.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6.75 6.75 L17.25 17.25\"/><path d=\"M17.25 6.75 L6.75 17.25\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemDismissIcon = /* @__PURE__ */ systemIcon("dismiss", "<path d=\"M6.75 6.75 L17.25 17.25\"/><path d=\"M17.25 6.75 L6.75 17.25\"/>");
 
 export function registerSystemDismissIcon(): VioletIconDefinition {
   return registerVioletIcon(systemDismissIcon);

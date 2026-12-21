@@ -51,7 +51,13 @@ Reader: **Author**. Generated from `SURFACE_CATALOG_V1`, `COMPOSITIONS_V1`, `ICO
 - `system/clock`
 - `system/document`
 - `system/folder`
+- `system/image`
+- `system/layout`
+- `system/music`
 - `system/search`
+- `system/shapes`
+- `system/type`
+- `system/video`
 - `system/warning`
 
 ## Shell-reserved keybinding chords (`SHELL_RESERVED_CHORDS_V1`)

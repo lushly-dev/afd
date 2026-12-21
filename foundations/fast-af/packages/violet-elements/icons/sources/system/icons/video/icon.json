@@ -1,0 +1,20 @@
+{
+  "meaning": "Video capture and editing",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "f6bd4471651e",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The lens projects far enough beyond the frame to distinguish it from a plain panel at 16 px.",
+      "at": "2026-12-20T23:35:56.012Z"
+    }
+  ],
+  "approvals": {}
+}

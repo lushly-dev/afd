@@ -40,7 +40,8 @@
 					"name": "LoamEmptyState",
 					"customElement": true,
 					"tagName": "loam-empty-state",
-					"attributes": [{ "name": "message", "type": { "text": "string" } }]
+					"attributes": [{ "name": "message", "type": { "text": "string" } }],
+					"slots": [{ "name": "" }]
 				}
 			]
 		},

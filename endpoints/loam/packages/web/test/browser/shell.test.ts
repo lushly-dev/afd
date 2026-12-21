@@ -1,6 +1,6 @@
 /**
  * E6 and theme application (phase 0 specification, sections 6.3, 6.5, 7 and 11): Mock sign-in
- * from the title bar, appearance on the document element under media and settings, and view
+ * from the persona menu, appearance on the document element under media and settings, and view
  * state flushed on `pagehide`.
  */
 import { type Browser, chromium, type Page } from 'playwright';
@@ -28,19 +28,20 @@ const rootTheme = (page: Page) =>
 	}));
 
 describe('P2-E13: E6: sign-in through the Mock adapter', () => {
-	it('signs in from the title bar; the status bar shows the actor and the journal keeps no password', async () => {
+	it('signs in from the persona menu, the account button shows the actor and the journal keeps no password', async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;
 		await expect
-			.poll(() => page.locator('loam-status-item.actor-status').textContent())
-			.toBe('Signed out');
+			.poll(() => page.locator('loam-rail .account').getAttribute('aria-label'))
+			.toBe('Account, signed out');
 		const before = (await journal(page)).length;
-		await page.locator('loam-titlebar button.account').click();
+		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
+		await page.getByRole('menuitem', { name: 'Sign in', exact: true }).click();
 		await settle(page);
-		await expect
-			.poll(() => page.locator('loam-status-item.actor-status').textContent())
-			.toBe('Signed in as person');
-		expect(await page.locator('loam-titlebar .actor').textContent()).toBe('person');
+		expect(await page.locator('loam-statusbar').textContent()).not.toContain('Signed in');
+		const persona = page.locator('loam-rail .account');
+		await expect.poll(() => persona.getAttribute('aria-label')).toBe('Account: person');
+		await expect.poll(async () => (await persona.textContent())?.trim()).toBe('P');
 
 		const added = (await journal(page)).slice(before);
 		const signIn = added.findIndex((entry) => entry.command === 'auth-sign-in');
@@ -87,10 +88,11 @@ describe('P2-E13: E6: sign-in through the Mock adapter', () => {
 		await settle(page);
 		expect(JSON.stringify(await journal(page))).not.toContain('not-kept');
 
-		await page.locator('loam-titlebar button.account').click();
+		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
+		await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
 		await expect
-			.poll(() => page.locator('loam-status-item.actor-status').textContent())
-			.toBe('Signed out');
+			.poll(() => page.locator('loam-rail .account').getAttribute('aria-label'))
+			.toBe('Account, signed out');
 		expect(opened.violations).toEqual([]);
 		await opened.context.close();
 	});

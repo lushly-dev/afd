@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemChevronRightIcon = {
-  "name": "system/chevron-right",
-  "sourceId": "system",
-  "originalFile": "chevron-right.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M9.25 5.25 L15.75 12 L9.25 18.75\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemChevronRightIcon = /* @__PURE__ */ systemIcon("chevron-right", "<path d=\"M9.25 5.25 L15.75 12 L9.25 18.75\"/>");
 
 export function registerSystemChevronRightIcon(): VioletIconDefinition {
   return registerVioletIcon(systemChevronRightIcon);

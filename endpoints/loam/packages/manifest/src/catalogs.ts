@@ -181,16 +181,10 @@ export const COMPOSITIONS_V1: readonly CompositionEntry[] = [
 ];
 
 /** The system icons `violet-elements` generates that suit an app. */
-export const ICONS_V1: readonly string[] = [
-	'system/attach',
-	'system/calendar',
-	'system/checkmark',
-	'system/clock',
-	'system/document',
-	'system/folder',
-	'system/search',
-	'system/warning',
-];
+export const ICONS_V1: readonly string[] =
+	/* @__PURE__ */ 'attach calendar checkmark clock document folder image layout music search shapes type video warning'
+		.split(' ')
+		.map((name) => `system/${name}`);
 
 /** The architecture's section 5 list, which holds `status` (D68), and the `auth-*` commands' domain. */
 export const SHELL_DOMAINS_V1: readonly string[] = [

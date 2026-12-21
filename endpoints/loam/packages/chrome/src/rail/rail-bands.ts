@@ -1,6 +1,6 @@
 /**
  * @fileoverview `RailBands`, in first paint (phase 2 specification, 7.2): the controller that owns the
- * rail's and the tab bar's entries. It reads `app-list`, only when the deployment lists an app so an empty
+ * rail, tab bar and start page entries. It reads `app-list`, only when the deployment lists an app so an empty
  * shell's journal gains nothing, and `scope-get` and `section-get`, which are unjournaled, and places each
  * entry by `bandFor`. It re-reads on an event with `scopeChanged` or `mainChanged`, after `project-*` and
  * `workspace-app-set`, and when stage B ends. One element per app and variant moves between the bands:
@@ -13,8 +13,9 @@
  */
 
 import type { AppSummary, KernelEvent, ScopeChangeV2 } from '@lushly-dev/loam-kernel';
-import type { LoamAppEntry } from '../elements/app-entry.js';
+import type { LoamAppEntry, LoamSectionEntry } from '../elements/app-entry.js';
 import type { LoamAppNav } from '../elements/app-nav.js';
+import type { LoamMain } from '../elements/main.js';
 import type { LoamProjectSwitcher } from '../elements/project-switcher.js';
 import type { LoamShell } from '../elements/shell.js';
 import type { MainStateV1 } from '../url-sync.js';
@@ -30,7 +31,7 @@ const SECTIONS: Record<string, string> = {
 	documents: 'Documents',
 	settings: 'Settings',
 };
-const VARIANTS = ['rail', 'tabbar'] as const;
+const VARIANTS = ['rail', 'tabbar', 'main'] as const;
 
 /** Move `entry` before `before` in `list`, keeping its focus (7.1). */
 function place(list: Element, entry: HTMLElement, before: Element | null): void {
@@ -83,6 +84,20 @@ export class RailBands {
 		this.#shell = shell;
 	}
 
+	/** Discard every copy, including the light-DOM launcher, and invalidate pending refreshes. */
+	disconnect(): void {
+		this.#started++;
+		this.#read = null;
+		this.#emphasis = [];
+		this.#shell.appList = [];
+		this.#shell.appCount = 0;
+		this.#change = this.#list = this.#state = undefined;
+		for (const entries of this.#entries.values()) {
+			for (const entry of entries) entry.remove();
+		}
+		this.#entries.clear();
+	}
+
 	/** Each kernel event, from the shell's one subscription. */
 	heard(event: KernelEvent): void {
 		if (event.mutation || !event.success) this.#changes++;
@@ -128,12 +143,7 @@ export class RailBands {
 			lists ? shell.kernel?.call<AppListV2>('app-list') : undefined,
 			shell.readState(),
 		]);
-		const list = listed?.success ? listed.data : undefined;
-		if (list) {
-			shell.appList = list.apps;
-			shell.appCount = list.apps.length;
-		}
-		return [list, state];
+		return [listed?.success ? listed.data : undefined, state];
 	}
 
 	async #refresh(started: number) {
@@ -161,18 +171,23 @@ export class RailBands {
 		this.#list = list;
 		this.#state = state;
 		const shell = this.#shell;
+		// Publish only when committing a current read. A late response can outlive this connection.
+		if (list) {
+			shell.appList = list.apps;
+			shell.appCount = list.apps.length;
+		}
 		const { project } = state;
 		const active = list?.active ?? null;
 		const navs = VARIANTS.map(
-			(variant) => shell.shadowRoot?.querySelector(`loam-${variant}`) as LoamAppNav | null
+			(variant) =>
+				shell.shadowRoot?.querySelector(`loam-${variant}`) as LoamAppNav | LoamMain | null
 		);
+		// The rail and tab bar own their section links.
 		for (const nav of navs) {
 			if (!nav?.shadowRoot) continue;
-			for (const entry of nav.shadowRoot.querySelectorAll<LoamAppEntry & { section: string }>(
-				'loam-section-entry'
-			)) {
+			for (const entry of nav.shadowRoot.querySelectorAll<LoamSectionEntry>('loam-section-entry')) {
 				entry.current = active === null && entry.section === state.section;
-				entry.tip = nav.variant === 'rail' ? entry.label : '';
+				entry.tip = entry.variant === 'rail' ? entry.label : '';
 			}
 			const switcher = nav.shadowRoot.querySelector<LoamProjectSwitcher>('loam-project-switcher');
 			if (switcher) {
@@ -181,7 +196,10 @@ export class RailBands {
 			}
 		}
 		const kept = new Set<string>();
-		const bands = { top: [[], []], bottom: [[], []] } as Record<'top' | 'bottom', LoamAppEntry[][]>;
+		const bands = { top: VARIANTS.map(() => []), bottom: VARIANTS.map(() => []) } as Record<
+			'top' | 'bottom',
+			LoamAppEntry[][]
+		>;
 		for (const app of [...(list?.apps ?? [])].sort((a, b) => railOrder(a, b, this.emphasis))) {
 			const placement = bandFor(app, state.scope.project);
 			if (!placement) continue;
@@ -205,7 +223,11 @@ export class RailBands {
 				entry.dimmed = placement.dimmed;
 				entry.emphasized = this.emphasis.includes(app.instance);
 				entry.tip = placement.dimmed
-					? dimmedTip(app.title, project?.name)
+					? entry.variant === 'main'
+						? project
+							? `Unavailable in ${project.name}`
+							: 'Choose a project first'
+						: dimmedTip(app.title, project?.name)
 					: entry.variant === 'rail'
 						? entry.accessibleLabel
 						: '';
@@ -221,8 +243,9 @@ export class RailBands {
 			if (!nav?.shadowRoot) continue;
 			for (const band of ['top', 'bottom'] as const) {
 				const ul = nav.band(band);
+				if (!ul) continue;
 				// The top band opens with Projects, the switcher and Documents.
-				const fixed = band === 'top' ? 3 : 0;
+				const fixed = band === 'top' && nav.variant !== 'main' ? 3 : 0;
 				for (const [at, entry] of (bands[band][index] ?? []).entries()) {
 					const there = ul.children[fixed + at] ?? null;
 					if (there !== entry) place(ul, entry, there);

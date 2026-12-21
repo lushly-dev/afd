@@ -811,8 +811,11 @@ Each object under `ui.surfaces` is closed.
   no surface can bind one, and an instance stays headless (D58).
 - **`ICONS_V1`** is the system icons `violet-elements` generates that suit an app:
   `system/attach`, `system/calendar`, `system/checkmark`, `system/clock`,
-  `system/document`, `system/folder`, `system/search`, `system/warning`. An unknown
-  icon is `MANIFEST_INVALID`. The chrome registers them in the nav's lazy chunk.
+  `system/document`, `system/folder`, `system/image`, `system/layout`, `system/music`,
+  `system/search`, `system/shapes`, `system/type`, `system/video`, `system/warning`.
+  An unknown icon is `MANIFEST_INVALID`. The chrome registers them by the time the nav's
+  lazy chunk loads. Use an established name such as `system/document` for an older host
+  that predates the six creative tools icons.
 - **A `list` sidebar's command** takes `{}` and returns
   `{ items: Array<{ id: string; title: string; description?: string }> }`. The shell
   renders it with `loam-list` (a listbox) and re-reads it after a successful mutation
@@ -2333,11 +2336,11 @@ E1, E2 and phase 4's I8 chord now run in Firefox 157.0 and WebKit 27.2 as well a
     the view's place, which Playwright cannot evaluate and still reports as `about:srcdoc`, and WebKit an empty document
     at the refused URL. A framing from another site fails its request the same way. E2 waits for that failure and then
     tests what renders, the proxy's own page, rather than the URL.
-- **One finding outside the view.** Under forced colors in Firefox, the title bar's sidebar toggle fails axe's
-  `color-contrast` ([#2255](https://github.com/lushly-dev/afd/issues/2255)); E2's check around the frame pins that one
-  violation in Firefox, so its fix fails the test until the pin goes, and the view's own document passes in all three.
-  It is Playwright's stand-in palette (`SelectedItemText` #ffffff on `SelectedItem` #3399ff, 2.94:1): under each real
-  Windows 11 contrast theme, Firefox on its system colours passes axe there, the toggle at 7.0:1 to 8.0:1 (2026-11-29).
+- **Forced colors around the view.** The sidebar button now displays an icon with the accessible name
+  “Sidebar”. E2 checks that the icon is visible on the pressed button and requires zero axe violations
+  inside and around the frame. The former text button triggered a contrast finding with Playwright's
+  simulated Firefox palette ([#2255](https://github.com/lushly-dev/afd/issues/2255), 2.94:1).
+  On 2026-11-29 the text measured 7.0:1 to 8.0:1 in the four Windows 11 contrast themes.
 
 ### 9.8 Decided by step 6
 

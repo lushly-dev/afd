@@ -1,0 +1,23 @@
+{
+  "meaning": "Show or hide the right pane",
+  "aliases": [],
+  "category": "",
+  "notes": "One of three layout controls. The shared frame shows the whole window and the divider picks out the affected pane.",
+  "alike": [
+    "panel-left",
+    "panel-bottom"
+  ],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "cdb8dea22cf5",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The divider is visibly on the right in the 16 pixel row. Its shared frame groups the three layout controls.",
+      "at": "2026-12-20T22:37:06.719Z"
+    }
+  ],
+  "approvals": {}
+}

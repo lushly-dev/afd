@@ -390,16 +390,11 @@ export const violetGanttStyles = css`
     font-weight: 700;
   }
 
-  .item[data-provenance="advisory"]:not(.milestone):not(.narrow-interval) {
-    border-inline-start: 3px solid var(--_gantt-advisory);
-  }
-
-  .narrow-interval[data-provenance="advisory"] {
-    border-inline-start: 0;
-  }
-
+  .item[data-provenance="advisory"]:not(.milestone):not(.narrow-interval),
   .narrow-interval[data-provenance="advisory"] .item-geometry {
     border-inline-start: 3px solid var(--_gantt-advisory);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
   }
 
   .item[aria-pressed="true"] {

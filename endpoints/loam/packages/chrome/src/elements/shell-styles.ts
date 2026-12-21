@@ -6,12 +6,6 @@
 
 import { css } from '@lushly-dev/fast-element';
 
-/*
- * From phase 2's step 6 (written here, not in the stylesheet, which ships what it holds): `.announce` is the
- * live region of a change of scope, heard and not seen (7.8); `.project-home` is the status bar's project
- * item, a button to the project's home inside `loam-status-item`, whose muted label stays off the button's
- * hover and press so its contrast holds, a 24-pixel target in `loam-status-action`'s states (7.4).
- */
 export const styles = css`
 	:host {
 		display: grid;
@@ -19,7 +13,7 @@ export const styles = css`
 		inline-size: 100%;
 		block-size: 100dvh;
 		overflow: hidden;
-		background: var(--violet-color-surface-page);
+		background: var(--violet-color-surface-subtle);
 		color: var(--violet-color-text-primary);
 		font-family: var(--violet-font-family-body);
 		font-size: var(--violet-type-body-size);
@@ -39,6 +33,10 @@ export const styles = css`
 	loam-titlebar {
 		grid-column: 1 / -1;
 		grid-row: 1;
+		z-index: var(--violet-z-index-popover);
+	}
+	:host([data-sidebar='inline']) loam-sidebar:has(> loam-documents-sidebar, > loam-empty-state:not([hidden]))::part(header) {
+		display: none;
 	}
 	loam-rail {
 		grid-column: 1;
@@ -98,57 +96,10 @@ export const styles = css`
 		clip-path: inset(50%);
 		white-space: nowrap;
 	}
-	.workspace-status,
-	.project-status,
-	.actor-status {
-		min-inline-size: 0;
-	}
-	.project-home {
-		max-inline-size: 100%;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		min-inline-size: var(--violet-size-target-compact);
-		min-block-size: var(--violet-size-target-compact);
-		padding-inline: var(--violet-space-inline-hairline);
-		border: 1px solid transparent;
-		border-radius: var(--violet-radius-inset);
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-	}
-	.project-home:hover {
-		background: var(--violet-color-action-secondary-hover);
-		color: var(--violet-color-text-primary);
-	}
-	.project-home:active {
-		background: var(--violet-color-action-secondary-pressed);
-		color: var(--violet-color-text-primary);
-	}
-	.project-home:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: calc(-1 * var(--violet-shell-size-focus));
-	}
 	@media (forced-colors: active) {
 		:host {
 			background: Canvas;
 			color: CanvasText;
-		}
-		.project-home {
-			border-color: ButtonText;
-			background: ButtonFace;
-			color: ButtonText;
-		}
-		.project-home:is(:hover, :active) {
-			background: Highlight;
-			color: HighlightText;
-		}
-		.project-home:focus-visible {
-			outline-color: Highlight;
-		}
-		.project-home:is(:hover, :active):focus-visible {
-			outline-color: HighlightText;
 		}
 	}
 `;

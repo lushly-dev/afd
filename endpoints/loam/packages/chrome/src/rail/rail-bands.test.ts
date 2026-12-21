@@ -54,6 +54,26 @@ const change = (extra: Partial<ScopeChangeV2>): ScopeChangeV2 => ({
 	...extra,
 });
 
+it('discards a late app list across disconnect and reconnect', async () => {
+	const shell = shellAt(null);
+	const rail = new RailBands(shell as unknown as LoamShell);
+	const original = await shell.kernel.call();
+	const pending = Promise.withResolvers<typeof original>();
+	await rail.refresh();
+	expect(shell.appList).toEqual(original.data.apps);
+	shell.kernel.call = () => pending.promise;
+	const stale = rail.refresh();
+	rail.disconnect();
+	const atDisconnect = { count: shell.appCount, apps: shell.appList };
+	shell.kernel.call = async () => ({ success: true, data: { apps: [], active: null } });
+	await rail.refresh();
+	pending.resolve(original);
+	await stale;
+	expect(shell.appList).toEqual([]);
+	expect(shell.appCount).toBe(0);
+	expect(atDisconnect).toEqual({ count: 0, apps: [] });
+});
+
 describe('RailBands: the live region (7.8)', () => {
 	it('announces the place a change lands in, and the app it left', async () => {
 		const shell = shellAt(null);

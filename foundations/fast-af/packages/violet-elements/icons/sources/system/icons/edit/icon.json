@@ -1,0 +1,20 @@
+{
+  "meaning": "Rename or edit",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "038683cf2418",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The diagonal and inset cap read as a pencil on both swatches. The tip stays clear of the live edge.",
+      "at": "2026-12-20T23:02:44.523Z"
+    }
+  ],
+  "approvals": {}
+}

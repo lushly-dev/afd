@@ -22,11 +22,12 @@ export interface Parked {
 /** Take a part's app elements out, keeping where they were scrolled to; `parked` stays when it has none. */
 export function park(part: HTMLElement, parked: Parked | undefined): Parked | undefined {
 	const body = part.shadowRoot?.querySelector('.body');
-	// The copilot's panel is the shell's, not the app's: it stays in the part when apps switch (phase 5's 3.2).
+	// Shell content can already be in place when a departing app finishes. Never park it with the app.
 	const elements = [...part.children].filter(
 		(child) =>
 			child.getAttribute('slot') !== 'handle' &&
 			child.localName !== 'loam-empty-state' &&
+			child.localName !== 'loam-documents-sidebar' &&
 			child.localName !== 'loam-copilot-panel'
 	) as HTMLElement[];
 	if (elements.length === 0) return parked;

@@ -1,13 +1,17 @@
 /**
  * @fileoverview `loam-empty-state`: `violet-empty-state` as parts use it, one sentence saying
- * what will appear there, with no heading of its own (design.md, component list).
+ * what will appear there, or a part's actions when there is no message (design.md, component list).
  */
 
-import { attr, css, FASTElement, html } from '@lushly-dev/fast-element';
+import { attr, css, FASTElement, html, when } from '@lushly-dev/fast-element';
 import '@lushly-dev/violet-elements/empty-state/define';
 
 const template = html<LoamEmptyState>`
-	<violet-empty-state message="${(x) => x.message}"></violet-empty-state>
+	${when(
+		(x) => Boolean(x.message),
+		html<LoamEmptyState>`<violet-empty-state message="${(x) => x.message}"></violet-empty-state>`,
+		html`<slot></slot>`
+	)}
 `;
 
 const styles = css`
@@ -18,6 +22,7 @@ const styles = css`
 		font-size: var(--violet-type-body-size);
 		line-height: var(--violet-type-body-line);
 	}
+	:host(:not([message])), :host([message='']) { padding: 0; }
 	:host([hidden]) {
 		display: none;
 	}

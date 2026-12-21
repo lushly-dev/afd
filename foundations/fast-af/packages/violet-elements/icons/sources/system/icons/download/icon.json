@@ -1,0 +1,22 @@
+{
+  "meaning": "Download or export a file",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [
+    "upload"
+  ],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "543e64657bf2",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The down point stays separate from the base of the tray, and the matched upload remains distinguishable.",
+      "at": "2026-12-20T23:02:48.101Z"
+    }
+  ],
+  "approvals": {}
+}

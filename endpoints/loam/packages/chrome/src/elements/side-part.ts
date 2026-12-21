@@ -14,15 +14,19 @@ import { partHeader, partHost, quietButton } from './styles.js';
 
 type SidePart = 'sidebar' | 'inspector';
 
+// The shell names the part here. Its visible heading can instead be the active project's name.
+const closeLabel = (part: LoamSidePart) =>
+	`Close ${part.dataset.part ?? part.heading.toLowerCase()}`;
+
 const template = html<LoamSidePart>`
 	<div class="frame" ${ref('frame')}>
-		<div class="header">
+		<div class="header" part="header">
 			<h2 class="title">${(x) => x.heading}</h2>
 			<button
 				class="quiet close"
 				type="button"
-				aria-label="${(x) => `Close ${x.heading.toLowerCase()}`}"
-				title="${(x) => `Close ${x.heading.toLowerCase()}`}"
+				aria-label="${closeLabel}"
+				title="${closeLabel}"
 				@click="${(x) => x.requestClose()}"
 			>
 				<violet-icon icon="system/close" decorative></violet-icon>
@@ -132,9 +136,6 @@ const styles = (side: SidePart) => [
 	`,
 	side === 'sidebar'
 		? css`
-				:host([mode='inline']) {
-					border-inline-end: 1px solid var(--violet-color-border-subtle);
-				}
 				::slotted([slot='handle']) {
 					inset-inline-end: 0;
 				}
@@ -142,27 +143,14 @@ const styles = (side: SidePart) => [
 					inset-inline-start: 0;
 					inset-inline-end: auto;
 				}
-				@media (forced-colors: active) {
-					:host([mode='inline']) {
-						border-inline-end-color: CanvasText;
-					}
-				}
 			`
 		: css`
-				:host([mode='inline']) {
-					border-inline-start: 1px solid var(--violet-color-border-subtle);
-				}
 				::slotted([slot='handle']) {
 					inset-inline-start: 0;
 				}
 				.drawer {
 					inset-inline-start: auto;
 					inset-inline-end: 0;
-				}
-				@media (forced-colors: active) {
-					:host([mode='inline']) {
-						border-inline-start-color: CanvasText;
-					}
 				}
 			`,
 ];

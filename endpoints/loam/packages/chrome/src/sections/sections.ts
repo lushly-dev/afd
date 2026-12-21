@@ -3,7 +3,7 @@
  * when `section-get` says `projects` and no app is active. `syncSection` follows the state, once per change
  * of scope or of main, and is loaded by the URL's chunk, which hears those, so first paint holds none of it
  * (2.4). It owns what the section changes outside itself: main's landing hidden, and the title bar's toggles
- * disabled, since the section declares main alone (`loam.layout.~projects`).
+ * disabled on the list. A project's home shares the documents sidebar.
  */
 
 import { css, type FASTElement, Updates } from '@lushly-dev/fast-element';
@@ -60,10 +60,10 @@ function focusMain(shell: LoamShell, main: HTMLElement): void {
 }
 
 /** The title bar's toggles, `aria-disabled` while the section shows; a mark another left stays. */
-function markToggles(shell: LoamShell, on: boolean): void {
+function markToggles(shell: LoamShell, on: boolean, home = false): void {
 	const titlebar = shell.shadowRoot?.querySelector<LoamTitlebar>('loam-titlebar');
 	for (const part of PARTS) {
-		if (on) titlebar?.setToggleReason(part, toggleTitle(part));
+		if (on && !(home && part === 'sidebar')) titlebar?.setToggleReason(part, toggleTitle(part));
 		else titlebar?.setToggleReason(part, '', toggleTitle(part));
 	}
 }
@@ -81,8 +81,6 @@ function focusLost(shell: LoamShell, main: HTMLElement, section: Element): boole
 	return (
 		active === null ||
 		active === shell.ownerDocument.body ||
-		// The status bar's project item asks for the project's home, which takes focus, as leaving an app (7.8).
-		active.classList.contains('project-home') ||
 		active === main ||
 		active.getRootNode() === main.shadowRoot ||
 		section.contains(active) ||
@@ -196,8 +194,8 @@ async function sync(shell: LoamShell): Promise<void> {
 		state.workspace.id,
 		moved && lost
 	);
-	markToggles(shell, true);
-	// The section declares main alone: its layout, `loam.layout.~projects`, has every other part closed.
+	markToggles(shell, true, inProject);
+	// The list declares main alone. Project home uses the document tree's layout.
 	await shell.readLayout();
 	// Leaving an app, or a home that archiving left, puts focus on the section's heading (7.8); a person's
 	// press in the rail keeps it where it is.

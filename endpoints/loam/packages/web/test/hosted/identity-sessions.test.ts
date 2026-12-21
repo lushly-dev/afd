@@ -148,7 +148,8 @@ const entriesOf = (page: Page) =>
 	>;
 
 async function signInWithPassword(page: Page, email: string): Promise<void> {
-	await shadow(page, 'loam-titlebar .account').click();
+	await shadow(page, '[role="navigation"]:not([hidden]) .account').click();
+	await shadow(page, 'loam-account-menu').getByRole('menuitem', { name: 'Sign in' }).click();
 	const dialog = shadow(page, 'loam-sign-in-dialog');
 	await dialog.locator('#email').fill(email);
 	await dialog.locator('#password').fill(PASSWORD);

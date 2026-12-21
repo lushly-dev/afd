@@ -1,0 +1,20 @@
+{
+  "meaning": "A person, profile or account",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "8547e8cf7003",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The head stays separate from the open shoulders at 16 px on both surfaces. The outline leaves room for a circular account control.",
+      "at": "2026-12-21T02:12:17.819Z"
+    }
+  ],
+  "approvals": {}
+}

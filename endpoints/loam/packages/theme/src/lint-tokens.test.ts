@@ -17,7 +17,12 @@ const contract = JSON.parse(
 	readFileSync(new URL('../contract/tokens.json', import.meta.url), 'utf8')
 );
 const properties = contractProperties(contract);
-const STATE_PROPERTIES = ['--_sidebar-width', '--_inspector-width', '--_panel-height'];
+const STATE_PROPERTIES = [
+	'--_sidebar-width',
+	'--_inspector-width',
+	'--_panel-height',
+	'--_actions-width',
+];
 const shared: LintOptions = { properties, allowShell: false };
 const chrome: LintOptions = { properties, allowShell: true, stateProperties: STATE_PROPERTIES };
 
@@ -159,7 +164,10 @@ describe('loam-lint-tokens', () => {
 	});
 
 	it("reads the state properties from the package's manifest", () => {
-		writeFileSync(join(directory, 'a.css'), ':host { inline-size: var(--_sidebar-width); }');
+		writeFileSync(
+			join(directory, 'a.css'),
+			':host { inline-size: var(--_sidebar-width); margin-inline-end: var(--_actions-width); }'
+		);
 		expect(run({ name: CHROME_PACKAGE }).code).toBe(1);
 		const chromeManifest = JSON.parse(
 			readFileSync(new URL('../../chrome/package.json', import.meta.url), 'utf8')

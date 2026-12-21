@@ -1,0 +1,20 @@
+{
+  "meaning": "Focus or set a goal",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "0a67fb2a71a7",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The short ticks distinguish the reticle from the clock and information circle in the small row.",
+      "at": "2026-12-20T22:37:17.184Z"
+    }
+  ],
+  "approvals": {}
+}

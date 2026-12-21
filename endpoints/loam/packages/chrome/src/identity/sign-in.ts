@@ -395,11 +395,11 @@ export async function openSignIn(shell: LoamShell): Promise<LoamSignInDialog> {
 	dialog.methods = shell.identity?.methods ?? ['passkey'];
 	dialog.recover = shell.identity?.recover;
 	dialog.recoverWith = shell.identity?.recoverWith;
-	// The title bar's account button, which Escape returns focus to (14); main's "Sign in" too.
+	// The rail or tab bar's account button, which Escape returns focus to (14); main's "Sign in" too.
 	dialog.opener =
 		(deepActiveElement(shell.ownerDocument) as HTMLElement | null) ??
 		(root
-			.querySelector('loam-titlebar')
+			.querySelector('loam-rail:not([hidden]),loam-tabbar:not([hidden])')
 			?.shadowRoot?.querySelector('.account') as HTMLElement | null);
 	root.append(dialog);
 	dialog.open();

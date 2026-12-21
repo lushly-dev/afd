@@ -39,14 +39,14 @@ export const APPS_VIEW_STATE_ID = 'loam.apps';
 export const SCOPE_VIEW_STATE_ID = 'loam.scope';
 
 /**
- * The projects section's layout record, registered in stage A, declaring main alone (phase 2 specification,
+ * The projects list's layout record, registered in stage A, declaring main alone (phase 2 specification,
  * 7.6 and 7.7). One loop over both sections, with a lookup by section, was measured at 30 to 50 bytes more
  * of first paint than step 7's allowance held (2.4).
  */
 export const PROJECTS_LAYOUT_ID = 'loam.layout.~projects';
 
 /**
- * The documents section's, registered beside it in stage A, declaring the sidebar, which holds its tree
+ * Project home and its document editors share this record and the sidebar that holds the project tree
  * (documents specification, 5.1 and 8.1). The inspector joins its declared parts with the first type that
  * has one, step 12's.
  */
@@ -176,7 +176,7 @@ export function registerShellState(
 		initial: createDefaultLayout(),
 		declared: ALL_PARTS,
 	});
-	// The projects section declares main alone, so its record has every other part closed (7.7). One object
+	// The projects list declares main alone, so its record has every other part closed (7.7). One object
 	// for both: a write replaces `state`, and `initial` is read as a copy.
 	const closed = createDefaultLayout();
 	closed.sidebar.open = false;
@@ -244,11 +244,11 @@ export function registerShellState(
 	const activeId = (): string =>
 		active !== null && layouts.has(appLayoutId(active))
 			? appLayoutId(active)
-			: // The account section declares main alone, as the projects section does (phase 3 specification, 5.1).
-				section === 'projects' || section === 'account'
-				? PROJECTS_LAYOUT_ID
-				: section === 'documents'
-					? DOCUMENTS_LAYOUT_ID
+			: // Keep the project's navigation in place when opening a document and returning home.
+				section === 'documents' || (section === 'projects' && scopeProject && !path)
+				? DOCUMENTS_LAYOUT_ID
+				: section === 'projects' || section === 'account'
+					? PROJECTS_LAYOUT_ID
 					: LAYOUT_VIEW_STATE_ID;
 	const record = (id: string): LayoutRecord => layouts.get(id) as LayoutRecord;
 

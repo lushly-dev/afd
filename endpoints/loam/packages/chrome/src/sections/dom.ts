@@ -44,6 +44,13 @@ export function el(
 	return element;
 }
 
+/** A local sign-in or sign-out can change project access without setting actorChanged. */
+export const resetsProjectAccess = (event: KernelEvent): boolean =>
+	event.actorChanged === true ||
+	event.personChanged === true ||
+	event.personaChanged === true ||
+	(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'));
+
 /**
  * Whether `event` changes what the documents section shows (documents specification, 8): a document's
  * record, an instance command's save, which stamps `updatedAt`, a project's name, an app enabled or

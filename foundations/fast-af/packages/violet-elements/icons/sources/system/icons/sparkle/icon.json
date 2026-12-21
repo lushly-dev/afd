@@ -1,0 +1,20 @@
+{
+  "meaning": "Suggestions or assisted editing",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "2c9a8d36451a",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The companion glint stays separate from the curved main shape at 16 pixels, even on the dark strip.",
+      "at": "2026-12-20T22:37:18.948Z"
+    }
+  ],
+  "approvals": {}
+}

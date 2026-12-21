@@ -42,7 +42,8 @@
 		"stateProperties": [
 			"--_sidebar-width",
 			"--_inspector-width",
-			"--_panel-height"
+			"--_panel-height",
+			"--_actions-width"
 		]
 	},
 	"dependencies": {

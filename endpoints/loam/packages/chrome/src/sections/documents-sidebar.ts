@@ -1,6 +1,6 @@
 /**
  * @fileoverview `loam-documents-sidebar` (documents specification, 8.1), in the `documents` chunk: the
- * documents section's sidebar, a `loam-tree` in the shell's sidebar part while the section is open, with
+ * project tree shared by a project's home and its documents. A `loam-tree` in the shell's sidebar, with
  * tabs or without. `Recent`, the last ten by `document-list`; a branch per type the scope allows, whose
  * documents load when it opens, 200 at a time with `Show more`; and `Trash`. It re-reads on every
  * `document-*` event. A press opens a document as a preview, and a second press or Enter keeps it (5.3).
@@ -13,8 +13,9 @@ import { css, FASTElement, html, observable, Updates } from '@lushly-dev/fast-el
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import { trapTab } from '../elements/focus.js';
+import type { LoamShell } from '../elements/shell.js';
 import { documentsStyles } from './documents-styles.js';
-import { changesDocuments, dateOf, el } from './dom.js';
+import { changesDocuments, dateOf, el, resetsProjectAccess } from './dom.js';
 import {
 	type LoamTree,
 	type LoamTreeNode,
@@ -42,6 +43,16 @@ interface LinkRow {
 }
 
 const template = html<LoamDocumentsSidebar>`
+	<div class="new">
+		<button type="button" class="button" aria-haspopup="menu" aria-expanded="false"
+			@click="${(x) => x.openNew()}"
+			@keydown="${(x, c) => {
+				const { key } = c.event as KeyboardEvent;
+				return !/^Arrow(Down|Up)$/.test(key) || x.openNew(key);
+			}}">
+			<violet-icon icon="system/plus" decorative></violet-icon>New document
+		</button>
+	</div>
 	<loam-tree label="Documents" empty-message="No documents yet"></loam-tree>
 	<p class="said" role="status">${(x) => x.said}</p>
 	<dialog
@@ -94,6 +105,21 @@ const styles = css`
 		display: block;
 		padding-inline: var(--violet-space-layout-panel);
 	}
+	.new {
+		display: flex;
+		position: relative;
+		margin-block-end: var(--violet-space-stack-group);
+	}
+	.new button {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		gap: var(--violet-space-inline-tight);
+	}
+	.new violet-icon {
+		--violet-icon-size: var(--violet-type-caption-line);
+	}
 	dialog {
 		box-sizing: border-box;
 		inline-size: min(92vw, calc(var(--violet-shell-size-main-min) * 1.4));
@@ -132,6 +158,7 @@ type Shown = { kind: 'doc'; record: DocumentRecordV1 } | { kind: 'more'; type: s
 
 export class LoamDocumentsSidebar extends FASTElement {
 	kernel: LoamKernel | null = null;
+	host: LoamShell | null = null;
 	/** The compact class: no `Open beside` (5.2). */
 	compact = false;
 	declare dialogKind: 'rename' | 'links' | null;
@@ -139,7 +166,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 	declare error: string;
 	/** What a row's action did, said politely, since its row may leave the tree (A-B2). */
 	declare said: string;
-	#scopeKey: string | null = null;
+	#scope: { key: string } | null = null;
 	#types: DocumentTypeV1[] = [];
 	/** By type, how many of its documents its branch shows. */
 	readonly #pages = new Map<string, number>();
@@ -158,6 +185,16 @@ export class LoamDocumentsSidebar extends FASTElement {
 		this.dialogTitle = '';
 		this.error = '';
 		this.said = '';
+	}
+
+	openNew(key?: string): void {
+		const holder = this.shadowRoot?.querySelector<HTMLElement>('.new');
+		const { host } = this;
+		if (holder && host) {
+			void import('../new/new-menu.js')
+				.then(({ openNew }) => openNew(host, holder, key))
+				.catch(reportError);
+		}
 	}
 
 	get tree(): LoamTree {
@@ -196,26 +233,59 @@ export class LoamDocumentsSidebar extends FASTElement {
 		}
 		this.#unsubscribe ??=
 			this.kernel?.subscribe((event) => {
-				if (changesDocuments(event)) this.read();
+				if (event.scopeChanged || resetsProjectAccess(event)) {
+					const previous = this.#scope;
+					this.#reset();
+					// The scope synchronizer supplies a new key. A different person in the same scope
+					// must also start with a clean tree, even if no navigation follows.
+					if (!event.scopeChanged && previous) void this.show(previous.key);
+				} else if (changesDocuments(event)) this.read();
+				if (
+					event.command === 'document-open' &&
+					event.success &&
+					this.host?.presentation.sidebar === 'drawer'
+				)
+					void this.kernel?.call('layout-set', { compact: { drawer: null } });
+				if (event.command === 'project-update' && event.success && this.host) {
+					const host = this.host;
+					void import('./documents.js').then((m) => m.syncDocuments(host));
+				}
 			}) ?? null;
 	}
 
 	override disconnectedCallback(): void {
 		this.#unsubscribe?.();
 		this.#unsubscribe = null;
+		this.#reset();
 		super.disconnectedCallback();
 	}
 
-	/** Show the scope `key` names: a new scope starts again, with `Recent` open. */
+	#reset(): void {
+		this.#scope = null;
+		this.#types = [];
+		this.said = '';
+		this.dialogKind = null;
+		this.dialogTitle = '';
+		this.error = '';
+		this.#ref('links')?.replaceChildren();
+		const input = this.#ref<HTMLInputElement>('title');
+		if (input) input.value = '';
+		this.#rows.clear();
+		this.#dialog.close();
+		this.#dialogFor = null;
+		this.#pages.clear();
+		this.#pressed = null;
+		this.tree.expanded.clear();
+		this.tree.expanded.add('recent');
+		this.tree.items = [];
+		this.tree.busy = true;
+		this.tree.failure = null;
+	}
+	/** A fresh identity guards late results, including switches back to the same project. */
 	show(key: string): Promise<void> {
-		if (key !== this.#scopeKey) {
-			this.#scopeKey = key;
-			this.#pages.clear();
-			this.#pressed = null;
-			this.tree.expanded.clear();
-			this.tree.expanded.add('recent');
-			this.tree.items = [];
-			this.tree.busy = true;
+		if (key !== this.#scope?.key) {
+			this.#reset();
+			this.#scope = { key };
 		}
 		return this.read();
 	}
@@ -230,9 +300,12 @@ export class LoamDocumentsSidebar extends FASTElement {
 		const kernel = this.kernel;
 		if (!kernel) return;
 		const tree = this.tree;
+		const scope = this.#scope;
+		if (!scope) return;
 		const list = (input: object) =>
 			kernel.call<{ documents: DocumentRecordV1[]; total: number }>('document-list', input);
 		const types = await kernel.call<{ types: DocumentTypeV1[] }>('document-type-list');
+		if (scope !== this.#scope) return;
 		if (!types.success) {
 			tree.busy = false;
 			tree.failure = {
@@ -254,15 +327,22 @@ export class LoamDocumentsSidebar extends FASTElement {
 					: undefined
 			),
 		]);
+		const trashDays = trash?.success
+			? ((await kernel.call<{ trashDays?: number }>('workspace-get')).data?.trashDays ?? 30)
+			: 30;
+		if (scope !== this.#scope) return;
 		this.#rows.clear();
 		const row = (prefix: string, record: DocumentRecordV1, description?: string): LoamTreeNode => {
 			const id = `${prefix}:${record.id}`;
 			this.#rows.set(id, { kind: 'doc', record });
-			return { id, title: record.title, ...(description ? { description } : {}) };
+			const icon = this.#types.find((type) => type.id === record.type)?.icon;
+			return {
+				id,
+				title: record.title,
+				...(icon ? { icon } : {}),
+				...(description ? { description } : {}),
+			};
 		};
-		const trashDays = trash?.success
-			? ((await kernel.call<{ trashDays?: number }>('workspace-get')).data?.trashDays ?? 30)
-			: 30;
 		const nodes: LoamTreeNode[] = [
 			{
 				id: 'recent',
@@ -344,6 +424,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 			await this.#openDialog(action, record, id);
 			return;
 		}
+		const scope = this.#scope;
 		const result =
 			action === 'beside'
 				? await kernel.call('document-open', {
@@ -354,6 +435,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 				: await kernel.call(action === 'trash' ? 'document-trash' : 'document-restore', {
 						document: record.id,
 					});
+		if (scope !== this.#scope) return;
 		if (result.success && action !== 'beside') {
 			this.said =
 				action === 'trash' ? `${record.title} moved to Trash` : `${record.title} restored`;
@@ -377,11 +459,13 @@ export class LoamDocumentsSidebar extends FASTElement {
 		record: DocumentRecordV1,
 		row: string
 	): Promise<void> {
-		this.#dialogFor = { record, row };
+		const target = { record, row };
+		this.#dialogFor = target;
 		this.dialogKind = kind;
 		this.error = '';
 		this.dialogTitle = kind === 'rename' ? `Rename ${record.title}` : `Links of ${record.title}`;
 		await Updates.next();
+		if (target !== this.#dialogFor) return;
 		if (kind === 'rename') {
 			const field = this.#ref<HTMLInputElement>('title');
 			if (field) field.value = record.title;
@@ -395,6 +479,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 
 	/** That document's links, out and in, by `document-link-list` with the person's client (8.1). */
 	async #readLinks(record: DocumentRecordV1): Promise<void> {
+		const target = this.#dialogFor;
 		const result = await this.kernel?.call<{ out: LinkRow[]; in: LinkRow[] }>(
 			'document-link-list',
 			{
@@ -402,7 +487,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 			}
 		);
 		const table = this.#ref('links');
-		if (!table) return;
+		if (!table || target !== this.#dialogFor || !this.#dialog.open) return;
 		if (!result?.success || !result.data) {
 			this.error = `Its links could not be read: ${result?.error?.message ?? 'the read failed'}`;
 			return;
@@ -450,6 +535,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 		const title = this.#ref<HTMLInputElement>('title')?.value ?? '';
 		if (!target || !kernel) return;
 		const result = await kernel.call('document-rename', { document: target.record.id, title });
+		if (target !== this.#dialogFor || !this.#dialog.open) return;
 		if (result.success) {
 			this.closeDialog();
 			return;
@@ -471,6 +557,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 
 	/** Escape, Close or a saved rename: focus goes back to the row. */
 	dialogClosed(): void {
+		if (this.#dialog.open) return;
 		const row = this.#dialogFor?.row;
 		this.#dialogFor = null;
 		this.dialogKind = null;

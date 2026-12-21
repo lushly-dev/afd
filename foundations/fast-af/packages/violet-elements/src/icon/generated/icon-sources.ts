@@ -7,6 +7,14 @@ import type { VioletIconSource } from "../icon-registry";
 
 export const violetIconSources = [
   {
+    "id": "brand",
+    "title": "Product marks",
+    "license": "MIT",
+    "attribution": "Lushly Dev",
+    "homepage": "",
+    "notes": "Original artwork for product identities. Loam’s mark is a container with three staggered rows of soil, tilted seven degrees."
+  },
+  {
     "id": "system",
     "title": "Violet System Icons",
     "license": "MIT",

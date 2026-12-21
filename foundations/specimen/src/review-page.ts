@@ -97,7 +97,7 @@ code { font: 0.85em var(--specimen-mono); }
 .review-alert {
 	margin: 1rem 0;
 	padding: 0.75rem 1rem;
-	border-left: 4px solid var(--specimen-error);
+	border: 1px solid var(--specimen-error);
 	border-radius: var(--specimen-radius);
 	background: var(--specimen-error-soft);
 	color: var(--specimen-error);
@@ -105,7 +105,7 @@ code { font: 0.85em var(--specimen-mono); }
 .review-quiet {
 	margin: 1rem 0;
 	padding: 0.875rem 1rem;
-	border-left: 4px solid var(--specimen-pass);
+	border: 1px solid var(--specimen-pass);
 	border-radius: var(--specimen-radius);
 	background: var(--specimen-pass-soft);
 	color: var(--specimen-pass);
@@ -126,7 +126,7 @@ code { font: 0.85em var(--specimen-mono); }
 .review-card[data-kind="rejected"],
 .review-card[data-kind="axe-failed"],
 .review-card[data-kind="unavailable"] {
-	border-left: 4px solid var(--specimen-error);
+	border-color: var(--specimen-error);
 }
 .review-card-head {
 	display: flex;

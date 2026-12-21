@@ -25,6 +25,7 @@ import {
 	settle,
 	surfacesIdle,
 } from '../harness';
+import { expectSelectionMark } from '../selection-mark';
 import { createNote, editorIdle, editorView } from './support';
 
 const HOSTILE = '<img src=x onerror="document.title=1">';
@@ -224,10 +225,8 @@ const focusedOn = (page: Page) =>
 		};
 	});
 
-const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
-/** The document types' items: the shell's own App, which opens the builder (phase 7's 7.1), is `builder.test.ts`'s. */
-const menuItems = (page: Page) =>
-	page.locator('loam-new-menu violet-menu-item:not([data-new="app"])');
+const newButton = (page: Page) => page.locator('loam-documents-sidebar .new > button');
+const menuItems = (page: Page) => page.locator('loam-new-menu violet-menu-item');
 const tree = (page: Page) => page.locator('loam-sidebar loam-documents-sidebar loam-tree');
 const row = (page: Page, id: string) => tree(page).locator(`violet-tree-item[data-id="${id}"]`);
 
@@ -258,6 +257,7 @@ describe('P2-D8: New', () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
+		await documentsSection(page);
 		const button = newButton(page);
 		expect(await button.getAttribute('aria-haspopup')).toBe('menu');
 		expect(await button.getAttribute('aria-expanded')).toBe('false');
@@ -279,23 +279,21 @@ describe('P2-D8: New', () => {
 		await page.keyboard.press('Home');
 		expect((await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('End');
-		// The last item is the shell's own App (phase 7 specification, 7.1); the last template is above it.
-		expect((await focusedOn(page)).text).toBe('App');
-		await page.keyboard.press('ArrowUp');
 		expect((await focusedOn(page)).text).toBe('Blank note');
+		await page.keyboard.press('ArrowUp');
+		expect((await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('New');
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('New document');
 		// ArrowDown on the button opens the menu on its first item, ArrowUp on its last (APG's menu button).
 		await page.keyboard.press('ArrowDown');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('Escape');
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('New');
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('New document');
 		await page.keyboard.press('ArrowUp');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
-		// The last item is the shell's own App, which opens the builder (phase 7 specification, 7.1).
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('App');
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('Blank note');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
 		// A second press of the button while it is open closes it.
@@ -311,11 +309,11 @@ describe('P2-D8: New', () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
+		await documentsSection(page);
 		await newButton(page).click();
 		await menuItems(page).first().waitFor();
-		// The last template, above the shell's own App.
+		// Only templates and creators belong here.
 		await page.keyboard.press('End');
-		await page.keyboard.press('ArrowUp');
 		await page.keyboard.press('Enter');
 		await editorIdle(page);
 		await expect
@@ -359,6 +357,7 @@ describe('P2-D8: New', () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
+		await documentsSection(page);
 		await newButton(page).click();
 		await menuItems(page).filter({ hasText: 'Broken memo' }).click();
 		const toast = page.locator('loam-toast[tone="danger"]');
@@ -403,13 +402,14 @@ describe('P2-D8: New', () => {
 });
 
 describe('P2-D8: New with only a project-only type', () => {
-	it('P2-D8: names the project-only type at workspace level, beside App, and offers it in a project', async () => {
+	it('P2-D8: names the project-only type at workspace level and offers it in a project', async () => {
 		const site = await serveDeployment({
 			config: deploymentFile(deploymentEntry('memos', memosAlone)),
 		});
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
+		await documentsSection(page);
 		await newButton(page).click();
 		await expect
 			.poll(() => menuItems(page).allTextContents())
@@ -419,12 +419,13 @@ describe('P2-D8: New with only a project-only type', () => {
 				items.map((item) => item.hasAttribute('disabled'))
 			)
 		).toEqual([true]);
-		// App always follows, so the menu never says there is nothing to create (phase 8's Trial B).
-		expect(await page.locator('loam-new-menu violet-menu-item[data-new="app"]').count()).toBe(1);
-		await page.keyboard.press('Escape');
+		// A menu from the workspace must close on a project change. App creation is on the rail.
+		expect(await page.locator('loam-new-menu violet-menu-item[data-new="app"]').count()).toBe(0);
+		expect(await page.getByRole('button', { name: 'New app', exact: true }).isVisible()).toBe(true);
 		await kernelCall(page, 'project-create', { name: 'Atlas' });
 		await kernelCall(page, 'scope-set', { project: 'atlas' });
 		await settle(page);
+		await expect.poll(() => newButton(page).getAttribute('aria-expanded')).toBe('false');
 		await newButton(page).click();
 		await expect.poll(() => menuItems(page).allTextContents()).toEqual(['Blank memo']);
 		expect(opened.errors).toEqual([]);
@@ -441,6 +442,143 @@ describe('P2-D8: the documents section', () => {
 	afterAll(async () => {
 		await site?.close();
 	});
+
+	it('P2-D8: a project refresh keeps focus on the same project', async () => {
+		const { page, context } = await openShell(browser, site.root);
+		try {
+			await surfacesIdle(page);
+			for (const name of ['Atlas', 'Beacon']) await kernelCall(page, 'project-create', { name });
+			const picker = page.locator('loam-project-links');
+			const atlas = picker.getByRole('button', { name: 'Atlas' });
+			await atlas.focus();
+			await kernelCall(page, 'project-update', { project: 'beacon', name: 'North' });
+			await picker.getByRole('button', { name: 'North' }).waitFor();
+			expect(await atlas.evaluate((button) => button.matches(':focus'))).toBe(true);
+		} finally {
+			await context.close();
+		}
+	});
+
+	it('P2-D8: a previous project cannot announce a document in the new project', async () => {
+		const { page, context } = await openShell(browser, site.root);
+		try {
+			await surfacesIdle(page);
+			for (const name of ['Atlas', 'Beacon']) await kernelCall(page, 'project-create', { name });
+			await documentsSection(page, 'atlas');
+			const id = await createNote(page, 'Atlas brief');
+			await row(page, `recent:${id}`).focus();
+			await page.keyboard.press('Shift+F10');
+			await tree(page).locator('.menu [data-action="trash"]').click();
+			const status = page.locator('loam-documents-sidebar .said');
+			await expect.poll(() => status.textContent()).toContain('Atlas brief');
+			await documentsSection(page, 'beacon');
+			await expect.poll(() => page.locator('loam-sidebar').getAttribute('heading')).toBe('Beacon');
+			expect(await status.textContent()).toBe('');
+		} finally {
+			await context.close();
+		}
+	});
+
+	it('P2-D8: a delayed Links response cannot replace another project’s dialog', async () => {
+		const { page, context } = await openShell(browser, site.root);
+		try {
+			await surfacesIdle(page);
+			for (const name of ['Atlas', 'Beacon']) await kernelCall(page, 'project-create', { name });
+			const links = async (project: string) => {
+				await documentsSection(page, project);
+				const id = await createNote(page, project);
+				await row(page, `recent:${id}`).focus();
+				await page.keyboard.press('Shift+F10');
+				await tree(page).locator('.menu [data-action="links"]').click();
+			};
+			const dialog = page.locator('loam-documents-sidebar dialog');
+			await page.evaluate(() => {
+				const { kernel } = document.querySelector('loam-shell') as unknown as {
+					kernel: { call(name: string, ...args: unknown[]): Promise<unknown> };
+				};
+				const call = kernel.call.bind(kernel);
+				kernel.call = async (name, ...args) => {
+					if (name !== 'document-link-list') return call(name, ...args);
+					kernel.call = call;
+					await new Promise<void>((resolve) =>
+						document.addEventListener('finish-links', () => resolve(), { once: true })
+					);
+					return {
+						success: true,
+						data: { in: [], out: [{ document: { title: 'Atlas private', status: 'active' } }] },
+					};
+				};
+			});
+			await links('atlas');
+			await dialog.waitFor();
+			await links('beacon');
+			await dialog.getByText('No links yet').waitFor();
+			await page.evaluate(() => document.dispatchEvent(new Event('finish-links')));
+			await settle(page);
+			expect(await dialog.locator('h2').textContent()).toBe('Links of beacon');
+			expect(await dialog.locator('table').textContent()).not.toContain('Atlas private');
+		} finally {
+			await context.close();
+		}
+	});
+
+	it.each([390, 1280])(
+		'P2-D8: project home and the editor keep one scoped document tree at %ipx',
+		async (width) => {
+			const opened = await openShell(browser, site.root, { viewport: { width, height: 844 } });
+			const { page } = opened;
+			try {
+				await surfacesIdle(page);
+				for (const name of ['Atlas', 'Beacon']) await kernelCall(page, 'project-create', { name });
+				const sidebar = page.locator('loam-sidebar');
+				const toggle = page.locator('loam-titlebar [data-toggle="sidebar"]');
+				const show = async () => {
+					if (width === 390 && !(await sidebar.isVisible())) await toggle.click();
+				};
+				await show();
+				await sidebar.getByRole('button', { name: 'Atlas', exact: true }).click();
+				await page.locator('loam-projects-section h1').waitFor();
+				await expect.poll(() => sidebar.getAttribute('heading')).toBe('Atlas');
+				expect(await toggle.getAttribute('aria-disabled')).toBeNull();
+				await show();
+				await newButton(page).click();
+				await menuItems(page).filter({ hasText: 'Blank note' }).click();
+				await page.locator('notes-editor').first().waitFor();
+				await editorIdle(page);
+				if (width === 390) await expect.poll(() => sidebar.isVisible()).toBe(false);
+				await show();
+				const recent = tree(page).locator('violet-tree-item[data-id^="recent:"]');
+				await expect.poll(() => recent.count()).toBe(1);
+				expect(
+					await recent.first().locator('violet-icon[icon="system/document"]').count()
+				).toBeGreaterThan(0);
+				const id = (await recent.first().getAttribute('data-id'))?.slice('recent:'.length);
+				await kernelCall(page, 'document-rename', { document: id, title: 'Atlas brief' });
+				await expect
+					.poll(() => recent.first().getAttribute('aria-label'))
+					.toBe('Atlas brief, Note');
+				await kernelCall(page, 'project-update', { project: 'atlas', name: 'Atlas North' });
+				await expect.poll(() => sidebar.getAttribute('heading')).toBe('Atlas North');
+				await kernelCall(page, 'scope-set', { project: 'beacon', app: null });
+				await expect.poll(() => sidebar.getAttribute('heading')).toBe('Beacon');
+				await show();
+				await expect.poll(() => recent.count()).toBe(0);
+				expect(await sidebar.getByText('Atlas brief').count()).toBe(0);
+				await kernelCall(page, 'scope-set', { project: 'atlas', app: null });
+				await expect.poll(() => sidebar.getAttribute('heading')).toBe('Atlas North');
+				await show();
+				await row(page, `recent:${id}`).locator(':scope > .label').click();
+				await page.locator('notes-editor').first().waitFor();
+				await editorIdle(page);
+				await expect
+					.poll(async () => (await editorView(page))?.[0]?.tabs[0]?.name)
+					.toContain('Atlas brief');
+				expect(opened.errors).toEqual([]);
+			} finally {
+				await opened.context.close();
+			}
+		}
+	);
 
 	it('P2-D8: the tree shows Recent, each type, and Trash; a press opens a preview, a second press keeps it, Enter keeps it', async () => {
 		const opened = await openShell(browser, site.root);
@@ -1074,6 +1212,7 @@ describe('P2-D8: the reviews of step 11', () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
+		await documentsSection(page);
 		const button = newButton(page);
 		await button.click();
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
@@ -1196,6 +1335,12 @@ describe("an app's tree sidebar", () => {
 			data: { id: string | null };
 		};
 		expect(selected.data.id).toBe('install');
+		// A shadow part needs its own check. A rule that matches a native button can miss a tree row.
+		const row = install.locator('[part="row"]');
+		await expectSelectionMark(row);
+		await page.emulateMedia({ forcedColors: 'active' });
+		await settle(page);
+		await expectSelectionMark(row);
 		// A hostile title is text.
 		expect(await deepText(page, 'violet-tree-item > .label')).toContain(HOSTILE);
 		expect(await deepText(page, 'img')).toEqual([]);

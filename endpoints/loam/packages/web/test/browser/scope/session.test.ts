@@ -282,11 +282,9 @@ describe('P2-E4: scope in the context, the journal and replay, in Chromium', () 
 		await surfacesIdle(page);
 		await expect.poll(() => deepText(page)).toContain('Secret plan');
 		await expect.poll(() => new URL(page.url()).pathname).toBe('/personal/p/vault/tasks');
-		// Through the title bar, as a person signs out.
-		await page
-			.locator('loam-titlebar violet-button, loam-titlebar button', { hasText: 'Sign out' })
-			.first()
-			.click();
+		// Through the persona menu, as a person signs out.
+		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
+		await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
 		await surfacesIdle(page);
 		// `scope-get`, `layout-get` and `auth-sign-in` work throughout, at the workspace.
 		const scope = (await kernelCall(page, 'scope-get')) as {
@@ -346,10 +344,8 @@ describe('P2-E4: the reviews of step 7 (T3)', () => {
 			.fill('Vault Keys');
 		await page.keyboard.press('Enter');
 		await expect.poll(() => section.locator('.said').textContent()).toBe('Renamed Vault Keys');
-		await page
-			.locator('loam-titlebar violet-button, loam-titlebar button', { hasText: 'Sign out' })
-			.first()
-			.click();
+		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
+		await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
 		await expect.poll(() => section.locator('h1').textContent()).toBe('Projects');
 		await expect.poll(() => deepText(page)).not.toContain('Vault');
 		expect(await section.locator('.said').textContent()).toBe('');
@@ -397,10 +393,8 @@ describe('P2-E4: the trust re-check of step 7 (N3)', () => {
 		const scopeOf = async () =>
 			((await kernelCall(page, 'scope-get')) as { data: { scope: unknown } }).data.scope;
 		const before = await scopeOf();
-		await page
-			.locator('loam-titlebar violet-button, loam-titlebar button', { hasText: 'Sign out' })
-			.first()
-			.click();
+		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
+		await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
 		await settle(page);
 		// No change of scope, the workspace before and after: only the auth event reached the section.
 		expect(await scopeOf()).toEqual(before);

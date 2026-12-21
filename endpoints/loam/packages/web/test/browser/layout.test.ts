@@ -9,6 +9,7 @@ import {
 	type EntrySummary,
 	focused,
 	journal,
+	kernelCall,
 	type Layout,
 	layoutOf,
 	openShell,
@@ -18,6 +19,7 @@ import {
 	serveDist,
 	settle,
 } from './harness';
+import { expectPressedToggle } from './selection-mark';
 
 let browser: Browser;
 let site: Awaited<ReturnType<typeof serveDist>>;
@@ -122,8 +124,12 @@ describe('P2-E13: E1: every layout change is a journaled command', () => {
 			true,
 		]);
 
+		for (const part of ['sidebar', 'panel', 'inspector']) {
+			await expectPressedToggle(page.locator(`loam-titlebar [data-toggle="${part}"]`));
+		}
 		await change(page, 'layout-set', () => page.locator('loam-panel button.maximize').click());
 		expect((await expectDomMatches(page)).panel.maximized).toBe(true);
+		await expectPressedToggle(page.locator('loam-panel button.maximize'));
 		await change(page, 'layout-set', () => page.locator('loam-panel button.maximize').click());
 		await change(page, 'layout-set', () =>
 			page.locator('loam-titlebar button[data-toggle="panel"]').click()
@@ -257,7 +263,8 @@ describe('P2-E13: E1: every layout change is a journaled command', () => {
 		await page.keyboard.press('Tab');
 		expect(await focused(page)).toMatchObject({
 			tag: 'button',
-			hosts: ['loam-shell', 'loam-sidebar'],
+			hosts: ['loam-shell', 'loam-project-links'],
+			label: 'All projects',
 		});
 
 		// A maximized panel makes main inert; F6 passes over it.
@@ -291,6 +298,245 @@ describe('P2-E13: E1: every layout change is a journaled command', () => {
 });
 
 describe('P2-E13: E5: the layout classes', () => {
+	it('explains an unavailable toggle on a standalone title bar', async () => {
+		const { page, context, errors } = await openShell(browser, site.origin);
+		try {
+			await page.evaluate(() => {
+				const bar = document.createElement('loam-titlebar');
+				document.body.append(bar);
+				(
+					bar as HTMLElement & { setToggleReason(part: string, reason: string): void }
+				).setToggleReason('panel', 'No panel in this view');
+			});
+			const bar = page.locator('body > loam-titlebar');
+			const panel = bar.getByRole('button', { name: 'Panel', exact: true });
+			const hint = bar.getByText('No panel in this view', { exact: true });
+			await panel.focus();
+			await expect.poll(() => hint.isVisible()).toBe(true);
+			expect(await panel.getAttribute('aria-describedby')).toBe(await hint.getAttribute('id'));
+			await page.keyboard.press('Escape');
+			expect(await hint.isVisible()).toBe(false);
+			await page.keyboard.press('Enter');
+			expect(await hint.isVisible()).toBe(true);
+			expect(errors).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+
+	it('updates disabled toggle hints between sections before any app loads', async () => {
+		const { page, context, errors } = await openShell(browser, site.origin);
+		try {
+			const bar = page.locator('loam-titlebar');
+			const panel = bar.getByRole('button', { name: 'Panel', exact: true });
+			const sidebar = bar.getByRole('button', { name: 'Sidebar', exact: true });
+			const rail = page.getByRole('navigation', { name: 'Apps' });
+			for (const section of ['Documents', 'Projects', 'Documents']) {
+				await rail.getByRole('button', { name: section, exact: true }).click();
+				const reason = `${section} has no panel`;
+				await expect.poll(() => panel.getAttribute('title')).toBe(reason);
+				expect(await sidebar.getAttribute('title')).toBe(
+					section === 'Projects' ? 'Projects has no sidebar' : 'Sidebar'
+				);
+				await panel.focus();
+				const hint = bar.getByText(reason, { exact: true });
+				await expect.poll(() => hint.isVisible()).toBe(true);
+				expect(await panel.getAttribute('aria-describedby')).toBe(await hint.getAttribute('id'));
+				await page.keyboard.press('Escape');
+				expect(await hint.isVisible()).toBe(false);
+				expect(await panel.evaluate((node) => node.matches(':focus'))).toBe(true);
+			}
+			expect(errors).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+
+	it.each([340, 1280])(
+		'keeps New app after the list and a pinned persona before Settings at %ipx',
+		async (width) => {
+			const opened = await openShell(browser, site.origin, { viewport: { width, height: 740 } });
+			const { page, context } = opened;
+			try {
+				const nav = page.getByRole('navigation', { name: 'Apps' });
+				const account = nav.getByRole('button', { name: 'Account, signed out' });
+				const add = nav.getByRole('button', { name: 'New app' });
+				const settings = nav.getByRole('button', { name: 'Settings' });
+				expect(
+					await (await account.locator('.persona').elementHandle())?.evaluate(
+						(el) => getComputedStyle(el).borderRadius
+					)
+				).not.toBe('0px');
+				expect(await account.locator('violet-icon[icon="system/person"] svg').count()).toBe(1);
+				const axis = width === 340 ? 'x' : 'y';
+				const start = await add.boundingBox();
+				const persona = await account.boundingBox();
+				const last = await settings.boundingBox();
+				expect(
+					start && persona && last && start[axis] < persona[axis] && persona[axis] < last[axis]
+				).toBe(true);
+				await account.press('ArrowUp');
+				const item = page.getByRole('menuitem', { name: 'Sign in', exact: true });
+				await item.waitFor();
+				await expect
+					.poll(() => focused(page))
+					.toMatchObject({ role: 'menuitem', label: 'Sign in' });
+				expect(await account.getAttribute('aria-expanded')).toBe('true');
+				const box = await item.boundingBox();
+				expect(
+					box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= 740
+				).toBe(true);
+				await page.keyboard.press('Escape');
+				await expect.poll(() => focused(page)).toMatchObject({ label: 'Account, signed out' });
+				await account.click();
+				await item.waitFor();
+				await page.locator('loam-titlebar .mark').click();
+				await expect.poll(() => item.count()).toBe(0);
+				await account.click();
+				await item.waitFor();
+				await page.setViewportSize({ width: width === 340 ? 1280 : 340, height: 740 });
+				await expect.poll(() => page.locator('loam-account-menu').count()).toBe(0);
+				expect(await account.getAttribute('aria-expanded')).toBe('false');
+				await add.click();
+				await page.locator('loam-builder').waitFor();
+				await expect.poll(() => focused(page)).toMatchObject({ tag: 'input' });
+				expect(await page.locator('loam-new-menu').count()).toBe(0);
+				noViolations(opened);
+			} finally {
+				await context.close();
+			}
+		}
+	);
+
+	it('keeps the project chevron clickable beside live counters after resizing', async () => {
+		const opened = await shellAt(1280);
+		const { page } = opened;
+		try {
+			await kernelCall(page, 'layout-set', { sidebar: { open: true, width: 480 } });
+			await page.setViewportSize({ width: 640, height: 780 });
+			await settle(page);
+			const bar = page.locator('loam-titlebar');
+			await bar.evaluate((el) => Object.assign(el, { unread: 110, runningTasks: 110 }));
+			await bar.getByRole('button', { name: 'Tasks 99+ running' }).waitFor();
+			const header = page.locator('loam-rail loam-project-switcher[variant="header"] button');
+			await expect
+				.poll(async () => {
+					const box = await header.boundingBox();
+					const edge = await bar.locator('.actions').boundingBox();
+					return box && edge && box.x + box.width <= edge.x + 0.5;
+				})
+				.toBe(true);
+			const box = await header.boundingBox();
+			if (!box) throw new Error('Missing switcher');
+			await page.mouse.click(box.x + box.width - 16, box.y + box.height / 2);
+			await expect.poll(() => header.getAttribute('aria-expanded')).toBe('true');
+			expect((await parts(page)).sidebar.width).toBe(480);
+		} finally {
+			await opened.context.close();
+		}
+	});
+
+	it('keeps the title bar usable with both counters and a long identity', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		const bar = page.locator('loam-titlebar');
+		expect(await page.locator('link[rel="icon"]').getAttribute('href')).toMatch(
+			/^data:image\/svg\+xml,/
+		);
+		const mark = bar.locator('violet-icon[icon="brand/loam"] svg');
+		expect(await mark.count()).toBe(1);
+		expect(await mark.isVisible()).toBe(true);
+		expect(await bar.getByText('Loam', { exact: true }).count()).toBe(0);
+		expect(await bar.getAttribute('aria-label')).toBe('Loam');
+		expect(await bar.locator('button.account, .new').count()).toBe(0);
+		for (const width of [320, 371, 390, 391, 425, 457, 473, 680, 900, 1024]) {
+			await page.setViewportSize({ width, height: 812 });
+			await settle(page);
+			await bar.evaluate((el) => Object.assign(el, { unread: 110, runningTasks: 110 }));
+			await bar.getByRole('button', { name: 'Inbox 99+ unread' }).waitFor();
+			await bar.getByRole('button', { name: 'Tasks 99+ running' }).waitFor();
+			expect(await mark.isVisible(), `logo at ${width}px`).toBe(true);
+			const overflow = await bar.evaluate((host) =>
+				[host, ...(host.shadowRoot?.querySelectorAll('button') ?? [])]
+					.filter((node) => node.scrollWidth > node.clientWidth + 1)
+					.map((node) => node.className || node.localName)
+			);
+			expect(overflow, `${width}px`).toEqual([]);
+			const nav = page.getByRole('navigation', { name: 'Apps' });
+			for (const account of ['', 'A long account name with several words']) {
+				await nav.evaluate((el, name) => {
+					Object.assign(el, { account: name });
+				}, account);
+				const button = nav.getByRole('button', {
+					name: account ? /long account/ : 'Account, signed out',
+				});
+				await button.waitFor();
+				await expect
+					.poll(async () => (await button.textContent())?.trim())
+					.toBe(account ? 'AW' : '');
+				for (const item of [
+					button,
+					nav.getByRole('button', { name: 'New app' }),
+					nav.getByRole('button', { name: 'Settings' }),
+				]) {
+					expect(
+						await item.evaluate((el) => {
+							const r = el.getBoundingClientRect();
+							return (
+								r.width > 0 &&
+								r.left >= 0 &&
+								r.right <= innerWidth &&
+								r.top >= 0 &&
+								r.bottom <= innerHeight
+							);
+						}),
+						`navigation at ${width}px`
+					).toBe(true);
+				}
+			}
+		}
+		noViolations(opened);
+		await opened.context.close();
+	});
+
+	it('opens a project from the compact drawer, closing it before the project takes focus', async () => {
+		const opened = await openShell(browser, site.origin, { viewport: { width: 390, height: 844 } });
+		const { page } = opened;
+		try {
+			await kernelCall(page, 'project-create', { name: 'Atlas' });
+			await page.locator('loam-titlebar [data-toggle="sidebar"]').click();
+			const project = page.locator('loam-sidebar').getByRole('button', { name: 'Atlas' });
+			await expect.poll(async () => (await parts(page)).sidebar.modal).toBe(true);
+			await project.focus();
+			await page.keyboard.press('Enter');
+			await expect.poll(async () => (await parts(page)).sidebar.modal).toBe(false);
+			await expect.poll(() => focused(page)).toMatchObject({ tag: 'h1', label: 'Atlas' });
+			await page.locator('loam-titlebar [data-toggle="sidebar"]').click();
+			await page.getByRole('button', { name: 'New document', exact: true }).waitFor();
+			expect(await page.locator('loam-sidebar').getAttribute('heading')).toBe('Atlas');
+			expect(
+				await page.locator('loam-sidebar').getByRole('button', { name: 'All projects' }).count()
+			).toBe(0);
+			noViolations(opened);
+		} finally {
+			await opened.context.close();
+		}
+	});
+
+	it.each([390, 1280])('keeps keyboard focus after a sidebar shortcut at %ipx', async (width) => {
+		const opened = await openShell(browser, site.origin, { viewport: { width, height: 844 } });
+		const { page } = opened;
+		if (width === 390) await page.locator('loam-titlebar [data-toggle="sidebar"]').click();
+		const projects = page.locator('loam-sidebar').getByRole('button', { name: 'All projects' });
+		await projects.focus();
+		await page.keyboard.press('Enter');
+		await page.locator('loam-projects-section').waitFor();
+		await expect.poll(async () => (await parts(page)).sidebar.present).toBe(false);
+		await expect.poll(async () => (await focused(page)).label).toBe('Projects');
+		noViolations(opened);
+		await opened.context.close();
+	});
+
 	it('shows the tab bar and a modal drawer at 390 × 844, trapping and returning focus', async () => {
 		const opened = await openShell(browser, site.origin, { viewport: { width: 390, height: 844 } });
 		const { page } = opened;
@@ -311,9 +557,16 @@ describe('P2-E13: E5: the layout classes', () => {
 		expect(dom.sidebar.modal).toBe(true);
 		expect(dom.sidebar.width).toBe(320);
 		expect((await focused(page)).hosts).toContain('loam-sidebar');
-		for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab']) {
-			await page.keyboard.press(key);
-			expect((await focused(page)).hosts, key).toContain('loam-sidebar');
+		// The workspace links live in the drawer's slot, outside its own shadow root.
+		const drawer = page.locator('loam-sidebar dialog:modal:focus-within');
+		for (const key of ['Tab', 'Shift+Tab']) {
+			const links = ['All projects'];
+			if (key === 'Shift+Tab') links.reverse();
+			for (const label of [...links, 'Close sidebar']) {
+				await page.keyboard.press(key);
+				expect((await focused(page)).label, key).toBe(label);
+				expect(await drawer.count(), label).toBe(1);
+			}
 		}
 		const close = await change(page, 'layout-set', () => page.keyboard.press('Escape'));
 		expect(close.input).toEqual({ compact: { drawer: null } });

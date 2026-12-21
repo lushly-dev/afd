@@ -5,13 +5,9 @@
 
 import { registerVioletIcon } from "../../icon-registry";
 import type { VioletIconDefinition } from "../../icon-registry";
+import { systemIcon } from "../system-icon";
 
-export const systemSortDescendingIcon = {
-  "name": "system/sort-descending",
-  "sourceId": "system",
-  "originalFile": "sort-descending.svg",
-  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 6 L12 18\"/><path d=\"M8 14 L12 18 L16 14\"/></svg>"
-} as const satisfies VioletIconDefinition;
+export const systemSortDescendingIcon = /* @__PURE__ */ systemIcon("sort-descending", "<path d=\"M12 6 L12 18\"/><path d=\"M8 14 L12 18 L16 14\"/>");
 
 export function registerSystemSortDescendingIcon(): VioletIconDefinition {
   return registerVioletIcon(systemSortDescendingIcon);

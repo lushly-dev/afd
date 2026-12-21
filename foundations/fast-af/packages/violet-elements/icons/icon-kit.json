@@ -1,6 +1,7 @@
 {
 	"sets": [
-		"sources/system"
+		"sources/system",
+		"sources/brand"
 	],
 	"out": ".icon-kit"
 }

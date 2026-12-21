@@ -18,6 +18,7 @@ import type {
 import { isSupportFloorFailure } from '../apps/support-floor.js';
 import type { LoamMount } from '../elements/mount.js';
 import type { LoamNotice } from '../elements/notice.js';
+import { quietButton } from '../elements/styles.js';
 import type { LoamViewFrame } from '../view/view-frame.js';
 
 /** The SDK's event names (5.6), written here so this chunk imports nothing of the SDK at run time. */
@@ -68,7 +69,7 @@ const template = html<LoamEditorFrame>`
 	</p>
 	<div class="failed" ?hidden="${(x) => x.state !== 'failed'}">
 		<slot name="notice"></slot>
-		<button class="close" type="button" @click="${(x) => x.listener?.closeFrame(x)}">Close</button>
+		<button class="quiet close" type="button" @click="${(x) => x.listener?.closeFrame(x)}">Close</button>
 	</div>
 	<slot></slot>
 `;
@@ -107,45 +108,10 @@ const styles = css`
 		overflow: auto;
 	}
 	.close {
-		min-block-size: var(--violet-size-target-natural);
 		margin-inline: var(--violet-space-layout-page);
-		padding-inline: var(--violet-space-inline-group);
-		border: 1px solid var(--violet-color-action-secondary-border);
-		border-radius: var(--violet-radius-control);
+		border-color: var(--violet-color-action-secondary-border);
 		background: var(--violet-color-action-secondary-background);
 		color: var(--violet-color-action-secondary-text);
-		font: inherit;
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-		font-weight: var(--violet-type-label-weight);
-		cursor: pointer;
-		transition: background-color var(--violet-duration-fast) var(--violet-easing-standard);
-	}
-	.close:hover {
-		background: var(--violet-color-action-secondary-hover);
-	}
-	.close:active {
-		background: var(--violet-color-action-secondary-pressed);
-	}
-	.close:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: var(--violet-space-inline-hairline);
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.close {
-			transition: none;
-		}
-	}
-	@media (forced-colors: active) {
-		.loading,
-		.close {
-			background: ButtonFace;
-			color: ButtonText;
-			border-color: ButtonText;
-		}
-		.close:focus-visible {
-			outline-color: Highlight;
-		}
 	}
 `;
 
@@ -373,4 +339,8 @@ export class LoamEditorFrame extends FASTElement {
 observable(LoamEditorFrame.prototype, 'state');
 observable(LoamEditorFrame.prototype, 'title');
 
-export const editorFrameDefinition = { name: 'loam-editor-frame', template, styles } as const;
+export const editorFrameDefinition = {
+	name: 'loam-editor-frame',
+	template,
+	styles: [quietButton, styles],
+} as const;

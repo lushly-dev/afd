@@ -188,8 +188,6 @@ export const styles = css`
 		outline-offset: calc(-1 * var(--violet-shell-size-focus));
 	}
 	violet-option[selected]::part(control) {
-		border-inline-start: var(--violet-space-inline-hairline) solid
-			var(--violet-color-control-selected-foreground);
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
 	}

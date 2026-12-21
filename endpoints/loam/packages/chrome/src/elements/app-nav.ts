@@ -2,37 +2,59 @@
  * @fileoverview `loam-rail` and `loam-tabbar`: `navigation`, "Apps", with two bands and a divider (phase 2
  * specification, 7.1 and 7.2). The top band, "Project apps", holds Projects, the project switcher,
  * Documents, then the apps that belong under a project; the bottom band, "Workspace apps", the apps with
- * no project now. Settings is last, outside the bands, and opens the settings section (phase 4 specification,
- * 3.5). `RailBands` (`../rail/rail-bands.ts`) owns the app entries; no slot takes them. The bands
+ * no project now. New app follows the apps. Account and Settings stay pinned outside the scrolling list. `RailBands` (`../rail/rail-bands.ts`) owns the app entries; no slot takes them. The bands
  * scroll, and one `loam-tooltip` in this shadow root serves every entry, in the top layer, so no list
  * clips it (7.5, #709). Its chunk loads on the first hover, focus or press here, which it is then given.
  */
 
-import { css, FASTElement, html } from '@lushly-dev/fast-element';
+import { attr, css, FASTElement, html, observable, when } from '@lushly-dev/fast-element';
+import { dispatchAction } from './events.js';
 import { registerChromeIcons } from './icons.js';
-import { partHost } from './styles.js';
+import { partHost, quietButton } from './styles.js';
+
+const accountLabel = (x: LoamAppNav): string =>
+	x.account ? `Account: ${x.account}${x.persona ? ` · ${x.persona}` : ''}` : 'Account, signed out';
 
 const template = html<LoamAppNav>`
-	<div class="bands">
-		<ul class="band top" aria-label="Project apps">
-			<loam-section-entry
-				section="projects"
-				label="Projects"
-				icon="system/folder"
-				variant="${(x) => x.variant}"
-			></loam-section-entry>
-			<loam-project-switcher variant="${(x) => x.variant}"></loam-project-switcher>
-			<loam-section-entry
-				section="documents"
-				label="Documents"
-				icon="system/document"
-				variant="${(x) => x.variant}"
-			></loam-section-entry>
-		</ul>
-		<hr class="divider" aria-hidden="true" />
-		<ul class="band bottom" aria-label="Workspace apps"></ul>
+	<div class="stack">
+		<div class="bands">
+			<ul class="band top" aria-label="Project apps">
+				<loam-section-entry
+					section="projects"
+					label="Projects"
+					icon="system/grid"
+					variant="${(x) => x.variant}"
+				></loam-section-entry>
+				<loam-project-switcher variant="${(x) => (x.withHeader ? 'header' : x.variant)}"></loam-project-switcher>
+				<loam-section-entry
+					section="documents"
+					label="Documents"
+					icon="system/document"
+					variant="${(x) => x.variant}"
+				></loam-section-entry>
+			</ul>
+			<hr class="divider" aria-hidden="true" />
+			<ul class="band bottom" aria-label="Workspace apps"></ul>
+		</div>
+		<button type="button" class="quiet new" aria-label="New app" :tip="${() => 'New app'}"
+			@click="${(x) => dispatchAction(x, { action: 'new-app' })}">
+			<violet-icon icon="system/plus" decorative></violet-icon>
+		</button>
 	</div>
-	<ul class="end" aria-label="Settings">
+	<ul class="end" aria-label="Account and settings">
+		<li>
+			<button class="quiet account" type="button" aria-label="${accountLabel}" :tip="${accountLabel}"
+				aria-haspopup="menu" aria-expanded="false"
+				@click="${(x) => dispatchAction(x, { action: 'account-menu' })}"
+				@keydown="${(x, c) => {
+					const { key } = c.event as KeyboardEvent;
+					return (
+						!/^Arrow(Down|Up)$/.test(key) || dispatchAction(x, { action: 'account-menu', key })
+					);
+				}}">
+				<span class="persona" aria-hidden="true">${(x) => x.initials}${when((x) => !x.initials, html`<violet-icon icon="system/person" decorative></violet-icon>`)}</span>
+			</button>
+		</li>
 		<loam-section-entry
 			class="settings"
 			section="settings"
@@ -44,6 +66,7 @@ const template = html<LoamAppNav>`
 `;
 
 const navStyles = css`
+	.stack,
 	.bands,
 	.band,
 	.end {
@@ -54,11 +77,40 @@ const navStyles = css`
 		list-style: none;
 		gap: var(--violet-space-inline-tight);
 	}
+	.stack,
 	.bands {
 		min-block-size: 0;
 		min-inline-size: 0;
-		overflow: auto;
 		scrollbar-width: thin;
+	}
+	.quiet {
+		flex: none;
+		inline-size: var(--violet-size-target-comfortable);
+		block-size: var(--violet-size-target-comfortable);
+		padding: 0;
+	}
+	.quiet violet-icon {
+		--violet-icon-size: var(--violet-type-body-line);
+	}
+	.end li, .persona {
+		display: flex;
+	}
+	.persona {
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		inline-size: var(--violet-size-target-compact);
+		block-size: var(--violet-size-target-compact);
+		border-radius: var(--violet-radius-round);
+		border: 1px solid var(--violet-color-border-subtle);
+		background: var(--violet-color-surface-card);
+		font-size: var(--violet-type-caption-size);
+		font-weight: var(--violet-weight-semibold);
+	}
+	.account[aria-expanded='true'] .persona {
+		background: var(--violet-color-control-selected-background);
+		color: var(--violet-color-control-selected-foreground);
+		border-color: currentColor;
 	}
 	.divider {
 		flex: none;
@@ -71,6 +123,9 @@ const navStyles = css`
 		display: none;
 	}
 	@media (forced-colors: active) {
+		.persona {
+			border-color: ButtonText;
+		}
 		.divider {
 			background: CanvasText;
 		}
@@ -79,10 +134,25 @@ const navStyles = css`
 
 export abstract class LoamAppNav extends FASTElement {
 	abstract readonly variant: 'rail' | 'tabbar';
+	declare withHeader: boolean;
+	declare account: string;
+	declare persona: string;
+	declare initials: string;
+
+	accountChanged(): void {
+		this.initials = '';
+		if (this.account)
+			void import('../identity/avatar.js').then(({ avatarInitials }) => {
+				if (this.account) this.initials = avatarInitials(this.account, undefined);
+			});
+	}
 
 	constructor() {
 		super();
 		registerChromeIcons();
+		this.initials = '';
+		this.account = '';
+		this.persona = '';
 	}
 
 	#tooltip: Promise<{ handle(type: string, path: EventTarget[], replayed: boolean): void }> | null =
@@ -126,6 +196,11 @@ export abstract class LoamAppNav extends FASTElement {
 	}
 }
 
+observable(LoamAppNav.prototype, 'initials');
+attr({ attribute: 'with-project-header', mode: 'boolean' })(LoamAppNav.prototype, 'withHeader');
+attr(LoamAppNav.prototype, 'account');
+attr(LoamAppNav.prototype, 'persona');
+
 export class LoamRail extends LoamAppNav {
 	readonly variant = 'rail';
 }
@@ -138,6 +213,7 @@ export const railDefinition = {
 	template,
 	styles: [
 		partHost,
+		quietButton,
 		navStyles,
 		css`
 			:host {
@@ -147,25 +223,43 @@ export const railDefinition = {
 				gap: var(--violet-space-inline-tight);
 				inline-size: var(--violet-shell-size-rail);
 				padding-block: var(--violet-space-stack-group);
+				position: relative;
+				padding-block-start: calc(var(--violet-space-stack-group) + var(--violet-size-target-comfortable) + var(--violet-space-inline-tight));
 				background: var(--violet-color-surface-subtle);
-				border-inline-end: 1px solid var(--violet-color-border-subtle);
 			}
+			.stack,
 			.bands,
 			.band,
 			.end {
 				flex-direction: column;
 			}
-			.bands {
+			:host([with-project-header]) loam-project-switcher {
+				position: absolute;
+				inset-inline-start: var(--violet-shell-size-rail);
+				inset-block-end: 100%;
+				inline-size: min(var(--_sidebar-width), calc(100vw - var(--violet-shell-size-rail) - var(--_actions-width, 0px)));
+				background: var(--violet-color-surface-card);
+				block-size: var(--violet-shell-size-titlebar);
+			}
+			.stack {
+				overflow: auto;
 				align-self: stretch;
 			}
+			.bands {
+				flex: none;
+			}
+			.end {
+				margin-block-start: auto;
+			}
 			.divider {
+				margin-block: var(--violet-space-stack-tight);
 				inline-size: var(--violet-size-target-compact);
 				block-size: 1px;
 			}
 			@media (forced-colors: active) {
 				:host {
 					background: Canvas;
-					border-inline-end-color: CanvasText;
+					border-inline-end: 1px solid CanvasText;
 				}
 			}
 		`,
@@ -177,6 +271,7 @@ export const tabbarDefinition = {
 	template,
 	styles: [
 		partHost,
+		quietButton,
 		navStyles,
 		css`
 			:host {
@@ -188,6 +283,12 @@ export const tabbarDefinition = {
 				padding-inline: var(--violet-space-inline-group);
 				background: var(--violet-color-surface-subtle);
 				border-block-start: 1px solid var(--violet-color-border-subtle);
+			}
+			.stack {
+				display: contents;
+			}
+			.bands {
+				overflow: auto;
 			}
 			.divider {
 				inline-size: 1px;

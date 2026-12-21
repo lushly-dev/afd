@@ -53,7 +53,7 @@ export const IdentitySignIn = {
 		),
 } satisfies SpecimenDefinition;
 
-/** The account menu, open under the title bar, for a signed-in person. */
+/** The account menu, open beside the persona circle, for a signed-in person. */
 export const IdentityAccountMenu = {
 	render: () =>
 		shellFixture(
@@ -67,11 +67,15 @@ export const IdentityAccountMenu = {
 				return { kernel };
 			},
 			async (shell) => {
+				// Use the hosted account menu over the fixture's local identity.
+				Object.assign(shell, {
+					identity: { organization: 'Acme', standing: () => ({ member: true }) },
+				});
 				await openAccountMenu(shell);
 				await until(() =>
 					Boolean(
 						shell.shadowRoot
-							?.querySelector('loam-titlebar')
+							?.querySelector('loam-rail:not([hidden]),loam-tabbar:not([hidden])')
 							?.shadowRoot?.querySelector('loam-account-menu')
 					)
 				);

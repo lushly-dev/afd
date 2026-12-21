@@ -12,6 +12,7 @@ import { createUrlSync, type MainStateV1, routeOf, type UrlHostV1 } from './url-
 // The projects and settings sections' chunks, which state to URL loads once main shows them: a page's own.
 const sections = vi.hoisted(() => ({ syncSection: vi.fn(async () => {}) }));
 vi.mock('./sections/sections.js', () => sections);
+vi.mock('./sections/documents.js', () => ({ syncDocuments: vi.fn(async () => {}) }));
 const settingsSection = vi.hoisted(() => ({ syncSettings: vi.fn(async () => {}) }));
 vi.mock('./settings/settings.js', () => settingsSection);
 

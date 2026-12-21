@@ -31,10 +31,10 @@
 			"exportName": "Titlebar"
 		},
 		{
-			"id": "titlebar-signed-in",
-			"title": "Loam/Chrome/TitlebarSignedIn",
+			"id": "rail-signed-in",
+			"title": "Loam/Chrome/RailSignedIn",
 			"module": "./chrome.specimens.ts",
-			"exportName": "TitlebarSignedIn"
+			"exportName": "RailSignedIn"
 		},
 		{
 			"id": "titlebar-running-tasks",

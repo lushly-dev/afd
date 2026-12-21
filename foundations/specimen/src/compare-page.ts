@@ -96,7 +96,7 @@ code { font: 0.85em var(--specimen-mono); }
 .compare-alert {
 	margin: 1rem 0;
 	padding: 0.75rem 1rem;
-	border-left: 4px solid var(--specimen-error);
+	border: 1px solid var(--specimen-error);
 	border-radius: var(--specimen-radius);
 	background: var(--specimen-error-soft);
 	color: var(--specimen-error);

@@ -59,6 +59,7 @@ import {
 	type ScopeOf,
 	same,
 	savesToMove,
+	shellWithEditor,
 	shows,
 	tabIn,
 } from './editor-parts.js';
@@ -301,6 +302,7 @@ export class EditorController implements FrameListener {
 		if (!main.dataset.editorReady) {
 			main.dataset.editorReady = '';
 			main.$fastController.addStyles(mainWithEditor);
+			this.#shell.$fastController.addStyles(shellWithEditor);
 		}
 		main.dataset.section = 'documents';
 		this.#area.hidden = false;

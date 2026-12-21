@@ -29,6 +29,7 @@ import type {
 } from '@lushly-dev/loam-kernel';
 import type { ScopeV1 } from '@lushly-dev/loam-sdk';
 import { actionButton } from '../apps/action-styles.js';
+import { edgeMark } from '../elements/edge-mark.js';
 import type { LoamShell } from '../elements/shell.js';
 import { accessChanged } from '../inbox/inbox-words.js';
 import type { ExportPanel } from './stage-export.js';
@@ -93,12 +94,14 @@ const STYLES =
 	'.status:empty{display:none}' +
 	'label{font-size:var(--violet-type-label-size);line-height:var(--violet-type-label-line);font-weight:var(--violet-type-label-weight)}' +
 	'input{min-block-size:var(--violet-size-target-natural);padding-inline:var(--violet-space-inline-group);border:1px solid var(--violet-color-field-border);border-radius:var(--violet-radius-control);background:var(--violet-color-field-background);color:var(--violet-color-field-text);font:inherit}' +
-	'.item{display:grid;inline-size:100%;padding-block:var(--violet-space-stack-tight);padding-inline:var(--violet-space-inline-group);border:0;border-inline-start:var(--violet-space-inline-hairline) solid transparent;border-radius:var(--violet-radius-control);background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer}' +
+	'.item{display:grid;inline-size:100%;padding-block:var(--violet-space-stack-tight);padding-inline:var(--violet-space-inline-group);border:0;border-radius:var(--violet-radius-control);background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer}' +
 	'.item:hover{background:var(--violet-color-surface-subtle)}' +
-	".item[aria-current='page']{border-inline-start-color:var(--violet-color-control-selected-foreground);background:var(--violet-color-control-selected-background);color:var(--violet-color-control-selected-foreground)}" +
+	".item[aria-current='page']{position:relative;background:var(--violet-color-control-selected-background);color:var(--violet-color-control-selected-foreground)}" +
 	'.title{overflow-wrap:anywhere}' +
-	'.finding{display:grid;gap:var(--violet-space-inline-hairline);padding:var(--violet-space-inline-group);border:1px solid var(--violet-color-border-subtle);border-inline-start:var(--violet-space-inline-hairline) solid var(--violet-color-state-warning-border);border-radius:var(--violet-radius-control);background:var(--violet-color-surface-card);overflow-wrap:anywhere}' +
-	".finding[data-kind='refusal']{border-inline-start-color:var(--violet-color-state-danger-border)}" +
+	'.finding{display:grid;gap:var(--violet-space-inline-hairline);padding:var(--violet-space-inline-group);border:1px solid var(--violet-color-border-subtle);position:relative;border-radius:var(--violet-radius-control);background:var(--violet-color-surface-card);overflow-wrap:anywhere}' +
+	`.item[aria-current='page']::before,.finding::before{${edgeMark}}` +
+	'.finding::before{background:var(--violet-color-state-warning-border)}' +
+	".finding[data-kind='refusal']::before{background:var(--violet-color-state-danger-border)}" +
 	'.code{font-family:var(--violet-font-family-mono);font-weight:var(--violet-weight-semibold)}' +
 	"[role='tablist']{display:flex;gap:var(--violet-space-inline-tight);border-block-end:1px solid var(--violet-color-border-subtle)}" +
 	"[role='tab']{min-block-size:var(--violet-size-target-natural);padding-inline:var(--violet-space-inline-group);border:0;border-block-end:var(--violet-space-inline-hairline) solid transparent;background:transparent;color:var(--violet-color-text-secondary);font:inherit;cursor:pointer}" +
@@ -109,7 +112,7 @@ const STYLES =
 	".file[aria-pressed='true']{border-color:var(--violet-color-control-selected-foreground);background:var(--violet-color-control-selected-background);color:var(--violet-color-control-selected-foreground)}" +
 	'pre{margin:0;padding:var(--violet-space-inline-group);overflow:auto;border:1px solid var(--violet-color-border-subtle);border-radius:var(--violet-radius-control);background:var(--violet-color-surface-card);font-family:var(--violet-font-family-mono);font-size:var(--violet-type-caption-size);line-height:var(--violet-type-caption-line);white-space:pre-wrap;overflow-wrap:anywhere}' +
 	".action:focus-visible,.item:focus-visible,[role='tab']:focus-visible,input:focus-visible,pre:focus-visible,h1:focus-visible,h2:focus-visible{outline:var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);outline-offset:var(--violet-space-inline-hairline)}" +
-	"@media (forced-colors:active){.item[aria-current='page'],.file[aria-pressed='true'],[role='tab'][aria-selected='true']{border-color:Highlight;forced-color-adjust:none;background:SelectedItem;color:SelectedItemText}.finding{border-color:CanvasText}}" +
+	"@media (forced-colors:active){.item[aria-current='page'],.file[aria-pressed='true'],[role='tab'][aria-selected='true']{border-color:Highlight;forced-color-adjust:none;background:SelectedItem;color:SelectedItemText}.finding{border-color:CanvasText}.finding::before{background:CanvasText}}" +
 	'@media (prefers-reduced-motion:reduce){*{transition:none}}';
 
 /** `loam-builder` (7.1, 7.2): the person's artifacts, a new app's title, and the stage of the one it shows. */

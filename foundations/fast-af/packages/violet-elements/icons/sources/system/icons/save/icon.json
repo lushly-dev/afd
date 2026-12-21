@@ -1,0 +1,20 @@
+{
+  "meaning": "Save changes",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "963e0a1d03db",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The shorter single top slot keeps the silhouette open in both themes and separates the disk from copy.",
+      "at": "2026-12-20T23:02:43.279Z"
+    }
+  ],
+  "approvals": {}
+}

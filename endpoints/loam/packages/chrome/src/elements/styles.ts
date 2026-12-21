@@ -34,8 +34,9 @@ export const partHost = css`
 
 /**
  * A quiet button on a bar (`color.surface.subtle`) or on a part: transparent at rest, the
- * secondary action's hover and pressed colors, the selected-control colors with a start-edge
- * mark when pressed, and the disabled treatment.
+ * secondary action's hover and pressed colors, the selected-control colors when pressed,
+ * and the disabled treatment. A pressed toggle uses the filled surface and foreground alone.
+ * Keep its keyboard focus outline independent of the pressed state.
  */
 export const quietButton = css`
 	.quiet {
@@ -49,7 +50,6 @@ export const quietButton = css`
 		padding-block: 0;
 		padding-inline: var(--violet-space-inline-group);
 		border: 1px solid transparent;
-		border-inline-start-width: var(--violet-space-inline-hairline);
 		border-radius: var(--violet-radius-control);
 		background: transparent;
 		color: var(--violet-color-text-secondary);
@@ -78,7 +78,6 @@ export const quietButton = css`
 	.quiet[aria-pressed='true'] {
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
-		border-inline-start-color: var(--violet-color-control-selected-foreground);
 	}
 	.quiet[aria-disabled='true'],
 	.quiet:disabled {
@@ -146,7 +145,7 @@ export const partHeader = css`
 		display: flex;
 		align-items: center;
 		gap: var(--violet-space-inline-tight);
-		padding-block: var(--violet-space-stack-group);
+		padding-block: var(--violet-space-stack-tight);
 		padding-inline: var(--violet-space-layout-panel);
 		border-block-end: 1px solid var(--violet-color-border-subtle);
 	}
@@ -156,8 +155,8 @@ export const partHeader = css`
 		min-inline-size: 0;
 		font-size: var(--violet-type-label-size);
 		line-height: var(--violet-type-label-line);
-		font-weight: var(--violet-type-label-weight);
-		color: var(--violet-color-text-secondary);
+		font-weight: var(--violet-weight-semibold);
+		color: var(--violet-color-text-primary);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

@@ -1,0 +1,20 @@
+{
+  "meaning": "Undo the last change",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "99e8160282f6",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The return curve and horizontal tail read distinctly from the straight back arrow on the small row.",
+      "at": "2026-12-20T23:02:40.743Z"
+    }
+  ],
+  "approvals": {}
+}

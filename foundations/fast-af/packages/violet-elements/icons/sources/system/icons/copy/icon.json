@@ -1,0 +1,20 @@
+{
+  "meaning": "Copy or duplicate",
+  "aliases": [],
+  "category": "",
+  "notes": "",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "7bcb29e41ef2",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "The taller front sheet clears the rear corner at 16 pixels and the gap breaks the silhouette shared with save.",
+      "at": "2026-12-20T23:02:45.668Z"
+    }
+  ],
+  "approvals": {}
+}

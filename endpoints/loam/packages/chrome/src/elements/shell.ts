@@ -136,9 +136,6 @@ const template = html<LoamShell>`
 		html<LoamShell>`
 			<loam-titlebar
 				data-part="titlebar"
-				account="${(x) => x.account}"
-				persona="${(x) => x.persona}"
-				?provider="${(x) => x.identity !== null}"
 				shortcut="${(x) => x.shortcut}"
 				key-shortcut="${(x) => (x.mac ? 'Meta+K' : 'Control+K')}"
 				shown-parts="${(x) => x.shownParts}"
@@ -148,15 +145,20 @@ const template = html<LoamShell>`
 			></loam-titlebar>
 			<loam-rail
 				data-part="rail"
+				?with-project-header="${(x) => x.presentation.sidebar === 'inline'}"
+				account="${(x) => x.account}"
+				persona="${(x) => x.persona}"
 				?hidden="${(x) => x.presentation.layoutClass === 'compact'}"
 			></loam-rail>
 			<loam-sidebar
 				data-part="sidebar"
-				heading="Sidebar"
+				heading="Projects"
 				mode="${(x) => x.presentation.sidebar}"
 				?hidden="${(x) => x.presentation.sidebar === 'closed'}"
 			>
-				<loam-empty-state message="${() => sideEmpty.sidebar}"></loam-empty-state>
+				<loam-empty-state message="${(x) => (x.gate ? sideEmpty.sidebar : '')}">
+					<loam-project-links :shell="${(x) => x}" ?hidden="${(x) => !!(x.gate || x.projectName)}"></loam-project-links>
+				</loam-empty-state>
 				<loam-resize-handle
 					slot="handle"
 					class="sidebar-handle"
@@ -182,8 +184,13 @@ const template = html<LoamShell>`
 				shortcut="${(x) => x.shortcut}"
 				home="${(x) => x.home}"
 				?inert="${(x) => x.presentation.panel === 'maximized'}"
-				>${when((x) => x.mainBusy, html`<h1 class=announce>Opening</h1>`)}</loam-main
-			>
+				>
+				${when((x) => x.mainBusy, html`<h1 class=announce>Opening</h1>`)}
+				<div class="chooser" slot="apps" hidden>
+					<h2>Workspace apps</h2><ul class="bottom"></ul>
+					<h2>Project apps</h2><ul class="top"></ul>
+				</div>
+			</loam-main>
 			<loam-inspector
 				data-part="inspector"
 				heading="Inspector"
@@ -229,32 +236,14 @@ const template = html<LoamShell>`
 				data-part="statusbar"
 				?hidden="${(x) => x.presentation.layoutClass === 'compact'}"
 			>
-				<loam-status-item slot="start" class="workspace-status" label="Workspace"
-					>${(x) => x.workspaceName}</loam-status-item
-				>
-				<loam-status-item
-					slot="start"
-					class="project-status"
-					label="Project"
-					?hidden="${(x) => !x.projectName}"
-					><button
-						class="project-home"
-						type="button"
-						aria-label="${(x) => `Project: ${x.projectName}, home`}"
-						@click="${(x) => x.kernel?.call('section-open', { section: 'projects' })}"
-					>
-						${(x) => x.projectName}
-					</button></loam-status-item
-				>
-				<loam-status-item slot="start" class="actor-status"
-					>${(x) => (x.account ? `Signed in as ${x.account}` : 'Signed out')}</loam-status-item
-				>
 				<loam-status-item slot="end" class="journal-status" label="Journal"
 					>${(x) => String(x.lastSeq)}</loam-status-item
 				>
 			</loam-statusbar>
 			<loam-tabbar
 				data-part="tabbar"
+				account="${(x) => x.account}"
+				persona="${(x) => x.persona}"
 				?hidden="${(x) => x.presentation.layoutClass !== 'compact'}"
 			></loam-tabbar>
 			<loam-palette ${ref('palette')}></loam-palette>
@@ -424,11 +413,11 @@ export class LoamShell extends FASTElement {
 
 	override disconnectedCallback(): void {
 		for (const cleanup of this.#cleanup.splice(0)) cleanup();
+		this.rail.disconnect();
 		this.router?.dispose();
 		this.router = null;
 		this.#urlSync = null;
 		clearTimeout(this.#busyTimer);
-		this.appCount = 0;
 		this.#started = null;
 		this.apps = null;
 		this.#appsLoad = null;
@@ -488,7 +477,9 @@ export class LoamShell extends FASTElement {
 			void kernel.call('app-open', (event as CustomEvent<{ instance: string }>).detail);
 		});
 		// The rail's sections, and its switcher, whose list is the `switcher` chunk's (7.2).
-		this.#listen(this, SECTION_OPEN_EVENT, (event) => {
+		this.#listen(this, SECTION_OPEN_EVENT, async (event) => {
+			// Settings shares the landing page's layout. Close its modal before the section takes focus.
+			if (this.#drawerOpen()) await this.#closeDrawer();
 			void kernel.call('section-open', (event as CustomEvent<{ section: string }>).detail);
 		});
 		this.#listen(this, SWITCHER_OPEN_EVENT, (event) => {
@@ -524,6 +515,8 @@ export class LoamShell extends FASTElement {
 			this.#url((url) => url.navigated(route))
 		);
 		this.router = router;
+		// Every connection owns a new router, including when reusing the same shell and kernel.
+		const current = () => this.router === router && this.kernel === kernel;
 
 		const entries = (await this.journal?.read({ last: 1 })) ?? [];
 		this.lastSeq = Math.max(this.lastSeq, entries.at(-1)?.seq ?? 0);
@@ -534,6 +527,7 @@ export class LoamShell extends FASTElement {
 			this.#readSession(),
 			this.rail.read(),
 		]);
+		if (!current()) return;
 		// Stage A: the URL's project is active only if the kernel let the actor in, so a missing and a refused
 		// one paint the same "Nothing here" (6.3).
 		const { route } = router;
@@ -549,23 +543,22 @@ export class LoamShell extends FASTElement {
 					: null;
 		// A persisted documents section too: its editors restore in stage B (documents specification, 6).
 		if (found && (owner ?? state.section === 'documents')) this.#holdMain();
-		else if (this.appCount > 0) this.landing = 'Choose an app';
+		else this.landing = list?.apps.length ? 'Choose an app' : NO_APPS;
 		this.booted = true;
 		this.#present();
 		await Updates.next();
-		if (this.kernel !== kernel || !this.$fastController.isConnected) return;
+		if (!current()) return;
 		this.rail.render(list, state);
 		// Only once the shell's parts have rendered in shadowRoot, so an already-settled `appsReady`
 		// cannot race stage A into `apps.start()` before `loam-main` exists (#2444).
 		void kernel.appsReady
 			.then(() => {
-				if (this.kernel !== kernel || !this.$fastController.isConnected || this.failure !== null)
-					return;
-				return this.#stageBEnded(kernel);
+				if (!current() || this.failure !== null) return;
+				return this.#stageBEnded(kernel, current);
 			})
 			.catch(reportError);
 		void afterFirstFrame(view).then(() => {
-			if (this.kernel !== kernel || !this.$fastController.isConnected) return;
+			if (!current()) return;
 			// What E1 reads: everything requested before this mark is the first paint (2.2).
 			view.performance?.mark?.('loam-stage-b');
 			void kernel.startApps();
@@ -575,7 +568,7 @@ export class LoamShell extends FASTElement {
 			// Its chunk loads beside stage B; it starts once stage B ends.
 			if (this.appCount > 0) void this.#loadApps();
 			whenIdle(view, () => {
-				if (this.kernel !== kernel || !this.$fastController.isConnected || this.#unloading) return;
+				if (!current() || this.#unloading) return;
 				// Speculative idle preload only: an explicit openPalette() retries and surfaces any load error (#3109).
 				void this.preparePalette().catch(() => {});
 			});
@@ -603,7 +596,7 @@ export class LoamShell extends FASTElement {
 	 * The commands stage B added, for the palette's rows, and the apps it read, whose surfaces start now.
 	 * A chunk that failed says so in main.
 	 */
-	async #stageBEnded(kernel: LoamKernel): Promise<void> {
+	async #stageBEnded(kernel: LoamKernel, current: () => boolean): Promise<void> {
 		if (kernel.lateFailure) {
 			this.landing = COULD_NOT_LOAD;
 			this.releaseMain(true);
@@ -614,23 +607,25 @@ export class LoamShell extends FASTElement {
 		// The title bar's inbox count and its announcements, a chunk of its own, apps or none (phase 4's 10.3).
 		void import('../apps/inbox-bell.js')
 			.then(({ watchInbox }) => {
-				if (this.kernel === kernel && this.$fastController.isConnected)
-					this.#cleanup.push(watchInbox(this, kernel));
+				if (current()) this.#cleanup.push(watchInbox(this, kernel));
 			})
 			.catch((cause: unknown) => {
-				if (!this.#unloading && this.$fastController.isConnected) reportError(cause);
+				if (current() && !this.#unloading) reportError(cause);
 			});
 		// The title bar's running-tasks indicator, polling and finish notifications (Mail step F8e, §9.1).
 		void this.ensureTasksWatcher(kernel).catch((cause: unknown) => {
-			if (!this.#unloading && this.$fastController.isConnected) reportError(cause);
+			if (current() && !this.#unloading) reportError(cause);
 		});
 		const listed = this.listsApps || this.appCount > 0;
 		// Stage B's list corrects what the boot records said (2.2), placed by the active persona's emphasis (6.2).
 		await this.#readPersona(false, false);
+		if (!current()) return;
 		await this.rail.refresh();
+		if (!current()) return;
+		void import('../sections/project-links.js').catch(reportError);
 		// Before the surfaces start, so they open what the URL names rather than the persisted app.
 		await this.#url((url) => url.boot());
-		if (this.kernel !== kernel || !this.$fastController.isConnected) return;
+		if (!current()) return;
 		// From here, a URL chunk loaded again after a failure starts late, with no boot of its own (6.3).
 		this.urlBooted = true;
 		// An app the route named that stage B does not hold shows "Nothing here" once main is released below,
@@ -641,11 +636,13 @@ export class LoamShell extends FASTElement {
 			return;
 		}
 		await this.#loadApps();
-		if (this.kernel !== kernel || !this.$fastController.isConnected) return;
+		if (!current()) return;
 		try {
 			if (!this.apps) throw new Error('The app surfaces did not load');
 			await this.apps.start();
+			if (!current()) return;
 		} catch (cause) {
+			if (!current()) return;
 			reportError(cause);
 			this.releaseMain(true);
 			return;
@@ -707,18 +704,19 @@ export class LoamShell extends FASTElement {
 
 	/** Load the app surfaces once; a chunk that fails leaves the shell running and says so. */
 	#loadApps(): Promise<void> {
-		const kernel = this.kernel;
-		this.#appsLoad ??= import('../apps/surfaces.js')
+		if (this.#appsLoad) return this.#appsLoad;
+		const kernel = this.kernel as LoamKernel;
+		const load = new AbortController();
+		this.#cleanup.push(() => load.abort());
+		this.#appsLoad = import('../apps/surfaces.js')
 			.then(async ({ attachSurfaces }) => {
-				const apps = await attachSurfaces(this, kernel as LoamKernel);
-				if (this.kernel !== kernel || !this.$fastController.isConnected) {
-					apps.dispose();
-					return;
-				}
-				this.apps = apps;
-				this.#cleanup.push(() => apps.dispose());
+				const apps = await attachSurfaces(this, kernel, load.signal);
+				if (this.kernel !== kernel) load.abort();
+				if (!load.signal.aborted) this.apps = apps;
 			})
 			.catch((cause: unknown) => {
+				if (load.signal.aborted) return;
+				load.abort();
 				reportError(cause);
 				this.landing = 'Apps could not load. Reload to try again.';
 			});
@@ -771,7 +769,7 @@ export class LoamShell extends FASTElement {
 	}
 
 	/**
-	 * The active persona (phase 3 specification, 6.2, 6.3): its title for the title bar and its emphasized apps for
+	 * The active persona (phase 3 specification, 6.2, 6.3): its title for the account button and its emphasized apps for
 	 * the rail. With `announce`, a switch: the live region says so and the rail is placed again. A read that fails,
 	 * as one signed out, is `default`.
 	 */
@@ -1093,26 +1091,31 @@ export class LoamShell extends FASTElement {
 
 	async toggle(part: 'sidebar' | 'inspector' | 'panel'): Promise<void> {
 		if (this.apps?.undeclared(part)) return;
-		await this.#change(() => toggleInput(part, this.layout, this.#layoutClass));
+		await this.#changePart(part, 'toggle');
 	}
 
 	/**
-	 * Close a part. When it held focus and was not a modal drawer (which returns focus itself),
+	 * Close or toggle a part. When it held focus and was not a modal drawer (which returns focus itself),
 	 * focus moves to the part's toggle in the title bar rather than to the page.
 	 */
-	async #closePart(part: 'sidebar' | 'inspector' | 'panel'): Promise<void> {
+	async #changePart(
+		part: 'sidebar' | 'inspector' | 'panel',
+		action: 'toggle' | 'close'
+	): Promise<void> {
 		const mode = this.presentation[part];
 		const element = this.#q(`loam-${part}`);
 		const active = deepActiveElement(this.ownerDocument);
 		const hadFocus = element !== null && active !== null && this.#contains(element, active);
 		await this.#change(() =>
-			this.#layoutClass === 'compact'
-				? part === 'panel'
-					? { compact: { sheet: false } }
-					: { compact: { drawer: null } }
-				: { [part]: { open: false } }
+			action === 'toggle'
+				? toggleInput(part, this.layout, this.#layoutClass)
+				: this.#layoutClass === 'compact'
+					? part === 'panel'
+						? { compact: { sheet: false } }
+						: { compact: { drawer: null } }
+					: { [part]: { open: false } }
 		);
-		if (hadFocus && mode !== 'drawer') {
+		if (hadFocus && mode !== 'drawer' && this.presentation[part] === 'closed') {
 			this.#q<LoamTitlebar>('loam-titlebar')?.focusToggle(part);
 		}
 	}
@@ -1134,9 +1137,8 @@ export class LoamShell extends FASTElement {
 			case 'palette-open':
 				void this.openPalette();
 				break;
-			case 'new':
-				// The menu is a chunk of its own, loaded on the first press (documents specification, 7).
-				void import('../new/new-menu.js').then(({ openNew }) => openNew(this, detail.key));
+			case 'new-app':
+				void import('../builder/new-app.js').then(({ runApp }) => runApp(this)).catch(reportError);
 				break;
 			case 'toggle':
 				void this.toggle(detail.part).then(() => {
@@ -1147,7 +1149,7 @@ export class LoamShell extends FASTElement {
 				});
 				break;
 			case 'close':
-				void this.#closePart(detail.part);
+				void this.#changePart(detail.part, 'close');
 				break;
 			case 'maximize':
 				void this.#change(() => ({ panel: { maximized: detail.maximized } }));
@@ -1168,7 +1170,7 @@ export class LoamShell extends FASTElement {
 				break;
 			case 'account-menu':
 				void import('../identity/account-menu.js')
-					.then(({ openAccountMenu }) => openAccountMenu(this))
+					.then(({ openAccountMenu }) => openAccountMenu(this, detail.key))
 					.catch(reportError);
 				break;
 			case 'invitations':
@@ -1313,9 +1315,9 @@ export class LoamShell extends FASTElement {
 		}
 		if (event.key === 'Escape' && !paletteOpen && !this.#drawerOpen()) {
 			const p = this.presentation;
-			if (p.inspector === 'overlay') void this.#closePart('inspector');
-			else if (p.panel === 'sheet') void this.#closePart('panel');
-			else if (p.sidebar === 'overlay') void this.#closePart('sidebar');
+			if (p.inspector === 'overlay') void this.#changePart('inspector', 'close');
+			else if (p.panel === 'sheet') void this.#changePart('panel', 'close');
+			else if (p.sidebar === 'overlay') void this.#changePart('sidebar', 'close');
 		}
 	}
 

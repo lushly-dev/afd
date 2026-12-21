@@ -124,7 +124,7 @@ async function heard(
 		);
 }
 
-const newButton = (page: Page) => page.locator('loam-titlebar .new > button');
+const newButton = (page: Page) => page.locator('loam-documents-sidebar .new > button');
 const menuItems = (page: Page) => page.locator('loam-new-menu violet-menu-item');
 
 describe('P2-D2: a second document type lands with no shell change', () => {

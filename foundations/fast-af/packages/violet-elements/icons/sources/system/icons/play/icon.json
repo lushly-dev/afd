@@ -1,0 +1,20 @@
+{
+  "meaning": "Start or resume playback, or run a task",
+  "aliases": [],
+  "category": "",
+  "notes": "An open counter keeps Play distinct from solid Stop beside it. The triangle is balanced by its ink mass.",
+  "alike": [],
+  "mirror": false,
+  "reviews": [
+    {
+      "master": "outline-24",
+      "hash": "828490b45caa",
+      "by": "agent",
+      "reviewer": "Codex",
+      "verdict": "pass",
+      "notes": "At 16 pixels the rounded triangle retains a clear counter. The lighter outline keeps it distinct from Stop.",
+      "at": "2026-12-20T22:37:15.191Z"
+    }
+  ],
+  "approvals": {}
+}

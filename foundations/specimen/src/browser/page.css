@@ -232,7 +232,7 @@ button {
 #specimen-page-error {
 	margin: 0 0 var(--specimen-gap);
 	padding: 0.625rem var(--specimen-gap);
-	border-left: 4px solid var(--specimen-note-edge);
+	border: 1px solid var(--specimen-note-edge);
 	border-radius: var(--specimen-radius);
 	background: var(--specimen-note);
 	overflow-wrap: anywhere;

@@ -5,7 +5,7 @@
  * tab open it is hidden, region and heading too, and the documents section's list has main (5.1).
  */
 
-import { css, FASTElement, html, observable } from '@lushly-dev/fast-element';
+import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 
 const template = html<LoamEditorArea>`
 	<section class="area" aria-label="Documents" ?hidden="${(x) => x.empty}">
@@ -65,6 +65,44 @@ export class LoamEditorArea extends FASTElement {
 	declare heading: string;
 	declare empty: boolean;
 
+	#measure?: ResizeObserver;
+	override connectedCallback(): void {
+		super.connectedCallback();
+		const root = this.getRootNode();
+		if (!(root instanceof ShadowRoot)) return;
+		const actions = root
+			.querySelector('loam-titlebar')
+			?.shadowRoot?.querySelector<HTMLElement>('.actions');
+		const main = this.parentElement;
+		if (!actions || !main) return;
+		// Keep the whole active tab reachable. A wide sidebar or a task count can leave too little
+		// space, even on desktop. Measure the overlap with the actions in either writing direction.
+		const measure = () => {
+			const box = main.getBoundingClientRect();
+			const end = actions.getBoundingClientRect();
+			const overlap = Math.max(0, Math.min(box.right, end.right) - Math.max(box.left, end.left));
+			const minimum = Number.parseFloat(
+				getComputedStyle(main).getPropertyValue('--violet-shell-size-main-min')
+			);
+			main.toggleAttribute('data-room-for-tabs', box.width - overlap >= minimum);
+			main.style.setProperty('--_actions-width', `${overlap}px`);
+		};
+		this.#measure = new ResizeObserver(measure);
+		// Observe the parts defining the available width. Moving the strip changes main's height.
+		for (const part of [
+			root.host,
+			actions,
+			...root.querySelectorAll('loam-sidebar,loam-inspector,loam-rail'),
+		]) {
+			this.#measure.observe(part, { box: 'border-box' });
+		}
+		measure();
+	}
+	override disconnectedCallback(): void {
+		this.#measure?.disconnect();
+		super.disconnectedCallback();
+	}
+
 	constructor() {
 		super();
 		this.heading = '';
@@ -72,6 +110,6 @@ export class LoamEditorArea extends FASTElement {
 	}
 }
 observable(LoamEditorArea.prototype, 'heading');
-observable(LoamEditorArea.prototype, 'empty');
+attr({ mode: 'boolean' })(LoamEditorArea.prototype, 'empty');
 
 export const editorAreaDefinition = { name: 'loam-editor-area', template, styles } as const;

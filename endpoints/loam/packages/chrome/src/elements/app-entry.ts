@@ -1,5 +1,5 @@
 /**
- * @fileoverview `loam-app-entry`: one app in the rail or the tab bar (phase 1 specification, 4.6), in
+ * @fileoverview `loam-app-entry`: one app in navigation or on the start page (phase 1 specification, 4.6), in
  * first paint, so the first frame lists the apps from their boot records (phase 2 specification, 2.2).
  * `ICONS_V1` registers with the app surfaces, after the first frame, so an entry the first frame draws has
  * an empty `icon` and a blank slot of the icon's size until then (2.4). A button with the app's icon, and
@@ -14,6 +14,7 @@
  */
 
 import { attr, css, FASTElement, html, when } from '@lushly-dev/fast-element';
+import { edgeMark } from './edge-mark.js';
 import { entryBase } from './entry-styles.js';
 
 export const APP_OPEN_EVENT = 'loam-app-open';
@@ -24,16 +25,19 @@ const UNAVAILABLE = new Set(['failed', 'refused']);
 const template = html<LoamAppEntry>`
 	<button
 		class="entry"
+		part="button"
 		type="button"
-		aria-label="${(x) => x.accessibleLabel}"
+		aria-label="${(x) => (x.variant === 'main' ? null : x.accessibleLabel)}"
 		aria-current="${(x) => (x.current ? 'page' : null)}"
 		aria-busy="${(x) => (x.state === 'loading' ? 'true' : null)}"
 		aria-disabled="${(x) => (x.dimmed ? 'true' : null)}"
 		aria-describedby="${(x) =>
-			[x.dimmed && 'why', x.emphasized && 'emphasis'].filter(Boolean).join(' ') || null}"
+			[x.dimmed && x.variant !== 'main' && 'why', x.emphasized && 'emphasis']
+				.filter(Boolean)
+				.join(' ') || null}"
 		@click="${(x) => x.press()}"
 	>
-		<span class="icon">
+		<span class="icon" part="icon">
 			${when(
 				(x) => x.icon !== '',
 				html<LoamAppEntry>`<violet-icon
@@ -42,9 +46,12 @@ const template = html<LoamAppEntry>`
 				></violet-icon>`
 			)}
 		</span>
-		<span class="label">${(x) => x.accessibleLabel}</span>
+		<span class="label">${(x) => x.accessibleLabel} <span
+			id="why"
+			part="reason"
+			?hidden="${(x) => x.variant !== 'main' || !x.dimmed}"
+		>${(x) => x.tip}</span></span>
 	</button>
-	<span id="why" hidden>${(x) => x.tip}</span>
 	<span id="emphasis" hidden>Emphasized by your persona</span>
 `;
 
@@ -53,7 +60,7 @@ const styles = css`
 		display: none;
 	}
 	.entry {
-		border-inline-start-width: var(--violet-space-inline-hairline);
+		position: relative;
 		cursor: pointer;
 		transition:
 			background-color var(--violet-duration-fast) var(--violet-easing-standard),
@@ -73,7 +80,9 @@ const styles = css`
 	.entry[aria-current='page'] {
 		background: var(--violet-color-control-selected-background);
 		color: var(--violet-color-control-selected-foreground);
-		border-inline-start-color: var(--violet-color-control-selected-foreground);
+	}
+	.entry[aria-current='page']::before {
+		${edgeMark}
 	}
 	.entry[aria-busy='true'] {
 		cursor: progress;
@@ -141,7 +150,7 @@ export class LoamAppEntry extends FASTElement {
 	declare emphasized: boolean;
 	/** What the rail's or tab bar's `loam-tooltip` says of it; empty for none. */
 	declare tip: string;
-	declare variant: 'rail' | 'tabbar';
+	declare variant: 'rail' | 'tabbar' | 'main';
 
 	constructor() {
 		super();
@@ -191,7 +200,7 @@ attr({ mode: 'boolean' })(LoamAppEntry.prototype, 'emphasized');
 attr(LoamAppEntry.prototype, 'tip');
 attr(LoamAppEntry.prototype, 'variant');
 
-/** A section of the rail's top band, Projects or Documents: a press opens it (7.2). */
+/** A shortcut to Projects, Documents or Settings in navigation (7.2). */
 export class LoamSectionEntry extends LoamAppEntry {
 	declare section: string;
 
