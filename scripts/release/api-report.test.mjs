@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import * as apiReport from './api-report.mjs';
 import {
 	API_REPORT_UNITS,
 	checkApiReports,
@@ -991,6 +1004,230 @@ test('Violet preview compares actual exports at each entry point, even on the fi
 	git('rm', '--cached', '-q', report);
 	git('commit', '-qm', 'drop existing report');
 	assert.match(check().join('\n'), /missing at the merge base/);
+});
+
+function linkDir(relativeTarget, absoluteTarget, dest) {
+	mkdirSync(dirname(dest), { recursive: true });
+	try {
+		symlinkSync(relativeTarget, dest, 'dir');
+	} catch (error) {
+		if (process.platform === 'win32' && error?.code === 'EPERM')
+			symlinkSync(absoluteTarget, dest, 'junction');
+		else throw error;
+	}
+}
+
+test('Violet baseline resolves relative pnpm links while keeping isolation, cleanup, missing-import checks and API drift detection', () => {
+	const root = fixture({
+		index:
+			"export * from './inner.js';\nexport type { FastToken } from '@lushly-dev/fast-element';\n",
+		inner:
+			"import type { VirtualItem } from '@tanstack/virtual-core';\nimport type { AncestorInfo } from 'ancestor-dep';\nexport type VioletColorSwatchSize = 'sm' | 'md';\nexport interface GridWindow { item: VirtualItem; info: AncestorInfo; }\n",
+	});
+	const manifest = 'packages/pkg/package.json';
+	const fastManifest = 'packages/fast/package.json';
+	const entries = {
+		'.': { types: './dist/index.d.ts' },
+		'./color-swatch': { types: './dist/inner.d.ts' },
+	};
+	write(
+		root,
+		manifest,
+		JSON.stringify({
+			name: violetName,
+			version: '0.2.0-preview.8',
+			type: 'module',
+			exports: entries,
+		})
+	);
+	write(
+		root,
+		fastManifest,
+		JSON.stringify({
+			name: '@lushly-dev/fast-element',
+			version: '3.1.4-preview.1',
+			type: 'module',
+			exports: { '.': { types: './dist/index.d.ts' } },
+		})
+	);
+	write(root, 'packages/fast/tsconfig.json', TSCONFIG);
+	write(root, 'packages/fast/src/index.ts', "export type FastToken = 'base';\n");
+
+	// Mimic pnpm's virtual store with a transitive relative link and a workspace relative link.
+	const depStore =
+		'node_modules/.pnpm/@tanstack+virtual-core@3.19.13/node_modules/@tanstack/virtual-core';
+	const peerStore = 'node_modules/.pnpm/virtual-peer@1.0.0/node_modules/virtual-peer';
+	write(
+		root,
+		`${peerStore}/package.json`,
+		JSON.stringify({ name: 'virtual-peer', types: './index.d.ts' })
+	);
+	write(root, `${peerStore}/index.d.ts`, 'export type PeerKey = string | number;\n');
+	linkDir(
+		'../../virtual-peer@1.0.0/node_modules/virtual-peer',
+		join(root, peerStore),
+		join(root, 'node_modules/.pnpm/@tanstack+virtual-core@3.19.13/node_modules/virtual-peer')
+	);
+	write(
+		root,
+		`${depStore}/package.json`,
+		JSON.stringify({ name: '@tanstack/virtual-core', types: './index.d.ts' })
+	);
+	write(
+		root,
+		`${depStore}/index.d.ts`,
+		"import type { PeerKey } from 'virtual-peer';\nexport interface VirtualItem { key: PeerKey; index: number; }\n"
+	);
+	linkDir(
+		'../../../../node_modules/.pnpm/@tanstack+virtual-core@3.19.13/node_modules/@tanstack/virtual-core',
+		join(root, depStore),
+		join(root, 'packages/pkg/node_modules/@tanstack/virtual-core')
+	);
+	linkDir(
+		'../../../fast',
+		join(root, 'packages/fast'),
+		join(root, 'packages/pkg/node_modules/@lushly-dev/fast-element')
+	);
+	// Also install an ancestor dependency at root/node_modules to verify root-level resolution.
+	const ancestorStore = 'node_modules/.pnpm/ancestor-dep@1.0.0/node_modules/ancestor-dep';
+	write(
+		root,
+		`${ancestorStore}/package.json`,
+		JSON.stringify({ name: 'ancestor-dep', types: './index.d.ts' })
+	);
+	write(root, `${ancestorStore}/index.d.ts`, 'export interface AncestorInfo { tag: string; }\n');
+	linkDir(
+		'.pnpm/ancestor-dep@1.0.0/node_modules/ancestor-dep',
+		join(root, ancestorStore),
+		join(root, 'node_modules/ancestor-dep')
+	);
+	write(root, '.gitignore', 'node_modules/\n');
+
+	const preview = {
+		...inventory,
+		units: [
+			{
+				...inventory.units[0],
+				id: 'fast-element',
+				distributions: [
+					{ name: '@lushly-dev/fast-element', registry: 'npm', manifest: fastManifest },
+				],
+			},
+			{
+				...inventory.units[0],
+				id: 'violet-elements',
+				distributions: [{ name: violetName, registry: 'npm', manifest }],
+			},
+		],
+	};
+	write(root, 'scripts/release/inventory.json', JSON.stringify(preview));
+	const git = (...args) =>
+		execFileSync('git', ['-c', 'user.name=fx', '-c', 'user.email=fx@example.invalid', ...args], {
+			cwd: root,
+		});
+	git('init', '-q', '-b', 'topic');
+	git('add', '-A');
+	git('commit', '-qm', 'base with relative pnpm links');
+
+	// Verify linkBaselineDependencies materializes real node_modules directories with direct
+	// absolute targets (no outer junction wrapping relative pnpm symlinks) and keeps workspace
+	// packages isolated to the scratch baseline.
+	assert.equal(typeof apiReport.linkBaselineDependencies, 'function');
+	const scratch = mkdtempSync(join(tmpdir(), 'violet-link-check-'));
+	temps.push(scratch);
+	mkdirSync(join(scratch, 'packages/pkg'), { recursive: true });
+	mkdirSync(join(scratch, 'packages/fast'), { recursive: true });
+	apiReport.linkBaselineDependencies(root, scratch, ['packages/pkg', 'packages/fast']);
+	assert.equal(lstatSync(join(scratch, 'packages/pkg/node_modules')).isSymbolicLink(), false);
+	assert.equal(
+		lstatSync(join(scratch, 'packages/pkg/node_modules/@tanstack')).isSymbolicLink(),
+		false
+	);
+	const virtualLink = join(scratch, 'packages/pkg/node_modules/@tanstack/virtual-core');
+	assert.equal(isAbsolute(readlinkSync(virtualLink)), true);
+	assert.equal(realpathSync(virtualLink), realpathSync(join(root, depStore)));
+	const fastLink = join(scratch, 'packages/pkg/node_modules/@lushly-dev/fast-element');
+	assert.equal(realpathSync(fastLink), realpathSync(join(scratch, 'packages/fast')));
+	rmSync(scratch, { recursive: true, force: true });
+	assert.equal(existsSync(join(root, depStore, 'index.d.ts')), true);
+
+	const isolatedTmp = mkdtempSync(join(tmpdir(), 'violet-api-tmp-'));
+	temps.push(isolatedTmp);
+	const withIsolatedTmp = (fn) => {
+		const saved = {
+			TMPDIR: process.env.TMPDIR,
+			TEMP: process.env.TEMP,
+			TMP: process.env.TMP,
+		};
+		process.env.TMPDIR = isolatedTmp;
+		process.env.TEMP = isolatedTmp;
+		process.env.TMP = isolatedTmp;
+		try {
+			return fn();
+		} finally {
+			for (const [name, value] of Object.entries(saved)) {
+				if (value === undefined) delete process.env[name];
+				else process.env[name] = value;
+			}
+		}
+	};
+
+	const check = (writeReport = false) =>
+		withIsolatedTmp(
+			() =>
+				checkApiReports({
+					root,
+					inventory: preview,
+					units: ['fast-element', 'violet-elements'],
+					environment: { AFD_BASE: 'HEAD' },
+					write: writeReport,
+				}).problems
+		);
+
+	check(true);
+	assert.deepEqual(check(), []);
+	assert.deepEqual(
+		readdirSync(isolatedTmp),
+		[],
+		'baseline scratch directory is cleaned up after a passing run'
+	);
+
+	// Isolation and API drift detection: editing working-tree sources (including workspace dep)
+	// must be compared against the unmodified baseline, never against the working tree.
+	write(root, 'packages/fast/src/index.ts', "export type FastToken = 'changed';\n");
+	write(
+		root,
+		'packages/pkg/src/inner.ts',
+		"import type { VirtualItem } from '@tanstack/virtual-core';\nimport type { AncestorInfo } from 'ancestor-dep';\nexport type VioletColorSwatchSize = 'sm';\nexport interface GridWindow { item: VirtualItem; info: AncestorInfo; }\n"
+	);
+	check(true);
+	const drift = check().join('\n');
+	assert.match(drift, /@lushly-dev\/violet-elements needs a `major`/);
+	assert.match(drift, /changed export VioletColorSwatchSize/);
+	assert.match(drift, /removed "md"/);
+	assert.match(drift, /changed export FastToken/);
+
+	// Genuine missing imports in the baseline must still fail inside violetBaseReport and clean up.
+	const validInner =
+		"import type { VirtualItem } from '@tanstack/virtual-core';\nimport type { AncestorInfo } from 'ancestor-dep';\nexport type VioletColorSwatchSize = 'sm' | 'md';\nexport interface GridWindow { item: VirtualItem; info: AncestorInfo; }\n";
+	write(
+		root,
+		'packages/pkg/src/inner.ts',
+		"import type { Missing } from 'not-installed-dep';\nexport type VioletColorSwatchSize = 'sm' | 'md';\nexport const broken: Missing = 1 as never;\n"
+	);
+	git('add', 'packages/pkg/src/inner.ts');
+	git('commit', '-qm', 'missing import in baseline');
+	// Restore a valid working tree so check(false) reaches violetBaseReport(root, base).
+	write(root, 'packages/fast/src/index.ts', "export type FastToken = 'base';\n");
+	write(root, 'packages/pkg/src/inner.ts', validInner);
+	check(true);
+	assert.throws(() => check(false), /import\(s\) do not resolve[^\n]*not-installed-dep/);
+	assert.equal(existsSync(join(root, depStore, 'index.d.ts')), true);
+	assert.deepEqual(
+		readdirSync(isolatedTmp),
+		[],
+		'baseline scratch directory is cleaned up after a failure'
+	);
 });
 
 test('Violet compares values of private aliases reached through public properties', () => {

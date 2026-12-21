@@ -23,7 +23,9 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
@@ -516,6 +518,79 @@ export function gitBase(root, base) {
 }
 
 /**
+ * Materializes each baseline package's installed `node_modules` (and any ancestor `node_modules`
+ * up to `root`) inside `scratch` as direct junctions to resolved directories. A single junction to
+ * `root/<dir>/node_modules` failed to resolve installed relative pnpm links on Windows when
+ * traversed from the temporary scratch tree. Packages checked out into `scratch` link back to
+ * `scratch` so working-tree edits stay isolated from the baseline comparison.
+ */
+export function linkBaselineDependencies(root, scratch, dirs) {
+	const key = (path) => (process.platform === 'win32' ? path.toLowerCase() : path);
+	const baselineTargets = new Map();
+	for (const dir of dirs) {
+		const source = join(root, dir);
+		const checkout = resolve(scratch, dir);
+		if (!existsSync(source) || !existsSync(checkout)) continue;
+		try {
+			baselineTargets.set(key(realpathSync(source)), checkout);
+		} catch {}
+	}
+	const linkEntry = (entrySrc, entryDest) => {
+		if (existsSync(entryDest)) return;
+		let resolved;
+		try {
+			resolved = realpathSync(entrySrc);
+			if (!statSync(resolved).isDirectory()) return;
+		} catch {
+			return;
+		}
+		const target = baselineTargets.get(key(resolved)) ?? resolved;
+		symlinkSync(target, entryDest, 'junction');
+	};
+	const linked = new Set();
+	for (const dir of dirs) {
+		for (let current = dir; ; current = dirname(current)) {
+			const rel = current === '.' ? 'node_modules' : join(current, 'node_modules');
+			if (!linked.has(rel)) {
+				linked.add(rel);
+				const src = join(root, rel);
+				let entries;
+				try {
+					entries = statSync(src).isDirectory() ? readdirSync(src, { withFileTypes: true }) : null;
+				} catch {
+					entries = null;
+				}
+				if (entries) {
+					const dest = join(scratch, rel);
+					mkdirSync(dest, { recursive: true });
+					for (const entry of entries) {
+						if (entry.name.startsWith('.')) continue;
+						const entrySrc = join(src, entry.name);
+						const entryDest = join(dest, entry.name);
+						if (entry.name.startsWith('@')) {
+							let scoped;
+							try {
+								scoped = readdirSync(entrySrc, { withFileTypes: true });
+							} catch {
+								continue;
+							}
+							mkdirSync(entryDest, { recursive: true });
+							for (const pkg of scoped) {
+								if (pkg.name.startsWith('.')) continue;
+								linkEntry(join(entrySrc, pkg.name), join(entryDest, pkg.name));
+							}
+						} else {
+							linkEntry(entrySrc, entryDest);
+						}
+					}
+				}
+			}
+			if (current === '.' || current === dirname(current)) break;
+		}
+	}
+}
+
+/**
  * Regenerate the preview from the merge base even on the PR that first adds its report.
  * Read the package, its FAST dependency and inherited tsconfigs from that tree. A temporary
  * index keeps the caller's index and checkout untouched; only installed dependencies are shared.
@@ -543,10 +618,7 @@ function violetBaseReport(root, base) {
 		git(root, ['read-tree', base.revision], { env });
 		const input = git(root, ['ls-files', '-z', '--', ...paths], { env });
 		git(root, ['checkout-index', `--prefix=${posix(scratch)}/`, '-z', '--stdin'], { env, input });
-		for (const dir of dirs) {
-			const deps = join(root, dir, 'node_modules');
-			if (existsSync(deps)) symlinkSync(deps, join(scratch, dir, 'node_modules'), 'junction');
-		}
+		linkBaselineDependencies(root, scratch, dirs);
 		const targets = reportTargets(
 			scratch,
 			inventory,
