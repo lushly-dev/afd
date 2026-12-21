@@ -19,7 +19,7 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   mode (D208, D221, D224): `journal.mode` is `required`, and `writable`, `pending` and `dropped`
   are read live from Umbel's `JournalHealth` handle. `capacity.usedGb` is the runtime's whole
   data disk as `HOST_FULL` counts it ([Limits](#limits)), `null` with a `DISK_UNMEASURED` warning
-  when the measure has not answered within its wait. On plain Docker, a kind of object that
+  when the measure has not answered within its wait. When the host uses Docker's estimate, a kind of object that
   `system df` gives no size for (Docker 29.10 answers `-1B` for `Containers` while one runs) is
   read another way where the host can (`ps --all --size` for the containers' writable layers);
   one still unknown is left out, `usedGb` is then a lower bound, and `host-status` and
@@ -37,6 +37,11 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   the most machines of the largest size, a default time to live over its maximum, a mount path
   that is not absolute or is used twice, a policy host that is not a lowercase host name, a secret
   pattern that is not a regular expression, and a runtime that does not answer (a warning).
+  On Linux the doctor checks Docker's selected checkpoint directory by trying a required
+  reflink in a private temporary directory. Podman uses an explicit path only for disk
+  accounting. When checkpoint steps are configured for local Docker,
+  the doctor requires an explicit path if it cannot identify the mount. A failed check
+  returns `CHECKPOINT_STORAGE_UNAVAILABLE`.
 - Each command's journal policy (`JOURNAL_POLICIES` in `src/lib.rs`): what starts something is
   `required` (`machine-create`, `run-start`, `checkpoint-create`), what stops or clears something `buffered`
   (`machine-destroy`, `run-stop`, `run-settle`, `host-prune`, and the supervisor's rebuild,
@@ -99,6 +104,9 @@ outputs, cold fallback when incompatible and on any later run), sets `UV_CACHE_D
 accounting (now counting `downloads`), refuses runs on legacy shared-mount machines
 (`MACHINE_NOT_READY`, `reason: "shared-mount"`), and prunes unmounted legacy cache volumes
 ([the M2 plan](../../docs/features/active/loam-os/m2.plan.md)).
+M2 step 5 adds [checkpoint retention](#clearing) and [physical disk accounting](#limits).
+See the [operator runbook](../../docs/operations/loam-os.md#checkpoints-and-disk-space)
+for the checkpoint settings and the filesystem check.
 
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives
 reaches it only as arguments of their own, never through a shell (Umbel D226, the owner's
@@ -425,7 +433,12 @@ Where the host measures (`src/runtime/measure.rs`):
   image's path (`/usr/bin/df`), for the data disk. An engine with no virtual machine has no disk
   file to trim, and the host does not reach Docker Desktop's to trim it, so `trim` does nothing
   there.
-  `host-status` and `HOST_FULL` add up the engine's own `system df`, with no free space to read.
+  On Linux without a configured VM, `host-status` and `HOST_FULL` use the physical bytes
+  used and available from `df -B1 --output=used,avail` on `checkpoints.path`. With no path
+  set, Docker's data root under `/dev-work` selects that mount. This counts blocks shared
+  by reflink copies once. Admission uses the smaller of available space and the remaining
+  configured disk budget. When no filesystem is selected the host uses the engine's
+  `system df` estimate, which has no available-space reading.
   A kind it gives no size for (Docker 29.10 answers `-1B` for `Containers` while one runs) is
   read with `ps --all --size` for the containers, and is otherwise left out with `DISK_PARTIAL`.
 
@@ -714,8 +727,12 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   workspaces with records of their own on one fake runtime, and one plugin cloned into two
   workspaces. Objects a host made before the id, its caches among them, are left for an
   operator.
-- **`host-prune`** (`dryRun?`) removes, in this order: containers, then volumes, that carry the
-  host's label and that no active machine's record names, as `host-status` counts them unlisted
+- **`host-prune`** (`dryRun?`) keeps the newest `checkpoints.keep` ready checkpoints per
+  repository. An older checkpoint stays while any live machine references it. The first
+  prune after the last such machine is destroyed can reclaim it. The reaper uses the same
+  rule. A checkpoint still being created never counts against the allowance.
+- Pruning also removes containers, then volumes, that carry the host's label and that no
+  active machine or checkpoint record names, as `host-status` counts them unlisted
   (retired legacy `loam-os-cache-*` volumes become unlisted and are removed once no active machine
   mounts them, and nothing without the label is looked at); each run's record, with its log, its outputs and its bundle on the
   host's computer, once it ended more than `retention.records_days` ago; a run's log alone once it
@@ -762,7 +779,7 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   `machine-destroy`, under the lifecycle lock, refuses a machine that has taken a hold since the
   reaper read it (`RUN_ACTIVE`, left to a later round).
 - It answers `orphans[] { kind, name, sizeGb }` (at most 100, with `orphansTotal`), `expired {
-  runs, logs, outputs, machines, commits }` (what is past its time; `outputs` are the folders no
+  runs, logs, outputs, machines, checkpoints, commits }` (what is past its time; `outputs` are the folders no
   record names; for `commits`, what each mirror's prune found, none for a mirror it could not
   prune), `removed` with the same keys and `orphans`, each counting only what this call removed,
   `freedGb`, `changed` and `more`, with `unowned` above. `changed` counts every removal apart
@@ -772,13 +789,17 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   from the host's kept measure of what carries its label, waited for at most 4 s, as
   `machine-inspect`'s mounts are, plus the files it removed; with no measure `sizeGb` is `null`,
   `freedGb` is `null` once an unsized leftover went, and a `DISK_UNMEASURED` warning says so.
-  Checkpoints are M2's, so it has none to count.
+  `expired.checkpoints` and `removed.checkpoints` count records. Under the lifecycle lock,
+  prune checks references again and retires the record before deleting its volumes.
+  A leftover volume appears in `unlisted.volumes` and the next prune treats it as an orphan.
+  Removing a checkpoint or an orphaned machine or checkpoint volume makes `freedGb` null.
+  Even a machine with no record may have shared blocks from an interrupted warm clone.
 - It takes the lock `machine-create`, `machine-destroy` and `run-start` hold while it lists and
   removes the leftovers, so a container or volume a create has made and not yet recorded is never
   taken for one (a test holds a make between its volumes and its container and prunes). It lists
   the logs and output folders under it too, since a run's record is written under it before its
   log, so a file with no record is no live run's; then it lets the lock go before it removes
-  records, files and mirror commits: a destroyed machine is never active again, and a run's
+  run and machine records, files and mirror commits: a destroyed machine is never active again, and a run's
   commits are fetched again under the mirror's own lock. A container is removed by the id
   its inspect answered, and only when that answer carries the workspace's id, so one another
   client made under the name meanwhile is not touched. A volume has no id and `volume rm` no
@@ -794,9 +815,9 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   5 s each, and an output folder as long as its files take, so a large folder, or a
   `runtime.timeout_ms` raised past its default, can take a call past the deadline. What is left
   is the next call's: `more: true` and a `PRUNE_PARTIAL` warning.
-- **Order: least recently tried first**, across every kind (leftovers, runs, logs, stray files,
-  machines' records, mirrors): what no call has tried yet, in that order, then the rest by the
-  turn each was last tried at, a failure, and every scan of a mirror, taking a new, later turn.
+- **Order: least recently tried first**, across every kind (checkpoints, leftovers, runs, logs,
+  stray files, machines' records, mirrors). Untried items go first in that order. The rest
+  follow in order of their last attempt. A failure or a mirror scan moves to the back.
   So whatever keeps failing, or is slow, takes its turn after everything else: two failing
   leftovers take turns, oldest first, and neither a failing retry nor a slow mirror, failing or
   not, holds back a healthy mirror or a machine's record (tests count each failure's turns, run a

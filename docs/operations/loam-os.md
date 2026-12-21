@@ -95,6 +95,40 @@ Validate configuration offline before starting or restarting the service:
 loam-os --workspace ~/loam-os call workspace-doctor
 ```
 
+### Checkpoints and disk space
+
+On the Linux lane host, set these values in the host workspace's `umbel.toml` when the
+Docker volumes live on the reflink-capable filesystem mounted at `/dev-work`.
+
+```toml
+[plugins.loamos.config.checkpoints]
+keep = 3
+path = "/dev-work"
+```
+
+When a Linux Docker host has no explicit path, the host asks
+Docker for its data root. A root under `/dev-work` selects that mount automatically.
+For other mounts, set `path` explicitly. Without a recognized mount or an explicit path,
+the host keeps Docker's estimate and the doctor fails if checkpoint steps are configured.
+
+Run `workspace-doctor` as the service user. It creates a private temporary directory at
+`path`, tries `cp --reflink=always` there and cleans up. If the check fails, verify the
+mount, write access and reflink support. The path selects the filesystem to measure.
+It does not relocate Docker volumes. Compare `host-status`'s `capacity.usedGb` with
+`df -B1 --output=used,avail /dev-work`. Docker adds up apparent volume sizes and counts
+shared blocks repeatedly. For `HOST_FULL`, the smaller of available space and the
+remaining configured disk budget determines whether a machine fits.
+
+Use `checkpoint-list` for each repository. The hourly reaper runs `host-prune`, which
+keeps the newest `keep` ready checkpoints per repository and any older ones still
+referenced by live machines. After the last such machine is destroyed, the next prune
+can reclaim the checkpoint. Preview with `host-prune {"dryRun":true}`. The
+`expired.checkpoints` and `removed.checkpoints` counts refer to records. If cleanup
+leaves a volume behind, it appears under `host-status`'s `unlisted.volumes` and the
+next prune retries it as an orphan. Deleting a checkpoint or an orphaned machine or
+checkpoint volume makes `freedGb` null because other volumes may share those blocks. Use `df`
+to check actual space reclaimed.
+
 ### Factory adapter (`botcore.toml`)
 
 Under `[plugins.factory]`, switch validation and coverage to Loam OS:

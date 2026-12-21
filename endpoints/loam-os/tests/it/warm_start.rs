@@ -1113,3 +1113,134 @@ async fn legacy_shared_downloads_machine_refuses_runs_and_cache_prunes_after_des
     assert_eq!(pruned2["removed"]["orphans"], 1, "{pruned2}");
     assert!(!seeded.runtime.listed().volumes.contains(&legacy_cache));
 }
+
+#[tokio::test]
+async fn checkpoint_retention_is_per_repository_and_waits_for_the_last_machine() {
+    let seeded = warm_with(|fx| {
+        fx["machines"] = json!([]);
+        fx["runs"] = json!([]);
+        fx["checkpointList"] = json!([]);
+        fx["checkpoints"]["keep"] = json!(1);
+    });
+    seeded.started().await;
+    let host = &seeded.host;
+    for (id, repo, time) in [
+        ("c-old", "example-repo", "2030-02-03T09:00:00Z"),
+        ("c-new", "example-repo", "2030-02-03T09:30:00Z"),
+        ("c-other", "other-repo", "2030-02-03T08:00:00Z"),
+    ] {
+        seed_checkpoint(
+            &seeded,
+            id,
+            repo,
+            PINNED_DIGEST,
+            time,
+            CheckpointState::Ready,
+            BTreeMap::new(),
+        );
+    }
+    let mut machines = Vec::new();
+    for branch in ["fix/a", "fix/b"] {
+        let made = ok(
+            host,
+            "machine-create",
+            json!({"repository":"example-repo","for":branch,"checkpoint":"c-old"}),
+        )
+        .await;
+        machines.push(made["machine"]["id"].clone());
+    }
+    seeded
+        .runtime
+        .hold_volume(&checkpoint_volumes("c-orphan")["work"], "c-orphan", GB);
+    assert_eq!(
+        ok(host, "host-status", json!({})).await["unlisted"]["volumes"],
+        1
+    );
+    for (i, id) in machines.iter().enumerate() {
+        let result = ok(host, "host-prune", json!({})).await;
+        assert_eq!(result["removed"]["orphans"], usize::from(i == 0));
+        assert_eq!(result["removed"]["checkpoints"], 0);
+        assert!(seeded.records.checkpoint("c-old").unwrap().is_some());
+        assert_eq!(seeded.runtime.listed().volumes.len(), 9 + 3 * (2 - i));
+        ok(host, "machine-destroy", json!({"id":id})).await;
+    }
+    for dry in [true, false] {
+        let result = ok(host, "host-prune", json!({"dryRun":dry})).await;
+        assert_eq!(result["expired"]["checkpoints"], 1);
+        assert_eq!(result["freedGb"], if dry { json!(0) } else { Value::Null });
+        assert_eq!(result["removed"]["checkpoints"], usize::from(!dry));
+        assert_eq!(result["orphansTotal"], 0);
+        assert_eq!(seeded.records.checkpoint("c-old").unwrap().is_some(), dry);
+        assert_eq!(
+            seeded.runtime.listed().volumes.len(),
+            if dry { 9 } else { 6 }
+        );
+    }
+    for id in ["c-new", "c-other"] {
+        assert!(seeded.records.checkpoint(id).unwrap().is_some());
+    }
+    assert_eq!(
+        ok(host, "host-status", json!({})).await["unlisted"]["volumes"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_retention_reaper_leaves_failed_backing_removals_as_orphans() {
+    let seeded = warm_with(|fx| {
+        fx["checkpointList"] = json!([]);
+        fx["checkpoints"]["keep"] = json!(1);
+    });
+    seeded.started().await;
+    for (id, time, state) in [
+        ("c-first", "2030-02-03T08:00:00Z", CheckpointState::Ready),
+        ("c-last", "2030-02-03T09:00:00Z", CheckpointState::Ready),
+        ("c-busy", "2030-02-03T10:00:00Z", CheckpointState::Creating),
+    ] {
+        seed_checkpoint(
+            &seeded,
+            id,
+            "example-repo",
+            PINNED_DIGEST,
+            time,
+            state,
+            BTreeMap::from([("work".to_owned(), GB)]),
+        );
+    }
+    seeded.runtime.fail_removal_of(
+        &checkpoint_volumes("c-first")["work"],
+        std::time::Duration::ZERO,
+    );
+    let reaper = loam_os_host::reaper::Reaper::new(seeded.records.clone());
+    let result = reaper.prune(&seeded.host).await;
+    assert!(result.success, "{result:?}");
+    let data = result.data.unwrap();
+    assert_eq!(data["expired"]["checkpoints"], 1);
+    assert_eq!(data["removed"]["checkpoints"], 1);
+    assert_eq!(data["removed"]["orphans"], 0);
+    assert!(seeded.records.checkpoint("c-first").unwrap().is_none());
+    assert_eq!(
+        ok(&seeded.host, "host-status", json!({})).await["unlisted"]["volumes"],
+        1
+    );
+    let next = ok(&seeded.host, "host-prune", json!({"dryRun":true})).await;
+    assert_eq!(next["expired"]["checkpoints"], 0);
+    assert_eq!(next["orphansTotal"], 1);
+}
+
+#[tokio::test]
+async fn checkpoint_orphan_retry_cannot_claim_shared_blocks_as_freed() {
+    let seeded = warm_with(|_| {});
+    seeded.started().await;
+    // State after the record was retired but a backing volume survived.
+    seeded
+        .runtime
+        .hold_volume(&checkpoint_volumes("c-gone")["work"], "c-gone", GB);
+    let dry = ok(&seeded.host, "host-prune", json!({"dryRun":true})).await;
+    assert_eq!(dry["orphansTotal"], 1);
+    assert_eq!(dry["orphans"][0]["sizeGb"], Value::Null);
+    let retry = ok(&seeded.host, "host-prune", json!({})).await;
+    assert_eq!(retry["removed"]["orphans"], 1);
+    assert_eq!(retry["removed"]["checkpoints"], 0);
+    assert_eq!(retry["freedGb"], Value::Null);
+}

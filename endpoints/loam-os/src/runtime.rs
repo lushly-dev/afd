@@ -555,6 +555,14 @@ pub trait Runtime: Send + Sync {
         max_bytes: u64,
     ) -> Result<Copied, RuntimeError>;
 
+    /// Local checkpoint storage when the runtime can identify the lane filesystem.
+    ///
+    /// # Errors
+    /// A runtime error if the engine cannot report its storage root.
+    fn checkpoint_filesystem(&self) -> Result<Option<&str>, RuntimeError> {
+        Ok(None)
+    }
+
     /// Whether this runtime supports checkpoints (`true` on Docker, `false` on Podman; M2 step 2).
     fn supports_checkpoints(&self) -> bool {
         false
@@ -608,6 +616,8 @@ pub struct CliRuntime {
     program: String,
     timeout: Duration,
     vm: Option<Vm>,
+    /// Local filesystem and df executable for physical host accounting on Linux.
+    host_df: Option<(Option<String>, String)>,
 }
 
 impl CliRuntime {
@@ -618,6 +628,7 @@ impl CliRuntime {
             program: program.into(),
             timeout,
             vm: None,
+            host_df: None,
         }
     }
 
@@ -1418,6 +1429,21 @@ impl Runtime for CliRuntime {
         max_bytes: u64,
     ) -> Result<Copied, RuntimeError> {
         self.copy_file_out(container, root, path, target, max_bytes)
+    }
+
+    fn checkpoint_filesystem(&self) -> Result<Option<&str>, RuntimeError> {
+        match &self.host_df {
+            None => Ok(None),
+            Some((Some(path), _)) => Ok(Some(path)),
+            Some((None, _)) => {
+                // Existing lane installations predate checkpoints.path. Only infer the
+                // known mount, never write a doctor probe at a daemon-supplied path.
+                let root = self.run(&["info", "--format", "{{.DockerRootDir}}"])?;
+                Ok(std::path::Path::new(root.trim())
+                    .starts_with("/dev-work")
+                    .then_some("/dev-work"))
+            }
+        }
     }
 
     fn supports_checkpoints(&self) -> bool {
