@@ -901,15 +901,18 @@
 		},
 		"tooling.cli-agent-contract": {
 			"status": "yes",
-			"note": "opt-in through `AFD_FORMAT` ([#4198](https://github.com/lushly-dev/afd/issues/4198)); `McpClientConfig.refresh_tools_on_connect`; `connect`, `disconnect`, `status` and `validate` results take TypeScript's shapes ([#5028](https://github.com/lushly-dev/afd/issues/5028)), but `validate` without `--surface` reports `mode: \"connection\"` (connection, tool count and approval-policy warnings), since Python has no per-command validation",
+			"note": "opt-in through `AFD_FORMAT` ([#4198](https://github.com/lushly-dev/afd/issues/4198)); `McpClientConfig.refresh_tools_on_connect`; `connect`, `disconnect`, `status` and `validate` results take TypeScript's shapes ([#5028](https://github.com/lushly-dev/afd/issues/5028), [#5274](https://github.com/lushly-dev/afd/issues/5274))",
 			"evidence": [
 				"python/src/afd/cli/agent_contract.py",
+				"python/src/afd/cli/command_validation.py",
 				"python/src/afd/cli/connection_results.py",
 				"python/src/afd/cli/failures.py",
+				"python/src/afd/cli/inspect_commands.py",
 				"python/src/afd/cli/main.py",
 				"python/src/afd/client.py",
 				"python/tests/test_cli_agent_contract.py",
 				"python/tests/test_cli_connection_json.py",
+				"python/tests/test_cli_validate.py",
 				"python/tests/test_client.py"
 			]
 		},
