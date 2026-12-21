@@ -17,6 +17,7 @@ export const testFiles = [
 	'scripts/bloat-sweeper.test.mjs',
 	'scripts/defect-sweep-commands.test.mjs',
 	'scripts/defect-sweep.test.mjs',
+	'scripts/sweep-bugs.test.mjs',
 	'scripts/build-site-afd-theme.test.mjs',
 	'scripts/build-site-umbel.test.mjs',
 	'scripts/build-site-violet.test.mjs',
