@@ -1111,6 +1111,38 @@ describe('bindControl and bindControls', () => {
 		unbindSelect();
 	});
 
+	it.each([
+		{ disabled: false, value: ['core', 'extra'] },
+		{ disabled: true, value: ['extra'] },
+	])(
+		'keeps core selected during a multi-select write (disabled: $disabled)',
+		async ({ disabled, value }) => {
+			const registry = new ControlRegistry();
+			const core = { value: 'core', label: 'Core', selected: true, disabled };
+			const extra = { value: 'extra', label: 'Extra', selected: false };
+			const select = mockElement(
+				'select',
+				{ name: 'addons', multiple: true, options: [core, extra] },
+				{ 'aria-label': 'Add-ons' }
+			);
+			const unbind = bindControl(registry, select);
+			const direct = directOf(registry);
+			const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+			const addons = list.data?.controls[0];
+			expect(addons?.choices?.map((choice) => choice.value)).toEqual(value);
+			const result = await direct.execute<ControlSetResult>(
+				'control-set',
+				{ values: [{ id: 'addons', value, rev: addons?.rev }] },
+				AGENT
+			);
+			expect(result.success).toBe(true);
+			expect(core.selected).toBe(true);
+			expect(extra.selected).toBe(true);
+			expect(result.data?.changed[0]?.value).toEqual(['core', 'extra']);
+			unbind();
+		}
+	);
+
 	it('does not uncheck a disabled checkbox during a checkbox-group write', async () => {
 		const registry = new ControlRegistry();
 		const cb1 = mockElement(
