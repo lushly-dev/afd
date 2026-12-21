@@ -346,18 +346,26 @@ const pair = ['fast-element', 'violet-elements'];
 const head = (root) => shell(root, 'git', ['rev-parse', 'HEAD']).trim();
 
 const adaptations = 'foundations/fast-af/provenance/adaptations.json';
-function copySnapshot(t, root) {
+function copySnapshot(t, root, gitEnv) {
 	const dir = mkdtempSync(join(tmpdir(), 'afd-paired-snapshot-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	shell(root, 'git', ['clone', '--quiet', '--no-local', root, dir]);
+	shell(
+		root,
+		'git',
+		['clone', '--quiet', '--no-local', root, dir],
+		gitEnv ? { env: { ...process.env, ...gitEnv } } : {}
+	);
 	return dir;
 }
 
 // Independently construct both sides of the proposed diff. Never run version or publish.
-function pairedFixture(t, { editSource, editOutput, violetMinor = false } = {}) {
+function pairedFixture(t, { editSource, editOutput, violetMinor = false, gitEnv } = {}) {
 	const { root } = previewFixture(t);
 	const inventory = loadInventory(root);
 	const targets = reportTargets(root, inventory, pair);
+	// Match the repository's LF policy inside synthetic fixture repos so cloned checkouts keep
+	// LF bytes under Windows core.autocrlf=true without weakening raw-byte FAST provenance checks.
+	write(root, '.gitattributes', '* text=auto eol=lf\n');
 	write(root, '.gitignore', 'node_modules/\n');
 	write(root, 'package.json', { name: 'fixture', private: true });
 	write(
@@ -403,7 +411,7 @@ function pairedFixture(t, { editSource, editOutput, violetMinor = false } = {}) 
 		write(root, files[i], currentManifests[i]);
 		commit(root);
 		baseline[id] = head(root);
-		baselines[id] = copySnapshot(t, root);
+		baselines[id] = copySnapshot(t, root, gitEnv);
 	}
 	reports();
 	if (violetMinor) {
@@ -420,7 +428,7 @@ function pairedFixture(t, { editSource, editOutput, violetMinor = false } = {}) 
 	write(root, adaptations, records);
 	commit(root);
 	const revision = head(root);
-	const candidate = copySnapshot(t, root);
+	const candidate = copySnapshot(t, root, gitEnv);
 	const fragments = parseFragments(root)
 		.filter(({ units }) => units.some((id) => pair.includes(id)))
 		.map(({ file, hash }) => ({ file, hash }));
@@ -679,6 +687,53 @@ test('paired refresh refuses unrelated edits, incorrect outputs and widened inte
 		const before = sourceDigest(fixture.candidate);
 		assert.throws(() => selectPairedPreview(fixture), reason);
 		assert.equal(sourceDigest(fixture.candidate), before);
+	}
+});
+
+test('paired refresh preserves LF bytes under core.autocrlf=true while still refusing altered provenance, unrelated edits and widened intents', (t) => {
+	const gitEnv = {
+		GIT_CONFIG_COUNT: '1',
+		GIT_CONFIG_KEY_0: 'core.autocrlf',
+		GIT_CONFIG_VALUE_0: 'true',
+	};
+	const valid = pairedFixture(t, { gitEnv });
+	const fastDir = dirname(
+		loadInventory(valid.root).units.find(({ id }) => id === 'fast-element').distributions[0]
+			.manifest
+	);
+	for (const file of ['tsconfig.json', 'src/index.ts', 'package.json', 'CHANGELOG.md']) {
+		const bytes = readFileSync(join(valid.candidate, fastDir, file));
+		assert.equal(bytes.includes('\r\n'), false, `${file} should keep LF checkout bytes`);
+	}
+	assert.deepEqual(selectPairedPreview(valid), valid.review);
+
+	for (const [editOutput, reason] of [
+		[
+			(dir, [target]) => {
+				const source = `${target.dir}/src/index.ts`;
+				const text = readFileSync(join(dir, source), 'utf8').replace(/\r?\n/g, '\r\n');
+				write(dir, source, text);
+				recordProvenance(
+					dir,
+					'fast-af',
+					'Versioned for release by pnpm version-packages (fast-element, violet-elements)'
+				);
+			},
+			/unexpected FAST provenance/,
+		],
+		[
+			(dir) => {
+				const records = read(dir, adaptations);
+				records.files[0].import_reason = 'Tampered';
+				write(dir, adaptations, records);
+			},
+			/unexpected FAST provenance/,
+		],
+		[(dir) => write(dir, 'unrelated.txt', 'extra\n'), /unexpected candidate files/],
+		[(dir) => saveIntent(dir, previewBatch), /wrong intent units/],
+	]) {
+		const fixture = pairedFixture(t, { editOutput, gitEnv });
+		assert.throws(() => selectPairedPreview(fixture), reason);
 	}
 });
 
