@@ -96,7 +96,7 @@ function splitShellSegments(line) {
 	return out;
 }
 
-export function tokenizeShell(segment) {
+export function tokenizeShell(segment, { pythonShlex = false } = {}) {
 	const tokens = [];
 	let cur = '';
 	let quote = null;
@@ -104,8 +104,12 @@ export function tokenizeShell(segment) {
 	let quoted = false;
 	for (let i = 0; i < segment.length; i++) {
 		const c = segment[i];
-		if (c === '\\' && quote !== "'" && i + 1 < segment.length) cur += segment[++i];
-		else if (!quote && (c === "'" || c === '"')) {
+		if (c === '\\' && quote !== "'" && i + 1 < segment.length) {
+			// Python shlex only unescapes a quote or another backslash inside double quotes.
+			const next = segment[++i];
+			if (pythonShlex && quote === '"' && next !== '"' && next !== '\\') cur += '\\';
+			cur += next;
+		} else if (!quote && (c === "'" || c === '"')) {
 			quote = c;
 			quoted = true;
 		} else if (quote === c) quote = null;
