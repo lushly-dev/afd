@@ -189,6 +189,172 @@ test('test discovery (pytest #5252): setup.cfg [tool:pytest] testpaths and norec
 	]);
 });
 
+test('pytest preserves quoted Windows paths in norecursedirs (#5282)', () => {
+	assert.deepEqual(
+		parsePytestConfig(
+			String.raw`[pytest]
+norecursedirs = "build\generated files" "quoted\"name" "two\\slashes"`,
+			'pytest.ini'
+		).norecursedirs,
+		['build\\generated files', 'quoted"name', 'two\\slashes']
+	);
+});
+
+test('pytest drops backwards ranges without forming new ranges (#5282)', () => {
+	const result = checkTestDiscovery({
+		root: repository({
+			'scripts/policy/test-discovery.json': '{"unrun": []}',
+			'pytest.ini': '[pytest]\nnorecursedirs = a[9z-a-0] b[0z-a-9]\n',
+			'a-/test_skip.py': 'def test_skip(): pass\n',
+			'b-/test_skip.py': 'def test_skip(): pass\n',
+			'b5/test_keep.py': 'def test_keep(): pass\n',
+		}),
+	});
+	assert.deepEqual(
+		result.issues.map((issue) => issue.split(' ')[0]),
+		['a-/test_skip.py', 'b-/test_skip.py']
+	);
+});
+
+test('pytest keeps quoted norecursedirs globs with spaces intact (#5282)', () => {
+	for (const [config, header] of [
+		['pytest.ini', 'pytest'],
+		['tox.ini', 'pytest'],
+		['setup.cfg', 'tool:pytest'],
+	]) {
+		const result = checkTestDiscovery({
+			root: repository({
+				'scripts/policy/test-discovery.json': '{"unrun": []}',
+				[config]: `[${header}]\nnorecursedirs = "build outputs*" .cache\n`,
+				'build outputs-v2/test_skip.py': 'def test_skip(): pass\n',
+				'build/test_keep.py': 'def test_keep(): pass\n',
+			}),
+		});
+		assert.deepEqual(
+			result.issues.map((issue) => issue.split(' (Python)')[0]),
+			['build outputs-v2/test_skip.py'],
+			config
+		);
+	}
+});
+
+test('pytest splits TOML scalar exclusions after decoding quotes and escapes (#5282)', () => {
+	const config = '[tool.pytest.ini_options]\n';
+	assert.deepEqual(
+		parsePytestConfig(`${config}norecursedirs = '"generated files" build*'`, 'pyproject.toml')
+			.norecursedirs,
+		['generated files', 'build*']
+	);
+	assert.deepEqual(
+		parsePytestConfig(
+			`${config}testpaths = ["""\ntests"""]\nnorecursedirs = "build*\\t.*"`,
+			'pyproject.toml'
+		),
+		{ configured: true, testpaths: ['tests'], norecursedirs: ['build*', '.*'] }
+	);
+});
+
+test('pytest preserves literal character classes and TOML string exclusions (#5282)', () => {
+	assert.deepEqual(
+		parsePytestConfig(
+			'[tool.pytest.ini_options]\nnorecursedirs = "build* .* tmp[0-9]"\n',
+			'pyproject.toml'
+		).norecursedirs,
+		['build*', '.*', 'tmp[0-9]']
+	);
+});
+
+test('pytest matches literal exclamation brackets and backslashes in classes (#5282)', () => {
+	const result = checkTestDiscovery({
+		root: repository({
+			'scripts/policy/test-discovery.json': '{"unrun": []}',
+			'pyproject.toml': String.raw`[tool.pytest.ini_options]
+norecursedirs = ["[!]", '[r\]un']`,
+			'!/test_keep.py': 'def test_keep(): pass\n',
+			'[!]/test_literal.py': 'def test_literal(): pass\n',
+			'run/test_class.py': 'def test_class(): pass\n',
+		}),
+	});
+	assert.deepEqual(
+		result.issues.map((issue) => issue.split(' ')[0]),
+		['[!]/test_literal.py', 'run/test_class.py']
+	);
+});
+
+test('pytest TOML quoted directory globs keep triple-quoted testpaths scoped (#5282)', () => {
+	assert.deepEqual(
+		parsePytestConfig(
+			'[tool.pytest.ini_options]\ntestpaths = ["""tests"""]\nnorecursedirs = ["""run[0-9]"""]\n',
+			'pyproject.toml'
+		),
+		{ configured: true, testpaths: ['tests'], norecursedirs: ['run[0-9]'] }
+	);
+});
+
+test('pytest traverses explicit roots even when their names match norecursedirs (#5282)', () => {
+	const result = checkTestDiscovery({
+		root: repository({
+			'scripts/policy/test-discovery.json': '{"unrun": []}',
+			'pytest.ini': '[pytest]\ntestpaths = build1\nnorecursedirs = build[0-9] tmp[!a] [z-a]\n',
+			'build1/tmpa/test_keep.py': 'def test_keep(): pass\n',
+			'build1/tmpb/test_skip.py': 'def test_skip(): pass\n',
+			'build1/build2/test_nested.py': 'def test_nested(): pass\n',
+		}),
+	});
+	assert.deepEqual(
+		result.issues.map((issue) => issue.split(' ')[0]),
+		['build1/build2/test_nested.py', 'build1/tmpb/test_skip.py']
+	);
+});
+
+test('pytest norecursedirs matches nested globs and literal brackets across config formats (#5282)', () => {
+	const patterns = [
+		'build*',
+		'.*',
+		'*.egg',
+		'data',
+		'cache?/out*',
+		'test_*',
+		'run[0-9]',
+		'./rebuild*',
+		'dataset/',
+		'box[[]1[]]',
+	];
+	const ini = patterns.join(' ');
+	for (const [config, settings] of Object.entries({
+		'pytest.ini': `[pytest]\nnorecursedirs = ${ini}`,
+		'pyproject.toml': `[tool.pytest.ini_options]\nnorecursedirs = ${JSON.stringify(patterns)}`,
+		'tox.ini': `[pytest]\nnorecursedirs = ${ini}`,
+		'setup.cfg': `[tool:pytest]\nnorecursedirs = ${ini}`,
+	})) {
+		const skipped = [
+			'tests/.hidden/test_hidden.py',
+			'tests/box[1]/test_box.py',
+			'tests/build123/sub/test_build.py',
+			'tests/data/test_data.py',
+			'tests/pkg.egg/test_egg.py',
+			'tests/run8/test_run.py',
+			'tests/sub/cache1/output/test_out.py',
+		];
+		const result = checkTestDiscovery({
+			root: repository({
+				'scripts/policy/test-discovery.json': '{"unrun": []}',
+				[config]: `${settings}\n`,
+				...Object.fromEntries(skipped.map((path) => [path, 'def test_skip(): pass\n'])),
+				'tests/rebuild/test_control.py': 'def test_control(): pass\n',
+				'tests/dataset/test_literal.py': 'def test_literal(): pass\n',
+				'tests/sub/src/output/test_path.py': 'def test_path(): pass\n',
+			}),
+		});
+		assert.deepEqual(
+			result.issues.map((issue) => issue.split(' ')[0]),
+			skipped,
+			config
+		);
+		assert.equal(result.claimed, 3, config);
+	}
+});
+
 test('test discovery (pytest #5252): multiline value starting with bracket does not truncate section', () => {
 	assert.deepEqual(
 		parsePytestConfig(

@@ -77,6 +77,7 @@ import {
 	parseCargoCommand,
 	parseCtestCommand,
 	parsePytestCommand,
+	parsePytestConfig,
 	pytestRunKey,
 	resolveWorkspaceMembers,
 } from './discovery-native.mjs';
@@ -98,7 +99,6 @@ import {
 	parseCmakeTestSources,
 	parseJestConfig,
 	parsePlaywrightConfig,
-	parsePytestConfig,
 	parseVitestConfig,
 	readText,
 	under,

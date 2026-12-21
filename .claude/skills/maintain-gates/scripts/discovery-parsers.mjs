@@ -1,6 +1,6 @@
 /**
  * Pure Node parsers for `check-test-discovery.mjs`: globs, runner configs (Vitest, Vite,
- * Playwright, Jest, pytest, Cargo, CMake), workspace manifests, CI/hook shell commands and the
+ * Playwright, Jest, Cargo, CMake), workspace manifests, CI/hook shell commands and the
  * discovery register.
  */
 import { spawnSync } from 'node:child_process';
@@ -585,68 +585,6 @@ export function parseJestConfig(text) {
 			g.replace(/^<rootDir>\/?/, '')
 		),
 		testPathIgnorePatterns: readArrayProp(props.get('testPathIgnorePatterns'), constArrays) ?? [],
-	};
-}
-
-function extractIniSection(text, headerRe, nextSectionRe) {
-	const lines = text.split(/\r?\n/);
-	const start = lines.findIndex((line) => headerRe.test(line));
-	if (start === -1) return null;
-	const body = [];
-	for (let i = start + 1; i < lines.length; i++) {
-		if (nextSectionRe.test(lines[i])) break;
-		body.push(lines[i]);
-	}
-	return body;
-}
-
-export function parsePytestConfig(text, filename) {
-	if (filename.endsWith('.toml')) {
-		const body = extractIniSection(
-			text,
-			/^[ \t]*\[tool\.pytest\.ini_options\][ \t]*(?:#.*)?$/,
-			/^[ \t]*\[+[^\]"'=,\s]+\]+[ \t]*(?:#.*)?$/
-		);
-		if (!body) return { configured: false, testpaths: null, norecursedirs: null };
-		const section = body.join('\n');
-		const readList = (key) => {
-			const match = new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'm').exec(section);
-			return match ? [...match[1].matchAll(/["']([^"']+)["']/g)].map((m) => gitPath(m[1])) : null;
-		};
-		return {
-			configured: true,
-			testpaths: readList('testpaths'),
-			norecursedirs: readList('norecursedirs'),
-		};
-	}
-	// pytest reads `[tool:pytest]` only in setup.cfg (rejecting legacy `[pytest]` there) and
-	// `[pytest]` only in pytest.ini / tox.ini.
-	const headerRe =
-		posix.basename(filename) === 'setup.cfg'
-			? /^[ \t]*\[tool:pytest\][ \t]*(?:[#;].*)?$/
-			: /^[ \t]*\[pytest\][ \t]*(?:[#;].*)?$/;
-	const body = extractIniSection(text, headerRe, /^\[[^\]]+\][ \t]*(?:[#;].*)?$/);
-	if (!body) return { configured: false, testpaths: null, norecursedirs: null };
-	const readIniList = (key) => {
-		const keyRe = new RegExp(`^([ \\t]*)${key}[ \\t]*=[ \\t]*(.*)$`);
-		const idx = body.findIndex((line) => keyRe.test(line));
-		if (idx === -1) return null;
-		const [, indent, first] = keyRe.exec(body[idx]);
-		const chunks = [first];
-		for (let i = idx + 1; i < body.length; i++) {
-			const line = body[i];
-			if (!line.trim() || /^[ \t]*[#;]/.test(line)) continue;
-			if (/^[ \t]*/.exec(line)[0].length <= indent.length) break;
-			chunks.push(line);
-		}
-		// pytest parses testpaths and norecursedirs as type="args" (whitespace-separated only).
-		const items = chunks.join(' ').trim().split(/\s+/).filter(Boolean).map(gitPath);
-		return items.length > 0 ? items : null;
-	};
-	return {
-		configured: true,
-		testpaths: readIniList('testpaths'),
-		norecursedirs: readIniList('norecursedirs'),
 	};
 }
 

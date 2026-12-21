@@ -3,7 +3,7 @@
  * starts the runner into a run, and resolves the test files a run claims. Pure functions over the
  * files git lists; the check owns the shell walk that finds the commands and the reconciliation.
  */
-import { posix } from 'node:path';
+import { posix, resolve } from 'node:path';
 import {
 	dirOf,
 	gitPath,
@@ -12,14 +12,100 @@ import {
 	PYTEST_VALUE_FLAGS,
 	parseCargoToml,
 	parseCmakeTestSources,
-	parsePytestConfig,
 	readText,
 	UV_VALUE_FLAGS,
 	under,
 } from './discovery-parsers.mjs';
-import { launchedScript, PYTHON } from './shell-commands.mjs';
+import { launchedScript, PYTHON, tokenizeShell } from './shell-commands.mjs';
 
 // Pytest
+
+function extractIniSection(text, headerRe, nextSectionRe) {
+	const lines = text.split(/\r?\n/);
+	const start = lines.findIndex((line) => headerRe.test(line));
+	if (start === -1) return null;
+	const body = [];
+	for (let i = start + 1; i < lines.length; i++) {
+		if (nextSectionRe.test(lines[i])) break;
+		body.push(lines[i]);
+	}
+	return body;
+}
+
+export function parsePytestConfig(text, filename) {
+	if (filename.endsWith('.toml')) {
+		const body = extractIniSection(
+			text,
+			/^[ \t]*\[tool\.pytest\.ini_options\][ \t]*(?:#.*)?$/,
+			/^[ \t]*\[+[^\]"'=,\s]+\]+[ \t]*(?:#.*)?$/
+		);
+		if (!body) return { configured: false, testpaths: null, norecursedirs: null };
+		const section = body.join('\n');
+		const readList = (key) => {
+			const start = new RegExp(`^\\s*${key}\\s*=\\s*`, 'm').exec(section);
+			if (!start) return null;
+			// A quoted glob can itself contain ']', so only stop outside strings and comments.
+			const tail = section.slice(start.index + start[0].length);
+			const array = tail.startsWith('[');
+			if (!array && (key !== 'norecursedirs' || !/^["']/.test(tail))) return null;
+			const items = [];
+			const tokens = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'[^']*'|#[^\n]*|\]/g;
+			for (const [token] of tail.matchAll(tokens)) {
+				if (token === ']') return key === 'testpaths' ? items.map(gitPath) : items;
+				if (token.startsWith('#')) continue;
+				const quotes = token.startsWith('"""') || token.startsWith("'''") ? 3 : 1;
+				const raw = token.slice(quotes, -quotes).replace(/^\r?\n/, '');
+				const value = token.startsWith('"')
+					? raw.replace(/\\(?:["\\bfnrt]|u[\da-fA-F]{4})/g, (sequence) =>
+							JSON.parse(`"${sequence}"`)
+						)
+					: raw;
+				if (!array) return tokenizeShell(value, { pythonShlex: true });
+				items.push(value);
+			}
+			return null;
+		};
+		return {
+			configured: true,
+			testpaths: readList('testpaths'),
+			norecursedirs: readList('norecursedirs'),
+		};
+	}
+	// pytest reads `[tool:pytest]` only in setup.cfg (rejecting legacy `[pytest]` there) and
+	// `[pytest]` only in pytest.ini / tox.ini.
+	const headerRe =
+		posix.basename(filename) === 'setup.cfg'
+			? /^[ \t]*\[tool:pytest\][ \t]*(?:[#;].*)?$/
+			: /^[ \t]*\[pytest\][ \t]*(?:[#;].*)?$/;
+	const body = extractIniSection(text, headerRe, /^\[[^\]]+\][ \t]*(?:[#;].*)?$/);
+	if (!body) return { configured: false, testpaths: null, norecursedirs: null };
+	const readIniList = (key) => {
+		const keyRe = new RegExp(`^([ \\t]*)${key}[ \\t]*=[ \\t]*(.*)$`);
+		const idx = body.findIndex((line) => keyRe.test(line));
+		if (idx === -1) return null;
+		const [, indent, first] = keyRe.exec(body[idx]);
+		const chunks = [first];
+		for (let i = idx + 1; i < body.length; i++) {
+			const line = body[i];
+			if (!line.trim() || /^[ \t]*[#;]/.test(line)) continue;
+			if (/^[ \t]*/.exec(line)[0].length <= indent.length) break;
+			chunks.push(line);
+		}
+		// pytest reads norecursedirs as shell-style arguments, including quoted spaces.
+		const value = chunks.join(' ').trim();
+		const items =
+			key === 'norecursedirs'
+				? tokenizeShell(value, { pythonShlex: true })
+				: value.split(/\s+/).filter(Boolean);
+		if (!items.length) return null;
+		return key === 'testpaths' ? items.map(gitPath) : items;
+	};
+	return {
+		configured: true,
+		testpaths: readIniList('testpaths'),
+		norecursedirs: readIniList('norecursedirs'),
+	};
+}
 
 /** Pytest's config lookup order: the first configured file wins. */
 export const PYTEST_CONFIG_FILES = ['pytest.ini', 'pyproject.toml', 'tox.ini', 'setup.cfg'];
@@ -83,6 +169,32 @@ export function parsePytestCommand(args, cwd) {
 export const pytestRunKey = ({ cwd, paths, ignores, ignoreGlobs }) =>
 	`${cwd}|${paths.join(',')}|${ignores.join(',')}|${ignoreGlobs.join(',')}`;
 
+// pytest's fnmatch_ex checks a basename unless the pattern contains a separator.
+// Path patterns match a suffix of the collection path and '*' can span separators.
+function pytestDirectoryPattern(pattern) {
+	if (process.platform === 'win32') pattern = pattern.replaceAll('\\', '/');
+	const pathPattern = pattern.includes('/');
+	const prefix = pathPattern && !posix.isAbsolute(pattern) ? '(?:^|/)' : '^';
+	let source = prefix;
+	for (const [token] of pattern.matchAll(/\*+|\[(?:!.|[^!])[^\]]*\]|./gsu)) {
+		if (token.startsWith('*')) source += '.*';
+		else if (token === '?') source += '.';
+		else if (token.length > 1 && token.startsWith('[')) {
+			const negated = token.startsWith('[!') && token.length > 3;
+			const chars = token.slice(negated ? 2 : 1, -1);
+			// Discard backwards ranges without turning an adjacent literal '-' into a range.
+			const literal = (c) => c.replace(/[\\\]^-]/g, '\\$&');
+			const group = chars.replace(/(.)-(.)|./gsu, (part, lo, hi) => {
+				if (lo === undefined) return literal(part);
+				return lo.codePointAt(0) <= hi.codePointAt(0) ? `${literal(lo)}-${literal(hi)}` : '';
+			});
+			source += `[${negated ? '^' : ''}${group}]`;
+		} else source += token.replace(/[.+^$()|[\]{}\\]/g, '\\$&');
+	}
+	const re = new RegExp(`${source}$`, process.platform === 'win32' ? 'isu' : 'su');
+	return (dir) => re.test(pathPattern ? dir : posix.basename(dir));
+}
+
 /** A run's runner: the Python test files under its paths or configured testpaths. */
 export function claimPytest(
 	{ root, listedSet, pythonFiles },
@@ -107,13 +219,22 @@ export function claimPytest(
 	const resolvedRoots = searchRoots.map((p) => joinPosix(cwd, p));
 	const resolvedIgnores = ignores.map((p) => joinPosix(cwd, p));
 	const ignoreGlobRes = ignoreGlobs.map((g) => globToRegExp(joinPosix(cwd, g)));
+	const excludedDirs = norecursedirs.map(pytestDirectoryPattern);
 	const claimed = new Set();
 	for (const file of pythonFiles) {
-		if (!resolvedRoots.some((r) => under(file, r))) continue;
 		if (resolvedIgnores.some((ig) => under(file, ig))) continue;
 		if (ignoreGlobRes.some((re) => re.test(file))) continue;
-		const rel = cwd ? file.slice(cwd.length + 1) : file;
-		if (norecursedirs.some((nd) => rel.split('/').includes(nd))) continue;
+		// Only directories traversed below a collection root can stop recursion.
+		const reachable = resolvedRoots.some((start) => {
+			if (!under(file, start)) return false;
+			if (!excludedDirs.length || file === start) return true;
+			for (let dir = dirOf(file); dir && dir !== start; dir = dirOf(dir)) {
+				const absolute = gitPath(resolve(root, dir));
+				if (excludedDirs.some((matches) => matches(absolute))) return false;
+			}
+			return true;
+		});
+		if (!reachable) continue;
 		claimed.add(file);
 	}
 	return {
