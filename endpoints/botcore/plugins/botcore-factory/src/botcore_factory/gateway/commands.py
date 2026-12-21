@@ -1176,7 +1176,7 @@ def _recovery_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
 
     async def issue_claim_pending(repo: Repo, number: StrictPositiveInt) -> CommandResult[Any]:
         """List an issue's ordinary claims GitHub left unanswered, with the exact identity
-        issue-claim-recover takes, and those already recovered (owner only).
+        issue-claim-recover takes, and those already settled (owner only).
 
         Args:
             repo: owner/name of a repository this gateway serves.
@@ -1191,12 +1191,14 @@ def _recovery_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
         caller: ClaimCaller,
         attempt: ClaimAttempt,
     ) -> CommandResult[Any]:
-        """Free the issues of one ordinary claim GitHub never recorded, on proof (owner only).
+        """Free the issues of one ordinary claim GitHub never recorded, or recorded and whose lease
+        ended, on proof (owner only).
 
         Call it twice, unchanged. The first call opens the recovery (state settling) and answers
         settlesAt. A call after that resolves it, once GitHub shows a later comment by the
-        gateway and fresh, whole reads still lack this attempt's marker. It never writes to
-        GitHub, and a repeat after it resolved changes nothing.
+        gateway and fresh, whole reads still lack this attempt's marker (state resolved), or all
+        show it with its lease over (state lapsed). A claim recorded in part is refused. It never
+        writes to GitHub, and a repeat after it settled changes nothing.
 
         Args:
             repo: owner/name of the repository the claim named.

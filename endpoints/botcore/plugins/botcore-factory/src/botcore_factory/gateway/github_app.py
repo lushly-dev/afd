@@ -643,9 +643,8 @@ class GitHubApp(PullArtifactReads):
         )
         return [
             {
+                # The feed is sorted and cut by ``updated``, not by ``at`` (lushly-dev/afd#3964).
                 **_rest_comment(row),
-                # The feed is sorted and cut by this, not by ``at`` (lushly-dev/afd#3964).
-                "updated": row.get("updated_at") or row["created_at"],
                 "target": _comment_target(row),
                 "by": _login(row.get("user")),
                 "association": row.get("author_association"),
@@ -1196,6 +1195,7 @@ def _rest_comment(row: dict[str, Any]) -> dict[str, Any]:
         "id": row["id"],
         "author": _login(row.get("user")),
         "at": row["created_at"],
+        "updated": row.get("updated_at") or row["created_at"],
         "body": row.get("body") or "",
     }
 

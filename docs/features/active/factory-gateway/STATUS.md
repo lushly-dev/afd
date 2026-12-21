@@ -30,7 +30,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-20: the operator's recovery of an ordinary claim, offline only
+- **Last verified:** 2026-12-21: the claims that recovery left held, offline only
+  ([#5504](https://github.com/lushly-dev/afd/issues/5504)), in the 2026-12-21 entry below.
+  2026-12-20: the operator's recovery of an ordinary claim, offline only
   ([#5501](https://github.com/lushly-dev/afd/issues/5501)), in the 2026-12-20 entry below.
   2026-12-19: the Linux updater's maintenance hold, offline only
   ([#5040](https://github.com/lushly-dev/afd/issues/5040)), in the 2026-12-19 entry below.
@@ -2343,6 +2345,19 @@ From the factory plugin, run `uv run --frozen pytest -q tests/test_gateway_recov
   renewals, batches and each refused read, and job 23 walks it on the owner route.
   Not deployed, and no live claim was recovered. A claim whose comment arrived but whose lease ran
   out before its caller's retry, and a batch whose comments arrived in part, stay held.
+  Superseded in part by the entry below: the first of those can now be settled.
+
+- 2026-12-21, [#5504](https://github.com/lushly-dev/afd/issues/5504), offline only. The three
+  claims #5501 left held, told apart by `issue-claim-recover` with no new route or command
+  ([operator note](../../../operations/factory-gateway/held-claims.md)).
+  Recorded whole with its lease over: settled as `lapsed`, on the exact comment on every issue and
+  everything #5501 requires. Recorded in part, or altered: refused, naming each issue. A
+  comment by the App or an unnamed account that was deleted, or now edited: refused. The last two have no way out yet;
+  the note says what evidence they would need.
+  `tests/test_gateway_held_claims.py` covers late and altered comments, partial batches, deletions,
+  restarts, failed saves and races, and job 24 walks it on the owner route.
+  Not deployed, and no live claim was settled. The runbook's Limits paragraph still describes
+  #5501 alone, because #5503 is editing that file: link the note there once it lands.
 
 ## Follow-ups not yet issues
 

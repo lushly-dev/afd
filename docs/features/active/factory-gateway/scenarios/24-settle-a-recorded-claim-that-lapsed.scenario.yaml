@@ -1,0 +1,100 @@
+# JTBD scenario for the claims #5501's recovery left held (#5504).
+# Runs against the owner endpoint, the only one that serves it. The fixture is the gateway after
+# GitHub's answers to two claims were lost and both leases ended. It recorded the one on issue 104,
+# and only half of the one on 101 and 102. A scenario cannot move the clock, so 104's recovery is
+# already open and settled. Deleted comments, late and altered markers, restarts and races are
+# covered by tests/test_gateway_held_claims.py.
+name: Settle a recorded claim that lapsed, and nothing less than the whole of it
+description: >-
+  When a claim's answer was lost and its lease ended before its caller came back, I want to know
+  whether GitHub recorded all, part or none of it, so that a claim that was made and is over stops
+  holding its issue, and one recorded in part stays held instead of being freed on a guess.
+job: settle-a-recorded-claim-that-lapsed
+tags: [mvp]
+fixture:
+  file: fixtures/held-claims.json
+  base: gateway.json
+steps:
+  - description: The end of the lease alone frees nothing
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/trailing-commas, machine: workstation }
+    expect:
+      success: false
+      error:
+        code: CLAIM_UNCERTAIN
+  - description: The operator sees that GitHub had recorded this claim when its recovery was opened
+    command: issue-claim-pending
+    input: { repo: example-org/example-repo, number: 104 }
+    expect:
+      success: true
+      data:
+        pending:
+          - attempt: 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a
+            state: settling
+            applied: { "104": "80001" }
+            settlesAt: "2030-02-03T09:30:00Z"
+  - description: It settles as a claim that was made and is over
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/commas, machine: laptop }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a
+    expect:
+      success: true
+      data:
+        state: lapsed
+        changed: true
+  - description: Repeating it changes nothing
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/commas, machine: laptop }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a
+    expect:
+      success: true
+      data:
+        state: lapsed
+        changed: false
+  - description: The issue can be claimed again, as a new claim after the old holder's
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [104]
+      holder: { branch: docs/trailing-commas, machine: workstation }
+    expect:
+      success: true
+      data:
+        claims:
+          - number: 104
+            renewed: false
+            previousHolder: { branch: docs/commas, machine: laptop }
+  - description: The half-recorded batch is refused, naming which issue has the comment
+    command: issue-claim-recover
+    input:
+      repo: example-org/example-repo
+      numbers: [101, 102]
+      holder: { branch: fix/empty-input, machine: laptop }
+      caller: { actor: session@laptop, route: session, tokenId: example-session }
+      attempt: 8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b
+    expect:
+      success: false
+      error:
+        code: CLAIM_APPLIED
+        details: { recorded: [101], missing: [102], leaseEnded: true }
+  - description: The issue without a comment is not freed on its own
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [102]
+      holder: { branch: fix/token-line, machine: workstation }
+    expect:
+      success: false
+      error:
+        code: CLAIM_UNCERTAIN

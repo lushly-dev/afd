@@ -166,11 +166,11 @@ def audit_record(record: JournalRecord) -> JournalRecord:
                 if isinstance(outcome.get("dequeued"), bool)
                 else {}
             ),
-            # Whether a recovery was only opened ("settling") or decided ("resolved").
+            # Whether a recovery was only opened ("settling") or decided ("resolved", "lapsed").
             **(
                 {"state": outcome["state"]}
                 if record.command == "issue-claim-recover"
-                and outcome.get("state") in ("settling", "resolved")
+                and outcome.get("state") in ("settling", "resolved", "lapsed")
                 else {}
             ),
             **(

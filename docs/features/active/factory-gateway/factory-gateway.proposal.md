@@ -890,6 +890,7 @@ runs against.
 | 18 | 20 | Leave an outside account's issue to the owner (added 2026-12-04 with the `intake:accepted` refusal, [#4149](https://github.com/lushly-dev/afd/issues/4149); [outside trust](../../complete/outside-trust/outside-trust.proposal.md)) | mvp |
 | 19 | 21 | Give each writer its own credential, and keep a branch's review to its writer (added 2026-12-08 for the owner's decision on [#4365](https://github.com/lushly-dev/afd/issues/4365)) | records |
 | 20 | 23 | Free a claim GitHub never recorded, only on proof (added 2026-12-20 for the operator's recovery, [#5501](https://github.com/lushly-dev/afd/issues/5501)) | mvp |
+| 21 | 24 | Settle a recorded claim that lapsed, and nothing less than the whole of it (added 2026-12-21 for the claims that recovery left held, [#5504](https://github.com/lushly-dev/afd/issues/5504)) | mvp |
 
 ### What writing them changed
 

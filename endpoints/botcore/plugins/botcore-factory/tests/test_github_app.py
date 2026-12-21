@@ -2183,6 +2183,21 @@ def test_issue_marks_closed_by_truncated_on_has_next_page_or_null_node(github):
         assert app.issue(REPO, 13)["closedByTruncated"] is True
 
 
+def test_a_listed_comment_says_when_it_was_last_edited(github):
+    """The claim recovery tells an edited comment from an untouched one by it (#5504)."""
+    app, mock, _ = github
+    made, edited = "2030-02-03T08:10:00Z", "2030-02-03T09:10:00Z"
+    row = {"id": 11, "created_at": made, "body": "Hi", "user": None}
+    mock.routes[("GET", f"/repos/{REPO}/issues/101/comments")] = lambda _req: httpx.Response(
+        200, json=[{**row, "updated_at": made}, {**row, "id": 12, "updated_at": edited}]
+    )
+    rows = app.comments(REPO, 101)
+    assert [(r["author"], r["at"], r["updated"]) for r in rows] == [
+        (None, made, made),
+        (None, made, edited),
+    ]
+
+
 def test_one_issue_names_the_authors_of_its_deleted_comments_or_says_nothing(github):
     """#5501: a list GitHub gave in part must not read as no deletion."""
     app, mock, _ = github

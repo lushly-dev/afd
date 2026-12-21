@@ -201,13 +201,18 @@ GitHub shows a comment by the App made since settlesAt, anywhere in the reposito
 whole reads of every issue lack the attempt's marker, no comment of the App's was deleted from
 one and nobody else holds one. A repeat answers changed: false. The attempt and its evidence are
 kept, and its marker counts for nothing should it still turn up.
+The same two calls end a claim GitHub did record once its lease is over (#5504): applied names the
+comment on each issue while settling, then state lapsed. Every issue must show exactly one marker
+by the App with the claim's attempt, holder and lease. It was made and has ended: nobody gets a
+lease, and the next issue-claim is a new claim.
 It refuses, changing nothing: CLAIM_RECOVERY_MISMATCH (another repository, issue list, holder,
-caller or attempt, or a reserved claim), CLAIM_APPLIED (the marker is there: the caller repeats
-its claim while the lease runs; a lapsed or partly recorded one stays held),
+caller or attempt, or a reserved claim), CLAIM_APPLIED (the marker is there: with nothing missing
+or altered, the caller repeats its claim while the lease runs; a batch recorded in part, or a
+marker with another holder, lease or author, stays held; the details list which issues are which),
 CLAIM_EVIDENCE_MISSING (no later comment by the App yet, since a missing marker or elapsed time
-proves nothing alone), CLAIM_EVIDENCE_DELETED (a deleted comment may have been the claim's;
-calling again cannot clear it), OWNERSHIP_UNCERTAIN and OWNERSHIP_EVIDENCE_STALE (a read that is
-partial, inconsistent or old), OWNERSHIP_CONFLICT (another claim, status, assignee or pull
+proves nothing alone), CLAIM_EVIDENCE_DELETED (a deleted or edited comment may have been the
+claim's; calling again cannot clear it), OWNERSHIP_UNCERTAIN and OWNERSHIP_EVIDENCE_STALE (a read
+that is partial, inconsistent or old), OWNERSHIP_CONFLICT (another claim, status, assignee or pull
 request), RESERVATION_CONFLICT, and CLAIM_UNCERTAIN (another unresolved attempt on an issue).
 
 ## Reservations
