@@ -84,14 +84,15 @@ describe('AFD commands agree with the native token API', () => {
 		SLOW,
 	);
 
-	it('a missing node fails the same way through both surfaces', async () => {
-		const command = await registry.execute(
-			'violet-node-export',
-			{ nodeId: 'missing', format: 'css' },
-			context,
-		);
-		const native = await exportTokens(context.db, 'missing', { format: 'css' }).then(
-			() => expect.unreachable('exporting a missing node should refuse'),
+	it.each([
+		['a missing node', { nodeId: 'missing' }],
+		['a refused selector', { nodeId: '', selector: '.a {' }],
+	])('%s fails the same way through both surfaces', async (_case, { nodeId, ...options }) => {
+		const id = nodeId || (nodes[0] as string);
+		const input = { format: 'css', ...options };
+		const command = await registry.execute('violet-node-export', { nodeId: id, ...input }, context);
+		const native = await exportTokens(context.db, id, input).then(
+			() => expect.unreachable('the export should refuse'),
 			(error: TokenDomainError) => error,
 		);
 		expect(command.error).toMatchObject({

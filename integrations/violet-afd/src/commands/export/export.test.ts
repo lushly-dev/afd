@@ -125,6 +125,49 @@ describe('export command', () => {
 			expect(result.data?.content).not.toContain(':root');
 		});
 
+		it.each([':root, .light, [data-theme="light"]', '[data-note="};{,"]'])(
+			'exports under the selector %j',
+			async (selector) => {
+				initializeCore();
+				const result = await registry.execute(
+					'violet-node-export',
+					{ nodeId: 'test-root', format: 'css', selector },
+					context,
+				);
+
+				expect(result.success).toBe(true);
+				expect((result.data as { content: string }).content).toContain(`\n${selector} {\n`);
+			},
+		);
+
+		it.each(['', '[data-theme="dark"', '.a } .b'])(
+			'refuses the selector %j and returns no CSS',
+			async (selector) => {
+				initializeCore();
+				const result = await registry.execute(
+					'violet-node-export',
+					{ nodeId: 'test-root', format: 'css', selector },
+					context,
+				);
+
+				expect(result.success).toBe(false);
+				expect(result.data).toBeUndefined();
+				expect(result.error?.code).toBe('VALIDATION_ERROR');
+				expect(result.error?.message).toMatch(/^selector /);
+				expect(result.error?.suggestion).toContain(':root');
+				expect(result.error?.details).toEqual({ field: 'selector' });
+			},
+		);
+
+		it('ignores the selector in a format that does not write it', async () => {
+			const result = await exportCommand.handler(
+				{ nodeId: 'test-root', format: 'json', selector: '.a {' },
+				context,
+			);
+
+			expect(result.success).toBe(true);
+		});
+
 		it('includes comments when requested', async () => {
 			const result = await exportCommand.handler(
 				{ nodeId: 'test-root', format: 'css', includeComments: true },

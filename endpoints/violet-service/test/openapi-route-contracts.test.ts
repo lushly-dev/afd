@@ -403,6 +403,29 @@ describe('existing-route parameters #5199 documented', () => {
 		expect(plain).not.toContain('.rc-theme');
 	});
 
+	it('exports under a selector list with quoted punctuation', async () => {
+		const selector = '.rc-theme, [data-note="};{&"]';
+		const css = await content('css', `selector=${encodeURIComponent(selector)}`);
+		expect(css).toContain(`\n${selector} {\n`);
+	});
+
+	it.each(['', '.rc-theme } .b'])(
+		'refuses the selector %j with 400 and no CSS',
+		async (selector) => {
+			const refused = await exported('css', `selector=${encodeURIComponent(selector)}`);
+			expect(refused.status).toBe(400);
+			expect(refused.json).toMatchObject({
+				success: false,
+				error: {
+					code: 'VALIDATION_ERROR',
+					message: expect.stringMatching(/^selector /),
+					suggestion: expect.stringContaining(':root'),
+				},
+			});
+			expect(refused.json).not.toHaveProperty('data');
+		},
+	);
+
 	it('groups by category only when groupByCategory is true', async () => {
 		const added = await send(
 			{

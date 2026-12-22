@@ -52,7 +52,8 @@ async function handleExport(
 	const input: ExportOptions & { format: HostedExportFormat } = { nodeId, format };
 	if (filter) input.filter = filter;
 	if (prefix) input.prefix = prefix;
-	if (selector) input.selector = selector;
+	// An empty selector is refused, as the command refuses it, not read as absent (#5556)
+	if (selector !== undefined) input.selector = selector;
 	if (groupByCategory) input.groupByCategory = true;
 	if (exportStyle) input.exportStyle = exportStyle;
 

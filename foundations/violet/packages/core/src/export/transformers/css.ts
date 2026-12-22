@@ -1,4 +1,5 @@
 import { tokenCustomProperty } from '@lushly-dev/violet-runtime/property';
+import { UnsafeCssSelectorError, checkCssSelector } from '../../css/selector.js';
 import { UnsafeCssValueError, checkCssToken } from '../../css/token-value.js';
 import type { ResolvedToken } from '../../types/token.js';
 import type { TransformOptions, Transformer } from '../transformer.js';
@@ -22,6 +23,9 @@ export const cssTransformer: Transformer = {
 			groupByCategory: group = false,
 			outputReferences = false,
 		} = options;
+
+		const selectorProblem = checkCssSelector(selector);
+		if (selectorProblem) throw new UnsafeCssSelectorError(selectorProblem);
 
 		const prefixPart = prefix ? `${prefix}-` : '';
 		// The same name violet-runtime and violet-elements write (`cssPrefix: 'violet'` gives the
