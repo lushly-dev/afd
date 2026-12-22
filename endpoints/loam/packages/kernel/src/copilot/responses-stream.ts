@@ -22,69 +22,137 @@ export interface ObservedFunctionCall {
 	rawArgs: string;
 }
 
-/** The id and phase the provider gave a message, which its replay repeats. */
+/** A message of the finished response as its replay repeats it: its id and phase, and the part of the text it takes. */
 export interface ObservedMessage {
 	id: string;
 	phase?: string;
+	text: string;
 }
 
-/** Collects a round's text, function calls and reasoning from its events. */
+/** The text of each part of `type` in a list of parts. */
+const textsOf = (list: unknown, type: string): string[] =>
+	(Array.isArray(list) ? list : []).flatMap((part) =>
+		isPlainRecord(part) && part.type === type && typeof part.text === 'string' ? [part.text] : []
+	);
+
+/**
+ * Cuts a round's text into its finished messages as TanStack's `answerItems` does: by the lengths of their finished
+ * texts, in output order, whatever order the text streamed in. One message takes the whole text. Lengths that do not
+ * add up leave each message its own text, which no replay of the round's text matches.
+ */
+function replayedMessages(output: unknown[], text: string): ObservedMessage[] {
+	const messages = output.flatMap((item): ObservedMessage[] =>
+		isPlainRecord(item) && item.type === 'message' && typeof item.id === 'string' && item.id !== ''
+			? [
+					{
+						id: item.id,
+						...(item.phase === 'commentary' || item.phase === 'final_answer'
+							? { phase: item.phase }
+							: {}),
+						text: textsOf(item.content, 'output_text').join(''),
+					},
+				]
+			: []
+	);
+	if (messages.length === 1) return messages.map((message) => ({ ...message, text }));
+	if (messages.reduce((sum, message) => sum + message.text.length, 0) !== text.length)
+		return messages;
+	let end = 0;
+	return messages.map((message) => {
+		const start = end;
+		end += message.text.length;
+		return { ...message, text: text.slice(start, end) };
+	});
+}
+
+/**
+ * Collects a round's text, function calls and reasoning from its events. Its text is the text the runtime's adapter
+ * (TanStack's `processStreamChunks`) joins, since the next request repeats that: what streamed, in the order it
+ * streamed, then finished parts while nothing has, then the finished response's messages when there is no text at all.
+ */
 export class ResponsesObserver {
 	#text = '';
-	/** The text of finished messages, which the runtime reads only when no delta carried it. */
-	#finished = '';
+	/** Whether a delta or an added part carried text, after which the runtime skips finished parts. */
+	#streamed = false;
+	#completed = false;
 	readonly #calls = new Map<number, ObservedFunctionCall>();
-	readonly messages: ObservedMessage[] = [];
+	/** The finished response's messages: the runtime takes their ids and phases from there alone. */
+	messages: ObservedMessage[] = [];
 	readonly reasoning: ObservedReasoning[] = [];
 
 	event(data: Record<string, unknown>): void {
-		if (data.type === 'response.output_text.delta' && typeof data.delta === 'string') {
-			this.#text += data.delta;
-			return;
+		// The runtime stops reading at the finished response.
+		if (this.#completed) return;
+		switch (data.type) {
+			case 'response.output_text.delta':
+				if (typeof data.delta === 'string') this.#stream(data.delta);
+				return;
+			case 'response.content_part.added':
+				this.#stream(textsOf([data.part], 'output_text').join(''));
+				return;
+			case 'response.content_part.done':
+				if (!this.#streamed) this.#text += textsOf([data.part], 'output_text').join('');
+				return;
+			case 'response.output_item.done':
+				this.#item(data.item, data.output_index);
+				return;
+			case 'response.completed':
+				this.#completed = true;
+				if (isPlainRecord(data.response) && Array.isArray(data.response.output))
+					this.#output(data.response.output);
 		}
-		if (data.type !== 'response.output_item.done' || !isPlainRecord(data.item)) return;
-		const item = data.item;
-		const texts = (list: unknown, type: string): string[] =>
-			(Array.isArray(list) ? list : []).flatMap((part) =>
-				isPlainRecord(part) && part.type === type && typeof part.text === 'string'
-					? [part.text]
-					: []
-			);
-		if (item.type === 'message') {
-			this.#finished += texts(item.content, 'output_text').join('');
-			if (typeof item.id === 'string')
-				this.messages.push({
-					id: item.id,
-					...(typeof item.phase === 'string' ? { phase: item.phase } : {}),
-				});
-		} else if (
-			item.type === 'reasoning' &&
-			typeof item.id === 'string' &&
-			typeof item.encrypted_content === 'string'
-		)
+	}
+
+	#stream(text: string): void {
+		if (text === '') return;
+		this.#text += text;
+		this.#streamed = true;
+	}
+
+	/** The finished response: what no earlier event finished, all its text when none came before, and its messages. */
+	#output(output: unknown[]): void {
+		for (const [index, item] of output.entries()) this.#item(item, index);
+		if (this.#text === '')
+			this.#text = output
+				.flatMap((item) =>
+					isPlainRecord(item) && item.type === 'message' ? textsOf(item.content, 'output_text') : []
+				)
+				.join('');
+		this.messages = replayedMessages(output, this.#text);
+	}
+
+	/** Records a finished call or reasoning item, once: the finished response repeats those that ended before it. */
+	#item(item: unknown, index: unknown): void {
+		if (!isPlainRecord(item)) return;
+		if (item.type === 'reasoning') {
+			const { id, encrypted_content: encryptedContent } = item;
+			if (typeof id !== 'string' || typeof encryptedContent !== 'string') return;
+			if (this.#completed && this.reasoning.some((seen) => seen.id === id)) return;
 			this.reasoning.push({
-				id: item.id,
-				encryptedContent: item.encrypted_content,
-				summary: texts(item.summary, 'summary_text'),
+				id,
+				encryptedContent,
+				summary: textsOf(item.summary, 'summary_text'),
 			});
-		else if (
+		} else if (
 			item.type === 'function_call' &&
 			typeof item.call_id === 'string' &&
 			typeof item.name === 'string'
-		)
-			this.#calls.set(
-				typeof data.output_index === 'number' ? data.output_index : this.#calls.size,
-				{
-					...(typeof item.id === 'string' ? { itemId: item.id } : {}),
-					callId: item.call_id,
-					name: item.name,
-					rawArgs: typeof item.arguments === 'string' ? item.arguments : '',
-				}
-			);
+		) {
+			// The stream's grammar takes an index as an integer or as its digits.
+			const at = Number(index ?? Number.NaN);
+			const position = Number.isSafeInteger(at) ? at : this.#calls.size;
+			if (this.#completed && this.#calls.has(position)) return;
+			this.#calls.set(position, {
+				...(typeof item.id === 'string' ? { itemId: item.id } : {}),
+				callId: item.call_id,
+				name: item.name,
+				rawArgs: typeof item.arguments === 'string' ? item.arguments : '',
+			});
+		}
 	}
 
 	get text(): string {
-		return this.#text === '' ? this.#finished : this.#text;
+		return this.#text;
 	}
 
 	/** The calls in the order of their output items. */
@@ -100,7 +168,7 @@ export class ResponsesObserver {
 const REPEATS =
 	/^data:\s*\{\s*"type"\s*:\s*"response\.(?:created|queued|in_progress|completed|incomplete|failed|[a-z_.]+\.(?:added|done))"/;
 
-/** Whether an unfinished line is one that repeats what the request or an earlier event held. */
+/** Whether an unfinished event, given as one line, is one that repeats what the request or an earlier event held. */
 export const responsesLineRepeats = (line: string): boolean => REPEATS.test(line);
 
 /** The output one event adds, its whole line when it is no event of the Responses API. */

@@ -44,6 +44,9 @@ const KNOWN: [&str; 18] = [
     "response.function_call_arguments.done",
 ];
 
+/// The finished response's message texts, joined in output order.
+const COMPLETED_TEXT: &str = "resp:completed:text";
+
 /// The only keys an unknown `response.` event may carry, none of them text.
 const UNKNOWN_KEYS: [&str; 6] = [
     "type",
@@ -691,6 +694,9 @@ impl ResponsesGrammar {
             }
             let given = given.as_object().ok_or(REFUSED)?;
             self.finish_item(&id, given, Form::Completed, take_all)?;
+            if self.items[&id].kind == "message" {
+                self.scan_completed(given.get("content"));
+            }
         }
         // The runtime sends the message texts it takes here as one piece.
         let units: usize = self
@@ -703,6 +709,20 @@ impl ResponsesGrammar {
             return Err(REFUSED);
         }
         Ok(())
+    }
+
+    /// Feeds a finished message's texts to a channel of their own. The runtime joins them in output order whether or not
+    /// it takes the join, and they may have streamed in another order.
+    fn scan_completed(&mut self, content: Option<&Value>) {
+        let parts = content.and_then(Value::as_array).into_iter().flatten();
+        for part in parts.filter_map(Value::as_object) {
+            if str_of(part, "type") == Some("output_text")
+                && let Some(text) = str_of(part, "text")
+            {
+                self.feeds
+                    .push((COMPLETED_TEXT.to_owned(), text.to_owned()));
+            }
+        }
     }
 
     /// An incomplete response names only items its stream opened: the runtime reports a web search call it names.

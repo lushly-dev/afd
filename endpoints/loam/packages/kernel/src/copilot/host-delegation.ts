@@ -83,6 +83,7 @@ export interface HostDelegationBridge {
 		sawOutput: boolean;
 		readonly streamedOutputBytes: number;
 		read(chunk: Uint8Array): void;
+		finish(): void;
 	};
 	readonly checkPortMessage: (
 		data: unknown,
@@ -782,6 +783,7 @@ export function openChildPorts(
 				run.signal.removeEventListener('abort', onAbort);
 				child.streams.delete(stream);
 			}
+			usageReader.finish();
 
 			// Bound final accounting by reported usage (and streamed-byte floor on output or mid-stream abort).
 			const inputDelta = streamBudgetExceeded

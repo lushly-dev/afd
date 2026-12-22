@@ -55,6 +55,7 @@ function observedRound() {
 		{ type: 'response.output_item.done', output_index: 2, item: call },
 		{ type: 'response.output_item.done', output_index: 0, item: reasoning },
 		{ type: 'response.output_item.done', output_index: 1, item: said },
+		{ type: 'response.completed', response: { output: [reasoning, said, call] } },
 	];
 	const bytes = new TextEncoder().encode(
 		events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
@@ -102,7 +103,7 @@ describe('a specialist over the Responses API (9.5, #5447)', () => {
 			reasoning: [
 				{ id: 'rs_1', encryptedContent: 'invented-ciphertext', summary: ['Read it first.'] },
 			],
-			messages: [{ id: 'msg_1', phase: 'commentary' }],
+			messages: [{ id: 'msg_1', phase: 'commentary', text: 'Reading.' }],
 		});
 	});
 

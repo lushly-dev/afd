@@ -436,11 +436,21 @@ export class ResponsesGrammar {
 			if (named.has(id)) refuse();
 			named.add(id);
 			this.finishItem(item, given as Record<string, unknown>, 'completed', takeAll);
+			if (item.type === 'message') this.scanCompleted((given as Record<string, unknown>).content);
 		}
 		// The runtime sends the message texts it takes here as one piece.
 		let units = 0;
 		for (const [channel, text] of this.feeds) if (channel === 'resp:all:text') units += text.length;
 		if (units > MAX_PIECE_UNITS) refuse();
+	}
+
+	/**
+	 * Feeds a finished message's texts to a channel of their own. The runtime joins them in output order whether or not
+	 * it takes the join, and they may have streamed in another order.
+	 */
+	private scanCompleted(content: unknown): void {
+		for (const part of content as Array<Record<string, unknown>>)
+			if (part.type === 'output_text') this.feeds.push([COMPLETED_TEXT, part.text as string]);
 	}
 
 	/** An incomplete response names only items its stream opened: the runtime reports a web search call it names. */
@@ -458,6 +468,9 @@ export class ResponsesGrammar {
 		}
 	}
 }
+
+/** The finished response's message texts, joined in output order. */
+const COMPLETED_TEXT = 'resp:completed:text';
 
 /** An item's own channel, in a namespace of its own so no item id can name a joined channel. */
 const itemChannel = (id: string, key: string): string => `resp:item:${id}:${key}`;
