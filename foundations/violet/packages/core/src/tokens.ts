@@ -8,6 +8,7 @@
 
 import { buildRampRepeatGroups, buildRampUnevenViolations } from './constraints/ramp.js';
 import { validateConstraintForToken } from './constraints/validators.js';
+import { UnsafeCssSelectorError } from './css/selector.js';
 import {
 	InheritanceResolutionError,
 	type ResolveOptions,
@@ -219,6 +220,11 @@ export async function exportTokens(
 	try {
 		content = transformer.transform(selected, transform);
 	} catch (error) {
+		if (error instanceof UnsafeCssSelectorError) {
+			throw new TokenDomainError(ErrorCodes.VALIDATION_ERROR, error.message, error.suggestion, {
+				cause: error,
+			});
+		}
 		throw new TokenDomainError(
 			ErrorCodes.VALIDATION_ERROR,
 			`Export to ${format} failed: ${error instanceof Error ? error.message : String(error)}`,

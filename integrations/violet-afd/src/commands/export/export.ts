@@ -1,5 +1,9 @@
 import { sanitizeResolutionError, scopeResolvedToken } from '@lushly-dev/violet-core/analysis';
-import { UnsafeCssValueError, checkCssToken } from '@lushly-dev/violet-core/css';
+import {
+	UnsafeCssSelectorError,
+	UnsafeCssValueError,
+	checkCssToken,
+} from '@lushly-dev/violet-core/css';
 import {
 	InheritanceResolutionError,
 	matchesGlob,
@@ -212,6 +216,15 @@ export const exportCommand = defineVioletCommand<typeof InputSchema, Output>({
 					code: ErrorCodes.INVALID_TOKEN_VALUE,
 					message: error.message,
 					suggestion: `Fix the value of '${error.tokenId}' with 'violet-token-override' at the node that sets it`,
+				});
+			}
+			// Only the css transformer writes the selector, so only it refuses one (#5556)
+			if (error instanceof UnsafeCssSelectorError) {
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: error.message,
+					suggestion: error.suggestion,
+					details: { field: 'selector' },
 				});
 			}
 			return failure({

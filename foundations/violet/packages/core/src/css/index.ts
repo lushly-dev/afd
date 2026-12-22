@@ -5,5 +5,6 @@
  * (`@lushly-dev/violet-core/css`).
  */
 export * from './safe-css.js';
+export { UnsafeCssSelectorError } from './selector.js';
 export * from './specimens.js';
 export * from './token-value.js';

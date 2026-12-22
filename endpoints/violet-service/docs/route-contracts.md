@@ -22,7 +22,7 @@ How the service's tests prove that the 13 hosted routes [#5184](https://github.c
 - **The deprecated compare route** still answers `200`, with a `DEPRECATED_COMMAND` warning and `metadata.deprecated` in its body.
 - **Existing-route parameters** fixed in #5199:
   - `reason` on `POST /api/v1/nodes/{id}/tokens` is stored on the node's operation log and its audit event.
-  - `selector` replaces `:root` in CSS output.
+  - `selector` replaces `:root` in CSS output when it is one CSS selector list, and is refused with `400 VALIDATION_ERROR` otherwise. An empty one is refused too.
   - `groupByCategory=true` groups SCSS output by category.
   - `exportStyle` takes `flat` or `nested`, defaults to `nested` when it is absent or empty, and refuses any other value with `400 VALIDATION_ERROR`.
 
