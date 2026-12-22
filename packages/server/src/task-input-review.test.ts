@@ -2047,4 +2047,379 @@ describe('MCP Tasks input_required review regressions', () => {
 		});
 		approvedCtxHold.resolve({});
 	});
+
+	// #3949: mixed 1.0 / 1.1 processes sharing one TaskStore.
+	const makeSpaceAuth = (nowMs: number) => ({
+		...makeAuth({
+			full: makeCreds('alice', ['space:alpha'], { nowMs }),
+			narrowed: makeCreds('alice', [], { nowMs }),
+		}),
+		resolver: {
+			visible: () => true,
+			known: () => true,
+			resolve: (_command: string, input: unknown, creds: Credentials) => {
+				const space = (input as { space?: string } | undefined)?.space;
+				if (space && !creds.scopes.includes(`space:${space}`)) {
+					return { missing: [`space:${space}`] };
+				}
+				return 'allowed' as const;
+			},
+		},
+	});
+
+	it('provides compatible reads and explicitly refuses pending-input updates on a tasks 1.0 peer sharing a store (#3949)', async () => {
+		const clock11 = fixedClock(NOW_MS);
+		const clock10 = fixedClock(NOW_MS);
+		const baseStore = new InMemoryTaskStore();
+		const peer10Changes: TaskChange['kind'][] = [];
+		const peer10Store: TaskStore = {
+			keepsInput: true,
+			create: (r, c) => baseStore.create(r, c),
+			get: (id, owner) => baseStore.get(id, owner),
+			expire: (now) => baseStore.expire(now),
+			update(id, owner, change) {
+				peer10Changes.push(change.kind);
+				return baseStore.update(id, owner, change);
+			},
+		};
+
+		let runs = 0;
+		const gatedCmd = defineCommand({
+			name: 'mixed-delete',
+			description: 'Gated delete command',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Delete item?',
+			input: z.object({ space: z.string() }),
+			async handler(input) {
+				runs += 1;
+				return success({ deleted: input.space });
+			},
+		});
+		// On the 1.0 peer, the same command is exposed inline (`task: 'never'`) alongside another
+		// task command so the peer still serves `tasks` 1.0 over the shared store.
+		const inlinePeerCmd = defineCommand({
+			name: 'mixed-delete',
+			description: 'Gated delete command (inline on 1.0 peer)',
+			expose: { mcp: true },
+			task: 'never',
+			confirmPrompt: 'Delete item?',
+			input: z.object({ space: z.string() }),
+			async handler(input) {
+				runs += 1;
+				return success({ deleted: input.space });
+			},
+		});
+		const plainTaskCmd = defineCommand({
+			name: 'mixed-plain',
+			description: 'Plain task command',
+			expose: { mcp: true },
+			task: 'optional',
+			input: z.object({}),
+			handler: async () => success({ ok: true }),
+		});
+
+		const auth = makeSpaceAuth(NOW_MS);
+
+		const handler11 = createMcpHandler({
+			name: 'srv-11',
+			version: '1.0.0',
+			commands: [gatedCmd, plainTaskCmd],
+			toolStrategy: 'individual',
+			clock: clock11,
+			confirmations: 'require-human',
+			auth,
+			taskStore: baseStore,
+			taskOptions: { ...fastTaskOptions, callersIdentifiedByHook: false, allowInput: true },
+		});
+		const handler10 = createMcpHandler({
+			name: 'srv-10',
+			version: '1.0.0',
+			commands: [inlinePeerCmd, plainTaskCmd],
+			toolStrategy: 'individual',
+			clock: clock10,
+			confirmations: 'require-human',
+			auth,
+			taskStore: peer10Store,
+			taskOptions: { ...fastTaskOptions, callersIdentifiedByHook: false, allowInput: false },
+		});
+		const { url: url11 } = await listenHandler(handler11);
+		const { url: url10 } = await listenHandler(handler10);
+
+		const created = await rpc(
+			url11,
+			'tools/call',
+			{ name: 'mixed-delete', arguments: { space: 'alpha' } },
+			formAndTasks({ token: 'full' })
+		);
+		const taskId = String((created.body.result as Record<string, unknown>).taskId);
+		const [key] = singleQuestion(
+			await waitForInputRequired(url11, taskId, formAndTasks({ token: 'full' }))
+		);
+
+		// 1. Compatible read on 1.0 peer: returns input_required + inputRequests with form capability.
+		const get10 = await rpc(url10, 'tasks/get', { taskId }, formAndTasks({ token: 'full' }));
+		expect(get10.body.error).toBeUndefined();
+		const detailed10 = get10.body.result as Record<string, unknown>;
+		expect(detailed10.status).toBe('input_required');
+		const [key10] = singleQuestion(detailed10);
+		expect(key10).toBe(key);
+
+		// 2. Compatible read still enforces elicitation capability (-32021) and input scope.
+		const getNoForm = await rpc(url10, 'tasks/get', { taskId }, { tasks: true, token: 'full' });
+		expect(getNoForm.body.error).toMatchObject({ code: -32021 });
+
+		const getNarrowed = await rpc(
+			url10,
+			'tasks/get',
+			{ taskId },
+			formAndTasks({ token: 'narrowed' })
+		);
+		expect(getNarrowed.body.error).toMatchObject({
+			code: -32600,
+			data: { code: ErrorCodes.INSUFFICIENT_SCOPE },
+		});
+
+		// 3. Input-specific scope check runs BEFORE the 1.0 allowInput refusal on tasks/update.
+		const updNarrowed = await rpc(
+			url10,
+			'tasks/update',
+			{ taskId, inputResponses: { [key]: { action: 'accept', content: { confirm: true } } } },
+			formAndTasks({ token: 'narrowed' })
+		);
+		expect(updNarrowed.body.error).toMatchObject({
+			code: -32600,
+			data: { code: ErrorCodes.INSUFFICIENT_SCOPE },
+		});
+
+		// 4. Non-matching key, empty responses, and malformed responses (including extra form fields)
+		// still acknowledge with {}.
+		for (const inputResponses of [
+			{},
+			{ 'confirm-other': { action: 'accept', content: { confirm: true } } },
+			{ [key]: { action: 'accept', content: { confirm: 'yes' } } },
+			{ [key]: { action: 'accept', content: { confirm: true, extra: 'x' } } },
+		]) {
+			const noop = await rpc(
+				url10,
+				'tasks/update',
+				{ taskId, inputResponses },
+				formAndTasks({ token: 'full' })
+			);
+			expect(noop.body.error).toBeUndefined();
+		}
+
+		// 5. Valid answer (accept or decline) sent to the 1.0 peer is explicitly refused, never
+		// silently dropped, writes nothing to the store, and leaves the question outstanding.
+		const updAccept10 = await rpc(
+			url10,
+			'tasks/update',
+			{ taskId, inputResponses: { [key]: { action: 'accept', content: { confirm: true } } } },
+			formAndTasks({ token: 'full' })
+		);
+		expect(updAccept10.body.error).toMatchObject({
+			code: -32600,
+			data: {
+				code: ErrorCodes.UNSUPPORTED_OPTION,
+				retryable: false,
+			},
+		});
+		expect(
+			String((updAccept10.body.error as { data?: { suggestion?: string } }).data?.suggestion ?? '')
+		).toContain('TaskOptions.allowInput');
+
+		const updDecline10 = await rpc(
+			url10,
+			'tasks/update',
+			{ taskId, inputResponses: { [key]: { action: 'decline' } } },
+			formAndTasks({ token: 'full' })
+		);
+		expect(updDecline10.body.error).toMatchObject({
+			code: -32600,
+			data: { code: ErrorCodes.UNSUPPORTED_OPTION, retryable: false },
+		});
+		expect(peer10Changes).toEqual([]);
+		expect(runs).toBe(0);
+
+		// 6. The question is still outstanding and can be answered on the 1.1 peer.
+		const updAccept11 = await rpc(
+			url11,
+			'tasks/update',
+			{ taskId, inputResponses: { [key]: { action: 'accept', content: { confirm: true } } } },
+			formAndTasks({ token: 'full' })
+		);
+		expect(updAccept11.body.error).toBeUndefined();
+
+		const done = await waitForTerminal(url10, taskId, formAndTasks({ token: 'full' }));
+		expect(done.status).toBe('completed');
+		expect(unwrapTaskResult(done)).toMatchObject({ success: true, data: { deleted: 'alpha' } });
+		expect(runs).toBe(1);
+
+		// 7. Once terminal, a late update to the 1.0 peer still returns {}.
+		const updLate10 = await rpc(
+			url10,
+			'tasks/update',
+			{ taskId, inputResponses: { [key]: { action: 'accept', content: { confirm: true } } } },
+			formAndTasks({ token: 'full' })
+		);
+		expect(updLate10.body.error).toBeUndefined();
+
+		// 8. At the exact question expiry boundary (while the task TTL is still live), the 1.0 peer
+		// still enforces input scope and acknowledges a valid answer with {} instead of refusing
+		// with UNSUPPORTED_OPTION; cancelling via the 1.0 peer still cancels cleanly.
+		const created2 = await rpc(
+			url11,
+			'tools/call',
+			{ name: 'mixed-delete', arguments: { space: 'alpha' } },
+			formAndTasks({ token: 'full' })
+		);
+		const taskId2 = String((created2.body.result as Record<string, unknown>).taskId);
+		const [key2] = singleQuestion(
+			await waitForInputRequired(url11, taskId2, formAndTasks({ token: 'full' }))
+		);
+		// maxRunMs is 10_000 (< 10 min form timeout) and ttlMs is 70_000, so expiresAt === NOW_MS + 10_000.
+		clock10.advance(fastTaskOptions.maxRunMs);
+		const updExpiredNarrowed = await rpc(
+			url10,
+			'tasks/update',
+			{
+				taskId: taskId2,
+				inputResponses: { [key2]: { action: 'accept', content: { confirm: true } } },
+			},
+			formAndTasks({ token: 'narrowed' })
+		);
+		expect(updExpiredNarrowed.body.error).toMatchObject({
+			code: -32600,
+			data: { code: ErrorCodes.INSUFFICIENT_SCOPE },
+		});
+		const updExpired10 = await rpc(
+			url10,
+			'tasks/update',
+			{
+				taskId: taskId2,
+				inputResponses: { [key2]: { action: 'accept', content: { confirm: true } } },
+			},
+			formAndTasks({ token: 'full' })
+		);
+		expect(updExpired10.body.error).toBeUndefined();
+		expect(peer10Changes).toEqual([]);
+
+		const cancel10 = await rpc(
+			url10,
+			'tasks/cancel',
+			{ taskId: taskId2 },
+			formAndTasks({ token: 'full' })
+		);
+		expect(cancel10.body.error).toBeUndefined();
+		const cancelled = await waitForTerminal(url10, taskId2, formAndTasks({ token: 'full' }));
+		expect(cancelled.status).toBe('cancelled');
+		expect(peer10Changes).toEqual(['cancel-requested']);
+		expect(runs).toBe(1);
+	});
+
+	it('enforces input scope and strips approvalToken on completed approval refusals read through a tasks 1.0 peer (#3949)', async () => {
+		const clock = fixedClock(NOW_MS);
+		const sharedStore = new InMemoryTaskStore();
+		const approvedCmd = defineCommand({
+			name: 'mixed-approve',
+			description: 'Approval-gated task',
+			expose: { mcp: true },
+			task: 'required',
+			approval: 'required',
+			input: z.object({ space: z.string() }),
+			handler: async () => success({ ok: true }),
+		});
+		const inlinePeerCmd = defineCommand({
+			name: 'mixed-approve',
+			description: 'Approval-gated task (inline on 1.0 peer)',
+			expose: { mcp: true },
+			task: 'never',
+			approval: 'required',
+			input: z.object({ space: z.string() }),
+			handler: async () => success({ ok: true }),
+		});
+		const plainTaskCmd = defineCommand({
+			name: 'mixed-plain-two',
+			description: 'Plain task',
+			expose: { mcp: true },
+			task: 'optional',
+			input: z.object({}),
+			handler: async () => success({ ok: true }),
+		});
+		const auth = makeSpaceAuth(NOW_MS);
+		const handler11 = createMcpHandler({
+			name: 'srv-app-11',
+			version: '1.0.0',
+			commands: [approvedCmd, plainTaskCmd],
+			toolStrategy: 'individual',
+			clock,
+			middleware: [
+				createApprovalMiddleware({
+					secret: APPROVAL_SECRET,
+					relay: 'mcp-elicitation',
+					clock,
+				}),
+			],
+			approver: (ctx) => (ctx as Record<string, unknown>).isApprover === true,
+			createContext: (req) => ({ isApprover: req.headers['x-approver'] === 'true' }),
+			auth,
+			taskStore: sharedStore,
+			taskOptions: { ...fastTaskOptions, callersIdentifiedByHook: false, allowInput: true },
+		});
+		const handler10 = createMcpHandler({
+			name: 'srv-app-10',
+			version: '1.0.0',
+			commands: [inlinePeerCmd, plainTaskCmd],
+			toolStrategy: 'individual',
+			clock,
+			auth,
+			taskStore: sharedStore,
+			taskOptions: { ...fastTaskOptions, callersIdentifiedByHook: false, allowInput: false },
+		});
+		const { url: url11 } = await listenHandler(handler11);
+		const { url: url10 } = await listenHandler(handler10);
+
+		const created = await rpc(
+			url11,
+			'tools/call',
+			{ name: 'mixed-approve', arguments: { space: 'alpha' } },
+			formAndTasks({ token: 'full', approver: true })
+		);
+		const taskId = String((created.body.result as Record<string, unknown>).taskId);
+		const approverDone = await waitForTerminal(
+			url11,
+			taskId,
+			formAndTasks({ token: 'full', approver: true })
+		);
+		const approverBody = unwrapTaskResult(approverDone);
+		const rawToken = (
+			(approverBody.error as Record<string, unknown>).details as Record<string, unknown>
+		).approvalToken;
+		expect(typeof rawToken).toBe('string');
+		const token = rawToken as string;
+		expect(token.length).toBeGreaterThan(0);
+
+		// Narrowed reader on 1.0 peer is refused with INSUFFICIENT_SCOPE.
+		const narrowedGet = await rpc(
+			url10,
+			'tasks/get',
+			{ taskId },
+			formAndTasks({ token: 'narrowed' })
+		);
+		expect(narrowedGet.body.error).toMatchObject({
+			code: -32600,
+			data: { code: ErrorCodes.INSUFFICIENT_SCOPE },
+		});
+
+		// Authorized non-approver reader on 1.0 peer gets the completed refusal with approvalToken stripped.
+		const readerGet = await rpc(url10, 'tasks/get', { taskId }, formAndTasks({ token: 'full' }));
+		expect(readerGet.body.error).toBeUndefined();
+		const readerDetailed = readerGet.body.result as Record<string, unknown>;
+		expect(readerDetailed.status).toBe('completed');
+		expect(JSON.stringify(readerDetailed)).not.toContain(token);
+		expect(unwrapTaskResult(readerDetailed)).toMatchObject({
+			success: false,
+			error: { code: ErrorCodes.APPROVAL_REQUIRED },
+		});
+	});
 });

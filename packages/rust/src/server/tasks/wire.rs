@@ -22,6 +22,19 @@ pub(super) fn task_not_found() -> ErrorData {
     ErrorData::invalid_params("Task not found", None)
 }
 
+/// JSON-RPC `-32600` (`UNSUPPORTED_OPTION`) when a `tasks` 1.0 process receives a valid
+/// `tasks/update` answer to an outstanding question from a shared store (`spec/tasks.md`).
+pub(super) fn task_input_disabled() -> ErrorData {
+    ErrorData::invalid_request(
+        "This server process does not accept task input responses (tasks 1.0)",
+        Some(json!({
+            "code": error_codes::UNSUPPORTED_OPTION,
+            "suggestion": "The answer was not recorded and the question remains outstanding. Route tasks/update to a server process configured for tasks 1.1, or enable TaskOptions::with_allow_input consistently across every process sharing this TaskStore.",
+            "retryable": false,
+        })),
+    )
+}
+
 /// A generic internal error that names no one and nothing.
 pub(super) fn internal() -> ErrorData {
     ErrorData::internal_error("Internal error", None)

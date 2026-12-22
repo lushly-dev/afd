@@ -297,6 +297,19 @@ function taskNotFound(): ProtocolError {
 	return new ProtocolError(ProtocolErrorCode.InvalidParams, 'Task not found');
 }
 
+function taskInputDisabledError(): ProtocolError {
+	return new ProtocolError(
+		ProtocolErrorCode.InvalidRequest,
+		'This server process does not accept task input responses (tasks 1.0)',
+		{
+			code: ErrorCodes.UNSUPPORTED_OPTION,
+			suggestion:
+				'The answer was not recorded and the question remains outstanding. Route tasks/update to a server process configured for tasks 1.1, or enable TaskOptions.allowInput consistently across every process sharing this TaskStore.',
+			retryable: false,
+		}
+	);
+}
+
 function internalRpcError(): ProtocolError {
 	return new ProtocolError(ProtocolErrorCode.InternalError, 'Internal error');
 }
@@ -846,7 +859,6 @@ export class TaskRuntime<TCommand extends AnyZodCommandDefinition = AnyZodComman
 				const caller = await resolveCaller(ctx);
 				const record = await findTask(caller, params.taskId, true);
 				if (
-					!this.options.allowInput ||
 					isTerminalTaskStatus(record.status) ||
 					record.cancelRequested ||
 					!record.pendingInput ||
@@ -878,6 +890,12 @@ export class TaskRuntime<TCommand extends AnyZodCommandDefinition = AnyZodComman
 					return {} as never;
 				}
 				const now = this.clock.now();
+				if (!this.options.allowInput) {
+					if (now >= record.pendingInput.expiresAt) {
+						return {} as never;
+					}
+					throw taskInputDisabledError();
+				}
 				let applied: boolean | undefined;
 				try {
 					const res = await this.store.update(record.id, caller.owner, {

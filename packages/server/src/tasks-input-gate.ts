@@ -110,6 +110,10 @@ export function validateTaskInputResponse(
 	const required = Array.isArray(schema.required) ? schema.required : [];
 	const field = typeof required[0] === 'string' ? required[0] : undefined;
 	if (!field) return undefined;
+	// Enforce the requested form's exact field set (no unexpected extra keys).
+	if (Object.keys(raw.content).length !== 1 || !Object.hasOwn(raw.content, field)) {
+		return undefined;
+	}
 	if (typeof raw.content[field] !== 'boolean') {
 		return undefined;
 	}

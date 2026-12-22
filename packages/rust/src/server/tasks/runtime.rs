@@ -30,8 +30,8 @@ use super::input_runner::{
 };
 use super::wire::{
     completion, declares_tasks, detailed, hook_refusal, internal, internal_error_object,
-    is_task_id, missing_capability, new_task_id, run_timeout, task_limit, task_not_found,
-    token_expired, wire_task,
+    is_task_id, missing_capability, new_task_id, run_timeout, task_input_disabled, task_limit,
+    task_not_found, token_expired, wire_task,
 };
 use super::{
     InMemoryTaskStore, TaskChange, TaskOptions, TaskOwner, TaskRecord, TaskState, TaskStore,
@@ -776,8 +776,9 @@ impl McpServer {
         Ok(GetTaskResult::new(detailed(&record)))
     }
 
-    /// Answer an outstanding `input_required` question when `allow_input` is enabled, or ignore
-    /// every non-outstanding key and acknowledge with an empty result (`spec/tasks.md`).
+    /// Answer an outstanding `input_required` question when `allow_input` is enabled, refuse a
+    /// valid answer on a `tasks` 1.0 process rather than dropping it silently, and ignore every
+    /// non-outstanding key or non-answer response (`spec/tasks.md`).
     pub(crate) async fn serve_update_task(
         &self,
         params: UpdateTaskParams,
@@ -786,7 +787,7 @@ impl McpServer {
         let caller = self.task_caller::<UpdateTaskMethod>(context).await?;
         let record = self.find_task(&caller, &params.task_id, true).await?;
         let runtime = &self.inner.tasks;
-        if !runtime.allow_input() || record.status.is_terminal() || record.cancel_requested {
+        if record.status.is_terminal() || record.cancel_requested {
             return Ok(());
         }
         let Some(pending) = &record.pending_input else {
@@ -813,6 +814,12 @@ impl McpServer {
             return Ok(());
         };
         let now = crate::clock::read_clock(&self.task_clock()).await;
+        if !runtime.allow_input() {
+            if now >= pending.expires_at {
+                return Ok(());
+            }
+            return Err(task_input_disabled());
+        }
         let applied = runtime
             .store
             .apply_update(

@@ -178,6 +178,25 @@ def _insufficient_scope_rpc_error(view: ScopeView, forbidden: Sequence[str]) -> 
     )
 
 
+def _task_input_disabled_rpc_error() -> Exception:
+    from mcp import MCPError
+    from mcp_types import INVALID_REQUEST
+
+    return MCPError(
+        code=INVALID_REQUEST,
+        message="This server process does not accept task input responses (tasks 1.0)",
+        data={
+            "code": ErrorCodes.UNSUPPORTED_OPTION,
+            "suggestion": (
+                "The answer was not recorded and the question remains outstanding. "
+                "Route tasks/update to a server process configured for tasks 1.1, or enable "
+                "TaskOptions.allow_input consistently across every process sharing this TaskStore."
+            ),
+            "retryable": False,
+        },
+    )
+
+
 def task_limit_error() -> CommandError:
     return CommandError(
         code=ErrorCodes.RATE_LIMITED,

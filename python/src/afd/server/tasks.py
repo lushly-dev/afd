@@ -683,7 +683,9 @@ class TaskOptions:
     a task's input (its ``keeps_input`` is ``True``, as :class:`InMemoryTaskStore`'s is), so the
     default server asks and a custom 1.0 store keeps 1.0 behavior. ``True`` with a store that
     does not say so vouches that it does. The server advertises ``tasks`` at 1.1 when this is on
-    and at 1.0 when it is off. :func:`resolve_task_options` gives the effective value."""
+    and at 1.0 when it is off. Processes sharing a :class:`TaskStore` should use the same setting;
+    a process with it off refuses valid ``tasks/update`` answers with ``UNSUPPORTED_OPTION``.
+    :func:`resolve_task_options` gives the effective value."""
 
     def __post_init__(self) -> None:
         _positive_int(self.ttl_ms, "task_options.ttl_ms")

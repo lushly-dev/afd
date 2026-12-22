@@ -200,6 +200,23 @@ below, and its server refuses gated task commands at registration or when it is 
 does. A host that sets the option decides either way; one that turns it on with such a store
 vouches that the store keeps what this section needs (below).
 
+**Processes sharing a store.** Every process behind one shared `TaskStore` should use the same
+setting, since a `tasks` 1.0 process never writes the 1.1 store changes below. While processes
+disagree (for example during a rolling change or an explicit override), a `tasks` 1.0 process still
+provides compatible, safe reads of a `tasks` 1.1 record: `tasks/get` returns `input_required` and
+its `inputRequests` (and `completed` approval refusals) after applying the same owner, TTL,
+command-scope, input-specific scope, elicitation-capability (`-32021`) and approver token-stripping
+checks as 1.1, and `tasks/cancel` records `cancel-requested` as usual. On `tasks/update`, however, a
+`tasks` 1.0 process never silently acknowledges and drops an answer to an outstanding question:
+after the owner, TTL, command-scope and input-specific scope checks, if the task has an unanswered,
+unexpired question and the update carries a valid answer under that question's key, the process
+writes nothing to the store and refuses the request with JSON-RPC `-32600`,
+`data.code: "UNSUPPORTED_OPTION"`, `data.retryable: false`, and a `data.suggestion` naming the
+server's option (TypeScript `TaskOptions.allowInput`, Python `TaskOptions.allow_input`, Rust
+`TaskOptions::with_allow_input`) and saying that the answer was not recorded so the question remains
+outstanding. Updates for a task with no outstanding question, for an expired question, for another
+key, or with a response that would not count still change nothing and answer with an empty result.
+
 A task whose command is gated asks the gates' questions in the task, through the extension's
 `input_required` status, rather than on the call that creates it. The gates are a `confirmPrompt`
 the server enforces ([confirmations](./confirmations.md)), an approval policy the server's approval
@@ -345,7 +362,7 @@ bounds the run (above).
 
 **Recording an answer.** A response counts only when it is an answer to the question asked: an
 elicitation result whose `action` is `accept`, `decline` or `cancel`, and for `accept` whose
-`content` holds the form's boolean (a relay `accept` carries none). Any other response under the key
+`content` holds exactly the form's one boolean and no other field (a relay `accept` carries none). Any other response under the key
 (another result kind, a malformed one) changes nothing, and the question stays outstanding. The
 store records a response that counts in one atomic change, `input-answered`, that checks the task is
 not finished or cancelling, that the key is still outstanding and that the
@@ -358,7 +375,8 @@ applied before it, before or after an answer and on whichever process, cancels t
 handler never runs; one applied after it is a cancellation of a running task, cooperative as above.
 An answer that arrives after a cancel was requested changes nothing. Every other response (another key, a
 key already answered, a late one) changes nothing, as the extension says, and every `tasks/update`
-is acknowledged with an empty result. The acknowledgement can come before the task leaves
+is acknowledged with an empty result (except a `tasks` 1.0 process refusing an answer to an
+unanswered, unexpired question, above). The acknowledgement can come before the task leaves
 `input_required`: a `tasks/get` just after it may still show the question until the runner takes
 the answer. A store keeps what its questions need: the question itself (an approval form holds the validated
 input) and the validated input the answering check reads. A shared store keeps them where every

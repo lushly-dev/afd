@@ -210,7 +210,7 @@ and **20 profile codes** across nine optional profiles (`contexts`, `streaming`,
 | `COMMAND_SKIPPED` | `stopOnError` stopped the batch before this command started | No | Core executors (batch) |
 | `INVALID_PIPELINE_REQUEST` | The pipeline envelope is malformed. No step ran | No | Core executors (pipeline), router |
 | `PIPELINE_TIMEOUT` | The pipeline deadline passed: this step was aborted, or skipped | Yes | Core executors (pipeline) |
-| `UNSUPPORTED_OPTION` | The request uses an option this engine does not implement: pipeline `parallel`, a step's `stream`, or, in a Rust build without the `native` feature, a timeout | No | Core executors (pipeline; Rust registry and batch) |
+| `UNSUPPORTED_OPTION` | The request uses an option this engine does not implement: pipeline `parallel`, a step's `stream`, in a Rust build without the `native` feature a timeout, or a `tasks/update` answer sent to a `tasks` 1.0 server process whose task-input option is off ([Tasks](./tasks.md#asking-a-person-in-a-task)) | No | Core executors (pipeline; Rust registry and batch); server engine (Tasks) |
 
 ### Profile catalogs
 

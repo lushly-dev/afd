@@ -1212,3 +1212,424 @@ async def test_review_boundary_answer_advancing_to_second_question_is_not_cancel
         done = await _wait_terminal(http, tid)
         assert done["status"] == "completed"
         assert _unwrap_task_result(done)["data"] == {"ran": True}
+
+
+class _SpaceResolver:
+    def visible(self, command: str, creds: Any) -> bool:
+        return True
+
+    def known(self, command: str, creds: Any) -> bool:
+        return True
+
+    def resolve(self, command: str, command_input: Any, creds: Any) -> Any:
+        space = command_input.get("space") if isinstance(command_input, dict) else None
+        if space and f"space:{space}" not in creds.scopes:
+            return {"missing": [f"space:{space}"]}
+        return "allowed"
+
+
+class _SpaceInput(BaseModel):
+    space: str
+
+
+# 23. #3949: mixed 1.0 / 1.1 processes sharing one TaskStore
+async def test_mixed_1_0_and_1_1_shared_store_reads_safely_and_refuses_dropped_updates():
+    from afd.core.errors import ErrorCodes
+    from tests.test_task_input_cases import _make_auth, _make_creds
+
+    clk11 = fixed_clock(NOW_MS)
+    clk10 = fixed_clock(NOW_MS)
+    base_store = InMemoryTaskStore()
+    peer10_changes: list[str] = []
+
+    class TrackingStore:
+        keeps_input = True
+
+        async def create(self, record: TaskRecord, call: Any) -> None:
+            await base_store.create(record, call)
+
+        async def get(self, task_id: str, owner: str) -> TaskRecord | None:
+            return await base_store.get(task_id, owner)
+
+        async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
+            peer10_changes.append(change.kind)
+            return await base_store.update(task_id, owner, change)
+
+        async def expire(self, now: int) -> int:
+            return await base_store.expire(now)
+
+    auth = _make_auth(
+        {
+            "full": _make_creds("alice", ["space:alpha"], now_ms=NOW_MS),
+            "narrowed": _make_creds("alice", [], now_ms=NOW_MS),
+        },
+        resolver=_SpaceResolver(),
+    )
+
+    runs = 0
+    server11 = create_server(
+        "srv-mixed-11",
+        tool_strategy="individual",
+        confirmations="require-human",
+        auth=auth,
+        clock=clk11,
+        task_store=base_store,
+        task_options=TaskOptions(
+            allow_input=True,
+            poll_interval_ms=10,
+            check_interval_ms=10,
+            max_run_ms=10_000,
+            ttl_ms=60_000,
+            callers_identified_by_hook=False,
+        ),
+    )
+    server10 = create_server(
+        "srv-mixed-10",
+        tool_strategy="individual",
+        confirmations="require-human",
+        auth=auth,
+        clock=clk10,
+        task_store=TrackingStore(),
+        task_options=TaskOptions(
+            allow_input=False,
+            poll_interval_ms=10,
+            check_interval_ms=10,
+            max_run_ms=10_000,
+            ttl_ms=60_000,
+            callers_identified_by_hook=False,
+        ),
+    )
+
+    @server11.command(
+        "mixed-delete",
+        "Gated delete command",
+        input_schema=_SpaceInput,
+        expose=MCP,
+        task="required",
+        confirm_prompt="Delete item?",
+    )
+    async def mixed_delete_11(input: _SpaceInput) -> CommandResult[Any]:
+        nonlocal runs
+        runs += 1
+        return success({"deleted": input.space})
+
+    @server11.command("mixed-plain", "Plain task", expose=MCP, task="optional")
+    async def mixed_plain_11(input: Any) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    # On the 1.0 peer, the same command is exposed inline (`task="never"`) alongside another task
+    # command so the peer still serves `tasks` 1.0 over the shared store.
+    @server10.command(
+        "mixed-delete",
+        "Gated delete command (inline on 1.0 peer)",
+        input_schema=_SpaceInput,
+        expose=MCP,
+        task="never",
+        confirm_prompt="Delete item?",
+    )
+    async def mixed_delete_10(input: _SpaceInput) -> CommandResult[Any]:
+        nonlocal runs
+        runs += 1
+        return success({"deleted": input.space})
+
+    @server10.command("mixed-plain", "Plain task", expose=MCP, task="optional")
+    async def mixed_plain_10(input: Any) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    full_h = {"Authorization": "Bearer full"}
+    narrowed_h = {"Authorization": "Bearer narrowed"}
+
+    async with _http_client(server11) as http11, _http_client(server10) as http10:
+        _, created = await _rpc(
+            http11,
+            "tools/call",
+            {"name": "mixed-delete", "arguments": {"space": "alpha"}},
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        tid = created["result"]["taskId"]
+        key, _ = _single_question(
+            await _wait_input(http11, tid, headers=full_h, elicitation={"form": {}})
+        )
+
+        # 1. Compatible read on 1.0 peer: returns input_required + inputRequests with form cap.
+        _, get10 = await _rpc(
+            http10, "tasks/get", {"taskId": tid}, headers=full_h, elicitation={"form": {}}
+        )
+        assert "error" not in get10
+        assert get10["result"]["status"] == "input_required"
+        key10, _ = _single_question(get10["result"])
+        assert key10 == key
+
+        # 2. Compatible read still enforces elicitation capability (-32021) and input scope.
+        _, get_no_form = await _rpc(http10, "tasks/get", {"taskId": tid}, headers=full_h)
+        assert get_no_form["error"]["code"] == -32021
+
+        _, get_narrowed = await _rpc(
+            http10, "tasks/get", {"taskId": tid}, headers=narrowed_h, elicitation={"form": {}}
+        )
+        assert get_narrowed["error"]["code"] == -32600
+        assert get_narrowed["error"]["data"]["code"] == ErrorCodes.INSUFFICIENT_SCOPE
+
+        # 3. Input-specific scope check runs BEFORE the 1.0 allow_input refusal on tasks/update.
+        _, upd_narrowed = await _rpc(
+            http10,
+            "tasks/update",
+            {
+                "taskId": tid,
+                "inputResponses": {key: {"action": "accept", "content": {"confirm": True}}},
+            },
+            headers=narrowed_h,
+            elicitation={"form": {}},
+        )
+        assert upd_narrowed["error"]["code"] == -32600
+        assert upd_narrowed["error"]["data"]["code"] == ErrorCodes.INSUFFICIENT_SCOPE
+
+        # 4. Empty, wrong-key, and malformed responses (including extra form fields) still
+        # acknowledge with {}.
+        for payload in (
+            {},
+            {"confirm-other": {"action": "accept", "content": {"confirm": True}}},
+            {key: {"action": "accept", "content": {"confirm": "yes"}}},
+            {key: {"action": "accept", "content": {"confirm": True, "extra": "x"}}},
+        ):
+            _, noop = await _rpc(
+                http10,
+                "tasks/update",
+                {"taskId": tid, "inputResponses": payload},
+                headers=full_h,
+                elicitation={"form": {}},
+            )
+            assert "error" not in noop
+
+        # 5. Valid answer (accept or decline) sent to the 1.0 peer is explicitly refused, writes
+        # nothing to the store, and leaves the question outstanding.
+        _, upd_accept_10 = await _rpc(
+            http10,
+            "tasks/update",
+            {
+                "taskId": tid,
+                "inputResponses": {key: {"action": "accept", "content": {"confirm": True}}},
+            },
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        assert upd_accept_10["error"]["code"] == -32600
+        assert upd_accept_10["error"]["data"]["code"] == ErrorCodes.UNSUPPORTED_OPTION
+        assert upd_accept_10["error"]["data"]["retryable"] is False
+        assert "TaskOptions.allow_input" in upd_accept_10["error"]["data"]["suggestion"]
+
+        _, upd_decline_10 = await _rpc(
+            http10,
+            "tasks/update",
+            {"taskId": tid, "inputResponses": {key: {"action": "decline"}}},
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        assert upd_decline_10["error"]["code"] == -32600
+        assert upd_decline_10["error"]["data"]["code"] == ErrorCodes.UNSUPPORTED_OPTION
+        assert upd_decline_10["error"]["data"]["retryable"] is False
+        assert peer10_changes == []
+        assert runs == 0
+
+        # 6. The question is still outstanding and completes when answered on the 1.1 peer.
+        _, upd_accept_11 = await _rpc(
+            http11,
+            "tasks/update",
+            {
+                "taskId": tid,
+                "inputResponses": {key: {"action": "accept", "content": {"confirm": True}}},
+            },
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        assert "error" not in upd_accept_11
+
+        done = await _wait_terminal(http10, tid, headers=full_h, elicitation={"form": {}})
+        assert done["status"] == "completed"
+        assert _unwrap_task_result(done)["data"] == {"deleted": "alpha"}
+        assert runs == 1
+
+        # 7. Once terminal, a late update to the 1.0 peer still returns {}.
+        _, upd_late_10 = await _rpc(
+            http10,
+            "tasks/update",
+            {
+                "taskId": tid,
+                "inputResponses": {key: {"action": "accept", "content": {"confirm": True}}},
+            },
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        assert "error" not in upd_late_10
+
+        # 8. At the exact question expiry boundary (while the task TTL is still live), the 1.0 peer
+        # still enforces input scope and acknowledges a valid answer with {} instead of refusing
+        # with UNSUPPORTED_OPTION; cancelling via the 1.0 peer still cancels cleanly.
+        _, created2 = await _rpc(
+            http11,
+            "tools/call",
+            {"name": "mixed-delete", "arguments": {"space": "alpha"}},
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        tid2 = created2["result"]["taskId"]
+        key2, _ = _single_question(
+            await _wait_input(http11, tid2, headers=full_h, elicitation={"form": {}})
+        )
+        clk10.advance(10_000)
+        _, upd_expired_narrowed = await _rpc(
+            http10,
+            "tasks/update",
+            {
+                "taskId": tid2,
+                "inputResponses": {key2: {"action": "accept", "content": {"confirm": True}}},
+            },
+            headers=narrowed_h,
+            elicitation={"form": {}},
+        )
+        assert upd_expired_narrowed["error"]["code"] == -32600
+        assert upd_expired_narrowed["error"]["data"]["code"] == ErrorCodes.INSUFFICIENT_SCOPE
+
+        _, upd_expired_10 = await _rpc(
+            http10,
+            "tasks/update",
+            {
+                "taskId": tid2,
+                "inputResponses": {key2: {"action": "accept", "content": {"confirm": True}}},
+            },
+            headers=full_h,
+            elicitation={"form": {}},
+        )
+        assert "error" not in upd_expired_10
+        assert peer10_changes == []
+
+        _, cancel10 = await _rpc(
+            http10, "tasks/cancel", {"taskId": tid2}, headers=full_h, elicitation={"form": {}}
+        )
+        assert "error" not in cancel10
+        cancelled = await _wait_terminal(http10, tid2, headers=full_h, elicitation={"form": {}})
+        assert cancelled["status"] == "cancelled"
+        assert peer10_changes == ["cancel-requested"]
+        assert runs == 1
+
+
+# 24. #3949: completed approval refusal read through a tasks 1.0 peer enforces scope and strips token
+async def test_mixed_1_0_peer_enforces_scope_and_strips_approval_token_on_completed_refusal():
+    import json
+
+    from afd.core.errors import ErrorCodes
+    from tests.test_task_input_cases import _make_auth, _make_creds
+
+    clk = fixed_clock(NOW_MS)
+    shared_store = InMemoryTaskStore()
+
+    def approver_hook(req: ContextHookRequest, ctx: CommandContext) -> CommandContext:
+        ctx.extra["is_approver"] = req.header("x-approver") == "true"
+        return ctx
+
+    auth = _make_auth(
+        {
+            "full": _make_creds("alice", ["space:alpha"], now_ms=NOW_MS),
+            "narrowed": _make_creds("alice", [], now_ms=NOW_MS),
+        },
+        resolver=_SpaceResolver(),
+    )
+    mw = create_approval_middleware(secret=APPROVAL_SECRET, relay="mcp-elicitation", clock=clk)
+
+    server11 = create_server(
+        "srv-app-11",
+        tool_strategy="individual",
+        middleware=[mw],
+        context_hook=approver_hook,
+        approver=lambda ctx: ctx.extra.get("is_approver") is True,
+        auth=auth,
+        clock=clk,
+        task_store=shared_store,
+        task_options=TaskOptions(
+            allow_input=True,
+            poll_interval_ms=10,
+            check_interval_ms=10,
+            callers_identified_by_hook=False,
+        ),
+    )
+    server10 = create_server(
+        "srv-app-10",
+        tool_strategy="individual",
+        auth=auth,
+        clock=clk,
+        task_store=shared_store,
+        task_options=TaskOptions(
+            allow_input=False,
+            poll_interval_ms=10,
+            check_interval_ms=10,
+            callers_identified_by_hook=False,
+        ),
+    )
+
+    @server11.command(
+        "mixed-approve",
+        "Approval-gated task",
+        input_schema=_SpaceInput,
+        expose=MCP,
+        task="required",
+        approval="required",
+    )
+    async def mixed_approve_11(input: _SpaceInput) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    @server11.command("mixed-plain-two", "Plain task", expose=MCP, task="optional")
+    async def mixed_plain_11_2(input: Any) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    @server10.command(
+        "mixed-approve",
+        "Approval-gated task (inline on 1.0 peer)",
+        input_schema=_SpaceInput,
+        expose=MCP,
+        task="never",
+        approval="required",
+    )
+    async def mixed_approve_10(input: _SpaceInput) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    @server10.command("mixed-plain-two", "Plain task", expose=MCP, task="optional")
+    async def mixed_plain_10_2(input: Any) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    approver_h = {"Authorization": "Bearer full", "x-approver": "true"}
+    full_h = {"Authorization": "Bearer full"}
+    narrowed_h = {"Authorization": "Bearer narrowed"}
+
+    async with _http_client(server11) as http11, _http_client(server10) as http10:
+        _, created = await _rpc(
+            http11,
+            "tools/call",
+            {"name": "mixed-approve", "arguments": {"space": "alpha"}},
+            headers=approver_h,
+            elicitation={"form": {}},
+        )
+        tid = created["result"]["taskId"]
+        approver_done = await _wait_terminal(
+            http11, tid, headers=approver_h, elicitation={"form": {}}
+        )
+        token = _unwrap_task_result(approver_done)["error"]["details"]["approvalToken"]
+        assert isinstance(token, str) and token
+
+        # Narrowed reader on 1.0 peer is refused with INSUFFICIENT_SCOPE.
+        _, narrowed_get = await _rpc(
+            http10, "tasks/get", {"taskId": tid}, headers=narrowed_h, elicitation={"form": {}}
+        )
+        assert narrowed_get["error"]["code"] == -32600
+        assert narrowed_get["error"]["data"]["code"] == ErrorCodes.INSUFFICIENT_SCOPE
+
+        # Non-approver authorized reader on 1.0 peer gets the completed refusal with token stripped.
+        _, reader_get = await _rpc(
+            http10, "tasks/get", {"taskId": tid}, headers=full_h, elicitation={"form": {}}
+        )
+        assert "error" not in reader_get
+        assert reader_get["result"]["status"] == "completed"
+        assert token not in json.dumps(reader_get["result"])
+        assert _unwrap_task_result(reader_get["result"])["error"]["code"] == (
+            ErrorCodes.APPROVAL_REQUIRED
+        )
