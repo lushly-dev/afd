@@ -31,7 +31,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from botcore_factory import dials, experience, lane_machine, lane_readmission, loam_os, wake
+from botcore_factory import (
+    dials,
+    experience,
+    lane_checkpoint,
+    lane_machine,
+    lane_readmission,
+    loam_os,
+    wake,
+)
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
 from botcore_factory.lane_base import AT_THE_FRONT, LaneTrouble
@@ -172,21 +180,31 @@ def _read_machine_host_status(factory: Factory, then: str) -> dict[str, Any]:
 
 def require_machine_host(factory: Factory, then: str) -> None:
     """Refuse ``lane-start``/``run_loop`` unless the Loam OS host is up, has capacity for
-    ``lane.slots + 1`` machines, and its configured image satisfies the repository's pins."""
+    the slots, a cell and any parallel build, and its image satisfies the repository's pins."""
     status = _read_machine_host_status(factory, then)
-    slots = int(dials.value(factory.store.read()["dials"], "lane.slots"))
-    cap_problem = loam_os.host_capacity_problem(status, slots)
+    state = factory.store.read()
+    slots = int(dials.value(state["dials"], "lane.slots"))
+    repo_key = loam_os.repository_name(factory.config, factory.world.github.repository())
+    parallel = factory.config.machine_checkpoints and lane_checkpoint.has_headroom(
+        status,
+        repo_key,
+        factory.config.machine_size,
+        state["lane"],
+        float(dials.value(state["dials"], "host.minFreeGb")),
+        slots,
+        factory.config.machine_image,
+    )
+    minimum = slots + 1 + int(parallel)
+    cap_problem = loam_os.host_capacity_problem(status, slots, checkpoint=parallel)
     if cap_problem:
         raise Refusal(
             "HOST_CAPACITY_TOO_LOW",
             cap_problem,
-            f"Raise capacity.machines.max in Loam OS to at least lane.slots + 1 or lower "
-            f"lane.slots, then {then}",
+            f"Check capacity.machines.max or lower lane.slots, then {then}",
             recovery=EXTERNAL,
             requiredSlots=slots,
-            minimumMachines=slots + 1,
+            minimumMachines=minimum,
         )
-    repo_key = loam_os.repository_name(factory.config, factory.world.github.repository())
     spec = _read_target_nvmrc(factory.target)
     if spec and nvmrc_version(spec) is None:
         raise Refusal(
@@ -422,6 +440,8 @@ def lane_stop(factory: Factory, force: bool) -> dict[str, Any]:
     with factory.store.update("lane-stop") as state:
         validating = [e["branch"] for e in state["queue"] if e.get("state") == "validating"]
         finishing = [*validating, *(["coverage"] if state["lane"].get("coverage") else [])]
+        if state["lane"].get("checkpointBuild"):
+            finishing.append("checkpoint")
         if holder is not None and finishing and not force:
             state["lane"]["stopRequested"] = "after-validation"
             return {"running": True, "stopping": True, "finishing": finishing}
@@ -492,7 +512,19 @@ def resume(factory: Factory) -> list[str]:
             return resumed.actions
         machine_mode = lane_machine.is_machine_mode(factory.config)
         if machine_mode:
+            deferred = state["lane"].pop("checkpointCleanup", None)
+            if deferred:
+                state["lane"]["checkpointBuild"] = deferred
             lane_machine.adopt_on_resume(factory, state, resumed.actions)
+        else:
+            build = state["lane"].pop("checkpointBuild", None)
+            if build:
+                # Slot mode has no host client. Keep the ID until machine mode resumes.
+                state["lane"]["checkpointCleanup"] = {
+                    "machineId": build["machineId"],
+                    "cleanup": "lane-stop",
+                }
+            state["lane"].pop("checkpointPending", None)
         for entry in reversed([e for e in state["queue"] if e.get("state") == "validating"]):
             if machine_mode and entry.get("machineRun"):
                 continue  # Adopted via machine-get; do not stop in-flight Loam OS runs.
@@ -519,7 +551,7 @@ def resume(factory: Factory) -> list[str]:
                     for entry in state["queue"]
                     if entry.get("state") == "validating" and entry.get("slot")
                 ]
-                if state["lane"].get("coverage"):
+                if state["lane"].get("coverage") or state["lane"].get("checkpointBuild"):
                     active.append("coverage")
                 factory.world.validation_lock.reconcile(repo, pid, active)
                 factory.world.validation_lock.withdraw_waiter(repo, pid)
@@ -768,7 +800,7 @@ def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
             heartbeat.maybe_send(factory, state, running=True)
             lane = state["lane"]
             busy = any(e.get("state") == "validating" for e in state["queue"]) or bool(
-                lane.get("coverage")
+                lane.get("coverage") or lane.get("checkpointBuild")
             )
             if lane.get("stopRequested") and not busy:
                 break

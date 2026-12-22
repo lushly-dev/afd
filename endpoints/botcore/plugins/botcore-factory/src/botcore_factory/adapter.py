@@ -387,6 +387,11 @@ class FactoryConfig(BaseModel):
         default=None,
         description="Optional explicit loopback MCP URL for the Loam OS host",
     )
+    machine_checkpoints: bool = Field(
+        default=False,
+        strict=True,
+        description="Build and use Loam OS checkpoints in the machine lane",
+    )
     machine_image: str | None = Field(
         default=None, description="Optional Loam OS image name override for machine-create"
     )

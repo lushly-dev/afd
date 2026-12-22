@@ -142,6 +142,8 @@ def _verify(step: Step, entry: dict[str, Any]) -> MergeProgress:
         or step.lane.get("stopRequested")
         or step.lane.get("gateOwed")
         or step.lane.get("coverage")
+        or step.lane.get("checkpointBuild")
+        or step.lane.get("checkpointCleanup")
         or any(e.get("state") == "validating" for e in step.state["queue"])
         or step.in_merge_step()
         or any(e["branch"] == branch for e in step.state["queue"] + step.state["held"])

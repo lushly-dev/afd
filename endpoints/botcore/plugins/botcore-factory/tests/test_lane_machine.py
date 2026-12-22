@@ -112,6 +112,7 @@ class FakeLoamOsHost:
         image: str | None = None,
         size: str | None = None,
         ttl_minutes: int | None = None,
+        checkpoint: str | None = None,
     ) -> HostCallResult:
         self.calls.append(
             (
@@ -122,6 +123,7 @@ class FakeLoamOsHost:
                     "image": image,
                     "size": size,
                     "ttlMinutes": ttl_minutes,
+                    "checkpoint": checkpoint,
                 },
             )
         )
@@ -316,6 +318,8 @@ def _machine_factory(run, host: FakeLoamOsHost, *, target: Path | None = None, *
         "validate_in": "machine",
         "machine_repository": "example",
     }
+    if isinstance(host, CheckpointHost):
+        defaults["machine_checkpoints"] = True
     defaults.update(config_overrides)
     factory.config = factory.config.model_copy(update=defaults)
     factory.world = dataclasses.replace(factory.world, loam_os=host)
@@ -1235,15 +1239,19 @@ def test_machine_expired_from_run_start_makes_a_new_machine_without_pausing(
     assert entry["state"] == "validating" and entry["machineId"] == "mach-2"
 
 
+@pytest.mark.parametrize(
+    "code,enabled",
+    [("RUNTIME_UNAVAILABLE", False), ("OUTCOME_UNKNOWN", True), ("OUTCOME_UNKNOWN", False)],
+)
 def test_machine_held_on_an_expired_machine_is_released_by_destroy_not_a_pause(
-    make_run, tmp_path: Path
+    make_run, tmp_path: Path, code, enabled
 ):
     # lushly-dev/afd#4321: the reaper's removal of an expired machine's container left a stop
     # refused as "marked for removal" held, and machine-create refused MACHINE_HELD.
     run = make_run("running")
     with run.store.update("single branch") as state:
         state["queue"] = state["queue"][:1]
-    host = FakeLoamOsHost(tmp_path)
+    host = CheckpointHost(tmp_path) if code == "OUTCOME_UNKNOWN" else FakeLoamOsHost(tmp_path)
     host.machines["held-1"] = {
         "id": "held-1",
         "repository": "example",
@@ -1264,11 +1272,16 @@ def test_machine_held_on_an_expired_machine_is_released_by_destroy_not_a_pause(
     host.destroy_queue = [
         HostCallResult(
             success=False,
-            error_code="RUNTIME_UNAVAILABLE",
+            error_code=code,
             error_message="removal of container loam-os-held-1 is already in progress",
         )
     ]
-    _step_machine(run, host)
+    _step_machine(run, host, machine_checkpoints=enabled)
+    if code == "OUTCOME_UNKNOWN" and not enabled:
+        assert run.state()["lane"]["paused"]
+        assert "MACHINE_HELD" in run.state()["lane"]["pauseReason"]
+        assert "held-1" in host.machines
+        return
     assert run.state()["lane"]["paused"] is False
     assert run.state()["queue"][0]["state"] == "queued"
     assert ("machine-destroy", {"id": "held-1", "reason": "held-expired", "force": False}) in (
@@ -1332,6 +1345,367 @@ def test_drop_and_forced_stop_destroy_machines_and_resume_adopts_in_flight(
     drop(_machine_factory(run, host), "feat/export-csv", "no longer needed")
     assert ("run-1", "dropped") in host.stopped
     assert ("mach-1", "dropped", True) in host.destroyed
+
+
+class CheckpointHost(FakeLoamOsHost):
+    def __init__(self, path):
+        super().__init__(path)
+        self.status_data["runtime"]["kind"] = "docker"
+        self.status_data["images"][0]["digest"] = "sha256:" + "a" * 64
+        self.status_data["sizes"] = [
+            {"name": "lane", "memoryGb": 16},
+            {"name": "cell", "memoryGb": 8},
+        ]
+        self.status_data["repositories"][0]["size"] = "lane"
+        self.status_data["repositories"][0]["base"] = "main"
+        self.status_data["repositories"][0]["checkpointSteps"] = [
+            {
+                "label": "install",
+                "args": ["pnpm", "install", "--frozen-lockfile"],
+                "network": "registries",
+                "timeoutSeconds": 1800,
+            },
+            {
+                "label": "build",
+                "args": ["pnpm", "verify", "--all"],
+                "network": "registries",
+                "timeoutSeconds": 18000,
+                "passLine": "[verify] summary",
+            },
+        ]
+        self.current = None
+
+    def checkpoint_list(self, repository):
+        rows = [{"current": True, "head": self.current, "stale": False}] if self.current else []
+        return HostCallResult(success=True, data={"checkpoints": rows})
+
+    def checkpoint_create(self, machine):
+        self.calls.append(("checkpoint-create", {"machine": machine}))
+        self.current = self.runs[self.machines[machine]["runs"][-1]]["head"]
+        return HostCallResult(
+            success=True,
+            data={
+                "created": True,
+                "checkpoint": {"head": self.current, "current": True, "stale": False},
+            },
+        )
+
+    def requests(self, command):
+        return [args for name, args in self.calls if name == command]
+
+
+@pytest.mark.parametrize("coverage_first", [True, False])
+def test_main_build_serializes_with_coverage_and_coalesces(make_run, tmp_path, coverage_first):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+
+    def tick():
+        _step_machine(run, host, advance=20, coverage=["pnpm", "check:all"])
+
+    def owe():
+        with run.store.update("coverage due") as state:
+            state["lane"]["mergedSinceCoverage"] = [101]
+            state["lane"]["gateOwed"] = [101]
+
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    if coverage_first:
+        owe()
+    tick()
+    if not coverage_first:
+        owe()
+    host.runs["run-1"]["state"] = "running"
+    tick()
+    assert len(host.requests("run-start")) == 1
+    host.runs["run-1"]["state"] = "passed"
+    tick()
+    starts = host.requests("run-start")
+    assert [r["steps"][-1]["label"] for r in starts] == (
+        ["coverage", "build"] if coverage_first else ["build", "coverage"]
+    )
+    build = int(coverage_first)
+    assert host.requests("machine-create")[build]["ttlMinutes"] == 360
+    assert starts[build]["steps"] == host.status_data["repositories"][0]["checkpointSteps"]
+    assert "mach-1" not in host.machines
+    host.runs["run-2"]["state"] = "running"
+    run.change_world(main={"head": "main-1"})
+    tick()
+    run.change_world(main={"head": "main-2"})
+    host.runs["run-2"]["state"] = "passed"
+    tick()
+    tick()
+    assert [r["head"] for r in host.requests("run-start")] == ["main-0", "main-0", "main-2"]
+    assert host.current == "main-2"
+    assert len(host.requests("checkpoint-create")) == 2
+    assert not host.machines
+
+
+@pytest.mark.parametrize("code", ["NOT_FOUND", "CHECKPOINT_STALE", None])
+def test_branch_tries_current_and_falls_back_cold(make_run, tmp_path, code):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    if code:
+        host.create_queue.append(HostCallResult(success=False, error_code=code))
+    _step_machine(run, host)
+    assert [c["checkpoint"] for c in host.requests("machine-create")] == (
+        ["current", None] if code else ["current"]
+    )
+    assert run.state()["queue"][0]["state"] == "validating"
+
+
+def test_failed_build_is_cleaned_up_and_not_repeated(make_run, tmp_path):
+    run = make_run("running")
+    with run.store.update("idle") as state:
+        queue = state["queue"][:]
+        state["queue"].clear()
+    host = CheckpointHost(tmp_path)
+    host.default_run_state = "failed"
+    for _ in range(3):
+        _step_machine(run, host, advance=20)
+    assert len(host.requests("run-start")) == 1
+    assert not host.machines and not host.requests("checkpoint-create")
+
+    with run.store.update("cold branch") as state:
+        state["queue"].extend(queue)
+    host.create_queue.append(HostCallResult(success=False, error_code="NOT_FOUND"))
+    _step_machine(run, host, advance=65)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host, advance=65)
+    assert len(host.requests("run-start")) == 2
+
+
+def test_serial_build_reserves_cell_when_branch_retains_machine(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.start_queue.append(HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE"))
+    _step_machine(run, host)
+    assert run.state()["queue"][0].get("machineId")
+    assert len(host.requests("machine-create")) == 1
+
+
+def test_successful_checkpoint_poll_clears_hold(make_run, tmp_path):
+    run = make_run("running")
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host = CheckpointHost(tmp_path)
+    host.default_run_state = "running"
+    _step_machine(run, host)
+    refused = HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE")
+    for seconds in (20, 2000):
+        host.run_outcomes["run-1"] = [refused]
+        _step_machine(run, host, advance=seconds)
+        _step_machine(run, host, advance=20)
+    assert not run.state()["lane"].get("paused")
+
+
+def test_podman_skips_builds_and_starts_cold(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["runtime"]["kind"] = "podman"
+    _step_machine(run, host)
+    assert host.requests("machine-create")[0]["checkpoint"] is None
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host, advance=80)
+    assert len(host.requests("run-start")) == 1
+
+
+@pytest.mark.parametrize("minimum", [23, 24, 31, 32])
+def test_parallel_build_requires_measured_room_and_capacity(make_run, tmp_path, minimum):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        queue = state["queue"][:]
+        state["queue"].clear()
+    _step_machine(run, host)
+    run.change_world(host={"freeMemoryGb": minimum})
+    _step_machine(run, host, advance=5)
+    run.change_world(host={"freeMemoryGb": 32})
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["checkpointMinFreeGb"] == minimum
+    factory = _machine_factory(run, host, target=example_repository(tmp_path / "repo"))
+    if minimum >= 32:
+        with pytest.raises(Refusal) as exc:
+            lane_process.require_machine_host(factory, "retry")
+        assert exc.value.code == "HOST_CAPACITY_TOO_LOW"
+    host.status_data["capacity"]["machines"]["max"] = 3
+    with run.store.update("queue branch") as state:
+        state["queue"].extend(queue)
+    run.change_world(main={"head": "main-1"}, host={"freeMemoryGb": 48})
+    _step_machine(run, host, advance=65)
+    assert bool(run.state()["lane"].get("checkpointBuild")) == (minimum >= 32)
+    assert bool(run.state()["queue"][0]["validationConcurrent"]) == (minimum >= 32)
+
+
+@pytest.mark.parametrize("retry", [True, False, "held"])
+def test_checkpoint_resume_then_force_stop(make_run, tmp_path, retry):
+    run = make_run("running")
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host = CheckpointHost(tmp_path)
+    host.default_run_state = "running"
+    _step_machine(run, host)
+    factory = _machine_factory(run, host)
+    lane_process.resume(factory)
+    assert not any(e.get("type") == "queue-empty" for e in run.state()["events"])
+    _step_machine(run, host)
+    assert len(host.requests("run-start")) == 1
+    if retry == "held":
+        host.destroy_queue.append(HostCallResult(success=True, data={"destroyed": False}))
+    elif retry:
+        host.destroy_queue.append(HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE"))
+    lane_process.lane_stop(factory, force=True)
+    if retry:
+        assert run.state()["lane"]["checkpointBuild"]["machineId"] == "mach-1"
+        lane_process.resume(factory)
+        _step_machine(run, host)
+    assert ("run-1", "lane-stop") in host.stopped
+    assert not host.machines and not run.state()["lane"].get("checkpointBuild")
+    lane_process.resume(factory)
+    _step_machine(run, host, advance=65)
+    assert run.state()["lane"]["checkpointBuild"]["main"] == "main-0"
+
+
+@pytest.mark.parametrize("failure", ["start", "copy"])
+def test_checkpoint_refusal_retries_cleanup_before_releasing_main(make_run, tmp_path, failure):
+    run = make_run("running")
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host = CheckpointHost(tmp_path)
+    refused = HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE")
+    if failure == "start":
+        host.start_queue.append(refused)
+    else:
+        host.checkpoint_create = lambda machine: refused
+    host.destroy_queue.append(refused)
+    _step_machine(run, host)
+    if failure == "copy":
+        _step_machine(run, host, advance=20)
+    assert run.state()["lane"]["checkpointBuild"]["machineId"] == "mach-1"
+    _step_machine(run, host, advance=20)
+    assert not host.machines and not host.current
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_branch_arriving_during_build_respects_headroom(make_run, tmp_path, parallel):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["capacity"]["machines"]["max"] = 3
+    with run.store.update("idle") as state:
+        queue = state["queue"][:]
+        state["queue"].clear()
+        if parallel:
+            state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+    _step_machine(run, host)
+    with run.store.update("queue branch") as state:
+        state["queue"].extend(queue)
+    run.change_world(host={"freeMemoryGb": 33})
+    _step_machine(run, host, advance=5)
+    entry = run.state()["queue"][0]
+    assert entry["state"] == ("validating" if parallel else "queued")
+    if parallel:
+        assert entry["validationConcurrent"]
+        _step_machine(run, host, advance=10)
+        assert run.state()["lane"]["checkpointMinFreeGb"] == 36
+    else:
+        assert lane_process.lane_stop(_machine_factory(run, host), force=False)["finishing"] == [
+            "checkpoint"
+        ]
+
+
+@pytest.mark.parametrize(
+    "command", ["fetch_base", "host_status", "checkpoint_list", "run_start", "checkpoint_create"]
+)
+def test_checkpoint_transport_error_defers_without_pausing(
+    make_run, tmp_path, command, monkeypatch
+):
+    run = make_run("running")
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host = CheckpointHost(tmp_path)
+
+    def unavailable(*args, **kwargs):
+        raise WorldError("connection lost")
+
+    copying = command == "checkpoint_create"
+    if copying:
+        _step_machine(run, host)
+    with monkeypatch.context() as patch:
+        from botcore_factory.fixture_parts import FixtureGit
+
+        patch.setattr(FixtureGit if command == "fetch_base" else host, command, unavailable)
+        _step_machine(run, host, advance=20)
+    assert not run.state()["lane"].get("paused")
+    assert bool(host.machines) == copying
+    if copying:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                host,
+                command,
+                lambda machine: HostCallResult(success=False, error_code="CHECKPOINT_IN_PROGRESS"),
+            )
+            _step_machine(run, host, advance=20)
+        assert "mach-1" in host.machines
+    _step_machine(run, host, advance=65)
+    _step_machine(run, host, advance=20)
+    assert host.current == "main-0" and not host.machines
+    if copying:
+        assert len(host.requests("run-start")) == 1
+
+
+def test_slot_resume_ignores_checkpoint_from_machine_mode(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host)
+    lane_process.resume(run.factory())
+    step(run.factory())
+    assert not run.state()["lane"].get("paused")
+    assert not run.state()["lane"].get("checkpointBuild")
+
+    factory = _machine_factory(run, host)
+    lane_process.resume(factory)
+    _step_machine(run, host, advance=20)
+    assert "mach-1" not in host.machines
+
+
+@pytest.mark.parametrize("build_first", [True, False])
+def test_parallel_build_reserves_a_cell_across_priority_changes(make_run, tmp_path, build_first):
+    run = make_run("running")
+    run.change_world(host={"freeMemoryGb": 40})
+    host = CheckpointHost(tmp_path)
+    host.status_data["capacity"]["machines"]["max"] = 3
+    with run.store.update("idle") as state:
+        queue = state["queue"][:1]
+        state["queue"].clear()
+        state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+    if build_first:
+        host.default_run_state = "running"
+        _step_machine(run, host)
+        assert run.state()["lane"]["checkpointBuild"]["parallel"]
+    with run.store.update("waiting branch retains a machine") as state:
+        state["queue"].extend(queue)
+        state["queue"].append(
+            {
+                "branch": "fix/retry-backoff",
+                "head": "c3d4e5f",
+                "state": "queued",
+                "machineId": "mach-held",
+                "laneRuns": [],
+            }
+        )
+    host.machines["mach-held"] = {
+        "id": "mach-held",
+        "for": "fix/retry-backoff",
+        "state": "ready",
+        "runs": [],
+    }
+    _step_machine(run, host)
+    assert len(host.machines) <= 2
+    if not build_first:
+        assert not run.state()["lane"].get("checkpointBuild")
 
 
 def test_coverage_runs_in_machine_and_destroys_machine_on_completion(make_run, tmp_path: Path):
@@ -2461,3 +2835,356 @@ def test_a_run_adopted_after_a_restart_takes_no_host_reading(make_run, tmp_path:
     assert "hostMemoryDropGb" not in validated and validated["memoryLimitGb"] == 16.0
     # No solo reading and none before it: nothing is measured.
     assert "hostMeasurement" not in run.state()["lane"]
+
+
+@pytest.mark.parametrize("failure", ["copy", "unknown", "destroy", "lost", "stop", "host", "stale"])
+def test_checkpoint_recovery_does_not_blacklist_host_failures(
+    make_run, tmp_path, monkeypatch, failure
+):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host)
+    with monkeypatch.context() as patch:
+        if failure in ("copy", "unknown"):
+            patch.setattr(
+                host,
+                "checkpoint_create",
+                lambda machine: HostCallResult(
+                    success=False,
+                    error_code="RECORDS_UNWRITABLE" if failure == "copy" else "OUTCOME_UNKNOWN",
+                    retryable=failure == "copy",
+                ),
+            )
+        if failure == "destroy":
+            host.destroy_queue.append(HostCallResult(success=True, data={"destroyed": False}))
+        if failure == "lost":
+            host.runs["run-1"]["state"] = "lost"
+        if failure == "host":
+            host.runs["run-1"].update(state="failed", fault="host")
+        if failure == "stop":
+            host.runs["run-1"]["stopUnconfirmed"] = True
+        if failure == "stale":
+            patch.setattr(
+                host,
+                "checkpoint_create",
+                lambda machine: HostCallResult(
+                    success=True, data={"checkpoint": {"current": False, "stale": True}}
+                ),
+            )
+        actions = _step_machine(run, host, advance=20)
+        if failure == "stale":
+            assert "checkpoint refused: not-current" in actions
+    lane = run.state()["lane"]
+    assert not lane.get("checkpointFailedHead")
+    if failure in ("copy", "unknown", "destroy"):
+        assert lane["checkpointBuild"]["machineId"] == "mach-1"
+        lane_process.resume(_machine_factory(run, host))
+        _step_machine(run, host, advance=20)
+        assert host.current == "main-0" and not host.machines
+        assert len(host.requests("run-start")) == 1
+    else:
+        assert not lane.get("checkpointHead") and not host.current
+        _step_machine(run, host, advance=65)
+        assert len(host.requests("run-start")) == 2
+
+
+@pytest.mark.parametrize("free", [7, 12, 31])
+def test_current_memory_gates_branch(make_run, tmp_path, free):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["capacity"]["machines"]["max"] = 3
+    run.change_world(host={"freeMemoryGb": 40})
+    with run.store.update("idle") as state:
+        queue = state["queue"][:1]
+        state["queue"].clear()
+        state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+    _step_machine(run, host)
+    with run.store.update("arrival") as state:
+        state["queue"].extend(queue)
+    run.change_world(host={"freeMemoryGb": free})
+    _step_machine(run, host, advance=5)
+    assert run.state()["queue"][0]["state"] == "queued"
+    if free < 8:
+        assert not run.state()["lane"].get("checkpointMinFreeGb")
+        assert not run.state()["lane"]["checkpointBuild"]["parallel"]
+
+
+def test_checkpoint_image_override_must_match_pinned_digest(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host.status_data["images"].append({"name": "other", "digest": "sha256:" + "b" * 64})
+    _step_machine(run, host, machine_image="other")
+    assert not host.machines
+
+
+def test_current_without_build_steps(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["repositories"][0].pop("checkpointSteps")
+    _step_machine(run, host)
+    assert host.requests("machine-create")[0]["checkpoint"] == "current"
+
+
+def test_pending_checkpoint_keeps_timeout(make_run, tmp_path, monkeypatch):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host.create_queue = [HostCallResult(success=False, error_code="HOST_FULL")] * 2
+    _step_machine(run, host)
+    assert run.state()["lane"]["checkpointPending"]["machineHoldSince"]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            host,
+            "checkpoint_list",
+            lambda repo: HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE"),
+        )
+        _step_machine(run, host, advance=200)
+    _step_machine(run, host, advance=2000)
+    assert (
+        run.state()["lane"]["paused"] and "unavailable/full" in run.state()["lane"]["pauseReason"]
+    )
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+def test_checkpoint_slot_release_and_dial(make_run, tmp_path, waiting):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.default_run_state = "running"
+    host.status_data["capacity"]["machines"]["max"] = 3
+    run.change_world(host={"freeMemoryGb": 64}, checkouts={"1": {"branch": "fix/retry-backoff"}})
+    with run.store.update("idle") as state:
+        queue = state["queue"][:1]
+        state["queue"].clear()
+        state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+    _step_machine(run, host)
+    assert run.state()["lane"]["checkpointBuild"]["parallel"]
+    with run.store.update("retained validation") as state:
+        state["queue"].extend(queue)
+        state["queue"].append(
+            dict(
+                branch="fix/retry-backoff",
+                head="c3d4e5f",
+                state="validated",
+                base="main-0",
+                attempt=1,
+                slot="1",
+                machineId="mach-held",
+                laneRuns=[],
+            )
+        )
+        if not waiting:
+            state["dials"]["lane.slots"] = 2
+    host.machines["mach-held"] = dict(id="mach-held", state="ready", runs=[])
+    host.destroy_queue.append(HostCallResult(success=True, data={"destroyed": False}))
+    from botcore_factory.lane import Step
+
+    def admit():
+        factory = _machine_factory(run, host)
+        with factory.store.update("check waiting slot") as state:
+            Step(factory, state).start_validations()
+
+    admit()
+    assert run.state()["queue"][1]["machineId"] == "mach-held"
+    assert len(host.requests("run-start")) == 1
+    admit()
+    assert len(host.requests("run-start")) == (2 if waiting else 1)
+    assert ("mach-held" in host.machines) is not waiting
+
+
+@pytest.mark.parametrize(
+    "missing", ["slots", "measurement", "capacity", "size", "image", "higher-limit"]
+)
+def test_checkpoint_rechecks_evidence_on_branch_arrival(make_run, tmp_path, missing):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["capacity"]["machines"]["max"] = 3
+    run.change_world(host={"freeMemoryGb": 64})
+    with run.store.update("idle") as state:
+        queue = state["queue"][:1]
+        state["queue"].clear()
+        state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+    _step_machine(run, host)
+    with run.store.update("branch arrives") as state:
+        assert state["lane"]["checkpointBuild"]["parallel"]
+        state["queue"].extend(queue)
+        if missing == "slots":
+            state["lane"]["checkpointBuild"].pop("slots")
+        if missing == "measurement":
+            state["lane"].pop("checkpointMinFreeGb")
+    if missing == "capacity":
+        host.status_data.pop("capacity")
+    if missing == "size":
+        host.status_data["sizes"][0].pop("memoryGb")
+    if missing == "image":
+        host.status_data["images"][0].pop("digest")
+    if missing == "higher-limit":
+        host.status_data["sizes"][0]["memoryGb"] = 18
+    _step_machine(run, host, advance=5)
+    assert not run.state()["lane"]["paused"]
+    assert len(host.requests("run-start")) == 1
+
+
+def test_checkpoint_host_recovers_during_coverage(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    full = HostCallResult(success=False, error_code="HOST_FULL")
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    host.create_queue.append(full)
+    _step_machine(run, host)
+    assert run.state()["lane"]["checkpointPending"]["machineHoldSince"]
+    with run.store.update("coverage due") as state:
+        state["lane"]["mergedSinceCoverage"] = [101]
+        state["lane"]["gateOwed"] = [101]
+    _step_machine(run, host, advance=20, coverage=["pnpm", "check:all"])
+    assert run.state()["lane"]["coverage"]["machineId"]
+    host.create_queue.append(full)
+    _step_machine(run, host, advance=2000, coverage=["pnpm", "check:all"])
+    assert not run.state()["lane"]["paused"]
+    assert run.state()["lane"]["checkpointPending"]["machineHoldSince"]
+
+
+def test_checkpoint_branch_over_limit_stays_failed(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host)
+    host.runs["run-1"].update(state="over-limit", fault="branch")
+    _step_machine(run, host, advance=20)
+    _step_machine(run, host, advance=65)
+    assert not host.machines and len(host.requests("run-start")) == 1
+
+
+def test_checkpoint_requires_matching_base(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["repositories"][0]["base"] = "different"
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host)
+    assert not host.requests("machine-create")
+
+
+def test_checkpoint_counts_new_branch_before_memory_sample(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["capacity"]["machines"]["max"] = 3
+    run.change_world(host={"freeMemoryGb": 36})
+    with run.store.update("measured") as state:
+        state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+    _step_machine(run, host)
+    assert run.state()["queue"][0]["state"] == "validating"
+    assert not run.state()["lane"].get("checkpointBuild")
+
+
+def test_checkpoint_waits_before_review(make_run, tmp_path, monkeypatch):
+    from botcore_factory.lane import Step
+
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("awaiting cleanup") as state:
+        state["lane"]["checkpointBuild"] = dict(parallel=True, cleanup="passed", machineId="held")
+    monkeypatch.setattr(
+        Step, "review_verified", lambda *args: pytest.fail("reviewed while blocked")
+    )
+    factory = _machine_factory(run, host)
+    with factory.store.update("admit") as state:
+        Step(factory, state).start_validations()
+
+
+def test_checkpoint_capable_host_is_inert_on_default_restart(make_run, tmp_path, monkeypatch):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+
+    def unwanted(*args, **kwargs):
+        pytest.fail("checkpoint call without lane opt-in")
+
+    monkeypatch.setattr(host, "checkpoint_list", unwanted)
+    monkeypatch.setattr(host, "checkpoint_create", unwanted)
+    factory = run.factory(target=example_repository(tmp_path / "repo"))
+    factory.config = factory.config.model_copy(
+        update={"validate_in": "machine", "machine_repository": "example"}
+    )
+    factory.world = dataclasses.replace(factory.world, loam_os=host)
+    with run.store.update("idle on a two-machine host") as state:
+        queue = state["queue"][:1]
+        state["queue"].clear()
+        state["lane"].update(checkpointMinFreeGb=64, checkpointLimitGb=16)
+    lane_process.require_machine_host(factory, "retry")
+    lane_process.resume(factory)
+    step(factory)
+    assert not host.requests("machine-create")
+    with run.store.update("branch arrives") as state:
+        state["queue"].extend(queue)
+    step(factory)
+    assert [c["checkpoint"] for c in host.requests("machine-create")] == [None]
+    assert run.state()["queue"][0]["state"] == "validating"
+
+
+def test_missing_measurement_before_review(make_run, tmp_path, monkeypatch):
+    from botcore_factory.lane import Step
+
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    host.status_data["capacity"]["machines"]["max"] = 3
+    run.change_world(host={"freeMemoryGb": 64})
+    with run.store.update("parallel build without saved minimum") as state:
+        state["lane"]["checkpointBuild"] = dict(parallel=True, slots=1, machineId="mach-1")
+    reviews = []
+
+    def review(*args):
+        reviews.append(1)
+        return False
+
+    monkeypatch.setattr(Step, "review_verified", review)
+    factory = _machine_factory(run, host)
+    with factory.store.update("admit") as state:
+        Step(factory, state).start_validations()
+        assert not reviews
+        state["lane"].update(checkpointMinFreeGb=36, checkpointLimitGb=16)
+        Step(factory, state).start_validations()
+        assert reviews
+
+
+def test_disabling_checkpoints_only_cleans_up_previous_machine(make_run, tmp_path):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    with run.store.update("idle") as state:
+        state["queue"].clear()
+    _step_machine(run, host)
+    factory = _machine_factory(run, host, machine_checkpoints=False)
+    lane_process.resume(factory)
+    _step_machine(run, host, advance=65, machine_checkpoints=False)
+    assert not host.machines and not host.requests("checkpoint-create")
+    assert len(host.requests("run-start")) == 1
+
+
+@pytest.mark.parametrize("operation", ["create", "destroy"])
+def test_checkpoint_unknown_machine_outcome(make_run, tmp_path, operation):
+    run = make_run("running")
+    host = CheckpointHost(tmp_path)
+    unknown = HostCallResult(success=False, error_code="OUTCOME_UNKNOWN")
+    if operation == "create":
+        host.create_queue.append(unknown)
+    else:
+        with run.store.update("idle") as state:
+            state["queue"].clear()
+        _step_machine(run, host)
+        host.destroy_queue.append(unknown)
+    _step_machine(run, host, advance=20)
+    assert not run.state()["lane"]["paused"]
+    if operation == "create":
+        assert not host.machines and not run.state()["lane"].get("checkpointBuild")
+    if operation == "destroy":
+        assert run.state()["lane"]["checkpointBuild"]["machineId"] == "mach-1"
+    _step_machine(run, host, advance=20)
+    if operation == "create":
+        assert run.state()["queue"][0]["state"] == "validating"
+    else:
+        assert not host.machines and not run.state()["lane"].get("checkpointBuild")

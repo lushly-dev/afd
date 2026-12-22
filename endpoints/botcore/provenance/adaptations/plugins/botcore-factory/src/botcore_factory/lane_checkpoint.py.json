@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/lane_checkpoint.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b93675acae2e63edbbd15fc1b52fd9b584422f21ac8a3271e642d75dcb8d57c3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Build serialized main checkpoints and warm branch machines in the Loam OS lane (#4878); Guard readmission, checkpoint retries and machine admission (#4878); Reconcile checkpoint copy outcomes, allocation recovery and same-step admission (#4878); Require explicit machine checkpoint opt-in and cover cold restart (#4878); Defer background fetch and uncertain machine operations and bind memory evidence to size (#4878); Wait for unresolved branch allocations and expired machine cleanup (#4878)"
+}

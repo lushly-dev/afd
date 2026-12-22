@@ -108,6 +108,18 @@ M2 step 5 adds [checkpoint retention](#clearing) and [physical disk accounting](
 See the [operator runbook](../../docs/operations/loam-os.md#checkpoints-and-disk-space)
 for the checkpoint settings and the filesystem check.
 
+M2 step 6 adds optional checkpoints to the Botcore machine lane. The lane starts cold by
+default, even when the Docker host advertises `checkpointSteps`. Only an explicit
+`machine_checkpoints = true` under `[plugins.factory]` in `botcore.toml` enables checkpoint
+requests. This repository leaves the setting off.
+
+When enabled, branches request `current` and fall back to a cold machine on `NOT_FOUND` or
+`CHECKPOINT_STALE`. With configured steps, the lane builds the latest main head on a fresh
+360-minute machine. Coverage and builds take turns on main. Validation can overlap a build
+only after a solo build demonstrates enough free memory and the host has room for the
+validation slots, the build and a cell. Disabling checkpoints still permits cleanup of a
+machine left by an earlier build.
+
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives
 reaches it only as arguments of their own, never through a shell (Umbel D226, the owner's
 decision of 2026-11-28). The commands that change something on the runtime declare the `external`

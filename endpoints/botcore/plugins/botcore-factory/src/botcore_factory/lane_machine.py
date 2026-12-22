@@ -196,6 +196,7 @@ def check_branch_toolchains(
             _hold_or_trouble(step, entry, _result_detail(status_res))
             return False
         raise LaneTrouble(f"Loam OS host-status failed: {_result_detail(status_res)}")
+    step.machine_status = status_res.data
     repo_key = _repo_key(step)
     host_cfg_err = loam_os.host_config_problem(
         status_res.data, repo_key, image_override=step.config.machine_image
@@ -233,6 +234,12 @@ def check_branch_toolchains(
     )
 
 
+def destruction_confirmed(result: HostCallResult) -> bool:
+    return result.error_code == "NOT_FOUND" or (
+        result.success and result.data.get("destroyed") is True
+    )
+
+
 def _destroy_or_hold(
     step: Step, holder: dict[str, Any], host: LoamOsHost, machine_id: str, reason: str
 ) -> bool:
@@ -242,9 +249,21 @@ def _destroy_or_hold(
     except WorldError as exc:
         _hold_or_trouble(step, holder, f"machine-destroy {machine_id}: {exc}")
         return False
-    if res.success or res.error_code == "NOT_FOUND":
+    if not step.config.machine_checkpoints and holder is not step.lane.get("checkpointBuild"):
+        # Preserve the existing cold lane's replacement contract.
+        if res.success or res.error_code == "NOT_FOUND":
+            return True
+        if res.error_code in _HOLD_CODES:
+            _hold_or_trouble(step, holder, _result_detail(res))
+            return False
+        raise LaneTrouble(f"Loam OS machine-destroy {machine_id} failed: {_result_detail(res)}")
+    if destruction_confirmed(res):
+        holder.pop("machineHoldSince", None)
         return True
-    if res.error_code in _HOLD_CODES:
+    if res.success:
+        _hold_or_trouble(step, holder, f"machine-destroy {machine_id} unconfirmed")
+        return False
+    if res.retryable or res.error_code == "OUTCOME_UNKNOWN" or res.error_code in _HOLD_CODES:
         _hold_or_trouble(step, holder, _result_detail(res))
         return False
     raise LaneTrouble(f"Loam OS machine-destroy {machine_id} failed: {_result_detail(res)}")
@@ -340,10 +359,35 @@ def _release_expired_hold(
     if destroyed.success and destroyed.data.get("destroyed") is not False:
         step.actions.append(f"released held expired machine {machine_id} (container gone)")
         return True
-    if not destroyed.success and destroyed.error_code in _HOLD_CODES:
+    if not destroyed.success and (
+        destroyed.error_code in _HOLD_CODES
+        or (step.config.machine_checkpoints and destroyed.error_code == "OUTCOME_UNKNOWN")
+    ):
         _hold_or_trouble(step, holder, f"held machine {machine_id}: {_result_detail(destroyed)}")
         return False
     return None
+
+
+def _create_machine(
+    step: Step, host: LoamOsHost, repo: str, branch: str, ttl_minutes: int | None, warm: bool
+) -> tuple[HostCallResult, bool]:
+    """Cold fallback is independent of stale machine replacement."""
+
+    def create(use_checkpoint: bool) -> HostCallResult:
+        return host.machine_create(
+            repository=repo,
+            branch=branch,
+            image=step.config.machine_image,
+            size=step.config.machine_size,
+            ttl_minutes=ttl_minutes,
+            checkpoint="current" if use_checkpoint else None,
+        )
+
+    result = create(warm)
+    if warm and result.error_code in ("CHECKPOINT_STALE", "NOT_FOUND"):
+        step.lane.pop("checkpointHead", None)
+        return create(False), False
+    return result, warm
 
 
 def ensure_machine(
@@ -353,6 +397,7 @@ def ensure_machine(
     branch: str,
     newly_seated: bool,
     run_seconds: int | None = None,
+    ttl_minutes: int | None = None,
 ) -> str | None:
     """Ensure ``holder`` has a clean Loam OS machine, returning its id or None when held.
 
@@ -374,14 +419,16 @@ def ensure_machine(
         if held or reused is not None:
             return reused
 
+    warm = (
+        step.config.machine_checkpoints
+        and branch != step.config.base_branch
+        and bool(
+            loam_os.checkpoint_repository(step.machine_status, repo, step.config.machine_image)
+        )
+    )
     for attempt in range(2):
         try:
-            created = host.machine_create(
-                repository=repo,
-                branch=branch,
-                image=step.config.machine_image,
-                size=step.config.machine_size,
-            )
+            created, warm = _create_machine(step, host, repo, branch, ttl_minutes, warm)
         except WorldError as exc:
             _hold_or_trouble(step, holder, f"machine-create: {exc}")
             return None
@@ -404,6 +451,10 @@ def ensure_machine(
                 )
                 continue
             holder.pop("machineHoldSince", None)
+            # A successful allocation ends a continuous host outage, even if coverage
+            # or a branch took precedence over the waiting checkpoint.
+            if pending := step.lane.get("checkpointPending"):
+                pending.pop("machineHoldSince", None)
             holder["machineId"] = machine_id
             holder["laneRuns"] = []
             return machine_id
@@ -429,7 +480,7 @@ def ensure_machine(
                 return None
             if released:
                 continue
-        if code in _HOLD_CODES:
+        if code in _HOLD_CODES or (step.config.machine_checkpoints and code == "OUTCOME_UNKNOWN"):
             _hold_or_trouble(step, holder, _result_detail(created))
             return None
         if code in _CONFIG_CODES:
@@ -1204,6 +1255,10 @@ def adopt_on_resume(factory: Factory, state: dict[str, Any], actions: list[str])
                 actions.append(f"adopted Loam OS run {run_id} for {entry['branch']} ({machine_id})")
                 continue
         actions.append(f"kept Loam OS run {run_id} for {entry['branch']} to poll on next step")
+    build = state["lane"].get("checkpointBuild")
+    if build:
+        build.pop("lastMachinePollAt", None)
+        build["interrupted"] = True
     cov = state["lane"].get("coverage")
     if isinstance(cov, dict) and cov.get("machineId") and cov.get("machineRun"):
         cov.pop("lastMachinePollAt", None)
@@ -1229,6 +1284,17 @@ def stop_active_runs(factory: Factory, state: dict[str, Any]) -> None:
         with contextlib.suppress(WorldError):
             host.run_stop(str(cov["machineRun"]), reason="lane-stop")
         destroy_machine(factory.world, cov, reason="lane-stop", force=True)
+    build = state["lane"].get("checkpointBuild")
+    if build:
+        if build.get("machineRun"):
+            with contextlib.suppress(WorldError):
+                host.run_stop(build["machineRun"], reason="lane-stop")
+        build["cleanup"] = "lane-stop"
+        with contextlib.suppress(WorldError):
+            destroyed = host.machine_destroy(build["machineId"], reason="lane-stop", force=True)
+            if destruction_confirmed(destroyed):
+                state["lane"].pop("checkpointBuild")
+    state["lane"].pop("checkpointPending", None)
     pending_cov = state["lane"].pop("coveragePending", None)
     if isinstance(pending_cov, dict) and pending_cov.get("machineId"):
         destroy_machine(factory.world, pending_cov, reason="lane-stop", force=True)

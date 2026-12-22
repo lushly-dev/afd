@@ -295,16 +295,23 @@ from the clean `review` slot at `base` to apply `main`'s `acceptRecord` to the i
 update; lane-side refusals requeue without counting an ejection and branch-side refusals eject
 without pushing.
 
+The machine lane starts cold by default. Set `machine_checkpoints = true` in the factory
+adapter to request current checkpoints on Docker. With repository `checkpointSteps`,
+the opted-in lane builds a checkpoint on a fresh base
+machine (360 minutes) when main moves. Coverage and checkpoint builds share the machine
+and run one at a time. Branches request the current checkpoint and start cold if it is stale
+or missing. Until a completed build leaves room for all lane slots, the cell and
+`host.minFreeGb`, the lane builds only when no branch holds a machine.
+
 A cell repairing an ejected branch whose failure does not reproduce on the host may repeat the
 failed run itself through the `loam-os` CLI (`run-get` on the ejection's `machineRun`,
 `machine-create`, `run-start` with `install` before the failing test/suite, looping `run-wait` at
 20 s per call until `waitExpired` is `false`, pausing a `WAITS_BUSY` warning's `retryAfterMs`
-first, `run-log`, `machine-destroy`). In M1 the host cannot
-distinguish a cell from the lane, and mixed-policy runs on one repository are mutually exclusive
-(`POLICY_CONFLICT`), so `lane_start` enforces `capacity.machines.max >= lane.slots + 1` (keeping
-one seat for a cell, using `sizes.cell` on the 16 GB Colima lane host) and the cell's brief limits
-it to one short, focused machine run for its own branch while the lane is idle and the branch holds
-no lane seat, destroyed before `lane_enqueue`, never touching another machine or run.
+first, `run-log`, `machine-destroy`).
+The lane reserves a machine for a cell in addition to its validation slots and any parallel
+checkpoint build. A cell may run one short, focused check for its own branch while the lane
+is idle and the branch holds no lane seat. Destroy the machine before `lane_enqueue` and
+leave other machines and runs alone.
 
 ## Commands
 
@@ -590,7 +597,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `.nvmrc` Node with its bin directory first on `PATH`, or in `validate_in = "machine"` mode
   compared against the image's toolchain in `host-status`), and in machine mode also
   `HOST_UNAVAILABLE` (the Loam OS service is unreachable or refused `host-status`) and
-  `HOST_CAPACITY_TOO_LOW` (`capacity.machines.max` is below `lane.slots + 1`). Once
+  `HOST_CAPACITY_TOO_LOW` (`capacity.machines.max` is below `lane.slots + 1`, or below
+  `lane.slots + 2` after measured headroom permits a parallel checkpoint build). Once
   running, a branch whose own `.nvmrc` names a Node the host (or image) lacks, or that deletes or
   blanks `.nvmrc`, is ejected as `node-missing`; main's own pauses the lane.
 - `lane_stop(force?)` -> `running`; a running validation finishes first unless `force` (then it
@@ -752,7 +760,8 @@ build output is moved aside into the slots parent directory and deleted when a s
 swept), `measure_paths`, `trend_issue`, and the Loam OS machine keys: `validate_in` (`"slot"` or
 `"machine"`), `machine_repository`, `machine_workspace` (path holding `state/loamos/server.json`
 and `state/keys/http.token`), `machine_url` (optional explicit loopback `http://` URL with port),
-`machine_image`, `machine_size`, `machine_step_policies`, `machine_step_timeouts` (seconds, 1 to
+`machine_checkpoints` (default false), `machine_image`, `machine_size`,
+`machine_step_policies`, `machine_step_timeouts` (seconds, 1 to
 21600), `machine_verify_record` (relative output path, default `.git/afd-verify-record.json`,
 required non-empty when `validate_in = "machine"`), `verify_record_check` (argument list run
 from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`; a
