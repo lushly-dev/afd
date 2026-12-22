@@ -26,7 +26,7 @@ As of 2026-12-07.
 Specimen's goal is to help agents use components better. That a person can review the work is a smaller, second goal. A review of the area against it found that agents could not reach a brief: the `umbel` server that serves them needs a Rust build almost no checkout has, so in this repository it had failed to start in nearly every recent session. The owner decided:
 
 1. **The brief command comes first** ([#5568](https://github.com/lushly-dev/afd/issues/5568)): packs readable from Specimen's CLI, with nothing to build or run.
-2. **A small trial before a command that checks an agent's own page** ([#5569](https://github.com/lushly-dev/afd/issues/5569)). The owner sets its decision rule and spending cap before it runs.
+2. **A small trial before a command that checks an agent's own page** ([#5569](https://github.com/lushly-dev/afd/issues/5569)). The owner sets its decision rule and spending cap before it runs. Run on 2026-12-22 ([record](../../../docs/features/complete/component-briefs/page-check.md)): the pages reached the owner's bar, but the check's report never led to a fix, so whether to build the command is the owner's to decide.
 3. **New decision, note, job and pattern features are paused, not removed,** until something uses the ones there are. Fixes to them continue. An issue that adds to them waits for the owner.
 
 ## What landed since the archive (2026-11-14 to 2026-12-07)
@@ -71,6 +71,8 @@ The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:s
 | 2026-12-07 | #3114 session | `violet-elements`' `test:stories` uses the kept pass; Lushly's queue final, the other caller #3114 names, can take it up the same way in Lushly's repository |
 
 ## Session log
+
+- **2026-12-22** ([#5569](https://github.com/lushly-dev/afd/issues/5569)): ran the page-check trial, 45 sessions on `main` at `b7aee6223`, with a throwaway script and no change to Specimen ([record](../../../docs/features/complete/component-briefs/page-check.md)). It found that `violet-tree` ignores a `value` set in markup ([#5602](https://github.com/lushly-dev/afd/issues/5602)).
 
 - **2026-12-22** ([#5568](https://github.com/lushly-dev/afd/issues/5568)): added `specimen-brief`: `briefComponents` in `foundations/specimen/src/brief.ts` with pack discovery in `brief-packs.ts`, the command last in `createSpecimenCommands` and first of the MCP server's first-class tools, the CLI's `brief` with no bench, `scripts/components-brief.mjs` for this repository, and the markup hook naming it. The five jobs are scenario files in `endpoints/specimen-server/scenarios/brief/`, replayed by `src/brief.scenarios.test.ts`. The Component Briefs form page's seven components take 21,645 bytes, against 30,286 from Umbel's brief.
 

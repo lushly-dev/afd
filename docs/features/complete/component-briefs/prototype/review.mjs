@@ -69,13 +69,17 @@ function review(directory) {
 		child.on('close', () => {
 			clearTimeout(timer);
 			let verdict = { error: 'no answer' };
+			let costUsd;
 			try {
-				const answer = JSON.parse(text).result ?? '';
+				const reply = JSON.parse(text);
+				costUsd = reply.total_cost_usd;
+				const answer = reply.result ?? '';
 				const body = answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1);
 				verdict = JSON.parse(body);
 			} catch (error) {
 				verdict = { error: String(error).slice(0, 200), raw: text.slice(0, 400) };
 			}
+			verdict.costUsd = costUsd;
 			writeFileSync(join(directory, 'review.json'), JSON.stringify(verdict, null, '\t'));
 			console.log(
 				`${directory.split('/').slice(-3).join(':')} ${verdict.error ? 'ERROR' : verdict.violations.length}`

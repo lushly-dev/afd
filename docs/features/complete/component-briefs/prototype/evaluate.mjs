@@ -138,7 +138,13 @@ const REQUIRED = {
 			need('form', hasTag(elements, 'form'));
 			need('textbox Name', named(tree, 'textbox', 'Name').length);
 			need('textbox Bio', named(tree, 'textbox', 'Bio').length);
-			need('Role choice', named(tree, ['combobox', 'listbox', 'radiogroup'], 'Role').length);
+			// Since December 2026 violet-select's trigger is a button named by its label and its choice.
+			need(
+				'Role choice',
+				named(tree, ['combobox', 'listbox', 'radiogroup'], 'Role').length ||
+					(hasTag(elements, 'violet-select') &&
+						all(tree, 'button', (node) => /^role\b/i.test(node.name)).length)
+			);
 			const dom = this.dom;
 			need(
 				'Role options',
@@ -373,6 +379,12 @@ if (mode === 'calibrate') {
 							violations: [...new Set(violations.map((violation) => violation.id))],
 							missing: storyMissing,
 							manifest: problems,
+							// Recorded, and no check of its own: a tag the page uses and never defines still runs.
+							undefinedElements: run.observation.completeness.visual.reasons.flatMap(
+								(reason) => reason.match(/<([\w-]+)> was still undefined/)?.[1] ?? []
+							),
+							// Also only recorded: icons drawn as violet-icon's X, which an unregistered name gets.
+							fallbackIcons: channels.dom.raw.split('d="M5 5L19 19"').length - 1,
 							tags: [
 								...new Set(
 									channels.elements
