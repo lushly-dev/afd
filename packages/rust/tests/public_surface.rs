@@ -14,6 +14,7 @@ fn core_error_types_implement_standard_error_traits() {
     assert_error_type::<afd::CanonicalJsonError>();
     assert_error_type::<afd::ClockParseError>();
     assert_error_type::<afd::ContextError>();
+    assert_error_type::<afd::DispatchError>();
     assert_error_type::<afd::IdempotencyStoreError>();
     assert_error_type::<afd::JournalError>();
     assert_error_type::<afd::MiddlewareError>();
