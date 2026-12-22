@@ -11,7 +11,7 @@ import type { LoamShell } from '../elements/shell.js';
 const template = html<LoamAccountMenu>`
 	<div class="menu" role="menu" aria-label="Account" @keydown="${(x, c) =>
 		x.keydown(c.event as KeyboardEvent)}">
-		<p class="who" role="none"></p>
+		<div class="who" role="none"></div>
 		<div class="personas" role="group" aria-label="Persona"></div>
 	</div>
 `;
@@ -190,27 +190,30 @@ export class LoamAccountMenu extends FASTElement {
 		if (!shell.account) {
 			this.#item('Sign in', () => dispatchAction(this.button, { action: 'sign-in' }));
 		} else {
-			const [session, listed] = shell.identity
-				? await Promise.all([
-						kernel?.call<{ user?: { email?: string } }>('auth-session-get'),
-						kernel?.call<Personas>('persona-list'),
-					])
-				: [];
+			const [avatarMod, session, listed] = await Promise.all([
+				import('./avatar.js'),
+				...(shell.identity
+					? [
+							kernel?.call<{ user?: { email?: string; image?: string | null } }>(
+								'auth-session-get'
+							),
+							kernel?.call<Personas>('persona-list'),
+						]
+					: []),
+			]);
 			if (!this.isConnected) return;
-			for (const [field, text] of [
-				['name', shell.account],
-				['email', session?.data?.user?.email],
-			] as const) {
-				if (!text) continue;
-				const part = this.ownerDocument.createElement('span');
-				part.className = field;
-				part.textContent = text;
-				who.append(part);
-			}
+			const user = (session as { data?: { user?: { email?: string; image?: string | null } } })
+				?.data?.user;
+			avatarMod.prependAvatar(this.shadowRoot, who, {
+				name: shell.account,
+				email: user?.email,
+				image: user?.image,
+			});
 			if (shell.identity) {
 				const group = this.menu.querySelector('.personas') as HTMLElement;
-				for (const { id, title } of listed?.data?.personas ?? []) {
-					const current = id === listed?.data?.active;
+				const personas = (listed as { data?: Personas } | undefined)?.data;
+				for (const { id, title } of personas?.personas ?? []) {
+					const current = id === personas?.active;
 					const item = this.#item(
 						title,
 						() => {

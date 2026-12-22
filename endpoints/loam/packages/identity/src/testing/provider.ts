@@ -47,6 +47,8 @@ export interface TestProviderConfig {
 	onConnectedAgentProjects?: LoamAuthConfig['onConnectedAgentProjects'];
 	/** The authorization server's options: a test's other resources and shorter token lifetime among them (P3-H1, P3-H4). */
 	oauth?: LoamAuthConfig['oauth'];
+	/** Remote avatar import options (#2774): offline fixture importer or custom rate limits. */
+	avatar?: LoamAuthConfig['avatar'];
 }
 
 /** What the test-only provider raises the limit to by default: suites sign in many times from one address. */
@@ -73,6 +75,7 @@ export async function createTestProvider(config: TestProviderConfig) {
 				? { onConnectedAgentProjects: config.onConnectedAgentProjects }
 				: {}),
 			...(config.oauth ? { oauth: config.oauth } : {}),
+			...(config.avatar ? { avatar: config.avatar } : {}),
 		}),
 		logger: { disabled: true },
 	};

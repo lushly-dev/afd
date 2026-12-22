@@ -32,6 +32,12 @@ export interface TestPersonV1 {
 	emailVerified?: boolean;
 }
 
+/** An offline avatar fixture served to the test auth host's importer without any external request (#2774). */
+export interface TestAvatarFixtureV1 {
+	contentType: string;
+	bodyBase64: string;
+}
+
 export interface TestAuthHostOptions {
 	organization: { slug: string; name: string };
 	people: readonly TestPersonV1[];
@@ -55,6 +61,8 @@ export interface TestAuthHostOptions {
 	 * start through the server API by the first seeded owner with a password. Their ids are in `clients`, by name.
 	 */
 	clients?: readonly { name: string; redirect: string }[];
+	/** Offline avatar fixtures keyed by HTTPS URL (#2774): checked by `avatarUrlCheck` and `avatarBytesCheck`, no network. */
+	avatarFixtures?: Readonly<Record<string, TestAvatarFixtureV1>>;
 }
 
 export interface TestAuthHost {
@@ -92,6 +100,7 @@ export interface HostChildConfig {
 	oidc?: readonly LoamOidcProviderV1[];
 	bootstrapOwner?: string;
 	clients?: readonly { name: string; redirect: string }[];
+	avatarFixtures?: Readonly<Record<string, TestAvatarFixtureV1>>;
 }
 
 export interface HostReadyPayload {
@@ -160,6 +169,7 @@ export async function startTestAuthHost(options: TestAuthHostOptions): Promise<T
 				...(options.oidc ? { oidc: options.oidc } : {}),
 				...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
 				...(options.clients ? { clients: options.clients } : {}),
+				...(options.avatarFixtures ? { avatarFixtures: options.avatarFixtures } : {}),
 			};
 		},
 		onClose() {

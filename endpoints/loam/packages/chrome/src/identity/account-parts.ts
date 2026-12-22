@@ -278,6 +278,11 @@ export const STYLES = `
 		justify-content: end;
 		margin-block-start: var(--violet-space-stack-section);
 	}
+	.member {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--violet-space-inline-tight);
+	}
 	@media (forced-colors: active) {
 		[role='tab'][aria-selected='true'] {
 			border-block-end-color: Highlight;

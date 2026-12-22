@@ -12,6 +12,36 @@ export {
 	type ServerAccountExportSliceV1,
 } from './account-lifecycle.js';
 export {
+	AVATAR_BYTES_MAX,
+	AVATAR_URL_MAX,
+	type AvatarAddressOptions,
+	type AvatarCheck,
+	type AvatarType,
+	avatarAddressCheck,
+	avatarBytesCheck,
+	avatarUrlCheck,
+	parseIpv6Prefix,
+} from './avatar.js';
+export {
+	type AccountExportAvatarV1,
+	AVATAR_CACHE_CONTROL,
+	AVATAR_CORP,
+	AVATAR_CSP,
+	AVATAR_MODEL,
+	AVATAR_RATE_MAX,
+	AVATAR_RATE_WINDOW_SECONDS,
+	AVATAR_REDIRECTS_MAX,
+	AVATAR_TIMEOUT_MS,
+	type AvatarDnsLookup,
+	type AvatarImporter,
+	type AvatarImportOptions,
+	type AvatarImportResult,
+	type AvatarLookupAddress,
+	avatarServedPath,
+	importRemoteAvatar,
+	type LoamAvatarConfig,
+} from './avatar-import.js';
+export {
 	BINDING_MODEL,
 	type BindingAdapter,
 	type BindingStatusV1,

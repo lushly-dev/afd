@@ -11,10 +11,13 @@ import {
 	documentsPorts,
 } from '@lushly-dev/loam-kernel/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { avatarContentHash, avatarServedPath } from './avatar-import.js';
 import { createTestProvider } from './testing/provider.js';
 
 const ORIGIN = 'https://acme.example';
 const PASSWORD = 'correct horse battery staple';
+const PNG_FIXTURE = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+const PNG_HASH = avatarContentHash(PNG_FIXTURE);
 const database = new DatabaseSync(':memory:');
 let provider: Awaited<ReturnType<typeof createTestProvider>>;
 
@@ -33,6 +36,16 @@ beforeAll(async () => {
 		],
 		methods: ['passkey', 'password'],
 		send: async () => {},
+		avatar: {
+			rateLimit: { windowSeconds: 3600, max: 100 },
+			importer: async (sourceUrl) => ({
+				ok: true,
+				sourceUrl,
+				contentType: 'image/png',
+				bytes: PNG_FIXTURE,
+				hash: PNG_HASH,
+			}),
+		},
 	});
 });
 afterAll(() => database.close());
@@ -181,6 +194,8 @@ describe('/update-user bounds (5.4, #5217)', () => {
 
 	it('accepts name and image at account-update boundaries, including null image and empty string image', async () => {
 		const bea = await signIn('bea@example.com');
+		const beaId = provider.people['bea@example.com'] as string;
+		const servedPath = avatarServedPath('/api/auth', beaId, PNG_HASH);
 		const maxName = 'a'.repeat(80);
 		const maxImage = `https://avatars.example/${'x'.repeat(2048 - 'https://avatars.example/'.length)}`;
 
@@ -189,32 +204,58 @@ describe('/update-user bounds (5.4, #5217)', () => {
 		expect(minRes.status, JSON.stringify(minRes.body)).toBe(200);
 		expect(await whoami(bea)).toMatchObject({ name: 'B', image: null });
 
-		// Max name (80 chars) and max image (2,048 chars) together; no network fetch happens here (#2774).
+		// Max name (80 chars) and max image (2,048 chars) together: imported to the served path (#2774).
 		const maxRes = await call('/update-user', {
 			cookie: bea,
 			body: { name: maxName, image: maxImage },
 		});
 		expect(maxRes.status, JSON.stringify(maxRes.body)).toBe(200);
-		expect(await whoami(bea)).toMatchObject({ name: maxName, image: maxImage });
+		expect(await whoami(bea)).toMatchObject({ name: maxName, image: servedPath });
 		const members = (await call('/loam/members', { cookie: bea })).body as {
 			people: { id: string; name: unknown; image: unknown }[];
 		};
-		expect(
-			members.people.find((person) => person.id === provider.people['bea@example.com'])
-		).toMatchObject({
+		expect(members.people.find((person) => person.id === beaId)).toMatchObject({
 			name: maxName,
-			image: maxImage,
+			image: servedPath,
 		});
 
-		// Empty string image is accepted by account-update (`z.string().check(z.maxLength(2048))`).
+		// Empty string image is accepted by account-update (`z.string().check(z.maxLength(2048))`) and clears the avatar.
 		const emptyImageRes = await call('/update-user', { cookie: bea, body: { image: '' } });
 		expect(emptyImageRes.status, JSON.stringify(emptyImageRes.body)).toBe(200);
-		expect(await whoami(bea)).toMatchObject({ name: maxName, image: '' });
+		expect(await whoami(bea)).toMatchObject({ name: maxName, image: null });
 
-		// Explicit null clears image while leaving name unchanged.
+		// Restore an imported copy, then verify explicit `null` clears both `user.image` and the stored copy.
+		const restoredRes = await call('/update-user', { cookie: bea, body: { image: maxImage } });
+		expect(restoredRes.status, JSON.stringify(restoredRes.body)).toBe(200);
+		expect(await whoami(bea)).toMatchObject({ name: maxName, image: servedPath });
+
 		const clearRes = await call('/update-user', { cookie: bea, body: { image: null } });
 		expect(clearRes.status, JSON.stringify(clearRes.body)).toBe(200);
 		expect(await whoami(bea)).toMatchObject({ name: maxName, image: null });
+		expect((await call(`/loam/avatar/${beaId}`, { cookie: bea })).status).toBe(404);
+	});
+
+	it('refuses disallowed extra fields on /update-user before clearing or mutating the stored avatar', async () => {
+		const bea = await signIn('bea@example.com');
+		const beaId = provider.people['bea@example.com'] as string;
+		const servedPath = avatarServedPath('/api/auth', beaId, PNG_HASH);
+		const setRes = await call('/update-user', {
+			cookie: bea,
+			body: { image: 'https://avatars.example/extra-field.png' },
+		});
+		expect(setRes.status, JSON.stringify(setRes.body)).toBe(200);
+		expect(await whoami(bea)).toMatchObject({ image: servedPath });
+
+		const disallowedFieldRes = await call('/update-user', {
+			cookie: bea,
+			body: { image: null, recoveredAt: new Date().toISOString() },
+		});
+		expect([disallowedFieldRes.status, disallowedFieldRes.body?.code]).toEqual([
+			400,
+			'FIELD_NOT_ALLOWED',
+		]);
+		expect(await whoami(bea)).toMatchObject({ image: servedPath });
+		expect((await call(`/loam/avatar/${beaId}`, { cookie: bea })).status).toBe(200);
 	});
 
 	it.each([
@@ -251,6 +292,8 @@ describe('/update-user bounds (5.4, #5217)', () => {
 		'refuses invalid image (%s) with 400 VALIDATION_ERROR and leaves the stored user unchanged',
 		async (_label, image) => {
 			const bea = await signIn('bea@example.com');
+			const beaId = provider.people['bea@example.com'] as string;
+			const servedPath = avatarServedPath('/api/auth', beaId, PNG_HASH);
 			const keptImage = 'https://avatars.example/kept.png';
 			expect(
 				(
@@ -265,12 +308,14 @@ describe('/update-user bounds (5.4, #5217)', () => {
 				400,
 				'VALIDATION_ERROR',
 			]);
-			expect(await whoami(bea)).toMatchObject({ name: 'Bea Kept', image: keptImage });
+			expect(await whoami(bea)).toMatchObject({ name: 'Bea Kept', image: servedPath });
 		}
 	);
 
 	it('refuses atomically when one field is valid and the other is out of bounds, and preserves Better Auth body checks', async () => {
 		const bea = await signIn('bea@example.com');
+		const beaId = provider.people['bea@example.com'] as string;
+		const servedPath = avatarServedPath('/api/auth', beaId, PNG_HASH);
 		const keptImage = 'https://avatars.example/atomic.png';
 		expect(
 			(
@@ -286,14 +331,14 @@ describe('/update-user bounds (5.4, #5217)', () => {
 			body: { name: 'Should Not Write', image: 42 },
 		});
 		expect([badImage.status, badImage.body?.code]).toEqual([400, 'VALIDATION_ERROR']);
-		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: keptImage });
+		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: servedPath });
 
 		const badName = await call('/update-user', {
 			cookie: bea,
 			body: { name: '', image: null },
 		});
 		expect([badName.status, badName.body?.code]).toEqual([400, 'VALIDATION_ERROR']);
-		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: keptImage });
+		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: servedPath });
 
 		// Better Auth's own guards remain intact for empty objects, non-object bodies, and email updates.
 		expect((await call('/update-user', { cookie: bea, body: {} })).status).toBe(400);
@@ -303,6 +348,6 @@ describe('/update-user bounds (5.4, #5217)', () => {
 			body: { email: 'other@example.com' },
 		});
 		expect(email.status).toBe(400);
-		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: keptImage });
+		expect(await whoami(bea)).toMatchObject({ name: 'Bea Atomic', image: servedPath });
 	});
 });

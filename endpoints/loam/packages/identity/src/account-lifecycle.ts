@@ -17,6 +17,13 @@
 import type { AuthContext } from 'better-auth';
 import { APIError, createAuthEndpoint, sessionMiddleware } from 'better-auth/api';
 import { deleteSessionCookie } from 'better-auth/cookies';
+import {
+	type AccountExportAvatarV1,
+	AVATAR_MODEL,
+	exportAvatarOf,
+	readStoredAvatar,
+	serializePersonAvatar,
+} from './avatar-import.js';
 import { readBinding } from './binding.js';
 import {
 	CONNECTED_AGENT_MODEL,
@@ -169,6 +176,7 @@ export interface AccountExportProviderV1 {
 		methods: string[];
 		recovery: RecoveryV1;
 		organizations: { id: string; slug: string; name: string; role: string; bound: boolean }[];
+		avatar?: AccountExportAvatarV1 | null;
 	};
 	passkeys: Array<{
 		id: string;
@@ -340,7 +348,11 @@ export function accountLifecycleEndpoints(
 				const adapter = adapterOf(state) as unknown as Reads & PageReader;
 				const account = await readAccount(
 					adapter,
-					{ workspace: state.workspace, oidc: state.oidc },
+					{
+						workspace: state.workspace,
+						oidc: state.oidc,
+						...(state.avatar?.basePath ? { basePath: state.avatar.basePath } : {}),
+					},
 					userId
 				);
 				const userRow = await adapter.findOne<UserDatesRow>({
@@ -361,6 +373,8 @@ export function accountLifecycleEndpoints(
 					{ field: 'workspace', value: state.workspace },
 					{ field: 'sponsor', value: userId },
 				]);
+				const avatarRow = await readStoredAvatar(adapter, userId);
+				const avatarExport = exportAvatarOf(avatarRow, account.image);
 				const provider: AccountExportProviderV1 = {
 					account: {
 						id: account.id,
@@ -374,6 +388,7 @@ export function accountLifecycleEndpoints(
 						methods: account.methods,
 						recovery: account.recovery,
 						organizations: account.organizations,
+						...(avatarExport ? { avatar: avatarExport } : {}),
 					},
 					passkeys: passkeyRows.map((row) => ({
 						id: row.id,
@@ -539,6 +554,10 @@ export function accountLifecycleEndpoints(
 								where: [{ field: 'userId', value: userId }],
 							});
 							await trx.deleteMany({
+								model: AVATAR_MODEL,
+								where: [{ field: 'userId', value: userId }],
+							});
+							await trx.deleteMany({
 								model: 'member',
 								where: [{ field: 'userId', value: userId }],
 							});
@@ -585,9 +604,11 @@ export function accountLifecycleEndpoints(
 						throw cause;
 					}
 				};
-				const outcome = binding
-					? await serializeOrg(binding.organizationId, runDeleteTx)
-					: await runDeleteTx();
+				const runSerialized = () =>
+					binding ? serializeOrg(binding.organizationId, runDeleteTx) : runDeleteTx();
+				const outcome = state.avatar
+					? await serializePersonAvatar(state.avatar, userId, runSerialized)
+					: await runSerialized();
 				if (outcome === 'last-owner') {
 					throw refusal(
 						'BAD_REQUEST',

@@ -868,4 +868,50 @@ describe("P3-E18: no command starts another person's recovery (5.7, D97)", () =>
 		);
 		expect(inputs.map(({ name }) => name)).toEqual([]);
 	});
+
+	it('account-update omits undoCommand when replacing or clearing a served avatar copy (#2774)', async () => {
+		const made = await provider();
+		await signIn(made.kernel, 'olu@example.com');
+		let currentImage: string | null = null;
+		const originalGet = made.account.get;
+		made.account.get = vi.fn(async () => ({
+			...(await originalGet()),
+			image: currentImage,
+		}));
+		// Setting an initial avatar from `null` still emits undo metadata (`image: null`).
+		const first = await made.kernel.call('account-update', {
+			image: 'https://avatars.example/one.png',
+		});
+		expect(first.success).toBe(true);
+		expect(first.undoCommand).toBe('account-update');
+		expect(first.undoArgs).toEqual({ image: null });
+
+		// Replacing or clearing an existing served copy omits undo metadata because old bytes are gone.
+		currentImage = '/api/auth/loam/avatar/u-olu?v=abc123';
+		const replaced = await made.kernel.call('account-update', {
+			image: 'https://avatars.example/two.png',
+		});
+		expect(replaced.success).toBe(true);
+		expect(replaced.undoCommand).toBeUndefined();
+		expect(replaced.undoArgs).toBeUndefined();
+
+		const cleared = await made.kernel.call('account-update', { image: null });
+		expect(cleared.success).toBe(true);
+		expect(cleared.undoCommand).toBeUndefined();
+
+		// Updating both `name` and replacing a served avatar preserves `undoArgs.name` while omitting `image`.
+		const both = await made.kernel.call('account-update', {
+			name: 'Olu Both',
+			image: 'https://avatars.example/three.png',
+		});
+		expect(both.success).toBe(true);
+		expect(both.undoCommand).toBe('account-update');
+		expect(both.undoArgs).toEqual({ name: 'olu' });
+
+		// Updating only `name` while holding a served avatar still emits undo metadata for `name`.
+		const renamed = await made.kernel.call('account-update', { name: 'Olu Renamed' });
+		expect(renamed.success).toBe(true);
+		expect(renamed.undoCommand).toBe('account-update');
+		expect(renamed.undoArgs).toEqual({ name: 'olu' });
+	});
 });

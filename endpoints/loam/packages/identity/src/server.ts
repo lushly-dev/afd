@@ -67,10 +67,20 @@ const humanOnly = () =>
  * refuse: each is a human command, never served over MCP.
  */
 export function serverAccountAccess(
-	provider: Pick<McpProviderV1, 'adapter' | 'workspace'> & { oidc?: readonly string[] },
+	provider: Pick<McpProviderV1, 'adapter' | 'workspace'> & {
+		oidc?: readonly string[];
+		issuer?: string;
+	},
 	person: string
 ): LoamAccountAccessV1 {
-	const deps = { workspace: provider.workspace, oidc: provider.oidc ?? [] };
+	const basePath = provider.issuer
+		? new URL(provider.issuer).pathname.replace(/\/$/, '')
+		: undefined;
+	const deps = {
+		workspace: provider.workspace,
+		oidc: provider.oidc ?? [],
+		...(basePath ? { basePath } : {}),
+	};
 	const reads = async () => (await provider.adapter()) as unknown as Reads;
 	return {
 		get: async () => (await readAccount(await reads(), deps, person)) as never,

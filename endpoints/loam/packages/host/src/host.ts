@@ -283,8 +283,19 @@ async function providerAnswer(
 	}
 	const answer = await provider.auth.handler(request);
 	const headers = new Headers(answer.headers);
-	headers.set('cache-control', 'no-store');
-	headers.set('content-security-policy', INERT_POLICY);
+	// Kept as literals here so `host.ts` never statically imports `@lushly-dev/loam-identity` (P6-H1);
+	// `provider.test.ts` pins them against `AVATAR_CACHE_CONTROL` / `AVATAR_CSP`.
+	const isServedAvatar =
+		request.method === 'GET' &&
+		answer.status === 200 &&
+		new URL(request.url).pathname.startsWith(`${provider.path}/loam/avatar/`) &&
+		headers.get('cache-control') === 'private, max-age=86400';
+	if (isServedAvatar) {
+		headers.set('content-security-policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
+	} else {
+		headers.set('cache-control', 'no-store');
+		headers.set('content-security-policy', INERT_POLICY);
+	}
 	return new Response(answer.body, {
 		status: answer.status,
 		statusText: answer.statusText,

@@ -159,10 +159,17 @@ describe('createLoamAuthOptions (2.6)', () => {
 		});
 		const at = (path: string, params?: Record<string, string>) => ({ path, params }) as never;
 		// genericOAuth's providers sign in on the core callback, `/callback/:id`, which names the provider in `id`
-		// and, as the router resolves it, last in the path (NEW-2).
-		expect(await creating(user(true), at('/callback/okta', { id: 'okta' }))).toBe(true);
-		expect(await creating(user(true), at('/callback/:id', { id: 'okta' }))).toBe(true);
-		expect(await creating(user(true), at('/callback/okta'))).toBe(true);
+		// and, as the router resolves it, last in the path (NEW-2). Raw remote `image` is stripped to `null` (#2774).
+		const withRawImage = { ...user(true), image: 'https://idp.example/pic.png' };
+		expect(await creating(withRawImage, at('/callback/okta', { id: 'okta' }))).toEqual({
+			data: expect.objectContaining({ id: 'u', email: 'a@example.com', image: null }),
+		});
+		expect(await creating(user(true), at('/callback/:id', { id: 'okta' }))).toEqual({
+			data: expect.objectContaining({ id: 'u', email: 'a@example.com', image: null }),
+		});
+		expect(await creating(user(true), at('/callback/okta'))).toEqual({
+			data: expect.objectContaining({ id: 'u', email: 'a@example.com', image: null }),
+		});
 		expect(await creating(user(false), at('/callback/okta', { id: 'okta' }))).toBe(false);
 		expect(await creating(user(true), at('/callback/other', { id: 'other' }))).toBe(false);
 		// A path no route serves names no provider.
@@ -401,8 +408,9 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 			organization: { id: 'org_2', slug: 'other' },
 		});
 		expect(deleted).toEqual(['u5']);
-		// Their connected agents suspended, their consents deleted and refresh tokens revoked; nobody else's (step 7).
+		// Their avatar copy, connected agents, consents and refresh tokens revoked; nobody else's (step 7, #2774).
 		expect(ended.sort()).toEqual([
+			'loamAvatar:u5',
 			'loamConnectedAgent:u5',
 			'oauthConsent:u5',
 			'oauthRefreshToken:u5',

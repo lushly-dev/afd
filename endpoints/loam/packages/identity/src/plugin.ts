@@ -21,6 +21,19 @@ import {
 	type ServerAccountExportSliceV1,
 } from './account-lifecycle.js';
 import {
+	AVATAR_FIELDS,
+	AVATAR_MODEL,
+	type AvatarAdapter,
+	type AvatarRuntimeState,
+	applyUserAvatarUpdate,
+	avatarEndpoints,
+	createAvatarRuntime,
+	importOidcAvatar,
+	servedAvatarOrNull,
+	takeOidcPicture,
+	USER_AVATAR_OVERRIDE_FIELD,
+} from './avatar-import.js';
+import {
 	BINDING_MODEL,
 	type BindingAdapter,
 	membershipOf,
@@ -70,6 +83,7 @@ import {
 import { isOwnerRole, rolesOf } from './roles.js';
 import {
 	freshSessionHook,
+	OIDC_CALLBACK,
 	SESSION_METHOD_FIELD,
 	SESSION_PROVIDER_FIELD,
 	sessionEndpoints,
@@ -108,6 +122,8 @@ export interface LoamProviderState {
 	removers?: Map<string, string>;
 	/** The organization hooks' last-owner rule (7.1), which `leave` applies as removal does: its refusal, or none. */
 	lastOwner?: (member: { organizationId: string; role: string }) => Promise<APIError | undefined>;
+	/** Server-side remote avatar import runtime (#2774): importer, rate limiter, per-person locks and pending OIDC pictures. */
+	avatar?: AvatarRuntimeState;
 }
 
 /** No person's id may start with it (3.2): `whoami` answers such a session as none. */
@@ -203,8 +219,23 @@ export function disabledPattern(path: string): RegExp | undefined {
 	return new RegExp(`^${source}/?$`, 'i');
 }
 
-/** `/get-session`'s answer without `session.token`: the cookie is HttpOnly, so no page script gets the token (4.1). */
-async function withoutToken(returned: unknown): Promise<Record<string, unknown> | undefined> {
+const USER_IMAGE_RESPONSE_PATHS = new Set([
+	'/get-session',
+	'/sign-in/email',
+	'/passkey/verify-authentication',
+	'/organization/get-active-member',
+]);
+
+/**
+ * Sanitize Better Auth responses that return a `user` record: strips `session.token` on `/get-session`
+ * (the cookie is HttpOnly, 4.1) and sanitizes `user.image` to a served avatar path or `null` so pre-#2774
+ * raw remote URLs never leak through `/get-session`, `/sign-in/email`, or `/organization/get-active-member`.
+ */
+async function sanitizeUserResponse(
+	returned: unknown,
+	avatarBasePath: string,
+	stripSessionToken: boolean
+): Promise<Record<string, unknown> | undefined> {
 	const body =
 		returned instanceof Response
 			? returned.status === 200
@@ -216,10 +247,31 @@ async function withoutToken(returned: unknown): Promise<Record<string, unknown> 
 			: returned instanceof APIError
 				? undefined
 				: returned;
-	const session = (body as { session?: Record<string, unknown> } | null | undefined)?.session;
-	if (!session || !('token' in session)) return undefined;
-	const { token: _token, ...kept } = session;
-	return { ...(body as Record<string, unknown>), session: kept };
+	if (!body || typeof body !== 'object') return undefined;
+	const record = body as Record<string, unknown>;
+	const session = record.session as Record<string, unknown> | undefined;
+	const user = record.user as { id?: unknown; image?: unknown } | undefined;
+	const stripToken = Boolean(stripSessionToken && session && 'token' in session);
+	const userId =
+		user && typeof user.id === 'string'
+			? user.id
+			: typeof record.userId === 'string'
+				? record.userId
+				: undefined;
+	const sanitizedImage = userId
+		? servedAvatarOrNull(avatarBasePath, userId, user?.image)
+		: undefined;
+	const rewriteImage = Boolean(user && userId && user.image !== sanitizedImage);
+	if (!stripToken && !rewriteImage) return undefined;
+	const next: Record<string, unknown> = { ...record };
+	if (stripToken && session) {
+		const { token: _token, ...kept } = session;
+		next.session = kept;
+	}
+	if (rewriteImage && user) {
+		next.user = { ...user, image: sanitizedImage };
+	}
+	return next;
 }
 
 /** The paths whose caller Loam checks before the organization plugin runs (7.5). */
@@ -256,6 +308,13 @@ export function loamServerPlugin(state: LoamProviderState) {
 	// The consent page's approval: refused before a code for a non-member or an owner's removal, written after one (9.2).
 	const consent = consentHooks({ workspace: state.workspace, context: () => state.context });
 	const announcer = state.announcer;
+	const avatarRuntime =
+		state.avatar ??
+		createAvatarRuntime({
+			basePath: '/api/auth',
+			workspace: state.workspace,
+		});
+	state.avatar = avatarRuntime;
 	const plugin = {
 		id: 'loam',
 		schema: {
@@ -265,10 +324,17 @@ export function loamServerPlugin(state: LoamProviderState) {
 			[NONCE_MODEL]: { modelName: 'loam_recovery_nonce', fields: { ...NONCE_FIELDS } },
 			[MARK_MODEL]: { modelName: 'loam_recovery_mark', fields: { ...MARK_FIELDS } },
 			[CLEANUP_MODEL]: { modelName: 'loam_account_cleanup', fields: { ...CLEANUP_FIELDS } },
+			[AVATAR_MODEL]: { modelName: 'loam_avatar', fields: { ...AVATAR_FIELDS } },
 			// When the person last recovered their access (5.7): `account-get` reports it.
 			user: {
 				fields: {
 					recoveredAt: { type: 'date', required: false, input: false },
+					[USER_AVATAR_OVERRIDE_FIELD]: {
+						type: 'boolean',
+						required: false,
+						input: false,
+						returned: false,
+					},
 				},
 			},
 			// A person's connected agents over MCP (9.2): authoritative here, in every phase.
@@ -333,7 +399,11 @@ export function loamServerPlugin(state: LoamProviderState) {
 			...sessionEndpoints(() => state.context),
 			...enrolmentEndpoints({ password: state.password }),
 			...recoveryEndpoints(recovery),
-			...memberEndpoints({ workspace: state.workspace, oidc: state.oidc }),
+			...memberEndpoints({
+				workspace: state.workspace,
+				oidc: state.oidc,
+				basePath: avatarRuntime.basePath,
+			}),
 			...connectedAgentEndpoints({
 				workspace: state.workspace,
 				...(state.onConnectedAgentProjects
@@ -341,6 +411,7 @@ export function loamServerPlugin(state: LoamProviderState) {
 					: {}),
 			}),
 			...accountLifecycleEndpoints(state, () => state.context),
+			...avatarEndpoints({ workspace: state.workspace, adapter: () => adapterOf(state) }),
 			/**
 			 * `GET <path>/loam/whoami` (4.2): the session, read from the database since there is no cookie cache,
 			 * and the person's membership of the bound organization by its id, or `null` signed out. A session
@@ -354,7 +425,12 @@ export function loamServerPlugin(state: LoamProviderState) {
 				const membership = await membershipOf(adapter, state.workspace, user.id);
 				return ctx.json({
 					session: { id: session.id, expiresAt: session.expiresAt },
-					user: { id: user.id, email: user.email, name: user.name, image: user.image ?? null },
+					user: {
+						id: user.id,
+						email: user.email,
+						name: user.name,
+						image: servedAvatarOrNull(avatarRuntime.basePath, user.id, user.image),
+					},
 					membership,
 					...(await bindingWarning(adapter, state, membership)),
 				});
@@ -388,8 +464,9 @@ export function loamServerPlugin(state: LoamProviderState) {
 					const refused = await state.lastOwner?.(member);
 					if (refused) throw refused;
 					// Their sessions, grants and connected agents first, so a failure leaves them a member to try again, never a
-					// membership gone with its sessions still accepted.
-					await revokeRemoved(state, userId);
+					// membership gone with its sessions still accepted. Keep the avatar until the last-owner transaction
+					// succeeds so a refused concurrent owner leave does not lose their copy (#2774).
+					await revokeRemoved(state, userId, { keepAvatar: true });
 					// The last-owner rule read again and the row deleted in one transaction, so two owners leaving at once cannot
 					// both pass it; only the request that deleted the row tells the host, so the settle runs once (A4).
 					const deleted = await (adapter as unknown as LeaveAdapter).transaction(async (trx) => {
@@ -439,13 +516,43 @@ export function loamServerPlugin(state: LoamProviderState) {
 				consent.after,
 				{
 					/**
-					 * `/get-session` answers the session without its token (NEW-3): the session cookie is HttpOnly, and
-					 * the page reads the person and the expiry, never the token, which is the credential itself.
+					 * `/get-session` answers the session without its token (NEW-3), and `/get-session`,
+					 * `/sign-in/email`, and `/organization/get-active-member` sanitize any pre-#2774 raw `user.image`.
 					 */
-					matcher: (ctx: { path?: string }) => ctx.path === '/get-session',
+					matcher: (ctx: { path?: string }) => USER_IMAGE_RESPONSE_PATHS.has(ctx.path ?? ''),
 					handler: createAuthMiddleware(async (ctx) => {
-						const answer = await withoutToken(ctx.context.returned);
+						const answer = await sanitizeUserResponse(
+							ctx.context.returned,
+							avatarRuntime.basePath,
+							ctx.path === '/get-session'
+						);
 						if (answer) return ctx.json(answer);
+					}),
+				},
+				{
+					/**
+					 * OIDC avatar import on sign-in (#2774, Q3): imports the provider's `picture` claim into
+					 * `loam_avatar` when it changed and the person has not overridden it; failures leave the
+					 * existing copy (or initials) intact and never fail sign-in.
+					 */
+					matcher: (ctx: { path?: string }) => ctx.path?.startsWith(OIDC_CALLBACK) === true,
+					handler: createAuthMiddleware(async (ctx) => {
+						const created = ctx.context.newSession;
+						if (!created) return;
+						const providerId =
+							(ctx.params as { id?: string } | undefined)?.id ??
+							ctx.path?.slice(OIDC_CALLBACK.length) ??
+							'';
+						if (!providerId || !state.oidc.includes(providerId)) return;
+						const picture = takeOidcPicture(avatarRuntime, providerId, created.user.email);
+						if (!picture) return;
+						await importOidcAvatar({
+							runtime: avatarRuntime,
+							adapter: adapterOf(state) as unknown as AvatarAdapter,
+							userId: created.user.id,
+							picture,
+							logger: state.context?.logger,
+						});
 					}),
 				},
 			],
@@ -455,8 +562,9 @@ export function loamServerPlugin(state: LoamProviderState) {
 				{
 					/**
 					 * Better Auth's `/update-user` validates its body as `z.record(z.string(), z.any())` (5.4,
-					 * #5217). Apply `account-update`'s type, length and null bounds before the route writes to
-					 * `user`; remote avatar URL policy and fetching stay with #2774.
+					 * #5217). Apply `account-update`'s type, length and null bounds first, then import any
+					 * remote avatar URL into `loam_avatar` so `user.image` holds only the served path or `null`
+					 * (#2774, Q2/Q3).
 					 */
 					matcher: (ctx: { path?: string }) => ctx.path === '/update-user',
 					handler: createAuthMiddleware(async (ctx) => {
@@ -465,7 +573,19 @@ export function loamServerPlugin(state: LoamProviderState) {
 						if (!session) return;
 						const body = ctx.body;
 						if (typeof body !== 'object' || body === null || Array.isArray(body)) return;
-						const { name, image } = body as { name?: unknown; image?: unknown };
+						const { name, image } = body as {
+							name?: unknown;
+							image?: unknown;
+						};
+						for (const key of Object.keys(body as Record<string, unknown>)) {
+							if (key !== 'name' && key !== 'image') {
+								throw refusal(
+									'BAD_REQUEST',
+									'FIELD_NOT_ALLOWED',
+									`Field ${key} cannot be updated here`
+								);
+							}
+						}
 						if (
 							name !== undefined &&
 							(typeof name !== 'string' ||
@@ -489,6 +609,31 @@ export function loamServerPlugin(state: LoamProviderState) {
 								`Image must be a string of at most ${UPDATE_USER_IMAGE_MAX} characters, or null`
 							);
 						}
+						if (image === undefined) return;
+						const adapter = adapterOf(state) as unknown as AvatarAdapter;
+						const outcome = await applyUserAvatarUpdate({
+							runtime: avatarRuntime,
+							adapter,
+							userId: session.user.id,
+							rawImage: image as string | null,
+							...(typeof name === 'string' ? { name } : {}),
+							logger: state.context?.logger,
+						});
+						if (!outcome.ok) {
+							throw new APIError(
+								outcome.status,
+								{
+									code: outcome.code,
+									message: outcome.message,
+								},
+								outcome.retryAfter !== undefined
+									? { 'x-retry-after': String(outcome.retryAfter) }
+									: undefined
+							);
+						}
+						// Commit occurred atomically inside `serializePersonAvatar`; short-circuit Better Auth's
+						// `/update-user` handler so no concurrent write outside the lock can overwrite `user.image`.
+						return ctx.json({ status: true });
 					}),
 				},
 				{

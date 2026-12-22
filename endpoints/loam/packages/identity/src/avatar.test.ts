@@ -129,6 +129,104 @@ describe('#2774 A2: the address a resolved host may be reached at', () => {
 		])
 			expect(avatarAddressCheck(address)).toMatchObject({ ok: true });
 	});
+
+	it('refuses deployment-configured network-specific NAT64 IPv6 prefixes and fails closed on invalid prefixes', () => {
+		const nat64 = ['2607:f8b0:4005:80b::/64'];
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::2001', { blockedPrefixes: nat64 })
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80c::2001', { blockedPrefixes: nat64 })
+		).toMatchObject({ ok: true });
+
+		// Equivalent dotted-IPv4 and hex IPv6 tails match the same blocked prefixes (both directions).
+		const hexTailPrefix = ['2607:f8b0:4005:80b::a9fe:0/112'];
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::169.254.169.254', { blockedPrefixes: hexTailPrefix })
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b:0:0:169.254.169.254', {
+				blockedPrefixes: hexTailPrefix,
+			})
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::a9fe:a9fe', { blockedPrefixes: hexTailPrefix })
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::169.253.0.1', { blockedPrefixes: hexTailPrefix })
+		).toMatchObject({ ok: true });
+
+		const dottedTailPrefix = ['2607:f8b0:4005:80b::10.0.0.0/120'];
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::a00:1', { blockedPrefixes: dottedTailPrefix })
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::10.0.0.1', { blockedPrefixes: dottedTailPrefix })
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::a01:1', { blockedPrefixes: dottedTailPrefix })
+		).toMatchObject({ ok: true });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80b::10.1.0.1', { blockedPrefixes: dottedTailPrefix })
+		).toMatchObject({ ok: true });
+
+		// Boundary prefix lengths (/0 and /128).
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80c::2001', { blockedPrefixes: ['::/0'] })
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80c::2001', {
+				blockedPrefixes: ['2607:f8b0:4005:80c::2001/128'],
+			})
+		).toMatchObject({ ok: false });
+		expect(
+			avatarAddressCheck('2607:f8b0:4005:80c::2002', {
+				blockedPrefixes: ['2607:f8b0:4005:80c::2001/128'],
+			})
+		).toMatchObject({ ok: true });
+
+		// Invalid addresses and invalid prefixes (including malformed dotted tails) fail closed.
+		for (const badAddress of [
+			'2607:f8b0:4005:80b::999.0.0.1',
+			'2607:f8b0:4005:80b::10.0.0',
+			`2607:f8b0:4005:80b::${'0'.repeat(64)}.1`,
+		])
+			expect(avatarAddressCheck(badAddress)).toMatchObject({ ok: false });
+
+		for (const badPrefix of [
+			'not-a-prefix',
+			'2607:f8b0:4005:80b::999.0.0.1/128',
+			'2607:f8b0:4005:80b::10.0.0/120',
+			'2607:f8b0:4005:80b::10.0.0.0/129',
+			`2607:f8b0:4005:80b::${'0'.repeat(64)}.1/128`,
+		])
+			expect(
+				avatarAddressCheck('2607:f8b0:4005:80c::2001', { blockedPrefixes: [badPrefix] })
+			).toMatchObject({ ok: false });
+	});
+
+	it('refuses scoped IPv6 addresses and prefixes carrying RFC 4007 zone IDs', () => {
+		const nat64 = ['2607:f8b0:4005:80b::/64'];
+		for (const scopedAddress of [
+			'2607:f8b0:4005:80b::1%eth0',
+			'2607:f8b0:4005:80b::%eth0',
+			'2607:f8b0:4005:80b:0:0:169.254.169.254%eth0',
+			'2000::1%1:2:3:4:5:6:7:8',
+		]) {
+			expect(avatarAddressCheck(scopedAddress)).toMatchObject({ ok: false });
+			expect(avatarAddressCheck(scopedAddress, { blockedPrefixes: nat64 })).toMatchObject({
+				ok: false,
+			});
+		}
+
+		for (const scopedPrefix of [
+			'2607:f8b0:4005:80b::%eth0/64',
+			'2607:f8b0:4005:80b:0:0:169.254.169.254%eth0/112',
+		])
+			expect(
+				avatarAddressCheck('2607:f8b0:4005:80c::2001', { blockedPrefixes: [scopedPrefix] })
+			).toMatchObject({ ok: false });
+	});
 });
 
 describe('#2774 A3: the bytes an import keeps', () => {
