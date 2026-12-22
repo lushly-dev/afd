@@ -270,13 +270,28 @@ a shared folder, every other machine's, each session once; run `skill_usage_coll
   `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`.
 
 ## skill_usage_triggers(days=30, repo=None)
-Read-only. For each skill a repository requires, the changes merged to its default branch in
-the last `days` days that touched the skill's paths, and whether the session that opened each
-one's pull request had loaded the skill by then. A repository declares them in its botcore
-configuration: `[[skills.required]]` with `skill = "<name>"` and `paths = ["<glob>", ...]`
-(repository-relative, as git writes them, matched by case; `*` stays in one folder, `**` spans
-folders); several tables for one skill are one rule. Nothing is collected for it: a rule
-declared today judges the record as it stands.
+Read-only, but for the pull request numbers it keeps (below). For each skill a repository
+requires, the changes merged to its default branch in the last `days` days that touched the
+skill's paths, and whether the session that opened each one's pull request had loaded the skill
+by then. A repository declares them in its botcore configuration: `[[skills.required]]` with
+`skill = "<name>"` and `paths = ["<glob>", ...]` (repository-relative, as git writes them,
+matched by case; `*` stays in one folder, `**` spans folders); several tables for one skill are
+one rule. Nothing is collected for it: a rule declared today judges the record as it stands.
+- A change's pull request is the number its subject ends with, or a merge commit names. For one
+  whose subject has none, and whose commit names no `Factory-session:`, it asks GitHub (`gh`)
+  for the pull request whose merge commit it is, in batches, and only for changes in the window
+  that touched a rule's paths. A pull request that only mentions or holds the commit is not
+  taken. Numbers found are kept in `merged-by.json` in the repository's gate outcome folder on
+  this machine and not asked for again. `without_number` counts them: `changes`, `found`,
+  `unresolved` with `unresolved_why`, and `stopped`, which says why GitHub was not asked for all
+  (null otherwise). The reasons: `no_pull_request` (GitHub ties none to it by merge: pushed
+  straight to the branch, or one of several a pull request landed), `ambiguous` (two pull
+  requests merged as it, or another change carries the number), `incomplete_answer` (GitHub does
+  not have the commit, or gave only some of its pull requests) and `not_asked` (no `gh`, no
+  network, an answer with errors, an origin that names no GitHub repository, the account's
+  allowance down to half, or 50 requests made).
+  Without GitHub the report still finishes; those changes stay `no_pull_request`, and the last
+  two reasons are also in `warnings`.
 - It uses three things: which merged changes touched those paths (git); which session opened
   each change's pull request and when (the harness says which, and the record keeps it); and
   when that session loaded the skill, itself or through a subagent (the record). A session
@@ -291,25 +306,24 @@ declared today judges the record as it stands.
   squash-merges itself, the landed commit's, a later moment). Trailers that name no session
   on record make it `no_session`, and while any one of them is unheld it is never a miss
   (`incomplete_record`), though a load by another stands. Such a miss also has
-  `commit` (12 hex digits), and its `change` is null when the subject names no pull request.
-- Per rule: `changes`; `loaded` (the session that opened the pull request had loaded the
-  skill by then), of which `loaded_by_subagent` only through a subagent, which may be a
-  reviewer; `missed` (that session never loaded the skill before the change merged), with
-  `misses` naming each change's pull request and that session; `rate` (loaded out of loaded
-  and missed); and `unknown`, with `unknown_why`: `no_pull_request` (the change names none,
-  or names one another change on the branch names too), `no_session` (none on a collected
-  machine is linked to it), `opened_elsewhere` (no session linked to it is known to have
-  opened it: a script, a person or a machine not collected did, or its link does not say),
-  `no_link_time` (the record does not place the opening before the merge), `after_opening`
-  (the skill was loaded only after the pull request was opened: at review, or for a later
-  push), `possibly_loaded` (the opener never loaded it, but a task it delegated or a session
-  it was forked from did, or the record holds an event of a kind this botcore does not know)
-  and `incomplete_record` (nothing on record says the opener loaded it, but the record does
-  not reach the merge on every machine: one last collected before it, a copy in the shared
-  folder is not whole, or the shared folder was not there; collect, or wait for the sync). A
-  load up to five minutes after the merge is no ground for a miss: two clocks. A miss says
-  the opener never loaded the skill: an opener that only published another session's work is
-  judged all the same.
+  `commit` (12 hex digits), and its `change` is null when it has no known pull request.
+- Per rule: `changes`; `loaded` (the session that opened the pull request had loaded the skill
+  by then), of which `loaded_by_subagent` only through a subagent, which may be a reviewer;
+  `missed` (that session never loaded the skill before the change merged), with `misses` naming
+  each change's pull request and that session; `rate` (loaded out of loaded and missed); and
+  `unknown`, with `unknown_why`: `no_pull_request` (none is known for the change, or another
+  change on the branch carries its number too), `no_session` (none on a collected machine is
+  linked to it), `opened_elsewhere` (no session linked to it is known to have opened it: a
+  script, a person or a machine not collected did, or its link does not say), `no_link_time`
+  (the record does not place the opening before the merge), `after_opening` (the skill was
+  loaded only after the pull request was opened: at review, or for a later push),
+  `possibly_loaded` (the opener never loaded it, but a task it delegated or a session it was
+  forked from did, or the record holds an event of a kind this botcore does not know) and
+  `incomplete_record` (nothing on record says the opener loaded it, but the record does not
+  reach the merge on every machine: one last collected before it, a copy in the shared folder is
+  not whole, or the shared folder was not there; collect, or wait for the sync). A load up to
+  five minutes after the merge is no ground for a miss: two clocks. A miss says the opener never
+  loaded the skill: an opener that only published another session's work is judged all the same.
 - `merged`: the branch that was read and its newest change; fetch the checkout when that is
   old. `warnings` says when links in the record do not say who opened them (collect again)
   and when an older botcore recognised its events (rebuild).
@@ -339,7 +353,8 @@ in a quarantine file. Nothing in the repository is run; the patterns come from t
 own configuration and run on its history, so keep them linear (a line over 10,000 characters
 is not checked, and `warnings` counts them).
 - Each merged change to a trap's paths is judged as `skill_usage_triggers` judges it:
-  `loaded`, `missed` or unknown with the same reasons, fleet cells included. Per trap:
+  `loaded`, `missed` or unknown with the same reasons, fleet cells included, except that
+  GitHub is not asked: a change whose subject has no number is `no_pull_request`. Per trap:
   `changes`, `exempt`, `loaded` and `missed` (`changes`, `hits`, `rate`), `unknown`
   (`changes`, `hits`) with `unknown_why`, `delta` (the missed arm's rate less the loaded
   arm's, once each arm has twenty judged changes; null before, with a warning) and `examples`
@@ -645,22 +660,26 @@ first, as the limit permits. Each log read is one counted request.
 ## gate_outcome_report(days=7, ending_days_ago=0, compare_ending_days_ago=None, by="workflow",
 ##   where=None, workflow=None, check=None, area=None, finding_class=None, decision=None,
 ##   pull_request=None, due=None, sort="minutes", limit=25)
-Read-only. For the window of `days` whole UTC days whose last is `ending_days_ago` days before
+Read-only, but for the pull request numbers a comparison keeps (below).
+For the window of `days` whole UTC days whose last is `ending_days_ago` days before
 today (today 25 Nov, `days: 7, ending_days_ago: 2` is 17 to 23 Nov), one row for each workflow,
-or each check, and event, a run counted once as its latest attempt, by its creation time.
-When `compare_ending_days_ago` is passed (0 to 365), evaluates a second window of the same length
+or each check, and event, a run counted once as its latest attempt, by its creation time. When
+`compare_ending_days_ago` is passed (0 to 365), evaluates a second window of the same length
 side by side and attaches `compare` (its `window`, `totals`, `rows`, `examples`/`not_observed`,
-`coverage`, `warnings`, `more`, plus `compare.mix` with `now` and `before` work mixes: `changes`,
-`by_type` where GitHub merge-commit subjects such as `Merge pull request #N from ...` are typed
-`other`, and `by_unit` where a change counts once in each unit it touches so values can sum to
-more than `changes`) and authoring-model attribution (`coverage.attributed_share`, `null` when a
-window has no changes, and `coverage.models`). A change attributes to one model only when tied to
-a single authoring session in the skill-usage record (`opened: true` on pull-request links, or
-`Factory-session:` commit trailers), excluding `delegate` reviewer sessions that loaded
-`review-code` (not editing its skill file) and repair/merge sessions whose link is not
-`opened: true`; otherwise it is `mixed` or `unknown`. Overlapping comparison windows emit a
-warning. With `by: decision`, decision rows reflect standing decision files at the default
-branch tip as of today in both windows rather than historical snapshots.
+`coverage`, `warnings`, `more`, plus `compare.mix` with `now` and `before` work mixes:
+`changes`, `by_type` where GitHub merge-commit subjects such as `Merge pull request #N from ...`
+are typed `other`, and `by_unit` where a change counts once in each unit it touches so values
+can sum to more than `changes`) and authoring-model attribution (`coverage.attributed_share`,
+`null` when a window has no changes, and `coverage.models`). A change attributes to one model
+only when tied to a single authoring session in the skill-usage record (`opened: true` on
+pull-request links, or `Factory-session:` commit trailers), excluding `delegate` reviewer
+sessions that loaded `review-code` (not editing its skill file) and repair/merge sessions whose
+link is not `opened: true`; otherwise it is `mixed` or `unknown`. A change with neither a
+trailer nor a number in its subject is looked up on GitHub by its commit, as
+`skill_usage_triggers` does, and each window's `coverage.without_number` counts those the same
+way. Overlapping comparison windows emit a warning. With `by: decision`, decision rows reflect
+standing decision files at the default branch tip as of today in both windows rather than
+historical snapshots.
 - `by`: `workflow`, `check`, `area`, `class` or `decision`. `where`: one of `pull_request`,
   `merge_group`, `schedule`, `push`, `workflow_dispatch`, or `local` (with `by: check`, from
   the `runs` source; refused with `by: workflow`); left out, every CI event (and `local` rows

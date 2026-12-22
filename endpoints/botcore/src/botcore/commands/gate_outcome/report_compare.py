@@ -10,6 +10,9 @@ window side by side, attaching:
 - `coverage.attributed_share` and `coverage.models` on both windows, joining merged changes with
   the skill-usage record so a change attributes to a model only when tied to exactly one
   non-reviewer, non-repair-only authoring session (`mixed` or `unknown` otherwise).
+- `coverage.without_number` on both windows: the changes whose subject has no pull request number
+  and whose commit names no `Factory-session:`, and how many of them GitHub's answer (or the ones
+  kept from before) gave one (change_numbers.py).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from botcore.commands.disk.git import GitError, git_out
+from botcore.commands.gate_outcome.change_numbers import find_numbers
 from botcore.commands.gate_outcome.checks import default_ref
 from botcore.commands.gate_outcome.collect import share
 from botcore.commands.gate_outcome.main import GIT_SECONDS, units_at
@@ -84,15 +88,16 @@ def _pr_number(subject: str) -> int | None:
 
 def read_merged_changes(
     root: Path, since: datetime, until: datetime
-) -> tuple[list[MergedChange], set[int], str | None, str | None]:
-    """Read first-parent commits on the default branch within `[since, until)`, plus the set of
-    PR numbers carried by more than one commit on the branch (never trusted for PR-number linking),
-    the tip commit SHA, and an error message if git could not read the default branch."""
+) -> tuple[list[MergedChange], Counter[int], str | None, str | None]:
+    """Read first-parent commits on the default branch within `[since, until)`, plus how
+    many commits on the branch carry each PR number (one that several carry is never trusted for
+    PR-number linking), the tip commit SHA, and an error message if git could not read the default
+    branch."""
     found = default_ref(root)
     if found is None:
         return (
             [],
-            set(),
+            Counter(),
             None,
             "the checkout has no default branch (origin's HEAD, origin/main or main)",
         )
@@ -127,7 +132,7 @@ def read_merged_changes(
             timeout=GIT_SECONDS,
         )
     except GitError as exc:
-        return [], set(), tip_commit, f"default branch history could not be read: {exc}"
+        return [], Counter(), tip_commit, f"default branch history could not be read: {exc}"
 
     changes: list[MergedChange] = []
     for entry in text.split(_RECORD)[1:]:
@@ -152,9 +157,8 @@ def read_merged_changes(
             )
         )
 
-    carried = Counter(_pr_number(line) for line in subjects.splitlines())
-    shared = {number for number, count in carried.items() if number is not None and count > 1}
-    return changes, shared, tip_commit, None
+    numbers = (_pr_number(line) for line in subjects.splitlines())
+    return changes, Counter(n for n in numbers if n is not None), tip_commit, None
 
 
 def work_mix(changes: list[MergedChange], units: Units) -> dict:
@@ -485,9 +489,17 @@ def attach_compare(  # noqa: PLR0913 - primary and comparison windows plus repo 
     """Attach `compare` (including `mix`), plus `attributed_share` and `models` on both windows."""
     since = min(window.since, before_window.since)
     until = max(window.until, before_window.until)
-    all_changes, shared, tip_commit, git_error = read_merged_changes(root, since, until)
+    all_changes, carried, tip_commit, git_error = read_merged_changes(root, since, until)
     now_changes = [c for c in all_changes if window.since <= c.at < window.until]
     before_changes = [c for c in all_changes if before_window.since <= c.at < before_window.until]
+
+    # A window's own changes only: the days between two windows are in neither. Trailers settle
+    # a fleet cell's change without its number
+    without = [c for c in (*now_changes, *before_changes) if c.pr is None and not c.sessions]
+    looked = find_numbers(repo, (c.sha for c in without), carried)
+    for change in without:
+        change.pr = looked.numbers.get(change.sha)
+    shared = {number for number, count in carried.items() if count > 1} | looked.shared
 
     units = units_at(root, tip_commit) if tip_commit else Units(source="none")
     mix = {
@@ -511,6 +523,7 @@ def attach_compare(  # noqa: PLR0913 - primary and comparison windows plus repo 
         extra_warnings.append(
             f"Work mix and model attribution could not read default branch history: {git_error}"
         )
+    extra_warnings.extend(looked.warnings())
     skill_record = _load_skills_safely(here, extra_warnings)
 
     now_attr = attribute_changes(now_changes, shared, repo, skill_record)
@@ -519,6 +532,8 @@ def attach_compare(  # noqa: PLR0913 - primary and comparison windows plus repo 
     data["coverage"]["models"] = now_attr["models"]
     before_data["coverage"]["attributed_share"] = before_attr["attributed_share"]
     before_data["coverage"]["models"] = before_attr["models"]
+    data["coverage"]["without_number"] = looked.counts(c.sha for c in now_changes)
+    before_data["coverage"]["without_number"] = looked.counts(c.sha for c in before_changes)
 
     compare_payload = {k: v for k, v in before_data.items() if k not in _COMPARE_OMIT_KEYS}
     compare_payload["mix"] = mix

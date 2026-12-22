@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -43,6 +44,13 @@ def iso(moment: datetime) -> str:
 
 def sha(n: int) -> str:
     return f"{n:040x}"
+
+
+def merged_by_none(query: str) -> github.Answer:
+    """GitHub's answer for commits no pull request is tied to (change_numbers.py asks)."""
+    none = {"associatedPullRequests": {"totalCount": 0, "nodes": []}}
+    aliases = re.findall(r"(c[0-9a-f]{40}): object", query)
+    return github.Answer(200, {"data": {"repository": dict.fromkeys(aliases, none)}})
 
 
 class FakeGitHub:
@@ -144,8 +152,10 @@ class FakeGitHub:
             }
         ]  # fmt: skip
 
-    def call(self, endpoint: str) -> github.Answer:
+    def call(self, endpoint: str, query: str | None = None) -> github.Answer:
         self.calls.append(endpoint)
+        if query is not None:
+            return merged_by_none(query)
         for prefix, answer in self.fail.items():
             if endpoint.startswith(prefix):
                 if isinstance(answer, Exception):

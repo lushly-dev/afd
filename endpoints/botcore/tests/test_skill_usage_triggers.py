@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 from botcore.cli import cli
 from botcore.commands.disk import scan
+from botcore.commands.gate_outcome import github
 from botcore.commands.skill_usage import (
     skill_usage_collect,
     skill_usage_report,
@@ -25,6 +26,7 @@ from botcore.commands.skill_usage import (
     triggers,
 )
 from botcore.config import SkillsConfig, load_config
+from tests.test_gate_outcome import FakeGitHub
 from tests.test_skill_usage import (  # noqa: F401 - fixtures
     NOW,
     T3Store,
@@ -51,8 +53,10 @@ SKILL_FILE = "/w/.claude/skills/gate-discipline/SKILL.md"
 
 
 @pytest.fixture
-def repo(checkout: Path) -> Path:
-    """A checkout with an origin, a required skill and its rule."""
+def repo(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A checkout with an origin, a required skill and its rule, whose commits GitHub ties to
+    no pull request."""
+    monkeypatch.setattr(github, "call", FakeGitHub().call)
     folder = checkout / ".claude" / "skills" / "gate-discipline"
     folder.mkdir()
     (folder / "SKILL.md").write_text(skill_text("gate-discipline", "Change a gate.", 90), "utf-8")

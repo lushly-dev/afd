@@ -323,7 +323,8 @@ _NODE = (
 )
 # A commit whose subject ends with no number: the pull requests GitHub ties it to
 _COMMIT = (
-    "... on Commit { associatedPullRequests(first: 2) { nodes { number mergeCommit { oid } "
+    "... on Commit { associatedPullRequests(first: 2) { totalCount nodes { number "
+    "mergeCommit { oid } "
     f"{_CLOSING_REFS} }} }} }}"
 )
 
@@ -360,6 +361,15 @@ issue_of = _issue  # an issue's node as `[number, state, labels]`, for the revie
 Failure = Stop | github.ServiceUnavailable | github.SourceUnreadable
 
 
+def ask(gh: GitHub, repo: str, numbers: list[int], commits: list[str]) -> dict:
+    """GitHub's answer to one `query`, by alias. Raises as `gh.graphql` does, and
+    SourceUnreadable for an answer with no repository."""
+    held = gh.graphql(query(repo, numbers, commits)).get("repository")
+    if not isinstance(held, dict):  # the account cannot see it, or it is gone
+        raise github.SourceUnreadable(f"GitHub gave no repository {repo} in its answer")
+    return held
+
+
 def read_github(
     gh: GitHub, repo: str, lines: list[dict], at: str
 ) -> tuple[list[dict], Failure | None]:
@@ -381,11 +391,7 @@ def read_github(
                 numbers |= wanted
                 commits += orphan
                 batch.append(left.pop(0))
-            asked = numbers or commits
-            data = gh.graphql(query(repo, sorted(numbers), commits)) if asked else {}
-            held = data.get("repository") if asked else {}
-            if not isinstance(held, dict):  # the account cannot see it, or it is gone
-                raise github.SourceUnreadable(f"GitHub gave no repository {repo} in its answer")
+            held = ask(gh, repo, sorted(numbers), commits) if numbers or commits else {}
             for line in batch:
                 read = _with_github(line, held, repo, at)
                 if read is not None:
@@ -395,14 +401,19 @@ def read_github(
     return done, None
 
 
-def _merged_by(node: object, sha: str) -> dict | None:
-    """Of the pull requests GitHub ties a commit to, the one whose merge commit it is."""
+def merging_pulls(node: object, sha: str) -> list[dict]:
+    """Of the pull requests GitHub ties a commit to, those whose merge commit it is."""
     pulls = node.get("associatedPullRequests") if isinstance(node, dict) else None
+    found = []
     for pull in (pulls.get("nodes") if isinstance(pulls, dict) else None) or []:
         merge = pull.get("mergeCommit") if isinstance(pull, dict) else None
         if isinstance(merge, dict) and merge.get("oid") == sha and type(pull.get("number")) is int:
-            return pull
-    return None
+            found.append(pull)
+    return found
+
+
+def _merged_by(node: object, sha: str) -> dict | None:
+    return next(iter(merging_pulls(node, sha)), None)
 
 
 def _with_github(line: dict, nodes: dict, repo: str, at: str) -> dict | None:

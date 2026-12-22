@@ -3,18 +3,20 @@ that opened each one's pull request had loaded it.
 
 A repository declares which paths require which skill (`[[skills.required]]`). Three things
 are known for certain, and the report uses only those: which merged changes touched those
-paths (git), which session opened each change's pull request and when (the harness says so,
-and the record keeps it), and when that session loaded the skill (the record). A fleet's
-merge lane opens its cells' pull requests itself, so for those the session is the one the
-lane names in the commit it folds the cell's branch into (a `Factory-session:` trailer), and
-the moment is that commit's author time.
+paths (git, and GitHub for the pull request of one whose subject has no number), which
+session opened each change's pull request and when (the harness says so, and the record keeps
+it), and when that session loaded the skill (the record). A fleet's merge lane opens its
+cells' pull requests itself, so for those the session is the one the lane names in the commit
+it folds the cell's branch into (a `Factory-session:` trailer), and the moment is that
+commit's author time.
 
 Nothing else ties a session to a change. What a session changed turn by turn is not used: a
 checkout is moved under a session by merges, sync scripts and other sessions, and a moved
 file looks like a changed one. A session that attached itself to a pull request to repair,
 review or merge it is not judged, and neither is one that only worked on the same branch.
 
-Read-only. Where those three cannot settle it, a change is unknown, never a miss.
+Read-only but for the numbers GitHub gave, which are kept. Where those three cannot settle it,
+a change is unknown, never a miss.
 """
 
 from __future__ import annotations
@@ -100,7 +102,7 @@ class Change:
     """A change merged to the default branch."""
 
     at: datetime
-    number: int | None  # its pull request, from the subject git gives a merged change
+    number: int | None  # its pull request: its subject's number, or the one GitHub gives
     files: list[str]
     commit: str = ""
     authored: datetime | None = None  # a rebasing queue keeps the cell's commit time
@@ -116,6 +118,7 @@ class Merged:
     changes: list[Change]  # oldest first
     shared: set[int]  # numbers that more than one change of the branch carries, ever
     ref: str = ""  # the ref read, as git resolves it (origin/HEAD, origin/main, ...)
+    carried: set[int] = field(default_factory=set)  # every number a subject of it has, ever
 
 
 class _NoBranch(Exception):
@@ -172,7 +175,8 @@ def merged_changes(root: Path, since: datetime) -> Merged:
         branch = ""
     branch = branch or ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
     ordered = sorted(changes, key=lambda c: (c.at, c.number or 0))
-    return Merged(branch, latest, ordered, shared, ref)
+    numbers = {number for number in carried if number is not None}
+    return Merged(branch, latest, ordered, shared, ref, numbers)
 
 
 def required_skills(root: Path) -> dict[str, list[str]]:
@@ -317,11 +321,14 @@ async def skill_usage_triggers(days: int = 30, repo: str | None = None) -> Comma
     request the merge lane opened, is judged by the sessions its commit's `Factory-session:`
     trailers name, as of the commit's author time. It is `missed` when that session never
     loaded it before the change merged, and names the session. Everything else is `unknown`,
-    and `unknown_why` gives the reason: the change has no pull request of its own, no session
+    and `unknown_why` gives the reason: the change has no known pull request of its own, no session
     in the record is linked to it, no session linked to it is known to have opened it, the
     record does not place the opening before the merge, the session loaded the skill only
     after opening it, the skill may have been loaded where the record cannot be sure, or the
     record does not yet reach the change's merge on every machine.
+
+    A change whose subject has no pull request number is looked up on GitHub by its commit, and
+    `without_number` counts those found and, by reason, those not.
 
     Args:
         days: Length of the window in days.
@@ -364,7 +371,7 @@ class Verdict:
     only_subagent: bool  # loaded only through a subagent
     openers: list[str]  # the sessions judged: its opener, or those its fold names
     fleet: bool  # judged by its fold's `Factory-session:` trailers
-    own: bool  # its subject names a pull request no other change on the branch names
+    own: bool  # it has a known pull request, whose number no other change on the branch carries
 
 
 @dataclass
@@ -629,6 +636,23 @@ def touching(changes: list[Change], paths: list[str]) -> list[Change]:
     ]
 
 
+def _number_changes(judging: Judging, changes: list[Change]) -> tuple[dict, list[str]]:
+    """Give each of `changes` with no number in its subject the pull request GitHub says it was
+    merged as; the count of those and the warnings. The sessions a fleet cell's commit names
+    settle it without one, so it is not asked for."""
+    # here, as the gate outcome package imports this one
+    from botcore.commands.gate_outcome.change_numbers import find_numbers
+
+    without = [change for change in changes if change.number is None and not change.sessions]
+    commits = [change.commit for change in without]
+    merged = judging.merged
+    found = find_numbers(project_remote(judging.root) if commits else None, commits, merged.carried)
+    for change in without:
+        change.number = found.numbers.get(change.commit)
+    merged.shared |= found.shared
+    return found.counts(commits), found.warnings()
+
+
 def _skill_usage_triggers_sync(days: int, repo: str | None) -> CommandResult[dict]:
     root = checkout_root(days, repo)
     if not isinstance(root, Path):
@@ -652,6 +676,8 @@ def _skill_usage_triggers_sync(days: int, repo: str | None) -> CommandResult[dic
     declared: dict[str, list[str]] = {}
     for skill, paths in rules.items():
         declared.setdefault(judging.named(skill), []).extend(paths)
+    every = [path for paths in declared.values() for path in paths]
+    without_number, unnumbered = _number_changes(judging, touching(judging.merged.changes, every))
 
     report: list[dict] = []
     for skill, paths in sorted(declared.items()):
@@ -703,8 +729,9 @@ def _skill_usage_triggers_sync(days: int, repo: str | None) -> CommandResult[dic
             "window": frame["window"],
             "merged": frame["merged"],
             "rules": report,
+            "without_number": without_number,
             "record": frame["record"],
-            "warnings": judging.warnings(),
+            "warnings": [*judging.warnings(), *unnumbered],
         },
         reasoning=f"{sum(rule['changes'] for rule in report)} merged changes needed a skill; "
         f"{sum(rule[MISSED] for rule in report)} of the {judged} the record can judge came "

@@ -1106,7 +1106,17 @@ TOOL_POLICIES = {
         paths=("decision_out",),
         possible_effects=("subprocess", "source-write"),
     ),
-    "gate_outcome_report": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # git remote, git show
+    # git remote, git show; comparing two periods also asks GitHub for the pull requests of
+    # commits that name none, and keeps them. It finishes without GitHub: no such capability.
+    "gate_outcome_report": CommandPolicy(
+        lambda args: (
+            _SUBPROCESS
+            if args.get("compare_ending_days_ago") is None
+            else ("subprocess", "service", "artifact-write")
+        ),
+        _SUBPROCESS,
+        possible_effects=("subprocess", "service", "artifact-write"),
+    ),
     # Reads one log, given as text or a file inside the target (the handler checks): read-only.
     "failing_tests_read": CommandPolicy(),
     "pr_status": CommandPolicy(("subprocess", "service"), _GITHUB),
@@ -1144,7 +1154,8 @@ TOOL_POLICIES = {
     # The usage record lives in the user's home; collect runs git on the projects it finds.
     "skill_usage_collect": CommandPolicy(("subprocess", "history-write"), _SUBPROCESS),
     "skill_usage_report": CommandPolicy(),
-    "skill_usage_triggers": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # read-only git
+    # read-only git, and GitHub as gate_outcome_report's comparison asks it
+    "skill_usage_triggers": CommandPolicy(("subprocess", "service", "artifact-write"), _SUBPROCESS),
     "skill_usage_effect": CommandPolicy(_SUBPROCESS, _SUBPROCESS),
     "undo_status": CommandPolicy(),
     "undo_clear": CommandPolicy(("history-write",)),  # deletes the undo history file

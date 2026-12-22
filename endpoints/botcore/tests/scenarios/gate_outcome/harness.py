@@ -217,7 +217,7 @@ class Recorded:
                 nodes[alias] = None
                 errors.append({"type": "NOT_FOUND", "path": ["repository", alias]})
         for alias, _sha in re.findall(r'(\w+): object\(oid: "([0-9a-f]{40})"\)', query):
-            nodes[alias] = {"associatedPullRequests": {"nodes": []}}  # no pull request
+            nodes[alias] = {"associatedPullRequests": {"totalCount": 0, "nodes": []}}
         body: dict = {"data": {"repository": nodes}}
         if errors:
             body["errors"] = errors

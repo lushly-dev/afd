@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "ff4bcf3be8b6c41f44cb4ddc110143f8857d69551fe3e5747095db9c2f039907",
+  "current_import_sha256": "cf1efa2474c16e6c344fe3bb38aba2668c924b93a4a80b14fa8b7d8036c35e0c",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493)"
+  "import_reason": "Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); reports look up a numberless change's pull request on GitHub (#5553)"
 }
