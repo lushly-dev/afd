@@ -3,11 +3,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cdp, page, server, userEvent } from "vitest/browser";
 
 import "./violet-data-grid.define";
-import type { VioletDataGrid } from "./violet-data-grid";
+import type { VioletDataGrid, VioletDataGridColumn } from "./violet-data-grid";
 
 const isChromium = server.browser === "chromium";
 const target = { rowId: "birch", columnId: "notes" };
 const cellSelector = 'td[data-row-id="birch"][data-column-id="notes"]';
+const unitTarget = { rowId: "birch", columnId: "unit" };
+const unitSelector = 'td[data-row-id="birch"][data-column-id="unit"]';
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
@@ -20,29 +22,51 @@ function buildRows(revision = 1) {
   return ["Alder", "Birch", "Cedar", "Damson"].map((name) => ({
     id: name.toLowerCase(),
     label: name,
-    data: { name: `${name} ${revision}`, notes: `${name} notes` },
+    data: { name: `${name} ${revision}`, notes: `${name} notes`, unit: "kg" },
   }));
 }
 
-async function renderGrid(): Promise<VioletDataGrid> {
+const nameColumn: VioletDataGridColumn = {
+  id: "name",
+  label: "Name",
+  width: "120px",
+  editable: true,
+};
+const textColumns: VioletDataGridColumn[] = [
+  nameColumn,
+  { id: "notes", label: "Notes", width: "140px", editable: true },
+];
+const selectColumns: VioletDataGridColumn[] = [
+  nameColumn,
+  {
+    id: "unit",
+    label: "Unit",
+    width: "100px",
+    editable: true,
+    editor: "select",
+    editorOptions: [
+      { label: "Grams", value: "g" },
+      { label: "Kilograms", value: "kg" },
+    ],
+  },
+];
+
+async function renderGrid(columns = textColumns): Promise<VioletDataGrid> {
   const grid = document.createElement("violet-data-grid") as VioletDataGrid;
   grid.setAttribute("aria-label", "Plants");
   grid.focusMode = "cell";
   grid.selectionMode = "multiple";
   grid.virtualize = true;
-  grid.columns = [
-    { id: "name", label: "Name", width: "120px", editable: true },
-    { id: "notes", label: "Notes", width: "140px", editable: true },
-  ];
+  grid.columns = columns;
   grid.rows = buildRows();
   document.body.append(grid);
   await nextFrames(3);
   return grid;
 }
 
-function targetCell(grid: VioletDataGrid): HTMLTableCellElement {
-  const cell = grid.shadowRoot?.querySelector<HTMLTableCellElement>(cellSelector);
-  if (!cell) throw new Error("Expected the editable notes cell.");
+function targetCell(grid: VioletDataGrid, selector = cellSelector): HTMLTableCellElement {
+  const cell = grid.shadowRoot?.querySelector<HTMLTableCellElement>(selector);
+  if (!cell) throw new Error(`Expected the editable cell ${selector}.`);
   return cell;
 }
 
@@ -101,15 +125,31 @@ function recordEvents(grid: VioletDataGrid): string[] {
 }
 
 function expectEditorFocused(grid: VioletDataGrid): void {
-  expect(grid.activeCell).toEqual(target);
-  expect(grid.editingCell).toEqual(target);
-  const editor = targetCell(grid).querySelector<HTMLInputElement>("input.cell-editor");
-  expect(editor?.value).toBe("Birch notes");
+  expectCellEditorFocused(grid, target, cellSelector, "input.cell-editor", "Birch notes");
+}
+
+function expectSelectFocused(grid: VioletDataGrid): void {
+  expectCellEditorFocused(grid, unitTarget, unitSelector, "select.cell-editor", "kg");
+}
+
+function expectCellEditorFocused(
+  grid: VioletDataGrid,
+  location: typeof target,
+  cell: string,
+  editorSelector: string,
+  value: string,
+): void {
+  expect(grid.activeCell).toEqual(location);
+  expect(grid.editingCell).toEqual(location);
+  const editor = targetCell(grid, cell).querySelector<HTMLInputElement | HTMLSelectElement>(
+    editorSelector,
+  );
+  expect(editor?.value).toBe(value);
   expect(document.activeElement).toBe(grid);
   expect(grid.shadowRoot?.activeElement).toBe(editor);
 }
 
-describe("violet-data-grid double-click held across a redraw", () => {
+describe("violet-data-grid press held across a redraw", () => {
   let size: { width: number; height: number };
 
   beforeAll(() => {
@@ -166,6 +206,55 @@ describe("violet-data-grid double-click held across a redraw", () => {
         },
       );
     }
+
+    for (const redraw of ["interaction", "rows"] as const) {
+      // A select opens on one click: the press activates the cell and the click opens the editor.
+      // Without that click it never opened, so an instant click worked and a held one did not.
+      it.runIf(isChromium)(
+        `opens a select editor from one press held while ${redraw === "rows" ? "new rows redraw" : "the press itself redraws"} the inactive cell at ${width}px`,
+        async () => {
+          await page.viewport(width, 720);
+          const grid = await renderGrid(selectColumns);
+          const pressed = targetCell(grid, unitSelector);
+          const pressedRow = pressed.closest("tr");
+          const point = centreOf(pressed);
+          expect(cellAt(grid, point)).toBe(pressed);
+          expect(grid.activeCell).toBeNull();
+          const events = recordEvents(grid);
+
+          await mouse("mouseMoved", point, 0);
+          await mouse("mousePressed", point, 1);
+          try {
+            if (redraw === "rows") grid.rows = buildRows(2);
+            await nextFrames(3);
+            expect(pressedRow?.textContent).toContain(redraw === "rows" ? "Birch 2" : "Birch 1");
+            expect(targetCell(grid, unitSelector)).toBe(pressed);
+            expect(pressed.closest("tr")).toBe(pressedRow);
+            // The press sets activeCell at once; the attribute shows that its redraw was drawn.
+            expect(grid.activeCell).toEqual(unitTarget);
+            expect(pressed.getAttribute("data-active")).toBe("true");
+            expect(cellAt(grid, point)).toBe(pressed);
+            expect(grid.editingCell).toBeNull();
+          } finally {
+            await mouse("mouseReleased", point, 1);
+          }
+          await nextFrames();
+          expect(events).toEqual(
+            ["pointerdown", "pointerup", "click"].map((type) => `${type}:birch/unit`),
+          );
+          expectSelectFocused(grid);
+          expect(grid.selectedRowIds).toEqual([]);
+        },
+      );
+    }
+
+    it(`opens a select editor on an instant single click at ${width}px`, async () => {
+      await page.viewport(width, 720);
+      const grid = await renderGrid(selectColumns);
+      await userEvent.click(targetCell(grid, unitSelector));
+      await nextFrames();
+      expectSelectFocused(grid);
+    });
 
     it(`opens the editor on an instant double-click at ${width}px`, async () => {
       await page.viewport(width, 720);
