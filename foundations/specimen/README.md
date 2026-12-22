@@ -525,6 +525,25 @@ Every component whose tag starts with `prefix` gets a record. `directory` is the
 
 `specimen-pack`, `specimen-pack-check` and `specimen-pack-export` in `@lushly-dev/specimen-afd`, and `specimen pack [TAG]`, `pack-check [TAG]` (or `pack-check --fingerprints-only`) and `pack-export DIR` in the CLI, call these. How each fact's basis is decided is in [the format](docs/pack-format.md#how-specimen-builds-a-pack). `fixtures/pack-library/` is the example library the format's fixture pack is built from.
 
+### Brief on components
+
+`specimen brief` (`specimen-brief` as an AFD command) answers from a pack what an agent needs before it writes markup: for each component its attributes and values, slots, events, usage and accessibility guidance and an example, then the rules they share, each stated once. A fact no story showed says `(declared)`, and one a test checks says `(verified)`. It runs no browser, host or network. The CLI and `briefComponents` work in a project with no Specimen configuration; a bench, and so the MCP server, needs one.
+
+```sh
+specimen brief button text-field select      # one call for the whole page; short names work
+specimen brief --file src/page.ts            # the components a file in the project uses already
+specimen brief                               # every component, with its summary
+specimen brief dialog --detail full          # what a short brief leaves out, for one component
+```
+
+- **Packs** come from the project's own `pack` key, then from the packages it depends on, up to the repository's root. A dependency's pack is found when the package [ships one](docs/pack-format.md#shipping-a-pack-in-a-package). A linked workspace package's committed records are read instead of its build. `--packs DIR` names packs to read instead; a caller over MCP can name only those in the repository.
+- **A name no library has** comes back in `unknown` with the nearest real ones, by spelling or by what a component's summary says it is for (`modal` finds a dialog), and the other components are still briefed. A short name that fits several is `ambiguous`, and none is chosen.
+- **It fits an agent's shell.** The answer stays under 28,000 bytes (`--max-bytes`): examples go first, longest first, then whole components, never part of one. `omitted` names what was left out and the call that returns it.
+- **`missing`** on a component names what its library has not written or shown, so a thin record does not pass for a complete one.
+- **`--exclude-rules`** leaves out shared rules a project replaces with its own, by id.
+
+`briefComponents(request, { root })` is the same answer as a function, and `bench.brief?.(request)` in a bench.
+
 ## Use programmatically
 
 ```ts

@@ -121,6 +121,7 @@ export const testFiles = [
 	'scripts/branch-squash.test.mjs',
 	'scripts/found-by.test.mjs',
 	'scripts/components-brief-hook.test.mjs',
+	'scripts/components-brief.test.mjs',
 	'scripts/issue-labels.test.mjs',
 	'scripts/issue-claim.test.mjs',
 	'scripts/triage-gate-decisions.test.mjs',

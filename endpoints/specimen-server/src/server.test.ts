@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -326,6 +326,7 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			'afd-call',
 			'afd-batch',
 			'afd-pipe',
+			'specimen-brief',
 			'design-states',
 			'design-card-list',
 			'decision-record',
@@ -333,7 +334,6 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			'specimen-validate',
 			'panel-walk',
 			'panel-review',
-			'design-release',
 		]);
 		expect(
 			hybridTools.find((t) => t.name === 'panel-review')?._meta?.['dev.afd/outputBudget']
@@ -359,23 +359,14 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			defaultBytes: 32768,
 			maxBytes: 98304,
 		});
-		expect(
-			hybridTools.find((t) => t.name === 'design-release')?._meta?.['dev.afd/outputBudget']
-		).toEqual({
-			defaultBytes: 16384,
-			maxBytes: 49152,
-		});
 		expect(hybridTools.find((t) => t.name === 'decision-record')?._meta?.confirmationMode).toBe(
 			'host-verified'
 		);
-		expect(hybridTools.find((t) => t.name === 'design-release')?._meta?.confirmationMode).toBe(
-			'host-verified'
-		);
 
-		// afd-discover reaches all 50 Specimen commands cleanly.
+		// afd-discover reaches all 51 Specimen commands cleanly.
 		const discovered = mcpResult(await callTool(hybridUrl, 'afd-discover', { limit: 100 }));
 		expect(discovered.success).toBe(true);
-		expect((discovered.data as { total: number }).total).toBe(50);
+		expect((discovered.data as { total: number }).total).toBe(51);
 
 		// Grouped strategy exposes category groups (`specimen`, `decision`, `design`, `panel`) + meta-tools.
 		const { url: groupedUrl } = await mountHandler({ toolStrategy: 'grouped' });
@@ -386,11 +377,11 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		expect(groupedNames).toContain('panel');
 		expect(groupedNames).toContain('afd-call');
 
-		// Individual strategy exposes all 50 Specimen commands with annotations and schemas.
+		// Individual strategy exposes all 51 Specimen commands with annotations and schemas.
 		const { url: individualUrl } = await mountHandler({ toolStrategy: 'individual' });
 		const individualTools = await listTools(individualUrl);
 		const individualSpecimen = individualTools.filter((t) => !t.name.startsWith('afd-'));
-		expect(individualSpecimen).toHaveLength(50);
+		expect(individualSpecimen).toHaveLength(51);
 		expect(individualTools.find((t) => t.name === 'design-states')?.annotations).toMatchObject({
 			readOnlyHint: true,
 		});
@@ -418,6 +409,15 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		expect(individualTools.find((t) => t.name === 'design-release')?.annotations).toMatchObject({
 			readOnlyHint: false,
 		});
+		expect(
+			individualTools.find((t) => t.name === 'design-release')?._meta?.['dev.afd/outputBudget']
+		).toEqual({
+			defaultBytes: 16384,
+			maxBytes: 49152,
+		});
+		expect(individualTools.find((t) => t.name === 'design-release')?._meta?.confirmationMode).toBe(
+			'host-verified'
+		);
 		expect(
 			individualTools.find((t) => t.name === 'specimen-pattern-fork')?.annotations
 		).toMatchObject({ readOnlyHint: false });
@@ -448,7 +448,7 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		const lazyNames = (await listTools(lazyUrl)).map((t) => t.name);
 		expect(lazyNames).toEqual(['afd-discover', 'afd-detail', 'afd-call', 'afd-batch', 'afd-pipe']);
 		const lazyDiscovered = mcpResult(await callTool(lazyUrl, 'afd-discover', { limit: 100 }));
-		expect((lazyDiscovered.data as { total: number }).total).toBe(50);
+		expect((lazyDiscovered.data as { total: number }).total).toBe(51);
 	});
 
 	it('preserves CLI envelopes, structured errors, and job-create + jobs@1 coverage over MCP', async () => {
@@ -1246,13 +1246,31 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		const listedNames = (await client.listTools()).tools.map((tool) => tool.name);
 		expect(listedNames).toContain('panel-review');
 		expect(listedNames).toContain('design-card-list');
-		expect(listedNames).toContain('design-release');
+		expect(listedNames).toContain('specimen-brief');
 		expect(listedNames).toContain('afd-discover');
 
 		const result = await client.callTool({
 			name: 'afd-call',
 			arguments: { command: 'specimen-list', input: {} },
 		});
+		// A caller here is not the person whose files these are: a pack must be in the project.
+		const outside = fileURLToPath(
+			new URL('../../../foundations/specimen/fixtures/pack/exported', import.meta.url)
+		);
+		await cp(outside, join(root, 'pack'), { recursive: true });
+		const brief = async (pack: string) =>
+			envelope(
+				(await client.callTool({
+					name: 'specimen-brief',
+					arguments: { tags: ['field'], packs: [pack] },
+				})) as CallToolResult
+			);
+		expect((await brief('pack')).data.components).toHaveProperty('example-field');
+		expect((await brief(outside)).error).toMatchObject({
+			code: 'PACK_NOT_FOUND',
+			message: expect.stringContaining('outside'),
+		});
+
 		const cliBin = new URL('../../specimen-cli/dist/bin.js', import.meta.url);
 		const cli = await exec(process.execPath, [fileURLToPath(cliBin), '--root', root, 'list']);
 		expect(result.isError).toBe(false);

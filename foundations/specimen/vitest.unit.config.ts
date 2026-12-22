@@ -53,6 +53,8 @@ export default defineConfig({
 				'src/browser/clock.ts',
 				'src/browser/clock-parse.ts',
 				'src/browser/instrumentation.ts',
+				'src/brief.ts',
+				'src/brief-packs.ts',
 				'src/build-waste.ts',
 				'src/card-decisions.ts',
 				'src/card-validate.ts',

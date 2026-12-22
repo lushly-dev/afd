@@ -1,0 +1,20 @@
+# example-dropdown has a record with its attributes and nothing a person wrote.
+name: See that a component has no guidance yet
+description: >-
+  When a library has not written guidance for a component, I want the brief to say so instead of
+  looking complete, so that I read its source or stories before I rely on it.
+job: see-missing-guidance
+tags: [brief]
+
+steps:
+  - description: The attributes are there, what is missing is named, and so is the component to use instead
+    command: specimen-brief
+    input:
+      tags: [example-dropdown]
+    expect:
+      success: true
+      data:
+        components.example-dropdown.status: deprecated
+        components.example-dropdown.replacedBy: example-select
+        components.example-dropdown.attributes.0: "value (declared): string"
+        components.example-dropdown.missing: [summary, usage, a11y, role, example]

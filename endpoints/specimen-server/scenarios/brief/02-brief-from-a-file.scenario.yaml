@@ -1,0 +1,47 @@
+# The project's `src/page.html` uses example-field and example-select, and misspells example-option.
+name: Brief on the components a file already uses
+description: >-
+  When I am about to change a page that already uses a library's components, I want to name the file
+  and not work out its tags, so that I am briefed on all of them and told of any the library lacks.
+job: brief-from-a-file
+tags: [brief]
+
+steps:
+  - description: Every component the file uses, and the tag in it that no library has
+    command: specimen-brief
+    input:
+      file: src/page.html
+    expect:
+      success: true
+      data:
+        components.example-field.summary:
+          exists: true
+        components.example-select.summary:
+          exists: true
+        unknown:
+          - name: example-optoin
+            nearest: { includes: example-option }
+
+  - description: A component the change will add is briefed with them
+    command: specimen-brief
+    input:
+      file: src/page.html
+      tags: [option]
+    expect:
+      success: true
+      data:
+        components.example-option.summary:
+          exists: true
+        components.example-field.summary:
+          exists: true
+
+  - description: A file that is not there is a failure that says what to do
+    command: specimen-brief
+    input:
+      file: src/missing.html
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion:
+          contains: tags

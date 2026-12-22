@@ -733,7 +733,8 @@ command-level error code on `specimen-pattern-fork`/`compare`/`merge`.)*
   `specimen-server` uses `hybrid` (up to 8 first-class tools: `design-states`, `design-card-list`,
   `decision-record`, `specimen-review`, `specimen-validate`, `panel-walk`, `panel-review`,
   `design-release`) or categorized `grouped` (`specimen`, `design`, `panel`, `decision`), leaving
-  the rest reachable via `afd-discover` / `afd-detail`.
+  the rest reachable via `afd-discover` / `afd-detail`. (2026-12-22, #5568: `specimen-brief` leads
+  the list, so `design-release` is reached through `afd-call`.)
 
 ### 5.2 What a model is told (with no skill installed)
 - **Self-guiding `nextSteps`:** `design-states`, `panel-review`, `design-release`,

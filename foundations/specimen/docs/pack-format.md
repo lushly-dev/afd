@@ -477,6 +477,24 @@ no other field.
 `fixtures/pack-library/` is the example library: built, it gives
 `fixtures/pack/committed/` byte for byte, and exported, `fixtures/pack/exported/`.
 
+## Shipping a pack in a package
+
+A component library's npm package carries its pack in the exported form and
+exports it as `./pack/*`, whatever directory holds it:
+
+```json
+"exports": {
+  "./pack/*": "./dist/pack/*"
+}
+```
+
+That export is how a tool finds the pack: `specimen brief` reads the
+`package.json` of each package a project depends on, takes the directory
+before `/*`, and reads it when it holds `data/` and `rules/`. The target must
+be inside the package, symbolic links included. A package with a
+`specimen.config.json` whose `pack` key names committed records inside it, as
+a linked workspace package has, is read from those instead. `@lushly-dev/violet-elements` ships its pack this way.
+
 ## Fixtures
 
 `fixtures/pack/` in Specimen's source holds the format's test packs.

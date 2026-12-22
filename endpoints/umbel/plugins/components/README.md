@@ -102,8 +102,12 @@ to the workspace still needs a restart.
 
 ## Use in this repository
 
-Agents working in this repository get FAST-AF's briefs from the `umbel` server in the root
-`.mcp.json`, which runs `node scripts/umbel-components.mjs`. Each time it starts, it writes a
+Agents working in this repository brief with `node scripts/components-brief.mjs <components>`, which
+runs [`specimen brief`](../../../../foundations/specimen/README.md#brief-on-components) on the same
+pack and needs nothing built. This plugin serves the briefs to MCP hosts.
+The rest of this section is for running it here.
+
+The `umbel` server in the root `.mcp.json` runs `node scripts/umbel-components.mjs`. Each time it starts, it writes a
 workspace in `.umbel/components/` (ignored by git) whose `umbel.toml` enables this plugin alone,
 exports `violet-elements`' pack from the checkout into space `main`'s override with
 `specimen pack-export`, and runs `umbel-first-party serve --stdio` on it. It builds nothing, and if the
@@ -140,11 +144,12 @@ export fails nothing is served.
 
 Claude Code also runs a hook from `.claude/settings.json` (`scripts/components-brief-hook.mjs`):
 the first Write or Edit in a session whose new text uses a `violet-*` tag, outside `violet-elements`
-itself, is refused once, with a reason naming `components-brief` and the tags, so the agent briefs
-before it writes. A session that has called the tool is never refused, and any later write goes
-ahead, so a session without this server loses one refusal. Step C5 found that agents did not call
-the tool unless something named it: Claude Code defers MCP tools, and a hook's added context
-arrives only after the write. What it costs is recorded in the
+itself, is refused once, with a reason giving the `scripts/components-brief.mjs` command for those
+tags, so the agent briefs before it writes. A session that has briefed, with the command or with
+this plugin's tool, is never refused, and any later write goes ahead. Step C5 found that agents did
+not brief unless something named the call at that moment, and a hook's added context arrives only
+after the write. The hook named this plugin's tool until 2026-12-22, when almost no checkout was
+found to have the server built ([#5568](https://github.com/lushly-dev/afd/issues/5568)). What it costs is recorded in the
 [Component Briefs status](../../../../docs/features/complete/component-briefs/STATUS.md#step-c5-the-setup-and-its-cost).
 
 ## As a WebAssembly component

@@ -123,6 +123,46 @@ export interface BlindWalkJudgeResult {
 	worse: 'A' | 'B' | 'same';
 	why: string;
 }
+export interface BriefComponent {
+	library?: string;
+	import?: string;
+	status?: 'deprecated' | 'preview';
+	replacedBy?: string;
+	summary?: string;
+	formAssociated?: string;
+	attributes?: string[];
+	slots?: string[];
+	events?: string[];
+	commands?: string[];
+	cssProperties?: string[];
+	role?: string[];
+	usage?: string[];
+	a11y?: string[];
+	example?: string;
+	examples?: string[];
+	themes?: string[];
+	patterns?: string[];
+	detail?: string;
+	missing?: string[];
+}
+export interface BriefRequest {
+	tags?: string[];
+	file?: string;
+	packs?: string[];
+	detail?: 'brief' | 'full';
+	excludeRules?: string[];
+	maxBytes?: number;
+}
+export interface BriefResult {
+	about: string;
+	libraries: { library: string; title?: string; package?: string; version?: string; pack: string; }[];
+	components?: Record<string, BriefComponent>;
+	rules?: { id: string; text: string; for?: string[]; }[];
+	catalog?: string[];
+	unknown: { name: string; ambiguous?: true; nearest: string[]; }[];
+	omitted: { what: string; get: string; tags?: string[]; }[];
+	problems: { pack: string; code: string; message: string; }[];
+}
 export interface BrowserObservation {
 	dom: string;
 	elements: ElementObservation[];
@@ -2530,6 +2570,7 @@ export interface SpecimenBench {
 	patternCompare(request?: PatternCompareRequest): Promise<PatternCompareResult>;
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
 	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
+	brief?(request: BriefRequest): Promise<BriefResult>;
 	build(outDir: string): Promise<{ directory: string; shellBytes: number; budget: number; files: string[]; }>;
 	close(): Promise<void>;
 }
@@ -2956,6 +2997,7 @@ export interface WriteCaptureSetOptions {
 	skipped: { jobs: number; gates: number; next?: 'specimen-job-run'; gatesNext?: 'specimen-run'; reason?: string; };
 }
 export function assertWalkTargetAllowed(targetUrl: string, allowedOrigins?: readonly string[]): URL;
+export function briefComponents(request: BriefRequest, options: Omit<BriefPackOptions, 'packs'>): Promise<BriefResult>;
 export function buildDefaultPatternsPackFiles(): Promise<Map<string, string>>;
 export function buildJobCaptureItems(options: { entry: SpecimenEntry; scenario: JobScenario; capturePlan: readonly ResolvedJobCapture[]; driverResult: JobDriverResult; capturedByKey: ReadonlyMap<string, { observation: Observation; screenshotSource: string | null; }>; }): Promise<BuildJobCaptureItemsResult>;
 export function buildJobCaptures(scenario: JobScenario, selections: readonly (number | JobCaptureSelection)[]): JobCapturePoint[];
@@ -3406,10 +3448,14 @@ export function setCustomElementsManifest(manifest: unknown): void;
 ## `./schema`
 
 ```ts
+export const BRIEF_DEFAULT_BYTES: 28000;
 export const a11yRequestSchema: z.ZodObject<{ id: z.ZodOptional<z.ZodString>; filter: z.ZodOptional<z.ZodObject<{ ids: z.ZodOptional<z.ZodArray<z.ZodString>>; file: z.ZodOptional<z.ZodString>; tags: z.ZodOptional<z.ZodArray<z.ZodString>>; match: z.ZodOptional<z.ZodString>; kind: z.ZodOptional<z.ZodArray<z.ZodEnum<{ story: 'story'; gate: 'gate'; native: 'native'; }>>>; pattern: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; set: z.ZodOptional<z.ZodString>; checkpoint: z.ZodOptional<z.ZodString>; context: z.ZodOptional<z.ZodObject<{ viewport: z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodNumber; }, z.core.$strict>>; container: z.ZodOptional<z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>>>; theme: z.ZodOptional<z.ZodEnum<{ light: 'light'; dark: 'dark'; "high-contrast": 'high-contrast'; }>>; reducedMotion: z.ZodOptional<z.ZodEnum<{ "no-preference": 'no-preference'; reduce: 'reduce'; }>>; motion: z.ZodOptional<z.ZodEnum<{ natural: 'natural'; settled: 'settled'; }>>; themeMedia: z.ZodOptional<z.ZodOptional<z.ZodLiteral<'browser-default'>>>; locale: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; timeoutMs: z.ZodOptional<z.ZodNumber>; workers: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>;
 export const a11yRunSchema: z.ZodObject<{ reports: z.ZodArray<z.ZodObject<{ id: z.ZodString; checkpoint: z.ZodString; job: z.ZodOptional<z.ZodObject<{ name: z.ZodString; step: z.ZodNumber; description: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; failures: z.ZodArray<z.ZodObject<{ category: z.ZodEnum<{ render: 'render'; play: 'play'; }>; message: z.ZodString; }, z.core.$strict>>; status: z.ZodEnum<{ passed: 'passed'; warning: 'warning'; failed: 'failed'; "not-run": 'not-run'; }>; policy: z.ZodEnum<{ error: 'error'; todo: 'todo'; off: 'off'; disabled: 'disabled'; manual: 'manual'; }>; reason: z.ZodOptional<z.ZodString>; violations: z.ZodArray<z.ZodObject<{ id: z.ZodString; impact: z.ZodNullable<z.ZodString>; help: z.ZodString; targets: z.ZodArray<z.ZodString>; details: z.ZodArray<z.ZodString>; }, z.core.$strict>>; incomplete: z.ZodNumber; incompleteChecks: z.ZodArray<z.ZodObject<{ id: z.ZodString; impact: z.ZodNullable<z.ZodString>; help: z.ZodString; targets: z.ZodArray<z.ZodString>; details: z.ZodArray<z.ZodString>; }, z.core.$strict>>; exceptions: z.ZodArray<z.ZodObject<{ rule: z.ZodString; target: z.ZodString; reason: z.ZodString; matched: z.ZodArray<z.ZodString>; }, z.core.$strict>>; engine: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; counts: z.ZodObject<{ total: z.ZodNumber; passed: z.ZodNumber; warning: z.ZodNumber; failed: z.ZodNumber; notRun: z.ZodNumber; }, z.core.$strict>; workers: z.ZodNumber; elapsedMs: z.ZodNumber; }, z.core.$strict>;
 export const approvalStatusSchema: z.ZodEnum<{ proposed: 'proposed'; approved: 'approved'; deprecated: 'deprecated'; }>;
 export const baselineRequestSchema: z.ZodObject<{ notes: z.ZodOptional<z.ZodArray<z.ZodString>>; id: z.ZodOptional<z.ZodString>; filter: z.ZodOptional<z.ZodObject<{ ids: z.ZodOptional<z.ZodArray<z.ZodString>>; file: z.ZodOptional<z.ZodString>; tags: z.ZodOptional<z.ZodArray<z.ZodString>>; match: z.ZodOptional<z.ZodString>; kind: z.ZodOptional<z.ZodArray<z.ZodEnum<{ story: 'story'; gate: 'gate'; native: 'native'; }>>>; pattern: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; runs: z.ZodOptional<z.ZodNumber>; checkpoint: z.ZodOptional<z.ZodString>; context: z.ZodOptional<z.ZodObject<{ viewport: z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodNumber; }, z.core.$strict>>; container: z.ZodOptional<z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>>>; theme: z.ZodOptional<z.ZodEnum<{ light: 'light'; dark: 'dark'; "high-contrast": 'high-contrast'; }>>; reducedMotion: z.ZodOptional<z.ZodEnum<{ "no-preference": 'no-preference'; reduce: 'reduce'; }>>; motion: z.ZodOptional<z.ZodEnum<{ natural: 'natural'; settled: 'settled'; }>>; themeMedia: z.ZodOptional<z.ZodOptional<z.ZodLiteral<'browser-default'>>>; locale: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; timeoutMs: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>;
+export const briefComponentSchema: z.ZodObject<{ library: z.ZodOptional<z.ZodString>; import: z.ZodOptional<z.ZodString>; status: z.ZodOptional<z.ZodEnum<{ deprecated: 'deprecated'; preview: 'preview'; }>>; replacedBy: z.ZodOptional<z.ZodString>; summary: z.ZodOptional<z.ZodString>; formAssociated: z.ZodOptional<z.ZodString>; attributes: z.ZodOptional<z.ZodArray<z.ZodString>>; slots: z.ZodOptional<z.ZodArray<z.ZodString>>; events: z.ZodOptional<z.ZodArray<z.ZodString>>; commands: z.ZodOptional<z.ZodArray<z.ZodString>>; cssProperties: z.ZodOptional<z.ZodArray<z.ZodString>>; role: z.ZodOptional<z.ZodArray<z.ZodString>>; usage: z.ZodOptional<z.ZodArray<z.ZodString>>; a11y: z.ZodOptional<z.ZodArray<z.ZodString>>; example: z.ZodOptional<z.ZodString>; examples: z.ZodOptional<z.ZodArray<z.ZodString>>; themes: z.ZodOptional<z.ZodArray<z.ZodString>>; patterns: z.ZodOptional<z.ZodArray<z.ZodString>>; detail: z.ZodOptional<z.ZodString>; missing: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>;
+export const briefRequestSchema: z.ZodObject<{ tags: z.ZodOptional<z.ZodArray<z.ZodString>>; file: z.ZodOptional<z.ZodString>; packs: z.ZodOptional<z.ZodArray<z.ZodString>>; detail: z.ZodOptional<z.ZodEnum<{ brief: 'brief'; full: 'full'; }>>; excludeRules: z.ZodOptional<z.ZodArray<z.ZodString>>; maxBytes: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>;
+export const briefResultSchema: z.ZodObject<{ about: z.ZodString; libraries: z.ZodArray<z.ZodObject<{ library: z.ZodString; title: z.ZodOptional<z.ZodString>; package: z.ZodOptional<z.ZodString>; version: z.ZodOptional<z.ZodString>; pack: z.ZodString; }, z.core.$strict>>; components: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodObject<{ library: z.ZodOptional<z.ZodString>; import: z.ZodOptional<z.ZodString>; status: z.ZodOptional<z.ZodEnum<{ deprecated: 'deprecated'; preview: 'preview'; }>>; replacedBy: z.ZodOptional<z.ZodString>; summary: z.ZodOptional<z.ZodString>; formAssociated: z.ZodOptional<z.ZodString>; attributes: z.ZodOptional<z.ZodArray<z.ZodString>>; slots: z.ZodOptional<z.ZodArray<z.ZodString>>; events: z.ZodOptional<z.ZodArray<z.ZodString>>; commands: z.ZodOptional<z.ZodArray<z.ZodString>>; cssProperties: z.ZodOptional<z.ZodArray<z.ZodString>>; role: z.ZodOptional<z.ZodArray<z.ZodString>>; usage: z.ZodOptional<z.ZodArray<z.ZodString>>; a11y: z.ZodOptional<z.ZodArray<z.ZodString>>; example: z.ZodOptional<z.ZodString>; examples: z.ZodOptional<z.ZodArray<z.ZodString>>; themes: z.ZodOptional<z.ZodArray<z.ZodString>>; patterns: z.ZodOptional<z.ZodArray<z.ZodString>>; detail: z.ZodOptional<z.ZodString>; missing: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>>; rules: z.ZodOptional<z.ZodArray<z.ZodObject<{ id: z.ZodString; text: z.ZodString; for: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>>; catalog: z.ZodOptional<z.ZodArray<z.ZodString>>; unknown: z.ZodArray<z.ZodObject<{ name: z.ZodString; ambiguous: z.ZodOptional<z.ZodLiteral<true>>; nearest: z.ZodArray<z.ZodString>; }, z.core.$strict>>; omitted: z.ZodArray<z.ZodObject<{ what: z.ZodString; get: z.ZodString; tags: z.ZodOptional<z.ZodArray<z.ZodString>>; }, z.core.$strict>>; problems: z.ZodArray<z.ZodObject<{ pack: z.ZodString; code: z.ZodString; message: z.ZodString; }, z.core.$strict>>; }, z.core.$strict>;
 export const buildOutputSchema: z.ZodObject<{ directory: z.ZodString; shellBytes: z.ZodNumber; budget: z.ZodNumber; files: z.ZodArray<z.ZodString>; }, z.core.$strict>;
 export const captureFilterSchema: z.ZodObject<{ ids: z.ZodOptional<z.ZodArray<z.ZodString>>; file: z.ZodOptional<z.ZodString>; tags: z.ZodOptional<z.ZodArray<z.ZodString>>; match: z.ZodOptional<z.ZodString>; kind: z.ZodOptional<z.ZodArray<z.ZodEnum<{ component: 'component'; story: 'story'; job: 'job'; gate: 'gate'; }>>>; }, z.core.$strict>;
 export const captureRefSchema: z.ZodObject<{ set: z.ZodString; id: z.ZodString; }, z.core.$strict>;
@@ -3758,6 +3804,46 @@ export interface BlindWalkJudgeInput {
 export interface BlindWalkJudgeResult {
 	worse: 'A' | 'B' | 'same';
 	why: string;
+}
+export interface BriefComponent {
+	library?: string;
+	import?: string;
+	status?: 'deprecated' | 'preview';
+	replacedBy?: string;
+	summary?: string;
+	formAssociated?: string;
+	attributes?: string[];
+	slots?: string[];
+	events?: string[];
+	commands?: string[];
+	cssProperties?: string[];
+	role?: string[];
+	usage?: string[];
+	a11y?: string[];
+	example?: string;
+	examples?: string[];
+	themes?: string[];
+	patterns?: string[];
+	detail?: string;
+	missing?: string[];
+}
+export interface BriefRequest {
+	tags?: string[];
+	file?: string;
+	packs?: string[];
+	detail?: 'brief' | 'full';
+	excludeRules?: string[];
+	maxBytes?: number;
+}
+export interface BriefResult {
+	about: string;
+	libraries: { library: string; title?: string; package?: string; version?: string; pack: string; }[];
+	components?: Record<string, BriefComponent>;
+	rules?: { id: string; text: string; for?: string[]; }[];
+	catalog?: string[];
+	unknown: { name: string; ambiguous?: true; nearest: string[]; }[];
+	omitted: { what: string; get: string; tags?: string[]; }[];
+	problems: { pack: string; code: string; message: string; }[];
 }
 export interface BrowserObservation {
 	dom: string;
@@ -6152,6 +6238,12 @@ declare interface Annotations<TArgs> {
 	play?: (context: StoryContext<TArgs>) => Promise<void> | void;
 	tags?: string[];
 	globals?: Record<string, unknown>;
+}
+declare interface BriefPackOptions {
+	root: string;
+	configFile?: string;
+	packs?: readonly string[];
+	anyPack?: boolean;
 }
 declare interface CaptureSetHost {
 	root: string;
