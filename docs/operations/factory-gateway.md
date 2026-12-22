@@ -1287,8 +1287,8 @@ did not author, and how it merges decides who authors the commit on `main`.
 - **`rebase` keeps the owner as author.** GitHub lands the pull request's commits as they are.
   Merged directly (Lushly), the bot is only the committer, the commits are unsigned and their
   subjects carry no pull request number. Queued by the App in AFD, the same holds: the bot
-  commits the queue's rebase, unsigned, and the subject keeps only the number
-  `pnpm branch:squash --pr` put there ([#1809](https://github.com/lushly-dev/afd/issues/1809)). A pull
+  commits the queue's rebase, unsigned, and the subject stays as it was written
+  ([#1809](https://github.com/lushly-dev/afd/issues/1809)). A pull
   request should hold one commit: every commit of the branch lands.
 - **`squash` by the App credits the bot**, with no line for the owner. Do not merge work the
   owner should be credited for that way.

@@ -341,9 +341,10 @@ The report uses only what is known for certain:
   commit. A path is matched as git writes it, by case, on every system.
 - **Which pull request a change is**, from its subject on the default branch: the ` (#n)` a
   forge's squash merge ends it with, or `Merge pull request #n`. A queue that rebases lands a
-  commit as written, so there the number must already be in the subject: AFD's
-  `pnpm branch:squash` ends it with the pull request's number
-  ([#2023](https://github.com/lushly-dev/afd/issues/2023)). T3 Code's store does not say
+  commit as written, so there the number must already be in the subject. AFD's
+  `pnpm branch:squash` put it there from 2026-11-22
+  ([#2023](https://github.com/lushly-dev/afd/issues/2023)) until the owner's decision of
+  2026-12-22 ([#5552](https://github.com/lushly-dev/afd/issues/5552)). T3 Code's store does not say
   which commit a pull request merged as, so nothing else on the machine ties the two.
 - **Which session opened a change's pull request, and when**, from the record. T3 Code marks
   the link on the thread that opened a pull request apart from the link on a thread that
