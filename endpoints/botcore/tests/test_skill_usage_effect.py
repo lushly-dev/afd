@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 from botcore.cli import cli
 from botcore.commands.skill_usage import skill_usage_collect, skill_usage_effect
+from tests.test_change_numbers import Pulls, head, pulls, reasons  # noqa: F401 - fixtures
 from tests.test_skill_usage import (  # noqa: F401 - fixtures
     NOW,
     T3Store,
@@ -47,8 +48,9 @@ commit_pattern = '(?im)^co-authored-by:'
 
 
 @pytest.fixture
-def repo(checkout: Path) -> Path:
-    """A checkout with an origin, the skill and its traps."""
+def repo(checkout: Path, pulls: Pulls) -> Path:
+    """A checkout with an origin, the skill and its traps. Its first commit has no number, and
+    the trap over every path judges it, so GitHub is asked for that one in each test."""
     folder = checkout / ".claude" / "skills" / "gate-discipline"
     folder.mkdir()
     (folder / "SKILL.md").write_text(skill_text("gate-discipline", "Change a gate.", 90), "utf-8")
@@ -265,3 +267,109 @@ def test_a_change_older_than_the_window_is_not_read(
     run(skill_usage_collect())
     found = trap(run(skill_usage_effect(repo=str(repo), days=1)), "unquarantined-skip")
     assert found["changes"] == 1 and [e["change"] for e in found["examples"]] == [601]
+
+
+# ── A change whose subject has no number (#5582) ────────────────────────────
+
+SKIP = "it.skip('x', () => {})"
+
+
+def test_a_change_with_no_number_is_judged_by_the_pull_request_that_merged_it(
+    state: Path, t3_store: T3Store, repo: Path, pulls: Pulls
+) -> None:
+    change(repo, "test: careful", {"tests/a.test.mjs": "ok"})
+    pulls.merged(head(repo), 101)
+    opened(t3_store, "careful", 101, loaded=True)
+    change(repo, "test: careless", {"tests/b.test.mjs": SKIP})
+    pulls.merged(head(repo), 102)
+    opened(t3_store, "careless", 102, loaded=False)
+    run(skill_usage_collect())
+
+    data = run(skill_usage_effect(repo=str(repo)))
+
+    found = trap(data, "unquarantined-skip")
+    assert found["loaded"] == {"changes": 1, "hits": 0, "rate": 0.0}
+    assert found["missed"] == {"changes": 1, "hits": 1, "rate": 1.0}
+    assert found["unknown"]["changes"] == 0
+    (example,) = found["examples"]
+    assert (example["change"], example["sessions"]) == (102, ["careless"])
+    # the checkout's first commit is the third, and GitHub ties no pull request to it
+    assert (data["without_number"]["changes"], data["without_number"]["found"]) == (3, 2)
+    assert reasons(data["without_number"]) == {"no_pull_request": 1}
+
+    pulls.down = "no network"  # what was found is kept, and serves an offline run
+    assert trap(run(skill_usage_effect(repo=str(repo))), "unquarantined-skip") == found
+
+
+def test_an_offline_report_finishes_and_counts_the_unlinked_changes(
+    state: Path, t3_store: T3Store, repo: Path, pulls: Pulls
+) -> None:
+    change(repo, "test: numbered (#101)", {"tests/a.test.mjs": SKIP})
+    opened(t3_store, "numbered", 101, loaded=False)
+    change(repo, "test: not", {"tests/b.test.mjs": SKIP})
+    run(skill_usage_collect())
+    pulls.down = "gh is not installed or not on PATH"
+
+    data = run(skill_usage_effect(repo=str(repo)))
+
+    found = trap(data, "unquarantined-skip")
+    assert found["missed"]["changes"] == 1
+    assert found["unknown_why"]["no_pull_request"] == found["unknown"]["changes"] == 1
+    assert data["without_number"]["unresolved"] == 2  # with the checkout's first commit
+    assert reasons(data["without_number"]) == {"not_asked": 2}
+    assert "gh is not installed" in data["without_number"]["stopped"]
+    (warning,) = [w for w in data["warnings"] if "gh is not installed" in w]
+    assert warning.startswith("2 ")
+
+
+def test_a_number_another_changes_subject_carries_links_neither(
+    state: Path, t3_store: T3Store, repo: Path, pulls: Pulls
+) -> None:
+    change(repo, "test: carries it (#101)", {"tests/a.test.mjs": SKIP})
+    change(repo, "test: merged as it", {"tests/b.test.mjs": SKIP})
+    pulls.merged(head(repo), 101)
+    opened(t3_store, "first", 101, loaded=False)
+    run(skill_usage_collect())
+
+    data = run(skill_usage_effect(repo=str(repo)))
+
+    found = trap(data, "unquarantined-skip")
+    assert found["missed"]["changes"] == found["loaded"]["changes"] == 0
+    assert found["unknown_why"]["no_pull_request"] == 2
+    assert [e["change"] for e in found["examples"]] == [None, None]
+    assert reasons(data["without_number"]) == {"ambiguous": 1, "no_pull_request": 1}
+
+
+def test_only_a_change_a_trap_judges_and_nothing_else_links_is_asked_for(
+    state: Path, t3_store: T3Store, repo: Path, pulls: Pulls
+) -> None:
+    """A subject's number and a `Factory-session:` trailer settle a change without GitHub;
+    one no trap's paths match, or that is exempt from the traps they do, is not judged."""
+    skip_trap, _, _ = TRAPS.partition("\n\n")  # without the trap over every path
+    (repo / "botcore.toml").write_text(skip_trap, "utf-8")
+    change(repo, "test: numbered (#101)", {"tests/a.test.mjs": SKIP})
+    opened(t3_store, "numbered", 101, loaded=False)
+    cell = t3_store.thread("cell")
+    t3_store.skill_tool(cell, "gate-discipline", stamp(3))
+    folded(repo, "test: by a cell", [cell], "tests/cell.test.mjs", handed=2)
+    change(repo, "docs: no trap covers this", {"notes.txt": "x"})
+    change(repo, "test: quarantined", {"tests/q.test.mjs": SKIP, "policy/quarantine.json": "{}"})
+    run(skill_usage_collect())
+    pulls.down = "a request was made"
+
+    data = run(skill_usage_effect(repo=str(repo)))
+
+    found = trap(data, "unquarantined-skip")
+    assert (found["loaded"]["changes"], found["missed"]["changes"]) == (1, 1)
+    assert (found["exempt"], found["unknown"]["changes"]) == (1, 0)
+    assert data["without_number"]["changes"] == 0
+    assert not [w for w in data["warnings"] if "a request was made" in w]
+    pulls.down = None
+    quarantined = head(repo)
+    change(repo, "test: neither", {"tests/n.test.mjs": "ok"})
+    run(skill_usage_effect(repo=str(repo)))
+    assert pulls.commits() == [head(repo)]
+    # exempt from one trap and judged by the other
+    (repo / "botcore.toml").write_text(TRAPS, "utf-8")
+    run(skill_usage_effect(repo=str(repo)))
+    assert quarantined in pulls.commits()

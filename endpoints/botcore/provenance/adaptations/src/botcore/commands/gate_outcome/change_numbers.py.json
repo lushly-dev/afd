@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f63aad4285327a5e0376992da354e22c4cb13ad6d49908f9116591b20cddffb0",
+  "current_import_sha256": "d1912b1624281c98549bdf3c710136167191a4c7131bb1eeb0550d4477e6ec79",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "reports look up a numberless change's pull request on GitHub (#5553)"
+  "import_reason": "reports look up a numberless change's pull request on GitHub (#5553); skill-usage-effect looks up a numberless change's pull request on GitHub (#5582)"
 }

@@ -342,27 +342,29 @@ one rule. Nothing is collected for it: a rule declared today judges the record a
   `INVALID_INPUT`.
 
 ## skill_usage_effect(days=30, repo=None)
-Read-only. Whether a loaded skill prevents the mistakes it names. A repository names each
-checkable mistake in its botcore configuration, `[[skills.traps]]`: `id`, `skill`, `paths`
-(globs as `[[skills.required]]` writes them), and `added_pattern` (a Python regular
-expression over the lines a change adds to files matching `paths`), `commit_pattern` (one over
-its commit message, matched with no flags: write `(?m)` for `^` to start each line) or both;
-a change makes the mistake when either matches. `unless_paths` exempts a change that also
-touches one of its globs: it did the thing the right way, such as a skipped test registered
-in a quarantine file. Nothing in the repository is run; the patterns come from the checkout's
-own configuration and run on its history, so keep them linear (a line over 10,000 characters
-is not checked, and `warnings` counts them).
-- Each merged change to a trap's paths is judged as `skill_usage_triggers` judges it:
-  `loaded`, `missed` or unknown with the same reasons, fleet cells included, except that
-  GitHub is not asked: a change whose subject has no number is `no_pull_request`. Per trap:
-  `changes`, `exempt`, `loaded` and `missed` (`changes`, `hits`, `rate`), `unknown`
-  (`changes`, `hits`) with `unknown_why`, `delta` (the missed arm's rate less the loaded
-  arm's, once each arm has twenty judged changes; null before, with a warning) and `examples`
-  (up to 20 changes that made the mistake, newest first: `change`, `commit`, `arm`,
-  `sessions`). No matched line is reported. `warnings` also says when a trap's skill is one
-  the project neither holds nor any session loaded, when neither arm made the mistake, when
-  more changes cannot be judged than can, and when the checkout is shallow (its oldest
-  commit reads as adding everything).
+Read-only, but for the pull request numbers it keeps, as `skill_usage_triggers` does. Whether a
+loaded skill prevents the mistakes it names. A repository names each checkable mistake in its
+botcore configuration, `[[skills.traps]]`: `id`, `skill`, `paths` (globs as
+`[[skills.required]]` writes them), and `added_pattern` (a Python regular expression over the
+lines a change adds to files matching `paths`), `commit_pattern` (one over its commit message,
+matched with no flags: write `(?m)` for `^` to start each line) or both; a change makes the
+mistake when either matches. `unless_paths` exempts a change that also touches one of its
+globs: it did the thing the right way, such as a skipped test registered in a quarantine file.
+Nothing in the repository is run; the patterns come from the checkout's own configuration and
+run on its history, so keep them linear (a line over 10,000 characters is not checked, and
+`warnings` counts them).
+- Each merged change to a trap's paths is judged as `skill_usage_triggers` judges it: `loaded`,
+  `missed` or unknown with the same reasons, fleet cells included. A change whose subject has
+  no number is looked up on GitHub the same way, unless every trap it touches exempts it, and
+  `without_number` and `warnings` say the same of those left without one; the report finishes
+  without GitHub. Per trap: `changes`, `exempt`, `loaded` and `missed` (`changes`, `hits`,
+  `rate`), `unknown` (`changes`, `hits`) with `unknown_why`, `delta` (the missed arm's rate
+  less the loaded arm's, once each arm has twenty judged changes; null before, with a warning)
+  and `examples` (up to 20 changes that made the mistake, newest first: `change`, `commit`,
+  `arm`, `sessions`). No matched line is reported. `warnings` also says when a trap's skill is
+  one the project neither holds nor any session loaded, when neither arm made the mistake, when
+  more changes cannot be judged than can, and when the checkout is shallow (its oldest commit
+  reads as adding everything).
 - A change's added lines are read against its first parent, with renames found whatever
   git's settings say: a file moved into a trap's paths adds only what the move changed. On a
   history of merge commits, the message read is the merge's, not those of the commits it

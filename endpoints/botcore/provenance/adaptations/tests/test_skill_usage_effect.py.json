@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "0d4dd3188945bf45ea6d17bc81d1518c7532d57961ceea482637992446345e95",
+  "current_import_sha256": "fedc6594bbdc356aab195dea0ad3a840f0b03c7e8ec57a7bdd3836f34bf59bd3",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829)"
+  "import_reason": "skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); skill-usage-effect looks up a numberless change's pull request on GitHub (#5582)"
 }

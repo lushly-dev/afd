@@ -1,5 +1,6 @@
-"""The pull request of a merged change whose subject has no number (lushly-dev/afd#5553): both
-reports ask GitHub for it, with GitHub's replies faked at `github.call`."""
+"""The pull request of a merged change whose subject has no number (lushly-dev/afd#5553): the
+reports ask GitHub for it, with GitHub's replies faked at `github.call`. `skill-usage-effect`'s
+own cases are in test_skill_usage_effect.py."""
 
 # ruff: noqa: F811 - pytest fixtures imported from the triggers and collect tests
 
@@ -353,6 +354,7 @@ def test_a_checkout_with_no_owner_and_name_has_nowhere_to_ask(
     ("command", "arguments", "asks"),
     [
         ("skill_usage_triggers", {}, True),
+        ("skill_usage_effect", {}, True),
         ("gate_outcome_report", {"compare_ending_days_ago": 0}, True),
         ("gate_outcome_report", {"compare_ending_days_ago": 7}, True),
         ("gate_outcome_report", {"compare_ending_days_ago": None}, False),
