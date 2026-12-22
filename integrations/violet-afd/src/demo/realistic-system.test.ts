@@ -8,9 +8,17 @@ import { tokensMatrixCommand } from '../commands/token/matrix.js';
 import { buildTokenCatalog, hsl, seedRealisticSystem } from './realistic-system.js';
 import { DEMO_SEED_TIMEOUT } from './realistic-system.test-support.js';
 
+// The history ends at this time and the queries measure back from it, so a slow seed moves neither
+const NOW = Date.parse('2026-10-16T12:00:00Z');
+
 async function seeded(seed?: number, checks?: boolean) {
-	const context: CommandContext = { db: createMemoryDatabase(), actor: 'demo', traceId: 'demo' };
-	const summary = await seedRealisticSystem(context, { seed, checks });
+	const context: CommandContext = {
+		db: createMemoryDatabase(),
+		actor: 'demo',
+		traceId: 'demo',
+		now: () => NOW,
+	};
+	const summary = await seedRealisticSystem(context, { seed, checks, now: NOW });
 	return { context, summary };
 }
 
@@ -147,8 +155,8 @@ describe('realistic demo system', () => {
 	it('dates its history over the 12 weeks before it ran', async () => {
 		const audit = await context.db.queryAuditEvents({ limit: 1, offset: 0 });
 		const dates = audit.days.map((day) => day.date).sort();
-		const today = new Date().toISOString().slice(0, 10);
-		const twelveWeeks = new Date(Date.now() - 84 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+		const today = new Date(NOW).toISOString().slice(0, 10);
+		const twelveWeeks = new Date(NOW - 84 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 		expect(new Set(dates).size).toBeGreaterThan(15);
 		expect(dates[0] >= twelveWeeks).toBe(true);
@@ -167,7 +175,7 @@ describe('realistic demo system', () => {
 		const azureClassic = await context.db.getNode('azure-classic');
 		expect(azureClassic).toMatchObject({ status: 'deprecated', replacedBy: 'azure-portal' });
 		expect(azureClassic?.sunsetAt).toBe(
-			new Date(Date.now() + 45 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+			new Date(NOW + 45 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
 		);
 		expect((await context.db.getNode('azure-classic-dark'))?.replacedBy).toBeUndefined();
 

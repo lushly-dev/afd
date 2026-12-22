@@ -5065,9 +5065,9 @@
       "path": "integrations/violet-afd/src/demo/realistic-system.test.ts",
       "upstream_path": "packages/core/src/demo/realistic-system.test.ts",
       "upstream_sha256": "8a9e7b22ef46b628806f609b4501403223bbe04a9256768d90483a3d1beb95a0",
-      "current_import_sha256": "ddd084fb091cca4f0cef62939c6a52224968f96f8e9de16443daf086de8ad618",
+      "current_import_sha256": "e5ebcd23d38e14f80e8da4231dba3dfde01da6eae1d49ae52b6e029c339711de",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Specimens take their component model from the components’ token interface (#1786): the demo tree's specimens draw through its stored map; #5572: the hook that seeds the demo system takes its limit from the shared DEMO_SEED_TIMEOUT, raised from 60 s to 120 s",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Specimens take their component model from the components’ token interface (#1786): the demo tree's specimens draw through its stored map; #5572: the hook that seeds the demo system takes its limit from the shared DEMO_SEED_TIMEOUT, raised from 60 s to 120 s; #5586: the seed and the queries that check its dates share one fixed time, so a slow seed no longer moves the root's text colour, set about 3 minutes into the history, out of the 12 weeks; no assertion loosened",
       "candidate": {
         "path": "packages/afd/src/demo/realistic-system.test.ts",
         "sha256": "7377dce16ca169ca5b5e04d371d52d05808a2803aa1558ee9f2e9facc43e3cd5",
@@ -5117,9 +5117,9 @@
       "path": "integrations/violet-afd/src/native-parity.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "5160fca822647177fb1c9f326835bd79df2439a661f79a7d1c49624472cf63aa",
+      "current_import_sha256": "8f37749f675451b02d3c77a2f27ec10d23deff38bb38bc4bfaf074cccce0fe25",
       "classification": "afd-authored",
-      "reason": "Checks the commands agree with the native resolveTokens/exportTokens for the demo system, failures included; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #5033: typechecked with the package; the missing-node case fails if the native export resolves instead of refusing",
+      "reason": "Checks the commands agree with the native resolveTokens/exportTokens for the demo system, failures included; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #5033: typechecked with the package; the missing-node case fails if the native export resolves instead of refusing; #5586: the hook that seeds the demo system takes its limit from the shared DEMO_SEED_TIMEOUT",
       "candidate": {
         "path": null,
         "sha256": null,
