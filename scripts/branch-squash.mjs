@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Folds the current branch into one commit on the `main` it has merged, keeping its tree.
+ * Folds the current branch into one commit on its merge base with `origin/main`, keeping its tree.
  *
  *   pnpm branch:squash [--message <file>] [--pr <number>]
  *
@@ -9,9 +9,12 @@
  * That one commit is then what main receives, so it says what the change is and credits only its
  * author.
  *
- * The new commit has HEAD's tree, so the review and the gates that covered HEAD cover it, and
- * `origin/main` as its one parent. Its author, and the author date, are those of the branch's own
- * commits (its merges are not its own); its committer is the current git identity. Its message is
+ * The new commit has HEAD's tree, so the review and the gates that covered HEAD cover it, and the
+ * branch's merge base with `origin/main` as its one parent: the newest main the branch holds. Main
+ * may have moved past it (#5546). The fold then holds none of main's newer changes and undoes none,
+ * since the queue rebases it onto them; the report says how many there are, and prepare-pr's step 5
+ * says which of them ask for a sync and a new `pnpm verify`. Its author, and the author date, are
+ * those of the branch's own commits (its merges are not its own); its committer is the current git identity. Its message is
  * the file `--message` names, or the one commit's own, or the oldest commit's message with each
  * later commit's subject listed below it and each distinct trailer once at the end, cleaned as
  * `git commit -F` cleans one (`#` lines are kept: a wrapped issue number starts many). The
@@ -35,12 +38,12 @@
  *
  * It refuses uncommitted changes, untracked files included; an open merge, rebase, cherry-pick,
  * revert or `git am`, a sequence of cherry-picks or reverts included; a detached HEAD or `main`
- * itself; a branch that has not merged `origin/main` (`pnpm base:sync` merges it, and takes the
- * newest main); and own commits by more than one author, since one commit would credit only one
- * of them. It never fetches or pushes. It moves the branch only if it and the checkout are still
+ * itself; a branch with no single merge base with `origin/main` (none, or several after merges in
+ * both directions, where any one would show main's changes as the branch's); and own commits by more
+ * than one author, since one commit would credit only one of them. It never fetches or pushes. It moves the branch only if it and the checkout are still
  * as they were read, carries a `pnpm verify` record of the old head to the new one
  * (scripts/verify-record.mjs), and prints the push. A branch that is already one commit on
- * `origin/main` is left as it is unless `--message` is given or its subject lacks the pull
+ * that merge base is left as it is unless `--message` is given or its subject lacks the pull
  * request's number, and its push is printed too. The push goes to the branch of the same name on
  * origin, never to what the branch tracks.
  */
@@ -247,20 +250,25 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 	} catch {}
 	if (!branch) stop('HEAD is detached: check out the branch to fold.');
 	if (branch === 'main') stop("This is main: fold a pull request's branch, never main.");
-	let base = '';
+	let main = '';
 	try {
-		base = git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]).trim();
+		main = git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]).trim();
 	} catch {}
-	if (!base) stop('There is no origin/main: run pnpm base:sync, which fetches it and merges it.');
+	if (!main) stop('There is no origin/main: run pnpm base:sync, which fetches it and merges it.');
 	const head = git(['rev-parse', 'HEAD']).trim();
+	// Main may have moved since the branch merged it: the fold goes on what the branch holds of it.
+	let bases = [];
 	try {
-		git(['merge-base', '--is-ancestor', base, head]);
-	} catch {
+		bases = git(['merge-base', '--all', main, head]).split('\n').filter(Boolean);
+	} catch {}
+	if (bases.length === 0)
+		stop('The branch shares no history with origin/main: start it again from origin/main.');
+	if (bases.length > 1)
 		stop(
-			`The branch has not merged origin/main (${short(base)}): run pnpm base:sync, then pnpm branch:squash again.`,
-			"Folding it onto main as it stands would undo main's newer changes."
+			`The branch has no single merge base with origin/main (${short(main)}): run pnpm base:sync, then pnpm branch:squash again.`,
+			"Folding it as it stands could undo main's changes."
 		);
-	}
+	const [base] = bases;
 	const own = ownCommits(git, base, head);
 	if (own.length === 0)
 		stop('The branch has no commits of its own past origin/main: there is nothing to fold.');
@@ -272,6 +280,15 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 	// comes before the pull request, and a later one adds it.
 	let number = null;
 	const notes = [];
+	const newer = Number(git(['rev-list', '--count', `${base}..${main}`]));
+	if (newer > 0)
+		notes.push(
+			`origin/main has ${newer} newer commit(s), which this leaves alone: the queue rebases onto them.`,
+			'Run pnpm base:sync and pnpm verify again only if they conflict with the branch',
+			'(git merge-tree --write-tree origin/main HEAD) or change what it touches or depends on',
+			'(git diff --name-only --no-renames HEAD...origin/main).'
+		);
+	const unnumbered = notes.length;
 	try {
 		number = pullRequest(branch);
 	} catch (error) {
@@ -280,7 +297,7 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 			'the subject gets no number. Fold again once it can be asked, or pass --pr <number>.'
 		);
 	}
-	if (number === null && notes.length === 0)
+	if (number === null && notes.length === unnumbered)
 		notes.push(
 			`No pull request is open from ${branch} to main: the subject gets no number. Fold again once`,
 			'one is (prepare-pr step 7); a fleet cell leaves that to the lane.'
@@ -316,7 +333,7 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 		const found = landingProblems(git, head);
 		if (found.length > 0) refuse(found);
 		return [
-			`Already one commit on origin/main (${short(head)}): nothing to fold.`,
+			`Already one commit on its merge base with origin/main (${short(head)}): nothing to fold.`,
 			...notes,
 			pushLine(git, branch),
 		];
@@ -404,7 +421,7 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 			head,
 		]);
 		const lines = [
-			`Folded ${range.length} commit(s), ${own.length} of them the branch's own, into ${short(folded)} on origin/main ${short(base)}.`,
+			`Folded ${range.length} commit(s), ${own.length} of them the branch's own, into ${short(folded)} on ${short(base)}, its merge base with origin/main.`,
 			`The tree is unchanged. The old head was ${head} (git reflog ${branch}).`,
 			...notes,
 		];
