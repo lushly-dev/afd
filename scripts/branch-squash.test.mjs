@@ -28,10 +28,12 @@ import {
 } from './branch-squash.mjs';
 import { discoverFiles } from './check-file-size.mjs';
 import { snapshotTree } from './findings.mjs';
+import { decide } from './pre-push.mjs';
 import { currentIdentity as reviewIdentity } from './review-record.mjs';
 import {
 	acceptRecord,
 	currentIdentity,
+	MAX_AGE_MS,
 	readRecord,
 	recordPath,
 	writeRecord,
@@ -112,6 +114,29 @@ function stop(run) {
 		throw error;
 	}
 	assert.fail('expected branch:squash to stop');
+}
+
+/** Records that `pnpm verify` passed on `s`'s HEAD, and returns the record as it was written. */
+function verified(s) {
+	const { head, tree, base } = currentIdentity(s.git);
+	const record = {
+		schema: 1,
+		head,
+		tree,
+		base,
+		scope: 'affected',
+		results: [{ name: 'check (ci.yml)', ok: true }],
+		finishedAt: new Date().toISOString(),
+	};
+	writeRecord(recordPath(s.git, s.root), record);
+	return record;
+}
+
+/** What the pre-push hook decides for a first push of `s`'s HEAD to its own branch. */
+function prePush(s, now) {
+	const head = s.git(['rev-parse', 'HEAD']).trim();
+	const updates = `refs/heads/feat ${head} refs/heads/feat ${'0'.repeat(40)}\n`;
+	return decide({ updates, git: s.git, now });
 }
 
 const show = (git, format, ref = 'HEAD') => git(['log', '-1', `--format=${format}`, ref]).trim();
@@ -240,7 +265,7 @@ describe("the pull request's number in the subject", () => {
 		// no pull request yet: one commit on origin/main is left as it is, and the fold says why
 		// it has no number
 		const unopened = s.squash();
-		assert.match(unopened[0], /^Already one commit on origin\/main/);
+		assert.match(unopened[0], /^Already one commit on its merge base with origin\/main/);
 		assert.match(
 			unopened[1],
 			/^No pull request is open from feat to main: the subject gets no number/
@@ -253,7 +278,10 @@ describe("the pull request's number in the subject", () => {
 		assert.equal(show(s.git, '%B'), 'feat: add b (#42)\n\nWhy b.');
 		assert.equal(show(s.git, '%T'), before.tree, 'only the message changed');
 		const numbered = show(s.git, '%H');
-		assert.match(s.squash({ pullRequest: () => 42 })[0], /^Already one commit on origin\/main/);
+		assert.match(
+			s.squash({ pullRequest: () => 42 })[0],
+			/^Already one commit on its merge base with origin\/main/
+		);
 		assert.equal(show(s.git, '%H'), numbered, 'a subject that has its number is not folded again');
 	});
 
@@ -584,7 +612,7 @@ describe('branchSquash', () => {
 		assert.equal(s.git(['status', '--porcelain']).trim(), '', 'the checkout stays clean');
 		assert.equal(s.linted.length, 1, 'commitlint read the message');
 		assert.deepEqual(s.squash(), [
-			`Already one commit on origin/main (${show(s.git, '%H').slice(0, 12)}): nothing to fold.`,
+			`Already one commit on its merge base with origin/main (${show(s.git, '%H').slice(0, 12)}): nothing to fold.`,
 			'No pull request is open from feat to main: the subject gets no number. Fold again once',
 			'one is (prepare-pr step 7); a fleet cell leaves that to the lane.',
 			`Push it: git push --force-with-lease=refs/heads/feat:${pushed} origin refs/heads/feat:refs/heads/feat`,
@@ -595,17 +623,8 @@ describe('branchSquash', () => {
 		const s = setup(t);
 		s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
 		s.commit({ 'b.txt': 'b2\n' }, 'fix: tidy b');
-		const before = currentIdentity(s.git);
+		const before = verified(s);
 		const path = recordPath(s.git, s.root);
-		writeRecord(path, {
-			schema: 1,
-			head: before.head,
-			tree: before.tree,
-			base: before.base,
-			scope: 'affected',
-			results: [{ name: 'check (ci.yml)', ok: true }],
-			finishedAt: new Date().toISOString(),
-		});
 		assert.match(s.squash().join('\n'), /record of the old head now covers the folded commit/);
 		const after = currentIdentity(s.git);
 		const updates = `refs/heads/feat ${after.head} refs/heads/feat ${'0'.repeat(40)}\n`;
@@ -675,7 +694,7 @@ describe('branchSquash', () => {
 			'fix: mend b\n\nAssisted-by: Claude Code\nFound-by: use contract #12\nFound-by: review logic #13',
 		]);
 		const single = show(s.git, '%H');
-		assert.match(s.squash()[0], /^Already one commit on origin\/main/);
+		assert.match(s.squash()[0], /^Already one commit on its merge base with origin\/main/);
 		assert.equal(show(s.git, '%H'), single);
 
 		// --message gives the whole message, so the file is what is asked
@@ -715,7 +734,7 @@ describe('branchSquash', () => {
 		);
 		// a record separator is a space to the inventory, and the message reaches it whole
 		verbatim('fix: mend\n\nFound-by: use\x1elogic\n');
-		assert.match(s.squash()[0], /^Already one commit on origin\/main/);
+		assert.match(s.squash()[0], /^Already one commit on its merge base with origin\/main/);
 	});
 
 	it('leaves a branch that is one commit with an empty message as it is, as before', (t) => {
@@ -723,7 +742,7 @@ describe('branchSquash', () => {
 		s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
 		s.git(['commit', '-q', '--amend', '--allow-empty-message', '-m', '']);
 		const head = show(s.git, '%H');
-		assert.match(s.squash()[0], /^Already one commit on origin\/main/);
+		assert.match(s.squash()[0], /^Already one commit on its merge base with origin\/main/);
 		assert.equal(show(s.git, '%H'), head);
 	});
 
@@ -759,17 +778,85 @@ describe('branchSquash', () => {
 		);
 	});
 
-	it('refuses a branch that has not merged origin/main, which would undo main', (t) => {
+	it('leaves one verified commit as it is after main moves, and pre-push accepts its record', (t) => {
 		const s = setup(t);
-		s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
-		const head = s.commit({ 'b.txt': 'b2\n' }, 'fix: tidy b');
+		const head = s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
+		const record = verified(s);
 		s.main({ 'c.txt': 'c\n' }, 'chore: main moves');
 		s.fetch();
+		const lines = s.squash();
+		assert.match(
+			lines[0],
+			/^Already one commit on its merge base with origin\/main .*: nothing to fold\.$/
+		);
+		assert.match(lines.join('\n'), /origin\/main has 1 newer commit\(s\)/);
+		assert.match(lines.join('\n'), /No pull request is open from feat to main/);
+		assert.equal(lines.at(-1), 'Push it: git push -u origin refs/heads/feat:refs/heads/feat');
+		assert.equal(show(s.git, '%H'), head, 'the verified commit is the one to push');
+		assert.deepEqual(readRecord(recordPath(s.git, s.root)), record, 'the record is untouched');
+		assert.equal(prePush(s).accepted, true);
+	});
+
+	it('folds a branch behind main onto its merge base: same tree, record kept, main kept', (t) => {
+		const s = setup(t);
+		s.main({ 'd.txt': 'd\n', 'e.txt': 'e\n' }, 'chore: files main changes later');
+		s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
+		s.fetch();
+		s.mergeMain();
+		const base = s.git(['rev-parse', 'refs/remotes/origin/main']).trim();
+		s.commit({ 'b.txt': 'b2\n' }, 'fix: tidy b');
+		const tree = show(s.git, '%T');
+		const record = verified(s);
+		s.main({ 'c.txt': 'c\n', 'd.txt': 'd2\n' }, 'chore: main moves');
+		const newest = s.main({ 'a.txt': 'a2\n', 'e.txt': '' }, 'chore: main moves again');
+		s.fetch();
+
+		const lines = s.squash().join('\n');
+		assert.match(lines, /record of the old head now covers the folded commit/);
+		assert.match(lines, /origin\/main has 2 newer commit\(s\)/);
+		assert.equal(show(s.git, '%T'), tree, 'the tree is the verified one');
+		assert.equal(show(s.git, '%P'), base, 'its parent is the main it merged');
+		assert.equal(prePush(s).accepted, true);
+		const expired = prePush(s, Date.parse(record.finishedAt) + MAX_AGE_MS + 1);
+		assert.equal(expired.accepted, false, 'a fold does not renew the record');
+		assert.match(expired.reason, /over a day old/);
+
+		// The queue rebases the commit onto the newest main: only the branch's own change is added.
+		s.git(['checkout', '-q', '-b', 'queue', newest]);
+		s.git(['cherry-pick', 'feat']);
+		assert.equal(
+			s.git(['diff', '--name-status', newest, 'HEAD']).trim(),
+			'A\tb.txt',
+			"every newer change of main's is kept"
+		);
+	});
+
+	it('refuses a branch with no single merge base with origin/main', (t) => {
+		const s = setup(t);
+		const old = show(s.git, '%H');
+		s.git(['checkout', '-q', '--orphan', 'unrelated']);
+		const orphan = s.commit({ 'b.txt': 'b\n' }, 'feat: unrelated');
 		assert.match(
 			stop(() => s.squash()),
-			/has not merged origin\/main .*run pnpm base:sync/
+			/shares no history with origin\/main/
 		);
-		assert.equal(show(s.git, '%H'), head, 'the branch is where it was');
+		assert.equal(show(s.git, '%H'), orphan, 'nothing moved');
+
+		// main and the branch each merged the other's commit: either base would hide main's changes
+		const tree = show(s.git, '%T', old);
+		const make = (message, ...parents) =>
+			s
+				.git(['commit-tree', tree, '-m', message, ...parents.flatMap((parent) => ['-p', parent])])
+				.trim();
+		const [one, two] = [make('feat: one', old), make('feat: two', old)];
+		s.git(['update-ref', 'refs/remotes/origin/main', make('chore: main merges', one, two)]);
+		s.git(['checkout', '-q', '-f', '-B', 'feat', make('chore: branch merges', two, one)]);
+		const crossed = s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
+		assert.match(
+			stop(() => s.squash()),
+			/no single merge base with origin\/main .*run pnpm base:sync/
+		);
+		assert.equal(show(s.git, '%H'), crossed, 'nothing moved');
 	});
 
 	it('refuses uncommitted work, an open merge, a detached HEAD and main', (t) => {
