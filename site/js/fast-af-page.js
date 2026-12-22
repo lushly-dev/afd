@@ -540,7 +540,7 @@ $('[data-bases]').replaceChildren(
 const lacking = (kind) => records.filter((record) => record.gaps.some((gap) => gap.kind === kind)).length;
 const withSummary = records.filter((record) => record.summary).length;
 $('[data-gaps-lead]').textContent =
-	`${withSummary} of ${records.length} components have a written summary so far. The others still carry everything their stories and manifest show, and each record lists what it lacks. An agent is told what is not known, and the team has its backlog.`;
+	`${withSummary} of ${records.length} components have a written summary so far. Each record lists the gaps counted here, so an agent is told about them and the team has its backlog.`;
 $('[data-gaps]').replaceChildren(
 	...[
 		['summary', 'have no summary'],
