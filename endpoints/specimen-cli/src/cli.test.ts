@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BenchOptions } from '@lushly-dev/specimen/types';
 import type { SpecimenCommandBench } from '@lushly-dev/specimen-afd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1326,6 +1327,27 @@ describe('specimen CLI', () => {
 		);
 	});
 
+	it('briefs without starting a bench, from the tags given or a file', async () => {
+		const h = harness();
+		const root = await directory();
+		const fixture = fileURLToPath(
+			new URL('../../../foundations/specimen/fixtures/pack/exported', import.meta.url)
+		);
+		const call = async (...args: string[]) => {
+			const code = await runCli(['--root', root, 'brief', ...args], h.io);
+			return { code, result: JSON.parse(h.output.at(-1) ?? '') };
+		};
+		await writeFile(join(root, 'page.html'), '<example-select label="Size"></example-select>');
+		const { code, result } = await call('field', '--file', 'page.html', '--packs', fixture);
+		expect(code).toBe(0);
+		expect(Object.keys(result.data.components)).toEqual(['example-field', 'example-select']);
+
+		const none = await call('field');
+		expect([none.code, none.result.error.code]).toEqual([1, 'PACK_NOT_FOUND']);
+		const both = await call('field', '--tags', 'select');
+		expect(both.result.error.message).toBe('Give tags positionally or with --tags, not both.');
+		expect(h.createBench).not.toHaveBeenCalled();
+	});
 	it('dispatches set-backed diff without starting a bench and validates paired set/id options', async () => {
 		const h = harness();
 		const root = await directory();

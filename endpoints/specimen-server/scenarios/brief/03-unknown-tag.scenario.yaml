@@ -1,0 +1,32 @@
+name: Recover from a component name the library does not have
+description: >-
+  When I ask for a component by a name the library does not have, I want the nearest real names and
+  the answers for the names it does have, so that one wrong guess costs one correction and not the
+  whole brief.
+job: recover-from-an-unknown-tag
+tags: [brief]
+
+steps:
+  - description: The known component is still briefed, and the wrong name comes with the nearest real ones
+    command: specimen-brief
+    input:
+      tags: [example-field, example-selct]
+    expect:
+      success: true
+      data:
+        components.example-field.summary:
+          exists: true
+        unknown:
+          - name: example-selct
+            nearest: { includes: example-select }
+
+  - description: With no name the library has, the call fails and names what to ask for instead
+    command: specimen-brief
+    input:
+      tags: [example-selct]
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion:
+          contains: example-select

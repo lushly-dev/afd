@@ -141,7 +141,7 @@ export function captureStorageStem(key: string): string {
 	return `${slug}--${sha256(key).slice(0, 12)}`;
 }
 
-function levenshtein(a: string, b: string): number {
+export function levenshtein(a: string, b: string): number {
 	const rows = a.length + 1;
 	const cols = b.length + 1;
 	const prev = new Array<number>(cols);

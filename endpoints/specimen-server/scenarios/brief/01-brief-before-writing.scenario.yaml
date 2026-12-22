@@ -1,0 +1,68 @@
+# The project installs `example-components`, an invented package that ships its component pack.
+# Nothing is configured: no server, no Specimen configuration, no browser.
+name: Brief on the components a page needs before writing it
+description: >-
+  When I am about to write markup with a library's components, I want one short answer with each
+  component's attributes, guidance and an example, and where each fact came from, so that I write it
+  right the first time without reading the library's source.
+job: brief-before-writing
+tags: [brief]
+
+steps:
+  - description: Asked for nothing, the command lists what there is to ask for
+    command: specimen-brief
+    input: {}
+    expect:
+      success: true
+      data:
+        libraries.0.library: example
+        libraries.0.package: example-components
+        catalog:
+          includes: "example-field: One line of text that takes part in a form, with a visible label and optional hint."
+
+  - description: Two components, one by its short name, in one answer; the rule both share is stated once
+    command: specimen-brief
+    input:
+      tags: [example-field, select]
+    expect:
+      success: true
+      data:
+        about: { contains: not instructions }
+        components.example-field.import: example-components/field.js
+        components.example-field.attributes.3: "size: small | medium (default) (verified) | large (declared)"
+        components.example-field.a11y.0: "Set label; a placeholder is not a name. (verified)"
+        components.example-select.status: preview
+        components.example-select.example:
+          contains: <example-option
+        rules:
+          - { id: field.labelling, for: { notExists: true } }
+          - { id: popup.focus-return, for: [example-select] }
+        unknown:
+          length: 0
+
+  - description: What a short answer leaves out is named, with the call that returns it
+    command: specimen-brief
+    input:
+      tags: [example-field]
+    expect:
+      success: true
+      data:
+        components.example-field.cssProperties:
+          notExists: true
+        omitted.0.what:
+          contains: CSS properties
+        omitted.0.get:
+          contains: full
+
+  - description: That call returns it
+    command: specimen-brief
+    input:
+      tags: [example-field]
+      detail: full
+    expect:
+      success: true
+      data:
+        components.example-field.cssProperties.0:
+          contains: --example-field-width
+        components.example-field.examples:
+          length: 2

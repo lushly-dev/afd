@@ -56,6 +56,7 @@ export {
 	createSpecimenCommands,
 	createSpecimenDirectRegistry,
 	type ExecuteSpecimenCommandOptions,
+	executeSpecimenBrief,
 	executeSpecimenCommand,
 	executeSpecimenDiff,
 	markSpecimenChangeAuthor,

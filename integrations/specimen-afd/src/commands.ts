@@ -11,7 +11,7 @@ import {
 	type DirectCommandRegistry,
 	type DirectRegistryOptions,
 } from '@lushly-dev/afd-server/direct';
-import { diffCaptures, filterAndPaginateListEntries } from '@lushly-dev/specimen';
+import { briefComponents, diffCaptures, filterAndPaginateListEntries } from '@lushly-dev/specimen';
 import {
 	a11yRequestSchema,
 	a11yRunSchema,
@@ -93,6 +93,7 @@ import {
 	themesRunSchema,
 } from '@lushly-dev/specimen/schema';
 import { z } from 'zod';
+import { type BriefBench, createBriefCommand } from './brief-command.js';
 import { createDecisionLifecycleCommands } from './decision-lifecycle-commands.js';
 import { type ExecuteSpecimenCommandOptions, executeValidatedCommand } from './execute.js';
 import { createDesignObserveCommand } from './observe-commands.js';
@@ -447,6 +448,7 @@ export interface SpecimenCommandBench {
 	patternCompare(request?: PatternCompareRequest): Promise<PatternCompareResult>;
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
 	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
+	brief?: BriefBench['brief'];
 }
 
 /** One story or synthesized gate by id, or a suite by filter; the handler tells them apart. */
@@ -830,6 +832,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 			),
 	});
 	const diff = createDiffCommand((request) => bench.diff(request));
+	const brief = createBriefCommand(bench, result);
 	const build = defineCommand({
 		...common,
 		name: 'specimen-build',
@@ -1392,6 +1395,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		panelCalibrate,
 		decisionDiscard,
 		decisionRestore,
+		brief,
 	] as const;
 }
 
@@ -1420,7 +1424,7 @@ export async function executeSpecimenCommand(
 			code: 'COMMAND_NOT_FOUND',
 			message: `Unknown command: ${name}`,
 			suggestion:
-				'Use specimen list, validate, inspect, render, capture, compare, review, run, themes, migrate, diff, build, point, point-move, point-check, note-add, note-list, note-check, note-move, note-resolve, note-reopen, job-create, job-run, decision-record, decision-get, decision-list, decision-check, decision-discard, decision-restore, design-states, panel-walk, panel-review, panel-calibrate, design-card-list, design-release, design-observe, specimen-pattern-fork, specimen-pattern-compare, or specimen-pattern-merge.',
+				'Use specimen brief, list, validate, inspect, render, capture, compare, review, run, themes, migrate, diff, build, point, point-move, point-check, note-add, note-list, note-check, note-move, note-resolve, note-reopen, job-create, job-run, decision-record, decision-get, decision-list, decision-check, decision-discard, decision-restore, design-states, panel-walk, panel-review, panel-calibrate, design-card-list, design-release, design-observe, specimen-pattern-fork, specimen-pattern-compare, or specimen-pattern-merge.',
 		});
 	}
 	return executeValidatedCommand(command as ZodCommandDefinition, input, options);
@@ -1433,6 +1437,30 @@ export async function executeSpecimenDiff(
 ): Promise<CommandResult<unknown>> {
 	return executeValidatedCommand(
 		createDiffCommand((request) => diffCaptures(options.root ?? process.cwd(), request)),
+		input
+	);
+}
+
+/**
+ * Brief on a page's components without creating a browser bench. `anyPack` lets `packs` name
+ * directories outside the repository; never set it for input from another caller.
+ */
+export async function executeSpecimenBrief(
+	input: unknown,
+	options: { root?: string; configFile?: string; anyPack?: boolean } = {}
+): Promise<CommandResult<unknown>> {
+	return executeValidatedCommand(
+		createBriefCommand(
+			{
+				brief: (request) =>
+					briefComponents(request, {
+						root: options.root ?? process.cwd(),
+						...(options.configFile === undefined ? {} : { configFile: options.configFile }),
+						...(options.anyPack ? { anyPack: true } : {}),
+					}),
+			},
+			result
+		),
 		input
 	);
 }

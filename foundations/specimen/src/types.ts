@@ -6,6 +6,7 @@ import type { StateRecord, StateWatch } from './state-types.js';
 export const CAPTURE_VERSION = '0.10' as const;
 export const NORMALIZATION_VERSION = '0.2' as const;
 
+export type * from './brief-types.js';
 export type * from './card-types.js';
 export type { Args, Decorator, Meta, Preview, StoryContext, StoryObj } from './csf-types.js';
 export type * from './decision-types.js';

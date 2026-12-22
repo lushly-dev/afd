@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { markPath, reminder, TOOL, tagsIn } from './components-brief-hook.mjs';
+import { COMMAND, markPath, reminder, TOOL, tagsIn } from './components-brief-hook.mjs';
 
 const root = '/repo';
 const script = fileURLToPath(new URL('./components-brief-hook.mjs', import.meta.url));
@@ -22,7 +22,7 @@ test('the tags a page names, in markup and in code, once each', () => {
 	assert.deepEqual(tagsIn('.violet-like { color: violet }'), []);
 });
 
-test('refuses a page with violet tags once, naming the tool and the tags', () => {
+test('refuses a page with violet tags once, with the command to run for them', () => {
 	const output = reminder(
 		write('/repo/endpoints/loam/packages/console/src/view.ts', '<violet-spinner size="sm">'),
 		{
@@ -36,7 +36,7 @@ test('refuses a page with violet tags once, naming the tool and the tags', () =>
 	assert.equal(output.hookSpecificOutput.permissionDecision, 'deny');
 	const reason = output.hookSpecificOutput.permissionDecisionReason;
 	assert.match(reason, /this edit uses violet-spinner\./);
-	assert.ok(reason.includes(`\`${TOOL}\``));
+	assert.ok(reason.includes(`\`${COMMAND} --consumer loam violet-spinner\``));
 	assert.match(reason, /once a session/);
 	const edit = {
 		tool_name: 'Edit',
@@ -46,7 +46,10 @@ test('refuses a page with violet tags once, naming the tool and the tags', () =>
 			new_string: '<violet-dialog open>',
 		},
 	};
-	assert.ok(reminder(edit, { root, marked: false }));
+	const elsewhere = reminder(edit, { root, marked: false });
+	assert.ok(
+		elsewhere.hookSpecificOutput.permissionDecisionReason.includes(`\`${COMMAND} violet-dialog\``)
+	);
 });
 
 test('is quiet once the session is marked, and for anything that is not a page using the library', () => {

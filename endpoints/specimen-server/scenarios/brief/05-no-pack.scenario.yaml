@@ -1,0 +1,30 @@
+# The project depends on no package that ships a component pack.
+name: Learn why there is no brief
+description: >-
+  When a project has no component pack, I want to be told where the command looked and how to name a
+  pack, so that I can point it at one or go on without it, and not mistake silence for an answer.
+job: learn-why-there-is-no-brief
+tags: [brief]
+
+steps:
+  - description: The failure says where it looked and how to name a pack
+    command: specimen-brief
+    input:
+      tags: [button]
+    expect:
+      success: false
+      error:
+        code: PACK_NOT_FOUND
+        suggestion:
+          contains: packs
+
+  - description: Naming the pack's directory is enough
+    command: specimen-brief
+    input:
+      tags: [field]
+      packs: [vendor/example-pack]
+    expect:
+      success: true
+      data:
+        components.example-field.summary:
+          exists: true

@@ -1,4 +1,5 @@
 export { createSpecimenBench, DiscoveryError, type SpecimenBench } from './bench.js';
+export { briefComponents } from './brief.js';
 export {
 	climbElement,
 	domAccessibleNameOf,

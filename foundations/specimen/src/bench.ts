@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { BenchWorkerClient } from './bench-worker-client.js';
+import { briefComponents } from './brief.js';
 import { listDesignCards } from './cards.js';
 import { selectCompareEntries } from './compare.js';
 import { type LoadedConfig, loadConfig, resolveContext } from './config.js';
@@ -81,6 +82,8 @@ import type {
 	A11yRun,
 	BaselineRequest,
 	BenchOptions,
+	BriefRequest,
+	BriefResult,
 	CaptureRequest,
 	CaptureSetRequest,
 	CaptureSetRun,
@@ -436,6 +439,8 @@ export interface SpecimenBench {
 	 * a manifest change made stale (`spec.md` §5.1). Writes under `specimens/patterns/`.
 	 */
 	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
+	/** Brief a page's components from the component packs the project can use. Runs no browser. */
+	brief?(request: BriefRequest): Promise<BriefResult>;
 	build(
 		outDir: string
 	): Promise<{ directory: string; shellBytes: number; budget: number; files: string[] }>;
@@ -473,6 +478,7 @@ export type BenchRuntime = Omit<
 	| 'patternCompare'
 	| 'patternMerge'
 	| 'patternSave'
+	| 'brief'
 > & {
 	/** One render for `specimen-pattern-save`: resolve a target, extract a region, or remount a copy. */
 	copyRender(request: CopyRenderRequest): Promise<CopyRenderResult>;
@@ -1343,6 +1349,9 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 					...restoreOptions,
 				});
 			});
+		},
+		async brief(request) {
+			return briefComponents(request, { root: ensureOpen().root, configFile: options.configFile });
 		},
 		async designStates(rawRequest = {}) {
 			ensureOpen();

@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
  * Claude Code hooks for this repository (`.claude/settings.json`): before a Write or Edit whose new
- * text uses a `violet-elements` tag, remind the agent to brief on those components with Umbel's
- * `components-brief`, until it has called it once in the session.
+ * text uses a `violet-elements` tag, remind the agent to brief on those components with
+ * `scripts/components-brief.mjs`, until it has done so once in the session.
  *
  * Step C5 of Component Briefs found that design.md, the loam-design skill and AGENTS.md did not get
- * the tool called (2 of 3 sessions skipped it), because Claude Code defers MCP tools until something
- * names them; a sentence in the task naming it did. This names it at the moment it matters.
+ * agents to brief (2 of 3 sessions skipped it); naming the call at the moment it matters did. It
+ * names a command and not Umbel's `components-brief` tool, because that server starts only where
+ * `umbel-first-party` has been built, which was almost nowhere (#5568). Either one counts.
  *
  * Context a PreToolUse hook adds reaches the agent with the tool's result, after the file is written,
  * so the first such write in a session is refused once, with the reminder as the reason: the agent
- * briefs and writes again. Every later write goes ahead, briefed or not, so a session without the
- * `umbel` server is slowed by one refusal and never stopped.
+ * briefs and writes again. Every later write goes ahead, briefed or not, so a session that cannot
+ * brief is slowed by one refusal and never stopped.
  *
  *   node scripts/components-brief-hook.mjs pre    PreToolUse on Write|Edit: maybe refuse once
- *   node scripts/components-brief-hook.mjs post   PostToolUse on the brief tool: mark the session
+ *   node scripts/components-brief-hook.mjs post   PostToolUse on Umbel's tool: mark the session
+ *                                                 (scripts/components-brief.mjs marks its own)
  *
  * Each reads the hook's JSON on stdin. Any failure is silent: a reminder is not worth a broken edit.
  */
@@ -23,6 +25,9 @@ import { tmpdir } from 'node:os';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export const COMMAND = 'node scripts/components-brief.mjs';
+
+/** Umbel's tool for the same brief, where its server runs. */
 export const TOOL = 'mcp__umbel__components-brief';
 
 /** Files whose text can put a component on a page. */
@@ -30,6 +35,9 @@ const SOURCE = new Set(['.html', '.js', '.jsx', '.mjs', '.ts', '.tsx', '.vue', '
 
 /** The library itself: its authors work from its source, not from a brief of it. */
 const LIBRARY = ['foundations', 'fast-af', 'packages', 'violet-elements'].join(sep);
+
+/** Where Loam's own rules replace some of the library's. */
+const LOAM = ['endpoints', 'loam'].join(sep);
 
 /** A tag as markup or code names it: `<violet-button`, `'violet-button'`, `"violet-button"`. */
 const TAG = /(?:<|['"`])(violet-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)\b/g;
@@ -69,11 +77,12 @@ export function reminder(event, { root, marked }) {
 	if (inside === LIBRARY || inside.startsWith(LIBRARY + sep)) return undefined;
 	const tags = tagsIn(newText(event.tool_input));
 	if (tags.length === 0) return undefined;
+	const loam = inside.startsWith(LOAM + sep) ? ' --consumer loam' : '';
 	return {
 		hookSpecificOutput: {
 			hookEventName: 'PreToolUse',
 			permissionDecision: 'deny',
-			permissionDecisionReason: `Not written yet: this edit uses ${tags.join(', ')}. Before writing with violet-elements, brief on every component the change uses with the \`${TOOL}\` tool (one call, all the tags; load it with ToolSearch if it is deferred), follow its answer (attributes and values, usage and accessibility statements, shared rules; omitted names what components-open returns), then make the edit again. This is asked once a session: if the tool is not available, make the edit again as it was.`,
+			permissionDecisionReason: `Not written yet: this edit uses ${tags.join(', ')}. Before writing with violet-elements, run \`${COMMAND}${loam} ${tags.join(' ')}\` from the repository root, adding any other component the change uses (one call; it needs no server). Follow its answer (attributes and values, usage and accessibility guidance, shared rules; omitted says how to get the rest), then make the edit again. This is asked once a session: if the command fails, make the edit again as it was, and say so in your report.`,
 		},
 	};
 }

@@ -124,6 +124,10 @@ before they are treated as reference-grade. The stories run on Specimen
 `pnpm test:stories` fails when they no longer match, and [pack/GAPS.md](https://github.com/lushly-dev/afd/blob/main/foundations/fast-af/packages/violet-elements/pack/GAPS.md) lists what
 they still lack.
 
+Read it with `specimen brief` before writing markup with these components, from a project that
+depends on this package: `npx @lushly-dev/specimen-cli@preview brief button text-field` answers with
+their attributes, guidance and an example each, and runs no browser.
+
 The build writes the exported form to `dist/pack/`, which the npm package ships: the records, the
 rules and `data/violet-elements/library.json`, the catalog stamped with this package's name and
 version. It is what `specimen pack-export` writes, without its staleness check, which needs a

@@ -8,6 +8,7 @@ import { failure, success } from '@lushly-dev/afd-server/define';
 import { createSpecimenBench, type SpecimenServer, serveSpecimens } from '@lushly-dev/specimen';
 import type { BenchOptions } from '@lushly-dev/specimen/types';
 import {
+	executeSpecimenBrief,
 	executeSpecimenCommand,
 	executeSpecimenDiff,
 	observationSchema,
@@ -140,6 +141,7 @@ const OPTIONAL_SINGLE_POSITIONAL: Record<string, string> = {
 };
 
 const VARIADIC_LIST_POSITIONAL: Record<string, string> = {
+	brief: 'tags',
 	capture: 'ids',
 	compare: 'ids',
 	'design-states': 'commands',
@@ -184,7 +186,7 @@ function validatePositionalShape(parsed: ParsedCliArgs): void {
 		return;
 	}
 
-	if (action === 'compare' || action === 'design-states') {
+	if (action === 'brief' || action === 'compare' || action === 'design-states') {
 		const flag = VARIADIC_LIST_POSITIONAL[action] as string;
 		if (options.has(flag) && positionals.length > 0) {
 			throw new Error(`Give ${flag} positionally or with --${flag}, not both.`);
@@ -748,6 +750,14 @@ export async function runCli(args: string[], io: CliIO = {}): Promise<number> {
 						: await readCapture(resolve(root, files.shift() ?? ''));
 			}
 			result = await executeSpecimenDiff(input, { root });
+		} else if (parsed.action === 'brief') {
+			const input = buildInputFromOptions(parsed, spec);
+			applyCommandPositionalsAndPaths(parsed, input, root);
+			result = await executeSpecimenBrief(input, {
+				root,
+				configFile: parsed.options.get('config'),
+				anyPack: true,
+			});
 		} else {
 			bench = await (io.createBench ?? createSpecimenBench)({
 				root,
