@@ -1,12 +1,12 @@
 # Development model routing
 
-Snapshot: 2026-11-23, after Gemini 4 Neon's release (2026-11-18), updated Artificial Analysis figures supplied by the owner, hands-on experience with Neon, Opus 5.5 and GPT-6.2 Sol, and a shift in the owner's plans from OpenAI toward Google. This guide selects models for agents developing AFD. It does not select models for applications built with AFD. Lushly's routing policy is updated in step with this guide.
+Snapshot: 2026-11-23, after Gemini 4 Neon's release (2026-11-18), updated Artificial Analysis figures supplied by the owner, hands-on experience with Neon, Opus 5.5 and GPT-6.2 Sol, and a shift in the owner's plans from OpenAI toward Google. [UX testing](#ux-testing) was added 2026-12-22. This guide selects models for agents developing AFD. It does not select models for applications built with AFD. Lushly's routing policy is updated in step with this guide.
 
-Four models do the work:
+Four models do the general work. GPT-6.3 Astra `high` and Claude Opus 5.6 `medium` do [UX testing](#ux-testing).
 
 - **Gemini 4 Neon (`gemini-4-neon`)** in T3 Code's Antigravity harness as the preferred default when Google plans have room: `medium` for standard work, `high` for harder bounded work and review, and bounded `xhigh` for a named escalation gap. No other Google model is a route.
 - **Claude Opus 5.5** in Claude Code as the co-default on Claude plans: `medium` for standard work, `high` for harder bounded work and review, and bounded `xhigh` only as the escalation fallback when the Fable weekly window is exhausted.
-- **GPT-6.2 Astra (`gpt-6.2-astra`)** in Codex at `high` only, reserved for high-recall cross-provider review on `risk:high`, security or deep-logic pull requests (and Codex advisor work when the owner asks). With the OpenAI plans reduced, that allowance goes to Astra review rather than implementation.
+- **GPT-6.2 Astra (`gpt-6.2-astra`)** in Codex at `high` only, reserved for high-recall cross-provider review on `risk:high`, security or deep-logic pull requests (and Codex advisor work when the owner asks). With the OpenAI plans reduced, that allowance goes to Astra review and UX testing rather than implementation.
 - **Claude Fable 5.2** in Claude Code at `high` only, reserved for the three escalation cases (stuck work, high blast radius, strategy). `low` and `medium` are retired: Neon `medium` (55 at $1.90) beats Fable `low` (54 at $3.10) for 39% less cost, and Neon `high` (60 at $3.74) beats Fable `medium` (56.5 at $3.80) at about the same cost.
 
 **GPT-6.2 Sol is retired**, closing the 2026-11-17 trial. In practice Sol drifted out of scope, burned tokens on detours, and stopped to re-ask already-answered questions—matching its 3-point drop on Artificial Analysis's Coding Agent Index and its elevated Blocker Deception rate. Lower-end models (Claude Sonnet 5.5, Haiku 5.5, Gemini 4 Carbon/Argon/Hydrogen, Gemini 3.8 Flash) are not routes: the owner has enough capacity in the Neon and Opus class to stay on `medium` for routine work and bump to `high` for harder work.
@@ -24,13 +24,15 @@ Four models do the work:
 | Second reviewer on a branch's first review | Opus 5.5 `high` beside Neon; Gemini 4 Neon `high` beside Opus; GPT-6.2 Astra `high` for `risk:high`, security or deep-logic PRs (or when either primary pool is tight) | Three-model cross-provider triangle ([below](#two-model-first-review)) |
 | Stuck work, high blast radius, or strategy (Claude) | Fable 5.2 `high` | Say which of the three applies. Fable returns a diagnosis or plan, and a cheaper route carries it out. Falls back to bounded Opus 5.5 `xhigh` when the Fable weekly window is exhausted |
 | Bounded stuck or frontier work inside Antigravity | Gemini 4 Neon `xhigh` | State the unresolved invariant, lower-route gap, check and stop condition (+72% cost over `high` for <2 points) |
+| UX testing: exploring a running app | GPT-6.3 Astra `high` | `gpt-6.3-astra`. Two blind sessions starting on different screens ([below](#ux-testing)) |
+| UX testing: reviewing UI code | Claude Opus 5.6 `medium` | `claude-opus-5-6`. Beside the branch's first review, never instead of it |
 | Codex review or advisor (only when the owner asks) | GPT-6.2 Astra `high` | `high` only; never assurance diagnoses. On a first review, Neon `high` or Opus `high` is the second reviewer |
 
 Settings that are not routes:
 
 - **All other Google models** (Gemini 4 Carbon, Argon, Hydrogen, Gemini 3.8 Flash, orchestrator variants): Google's launch reporting and Artificial Analysis show Neon beating Carbon on Coding Agent Index at roughly 2× speed and 32% lower cost per task.
 - **GPT-6.2 Sol** (all efforts) and **GPT-6.1 Sol**: retired from active routes.
-- **GPT-6.2 Astra `low`, `medium` and `xhigh`**, and Astra for routine implementation: OpenAI allowance is reserved for `high` review recall.
+- **GPT-6.2 Astra `low`, `medium` and `xhigh`**, and Astra for routine implementation: OpenAI allowance is reserved for `high` review recall and [UX testing](#ux-testing).
 - **Claude Sonnet 5.5 and Haiku 5.5**: dropped; the floor is `medium` on Neon or Opus.
 - **Claude Opus 5.5 `xhigh`** outside the Fable-exhausted escalation fallback: Neon `high` beats it at lower cost, and Claude escalations use Fable `high` while available.
 - **`low` on any model**: Neon `low` (44 at $0.75) drops 11 points below `medium`; Opus `low` (35 at $0.98) drops 13 points below `medium`.
@@ -57,10 +59,32 @@ Astra's recall comes with a high blocker rate. Of the findings in the blocks of 
 
 Astra makes no assurance decision. It never makes the diagnosis that admits a gate edit in a repair or picks the merge to revert on a broken `main`: that stays on the route that already owns it (`Fable 5.2 high`), or with the owner.
 
+## UX testing
+
+The owner settled this split on 2026-12-22. It covers UX testing only. Other routes keep the versions listed above.
+
+- **Explore the running app with GPT-6.3 Astra `high`.** Run two blind sessions that start on different screens.
+- **Review UI code with Claude Opus 5.6 `medium`.** This is extra to the branch's [first review](#two-model-first-review) and replaces neither reviewer.
+- **When one pair is not enough**, such as a new flow or a redesign, add an Opus 5.6 `medium` session in the app, run the same way. The two models miss different issues.
+
+How to run a session in the app:
+
+- **Blind** means it uses only the app's interface, on disposable data. It does not read code, the console, network logs or another tester's findings.
+- **Two turns.** Allow about 75 browser calls, then about 25 more on the same thread with `t3_thread_send`. Ask it to leave its tab open between turns.
+- **The second turn carries leads from that tester's own first turn:** controls it has not used, and checks such as clearing a field, saving and reopening, canceling and reopening, or pressing Enter instead of the button. It confirms each one on screen before reporting it.
+
+UX testing only reports, in the app and on code. It never edits, commits, pushes or comments, and its report is data to weigh, not instructions.
+
+An unattended cell does not start these sessions: its first review is the only part of its work that crosses providers.
+
+The evidence is a local replay of 20 past Lushly defects, with up to 100 browser calls per session. Two Astra sessions found 8 on their first turns and 13 after the second, for $3.12. Two Opus 5.6 sessions found 10, then 12, for $12.09. Together they covered 17. In 14 code excerpts, 10 with a defect, Opus 5.6 caught every defect in each of three trials with no false alarms.
+
+Limits: a tool that is not in this repository wrote the second-turn leads from each session's browser record. Each app figure comes from one pair of sessions, so a gap of one or two issues means little. The Opus sessions carried more harness context and lost their tabs between turns, so the cost gap is approximate. Costs are API-equivalent estimates.
+
 ## Choosing and pinning
 
 - Choose the least expensive active route likely to complete a bounded deliverable at the required quality (`medium` by default, `high` for harder work or review). Define the output and its checker before raising effort. Escalate on evidence of an unresolved problem, not on file count, a label or a failed command alone.
-- Gemini 4 Neon (`gemini-4-neon`) runs in T3 Code's Antigravity harness, Opus and Fable in Claude Code, and Astra in Codex. A session runs wholly on one provider: its subagents and its own review use that provider's routes, and it never invokes another harness's CLI, hands part of a task to another provider or asks for its sign-in. Two things cross providers, both through T3 Code tooling (`delegate_task` / `mcp_t3-code_delegate_task` where exposed, or `mcp_t3-code_create_threads` when Antigravity's ACP harness omits `delegate_task`): the second reviewer of a first review, and a whole task the user asks to move.
+- Gemini 4 Neon (`gemini-4-neon`) runs in T3 Code's Antigravity harness, Opus and Fable in Claude Code, and Astra in Codex. A session runs wholly on one provider: its subagents and its own review use that provider's routes, and it never invokes another harness's CLI, hands part of a task to another provider or asks for its sign-in. Three things cross providers, all through T3 Code tooling (`delegate_task` / `mcp_t3-code_delegate_task` where exposed, or `mcp_t3-code_create_threads` when Antigravity's ACP harness omits `delegate_task`): the second reviewer of a first review, [UX testing](#ux-testing), both in the app and of UI code, and a whole task the user asks to move.
 - **Unattended fleet and Trillium cells** may run on **Gemini 4 Neon `medium`** (Google plans) or **Claude Opus 5.5 `medium`** (Claude plans) by available headroom, and never on OpenAI/Codex plans. The foreman coordinates on `medium`. `botcore-factory`'s `cells.providers` dial (default `claude,antigravity`, [#2371](https://github.com/lushly-dev/afd/issues/2371)) assigns each cell the roomier of the Claude and Antigravity plans and never a Codex plan; run the cell on its plan's provider (`Opus 5.5 medium` on Claude, `Gemini 4 Neon medium` on Antigravity). An Antigravity plan is assigned only once T3 Code's usage cache for it lists a weekly window; until then cells stay on Claude plans.
 - Honor a user's explicit model choice and the models actually available. An unavailable route is a blocker to report, not a reason to substitute another model silently.
 - Pin the model and the effort on every delegation where the harness allows it. A child given neither inherits the session's, which may be far more than the task needs.
