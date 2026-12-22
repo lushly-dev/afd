@@ -7,8 +7,9 @@ import type { AddressInfo } from 'node:net';
 import { success } from '@lushly-dev/afd-core';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createRequestStateCodec, InMemoryTransport } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { createApprovalMiddleware } from './approval.js';
 import { confirmationBinding, createConfirmationGate } from './confirmation-gate.js';
 import { defineCommand } from './schema.js';
 import { createMcpHandler } from './server.js';
@@ -788,5 +789,331 @@ describe('confirmations on the HTTP routes', () => {
 		});
 		expect(json.result?.error?.suggestion).toContain('finite numbers');
 		expect(calls).toEqual([]);
+	});
+});
+
+describe('missing command input over MCP', () => {
+	async function setup(
+		options: Partial<McpHandlerOptions> = {},
+		flag?: 'secret' | 'ungated' | 'booleans' | 'approval'
+	) {
+		const saved: unknown[] = [];
+		const command = defineCommand({
+			name: 'note-save',
+			description: 'Save a note',
+			expose: { mcp: true },
+			mutation: true,
+			secret: flag === 'secret',
+			confirmPrompt: flag === 'ungated' ? undefined : 'Save this note?',
+			approval: flag === 'approval' ? 'required' : 'not-required',
+			elicitInput: ['title', 'priority', 'publish', 'notify', 'visibility'],
+			input: z.object({
+				id: z.string(),
+				title: z
+					.string()
+					.min(2)
+					.refine((value) => {
+						if (value === 'throws') throw new Error('private validation message');
+						return true;
+					}),
+				priority: z.number().int().positive(),
+				...(flag === 'booleans' && {
+					publish: z.boolean(),
+					notify: z.boolean(),
+					visibility: z.enum(['team', 'private']),
+				}),
+				draft: z.boolean().default(true),
+			}),
+			handler: async (input) => {
+				saved.push(input);
+				return success(input);
+			},
+		});
+		const other = defineCommand({
+			name: 'note-archive',
+			description: 'Archive a note',
+			expose: { mcp: true },
+			input: z.object({}),
+			handler: async () => {
+				saved.push('archive');
+				return success({});
+			},
+		});
+		const { url } = await serve({ commands: [command, other], ...options });
+		const defaultTool = options.toolStrategy === 'grouped' ? 'note' : command.name;
+		let id = 0;
+		const call = async (
+			args: object,
+			extra: object = {},
+			meta: object = {},
+			tool = defaultTool
+		) => {
+			const { json } = await post(
+				url,
+				{
+					jsonrpc: '2.0',
+					id: ++id,
+					method: 'tools/call',
+					params: {
+						name: tool,
+						arguments: args,
+						...extra,
+						_meta: {
+							'io.modelcontextprotocol/protocolVersion': MODERN,
+							'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
+							'io.modelcontextprotocol/clientInfo': { name: 'notes', version: '0' },
+							...meta,
+						},
+					},
+				},
+				{
+					'MCP-Protocol-Version': MODERN,
+					'Mcp-Method': 'tools/call',
+					'Mcp-Name': tool,
+					...(options.auth && { authorization: 'Bearer notes-test' }),
+				}
+			);
+			return json.result as { requestState: string; inputRequests?: Record<string, unknown> };
+		};
+		return { call, saved, url };
+	}
+
+	const args = { id: 'one', priority: 3 };
+	const answer = (requestState: string, content: object) => ({
+		requestState,
+		inputResponses: { input: { action: 'accept', content } },
+	});
+
+	it('asks only for the missing field and confirms the completed call separately', async () => {
+		const { call, saved } = await setup({ confirmations: 'require-human' });
+		const first = await call(args);
+		expect(first.inputRequests).toMatchObject({
+			input: {
+				params: {
+					requestedSchema: { properties: { title: { type: 'string' } }, required: ['title'] },
+				},
+			},
+		});
+		const second = await call(args, answer(first.requestState, { title: 'Plan' }));
+		expect(second.inputRequests).toHaveProperty('confirm');
+		expect(saved).toEqual([]);
+		const result = await call(args, {
+			requestState: second.requestState,
+			inputResponses: { confirm: { action: 'accept', content: { confirm: true } } },
+		});
+		expect(body(result).success).toBe(true);
+		expect(saved).toEqual([{ ...args, title: 'Plan', draft: true }]);
+	});
+
+	it('requires a fresh confirmation even if the incomplete request acknowledged the command', async () => {
+		const { call, saved } = await setup();
+		const partial = { id: 'one', confirm: true };
+		const meta = { 'dev.afd/confirm': true };
+		const { requestState } = await call(partial, {}, meta);
+		const question = await call(
+			partial,
+			answer(requestState, { title: 'Plan', priority: 3 }),
+			meta
+		);
+		expect(question.inputRequests).toHaveProperty('confirm');
+		const refused = await call(partial, {
+			requestState: question.requestState,
+			inputResponses: { confirm: { action: 'decline' } },
+		});
+		expect(errorCode(refused)).toBe('CONFIRMATION_DECLINED');
+		expect(saved).toEqual([]);
+	});
+
+	it('stops on refusal, changed input, bad state, extra fields or invalid values', async () => {
+		const { call, saved } = await setup();
+		const first = await call(args);
+		const state = first.requestState;
+		for (const action of ['decline', 'cancel']) {
+			const refused = await call(args, {
+				requestState: state,
+				inputResponses: { input: { action } },
+			});
+			expect(errorCode(refused)).toBe('COMMAND_CANCELLED');
+		}
+		for (const content of [
+			{},
+			{ title: 'x' },
+			{ title: 'Plan', id: 'two' },
+			{ title: 'Plan', confirm: true },
+		]) {
+			expect(errorCode(await call(args, answer(state, content)))).toBe('VALIDATION_ERROR');
+		}
+		expect(errorCode(await call({ ...args, id: 'two' }, answer(state, { title: 'Plan' })))).toBe(
+			'VALIDATION_ERROR'
+		);
+		expect(errorCode(await call(args, answer(tamper(state), { title: 'Plan' })))).toBe(
+			'VALIDATION_ERROR'
+		);
+		expect(saved).toEqual([]);
+	});
+
+	it('rejects a changed retry even when the new arguments are complete and no confirmation is required', async () => {
+		const { call, saved } = await setup({}, 'ungated');
+		const { requestState } = await call(args);
+		const full = { ...args, title: 'Added by retry' };
+		for (const action of ['decline', 'cancel']) {
+			expect(
+				errorCode(await call(full, { requestState, inputResponses: { input: { action } } }))
+			).toBe('COMMAND_CANCELLED');
+		}
+		expect(errorCode(await call(full, answer(requestState, { title: 'Other' })))).toBe(
+			'VALIDATION_ERROR'
+		);
+		expect(errorCode(await call(full, { requestState }))).toBe('VALIDATION_ERROR');
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000);
+		try {
+			expect(errorCode(await call(full, { requestState }))).toBe('VALIDATION_ERROR');
+		} finally {
+			clock.mockRestore();
+		}
+		expect(saved).toEqual([]);
+	});
+
+	it('rejects a switch to another grouped action while input is outstanding', async () => {
+		const { call, saved } = await setup({ toolStrategy: 'grouped' }, 'ungated');
+		const { requestState } = await call({ action: 'save', params: args });
+		const changed = { action: 'archive', params: {} };
+		expect(
+			errorCode(
+				await call(changed, { requestState, inputResponses: { input: { action: 'decline' } } })
+			)
+		).toBe('COMMAND_CANCELLED');
+		expect(errorCode(await call(changed, answer(requestState, { title: 'Plan' })))).toBe(
+			'VALIDATION_ERROR'
+		);
+		const retry = answer(requestState, { title: 'Plan' });
+		const items = [{ command: 'note-archive', input: {} }];
+		expect(body(await call({ commands: items }, retry, {}, 'afd-batch'))).toMatchObject({
+			results: [],
+			error: { code: 'VALIDATION_ERROR' },
+		});
+		expect(body(await call({ steps: items }, retry, {}, 'afd-pipe'))).toMatchObject({
+			steps: [{ status: 'failure', error: { code: 'VALIDATION_ERROR' } }],
+		});
+		expect(saved).toEqual([]);
+	});
+
+	it('keeps throwing validators inside the validation error boundary on both probes', async () => {
+		const { call, saved } = await setup();
+		const { requestState } = await call(args);
+		for (const result of [
+			await call({ id: 'one', title: 'throws' }),
+			await call(args, answer(requestState, { title: 'throws' })),
+		]) {
+			expect(errorCode(result)).toBe('VALIDATION_ERROR');
+			expect(JSON.stringify(result)).not.toContain('private validation message');
+		}
+		expect(saved).toEqual([]);
+	});
+
+	it('requires individual choices for boolean data instead of a single yes to all fields', async () => {
+		const { call, saved } = await setup({}, 'booleans');
+		const full = { ...args, title: 'Plan' };
+		const question = await call(full);
+		expect(question.inputRequests).toMatchObject({
+			input: {
+				params: {
+					requestedSchema: {
+						properties: {
+							publish: { type: 'string', enum: ['true', 'false'] },
+							notify: { type: 'string', enum: ['true', 'false'] },
+							visibility: { type: 'string', enum: ['team', 'private'] },
+						},
+					},
+				},
+			},
+		});
+		const confirmation = await call(
+			full,
+			answer(question.requestState, { publish: 'false', notify: 'true', visibility: 'team' })
+		);
+		await call(full, {
+			requestState: confirmation.requestState,
+			inputResponses: { confirm: { action: 'accept', content: { confirm: true } } },
+		});
+		expect(saved).toMatchObject([{ publish: false, notify: true, visibility: 'team' }]);
+	});
+
+	it('checks the completed input against scopes before asking for confirmation', async () => {
+		const resource = 'https://notes.example.com/mcp';
+		const { call, saved } = await setup({
+			auth: {
+				resource,
+				authorizationServers: ['https://auth.example.com'],
+				verifier: {
+					async verify() {
+						return {
+							ok: true,
+							credentials: {
+								issuer: 'https://auth.example.com',
+								subject: 'reader',
+								clientId: 'notes',
+								scopes: [],
+								resource,
+								issuedAt: 1_700_000_000,
+								expiresAt: 4_000_000_000,
+							},
+						};
+					},
+				},
+				resolver: {
+					visible: () => true,
+					resolve: (_command, input) =>
+						(input as { title?: string })?.title === 'Private'
+							? { missing: ['notes:private'] }
+							: 'allowed',
+				},
+			},
+		});
+		const { requestState } = await call(args);
+		expect(errorCode(await call(args, answer(requestState, { title: 'Private' })))).toBe(
+			'INSUFFICIENT_SCOPE'
+		);
+		expect(saved).toEqual([]);
+	});
+
+	it('keeps approval separate after collecting and confirming input', async () => {
+		const { call, saved } = await setup(
+			{
+				middleware: [
+					createApprovalMiddleware({
+						secret: 'test-approval-secret-0123456789abcdef',
+						relay: 'mcp-elicitation',
+					}),
+				],
+			},
+			'approval'
+		);
+		const first = await call(args);
+		const second = await call(args, answer(first.requestState, { title: 'Plan' }));
+		const third = await call(args, {
+			requestState: second.requestState,
+			inputResponses: { confirm: { action: 'accept', content: { confirm: true } } },
+		});
+		expect(third.inputRequests).toHaveProperty('approval');
+		const refused = await call(args, {
+			requestState: third.requestState,
+			inputResponses: { approval: { action: 'decline' } },
+		});
+		expect(body(refused)).toMatchObject({
+			error: { code: 'APPROVAL_REQUIRED', details: { reason: 'declined' } },
+		});
+		expect(saved).toEqual([]);
+	});
+
+	it('leaves secrets, other validation errors and clients without forms on the original path', async () => {
+		const { call, url } = await setup();
+		expect((await call({ id: 'one', priority: -1 })).inputRequests).toHaveProperty('confirm');
+		expect((await call({})).inputRequests).toHaveProperty('confirm');
+		expect((await (await setup({}, 'secret')).call(args)).inputRequests).toHaveProperty('confirm');
+		const client = await connect(url);
+		expect(errorCode(await client.callTool({ name: 'note-save', arguments: args }))).toBe(
+			'CONFIRMATION_REQUIRED'
+		);
 	});
 });

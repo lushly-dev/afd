@@ -78,6 +78,7 @@ import {
 import { prereadBody } from './http-security.js';
 import { bindHumanRelayChannel, RELAY_INPUT_KEY } from './human-relay.js';
 import type { AuthLayer } from './mcp-auth.js';
+import { checkInputRetry, completeInput, INPUT_KEY } from './missing-input.js';
 import { type PrincipalCredentials, principalBinding } from './principal-binding.js';
 import { requestContextValues } from './request-context.js';
 import type { ResourceSubscriptionHub } from './resource-subscriptions.js';
@@ -107,6 +108,9 @@ export const MODERN_PROTOCOL_VERSION = '2026-07-28';
  * under an earlier layout never verifies.
  */
 const STATE_BINDING_VERSION = 'afd.requestState.v2';
+// Distinguish an expired data round from ordinary confirmation, approval and host
+// relay states. This tag can only trigger refusal. Only the verified payload grants input.
+const INPUT_STATE_PREFIX = 'afd.input.';
 
 /** Default freshness hint for `tools/list` and `server/discover` results (5 minutes). */
 export const DEFAULT_TOOLS_LIST_TTL_MS = 300_000;
@@ -536,21 +540,29 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 				]),
 		});
 		let answers: Promise<RoundAnswers> | undefined;
+		let completedFields: Asked | undefined;
 		const read = (): Promise<RoundAnswers> => {
 			answers ??= (async () => {
-				const none: RoundAnswers = { accepted: [], declined: [] };
 				const state = ctx.mcpReq.requestState();
+				const none: RoundAnswers = { accepted: [], declined: [] };
 				if (typeof state !== 'string') return none;
+				const dataRound = state.startsWith(INPUT_STATE_PREFIX);
+				if (dataRound) none.invalidState = true;
 				// Credentials that cannot be bound fail the call here, before any state is
 				// verified: a retry is refused with an internal error, as a mint is.
 				principal();
 				let payload: unknown;
 				try {
-					payload = await stateCodec.verify(state, ctx);
+					payload = await stateCodec.verify(
+						dataRound ? state.slice(INPUT_STATE_PREFIX.length) : state,
+						ctx
+					);
 				} catch {
 					return none;
 				}
 				if (!isRoundState(payload)) return none;
+				const inputQuestion = [...payload.p, ...payload.a].find((item) => item.k === INPUT_KEY);
+				if (dataRound !== Boolean(inputQuestion)) return { ...none, invalidState: true };
 				// An answer carried from an earlier round lapses with its own question, so
 				// re-minting the state never extends it.
 				const now = Date.now();
@@ -559,11 +571,20 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 				for (const asked of payload.p.filter((item) => item.t > now)) {
 					const view = inputResponse(ctx.mcpReq.inputResponses, asked.k);
 					if (view.kind !== 'elicit') continue;
+					if (asked.k === INPUT_KEY) {
+						if (view.action !== 'accept') declined.push(asked);
+						else if (view.content) accepted.push({ ...asked, fields: view.content });
+						continue;
+					}
 					const field = asked.k === APPROVAL_INPUT_KEY ? 'approve' : 'confirm';
 					const yes = view.action === 'accept' && view.content?.[field] === true;
 					(yes ? accepted : declined).push(asked);
 				}
-				return { accepted, declined };
+				return {
+					accepted,
+					declined,
+					inputQuestion,
+				};
 			})();
 			return answers;
 		};
@@ -580,16 +601,23 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 		) => {
 			const { accepted } = await read();
 			const key = (questions[0] as Omit<Asked, 't'>).k;
-			const kept = accepted.filter((item) => item.k !== key || !replaces.includes(item.b));
+			// Carry form values only after this call matched and validated the answer.
+			const kept = accepted.filter((item) =>
+				item.k === INPUT_KEY
+					? item === completedFields
+					: item.k !== key || !replaces.includes(item.b)
+			);
 			const t = Date.now() + ANSWER_TTL_SECONDS * 1000;
+			const state = await stateCodec.mint(
+				{ p: questions.map((question) => ({ ...question, t })), a: kept },
+				ctx
+			);
+			const carriesInput = key === INPUT_KEY || kept.some((item) => item.k === INPUT_KEY);
 			return inputRequired({
 				inputRequests: {
 					[key]: inputRequired.elicit({ message, requestedSchema: requestedSchema as never }),
 				},
-				requestState: await stateCodec.mint(
-					{ p: questions.map((question) => ({ ...question, t })), a: kept },
-					ctx
-				),
+				requestState: carriesInput ? INPUT_STATE_PREFIX + state : state,
 			});
 		};
 		const ask = (
@@ -598,7 +626,17 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 			requestedSchema: unknown,
 			replaces: readonly string[] = [question.b]
 		) => askAll([question], message, requestedSchema, replaces);
-		return { read, ask, askAll };
+		return {
+			read,
+			ask,
+			askAll,
+			get completed() {
+				return completedFields !== undefined;
+			},
+			keepInput(item: Asked) {
+				completedFields = item;
+			},
+		};
 	}
 
 	/**
@@ -620,14 +658,44 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 	function confirmationChannelFor(
 		canElicit: boolean,
 		round: ReturnType<typeof elicitationRound>,
-		ctx: ServerContext
+		ctx: ServerContext,
+		call: { command: string; input: unknown },
+		view: ScopeView | undefined
 	): ConfirmationChannel {
+		const retry = ctx.mcpReq.requestState() !== undefined;
+		const hasReply = Object.hasOwn(ctx.mcpReq.inputResponses ?? {}, INPUT_KEY);
 		const meta = ctx.mcpReq._meta as Record<string, unknown> | undefined;
 		const asks = (binding: string) => (item: Asked) =>
 			item.k === CONFIRM_INPUT_KEY && item.b === binding;
 		return {
 			canElicit,
-			acknowledged: meta?.[AFD_CONFIRM_META_KEY] === true,
+			get acknowledged() {
+				return !round.completed && meta?.[AFD_CONFIRM_META_KEY] === true;
+			},
+			...(retry || hasReply
+				? {
+						checkInputRetry: async () =>
+							checkInputRetry(await round.read(), call, canElicit, hasReply),
+					}
+				: {}),
+			async completeInput(command, input, checkKey) {
+				if (
+					!canElicit ||
+					command.secret ||
+					command.confirmationMode === 'host-verified' ||
+					(command.task && command.task !== 'never') ||
+					!isRecord(input)
+				)
+					return;
+				const error = checkKey();
+				if (error) return { error };
+				const result = await completeInput(command, input, round, retry, call);
+				if (result && 'input' in result && view) {
+					const decision = view.decideCommands([{ command: command.name, input: result.input }]);
+					if (decision !== 'proceed') return { error: view.insufficientScope(decision.forbidden) };
+				}
+				return result;
+			},
 			async response(binding) {
 				const { accepted, declined } = await round.read();
 				if (declined.some(asks(binding))) return 'decline';
@@ -856,7 +924,19 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 						// An approver's call carries its token in `_meta`, and is never asked with a form.
 						relay = canElicit && !principal.approver ? approvalRelayFor(callRound) : undefined;
 						let bound = bindHumanRelayChannel(
-							bindConfirmationChannel(context, confirmationChannelFor(canElicit, callRound, ctx)),
+							bindConfirmationChannel(
+								context,
+								confirmationChannelFor(
+									canElicit,
+									callRound,
+									ctx,
+									{
+										command: request.params.name,
+										input: request.params.arguments,
+									},
+									view
+								)
+							),
 							{
 								modern: era === 'modern',
 								...(isRecord(rawCaps) && { clientCapabilities: rawCaps }),

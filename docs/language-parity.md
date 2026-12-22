@@ -144,6 +144,9 @@ Rendered from [`spec/capabilities/`](../spec/capabilities/README.md) (`typescrip
 | The `idempotency` field ([`spec/idempotency.md`](../spec/idempotency.md#what-a-command-declares)): `natural` or `keyed`, reported with `mutation`; `natural` sets `idempotentHint` | Yes: `_meta.idempotency`, `afd-detail`, `afd-help` (`full`); `afd validate --surface` notes an undeclared mutation | Yes: `_meta.idempotency`, `afd-detail`, `afd-help` (`full`); `afd validate --surface` notes an undeclared mutation | Yes: `with_idempotency`; `_meta.idempotency`, `afd-detail`, `afd-help` (`full`) | Yes: `_meta.idempotency`, grouped actions, `afd-detail`, `afd-help` (`full`); the todo backend declares its nine mutations |
 <!-- generated:capabilities:parity.command-definition:end -->
 
+The TypeScript SDK also offers [missing input and undo](features/complete/mcp-input-undo/STATUS.md)
+through `elicitInput` and `McpClient.callWithUndo`. These options are specific to TypeScript.
+
 ### Single-command execution
 
 <!-- generated:capabilities:parity.single-command:start -->

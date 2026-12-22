@@ -110,6 +110,9 @@ export interface ZodCommandOptions<TInput extends $ZodType, TOutput> {
 	 */
 	confirmPrompt?: string;
 
+	/** Non-sensitive required scalar fields MCP may ask for when confirmations are enabled. */
+	elicitInput?: readonly string[];
+
 	/**
 	 * Host-verified confirmation mode (`spec/confirmations.md`, "Host-verified confirmation").
 	 * When `'host-verified'`, only the host's `HumanRelay` may confirm the command over MCP,
@@ -262,6 +265,9 @@ export interface ZodCommandDefinition<TInput extends $ZodType = ZodType, TOutput
 	/** Custom confirmation prompt message */
 	confirmPrompt?: string;
 
+	/** Non-sensitive required scalar fields MCP may ask for when confirmations are enabled. */
+	elicitInput?: readonly string[];
+
 	/** Host-verified confirmation mode (`spec/confirmations.md`, "Host-verified confirmation") */
 	confirmationMode?: CommandConfirmationMode;
 
@@ -358,54 +364,69 @@ export function defineCommandWithSchema<TInput extends $ZodType, TOutput>(
 		outputJsonSchema?: JsonSchema;
 	}
 ): ZodCommandDefinition<TInput, TOutput> {
-	const nameCheck = validateCommandName(options.name);
+	const {
+		advertisedInputSchema,
+		outputJsonSchema,
+		input,
+		name,
+		description,
+		handler,
+		examples,
+		contexts,
+		toolMeta,
+		elicitInput,
+		handoff,
+		handoffProtocol,
+		confirmationMode,
+		secret,
+		idempotency,
+		task,
+		scopes,
+	} = options;
+	const nameCheck = validateCommandName(name);
 	if (!nameCheck.valid) {
 		console.warn(`[AFD] ${nameCheck.reason}`);
 	}
 
-	const { advertisedInputSchema, outputJsonSchema } = options;
 	if (
 		advertisedInputSchema !== undefined &&
 		!(isJsonObject(advertisedInputSchema) && advertisedInputSchema.type === 'object')
 	) {
 		throw new Error(
-			`command "${options.name}": advertisedInputSchema must be a JSON Schema object whose type is "object"`
+			`command "${name}": advertisedInputSchema must be a JSON Schema object whose type is "object"`
 		);
 	}
 	if (!isJsonObject(options.jsonSchema)) {
-		throw new Error(`command "${options.name}": jsonSchema must be an object`);
+		throw new Error(`command "${name}": jsonSchema must be an object`);
 	}
-	if (options.confirmationMode !== undefined && options.confirmationMode !== 'host-verified') {
-		throw new Error(`command "${options.name}": invalid confirmationMode`);
+	if (confirmationMode !== undefined && confirmationMode !== 'host-verified') {
+		throw new Error(`command "${name}": invalid confirmationMode`);
 	}
 	const outputBudget =
 		options.outputBudget !== undefined
-			? validateOutputBudget(options.outputBudget, options.name)
+			? validateOutputBudget(options.outputBudget, name)
 			: undefined;
 
 	// An advertised schema replaces the given one on every surface; the Zod schema still validates.
 	const jsonSchema = advertisedInputSchema ?? options.jsonSchema;
 
 	// Build tags with automatic handoff tags if handoff is enabled
-	const tags = buildHandoffTags(options.tags, options.handoff, options.handoffProtocol);
+	const tags = buildHandoffTags(options.tags, handoff, handoffProtocol);
 
 	// Validate examples against input schema at define-time
-	if (options.examples) {
-		for (const example of options.examples) {
-			const parsed = validateInput(options.input, example.input);
-			if (!parsed.success) {
-				const issues = parsed.errors.map((e) => `${e.path}: ${e.message}`).join(', ');
-				throw new Error(
-					`Example "${example.title}" for command "${options.name}" fails schema validation: ${issues}`
-				);
-			}
+	for (const example of examples ?? []) {
+		const parsed = validateInput(input, example.input);
+		if (!parsed.success) {
+			const issues = parsed.errors.map((e) => `${e.path}: ${e.message}`).join(', ');
+			throw new Error(
+				`Example "${example.title}" for command "${name}" fails schema validation: ${issues}`
+			);
 		}
 	}
 
-	const { name, description, handler, examples, contexts, toolMeta } = options;
-	if (options.secret !== undefined && typeof options.secret !== 'boolean') {
+	if (secret !== undefined && typeof secret !== 'boolean') {
 		// A value that is not a boolean would read as "not secret" and the journal would record it.
-		throw new TypeError(`Command "${options.name}": secret must be a boolean`);
+		throw new TypeError(`Command "${name}": secret must be a boolean`);
 	}
 	const metadata = {
 		title: options.title,
@@ -416,28 +437,29 @@ export function defineCommandWithSchema<TInput extends $ZodType, TOutput>(
 		requires: options.requires,
 		executionTime: options.executionTime,
 		errors: options.errors,
-		handoff: options.handoff,
-		handoffProtocol: options.handoffProtocol,
+		handoff,
+		handoffProtocol,
 		destructive: options.destructive,
 		confirmPrompt: options.confirmPrompt,
 		undoable: options.undoable,
 		approval: options.approval,
 		expose: options.expose,
 		// Only when set, so a command without scopes, confirmationMode, task or outputBudget keeps the keys it always had.
-		...(options.scopes && { scopes: options.scopes }),
-		...(options.confirmationMode !== undefined && { confirmationMode: options.confirmationMode }),
-		...(options.task !== undefined && { task: options.task }),
-		...(options.idempotency !== undefined && {
-			idempotency: checkIdempotency(options.idempotency, options.name),
+		...(scopes && { scopes }),
+		...(confirmationMode !== undefined && { confirmationMode }),
+		...(task !== undefined && { task }),
+		...(idempotency !== undefined && {
+			idempotency: checkIdempotency(idempotency, name),
 		}),
 		...(outputBudget && { outputBudget }),
-		...(options.secret === true && { secret: true }),
+		...(secret === true && { secret: true }),
 	};
 
 	return {
 		name,
 		description,
-		inputSchema: options.input,
+		inputSchema: input,
+		...(elicitInput && { elicitInput: [...elicitInput] }),
 		jsonSchema,
 		handler,
 		...metadata,

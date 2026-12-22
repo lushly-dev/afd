@@ -1139,6 +1139,7 @@ export interface ZodCommandDefinition<TInput extends $ZodType<unknown, unknown, 
 	secret?: boolean;
 	destructive?: boolean;
 	confirmPrompt?: string;
+	elicitInput?: readonly string[];
 	confirmationMode?: 'host-verified';
 	undoable?: boolean;
 	approval?: ApprovalPolicy<output<TInput>>;
@@ -1173,6 +1174,7 @@ export interface ZodCommandOptions<TInput extends $ZodType<unknown, unknown, $Zo
 	secret?: boolean;
 	destructive?: boolean;
 	confirmPrompt?: string;
+	elicitInput?: readonly string[];
 	confirmationMode?: 'host-verified';
 	undoable?: boolean;
 	approval?: ApprovalPolicy<output<TInput>>;
@@ -1442,6 +1444,7 @@ export interface ZodCommandDefinition<TInput extends $ZodType<unknown, unknown, 
 	secret?: boolean;
 	destructive?: boolean;
 	confirmPrompt?: string;
+	elicitInput?: readonly string[];
 	confirmationMode?: 'host-verified';
 	undoable?: boolean;
 	approval?: ApprovalPolicy<output<TInput>>;
@@ -1476,6 +1479,7 @@ export interface ZodCommandOptions<TInput extends $ZodType<unknown, unknown, $Zo
 	secret?: boolean;
 	destructive?: boolean;
 	confirmPrompt?: string;
+	elicitInput?: readonly string[];
 	confirmationMode?: 'host-verified';
 	undoable?: boolean;
 	approval?: ApprovalPolicy<output<TInput>>;
@@ -1962,6 +1966,7 @@ export interface ZodCommandDefinition<TInput extends $ZodType<unknown, unknown, 
 	secret?: boolean;
 	destructive?: boolean;
 	confirmPrompt?: string;
+	elicitInput?: readonly string[];
 	confirmationMode?: 'host-verified';
 	undoable?: boolean;
 	approval?: ApprovalPolicy<output<TInput>>;
@@ -1996,6 +2001,7 @@ export interface ZodCommandOptions<TInput extends $ZodType<unknown, unknown, $Zo
 	secret?: boolean;
 	destructive?: boolean;
 	confirmPrompt?: string;
+	elicitInput?: readonly string[];
 	confirmationMode?: 'host-verified';
 	undoable?: boolean;
 	approval?: ApprovalPolicy<output<TInput>>;

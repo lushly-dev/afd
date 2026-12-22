@@ -772,6 +772,22 @@ const formatDoc = defineCommand({
 
 Commands without `contexts` are universal (always visible). See "Context Management" below for server-level context configuration.
 
+### Ask for missing input over MCP
+
+With `confirmations: 'enforce'` or `'require-human'`, set `elicitInput: ['title', 'priority']`
+on a command to ask a form-capable client for omitted required fields. Only list non-sensitive,
+top-level strings, numbers, integers and booleans. A boolean field offers the string choices
+`"true"` and `"false"` so one yes cannot set every flag. The server converts each choice to a
+boolean before validation. Answers can travel in signed, readable
+`requestState` during a subsequent confirmation or approval. Never list credentials.
+
+The form appears only when all validation issues concern listed missing fields. The server
+checks the answer against the original schema. Declining or cancelling stops the call with
+`COMMAND_CANCELLED`. A malformed answer returns `VALIDATION_ERROR`. A command with
+`confirmPrompt` still asks separately, even if the incomplete call carried an acknowledgement.
+Ordinary clients without forms, secret and host-verified commands, task commands, batches
+and pipelines retain their existing behavior. The terminal client cancels non-boolean forms.
+
 ### Command that asks for confirmation
 
 A command with `confirmPrompt` can be gated on the server's MCP and HTTP surfaces with the

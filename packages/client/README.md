@@ -108,6 +108,24 @@ Direct discovery preserves the registry's input schema and planning metadata.
 HTTP and SSE session renewal requires a successful JSON-RPC initialize result and a replacement
 session ID before replaying a rejected request. Concurrent requests share renewal work.
 
+### Offer undo after a successful command
+
+On Streamable HTTP, configure `onElicitation` to show the requested form and return the
+user's answer. A missing-input form supplies ordinary command data. Answer a confirmation
+or approval only after a separate decision.
+
+```typescript
+const { result, undo } = await client.callWithUndo('note-save', { title: 'Plan' }, 'note-delete');
+```
+
+Use this for a single application command whose inverse you know. The client offers undo
+only when the successful result names that inverse. The prompt includes the arguments,
+so use it only for non-sensitive data. Only an accepted `{ undo: true }` starts a fresh
+`afd-call` with the returned `undoArgs` (default `{}`). The inverse goes through its own
+confirmation and approval checks. Both command names must be outside the `afd-` prefix.
+An inverse with a top-level `confirm` argument is ineligible. The original `result` stays
+available even if the prompt fails or the user declines. Check `undo` separately when present. Ordinary `call()` never offers undo.
+
 ### Event Handling
 
 ```typescript

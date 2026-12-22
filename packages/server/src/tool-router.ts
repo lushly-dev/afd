@@ -456,6 +456,11 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		if (view && decision && decision !== 'proceed') {
 			return refusedCall(toolName, view.insufficientScope(decision.forbidden));
 		}
+		const channel = confirmationChannel(callContext);
+		if (channel?.checkInputRetry) {
+			const refusal = await channel.checkInputRetry();
+			if (refusal) return refusedCall(toolName, refusal);
+		}
 		// The commands that exist for the caller: every command without a view. A view's list is
 		// filtered only when a route needs it, and one command is looked up by name.
 		let known: AnyZodCommandDefinition[] | undefined;
@@ -498,6 +503,17 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				});
 				if (result) return { kind: 'tool', result };
 			}
+			if (cmd?.elicitInput?.length && gate && gate.mode !== 'off' && channel?.completeInput) {
+				const completed = await channel.completeInput(cmd, input, () =>
+					idempotencyRefusal([{ command: name }])
+				);
+				if (completed) {
+					if ('error' in completed) return out(failure(completed.error), true);
+					// Neither an argument nor the channel's metadata can confirm newly supplied data.
+					input = completed.input;
+					acknowledged = undefined;
+				}
+			}
 			const hostVerified = await runHostVerified(cmd, input);
 			if (hostVerified) return hostVerified;
 			const unconfirmed = await confirm(
@@ -511,12 +527,29 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			approvalRelay(callContext)?.route(name);
 			return run(name, input, ctx);
 		};
-		const requiredTaskIn = (steps: readonly { command: string }[]) =>
-			taskDispatch
-				? existing([...steps])
-						.map((s) => lookup(s.command))
-						.find((c) => c?.task === 'required')
-				: undefined;
+		// Both composite tools require admission of the entire request before any step runs.
+		const confirmComposite = async (
+			tool: 'afd-batch' | 'afd-pipe',
+			items: readonly { command: string; input?: unknown }[],
+			acknowledgement: unknown
+		) => {
+			const knownItems = existing([...items]);
+			if (taskDispatch) {
+				const required = knownItems
+					.map((item) => lookup(item.command))
+					.find((cmd) => cmd?.task === 'required');
+				if (required) return refusedCall(tool, taskDispatch.refuseComposite(tool, required.name));
+			}
+			const steps = knownItems.map(({ command, input }) => ({ command, input: input ?? {} }));
+			const refusal = deps.humanRelay?.refuseSteps(steps);
+			if (refusal) return refusedCall(tool, refusal);
+			return confirm(
+				steps,
+				namedAcknowledgement(acknowledgement),
+				`repeat the ${tool} with confirm: [the command names]`,
+				(outcome) => refusedCall(tool, outcome.error)
+			);
+		};
 
 		// Handle afd-call (available in all strategies)
 		if (toolName === 'afd-call') {
@@ -640,29 +673,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				return out(createFailedBatchResult(limitError, {}), true);
 			}
 			const batchArgs = args as unknown as Record<string, unknown>;
-			const requiredBatch = requiredTaskIn(args.commands);
-			if (requiredBatch && taskDispatch) {
-				return out(
-					createFailedBatchResult(
-						taskDispatch.refuseComposite('afd-batch', requiredBatch.name),
-						{}
-					),
-					true
-				);
-			}
-			const batchSteps = existing(
-				args.commands.map((item) => ({ command: item.command, input: item.input ?? {} }))
-			);
-			const hostVerifiedBatch = deps.humanRelay?.refuseSteps(batchSteps);
-			if (hostVerifiedBatch) {
-				return out(createFailedBatchResult(hostVerifiedBatch, {}), true);
-			}
-			const unconfirmed = await confirm(
-				batchSteps,
-				namedAcknowledgement(batchArgs.confirm),
-				'repeat the afd-batch with confirm: [the command names]',
-				(outcome) => out(createFailedBatchResult(outcome.error, {}), true)
-			);
+			const unconfirmed = await confirmComposite(toolName, args.commands, batchArgs.confirm);
 			if (unconfirmed) return unconfirmed;
 			const request = withoutConfirm(args);
 			const steps = stepsContext('afd-batch', request);
@@ -683,47 +694,17 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				const usage =
 					'Provide steps with nonempty command names, object inputs, valid conditions, and correctly typed options; input must be JSON';
 				return out(
-					{
-						...emptyPipelineResult,
-						steps: [
-							{
-								index: -1,
-								command: '',
-								status: 'failure',
-								executionTimeMs: 0,
-								error: {
-									code: 'INVALID_PIPELINE_REQUEST',
-									message: 'Invalid pipeline request envelope',
-									suggestion: check.success ? usage : `${check.suggestion}. ${usage}`,
-									...(!check.success && { details: { errors: check.errors } }),
-								},
-							},
-						],
-					},
+					failedPipeline({
+						code: 'INVALID_PIPELINE_REQUEST',
+						message: 'Invalid pipeline request envelope',
+						suggestion: check.success ? usage : `${check.suggestion}. ${usage}`,
+						...(!check.success && { details: { errors: check.errors } }),
+					}),
 					true
 				);
 			}
 			const pipeArgs = args as unknown as Record<string, unknown>;
-			const requiredPipe = requiredTaskIn(args.steps);
-			if (requiredPipe && taskDispatch) {
-				return out(
-					failedPipeline(taskDispatch.refuseComposite('afd-pipe', requiredPipe.name)),
-					true
-				);
-			}
-			const pipeSteps = existing(
-				args.steps.map((step) => ({ command: step.command, input: step.input ?? {} }))
-			);
-			const hostVerifiedPipe = deps.humanRelay?.refuseSteps(pipeSteps);
-			if (hostVerifiedPipe) {
-				return out(failedPipeline(hostVerifiedPipe), true);
-			}
-			const unconfirmed = await confirm(
-				pipeSteps,
-				namedAcknowledgement(pipeArgs.confirm),
-				'repeat the afd-pipe with confirm: [the command names]',
-				(outcome) => out(failedPipeline(outcome.error), true)
-			);
+			const unconfirmed = await confirmComposite(toolName, args.steps, pipeArgs.confirm);
 			if (unconfirmed) return unconfirmed;
 			const request = withoutConfirm(args);
 			const steps = stepsContext('afd-pipe', request);

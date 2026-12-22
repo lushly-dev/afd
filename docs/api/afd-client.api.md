@@ -265,6 +265,7 @@ export class McpClient extends McpClientEventEmitter {
 	cancelTask(taskId: string, options?: RequestOptions): Promise<void>;
 	callTool(name: string, args?: Record<string, unknown>, options?: RequestOptions): Promise<McpToolCallResult>;
 	call<T = unknown>(name: string, args?: Record<string, unknown>, options?: RequestOptions): Promise<CommandResult<T>>;
+	callWithUndo<T = unknown>(name: string, args: Record<string, unknown>, expectedUndo: string): Promise<{ result: CommandResult<T>; undo?: CommandResult; }>;
 	batch<T = unknown>(commands: BatchCommand[], options?: BatchOptions): Promise<BatchResult<T>>;
 	pipe<T = unknown>(stepsOrRequest: PipelineStep[] | PipelineRequest, options?: PipelineOptions): Promise<PipelineResult<T>>;
 	stream<T = unknown>(name: string, args?: Record<string, unknown>, options?: StreamOptions): AsyncGenerator<StreamChunk<T>, void, unknown>;
