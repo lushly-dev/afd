@@ -65,6 +65,7 @@ use super::fixture::{
     KeepAliveClient, SharedPgDeployment, TransactionPoolingProxy, run_with_isolated_softhsm,
     spawn_expect_startup_failure, write_tls_and_trust,
 };
+use super::journal_report::{self, Phases, now_ms};
 use crate::support::hosted::{
     self, PUBLIC_URL, accepted, asked, call, call_with, data, eventually, result, rpc,
 };
@@ -986,6 +987,7 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
 
                 // Phase 1: Warm up all 64 connections concurrently with a bounded timeout before
                 // entering any barrier, so a single warmup failure fails fast instead of hanging.
+                let mut phases = Phases::starting("warm-up", CALLERS as u64, now_ms());
                 let mut warm_set = tokio::task::JoinSet::new();
                 for (i, mut ka) in clients.into_iter().enumerate() {
                     let token = ada.clone();
@@ -1033,6 +1035,7 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
                 };
                 let mut rates = Vec::with_capacity(BURSTS);
                 for burst in 1..=BURSTS {
+                    phases.next(format!("burst {burst}"), timed_calls, now_ms());
                     let barrier = Arc::new(tokio::sync::Barrier::new(CALLERS));
                     let start_slot = Arc::new(tokio::sync::Mutex::new(None::<Instant>));
                     let mut burst_set = tokio::task::JoinSet::new();
@@ -1097,9 +1100,23 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
                     );
                     rates.push(cmd_per_sec);
                 }
+                phases.end(now_ms());
                 let head_after = read_journal_seq();
                 let total_journaled = head_after - head_before;
                 let expected = timed_calls * BURSTS as u64 + CALLERS as u64;
+                if total_journaled < expected {
+                    // #5413: the cause of a short count is only in the servers' logs and the rows,
+                    // so report both before the assertion below fails.
+                    let evidence = journal_report::collect(
+                        &mut deployment.servers,
+                        &deployment.content,
+                        state_schema.as_str(),
+                        phases,
+                        head_before,
+                        head_after,
+                    );
+                    eprintln!("{evidence}");
+                }
                 assert!(
                     total_journaled >= expected,
                     "expected at least {expected} journaled commands (warmup + {BURSTS} bursts), got {total_journaled} (before={head_before}, after={head_after})"

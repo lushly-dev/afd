@@ -9,13 +9,14 @@
 //! The HTTP client is the host's own (`tests/support/hosted.rs`, included as [`super::net`]):
 //! one connection per request, so consecutive requests through the balancer alternate processes.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use umbel_testkit_idp::{Client as KitClient, Endpoint, Issuer, Pkce, ScriptedLogin, TestIdp};
@@ -220,11 +221,78 @@ pub fn register(kit: &TestIdp) {
     }
 }
 
+/// Everything a stream wrote, once [`LogReader::drain`] has waited for its end.
+#[derive(Debug, Clone)]
+pub struct DrainedLog {
+    pub lines: Vec<String>,
+    /// Why `lines` may lack the end of the stream; `None` when it was read to its end.
+    pub gap: Option<String>,
+}
+
+/// A thread collecting a stream's lines. Bytes that are not UTF-8 are replaced, never a reason to
+/// stop: a later line may be the one a failing test needs (#5413).
+#[derive(Default)]
+pub struct LogReader {
+    lines: Arc<Mutex<Vec<String>>>,
+    thread: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+impl LogReader {
+    /// Collect `stream`'s lines, sending each to `tx` as well.
+    pub fn start(&mut self, stream: impl Read + Send + 'static, tx: mpsc::Sender<String>) {
+        let kept = Arc::clone(&self.lines);
+        self.thread = Some(std::thread::spawn(move || {
+            let mut stream = BufReader::new(stream);
+            let mut bytes = Vec::new();
+            loop {
+                bytes.clear();
+                let read = stream.read_until(b'\n', &mut bytes);
+                // Bytes read before an error are still kept.
+                if !bytes.is_empty() {
+                    let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+                    let line = line.strip_suffix(b"\r").unwrap_or(line);
+                    let line = String::from_utf8_lossy(line).into_owned();
+                    kept.lock().unwrap().push(line.clone());
+                    let _ = tx.send(line);
+                }
+                if read? == 0 {
+                    return Ok(());
+                }
+            }
+        }));
+    }
+
+    /// The lines so far.
+    pub fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    /// Wait up to `within` for the end of the stream, whose writer must have stopped.
+    pub fn drain(&mut self, within: Duration) -> DrainedLog {
+        let deadline = Instant::now() + within;
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let gap = match self.thread.take_if(|t| t.is_finished()) {
+            None => Some("its end was not reached".to_owned()),
+            Some(thread) => match thread.join() {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("reading it failed ({:?})", error.kind())),
+                Err(_) => Some("its reader panicked".to_owned()),
+            },
+        };
+        DrainedLog {
+            lines: self.lines(),
+            gap,
+        }
+    }
+}
+
 /// One `serve --http` process, killed when dropped.
 pub struct Server {
     child: Option<Child>,
     pub address: SocketAddr,
-    log: Arc<Mutex<Vec<String>>>,
+    log: LogReader,
 }
 
 impl Server {
@@ -252,22 +320,15 @@ impl Server {
             .stderr(Stdio::piped());
         let mut child = command.spawn().expect("spawning umbel-first-party");
         let stderr = child.stderr.take().unwrap();
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx): (_, Receiver<String>) = mpsc::channel();
         // Guarded from here on: a startup that fails below kills and reaps the child as it
         // unwinds, so no server outlives the test.
         let mut server = Self {
             child: Some(child),
             address: SocketAddr::from(([127, 0, 0, 1], 0)),
-            log: Arc::clone(&log),
+            log: LogReader::default(),
         };
-        let (tx, rx): (_, Receiver<String>) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines() {
-                let Ok(line) = line else { break };
-                log.lock().unwrap().push(line.clone());
-                let _ = tx.send(line);
-            }
-        });
+        server.log.start(stderr, tx);
         // One deadline for the whole startup, however many lines come before the listening one.
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         server.address = loop {
@@ -288,7 +349,13 @@ impl Server {
 
     /// Every line it wrote to stderr so far.
     pub fn log(&self) -> Vec<String> {
-        self.log.lock().unwrap().clone()
+        self.log.lines()
+    }
+
+    /// Kill the process and return its whole stderr log, waiting up to `within` for its end.
+    pub fn stop_and_drain(&mut self, within: Duration) -> DrainedLog {
+        self.kill();
+        self.log.drain(within)
     }
 
     /// Kill the process outright (SIGKILL), as a crash would, and wait for it.
