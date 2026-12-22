@@ -8,6 +8,9 @@ also read the components' source, so those tests could not answer it.
 read.** Agents that saw only the list of component names scored as well as agents that read the types
 or the records.
 
+A [harder screen, with a data grid](published-files-grid.md), was tested the next day. There the record
+did help, beside the type file.
+
 ## What was measured
 
 Each agent wrote one screen: Dana's refund, from [`packages/examples/shop`](../../../../packages/examples/shop/README.md),
@@ -27,7 +30,7 @@ tools they called.
 
 A script then opened each screen in Chromium and used it with the keyboard: refund with nothing
 chosen, choose the less likely pair, refund it, cancel. It scored ten checks, listed in `CHECKS` in
-[`measure.mjs`](published-files/measure.mjs). `measure.mjs try` runs them on afd.dev's own refund
+[`refund.mjs`](published-files/refund.mjs). `measure.mjs try` runs them on afd.dev's own refund
 screen, which passes all ten, and on 24 copies of it with one thing broken in each
 ([`broken.mjs`](published-files/broken.mjs)). Each copy fails the check it is there for.
 
@@ -64,8 +67,8 @@ score changed. The scores below are the new ones.
 ## What this does not show
 
 - **The screen was too easy to tell the groups apart.** It is a few radio buttons, a button and a
-  notice, and Sonnet got nearly every point with the names alone. A record may still help with a
-  component whose rules cannot be guessed, such as a data grid. That has not been tested.
+  notice, and Sonnet got nearly every point with the names alone. The
+  [harder screen](published-files-grid.md) does tell them apart.
 - **It is one screen and one library.** The records are Violet Elements', written by Specimen.
 - **A script did the checking.** It does not judge how a screen looks or reads, and nobody used one
   with a screen reader.
