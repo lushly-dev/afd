@@ -28,6 +28,9 @@ pub enum RegistryError {
     InvalidIdempotency(String),
     /// Context declarations or context fields are invalid.
     InvalidContext(String),
+    /// A command example fails the command's input validator
+    /// ([`CommandRegistry::check_examples`]; registration does not check examples).
+    InvalidExample(String),
 }
 
 impl fmt::Display for RegistryError {
@@ -42,12 +45,23 @@ impl fmt::Display for RegistryError {
             | Self::InvalidDefinition(message)
             | Self::InvalidLimit(message)
             | Self::InvalidIdempotency(message)
-            | Self::InvalidContext(message) => f.write_str(message),
+            | Self::InvalidContext(message)
+            | Self::InvalidExample(message) => f.write_str(message),
         }
     }
 }
 
 impl std::error::Error for RegistryError {}
+
+/// How [`CommandRegistry::list_by_tags`] matches tags, as TypeScript's `listByTags` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TagMatch {
+    /// The command carries every tag.
+    All,
+    /// The command carries at least one of the tags.
+    Any,
+}
 
 // COMMAND REGISTRY
 
@@ -115,6 +129,7 @@ pub struct CommandRegistry {
     pub(super) journal: RwLock<Option<Arc<JournalRecorder>>>,
     pub(super) context_fields: RwLock<Arc<CompiledContextFields>>,
     pub(super) call_grant: RwLock<Option<CallGrant>>,
+    pub(super) hooks: RwLock<RegistryHooks>,
     /// The idempotency step ([`CommandRegistry::set_idempotency`]).
     pub(super) idempotency: RwLock<Option<Arc<crate::idempotency::step::IdempotencyStep>>>,
     limits: RwLock<ExecutionLimits>,
@@ -734,9 +749,107 @@ impl CommandRegistry {
             .collect()
     }
 
+    /// Check `command`'s examples ([`CommandDefinition::with_examples`]) against `schema`, the
+    /// whole validation schema of [`Self::register_with_schema`] or
+    /// [`Self::register_with_schemas`], or against its `parameters` when `None`. Registration
+    /// does not run this check: a host that wants it calls this first.
+    ///
+    /// # Errors
+    /// [`RegistryError::InvalidExample`] for the first example that fails, or
+    /// [`RegistryError::InvalidSchema`] for a schema that does not compile.
+    pub fn check_examples(
+        command: &CommandDefinition,
+        schema: Option<&serde_json::Value>,
+    ) -> Result<(), RegistryError> {
+        let compiled = match schema {
+            Some(schema) => {
+                if !schema.is_object() {
+                    return Err(RegistryError::InvalidSchema(format!(
+                        "Command '{}': an input schema must be a JSON Schema object",
+                        command.name
+                    )));
+                }
+                crate::schema_validation::CompiledSchema::compile(schema)
+                    .map_err(RegistryError::InvalidSchema)?
+            }
+            None => {
+                let schema = crate::schema_validation::parameters_to_schema(&command.parameters)
+                    .map_err(RegistryError::InvalidSchema)?;
+                crate::schema_validation::CompiledSchema::compile(&schema)
+                    .map_err(RegistryError::InvalidSchema)?
+            }
+        };
+        validate_examples(command, |input| {
+            compiled.execute_with_limit(input, DEFAULT_MAX_VALIDATION_ISSUES)
+        })
+    }
+
     /// Get commands by category.
     pub fn list_by_category(&self, category: &str) -> Vec<Arc<CommandDefinition>> {
         self.list_where(|command| command.category.as_deref() == Some(category))
+    }
+
+    /// Get the commands carrying `tags`, in registration order: with
+    /// [`TagMatch::All`] every one of them, with [`TagMatch::Any`] at least one. No tags match
+    /// nothing, and a command without tags never matches.
+    pub fn list_by_tags<S: AsRef<str>>(
+        &self,
+        tags: &[S],
+        mode: TagMatch,
+    ) -> Vec<Arc<CommandDefinition>> {
+        if tags.is_empty() {
+            return Vec::new();
+        }
+        self.list_where(|command| {
+            let carried = command.tags.as_deref().unwrap_or_default();
+            let has = |tag: &S| carried.iter().any(|carried| carried == tag.as_ref());
+            match mode {
+                TagMatch::All => tags.iter().all(has),
+                TagMatch::Any => tags.iter().any(has),
+            }
+        })
+    }
+
+    /// Set the hook called once a command run returns a result, replacing any earlier one. It
+    /// gets the command name, the input as the caller sent it (before validation) and the
+    /// result, as TypeScript's `onCommand` does.
+    ///
+    /// It is called for every call that reaches the middleware chain, with what the chain
+    /// returned (a handler's failure or `OUTPUT_BUDGET_EXCEEDED` included), and with the
+    /// `TIMEOUT` failure of a call that outlasted its deadline. It is not called when a check
+    /// before the chain refuses the call (`COMMAND_NOT_FOUND`, `VALIDATION_ERROR` and the
+    /// rest), nor when a middleware layer or the handler panics (that goes to
+    /// [`Self::set_on_error`]). A panic in the hook goes to `on_error` and never changes the
+    /// result. The hook runs on the caller's task, so keep it short.
+    pub fn set_on_command<F>(&self, hook: F)
+    where
+        F: Fn(&str, &serde_json::Value, &CommandResult<serde_json::Value>) + Send + Sync + 'static,
+    {
+        write_lock(&self.hooks).on_command = Some(Arc::new(hook));
+    }
+
+    /// Remove any `on_command` hook previously installed with [`Self::set_on_command`].
+    pub fn clear_on_command(&self) {
+        write_lock(&self.hooks).on_command = None;
+    }
+
+    /// Set the hook called with what went wrong inside a command run, replacing any earlier
+    /// one, as TypeScript's `onError` is: a middleware layer or handler that panicked (the
+    /// caller gets the redacted `COMMAND_EXECUTION_ERROR`) and an `on_command` hook that
+    /// panicked. [`DispatchError::message`] holds the panic payload for the host's logs; the
+    /// caller never sees it. A panic in this hook is dropped. It needs unwinding panics: a
+    /// build that aborts on panic (`panic = "abort"`, wasm32) never calls it, and there an
+    /// approval hook's refusal reaches `on_command` as `COMMAND_EXECUTION_ERROR`.
+    pub fn set_on_error<F>(&self, hook: F)
+    where
+        F: Fn(&DispatchError) + Send + Sync + 'static,
+    {
+        write_lock(&self.hooks).on_error = Some(Arc::new(hook));
+    }
+
+    /// Remove any `on_error` hook previously installed with [`Self::set_on_error`].
+    pub fn clear_on_error(&self) {
+        write_lock(&self.hooks).on_error = None;
     }
 
     /// Get the commands exposed to `interface`.
@@ -828,6 +941,24 @@ fn validate_tool_meta(command: &CommandDefinition) -> Result<(), RegistryError> 
         crate::meta_keys::check_meta_entry(key, value, true).map_err(|reason| {
             RegistryError::InvalidMeta(format!("Command '{}': {reason}", command.name))
         })?;
+    }
+    Ok(())
+}
+
+/// Check each of `command`'s examples with `validate`: an example is a raw input, before
+/// defaults, and the error has the prefix TypeScript's `defineCommand` uses.
+fn validate_examples(
+    command: &CommandDefinition,
+    validate: impl Fn(serde_json::Value) -> Result<serde_json::Value, Box<CommandError>>,
+) -> Result<(), RegistryError> {
+    for example in command.examples.iter().flatten() {
+        if let Err(error) = validate(example.input.clone()) {
+            let issues = error.suggestion.unwrap_or(error.message);
+            return Err(RegistryError::InvalidExample(format!(
+                "Example \"{}\" for command \"{}\" fails schema validation: {issues}",
+                example.title, command.name
+            )));
+        }
     }
     Ok(())
 }

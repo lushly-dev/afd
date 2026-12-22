@@ -80,7 +80,7 @@
 		},
 		"command.examples-validated": {
 			"status": "no",
-			"note": "stored only",
+			"note": "stored only at registration; `CommandRegistry::check_examples` checks them when a host calls it ([#546](https://github.com/lushly-dev/afd/issues/546))",
 			"evidence": ["packages/rust/src/commands.rs"]
 		},
 		"command.output-schema": {
@@ -110,10 +110,10 @@
 		},
 		"single.dispatch-order": {
 			"status": "partial",
-			"note": "no stamping or hooks",
+			"note": "no stamping; `on_command` runs after the journal records the call",
 			"views": {
 				"dispatch-suite": "`packages/rust/tests/dispatch_vectors.rs`",
-				"dispatch-gaps": "`stamping` & `hooks` ([#546](https://github.com/lushly-dev/afd/issues/546))"
+				"dispatch-gaps": "`stamping` ([#546](https://github.com/lushly-dev/afd/issues/546))"
 			},
 			"evidence": ["packages/rust/src/commands.rs", "packages/rust/tests/dispatch_vectors.rs"]
 		},
@@ -151,10 +151,14 @@
 			"evidence": ["packages/rust/tests/dispatch_vectors.rs"]
 		},
 		"single.observer-hooks": {
-			"status": "no",
-			"note": "([#546](https://github.com/lushly-dev/afd/issues/546))",
-			"issue": "#546",
-			"evidence": ["packages/rust/tests/dispatch_vectors.rs"]
+			"status": "yes",
+			"note": "`CommandRegistry::set_on_command` and `set_on_error`; `on_command` gets the input as sent and every result the chain returns, `TIMEOUT` included; a panic in middleware or the handler goes to `on_error` (`DispatchError`) instead; a panicking `on_command` is reported and never changes the result; `on_error` needs unwinding panics (not `panic = \"abort\"` or wasm32)",
+			"evidence": [
+				"packages/rust/src/commands/hooks.rs",
+				"packages/rust/src/commands/execute.rs",
+				"packages/rust/tests/dispatch_vectors.rs",
+				"packages/rust/tests/registry_runtime.rs"
+			]
 		},
 		"single.exception-redaction": {
 			"status": "yes",

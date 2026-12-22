@@ -219,6 +219,15 @@ assert_eq!(request.steps[1].alias, None);
   the context, and calls `next(context)`: the layers after it and the handler see the context it
   passes. `afd::middleware` has the stock ones: `default_middleware` (trace ID, logging,
   timing), retry, rate limit, telemetry and `compose_middleware`.
+- **Hooks.** `registry.set_on_command(|name, input, result| ..)` runs after each call that reached
+  the chain, with the input as sent and the result, a `TIMEOUT` included.
+  `registry.set_on_error(|error| ..)` gets a `DispatchError` when a middleware layer or the handler
+  panics (then `on_command` is not called) or when `on_command` panics; its `message` is the panic
+  payload, for host logs only. A panicking hook never changes the result.
+- **Examples and tags.** Registration stores `with_examples` inputs without checking them;
+  `CommandRegistry::check_examples(&command, schema)` checks them against the command's
+  parameters, or the whole schema when given one. `list_by_tags(&["todo"], TagMatch::All)` (or `TagMatch::Any`) lists
+  commands by tag in registration order; no tags match nothing.
 - **Actor, clock and random.** Middleware and the handler always see a clock and a random source
   on the context: `context.clock().now()` (epoch milliseconds) and `context.random().next()` (in
   `[0, 1)`), the system ones unless the caller set `with_clock` or `with_random`. Tests and replays
