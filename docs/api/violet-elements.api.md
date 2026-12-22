@@ -2150,6 +2150,7 @@ export class VioletTextArea extends FASTElement {
 	name: string;
 	required: boolean;
 	connectedCallback(): void;
+	disconnectedCallback(): void;
 	handleInput(event: Event): void;
 	handleCommit(event: Event): void;
 	formStateRestoreCallback(state: File | string | FormData | null): void;
@@ -6865,6 +6866,7 @@ export class VioletTextArea extends FASTElement {
 	name: string;
 	required: boolean;
 	connectedCallback(): void;
+	disconnectedCallback(): void;
 	handleInput(event: Event): void;
 	handleCommit(event: Event): void;
 	formStateRestoreCallback(state: File | string | FormData | null): void;

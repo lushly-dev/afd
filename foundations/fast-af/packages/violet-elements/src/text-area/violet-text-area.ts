@@ -9,6 +9,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -204,7 +205,6 @@ const template = html<VioletTextArea>`
                 rows="${(x) => x.rows}"
                 placeholder="${(x) => x.placeholder}"
                 maxlength="${(x) => x.maxLength ?? void 0}"
-                aria-describedby="${(x) => (x.displayErrorText ? x.errorId : x.supportingText ? x.supportingId : void 0)}"
                 :value="${(x) => x.value ?? ""}"
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?readonly="${(x) => x.readonly}"
@@ -250,6 +250,15 @@ export class VioletTextArea extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.shadowRoot?.querySelector("textarea") ?? null,
+    () =>
+      resolveShadowCaptions(
+        this.shadowRoot,
+        this.displayErrorText ? this.errorId : this.supportingId,
+      ),
+  );
   #syncScheduled = false;
   #defaultValue: string;
 
@@ -375,6 +384,12 @@ export class VioletTextArea extends FASTElement {
     this.#defaultValue = this.getAttribute("value") ?? this.value ?? "";
     this.#syncFormState();
     this.#scheduleSync();
+    this.#describedBy.connect();
+  }
+
+  public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
+    super.disconnectedCallback();
   }
 
   public handleInput(event: Event): void {
@@ -442,6 +457,10 @@ export class VioletTextArea extends FASTElement {
     this.#scheduleSync();
   }
 
+  private supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
   public errorTextChanged(): void {
     this.#syncFormState();
     this.#scheduleSync();
@@ -476,6 +495,8 @@ export class VioletTextArea extends FASTElement {
       return;
     }
     this._displayErrorText = next;
+    // Queued behind the caption's own render, since a sync already scheduled can run before it.
+    Updates.enqueue(() => this.#describedBy.schedule());
   }
 
   #syncFormState(): void {

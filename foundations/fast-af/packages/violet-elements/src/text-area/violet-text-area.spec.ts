@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
+import { findAxDescription, isChromium } from "../../test/ax-tree";
+import {
+  assertHostDescribedByLifecycle,
+  assertLateSupportingTextDescribedBy,
+} from "../../test/described-by";
 import "./violet-text-area.define";
 import type { VioletTextArea } from "./violet-text-area";
 
@@ -40,6 +45,19 @@ function textarea(area: VioletTextArea): HTMLTextAreaElement {
     throw new Error("violet-text-area did not render its native textarea");
   }
   return native;
+}
+
+// Accessible-description matchers read IDREF attributes only, not the element reflection this control uses.
+async function expectDescription(area: VioletTextArea, text: string): Promise<void> {
+  const described = Array.from(textarea(area).ariaDescribedByElements ?? []);
+  expect(described.map((el) => el.textContent?.trim())).toEqual([text]);
+  if (isChromium) {
+    expect(
+      await findAxDescription(
+        (node) => node.role?.value === "textbox" && node.name?.value === "Notes",
+      ),
+    ).toBe(text);
+  }
 }
 
 function customDetails(events: Event[]): Array<{ value: string }> {
@@ -161,19 +179,15 @@ describe("violet-text-area", () => {
       },
     });
     const native = textarea(area);
-    const describedBy = native.getAttribute("aria-describedby");
 
-    expect(describedBy).toBeTruthy();
-    expect(area.shadowRoot?.getElementById(describedBy ?? "")?.textContent?.trim()).toBe(
-      "Notes must be under 2000 characters.",
-    );
-    await expect
-      .element(native)
-      .toHaveAccessibleDescription("Notes must be under 2000 characters.");
+    expect(Array.from(native.ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+      area.supportingId,
+    ]);
+    await expectDescription(area, "Notes must be under 2000 characters.");
 
     area.supportingText = "Write a shorter note.";
     await nextFrame();
-    await expect.element(native).toHaveAccessibleDescription("Write a shorter note.");
+    await expectDescription(area, "Write a shorter note.");
 
     area.supportingText = "";
     await nextFrame();
@@ -184,6 +198,61 @@ describe("violet-text-area", () => {
     const { area } = await renderArea();
 
     expect(textarea(area).hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  // #5580: a host aria-describedby was dropped; only the area's own caption reached the textarea.
+  it("describes its textarea by the host's aria-describedby targets and its own caption", async () => {
+    const { area } = await renderArea({ configure: (el) => (el.label = "Notes") });
+    await assertHostDescribedByLifecycle({
+      host: area,
+      getControls: (el) => [textarea(el)],
+      supportingText: "Markdown is supported.",
+      errorText: "Add notes before saving.",
+      axMatcher: (node) => node.role?.value === "textbox" && node.name?.value === "Notes",
+    });
+  });
+
+  it("links supporting text added after connection to its textarea", async () => {
+    await assertLateSupportingTextDescribedBy(
+      () => {
+        const area = document.createElement("violet-text-area") as VioletTextArea;
+        area.label = "Notes";
+        return area;
+      },
+      {
+        getControls: (el) => [textarea(el)],
+        supportingText: "Markdown is supported.",
+        axMatcher: (node) => node.role?.value === "textbox" && node.name?.value === "Notes",
+      },
+    );
+  });
+
+  it("describes its textarea by a native error that replaces supporting text set in the same task", async () => {
+    const { area } = await renderArea({
+      configure: (el) => {
+        el.label = "Notes";
+        el.required = true;
+        el.invalid = true;
+        el.value = "Saved note";
+      },
+    });
+    const hint = document.createElement("p");
+    hint.id = "same-task-hint";
+    hint.textContent = "Filled by an agent.";
+    document.body.append(hint);
+    area.setAttribute("aria-describedby", hint.id);
+    // Let that change's own sync finish: a pending one would hide the ordering under test.
+    await nextFrame();
+    await nextFrame();
+
+    area.value = "";
+    area.supportingText = "Markdown is supported.";
+    await nextFrame();
+    await nextFrame();
+
+    const error = area.shadowRoot?.getElementById(area.errorId);
+    expect(error).not.toBeNull();
+    expect(Array.from(textarea(area).ariaDescribedByElements ?? [])).toEqual([hint, error]);
   });
 
   it("gives each area a unique input id", () => {
@@ -541,8 +610,10 @@ describe("violet-text-area field errors", () => {
     expect(error?.textContent?.trim()).toBe("Add notes before saving.");
     expect(error?.getAttribute("role")).toBe("alert");
     expect(area.shadowRoot?.querySelector(".supporting")).toBeNull();
-    expect(textarea(area).getAttribute("aria-describedby")).toBe(area.errorId);
-    await expect.element(textarea(area)).toHaveAccessibleDescription("Add notes before saving.");
+    expect(Array.from(textarea(area).ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+      area.errorId,
+    ]);
+    await expectDescription(area, "Add notes before saving.");
     expect(area.validationMessage).toBe("Add notes before saving.");
 
     area.invalid = false;
@@ -550,8 +621,10 @@ describe("violet-text-area field errors", () => {
     await nextFrame();
 
     expect(area.shadowRoot?.querySelector(".error")).toBeNull();
-    expect(textarea(area).getAttribute("aria-describedby")).toBe(area.supportingId);
-    await expect.element(textarea(area)).toHaveAccessibleDescription("Include bed number.");
+    expect(Array.from(textarea(area).ariaDescribedByElements ?? [], (el) => el.id)).toEqual([
+      area.supportingId,
+    ]);
+    await expectDescription(area, "Include bed number.");
   });
 
   it("falls back to the browser validation message when invalid and required without error-text", async () => {
