@@ -749,8 +749,9 @@ export class EditorController implements FrameListener {
 	/**
 	 * Close a tab as a person asks (5.5): a dirty one saves first when its type autosaves; otherwise, or when the save
 	 * rejects, the kernel's close prompt asks (phase 4 specification, 7.3): Save runs the editor's `save()`, Discard
-	 * closes without it, Cancel keeps the tab. Focus goes to the tab that becomes active, or main. False when the person
-	 * kept editing, or the save they chose failed.
+	 * closes without it, Cancel keeps the tab. What they type while a save runs is saved too, by up to three saves in all;
+	 * a draft still newer keeps its tab (#5557). Focus the closed tab held goes to the tab that becomes active, or main.
+	 * False when the person kept editing, or a save failed or was outrun.
 	 */
 	async close(tab: string, answered?: 'save' | 'discard'): Promise<boolean> {
 		const visit = this.#visit;
@@ -778,6 +779,23 @@ export class EditorController implements FrameListener {
 		const overtaken = () =>
 			!!this.#shell.identity &&
 			(this.#reading || persons !== this.#persons || (!!frame && !this.#theirs(frame)));
+		const { ownerDocument: doc } = this.#shell;
+		const onPage = () => doc.activeElement === doc.body;
+		const began = onPage();
+		// Saves until nothing was typed during one, or false once this close has asked for three; a rejected one throws.
+		// A newer draft whose leave began meanwhile is that leave's to save, and its tab's mark the leave's to clear.
+		let left = 3;
+		const settle = async (frame: LoamEditorFrame) => {
+			while (left && !overtaken()) {
+				left--;
+				const edits = life?.edits;
+				await frame.save();
+				this.#clearStaged(frame.documentId, frame);
+				if (life?.edits === edits) return true;
+				if (!this.#live(frame)) break;
+			}
+			return false;
+		};
 		if (frame?.dirty === true || tabIn(this.#state, tab)?.dirty === true) {
 			const asking = `${keyOf(at)} ${tab}`;
 			this.#asking.add(asking);
@@ -786,8 +804,7 @@ export class EditorController implements FrameListener {
 				if (overtaken()) return false;
 				if (answered === undefined && frame?.autosaveMs !== undefined) {
 					try {
-						await frame.save();
-						this.#clearStaged(frame.documentId, frame);
+						if (!(await settle(frame))) return false;
 						saved = true;
 					} catch {
 						saved = false;
@@ -806,9 +823,10 @@ export class EditorController implements FrameListener {
 					if (answer === 'cancel' || overtaken()) return false;
 					if (answer === 'save') {
 						if (!frame) return false;
+						// The person's Save always runs, even after two outrun saves and a rejected one.
+						left ||= 1;
 						try {
-							await frame.save();
-							this.#clearStaged(frame.documentId, frame);
+							if (!(await settle(frame))) return false;
 						} catch (cause) {
 							await this.#notSaved(frame, cause);
 							return false;
@@ -824,7 +842,9 @@ export class EditorController implements FrameListener {
 			}
 		}
 		if (overtaken()) return false;
-		const hadFocus = this.#area.matches(':focus-within');
+		// Whether the tab or its editor holds focus: closing another tab leaves the caret where it is (5.8; #5557).
+		const held =
+			frame?.matches(':focus-within') || this.#groupOf(tab)?.tabButton(tab)?.matches(':focus');
 		// Its own editor goes; so does one a reopen gave the discarded draft to, with the tab it opened for it.
 		const mine = !!frame && (this.#frames.get(tab) ?? this.#parking.get(tab)) === frame;
 		if (frame && (mine || (this.#live(frame) && this.#discarded(frame)))) {
@@ -847,7 +867,7 @@ export class EditorController implements FrameListener {
 		const state = this.#state;
 		const own = state?.groups.find((each) => each.id === closed.data?.previous.group);
 		const group = own ?? state?.groups.find((each) => each.id === state.activeGroup);
-		if (hadFocus) {
+		if (held || (!began && onPage())) {
 			const next = group?.active ? this.#groups.get(group.id)?.tabButton(group.active) : null;
 			const main = this.#main();
 			if (next) next.focus();
