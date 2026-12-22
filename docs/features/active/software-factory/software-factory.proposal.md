@@ -297,7 +297,7 @@ host the lane validates several branches at once while still merging one at a ti
   events above, finish with `lane-report`. Under 500 words; the runbook holds the detail.
 - Cells are T3 Code `delegate_task` children with `isolation: "worktree"`. A cell runs
   wholly on one plan—policy admits Google/Antigravity (`Gemini 4 Neon medium`) and Claude
-  (`Opus 5.5 medium`) while excluding Codex/OpenAI, and `cells.providers` (default
+  (`Opus 5.6 medium`) while excluding Codex/OpenAI, and `cells.providers` (default
   `claude,antigravity`, [#2371](https://github.com/lushly-dev/afd/issues/2371)) holds lane
   dispatch to those plans—except for the second reviewer on its first review.
   Routes come from [model routing](../../../operations/model-routing.md).
