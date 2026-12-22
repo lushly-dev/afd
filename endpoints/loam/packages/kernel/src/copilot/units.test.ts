@@ -953,7 +953,22 @@ describe('P5-A7: a turn’s units (4.4)', () => {
 				context
 			)
 		).toBe(true);
+		// OpenAI's Responses form (#5447).
+		const responses = {
+			instructions: context.system,
+			input: [
+				{
+					type: 'message',
+					role: 'user',
+					content: [{ type: 'input_text', text: context.message }],
+				},
+			],
+		};
+		expect(composerBodyIs(responses, context)).toBe(true);
 		for (const bad of [
+			{ ...responses, instructions: "You are Loam's copilot." },
+			{ ...responses, input: [...responses.input, { type: 'item_reference', id: 'rs_1' }] },
+			{ ...responses, messages: [{ role: 'user', content: 'and more' }] },
 			{ ...anthropic, tools: [{ name: 'x' }] },
 			{ ...anthropic, tool_choice: { type: 'auto' } },
 			{ ...anthropic, messages: [...anthropic.messages, { role: 'assistant', content: 'hi' }] },

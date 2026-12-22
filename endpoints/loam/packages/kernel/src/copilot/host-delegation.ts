@@ -17,6 +17,7 @@ import {
 	hostToolResultText,
 	verifyChildExchangeTail,
 } from './host-delegation-ledger.js';
+import { bindResponsesSpecialistBody } from './host-delegation-responses.js';
 import {
 	CHILD_AGENT_PORT_KEYS,
 	type CopilotDelegationCapabilityV1,
@@ -185,6 +186,27 @@ export function bindAndValidateSpecialistBody(
 			: JSON.stringify(capability.input ?? {});
 	const expectedInitialUser = cleanNonce(rawInput, nonce);
 
+	if (kind === 'openai') {
+		const reply = continuation?.replyBefore;
+		const bound = bindResponsesSpecialistBody(
+			sent,
+			{
+				system: expectedSystem,
+				user: expectedInitialUser,
+				...(continuation
+					? {
+							continuation: {
+								...(reply ? { replyBefore: cleanNonce(reply, nonce) } : {}),
+								text: cleanNonce(continuation.text, nonce),
+							},
+						}
+					: {}),
+			},
+			ledger ?? createChildExchangeLedger()
+		);
+		return bound.ok ? bindSpecialistTools(sent, kind, capability, nonce) : bound;
+	}
+
 	if (!Array.isArray(sent.messages) || sent.messages.length === 0) {
 		return { ok: false, reason: 'Specialist request must include messages' };
 	}
@@ -334,18 +356,23 @@ export function bindAndValidateSpecialistBody(
 	);
 	if (!tailCheck.ok) return tailCheck;
 
-	const toolChoiceCheck = checkSpecialistToolChoice(
+	return bindSpecialistTools(sent, kind, capability, nonce);
+}
+
+/** Overwrites `tools` with the host's own admitted definitions, never the worker's, and checks `tool_choice`. */
+function bindSpecialistTools(
+	sent: Record<string, unknown>,
+	kind: CopilotProviderKindV1,
+	capability: CopilotDelegationCapabilityV1,
+	nonce: string
+): { ok: true } | { ok: false; reason: string; code: 'COPILOT_PORT_REFUSED' } {
+	const choice = checkSpecialistToolChoice(
 		sent.tool_choice,
-		isAnthropic,
+		kind === 'anthropic' || kind === 'test',
 		capability.tools
 	);
-	if (!toolChoiceCheck.ok) {
-		return { ok: false, reason: toolChoiceCheck.reason, code: 'COPILOT_PORT_REFUSED' };
-	}
-
-	// Overwrite outbound `tools` directly from host-owned admitted definitions (never worker-supplied descriptions/schemas).
+	if (!choice.ok) return { ok: false, reason: choice.reason, code: 'COPILOT_PORT_REFUSED' };
 	sent.tools = buildHostSpecialistTools(kind, capability.tools, nonce);
-
 	return { ok: true };
 }
 

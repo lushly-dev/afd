@@ -63,6 +63,16 @@ const OPENAI = {
 	prompt_cache_key: 'cps_0123456789abcdef',
 };
 
+/** The Responses API's body, for `openai` alone (#5447). */
+const RESPONSES = {
+	model: 'x',
+	max_tokens: 4096,
+	instructions: 'You are a copilot',
+	input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
+	tools: [{ type: 'function', name: 'project-list', parameters: { type: 'object' } }],
+	prompt_cache_key: 'cps_0123456789abcdef',
+};
+
 describe('P5-C5: the model body allow-list (4.2, 10.2.3 step 3)', () => {
 	it('P5-C5: forwards an Anthropic body with the configured model, streamed, null cache_control dropped', () => {
 		const out = checkedModelBody('anthropic', 'claude-sonnet-4-5', ANTHROPIC);
@@ -75,28 +85,37 @@ describe('P5-C5: the model body allow-list (4.2, 10.2.3 step 3)', () => {
 	});
 
 	it('P5-C5: forwards a Chat Completions body with usage forced on', () => {
-		for (const kind of ['openai', 'openai-compatible'] as const) {
-			const out = checkedModelBody(kind, 'gpt-5', OPENAI);
-			expect(out, kind).toMatchObject({
-				model: 'gpt-5',
-				stream: true,
-				stream_options: { include_usage: true },
-			});
-		}
+		const out = checkedModelBody('openai-compatible', 'local', OPENAI);
+		expect(out).toMatchObject({
+			model: 'local',
+			stream: true,
+			max_tokens: OPENAI.max_tokens,
+			stream_options: { include_usage: true },
+		});
+		expect(Object.hasOwn(out ?? {}, 'max_completion_tokens')).toBe(false);
 	});
 
-	it("P5-C5: sends OpenAI's own endpoint max_completion_tokens, which its current models require, and a compatible server max_tokens", () => {
-		const openai = checkedModelBody('openai', 'gpt-6.3-astra', OPENAI);
-		expect(openai?.max_completion_tokens).toBe(OPENAI.max_tokens);
-		expect(Object.hasOwn(openai ?? {}, 'max_tokens')).toBe(false);
-		const compatible = checkedModelBody('openai-compatible', 'local', OPENAI);
-		expect(compatible?.max_tokens).toBe(OPENAI.max_tokens);
-		expect(Object.hasOwn(compatible ?? {}, 'max_completion_tokens')).toBe(false);
+	it("P5-C5: sends OpenAI's own endpoint the Responses API's body, stored nowhere", () => {
+		const out = checkedModelBody('openai', 'gpt-6.3-astra', RESPONSES);
+		const { max_tokens, ...rest } = RESPONSES;
+		expect(out).toEqual({
+			...rest,
+			model: 'gpt-6.3-astra',
+			max_output_tokens: max_tokens,
+			store: false,
+			stream: true,
+		});
 		// Still capped first, then renamed.
 		expect(
-			checkedModelBody('openai', 'm', { ...OPENAI, max_tokens: OUTPUT_TOKENS_MAX })
-				?.max_completion_tokens
+			checkedModelBody('openai', 'm', { ...RESPONSES, max_tokens: OUTPUT_TOKENS_MAX })
+				?.max_output_tokens
 		).toBe(HOSTED_OUTPUT_TOKENS);
+		// Neither kind takes the other's body.
+		expect(checkedModelBody('openai', 'm', OPENAI)).toBe(undefined);
+		expect(checkedModelBody('openai-compatible', 'm', RESPONSES)).toBe(undefined);
+		expect(
+			checkedModelBody('openai', 'm', { ...RESPONSES, prompt_cache_key: 'x'.repeat(65) })
+		).toBe(undefined);
 	});
 
 	it('P5-C5: validates max_tokens first (1..131072, a whole number, present), then caps it at 16384', () => {
@@ -110,7 +129,7 @@ describe('P5-C5: the model body allow-list (4.2, 10.2.3 step 3)', () => {
 				?.max_tokens
 		).toBe(HOSTED_OUTPUT_TOKENS);
 		expect(
-			checkedModelBody('openai', 'm', { ...OPENAI, max_tokens: 1 })?.max_completion_tokens
+			checkedModelBody('openai', 'm', { ...RESPONSES, max_tokens: 1 })?.max_output_tokens
 		).toBe(1);
 	});
 
@@ -188,9 +207,10 @@ describe('P5-C5: the model body allow-list (4.2, 10.2.3 step 3)', () => {
 			{ ...OPENAI, stream_options: { include_obfuscation: true } },
 			{ ...OPENAI, prompt_cache_key: 'x'.repeat(65) },
 		])
-			expect(checkedModelBody('openai', 'm', body), JSON.stringify(body).slice(0, 80)).toBe(
-				undefined
-			);
+			expect(
+				checkedModelBody('openai-compatible', 'm', body),
+				JSON.stringify(body).slice(0, 80)
+			).toBe(undefined);
 	});
 
 	it('P5-C5: reads the request as exactly { provider, body }, within depth 32', () => {
@@ -222,7 +242,7 @@ describe('P5-C5: the upstream request (10.2.3 step 3)', () => {
 			}),
 		});
 		expect(upstreamRequest({ id: 'g', kind: 'openai', model: 'm', key: 'sk-o' })).toEqual({
-			url: 'https://api.openai.com/v1/chat/completions',
+			url: 'https://api.openai.com/v1/responses',
 			headers: expect.objectContaining({ authorization: 'Bearer sk-o' }),
 		});
 		const local = upstreamRequest({

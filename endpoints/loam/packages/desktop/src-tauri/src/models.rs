@@ -47,7 +47,7 @@ const KEY_FILE_MAX: usize = 4096;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const OPENAI_URL: &str = "https://api.openai.com/v1/chat/completions";
+const OPENAI_URL: &str = "https://api.openai.com/v1/responses";
 
 /// The event's name on `window`.
 pub const EVENT: &str = "loam:model";
@@ -488,8 +488,8 @@ fn openai_content(value: &Value, nullable: bool) -> Checked {
     }
 }
 
-/// The Chat Completions API, for `openai` and `openai-compatible`, as TanStack's adapter sends it.
-fn openai_body(body: &Map<String, Value>) -> Checked {
+/// The Chat Completions API, for `openai-compatible`, as TanStack's adapter sends it.
+fn chat_body(body: &Map<String, Value>) -> Checked {
     only(
         body,
         &[
@@ -521,11 +521,7 @@ fn openai_body(body: &Map<String, Value>) -> Checked {
         only(options, &["include_usage"])?;
         optional(options.get("include_usage"), boolean)
     })?;
-    // A cache hint, the session's id: short, and only what the provider is already sent.
-    optional(body.get("prompt_cache_key"), |key| match key.as_str() {
-        Some(text) if text.len() <= 64 => Ok(()),
-        _ => refuse(),
-    })?;
+    optional(body.get("prompt_cache_key"), prompt_cache_key)?;
     for message in array(body.get("messages").ok_or(BODY_REFUSED)?, 100_000)? {
         let message = object(message)?;
         let content = message.get("content");
@@ -599,11 +595,173 @@ fn openai_body(body: &Map<String, Value>) -> Checked {
     })
 }
 
+/// A cache hint, the session's id: short, and only what the provider is already sent.
+fn prompt_cache_key(value: &Value) -> Checked {
+    match value.as_str() {
+        Some(text) if text.len() <= 64 => Ok(()),
+        _ => refuse(),
+    }
+}
+
+/// A Responses message's content: a string, or parts of `kind` alone (no image, file or audio part).
+fn responses_content(value: &Value, kind: &str) -> Checked {
+    if value.is_string() {
+        return Ok(());
+    }
+    array(value, 10_000)?.iter().try_for_each(|part| {
+        let part = object(part)?;
+        if part.get("type").and_then(Value::as_str) != Some(kind) {
+            return refuse();
+        }
+        if kind == "output_text" {
+            only(part, &["type", "text", "annotations"])?;
+        } else {
+            only(part, &["type", "text"])?;
+        }
+        string(part.get("text"))?;
+        // An annotation names a URL or a file, so the list a returned text carries goes back empty.
+        optional(part.get("annotations"), |annotations| {
+            array(annotations, 0).map(|_| ())
+        })
+    })
+}
+
+/// One item of a Responses `input`: a person's text, the model's text, its function calls, their results, and the
+/// reasoning it returned, passed back encrypted as it came. No system message (`instructions` holds it), stored item
+/// (`item_reference`), compaction or provider-side tool's call.
+fn responses_item(value: &Value) -> Checked {
+    let item = object(value)?;
+    let text = |value: &Value| string(Some(value));
+    match item.get("type").and_then(Value::as_str) {
+        Some("message") => {
+            let content = item.get("content").ok_or(BODY_REFUSED)?;
+            match item.get("role").and_then(Value::as_str) {
+                Some("user") => {
+                    only(item, &["type", "role", "content"])?;
+                    responses_content(content, "input_text")
+                }
+                Some("assistant") => {
+                    only(item, &["type", "role", "content", "id", "status", "phase"])?;
+                    responses_content(content, "output_text")?;
+                    optional(item.get("id"), text)?;
+                    optional(item.get("status"), |status| {
+                        if status == "completed" {
+                            Ok(())
+                        } else {
+                            refuse()
+                        }
+                    })?;
+                    optional(item.get("phase"), |phase| match phase.as_str() {
+                        Some("commentary" | "final_answer") => Ok(()),
+                        _ => refuse(),
+                    })
+                }
+                _ => refuse(),
+            }
+        }
+        Some("function_call") => {
+            only(item, &["type", "id", "call_id", "name", "arguments"])?;
+            optional(item.get("id"), text)?;
+            string(item.get("call_id"))?;
+            string(item.get("name"))?;
+            string(item.get("arguments"))
+        }
+        Some("function_call_output") => {
+            only(item, &["type", "call_id", "output"])?;
+            string(item.get("call_id"))?;
+            responses_content(item.get("output").ok_or(BODY_REFUSED)?, "input_text")
+        }
+        Some("reasoning") => {
+            only(item, &["type", "id", "encrypted_content", "summary"])?;
+            string(item.get("id"))?;
+            string(item.get("encrypted_content"))?;
+            array(item.get("summary").ok_or(BODY_REFUSED)?, 10_000)?
+                .iter()
+                .try_for_each(|part| {
+                    let part = object(part)?;
+                    only(part, &["type", "text"])?;
+                    if part.get("type").and_then(Value::as_str) != Some("summary_text") {
+                        return refuse();
+                    }
+                    string(part.get("text"))
+                })
+        }
+        _ => refuse(),
+    }
+}
+
+/// OpenAI's own Responses API, for `openai`, as TanStack's adapter sends it, with `max_tokens` as every kind's body
+/// names it here. Nothing of the server's own state (`store`, `previous_response_id`, `conversation`, `prompt`), no
+/// `reasoning` setting, and `include` only for the encrypted reasoning.
+fn responses_body(body: &Map<String, Value>) -> Checked {
+    only(
+        body,
+        &[
+            "model",
+            "instructions",
+            "input",
+            "max_tokens",
+            "temperature",
+            "top_p",
+            "stream",
+            "include",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
+            "prompt_cache_key",
+        ],
+    )?;
+    max_tokens(body.get("max_tokens"))?;
+    optional(body.get("instructions"), |text| string(Some(text)))?;
+    optional(body.get("temperature"), number)?;
+    optional(body.get("top_p"), number)?;
+    optional(body.get("stream"), boolean)?;
+    optional(body.get("parallel_tool_calls"), boolean)?;
+    optional(body.get("prompt_cache_key"), prompt_cache_key)?;
+    optional(body.get("include"), |include| {
+        if *include == json!(["reasoning.encrypted_content"]) {
+            Ok(())
+        } else {
+            refuse()
+        }
+    })?;
+    array(body.get("input").ok_or(BODY_REFUSED)?, 100_000)?
+        .iter()
+        .try_for_each(responses_item)?;
+    // Function tools alone: a provider-side tool (web search, file search, a computer, remote MCP) has another `type`.
+    optional(body.get("tools"), |tools| {
+        array(tools, 512)?.iter().try_for_each(|tool| {
+            let tool = object(tool)?;
+            only(
+                tool,
+                &["type", "name", "description", "parameters", "strict"],
+            )?;
+            if tool.get("type").and_then(Value::as_str) != Some("function") {
+                return refuse();
+            }
+            string(tool.get("name"))?;
+            optional(tool.get("description"), |text| string(Some(text)))?;
+            optional(tool.get("parameters"), schema)?;
+            optional(tool.get("strict"), boolean)
+        })
+    })?;
+    optional(body.get("tool_choice"), |choice| match choice {
+        Value::String(text) if matches!(text.as_str(), "auto" | "none" | "required") => Ok(()),
+        Value::Object(choice) => {
+            only(choice, &["type", "name"])?;
+            if choice.get("type").and_then(Value::as_str) != Some("function") {
+                return refuse();
+            }
+            string(choice.get("name"))
+        }
+        _ => refuse(),
+    })
+}
+
 /// The body to send: `body` checked against `kind`'s allow-list, with `model` set to the configured one, or
-/// `MODEL_BODY_REFUSED`. Nothing of a refused body is kept. For `openai` alone the checked `max_tokens` travels as
-/// `max_completion_tokens`: OpenAI's own endpoint refuses `max_tokens` for its current models
-/// (`unsupported_parameter`) and takes `max_completion_tokens` for every model, while an `openai-compatible` server
-/// may know only `max_tokens`.
+/// `MODEL_BODY_REFUSED`. Nothing of a refused body is kept. For `openai` the checked `max_tokens` travels as
+/// `max_output_tokens`, the Responses API's name for it, and `store` is off, since that API keeps every response
+/// unless told not to.
 pub fn checked_body(kind: Kind, model: &str, body: Value) -> Result<Vec<u8>, &'static str> {
     let Value::Object(mut map) = body else {
         return Err(BODY_REFUSED);
@@ -613,18 +771,20 @@ pub fn checked_body(kind: Kind, model: &str, body: Value) -> Result<Vec<u8>, &'s
             drop_null_cache_control(&mut map);
             anthropic_body(&map)?;
         }
-        Kind::Openai | Kind::OpenaiCompatible => openai_body(&map)?,
+        Kind::Openai => responses_body(&map)?,
+        Kind::OpenaiCompatible => chat_body(&map)?,
     }
     if kind == Kind::Openai
         && let Some(tokens) = map.remove("max_tokens")
     {
-        map.insert("max_completion_tokens".into(), tokens);
+        map.insert("max_output_tokens".into(), tokens);
+        map.insert("store".into(), Value::Bool(false));
     }
     map.insert("model".into(), Value::String(model.to_owned()));
-    // Streamed, and for the Chat Completions kinds with its usage: the turn's token limits are counted from the
-    // stream's usage (4.4), which the runtime cannot then turn off.
+    // Streamed, and for Chat Completions with its usage, which that API leaves out unasked: the turn's token limits are
+    // counted from the stream's usage (4.4), which the runtime cannot then turn off.
     map.insert("stream".into(), Value::Bool(true));
-    if kind != Kind::Anthropic {
+    if kind == Kind::OpenaiCompatible {
         map.insert("stream_options".into(), json!({ "include_usage": true }));
     }
     let encoded = serde_json::to_vec(&Value::Object(map)).map_err(|_| BODY_REFUSED)?;

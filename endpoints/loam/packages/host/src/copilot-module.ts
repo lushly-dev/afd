@@ -41,7 +41,7 @@ export interface CopilotProviderConfig {
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
-const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
+const OPENAI_URL = 'https://api.openai.com/v1/responses';
 
 /**
  * How long the provider has to answer with its headers. `models.rs`' `CONNECT_TIMEOUT` bounds the connection alone;

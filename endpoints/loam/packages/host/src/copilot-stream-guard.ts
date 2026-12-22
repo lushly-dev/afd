@@ -5,14 +5,17 @@
  *
  * When a provider key is configured, raw SSE frames are held in a FIFO queue until every channel they contributed to
  * (raw wire, raw JSON-unescaped wire, decoded SSE comments, per-block / per-choice / per-tool decoded deltas,
- * consumer-aligned index-agnostic Anthropic and `choices[0]` OpenAI channels, incrementally unescaped tool JSON
- * deltas, and cross-field `all_deltas`) has advanced at least `key.chars - 1` Unicode scalar values past the frame's
- * end offset (including any pending `\uXXXX` escape length up to 5) or is closed with no live key prefix. Terminal
- * completion frames (`[DONE]`, `message_stop`) stay held until guarded EOF. On any match or uninspectable JSON `data:`
+ * consumer-aligned index-agnostic Anthropic and `choices[0]` OpenAI channels, the Responses channels its event
+ * grammar (`copilot-stream-responses.ts`) names, incrementally unescaped tool JSON deltas, and cross-field `all_deltas`) has advanced at least
+ * `key.chars - 1` Unicode scalar values past the frame's end offset (including any pending `\uXXXX` escape length up to
+ * 5) or is closed with no live key prefix. Terminal completion frames (`[DONE]`, `message_stop`, `response.completed`)
+ * stay held until guarded EOF. On any match or uninspectable JSON `data:`
  * payload, the entire held queue is dropped and the stream fails closed with `MODEL_STREAM_REFUSED`, guaranteeing zero
  * prefix leakage. Exceeding the incremental `1 MiB` hold-back byte cap, `4,096` queued-frame cap, `1,024` tracked-state
  * cap, or `64`-level JSON depth cap fails closed with `MODEL_STREAM_LIMIT`. Keyless providers pass through verbatim.
  */
+
+import { RESPONSES_ENDS, ResponsesGrammar } from './copilot-stream-responses.js';
 
 /** Default cap on unreleased raw buffered UTF-8 bytes (partial frame + FIFO queue). */
 export const HOLD_BACK_MAX_BYTES = 1_048_576;
@@ -28,6 +31,9 @@ const MAX_JSON_DEPTH = 64;
 
 /** Canonical base-10 integer string pattern (matching JS safe integers). */
 const INT_STR = /^(?:0|-?[1-9][0-9]*)$/;
+
+/** Channels whose frames clear as soon as no live key prefix covers them, since nothing ever closes the channel. */
+const CLEARS_WHEN_IDLE = /^(?:anth:all:|oai:pos0:|resp:)/;
 
 export type StreamGuardStep =
 	| { readonly kind: 'emit'; readonly text: string }
@@ -328,6 +334,8 @@ export class ModelStreamGuard {
 	private readonly closedBlocks = new Set<string>();
 	private readonly closedChoices = new Set<string>();
 	private readonly closedMetadata = new Set<string>();
+	/** The Responses event grammar a stream's `response.` events must follow. */
+	private readonly responses = new ResponsesGrammar(canonicalSafeIndex);
 	private readonly lastToolByChoice = new Map<string, string>();
 	private lastPos0Tool: string | undefined;
 	private readonly queue: QueuedFrame[] = [];
@@ -599,7 +607,8 @@ export class ModelStreamGuard {
 			this.closedBlocks.size +
 			this.closedChoices.size +
 			this.closedMetadata.size +
-			this.lastToolByChoice.size
+			this.lastToolByChoice.size +
+			this.responses.size()
 		);
 	}
 
@@ -629,7 +638,7 @@ export class ModelStreamGuard {
 			kmpState: 0,
 			offset: 0,
 			closed: false,
-			clearWhenIdle: name.startsWith('anth:all:') || name.startsWith('oai:pos0:'),
+			clearWhenIdle: CLEARS_WHEN_IDLE.test(name),
 			...(unescaped ? { unescaper: new JsonEscapeDecoder() } : {}),
 		};
 		this.channels.set(name, state);
@@ -897,6 +906,17 @@ export class ModelStreamGuard {
 			if (sealed !== 'ok') return { outcome: sealed, holdUntilEof: false };
 		}
 
+		// OpenAI Responses API events, each named `response.…`.
+		if (typeof obj.type === 'string' && obj.type.startsWith('response.')) {
+			if (RESPONSES_ENDS.includes(obj.type)) holdUntilEof = true;
+			const step = this.responses.event(obj.type, obj, MAX_CHANNELS - this.stateBudgetCount());
+			if (step.outcome !== 'ok') return { outcome: step.outcome, holdUntilEof: false };
+			for (const [name, text] of step.feeds) {
+				const res = this.feedPair(name, text, deps);
+				if (res !== 'ok') return { outcome: res, holdUntilEof: false };
+			}
+		}
+
 		// Generic top-level string `delta` (e.g. OpenAI Responses API or custom SSE deltas).
 		if (typeof obj.delta === 'string' && obj.delta.length > 0) {
 			const res = this.feedDelta('generic:delta', obj.delta, true, deps);
@@ -1057,6 +1077,17 @@ export class ModelStreamGuard {
 		}
 
 		return { outcome: 'ok', holdUntilEof };
+	}
+
+	/** Feeds a channel and its JSON-unescaped twin. */
+	private feedPair(
+		name: string,
+		text: string,
+		deps: Map<string, number>
+	): 'ok' | 'refused' | 'limit' {
+		if (text.length === 0) return 'ok';
+		const res = this.feedChannel(name, text, false, deps);
+		return res === 'ok' ? this.feedChannel(`${name}:unesc`, text, true, deps) : res;
 	}
 
 	private releaseReady(): string {

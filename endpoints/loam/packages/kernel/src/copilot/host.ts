@@ -16,6 +16,7 @@ import { createPickers } from './host-pick.js';
 
 export { PICK_LIMITS, pickBody, pickBodyIs } from './host-pick.js';
 
+import { responsesLineRepeats, responsesOutputOf, responsesUsageOf } from './responses-stream.js';
 import type {
 	AffordancePickAnswerV1,
 	AffordancePickRequestV1,
@@ -1137,8 +1138,8 @@ function parseDelegationBudget(
 
 /**
  * Reads token usage from a provider's server-sent events as they pass (4.4): Anthropic's `message_start` and
- * `message_delta`, which the test provider speaks too, and Chat Completions' final `usage`. Best effort over
- * bytes; a chunk boundary inside a line is joined.
+ * `message_delta`, which the test provider speaks too, Chat Completions' final `usage`, and the `usage` of the
+ * Responses API's last event. Best effort over bytes; a chunk boundary inside a line is joined.
  */
 export class UsageReader {
 	input = 0;
@@ -1151,7 +1152,11 @@ export class UsageReader {
 	#message = 0;
 	readonly #decoder = new TextDecoder();
 	readonly #encoder = new TextEncoder();
-	constructor(readonly kind: CopilotProviderKindV1) {}
+	constructor(readonly kind: CopilotProviderKindV1) {
+		// OpenAI's own endpoint always reports its output, and its events repeat the request's instructions and tools, so
+		// its output is estimated from what the events add, never from the stream's bytes.
+		this.sawOutput = kind === 'openai';
+	}
 
 	/** Estimated output content bytes streamed so far (counting raw bytes of any incomplete SSE line). */
 	get streamedOutputBytes(): number {
@@ -1168,6 +1173,7 @@ export class UsageReader {
 		const text = this.#pending + this.#decoder.decode(chunk, { stream: true });
 		const lines = text.split('\n');
 		this.#pending = lines.pop() ?? '';
+		if (this.kind === 'openai' && responsesLineRepeats(this.#pending)) this.#pendingRawBytes = 0;
 		const addText = (value: unknown) => {
 			if (typeof value === 'string' && value.length > 0) {
 				this.#contentBytes += this.#encoder.encode(value).byteLength;
@@ -1232,6 +1238,15 @@ export class UsageReader {
 						this.sawOutput = true;
 					}
 				}
+			} else if (this.kind === 'openai') {
+				for (const text of responsesOutputOf(data, json)) addText(text);
+				const usage = responsesUsageOf(data);
+				const incIn = count(usage?.input_tokens);
+				if (incIn > 0) {
+					this.input += incIn;
+					this.sawInput = true;
+				}
+				this.output += count(usage?.output_tokens);
 			} else {
 				const choices = Array.isArray(data.choices) ? data.choices : [];
 				for (const rawChoice of choices) {
