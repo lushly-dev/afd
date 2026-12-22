@@ -30,6 +30,7 @@ import {
 	isErrorChunk,
 	isProgressChunk,
 	parseServerContract,
+	validateCommandName,
 } from '@lushly-dev/afd-core';
 import {
 	InsufficientScopeError,
@@ -760,6 +761,69 @@ export class McpClient extends McpClientEventEmitter {
 		} catch (error) {
 			return callFailure<T>(error, readOnly, this.isTaskPollFailure(error));
 		}
+	}
+
+	/**
+	 * Offer a known inverse once after a successful MCP command. Both commands use ordinary
+	 * dispatch. A declined, unavailable or failed prompt leaves the original result intact.
+	 */
+	async callWithUndo<T = unknown>(
+		name: string,
+		args: Record<string, unknown>,
+		expectedUndo: string
+	): Promise<{ result: CommandResult<T>; undo?: CommandResult }> {
+		const transport = this.transport;
+		const readOnly = this.isReadOnlyTool(name);
+		let result: CommandResult<T>;
+		try {
+			const raw = await this.callTool(name, args);
+			result = callResult<T>(raw);
+			if (raw.isError) return { result };
+		} catch (error) {
+			return { result: callFailure<T>(error, readOnly, this.isTaskPollFailure(error)) };
+		}
+		const { undoCommand, undoArgs = {} } = result;
+		const ask = this.config.onElicitation;
+		if (
+			this.config.transport !== 'streamable-http' ||
+			!ask ||
+			this.transport !== transport ||
+			result.success !== true ||
+			result.error ||
+			!undoCommand ||
+			undoCommand !== expectedUndo ||
+			!validateCommandName(undoCommand).valid ||
+			undoCommand.startsWith('afd-') ||
+			!validateCommandName(name).valid ||
+			name.startsWith('afd-') ||
+			!undoArgs ||
+			typeof undoArgs !== 'object' ||
+			Array.isArray(undoArgs) ||
+			Object.hasOwn(undoArgs, 'confirm')
+		)
+			return { result };
+		try {
+			const answer = await ask({
+				message: `Undo ${name} by calling ${undoCommand} with ${JSON.stringify(undoArgs)}?`,
+				requestedSchema: {
+					type: 'object',
+					properties: { undo: { type: 'boolean', title: 'Undo' } },
+					required: ['undo'],
+				},
+			});
+			if (
+				answer.action !== 'accept' ||
+				answer.content?.undo !== true ||
+				Object.keys(answer.content).length !== 1
+			)
+				return { result };
+		} catch {
+			return { result };
+		}
+		if (this.transport !== transport || !this.isConnected()) return { result };
+		// Use the meta-tool so args cannot become envelope fields or acknowledge a gate.
+		const undo = await this.call('afd-call', { command: undoCommand, input: undoArgs });
+		return { result, undo };
 	}
 
 	/**

@@ -11,6 +11,8 @@
  */
 export interface Asked {
 	k: string;
+	/** Non-secret form values carried forward while the completed action is confirmed. */
+	fields?: Record<string, unknown>;
 	b: string;
 	t: number;
 	n?: string;
@@ -31,6 +33,10 @@ export interface RoundState {
 }
 
 export interface RoundAnswers {
+	/** A state-only retry must never look like a fresh call if verification failed. */
+	invalidState?: boolean;
+	/** Also set when the client omitted a reply to a signed data question. */
+	inputQuestion?: Asked;
 	accepted: Asked[];
 	declined: Asked[];
 }
@@ -39,6 +45,7 @@ function isAsked(value: unknown): value is Asked {
 	if (!isRecord(value) || typeof value.k !== 'string' || typeof value.b !== 'string') return false;
 	return (
 		Number.isFinite(value.t) &&
+		(value.fields === undefined || isRecord(value.fields)) &&
 		(value.n === undefined || typeof value.n === 'string') &&
 		(value.x === undefined || Number.isFinite(value.x)) &&
 		(value.m === undefined || typeof value.m === 'string') &&

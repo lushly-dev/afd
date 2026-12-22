@@ -26,6 +26,7 @@
 
 import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import { hostState, withHostState } from './host-state.js';
+import type { InputCompletion } from './missing-input.js';
 import type { AnyZodCommandDefinition } from './schema.js';
 
 /** How a server treats `confirmPrompt`: not at all, or as a required confirmation. */
@@ -60,6 +61,14 @@ export interface ConfirmationStep {
 export interface ConfirmationChannel {
 	/** The request can carry a form elicitation (and the lane can deliver it). */
 	canElicit: boolean;
+	/** Refuse a changed or declined data round before dispatching any target. */
+	checkInputRetry?(): Promise<CommandError | undefined>;
+	/** Collect only missing command data on form-capable MCP calls. */
+	completeInput?(
+		command: AnyZodCommandDefinition,
+		input: unknown,
+		checkKey: () => CommandError | undefined
+	): Promise<InputCompletion | undefined>;
 	/** `_meta["dev.afd/confirm"]` is `true`. */
 	acknowledged: boolean;
 	/**
