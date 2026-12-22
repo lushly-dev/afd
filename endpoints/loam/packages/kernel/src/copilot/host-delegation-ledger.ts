@@ -10,6 +10,7 @@ import {
 	type ObservedReasoning,
 	ResponsesObserver,
 } from './responses-stream.js';
+import { SseEvents } from './sse-events.js';
 import type { CopilotProviderKindV1, ToolDescriptorV1 } from './types.js';
 
 /** Host-owned `confirmation-get` tool descriptor matching `@lushly-dev/loam-copilot`. */
@@ -267,8 +268,7 @@ export function tryParseJsonStrict(raw: string): { ok: true; value: unknown } | 
  * so the trusted host records exactly what the provider returned.
  */
 export class AssistantStreamObserver {
-	#pending = '';
-	readonly #decoder = new TextDecoder();
+	readonly #events = new SseEvents();
 	readonly #anthropicBlocks = new Map<
 		number,
 		| { type: 'text'; text: string }
@@ -282,17 +282,11 @@ export class AssistantStreamObserver {
 	constructor(readonly kind: CopilotProviderKindV1) {}
 
 	read(chunk: Uint8Array): void {
-		const text = this.#pending + this.#decoder.decode(chunk, { stream: true });
-		const lines = text.split('\n');
-		this.#pending = lines.pop() ?? '';
-		for (const line of lines) this.#processLine(line);
+		for (const { data } of this.#events.read(chunk)) this.#event(data);
 	}
 
 	finish(): ObservedRound {
-		if (this.#pending.length > 0) {
-			this.#processLine(this.#pending);
-			this.#pending = '';
-		}
+		for (const { data } of this.#events.finish()) this.#event(data);
 		if (this.kind === 'anthropic' || this.kind === 'test') {
 			const indices = [...this.#anthropicBlocks.keys()].sort((a, b) => a - b);
 			let text = '';
@@ -342,16 +336,7 @@ export class AssistantStreamObserver {
 		return { text: this.#openAiText, toolCalls };
 	}
 
-	#processLine(line: string): void {
-		if (!line.startsWith('data:')) return;
-		const json = line.slice(5).trim();
-		if (!json.startsWith('{')) return;
-		let data: Record<string, unknown>;
-		try {
-			data = JSON.parse(json) as Record<string, unknown>;
-		} catch {
-			return;
-		}
+	#event(data: Record<string, unknown>): void {
 		if (this.kind === 'anthropic' || this.kind === 'test') {
 			const index = typeof data.index === 'number' ? data.index : undefined;
 			if (data.type === 'content_block_start' && index !== undefined) {

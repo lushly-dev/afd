@@ -17,6 +17,7 @@ import { createPickers } from './host-pick.js';
 export { PICK_LIMITS, pickBody, pickBodyIs } from './host-pick.js';
 
 import { responsesLineRepeats, responsesOutputOf, responsesUsageOf } from './responses-stream.js';
+import { type SseEvent, SseEvents } from './sse-events.js';
 import type {
 	AffordancePickAnswerV1,
 	AffordancePickRequestV1,
@@ -739,6 +740,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			clearTimeout(deadline);
 			state.streams.delete(stream);
 		}
+		usage.finish();
 		// The turn's tokens are counted from the provider's stream, never from the runtime (4.4). A stream that said
 		// nothing of its usage (a server that does not report it) is counted from its bytes, a token for every four,
 		// so the turn's limits still bind (step 2's trust review).
@@ -1139,7 +1141,7 @@ function parseDelegationBudget(
 /**
  * Reads token usage from a provider's server-sent events as they pass (4.4): Anthropic's `message_start` and
  * `message_delta`, which the test provider speaks too, Chat Completions' final `usage`, and the `usage` of the
- * Responses API's last event. Best effort over bytes; a chunk boundary inside a line is joined.
+ * Responses API's last event. Best effort over bytes; an event split over chunks or `data:` lines is joined.
  */
 export class UsageReader {
 	input = 0;
@@ -1147,10 +1149,9 @@ export class UsageReader {
 	sawInput = false;
 	sawOutput = false;
 	#contentBytes = 0;
-	#pending = '';
+	readonly #events = new SseEvents();
 	#pendingRawBytes = 0;
 	#message = 0;
-	readonly #decoder = new TextDecoder();
 	readonly #encoder = new TextEncoder();
 	constructor(readonly kind: CopilotProviderKindV1) {
 		// OpenAI's own endpoint always reports its output, and its events repeat the request's instructions and tools, so
@@ -1158,37 +1159,36 @@ export class UsageReader {
 		this.sawOutput = kind === 'openai';
 	}
 
-	/** Estimated output content bytes streamed so far (counting raw bytes of any incomplete SSE line). */
+	/** Estimated output content bytes streamed so far (counting raw bytes of any incomplete SSE event). */
 	get streamedOutputBytes(): number {
 		return this.#contentBytes + this.#pendingRawBytes;
 	}
 
 	read(chunk: Uint8Array): void {
-		const lastNl = chunk.lastIndexOf(0x0a);
-		if (lastNl >= 0) {
-			this.#pendingRawBytes = chunk.byteLength - (lastNl + 1);
-		} else {
-			this.#pendingRawBytes += chunk.byteLength;
-		}
-		const text = this.#pending + this.#decoder.decode(chunk, { stream: true });
-		const lines = text.split('\n');
-		this.#pending = lines.pop() ?? '';
-		if (this.kind === 'openai' && responsesLineRepeats(this.#pending)) this.#pendingRawBytes = 0;
+		this.#count(this.#events.read(chunk));
+		// What an unfinished event adds is unknown until it ends, so its bytes stand in for it, unless its start shows
+		// that it only repeats.
+		this.#pendingRawBytes =
+			this.kind === 'openai' && responsesLineRepeats(this.#events.pendingStart)
+				? 0
+				: this.#events.pendingBytes;
+	}
+
+	/** Counts an event the stream's end leaves unterminated; one cut short keeps its estimate. */
+	finish(): void {
+		const events = this.#events.finish();
+		if (events.length === 0) return;
+		this.#pendingRawBytes = 0;
+		this.#count(events);
+	}
+
+	#count(events: SseEvent[]): void {
 		const addText = (value: unknown) => {
 			if (typeof value === 'string' && value.length > 0) {
 				this.#contentBytes += this.#encoder.encode(value).byteLength;
 			}
 		};
-		for (const line of lines) {
-			if (!line.startsWith('data:')) continue;
-			const json = line.slice(5).trim();
-			if (!json.startsWith('{')) continue;
-			let data: Record<string, unknown>;
-			try {
-				data = JSON.parse(json);
-			} catch {
-				continue;
-			}
+		for (const { data, json } of events) {
 			const count = (value: unknown) =>
 				typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 			if (this.kind === 'anthropic' || this.kind === 'test') {

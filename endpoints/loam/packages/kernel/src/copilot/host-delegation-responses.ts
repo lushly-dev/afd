@@ -100,6 +100,7 @@ function verifyExchange(tail: readonly unknown[], ledger: ChildExchangeLedger): 
 			[...(round.reasoning ?? [])].reverse().map((item) => [item.id, item])
 		);
 		let text = '';
+		const messages: Array<{ id: unknown; phase: unknown; text: string }> = [];
 		let calls = 0;
 		for (; cursor < tail.length; cursor += 1) {
 			const item = tail[cursor];
@@ -109,11 +110,7 @@ function verifyExchange(tail: readonly unknown[], ledger: ChildExchangeLedger): 
 				const said = messageText(item, 'assistant');
 				if (said === undefined)
 					return forged('Specialist request must not inject messages between tool exchanges');
-				if (
-					(item.id !== undefined || item.phase !== undefined) &&
-					!round.messages?.some((seen) => seen.id === item.id && seen.phase === item.phase)
-				)
-					return forged('Specialist message does not match host-observed model response');
+				messages.push({ id: item.id, phase: item.phase, text: said });
 				text += said;
 			} else if (item.type === 'reasoning') {
 				const seen = typeof item.id === 'string' ? reasoning.get(item.id) : undefined;
@@ -141,6 +138,18 @@ function verifyExchange(tail: readonly unknown[], ledger: ChildExchangeLedger): 
 		}
 		if (text !== round.text || calls !== round.toolCalls.length)
 			return forged('Specialist assistant turn diverges from host-observed model response');
+		// The runtime replays a round's text as plain text, or as every message the provider returned, in order.
+		if (
+			messages.some(({ id, phase }) => id !== undefined || phase !== undefined) &&
+			!(
+				messages.length === round.messages?.length &&
+				messages.every((sent, index) => {
+					const seen = round.messages?.[index];
+					return sent.id === seen?.id && sent.phase === seen?.phase && sent.text === seen?.text;
+				})
+			)
+		)
+			return forged('Specialist message does not match host-observed model response');
 		for (const call of round.toolCalls) {
 			const item = tail[cursor];
 			cursor += 1;
