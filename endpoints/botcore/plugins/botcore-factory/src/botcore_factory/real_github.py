@@ -461,6 +461,30 @@ class GhGitHub(GitHubRerunMixin):
             {"repo": self.repository(), "number": int(pr), "body": body},
         )
 
+    def sync_pr_review_parts(self, pr: int, parts: Sequence[str]) -> dict[str, Any]:
+        return self._gateway.call(
+            "pr-review-parts",
+            {"repo": self.repository(), "number": int(pr), "parts": list(parts)},
+        )
+
+    def missing_review_parts_capabilities(self) -> tuple[str, ...]:
+        from botcore_factory.review_parts import missing_review_parts_capabilities_from_catalog
+
+        try:
+            catalog = self._gateway.catalog()
+        except GatewayError as exc:
+            if exc.code == "NOT_FOUND":
+                return ("draft", "pr-review-parts")
+            raise
+        try:
+            return missing_review_parts_capabilities_from_catalog(catalog)
+        except ValueError as exc:
+            raise GatewayUnavailable(str(exc)) from exc
+
+    def open_pr_number(self, branch: str, base: str = "main") -> int | None:
+        info = self._open_pr_info(branch, base)
+        return info[0] if info is not None else None
+
     def _open_pr_info(self, branch: str, base: str) -> tuple[int, str] | None:
         found = parse_json(
             self.run(
@@ -494,24 +518,25 @@ class GhGitHub(GitHubRerunMixin):
         *,
         title: str | None = None,
         closes: Sequence[int] | None = None,
+        ready: bool = False,
     ) -> int | None:
         info = self._open_pr_info(branch, base)
         if info is None:
             return None
-        number, existing_title = info
+        _number, existing_title = info
         clean_body, resolved_closes = strip_closing_lines(body, closes)
-        self._gateway.call(
-            "pr-open",
-            {
-                "repo": self.repository(),
-                "branch": branch,
-                "base": base,
-                "title": title or existing_title,
-                "body": clean_body,
-                "closes": resolved_closes,
-            },
-        )
-        return number
+        args: dict[str, Any] = {
+            "repo": self.repository(),
+            "branch": branch,
+            "base": base,
+            "title": title or existing_title,
+            "body": clean_body,
+            "closes": resolved_closes,
+        }
+        if ready:
+            args["draft"] = False
+        data = self._gateway.call("pr-open", args)
+        return int(data["number"])
 
     def open_pr(
         self,
@@ -520,19 +545,21 @@ class GhGitHub(GitHubRerunMixin):
         body: str,
         base: str = "main",
         closes: Sequence[int] | None = None,
+        *,
+        draft: bool | None = None,
     ) -> int:
         clean_body, resolved_closes = strip_closing_lines(body, closes)
-        data = self._gateway.call(
-            "pr-open",
-            {
-                "repo": self.repository(),
-                "branch": branch,
-                "base": base,
-                "title": title,
-                "body": clean_body,
-                "closes": resolved_closes,
-            },
-        )
+        args: dict[str, Any] = {
+            "repo": self.repository(),
+            "branch": branch,
+            "base": base,
+            "title": title,
+            "body": clean_body,
+            "closes": resolved_closes,
+        }
+        if draft is not None:
+            args["draft"] = draft
+        data = self._gateway.call("pr-open", args)
         return int(data["number"])
 
     def record_verification(self, head: str, passed: bool, summary: str) -> None:

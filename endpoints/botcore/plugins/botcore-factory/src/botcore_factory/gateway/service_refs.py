@@ -20,6 +20,12 @@ from botcore_factory.gateway.github import HeadMoved
 from botcore_factory.gateway.retained_scope import KEY as RETAINED
 from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.secrets import check_text, ref_is_well_formed
+from botcore_factory.review_parts import (
+    MAX_REVIEW_PARTS,
+    PART_FILENAME_RE,
+    collect_part_json_strings,
+    validate_review_parts,
+)
 
 if TYPE_CHECKING:
     from botcore_factory.gateway.service import Gateway
@@ -33,6 +39,7 @@ HOSTS_PREFIX = "refs/factory/hosts/"
 HOST_RECORD_ROUTES = ("session", "foreman", "lane", "owner")
 
 _MAX_INBOX_BYTES = 512 * 1024
+_MAX_INBOX_PART_BYTES = 64 * 1024
 _MAX_STATUS_BYTES = 512 * 1024
 _MAX_EJECTION_BYTES = 256 * 1024
 _MAX_LOG_BYTES = 300 * 1024
@@ -400,6 +407,96 @@ def _inbox_binding(
     }
 
 
+def _check_inbox_parts(
+    gw: Gateway, ref: str, files: dict[str, str], parsed: dict[str, Any]
+) -> dict[str, str]:
+    """Validate optional ``part-1.md..part-N.md`` files beside ``request.json`` on an inbox ref."""
+    from botcore_factory.gateway.service import Refusal, refuse
+
+    if "bodyParts" in parsed:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} request.json must not carry inline bodyParts",
+            "Pass review parts as contiguous part-1.md..part-N.md files beside request.json",
+        )
+    extra_names = [name for name in files if name != "request.json"]
+    indexed: dict[int, str] = {}
+    for name in extra_names:
+        matched = PART_FILENAME_RE.fullmatch(name)
+        if not matched:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{ref} accepts only request.json and optional part-<k>.md files (got {name!r})",
+                "Pass request.json with optional contiguous part-1.md..part-N.md review parts",
+            )
+        indexed[int(matched.group(1))] = name
+    count = len(indexed)
+    if count > MAX_REVIEW_PARTS:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} carries {count} review parts; at most {MAX_REVIEW_PARTS} are allowed",
+            "Keep review parts within the handoff limit",
+        )
+    expected_indices = list(range(1, count + 1))
+    if sorted(indexed) != expected_indices:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} has non-contiguous review part files: {sorted(extra_names)}",
+            "Pass contiguous part-1.md..part-N.md files without gaps",
+        )
+    declared = parsed.get("reviewPartsCount")
+    if declared is not None:
+        if type(declared) is not int or declared < 0 or declared > MAX_REVIEW_PARTS:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"request.json reviewPartsCount must be an integer 0..{MAX_REVIEW_PARTS}",
+                "Set reviewPartsCount to the exact count of part-<k>.md files",
+            )
+        if declared != count:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{ref} declares reviewPartsCount={declared}, but carries {count} part file(s)",
+                "Pass every part-1.md..part-N.md file matching reviewPartsCount",
+            )
+    elif count > 0:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} carries {count} part file(s) without reviewPartsCount in request.json",
+            "Declare reviewPartsCount in request.json matching the part-<k>.md files",
+        )
+    if count == 0:
+        return {}
+    ordered_parts: list[str] = []
+    part_files: dict[str, str] = {}
+    for index in expected_indices:
+        name = f"part-{index}.md"
+        content = files[name]
+        _check_file(gw, name, content, _MAX_INBOX_PART_BYTES)
+        ordered_parts.append(content)
+        part_files[name] = content
+    problem = validate_review_parts(ordered_parts, max_bytes=gw.config.body_max_bytes)
+    if problem is not None:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{ref} carries invalid review parts: {problem}",
+            "Render the parts with findings.mjs render --parts and pass the complete ordered set",
+        )
+    effective_limit = min(_MAX_INBOX_PART_BYTES, gw.config.body_max_bytes)
+    for decoded in collect_part_json_strings(ordered_parts):
+        try:
+            decoded.encode("utf-8")
+        except UnicodeEncodeError:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{ref} review parts contain non-UTF-8 surrogate code points",
+                "Encode every finding line with valid UTF-8 characters only",
+            ) from None
+        refusal = check_text({"part": decoded}, gw.config.secret_patterns, effective_limit)
+        if refusal is not None:
+            raise Refusal(refusal)
+    return part_files
+
+
 def ref_publish(
     gw: Gateway, repo: str, ref: str, files: dict[str, str], message: str
 ) -> CommandResult[Any]:
@@ -454,13 +551,14 @@ def ref_publish(
                 "Use /cell, /session, /lane, or /owner for refs/factory/inbox/<id>",
                 ref=ref,
             )
-        if set(files) != {"request.json"}:
+        if "request.json" not in files:
             raise refuse(
                 "VALIDATION_ERROR",
-                f"{ref} accepts only request.json",
-                "Pass files={'request.json': '<json object>'}",
+                f"{ref} requires request.json",
+                "Pass files={'request.json': '<json object>'} (with optional part-<k>.md files)",
             )
         parsed = _require_json_object(gw, "request.json", files["request.json"], _MAX_INBOX_BYTES)
+        part_files = _check_inbox_parts(gw, ref, files, parsed)
         writers.check_inbox(gw, repo, parsed)
         inbox = _inbox_binding(gw, repo, ref, parsed)
         if gw.route == "cell" and parsed.get("session") is True:
@@ -480,7 +578,7 @@ def ref_publish(
             )
         stamped = json.dumps({**parsed, "gatewayRoute": gw.route}, indent=2, sort_keys=True) + "\n"
         _check_file(gw, "request.json", stamped, _MAX_INBOX_BYTES)
-        files = {"request.json": stamped}
+        files = {"request.json": stamped, **part_files}
     elif ref == HANDOFF_STATUS_REF:
         writers.check_ref(gw)
         if gw.route not in ("lane", "owner"):

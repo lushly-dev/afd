@@ -14,7 +14,9 @@ from botcore.failures import disk_full, failing_tests
 from botcore_factory.claims import parse_time
 from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
 from botcore_factory.fixture_previews import preview_run, screens_run
+from botcore_factory.fixture_runs import body_check_run as _body_check_run
 from botcore_factory.fixture_runs import test_changes_run as _test_changes_run
+from botcore_factory.fixture_runs import units_run as _units_run
 from botcore_factory.fixture_runs import worktree_run as _worktree_run
 from botcore_factory.fixture_writers import FixtureWriters
 from botcore_factory.gateway.reviews import lane_name, lane_refusal
@@ -196,6 +198,31 @@ class FixtureGitHub(FixtureWriters):
         found.setdefault("comments", []).append({"body": body})
         self.store.save()
 
+    def open_pr_number(self, branch: str, base: str = "main") -> int | None:
+        return next(
+            (
+                int(n)
+                for n, p in self._prs().items()
+                if p["branch"] == branch and p["state"] == "OPEN" and p.get("base", "main") == base
+            ),
+            None,
+        )
+
+    def sync_pr_review_parts(self, pr: int, parts: Sequence[str]) -> dict[str, Any]:
+        from botcore_factory.review_parts import apply_part_comment_sync
+
+        _fail(self.store, "prReviewParts", str(pr))
+        found = self._prs()[str(pr)]
+        comments, result = apply_part_comment_sync(
+            found.setdefault("comments", []), parts, str(found.get("author") or "bot"), pr
+        )
+        found["comments"] = comments
+        self.store.save()
+        return result
+
+    def missing_review_parts_capabilities(self) -> tuple[str, ...]:
+        return ()
+
     def set_open_pr_body(
         self,
         branch: str,
@@ -204,6 +231,7 @@ class FixtureGitHub(FixtureWriters):
         *,
         title: str | None = None,
         closes: Sequence[int] = (),
+        ready: bool = False,
     ) -> int | None:
         _fail(self.store, "prBody", branch)
         for number, pr in self._prs().items():
@@ -211,6 +239,8 @@ class FixtureGitHub(FixtureWriters):
                 pr["body"] = body
                 # The head pushed when the body was given: the lane gives it before the push.
                 pr["bodyAtHead"] = self.store.data.get("pushed", {}).get(branch, "")
+                if ready:
+                    pr["draft"] = False
                 self.store.save()
                 return int(number)
         return None
@@ -222,10 +252,21 @@ class FixtureGitHub(FixtureWriters):
         body: str,
         base: str = "main",
         closes: Sequence[int] | None = None,
+        *,
+        draft: bool | None = None,
     ) -> int:
         _fail(self.store, "pr", branch)
         for number, pr in self._prs().items():
             if pr["branch"] == branch and pr["state"] == "OPEN" and pr.get("base", "main") == base:
+                changed = pr.get("title") != title or pr.get("body") != body
+                if pr.get("body") != body:
+                    pr["bodyAtHead"] = self.store.data.get("pushed", {}).get(branch, "")
+                pr.update(title=title, body=body)
+                if draft is not True and pr.get("draft"):
+                    pr["draft"] = False
+                    changed = True
+                if changed:
+                    self.store.save()
                 return int(number)
         next_num = int(self.store.data.get("nextPr", 600))
         self.store.data["nextPr"] = next_num + 1
@@ -237,6 +278,7 @@ class FixtureGitHub(FixtureWriters):
             "body": body,
             "head": head,
             "state": "OPEN",
+            **({"draft": True} if draft else {}),
         }
         self.store.save()
         return next_num
@@ -400,6 +442,8 @@ class FixtureGitHub(FixtureWriters):
         result = _outcome(self.store, "mergePr", found["branch"], "ok")
         if result.startswith("fail"):
             raise WorldError(result.removeprefix("fail").lstrip(": ") or "merge failed")
+        if found.get("draft"):
+            raise WorldError(f"Pull request #{pr} is still a draft")
         if found.get("head") and found["head"] != head:
             raise WorldError(f"Head branch was modified: PR {pr}'s head is {found['head']}")
         if (self.store.data.get("mergeQueue") or {}).get("required"):
@@ -420,6 +464,8 @@ class FixtureGitHub(FixtureWriters):
         result = _outcome(self.store, "mergePr", found["branch"], "ok")
         if result.startswith("fail"):
             raise WorldError(result.removeprefix("fail").lstrip(": ") or "enqueue failed")
+        if found.get("draft"):
+            raise WorldError(f"Pull request #{pr} is still a draft")
         if not (self.store.data.get("mergeQueue") or {}).get("required"):
             raise WorldError("Merge queue is not enabled for the base branch")
         if found.get("head") and found["head"] != head:
@@ -984,12 +1030,15 @@ class FixtureGit:
         branch: str,
         head: str,
         payload: dict[str, Any],
+        *,
+        body_parts: Sequence[str] = (),
     ) -> None:
         _fail(self.store, "handoffInbox", branch)
         self.push_queue_ref(worktree, branch, head)
         inbox = self.store.data.setdefault("handoffInbox", {})
         inbox[request_id] = {
             **payload,
+            **({"bodyParts": list(body_parts)} if body_parts else {}),
             "gatewayRoute": payload.get("gatewayRoute")
             or ("session" if payload.get("session") else "cell"),
         }
@@ -1445,40 +1494,3 @@ def _attribution_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Co
         code, _, output = scripted.removeprefix("exit ").partition(":")
         return Completed(args, int(code), output.strip(), "")
     return Completed(args, 0, scripted, "")
-
-
-def _body_check_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
-    """The adapter's ``body_check``: records the body it was given (``bodyChecks``) and answers
-    ``outcomes.bodyCheck``: ``ok`` (the default), ``refuse: why`` (exits 3), ``exit N`` or
-    ``error: why`` (cannot run)."""
-    body = ""
-    for arg in args:
-        if arg.endswith(".md") and os.path.isfile(arg):
-            with open(arg, encoding="utf-8", newline="") as file:
-                body = file.read()
-    store.data.setdefault("bodyChecks", []).append({"cwd": cwd, "body": body})
-    store.save()
-    result = _outcome(store, "bodyCheck", None, "ok")
-    if result.startswith("error"):
-        raise WorldError(result.removeprefix("error").lstrip(": ") or "cannot run")
-    if result.startswith("refuse"):
-        return Completed(args, 3, "", result.removeprefix("refuse").lstrip(": "))
-    if result.startswith("exit "):
-        return Completed(args, int(result.split()[1]), "", result)
-    return Completed(args, 0, "findings: the body has no Review section", "")
-
-
-def _units_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
-    """The adapter's ``units`` command: ``units`` maps a path prefix to the units it affects;
-    each argument takes those of its longest matching prefix (``fail`` makes the run fail)."""
-    table = store.data.get("units")
-    if table is None:
-        raise WorldError("The fixture has no units table")
-    if table == "fail":
-        return Completed(args, 1, "", "units failed")
-    found: list[str] = []
-    for arg in args:
-        prefixes = [prefix for prefix in table if arg.startswith(prefix)]
-        if prefixes:
-            found += table[max(prefixes, key=len)]
-    return Completed(args, 0, json.dumps(sorted(set(found))), "")

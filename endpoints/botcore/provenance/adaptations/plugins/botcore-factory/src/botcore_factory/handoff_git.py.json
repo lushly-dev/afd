@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "a031b11aea63fc2ebe02509dfaa6d86ce849e3aa32d9b588928d9e54a971f443",
+  "current_import_sha256": "6b5e9c281de348a1d6c9c28c56d030ab838f283e89e88462bc172241aa8c2ee7",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); lushly-dev/afd#3608: route queue-ref deletion and handoff refs through the gateway (rebased onto origin/main dd37f5201)"
+  "import_reason": "Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); lushly-dev/afd#3608: route queue-ref deletion and handoff refs through the gateway (rebased onto origin/main dd37f5201); Carry ordered multi-part afd-findings review files through factory lane handoff and post/replace PR comments via gateway pr-review-parts (#4506); Carry ordered afd-findings review parts through factory lane handoff and post/reconcile PR comments via gateway (#4506)"
 }

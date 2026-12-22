@@ -55,6 +55,7 @@ from botcore_factory.handoff_intake import (
 )
 from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
 from botcore_factory.lane_host import read_lane_host
+from botcore_factory.review_parts import validate_part_file_paths
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
 from botcore_factory.status import _cell_view, waiting_handoffs
 from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, WorldError
@@ -98,6 +99,7 @@ _PUBLIC_CELL_FIELDS = (
     "lastEjection",
     "title",
     "bodyFile",
+    "partFiles",
     "gateAllowed",
     "checkFailed",
     "improvement",
@@ -242,6 +244,11 @@ def build_status_snapshot(
             continue
         merged = {**_cell_view(cell), **cell}
         row = {k: merged[k] for k in _PUBLIC_CELL_FIELDS if k in merged and merged[k] is not None}
+        pf = row.get("partFiles")
+        if pf is not None and (
+            not isinstance(pf, list) or not pf or validate_part_file_paths(pf) is not None
+        ):
+            row.pop("partFiles", None)
         if "machine" in row:
             row["machine"] = _machine_for_public(factory, str(row["machine"]))
         row["issue"] = (cell.get("issues") or [None])[0]
@@ -400,6 +407,8 @@ class _Admission:
     clear_worktree: bool = False
     session: bool = False
     issues: tuple[int, ...] = ()
+    part_files: tuple[str, ...] = ()
+    body_parts: tuple[str, ...] | None = None
 
 
 def _admit_handoff_into_state(
@@ -427,6 +436,22 @@ def _admit_handoff_into_state(
     resolved_title = item.title or cell.get("title")
     resolved_body_file = item.body_file or cell.get("bodyFile")
     resolved_body_text = item.body_text if item.body_text is not None else cell.get("bodyText")
+    if item.body_parts is not None:
+        resolved_body_parts: list[str] = list(item.body_parts)
+    elif item.body_text is not None:
+        resolved_body_parts = []
+    else:
+        prior_parts = cell.get("bodyParts")
+        resolved_body_parts = [str(p) for p in prior_parts] if isinstance(prior_parts, list) else []
+    resolved_part_files = (
+        list(item.part_files)
+        if item.part_files
+        else (
+            []
+            if item.body_text is not None or item.body_parts is not None
+            else list(cell.get("partFiles") or [])
+        )
+    )
     entry: dict[str, Any] = {
         "branch": item.branch,
         "head": item.head,
@@ -435,11 +460,13 @@ def _admit_handoff_into_state(
         "enqueuedAt": item.now,
         "title": resolved_title,
         "bodyFile": resolved_body_file,
+        **({"partFiles": resolved_part_files} if resolved_part_files else {}),
         "issues": cell.get("issues", []),
         **({"session": True} if item.session or cell.get("session") else {}),
         "machine": item.machine,
         "handoff": True,
         **({"bodyText": resolved_body_text} if resolved_body_text is not None else {}),
+        **({"bodyParts": resolved_body_parts} if resolved_body_parts else {}),
         **({"reviewRecord": item.review_record} if item.review_record is not None else {}),
         **({"testChanges": item.report} if item.report is not None else {}),
     }
@@ -463,6 +490,14 @@ def _admit_handoff_into_state(
         cell_update["worktree"] = item.worktree
     if resolved_body_text is not None:
         cell_update["bodyText"] = resolved_body_text
+    if resolved_body_parts:
+        cell_update["bodyParts"] = resolved_body_parts
+    else:
+        cell.pop("bodyParts", None)
+    if resolved_part_files:
+        cell_update["partFiles"] = resolved_part_files
+    else:
+        cell.pop("partFiles", None)
     if item.review_record is not None:
         cell_update["reviewRecord"] = item.review_record
     else:
@@ -705,6 +740,21 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         body_text = req.get("body") if isinstance(req.get("body"), str) else None
         if body_text is not None:
             body_text = _truncate_utf8(body_text, MAX_HANDOFF_BODY_BYTES)
+        raw_parts = req.get("bodyParts")
+        if raw_parts is not None and (
+            not isinstance(raw_parts, list) or any(not isinstance(p, str) for p in raw_parts)
+        ):
+            _drop_inbox_ref(factory, req_id)
+            _forget_waiting(state, req_id, at, "dropped")
+            actions.append(f"dropped handoff {req_id} (malformed bodyParts)")
+            continue
+        body_parts = tuple(raw_parts) if isinstance(raw_parts, list) else None
+        raw_part_files = req.get("partFiles")
+        part_files = (
+            tuple(str(p) for p in raw_part_files if isinstance(p, str))
+            if isinstance(raw_part_files, list)
+            else ()
+        )
         review_record = (
             req.get("reviewRecord") if isinstance(req.get("reviewRecord"), str) else None
         )
@@ -730,6 +780,8 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                 clear_worktree=True,
                 session=is_session,
                 issues=tuple(cell.get("issues", [])),
+                part_files=part_files,
+                body_parts=body_parts,
             ),
         )
         if isinstance(req.get("requestedAt"), str):
@@ -976,16 +1028,23 @@ def _push_remote_handoff(
     if item.worktree:
         factory.world.github.use_session_writer(item.worktree, item.branch)
     try:
+        kwargs: dict[str, Any] = {"body_parts": item.body_parts} if item.body_parts else {}
         factory.world.git.push_handoff_inbox(
-            item.worktree or "", req_id, item.branch, item.head, payload
+            item.worktree or "", req_id, item.branch, item.head, payload, **kwargs
         )
     except GatewayUnavailable:
         raise
     except WorldError as exc:
+        suggestion = (
+            "The factory gateway rejected multipart inbox files; upgrade the factory gateway "
+            "before remote multipart lane-handoff, or deliver via full mode"
+            if item.body_parts and "VALIDATION_ERROR" in str(exc)
+            else "Nothing was handed off. Check the network and origin, then lane-handoff again"
+        )
         raise Refusal(
             "WRITE_FAILED",
             f"Handing off {item.branch} ({item.head}) to origin failed: {exc}",
-            "Nothing was handed off. Check the network and origin, then lane-handoff again",
+            suggestion,
             recovery=EXTERNAL,
         ) from exc
     gate_hold = (
@@ -1025,6 +1084,7 @@ def lane_handoff(
     *,
     session: bool = False,
     issues: list[int] | None = None,
+    part_files: list[str] | None = None,
 ) -> dict[str, Any]:
     """Hand a reviewed, committed branch from a non-lane machine (or interactive ``/session``)
     to the lane host."""
@@ -1038,9 +1098,17 @@ def lane_handoff(
             recovery=EXTERNAL,
         )
     if lane_host in world.machine.names():
-        return queue.enqueue(factory, worktree, title, body_file, session=session, issues=issues)
+        return queue.enqueue(
+            factory,
+            worktree,
+            title,
+            body_file,
+            session=session,
+            issues=issues,
+            part_files=part_files,
+        )
     branch, head = queue._worktree(factory, worktree)
-    queue._check_inputs(factory, branch, body_file)
+    queue._check_inputs(factory, branch, body_file, part_files)
     snap = _read_snapshot_or_none(factory)
     if snap is None and not session:
         # A fleet cell is registered on the lane host, and this machine's store is not the
@@ -1091,7 +1159,10 @@ def lane_handoff(
     queue._check_clean(factory, worktree)
     queue._check_review(factory, worktree, head, branch, session=bool(cell.get("session")))
     resolved_body_file = body_file or cell.get("bodyFile")
-    queue._check_body(factory, worktree, resolved_body_file, list(cell.get("issues") or []))
+    resolved_part_files = queue._resolve_part_files(body_file, part_files, cell)
+    checked_body, body_parts = queue._check_body(
+        factory, worktree, resolved_body_file, list(cell.get("issues") or []), resolved_part_files
+    )
     gate_state = {"events": view_state.get("events", [])}
     queue._check_gate(factory, worktree, branch, head, cell, gate_state)
     stages = queue._prequeue(factory, worktree)
@@ -1140,9 +1211,9 @@ def lane_handoff(
         )
     now = format_time(world.clock.now())
     req_id = _request_id(branch, head, now)
-    body_text = world.git.read_file(worktree, resolved_body_file) if resolved_body_file else None
-    if body_text is not None:
-        body_text = _truncate_utf8(body_text, MAX_HANDOFF_BODY_BYTES)
+    body_text = (
+        _truncate_utf8(checked_body, MAX_HANDOFF_BODY_BYTES) if checked_body is not None else None
+    )
     # The gateway keeps the review in its mode, so the worktree's record is neither read nor sent.
     review_record = (
         None
@@ -1159,6 +1230,11 @@ def lane_handoff(
         "machine": me,
         "title": resolved_title,
         "bodyFile": resolved_body_file,
+        **(
+            {"partFiles": resolved_part_files, "reviewPartsCount": len(body_parts)}
+            if body_parts
+            else {}
+        ),
         "profile": profile,
         "prequeue": {"stages": stages},
         "requestedAt": now,
@@ -1190,6 +1266,8 @@ def lane_handoff(
         review_record=review_record,
         session=session,
         issues=tuple(session_issues if session else cell.get("issues", [])),
+        part_files=tuple(resolved_part_files),
+        body_parts=tuple(body_parts) if body_parts else None,
     )
     if snap is not None:
         return _push_remote_handoff(

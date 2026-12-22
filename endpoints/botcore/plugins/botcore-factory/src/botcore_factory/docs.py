@@ -397,7 +397,8 @@ leave other machines and runs alone.
   route. Refusals: `NOT_FOUND` (no worktree), `DIRTY_WORKTREE`, the gateway's own
   (`REVIEW_NOT_INDEPENDENT` for a passing self-review alone, `LANE_REPEATED`) and
   `GATEWAY_UNAVAILABLE`.
-- `lane_enqueue(worktree, title?, body_file?, session?, issues?)` -> `state` (`queued` or `held`),
+- `lane_enqueue(worktree, title?, body_file?, session?, issues?, part_files?)` -> `state`
+  (`queued` or `held`),
   `position`, `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held
   (`queue-full`, or `gate-change` with `holdReasons` and `holdDetail` when an `area:factory` branch
   edits `gate_paths` or reports test-change findings, or when any branch adds a narrowing gate
@@ -452,9 +453,10 @@ leave other machines and runs alone.
   branch's pull request is in GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the
   worktree changed while the checks ran; they run outside the state lock), `WRITE_FAILED`. A
   refusal writes nothing.
-- `lane_handoff(worktree, title?, body_file?, session?, issues?)` -> as `lane_enqueue`, from a
-  machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the same
-  local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`) and the
+- `lane_handoff(worktree, title?, body_file?, session?, issues?, part_files?)` -> as
+  `lane_enqueue`, from a machine that is not the lane host (on the lane host it delegates to
+  `lane_enqueue`). Runs the same local checks, pushes the head to `refs/factory/queue/<branch>`
+  (via gateway `branch-push`) and the
   request (with bounded PR body text) to `refs/factory/inbox/<id>` (via gateway `ref-publish`) so
   the lane host ingests it without SSH. When the lane has published no status, a `session=True`
   hand-off leaves the request for the lane host and answers `state: "sent"`, `position: null`,

@@ -113,6 +113,8 @@ class GitHub(Protocol):
     def add_assignees(self, repo: str, number: int, assignees: list[str]) -> list[str]: ...
     def comments(self, repo: str, number: int) -> list[dict[str, Any]]: ...
     def add_comment(self, repo: str, number: int, body: str) -> dict[str, Any]: ...
+    def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]: ...
+    def delete_comment(self, repo: str, comment_id: int) -> None: ...
     def create_issue(
         self, repo: str, title: str, body: str, labels: list[str], type: str | None = None
     ) -> int:
@@ -166,12 +168,20 @@ class GitHub(Protocol):
         ...
 
     def create_pull(
-        self, repo: str, branch: str, title: str, body: str, *, base: str = "main"
+        self,
+        repo: str,
+        branch: str,
+        title: str,
+        body: str,
+        *,
+        base: str = "main",
+        draft: bool = False,
     ) -> int:
         """Open a pull request; GitHub links the issues its body's closing lines name."""
         ...
 
     def update_pull(self, repo: str, number: int, *, title: str, body: str) -> None: ...
+    def mark_ready(self, repo: str, number: int) -> None: ...
     def merge_pull(self, repo: str, number: int, head: str, method: str) -> str:
         """Merge at ``head`` by ``method`` (GitHub's sha guard); returns the merged-at time."""
         ...
@@ -590,6 +600,26 @@ class FakeGitHub:
             target.setdefault("comments", []).append(comment)
             return copy.deepcopy(comment)
 
+    def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]:
+        with self._write(repo) as data:
+            for collection in (data.get("issues", []), data.get("pullRequests", [])):
+                for target in collection:
+                    for comment in target.get("comments", []):
+                        if comment.get("id") == comment_id:
+                            comment["body"] = body
+                            return copy.deepcopy(comment)
+            raise GitHubRefused(404, f"unknown comment {comment_id}")
+
+    def delete_comment(self, repo: str, comment_id: int) -> None:
+        with self._write(repo) as data:
+            for collection in (data.get("issues", []), data.get("pullRequests", [])):
+                for target in collection:
+                    comments = target.get("comments", [])
+                    kept = [c for c in comments if c.get("id") != comment_id]
+                    if len(kept) != len(comments):
+                        target["comments"] = kept
+                        return
+
     def create_issue(
         self, repo: str, title: str, body: str, labels: list[str], type: str | None = None
     ) -> int:
@@ -677,7 +707,15 @@ class FakeGitHub:
             return sha
 
     def create_pull(
-        self, repo: str, branch: str, title: str, body: str, *, base: str = "main", **extra: Any
+        self,
+        repo: str,
+        branch: str,
+        title: str,
+        body: str,
+        *,
+        base: str = "main",
+        draft: bool = False,
+        **extra: Any,
     ) -> int:
         with self._write(repo) as data:
             number = self._next_number(data)
@@ -692,6 +730,7 @@ class FakeGitHub:
                     "title": title,
                     "body": body,
                     "author": self.bot,
+                    "draft": bool(draft),
                     "mergeable": "UNKNOWN",
                     "checks": [],
                     "autoMerge": False,
@@ -706,9 +745,15 @@ class FakeGitHub:
             pull = self._require_pull(data, number)
             pull.update(title=title, body=body, closes=_closes(body))
 
+    def mark_ready(self, repo: str, number: int) -> None:
+        with self._write(repo) as data:
+            self._require_pull(data, number)["draft"] = False
+
     def merge_pull(self, repo: str, number: int, head: str, method: str) -> str:
         with self._write(repo) as data:
             pull = self._require_pull(data, number)
+            if pull.get("draft"):
+                raise GitHubRefused(405, "Pull request is still a draft")
             if pull["head"] != head:
                 raise HeadMoved(pull["head"])  # GitHub answers 409 to a stale sha.
             self._merge_method(data, method)
@@ -729,6 +774,8 @@ class FakeGitHub:
         with self._write(repo) as data:
             self._merge_method(data, method)
             pull = self._require_pull(data, number)
+            if pull.get("draft"):
+                raise GitHubRefused(200, "Pull request is still a draft")
             pull.update(autoMerge=True, autoMergeHead=head, autoMergeMethod=method)
             queue = pull.get("mergeQueue") or {}
             green = pull.get("mergeable") == "MERGEABLE" and all(
@@ -757,6 +804,8 @@ class FakeGitHub:
     def enqueue_pull(self, repo: str, number: int, head: str) -> dict[str, Any]:
         with self._write(repo) as data:
             pull = self._require_pull(data, number)
+            if pull.get("draft"):
+                raise GitHubRefused(200, "Pull request is still a draft")
             if pull["head"] != head:
                 raise HeadMoved(pull["head"])
             if not (pull.get("mergeQueue") or {}).get("required"):

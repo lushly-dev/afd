@@ -20,10 +20,9 @@ otherwise fail only after a whole validation run, as ``pr-failed`` (lushly-dev/a
 
 from __future__ import annotations
 
-import contextlib
-import os
 import tempfile
 from collections.abc import Sequence
+from pathlib import Path
 
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD
 from botcore_factory.real_gateway import strip_closing_lines
@@ -31,6 +30,8 @@ from botcore_factory.world import Completed, Processes
 
 #: The placeholder the adapter's ``body_check`` names the body's file by.
 BODY_FILE = "{body_file}"
+#: Flag appended for each ordered review part file when multi-part findings are checked (#4506).
+PART_FILE_FLAG = "--part-file"
 #: The check's exit code for a refused body (``scripts/findings.mjs``'s ``REFUSED``).
 BODY_REFUSED = 3
 #: Seconds; the check only reads one file.
@@ -63,22 +64,27 @@ def run_body_check(
     body: str,
     cwd: str,
     *,
+    parts: Sequence[str] = (),
     node_path: Sequence[str] = (),
 ) -> Completed:
-    """Run ``command`` in ``cwd`` on ``body``, written to a temporary file ``{body_file}`` names,
-    with ``node_path`` first on its ``PATH`` (the lane's pinned Node).
+    """Run ``command`` in ``cwd`` on ``body`` (and optional ordered ``parts``), written to temporary
+    files outside the worktree, with ``node_path`` first on its ``PATH`` (the lane's pinned Node).
 
-    The file is removed afterwards, whatever the check did. Raises WorldError when the command
-    cannot run or exceeds ``BODY_TIMEOUT``.
+    When ``parts`` is non-empty, each part is written to ``part-<k>.md`` in order and passed as
+    ``--part-file <path>`` after ``command``. All temporary files are removed afterwards. Raises
+    WorldError when the command cannot run or exceeds ``BODY_TIMEOUT``.
     """
-    handle, path = tempfile.mkstemp(prefix="factory-pr-body-", suffix=".md")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
+    with tempfile.TemporaryDirectory(prefix="factory-pr-body-") as tmpdir:
+        root = Path(tmpdir)
+        body_path = root / "body.md"
+        with open(body_path, "w", encoding="utf-8", newline="") as file:
             file.write(body)
-        argv = [part.replace(BODY_FILE, path) for part in command]
+        argv = [part.replace(BODY_FILE, str(body_path)) for part in command]
+        for index, part_text in enumerate(parts, 1):
+            part_path = root / f"part-{index}.md"
+            with open(part_path, "w", encoding="utf-8", newline="") as file:
+                file.write(part_text)
+            argv.extend([PART_FILE_FLAG, str(part_path)])
         return processes.run(
             argv, cwd=cwd, timeout=BODY_TIMEOUT, label="body-check", path=node_path
         )
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(path)

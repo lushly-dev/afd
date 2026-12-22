@@ -122,3 +122,41 @@ def worktree_run(
             return Completed(args, 0, "", "")
         return Completed(args, 1, outcome.removeprefix("fail").lstrip(": ").strip(), "")
     raise WorldError(f"The fixture cannot answer a {label} run")
+
+
+def body_check_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
+    """The adapter's ``body_check``: records the body (and parts) it was given in ``bodyChecks``
+    and answers ``outcomes.bodyCheck``: ``ok`` (default), ``refuse: why`` (exit 3), ``exit N``
+    or ``error: why`` (cannot run)."""
+    from botcore_factory.review_parts import read_body_check_args
+
+    body, parts = read_body_check_args(args)
+    row: dict[str, Any] = {"cwd": cwd, "body": body, **({"parts": parts} if parts else {})}
+    store.data.setdefault("bodyChecks", []).append(row)
+    store.save()
+    outcomes = store.data.get("outcomes")
+    raw = outcomes.get("bodyCheck", "ok") if isinstance(outcomes, dict) else "ok"
+    result = str(raw) if not isinstance(raw, dict) else "ok"
+    if result.startswith("error"):
+        raise WorldError(result.removeprefix("error").lstrip(": ") or "cannot run")
+    if result.startswith("refuse"):
+        return Completed(args, 3, "", result.removeprefix("refuse").lstrip(": "))
+    if result.startswith("exit "):
+        return Completed(args, int(result.split()[1]), "", result)
+    return Completed(args, 0, "findings: the body has no Review section", "")
+
+
+def units_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
+    """The adapter's ``units`` command: ``units`` maps a path prefix to the units it affects;
+    each argument takes those of its longest matching prefix (``fail`` makes the run fail)."""
+    table = store.data.get("units")
+    if table is None:
+        raise WorldError("The fixture has no units table")
+    if table == "fail":
+        return Completed(args, 1, "", "units failed")
+    found: list[str] = []
+    for arg in args:
+        prefixes = [prefix for prefix in table if arg.startswith(prefix)]
+        if prefixes:
+            found += table[max(prefixes, key=len)]
+    return Completed(args, 0, json.dumps(sorted(set(found))), "")

@@ -47,7 +47,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   pr-dequeue takes a pull request out of the merge queue and can never merge or queue one.
 - lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
   refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
-  ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
+  ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, pr-review-parts,
+  verification-record,
   pr-merge, pr-dequeue (the PR a queue final's attribution names, #4362), pr-revert,
   workflow-rerun, gateway-wait, lane-heartbeat, writer-revoke (any writer) and writer-list.
 - owner: everything, issue-release with force, and issue-claim-pending and issue-claim-recover
@@ -308,10 +309,17 @@ labels it answers are GitHub's after its write (the read's set when nothing chan
    `expected_head` leases a folded repair replace of a `refs/heads/<branch>` the gateway itself
    pushed (or has an open gateway-authored PR on); any other current ref or a deleted ref is
    refused HEAD_MOVED, and an unowned branch stays fast-forward only.
-3. pr-open {branch, title, body, closes[], base?}: write no closing keywords
+3. pr-open {branch, title, body, closes[], base?, draft?}: write no closing keywords
    (CLOSING_KEYWORD_IN_BODY); the gateway writes them. `base` defaults to `main` and binds both
-   open-PR lookup and creation. A retry returns the same pull request; a new title or body updates
-   it. A pull request on the branch the gateway did not open is NOT_GATEWAY_PR.
+   open-PR lookup and creation. Passing `draft: true` opens a new pull request as a draft; calling
+   again with `draft: false` (default) updates title/body and marks an existing draft ready for
+   review. A retry returns the same pull request; a new title or body updates it. A pull request
+   on the branch the gateway did not open is NOT_GATEWAY_PR.
+3b. pr-review-parts {number, parts[]} (lane and owner): reconciles the open gateway-authored pull
+   request's bot `afd-findings-part` comments to the exact ordered `parts` list (updating existing
+   part comments in place, creating missing ones, and deleting extras or all when `parts` is `[]`).
+   Never touches non-bot comments or non-part bot comments. Refuses invalid/out-of-order parts,
+   secrets, closed/merged PRs, or non-gateway PRs before any write.
 4. verification-record {head, result, summary}: publishes the factory/verification check.
 5. pr-merge {number, head, cancel?, enqueue_only?}: refused VALIDATION_MISSING without a passed
    record for that exact head, HEAD_MOVED for any other head. It merges at once when clean and

@@ -417,6 +417,10 @@ class GitHub(Protocol):
         """The status checks required on ``branch`` (branch protection and rulesets)."""
         ...
 
+    def open_pr_number(self, branch: str, base: str = "main") -> int | None:
+        """The number of an open non-fork PR from ``branch`` to ``base``, or None."""
+        ...
+
     def set_open_pr_body(
         self,
         branch: str,
@@ -425,6 +429,7 @@ class GitHub(Protocol):
         *,
         title: str | None = None,
         closes: Sequence[int] = (),
+        ready: bool = False,
     ) -> int | None:
         """Give the open PR from ``branch`` to ``base`` (never a fork's) ``body``, its title
         unchanged unless ``title`` is passed; its number, or None when there is none. The lane
@@ -439,6 +444,8 @@ class GitHub(Protocol):
         body: str,
         base: str = "main",
         closes: Sequence[int] | None = None,
+        *,
+        draft: bool | None = None,
     ) -> int:
         """Open a PR from ``branch`` to ``base``, or return an open one's number on that base."""
         ...
@@ -458,6 +465,15 @@ class GitHub(Protocol):
 
     def comment_pr(self, pr: int, body: str) -> None:
         """Comment ``body`` on the pull request."""
+        ...
+
+    def sync_pr_review_parts(self, pr: int, parts: Sequence[str]) -> dict[str, Any]:
+        """Reconcile bot-authored ``afd-findings-part`` comments on ``pr`` to ``parts``."""
+        ...
+
+    def missing_review_parts_capabilities(self) -> tuple[str, ...]:
+        """Capabilities required for multipart review delivery missing on the gateway
+        (any of ``"draft"``, ``"pr-review-parts"``), or ``()`` when both are supported."""
         ...
 
     def record_review(self, branch: str, head: str, lanes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -792,9 +808,11 @@ class Git(Protocol):
         branch: str,
         head: str,
         payload: dict[str, Any],
+        *,
+        body_parts: Sequence[str] = (),
     ) -> None:
         """Push ``head`` to ``refs/factory/queue/<branch>`` and the hand-off request JSON
-        ``payload`` to ``refs/factory/inbox/<request_id>`` on origin."""
+        ``payload`` (with optional ordered ``body_parts``) to ``refs/factory/inbox/<id>``."""
         ...
 
     def handoff_inbox(self) -> list[dict[str, Any]]:

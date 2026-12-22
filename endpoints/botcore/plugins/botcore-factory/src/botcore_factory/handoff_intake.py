@@ -221,6 +221,24 @@ def _settle_same_head(  # noqa: PLR0913 - the ingest tick's state, read once per
         if cell is not None:
             cell["issues"] = sorted({*_int_issues(cell.get("issues")), *added})
         actions.append(f"added issues {added} to {branch} from hand-off {req_id}")
+    if waiting.get("bodyText") is None and isinstance(req.get("body"), str):
+        waiting["bodyText"] = req["body"]
+        if cell is not None:
+            cell["bodyText"] = req["body"]
+        raw_parts = req.get("bodyParts")
+        if isinstance(raw_parts, list) and raw_parts and all(isinstance(p, str) for p in raw_parts):
+            waiting["bodyParts"] = list(raw_parts)
+            if cell is not None:
+                cell["bodyParts"] = list(raw_parts)
+        raw_part_files = req.get("partFiles")
+        if (
+            isinstance(raw_part_files, list)
+            and raw_part_files
+            and all(isinstance(p, str) for p in raw_part_files)
+        ):
+            waiting["partFiles"] = list(raw_part_files)
+            if cell is not None:
+                cell["partFiles"] = list(raw_part_files)
     _record_ingested_id(state, req_id)
     _drop_inbox_ref(factory, req_id)
     _forget_waiting(state, req_id, at, "lane-handoff")

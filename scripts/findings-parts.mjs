@@ -51,25 +51,29 @@ export const partsDigest = (lines) =>
  * A record too long for one body, split: the body's block holds the header alone, with
  * `"parts": N` and the findings' `digest`, and each part holds whole findings' lines. Every file
  * it writes, the body's block and each part with its last line feed, stays within `budget`
- * characters, or it says why not.
+ * characters and UTF-8 bytes, or it says why not.
  */
 export function renderParts(state, budget = PART_BUDGET) {
 	const record = renderRecord(state);
 	if (record.reason) return record;
+	const measure = (value) => Math.max(value.length, Buffer.byteLength(value, 'utf8'));
 	const lines = record.findings.map((line) => JSON.stringify(line));
 	// The fences and a part's header line, with room for part and of up to seven digits each.
-	const overhead = partBlock(9_999_999, 9_999_999, []).length + 1;
+	const overhead = measure(partBlock(9_999_999, 9_999_999, [])) + 1;
 	const groups = [[]];
 	let size = overhead;
+	const unit = (value) =>
+		Buffer.byteLength(value, 'utf8') > value.length ? 'bytes' : 'characters';
 	for (const line of lines) {
-		if (overhead + line.length + 1 > budget)
-			return { reason: `a finding's line is ${line.length} characters, more than a part holds` };
-		if (size + line.length + 1 > budget && groups.at(-1).length) {
+		const lineSize = measure(line);
+		if (overhead + lineSize + 1 > budget)
+			return { reason: `a finding's line is ${lineSize} ${unit(line)}, more than a part holds` };
+		if (size + lineSize + 1 > budget && groups.at(-1).length) {
 			groups.push([]);
 			size = overhead;
 		}
 		groups.at(-1).push(line);
-		size += line.length + 1;
+		size += lineSize + 1;
 	}
 	const header = JSON.stringify({
 		...record.header,
@@ -77,15 +81,15 @@ export function renderParts(state, budget = PART_BUDGET) {
 		digest: partsDigest(lines),
 	});
 	const block = [`\`\`\`${FENCE}`, header, '```'].join('\n');
-	if (block.length + 1 > budget)
+	if (measure(block) + 1 > budget)
 		return {
-			reason: `the body's block, its header alone, is ${block.length + 1} characters, more than the ${budget} a body carries beside the rest of it: it has too many passes, or names too long, for one body, and this format does not split a header`,
+			reason: `the body's block, its header alone, is ${measure(block) + 1} ${unit(block)}, more than the ${budget} a body carries beside the rest of it: it has too many passes, or names too long, for one body, and this format does not split a header`,
 		};
 	const parts = groups.map((group, index) => partBlock(index + 1, groups.length, group));
-	const over = parts.findIndex((part) => part.length + 1 > budget);
+	const over = parts.findIndex((part) => measure(part) + 1 > budget);
 	if (over !== -1)
 		return {
-			reason: `part ${over + 1} is ${parts[over].length + 1} characters, more than the ${budget} a comment is let hold`,
+			reason: `part ${over + 1} is ${measure(parts[over]) + 1} ${unit(parts[over])}, more than the ${budget} a comment is let hold`,
 		};
 	return { block, parts };
 }

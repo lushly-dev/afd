@@ -45,10 +45,15 @@ A review too long for one body is rendered in parts instead ([A long review in p
   section has no block, or a block that does not parse, and prints the form. A body with no Review
   section passes, and a body or part file over GitHub's 65,536 characters is refused, naming
   `render --parts`. `prepare-pr` runs it before it opens the pull request and before an edit of the
-  body. The factory lane runs it from its checkout of `main` on the body it is about to post (the
-  adapter's `body_check` in `botcore.toml`), and `lane-enqueue` on the cell's body file first. The
-  lane does not post parts yet (lushly-dev/afd#4506), so there a header with `parts` is refused,
-  as it is without its part files anywhere: a factory cell cannot ship a review that long yet.
+  body. The factory lane runs it from its checkout of `main` on the body (and any ordered review
+  `part_files`, appended as `--part-file`) it is about to post (the adapter's `body_check` in
+  `botcore.toml`), and `lane-enqueue` / `lane-handoff` run it on the cell's body and part files
+  first. When `part_files` are handed off, the lane posts or replaces the bot-authored
+  `afd-findings-part` comments through the gateway's `pr-review-parts` write before publishing the
+  final body so `ci-ok` reads the complete set (lushly-dev/afd#4506). This requires a factory
+  gateway supporting both `draft` on `pr-open` and `pr-review-parts`; if either is missing, the
+  lane refuses only that entry before any push as an excused `pr-failed` and stays unpaused. A
+  header with `parts` and no part files is still refused everywhere.
 - **`check-body --pull-request <n>`** and **`check-body --merge-group <branch>`** check the body
   GitHub holds for that pull request, or for the one a merge group's branch
   (`gh-readonly-queue/<base>/pr-<n>-<sha>`) names, with `GITHUB_TOKEN` and `GITHUB_REPOSITORY` set
