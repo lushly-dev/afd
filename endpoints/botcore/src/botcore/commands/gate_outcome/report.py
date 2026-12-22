@@ -1,6 +1,7 @@
 """`gate-outcome-report`: how often each workflow, or each check, ran in each event, how its runs
 ended and what they cost, or the fix commits and escapes by area, from every machine's gate
-outcome record. Read-only.
+outcome record. Read-only, but for the pull request numbers a comparison of two periods asks
+GitHub for and keeps (change_numbers.py).
 
 A run is counted once, as its latest attempt, in the window of whole UTC days its creation
 falls in. How a run ended is never merged: passed, failed, cancelled, `action_required`,
@@ -394,7 +395,8 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
 ) -> CommandResult[dict]:
     """Report, for the repository of this checkout, each workflow's or each check's runs in
     each event over a window of whole UTC days: how they ended, counted apart, what they cost
-    and, for the merge queue, its groups and how many had a failure. Read-only.
+    and, for the merge queue, its groups and how many had a failure. Read-only,
+    but for the pull request numbers a comparison keeps.
 
     Args:
         days: Whole UTC days in the window: 1 to 365 (default 7).
@@ -402,7 +404,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
         compare_ending_days_ago: Optional second window of the same length (`days`) whose last
             day is this many days before today: 0 to 365. Adds `compare` (including `mix`: work
             mix by commit type and unit) and authoring-model attribution (`attributed_share`,
-            `models`) on both windows' `coverage`.
+            `models`) on both windows' `coverage`. Asks GitHub for the pull request of a change
+            whose commit subject has no number; `without_number` there counts those found and,
+            by reason, those not. Without GitHub it still finishes.
         by: `workflow`, `check` (a step of a job, or a command of a hook group step),
             `area` (the fix commits on the default branch by the unit that holds their files,
             and the escapes they close), `class` (review findings of merged pull requests and

@@ -83,12 +83,15 @@ in `botcore.toml`.
 - **The number goes in the commit (the owner, 2026-11-22).** `pnpm branch:squash` ends the
   subject with the number of the branch's open pull request, so the fold after opening one
   writes it. That covers a branch published through `prepare-pr`.
-- **The commits merged without one stay as they are read now.**
+- **The commits merged without one stay as they were written.**
 - **Not done: the fleet lane.** It folds and validates a branch before it opens the pull
   request, and merges exactly the commit it validated. Giving that commit its number means a
   new commit after the pull request is open.
 - **Not covered: a pull request a tool opens.** A release's (`chore: release packages`) and
   Dependabot's are not folded, and land without a number.
+- **A subject with no number is looked up (#5553).** `skill-usage-triggers` and the comparison
+  of `gate-outcome-report` ask GitHub for the pull request whose merge commit it is, and count
+  in `without_number` those that stay unknown and why. `skill-usage-effect` does not ask yet.
 
 ### Two machines agree, and a folder git refuses, 2026-11-22 (#1904, #1819, #2051, #2052)
 

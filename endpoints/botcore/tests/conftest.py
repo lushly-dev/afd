@@ -35,6 +35,21 @@ def _no_real_skill_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.fixture(autouse=True)
+def _no_real_pull_request_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test asks GitHub which pull request merged a commit: one that reaches the lookup
+    replaces `github.call`, and one that did not fails here."""
+    from botcore.commands.gate_outcome import change_numbers, github, main
+
+    real = github.call
+
+    def ask(*args: Any) -> dict:
+        assert github.call is not real, "a test asked the real GitHub for a pull request"
+        return main.ask(*args)
+
+    monkeypatch.setattr(change_numbers, "ask", ask)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_schedule(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test asks this machine's scheduler whether the job is installed: on a development
     machine it is, and on a build machine it is not. A test that needs one says so."""

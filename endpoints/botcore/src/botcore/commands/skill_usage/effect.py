@@ -337,7 +337,8 @@ async def skill_usage_effect(days: int = 30, repo: str | None = None) -> Command
     made it when their session had loaded the skill that names it, and when it had not.
 
     Each change to a trap's paths is judged as `skill-usage-triggers` judges it: `loaded`,
-    `missed` or `unknown` with the reason. The trap's check says whether the change made the
+    `missed` or `unknown` with the reason, but GitHub is not asked for the pull request of a
+    change whose subject has no number. The trap's check says whether the change made the
     mistake. Per trap: `changes`, `exempt` (it also touched an `unless_paths` glob), each arm's
     `changes`, `hits` and `rate`, the unknown changes, `delta` (the missed arm's rate less the
     loaded arm's, once each arm has twenty judged changes; null before) and `examples`, the
