@@ -432,11 +432,11 @@
       "upstream_sha256": "53f77e4e03246b045402e7130f9d08eb5739f6363c470644d9253d704cb95f62",
       "staged_path": "packages/element/packages/fast-element/docs/declarative/design.md",
       "staged_sha256": "53f77e4e03246b045402e7130f9d08eb5739f6363c470644d9253d704cb95f62",
-      "current_import_sha256": "c3a4611da3e614290ffbae767443ff227278f6cc7dfb8c4f38a286bd07c7401c",
+      "current_import_sha256": "6c7d310aa2f56b311c3a4704ed2a39b135bb85a322f927a15baae53a91640833",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/docs/declarative/lifecycle.md",
@@ -725,12 +725,12 @@
       "upstream_sha256": "fc59c46838c46f27fc9db904e31d5a1b487b994aa59787b6a57c1359fe168028",
       "staged_path": "packages/element/packages/fast-element/package.json",
       "staged_sha256": "fc59c46838c46f27fc9db904e31d5a1b487b994aa59787b6a57c1359fe168028",
-      "current_import_sha256": "3a8dedbaa0cf965a76f6c317f00d7d54998b16ac89def18fc0ba4879b49e5f29",
-      "manifest_shape_sha256": "78f4a811bb1e440816d1c5f6803d2957c0eec986461d09cbc9da82a23b30e369",
+      "current_import_sha256": "24cdce426583c1edd291094ea89e82a3c00966b1ce9bfe1b139d7ffed701b9c0",
+      "manifest_shape_sha256": "f28a49c4d251ab3a3a711c5380eff7e6be5d32794a8134caf7f479df2b7460a1",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Reconciled to upstream 5e64a6a5 (fast-af #186, fast-af #185) from the immutable upstream Git object; the dc3a2b98 staging candidate predates this change",
       "import_classification": "modified-after-staging",
-      "import_reason": "build drops build:sizes so pnpm build does not rewrite the tracked, platform-sensitive size report; test becomes the browser-free subset run by pnpm check (lint, path-export docs, API reports in CI mode, declaration tests, export smoke); devDependency @playwright/test moves from upstream 1.56.1 to 1.64.0 because Playwright before 1.64 cannot install browsers on Ubuntu 26.04, which GitHub ubuntu-latest runners use since 2026-10-30; scripts call each other with pnpm run instead of npm run, and start vite and playwright from their bins instead of npx, so a run under pnpm does not print npm's unknown-config warnings (npm's next major version rejects that config); test:ci and all other scripts, dependencies and metadata, including the reconciled upstream devDependencies @ast-grep/cli ^0.51.0 (fast-af #186) and vite 8.3.5 (fast-af #185), are upstream and fast-af.yml runs test:ci; Admitted for the preview prerelease (owner approval 2026-11-04): fast-element's preview seed version and its repository, homepage and bugs URLs now name lushly-dev/afd, which publishes it; the consumer check reads the runtime version from its manifest; Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af); Versioned for release by pnpm version-packages (specimen, specimen-afd, specimen-cli, specimen-fast-af); #806: typescript moves from upstream ~5.9.3 to the workspace's ^7.0.2; @rollup/plugin-typescript and its tslib peer are removed because rollup.config.js now bundles tsc's dist/esm output and nothing else imports tslib; Versioned for release by pnpm version-packages (fast-element, specimen); Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; neutral charcoal dark theme export and grid shrink fix for violet-text-field and violet-text-area; fast-element's version names the upstream line it carries (seed 3.1.4-preview) and the README documents the version scheme, why dependents keep workspace:^ peers, and the engines (#1790); Add fast-element performance baseline benchmark harness and deferred repeat batching experiment record (#1384); Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af, violet-elements, violet-npm); Versioned for release by pnpm version-packages (fast-element, violet-elements, violet-npm); Versioned for release by pnpm version-packages (afd-npm); sideEffects changes from upstream's false to [\"./dist/esm/scoped/polyfill.js\"], because that module runs the polyfill and then maps attachShadow's standard customElementRegistry option onto it, and with false a production bundler (rolldown in Loam's build) dropped the mapping call (#4329); Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329)"
+      "import_reason": "build drops build:sizes so pnpm build does not rewrite the tracked, platform-sensitive size report; test becomes the browser-free subset run by pnpm check (lint, path-export docs, API reports in CI mode, declaration tests, export smoke); devDependency @playwright/test moves from upstream 1.56.1 to 1.64.0 because Playwright before 1.64 cannot install browsers on Ubuntu 26.04, which GitHub ubuntu-latest runners use since 2026-10-30; scripts call each other with pnpm run instead of npm run, and start vite and playwright from their bins instead of npx, so a run under pnpm does not print npm's unknown-config warnings (npm's next major version rejects that config); test:ci and all other scripts, dependencies and metadata, including the reconciled upstream devDependencies @ast-grep/cli ^0.51.0 (fast-af #186) and vite 8.3.5 (fast-af #185), are upstream and fast-af.yml runs test:ci; Admitted for the preview prerelease (owner approval 2026-11-04): fast-element's preview seed version and its repository, homepage and bugs URLs now name lushly-dev/afd, which publishes it; the consumer check reads the runtime version from its manifest; Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af); Versioned for release by pnpm version-packages (specimen, specimen-afd, specimen-cli, specimen-fast-af); #806: typescript moves from upstream ~5.9.3 to the workspace's ^7.0.2; @rollup/plugin-typescript and its tslib peer are removed because rollup.config.js now bundles tsc's dist/esm output and nothing else imports tslib; Versioned for release by pnpm version-packages (fast-element, specimen); Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; neutral charcoal dark theme export and grid shrink fix for violet-text-field and violet-text-area; fast-element's version names the upstream line it carries (seed 3.1.4-preview) and the README documents the version scheme, why dependents keep workspace:^ peers, and the engines (#1790); Add fast-element performance baseline benchmark harness and deferred repeat batching experiment record (#1384); Versioned for release by pnpm version-packages (fast-element, specimen, specimen-afd, specimen-cli, specimen-fast-af, violet-elements, violet-npm); Versioned for release by pnpm version-packages (fast-element, violet-elements, violet-npm); Versioned for release by pnpm version-packages (afd-npm); sideEffects changes from upstream's false to [\"./dist/esm/scoped/polyfill.js\"], because that module runs the polyfill and then maps attachShadow's standard customElementRegistry option onto it, and with false a production bundler (rolldown in Loam's build) dropped the mapping call (#4329); Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329); The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/playwright.config.ts",
@@ -738,11 +738,11 @@
       "upstream_sha256": "6444c8435ef3362361fe6b930fc400bf3a596567e2ea928aaf55c585ce2c6b8b",
       "staged_path": "packages/element/packages/fast-element/playwright.config.ts",
       "staged_sha256": "6444c8435ef3362361fe6b930fc400bf3a596567e2ea928aaf55c585ce2c6b8b",
-      "current_import_sha256": "fbf84b08082a2d65edf17c891b922e4cc28bfe663d6cac62603a693a1379be28",
+      "current_import_sha256": "eadda0e48364f828f6a337c6e36e46314c2fb0436e592962a063557ee4d67683",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "The Playwright web server starts with pnpm run instead of npm run, so a run under pnpm does not print npm's unknown-config warnings; otherwise imported exact staged bytes"
+      "import_reason": "The Playwright web server starts with pnpm run instead of npm run, so a run under pnpm does not print npm's unknown-config warnings; otherwise imported exact staged bytes; The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/playwright.declarative.config.ts",
@@ -750,11 +750,11 @@
       "upstream_sha256": "4af26a7d0c1e5650be756de0c2123c3e89b3345d056ea2f13c130d5e3f0edd79",
       "staged_path": "packages/element/packages/fast-element/playwright.declarative.config.ts",
       "staged_sha256": "4af26a7d0c1e5650be756de0c2123c3e89b3345d056ea2f13c130d5e3f0edd79",
-      "current_import_sha256": "fd734007867e78dd1c34a5e0017db6814f731b35d5f12b6da51c7236767c61b1",
+      "current_import_sha256": "0f16914e975ae85ec5b352db5f4bb4924155feb910c49ee8d2a06b1bc27bf30f",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "The Playwright web server starts with pnpm run instead of npm run, so a run under pnpm does not print npm's unknown-config warnings; otherwise imported exact staged bytes"
+      "import_reason": "The Playwright web server starts with pnpm run instead of npm run, so a run under pnpm does not print npm's unknown-config warnings; otherwise imported exact staged bytes; The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/playwright.declarative.webui.config.ts",
@@ -762,11 +762,11 @@
       "upstream_sha256": "a403eb1323af4f8f62d678e6fb038ab229d882b8a2805d968d75e1a20be15a8b",
       "staged_path": "packages/element/packages/fast-element/playwright.declarative.webui.config.ts",
       "staged_sha256": "a403eb1323af4f8f62d678e6fb038ab229d882b8a2805d968d75e1a20be15a8b",
-      "current_import_sha256": "d70a186091e8fd4aaf5e284264fe7c1b004b654c7f5ea0a31c7c74434a3d1204",
+      "current_import_sha256": "a7f6f04f79642db048087e011723c0c9a7bd93a0c289d51283c59ce9c0fcc1d4",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "The Playwright web server starts with pnpm run instead of npm run, so a run under pnpm does not print npm's unknown-config warnings; otherwise imported exact staged bytes"
+      "import_reason": "The Playwright web server starts with pnpm run instead of npm run, so a run under pnpm does not print npm's unknown-config warnings; otherwise imported exact staged bytes; The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/rollup.config.js",
@@ -3020,11 +3020,11 @@
       "upstream_sha256": "fc090981704d8bb32d16107c817b315a11ff64b9eb2eea20c8d3f29635ab4bb3",
       "staged_path": "packages/element/packages/fast-element/test/declarative/fixtures/WRITING_FIXTURES.md",
       "staged_sha256": "fc090981704d8bb32d16107c817b315a11ff64b9eb2eea20c8d3f29635ab4bb3",
-      "current_import_sha256": "1cda7f60b3ed21962900fdc662a7cc6082788b853f4a5642127b22a52b495873",
+      "current_import_sha256": "15e3c5b907dcf7aa73d01c243612d3be5f56c9dc8691be2b92f06462f7a92aa0",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; The fixture guide says to stop the dev server before the Playwright tests, which no longer reuse a running server (#5594)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/test/declarative/fixtures/bindings/README.md",

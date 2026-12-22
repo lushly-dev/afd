@@ -90,7 +90,7 @@ async function seedEvidence(
 afterEach(async () => {
 	while (tempRoots.length > 0) {
 		const dir = tempRoots.pop() as string;
-		await rm(dir, { recursive: true, force: true });
+		await rm(dir, { recursive: true, force: true, maxRetries: 10 });
 	}
 });
 

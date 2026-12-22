@@ -309,7 +309,8 @@ This invokes `@microsoft/fast-build` for each auto-discovered fixture with `--co
 > **Tip:** If you're iterating on a fixture, use
 > `npm run dev:declarative -w @lushly-dev/fast-element` to start the Vite dev
 > server with file watching. But remember to run `build:fixtures` before
-> committing — the Vite dev server uses the generated `index.html`.
+> committing — the Vite dev server uses the generated `index.html`. Stop the dev
+> server before you run the Playwright tests: they use its port, and start their own.
 
 ### WebUI integration
 
