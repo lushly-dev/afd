@@ -17,7 +17,7 @@
   "a11y": [
     {
       "id": "text-area.describedby",
-      "text": "The textarea is described by its active error message or, when no error is shown, its supporting text; an aria-describedby on the host is not forwarded to it."
+      "text": "An aria-describedby on the host is resolved against ids in the host's own root and applied to the native textarea ahead of the active error message or, when no error is shown, the supporting text, in browsers with ARIA element reflection."
     }
   ],
   "state": [

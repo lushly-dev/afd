@@ -51669,6 +51669,13 @@
             },
             {
               "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.shadowRoot?.querySelector(\"textarea\") ?? null, () => resolveShadowCaptions( this.shadowRoot, this.displayErrorText ? this.errorId : this.supportingId, ), )"
+            },
+            {
+              "kind": "field",
               "name": "#internals",
               "privacy": "private",
               "type": {
@@ -52069,6 +52076,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
