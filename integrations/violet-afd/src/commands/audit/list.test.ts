@@ -2,6 +2,7 @@ import { parseAuditTime } from '@lushly-dev/violet-core/analysis';
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
@@ -195,7 +196,6 @@ describe('violet-audit-list command', () => {
 	});
 
 	it('withholds from a bound reader an old value holding a reference, on a record made before its origin was kept (#3929)', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {
@@ -240,7 +240,6 @@ describe('violet-audit-list command', () => {
 	});
 
 	it('redacts metadata.oldValueFrom when overriding a sibling-supplied included token', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {

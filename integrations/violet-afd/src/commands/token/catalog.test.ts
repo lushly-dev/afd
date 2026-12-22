@@ -1,5 +1,6 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from './add.js';
@@ -177,7 +178,6 @@ describe('violet-token-catalog command', () => {
 	});
 
 	it('omits sibling tokens subtracted on an included sibling from bound violet-token-catalog', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {

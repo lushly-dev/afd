@@ -6,6 +6,7 @@ import type { CommandContext } from '../commands/registry.js';
 import { specimenGetCommand } from '../commands/specimen/get.js';
 import { tokensMatrixCommand } from '../commands/token/matrix.js';
 import { buildTokenCatalog, hsl, seedRealisticSystem } from './realistic-system.js';
+import { DEMO_SEED_TIMEOUT } from './realistic-system.test-support.js';
 
 async function seeded(seed?: number, checks?: boolean) {
 	const context: CommandContext = { db: createMemoryDatabase(), actor: 'demo', traceId: 'demo' };
@@ -33,7 +34,7 @@ describe('realistic demo system', () => {
 		} finally {
 			clearInterval(timer);
 		}
-	}, 60_000);
+	}, DEMO_SEED_TIMEOUT);
 
 	it('lets timers run while it seeds', () => {
 		// A seed that never yields starves the host, and vitest's worker RPC with it

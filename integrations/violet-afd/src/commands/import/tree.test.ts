@@ -4,6 +4,7 @@ import {
 	nodeIdFromFileName,
 } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import { listCommand as constraintsListCommand } from '../constraints/list.js';
 import { validateCommand as constraintsValidateCommand } from '../constraints/validate.js';
 import { exportCommand } from '../export/export.js';
@@ -763,7 +764,6 @@ describe('violet-import-tree command', () => {
 	});
 
 	it('defaults omitted parent to bound root while refusing explicit null for bound keys', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {
@@ -823,7 +823,6 @@ describe('violet-import-tree command', () => {
 	});
 
 	it('imports a bound tree through a context whose store is a getter (#4459)', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		await registry.execute(
@@ -860,7 +859,6 @@ describe('violet-import-tree command', () => {
 	});
 
 	it("draws ids and times from a host's clock and random methods, keeping their receiver", async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		await registry.execute(

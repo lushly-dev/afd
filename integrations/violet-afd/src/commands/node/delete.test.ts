@@ -4,6 +4,7 @@
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registerKeyCommands, registry } from '../../index.js';
 import type { CommandContext } from '../registry.js';
 import { nodeCreateCommand } from './create.js';
 import { nodeDeleteCommand } from './delete.js';
@@ -120,7 +121,6 @@ describe('violet-node-delete command', () => {
 	});
 
 	it('compensates soft-delete on transient revocation error and guards concurrent violet-key-create', async () => {
-		const { initializeCore, registerKeyCommands, registry } = await import('../../index.js');
 		const { createMemoryKeyStore } = await import('@lushly-dev/violet-core/keys');
 		initializeCore();
 		registerKeyCommands();

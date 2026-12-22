@@ -5,6 +5,7 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import type { NodeType } from '@lushly-dev/violet-core/types';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import { listCommand as constraintsListCommand } from '../constraints/list.js';
 import { setCommand as constraintsSetCommand } from '../constraints/set.js';
 import { validateCommand as constraintsValidateCommand } from '../constraints/validate.js';
@@ -558,7 +559,6 @@ describe('violet-export-tree command', () => {
 	});
 
 	it('reports omitted outside-scope includes in dropped without naming the sibling', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {

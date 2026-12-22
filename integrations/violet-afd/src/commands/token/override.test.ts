@@ -4,6 +4,7 @@
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from './add.js';
@@ -192,7 +193,6 @@ describe('violet-token-override command', () => {
 	);
 
 	it('omits violet-token-resolve from TOKEN_NOT_FOUND suggestion when caller lacks tokens:read', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {
@@ -218,7 +218,6 @@ describe('violet-token-override command', () => {
 	});
 
 	it('serializes direct token overrides and protection toggles under lockTree: true (#3633)', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const lockCalls: Array<{ lockTree?: boolean }> = [];

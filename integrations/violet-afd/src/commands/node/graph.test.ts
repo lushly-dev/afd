@@ -1,5 +1,6 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import { tokenCopyCommand } from '../token/copy.js';
@@ -338,7 +339,6 @@ describe('violet-node-graph command', () => {
 	});
 
 	it('omits violet-node-list from deleted-root suggestions on all 7 omitted-rootId commands when caller lacks nodes:read', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {

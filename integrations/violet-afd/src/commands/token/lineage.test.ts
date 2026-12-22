@@ -4,6 +4,7 @@
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import { nodeCreateCommand } from '../node/create.js';
 import { nodeUpdateCommand } from '../node/update.js';
 import type { CommandContext } from '../registry.js';
@@ -292,7 +293,6 @@ describe('violet-token-lineage command', () => {
 	});
 
 	it('preserves outsideScope on a descendant inheriting a parent cross-branch copy', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {
