@@ -245,6 +245,14 @@ fn fill(
             }
         }
     }
+    if after.is_none() {
+        while kind < KINDS.len() {
+            if !page_of(cx, call, KINDS[kind], None, 1)?.items.is_empty() {
+                break;
+            }
+            kind += 1;
+        }
+    }
     let next = (kind < KINDS.len()).then(|| format!("{kind}:{}", after.as_deref().unwrap_or("")));
     Ok((items, next))
 }
