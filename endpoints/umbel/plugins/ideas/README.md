@@ -354,6 +354,14 @@ done
 
 `ideas-import` reads one page at a time, at a terminal, as the space's person.
 
+Pages may need a second round, or more after repeated rewording: a record is never written before the
+records it is about, and those can be on a later page. Such records are left out and listed in
+`waiting` (`{ ids, count }`, at most 100 ids), with a `RECORDS_WAITING` warning. Import every page in
+order, then all of them again, until none has records waiting; the last page then answers
+`matches: true` when the store holds what the archive does. Importing a page again never overwrites or
+repeats a record. If a whole round adds nothing and records still wait, their parents are not in the
+pages or cannot be read by you; the answer is the same for both.
+
 ## Limits
 
 Statements of 1 to 600 characters on one line; 64 ideas a capture; 0 to 8 tags each. Stored text

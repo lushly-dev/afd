@@ -339,11 +339,7 @@ async fn an_archive_item_out_of_shape_refuses_the_import() {
 /// the final page.
 async fn import_pages(fx: &Fx, pages: &[Value]) {
     for page in pages {
-        let mut import_input = json!({ "items": page["items"] });
-        if let Some(manifest) = page.get("manifest") {
-            import_input["manifest"] = manifest.clone();
-        }
-        let imported = fx.person("ideas-import", import_input).await;
+        let imported = fx.person("ideas-import", page_input(page)).await;
         let d = data(&imported);
         assert_eq!(d["differs"]["count"], 0);
         if page.get("manifest").is_some() {
@@ -788,4 +784,327 @@ fn shortened_refill_ending_at_last_record_gains_manifest_within_budget() {
         page2_data["items"][0].clone(),
     ];
     assert_eq!(combined, two_items);
+}
+
+const IDEA_A: &str = "idea-0000000000000000000000a0";
+const IDEA_B: &str = "idea-0000000000000000000000b0";
+const REVIEW_ID: &str = "rev-0000000000000000000000c0";
+/// B's proposal sorts before A's, so a page that ends inside them holds the wrong one first.
+const PROPOSAL_B: &str = "prp-000000000000000000000001";
+const PROPOSAL_A: &str = "prp-000000000000000000000002";
+
+/// A store of two ideas, both reworded and applied in one review, under the fixed ids above.
+async fn reworded_store() -> Fx {
+    let drawn = Fx::new();
+    let ids = drawn.capture(&STATEMENTS[..2]).await;
+    let reword = |idea: &str, statement: &str| json!({ "decide": "reword", "idea": idea, "version": 1, "statement": statement, "reason": "Clearer." });
+    let staged = drawn
+        .agent(
+            "ideas-review-stage",
+            json!({ "review": "new", "proposals": [
+                reword(&ids[0], "Oil wooden handles once each winter."),
+                reword(&ids[1], "Sharpen the hoe before you first weed."),
+            ] }),
+        )
+        .await;
+    let review = data(&staged)["review"].as_str().unwrap();
+    let applied = drawn
+        .person(
+            "ideas-review-apply",
+            json!({ "review": review, "part": "*", "digest": data(&staged)["digest"] }),
+        )
+        .await;
+    assert_eq!(data(&applied)["applied"]["reword"], 2, "{applied}");
+    let (items, _) = export_all(&drawn, 1000).await;
+    let proposal_of = |idea: &str| {
+        items
+            .iter()
+            .find(|i| i["kind"] == "proposal" && i["body"]["idea"] == idea)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    let mut text = json!(items).to_string();
+    for (from, to) in [
+        (proposal_of(&ids[0]), PROPOSAL_A),
+        (proposal_of(&ids[1]), PROPOSAL_B),
+        (review, REVIEW_ID),
+        (&ids[0], IDEA_A),
+        (&ids[1], IDEA_B),
+    ] {
+        text = text.replace(from, to);
+    }
+    let fixed: Value = serde_json::from_str(&text).unwrap();
+    let store = Fx::new();
+    let imported = store
+        .person("ideas-import", json!({ "items": fixed }))
+        .await;
+    assert_eq!(
+        data(&imported)["added"],
+        json!({ "idea": 2, "wording": 4, "review": 1, "proposal": 2 })
+    );
+    store
+}
+
+/// The import input of one exported page, with its manifest when it is the last.
+fn page_input(page: &Value) -> Value {
+    let mut input = json!({ "items": page["items"] });
+    if let Some(manifest) = page.get("manifest") {
+        input["manifest"] = manifest.clone();
+    }
+    input
+}
+
+/// The ids an import says wait, sorted, after checking its count.
+fn waiting(result: &Value) -> Vec<String> {
+    let waiting = &data(result)["waiting"];
+    let mut ids: Vec<String> = serde_json::from_value(waiting["ids"].clone()).unwrap();
+    assert_eq!(waiting["count"], ids.len(), "{result}");
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn pages_whose_records_need_each_other_restore_in_rounds() {
+    let first = reworded_store().await;
+    let pages = export_pages(&first, 6).await;
+    let ids: Vec<Vec<&str>> = pages
+        .iter()
+        .map(|page| {
+            let items = page["items"].as_array().unwrap();
+            items.iter().map(|i| i["id"].as_str().unwrap()).collect()
+        })
+        .collect();
+    let wordings = [IDEA_A, IDEA_B].map(|idea| [format!("{idea}.1"), format!("{idea}.2")]);
+    assert_eq!(
+        ids,
+        [
+            vec![
+                IDEA_A,
+                IDEA_B,
+                &wordings[0][0],
+                &wordings[0][1],
+                &wordings[1][0],
+                &wordings[1][1]
+            ],
+            vec![REVIEW_ID, PROPOSAL_B, PROPOSAL_A],
+        ]
+    );
+
+    let second = Fx::new();
+    // Page 1: the second wordings wait for the proposals of page 2; the rest is written.
+    let one = second.person("ideas-import", page_input(&pages[0])).await;
+    assert_eq!(
+        waiting(&one),
+        [wordings[0][1].clone(), wordings[1][1].clone()]
+    );
+    assert_eq!(data(&one)["added"]["idea"], 2);
+    assert_eq!(data(&one)["added"]["wording"], 2);
+    assert_eq!(data(&one)["affirmed"], 0);
+    let warned = warning(&one, "RECORDS_WAITING").expect("a RECORDS_WAITING warning");
+    assert_eq!(warned["details"], json!({ "count": 2 }));
+    assert!(
+        warned["message"]
+            .as_str()
+            .unwrap()
+            .contains("import the remaining pages, then this one again"),
+        "{warned}"
+    );
+    // Page 2: nothing waits, but the store does not match until page 1 is imported again.
+    let two = second.person("ideas-import", page_input(&pages[1])).await;
+    assert!(waiting(&two).is_empty(), "{two}");
+    assert!(warning(&two, "RECORDS_WAITING").is_none(), "{two}");
+    assert_eq!(data(&two)["added"]["proposal"], 2);
+    assert_eq!(data(&two)["matches"], false);
+    // The second round.
+    let one = second.person("ideas-import", page_input(&pages[0])).await;
+    assert!(waiting(&one).is_empty(), "{one}");
+    assert_eq!(data(&one)["added"]["wording"], 2);
+    assert_eq!(data(&one)["same"]["wording"], 2);
+    assert_eq!(data(&one)["affirmed"], 2);
+    let two = second.person("ideas-import", page_input(&pages[1])).await;
+    assert_eq!(data(&two)["matches"], true);
+
+    let manifest = &pages[1]["manifest"];
+    let (_, again) = export_all(&second, 6).await;
+    assert_eq!(again["digest"], manifest["digest"]);
+    assert_eq!(again["counts"], manifest["counts"]);
+}
+
+#[tokio::test]
+async fn a_record_whose_parent_never_arrives_waits_and_is_never_written() {
+    let (mut items, _) = export_all(&reworded_store().await, 1000).await;
+    // Without the review its proposals wait, and so do the wordings those proposals made.
+    items.retain(|item| item["kind"] != "review");
+    let expected = [
+        format!("{IDEA_A}.2"),
+        format!("{IDEA_B}.2"),
+        PROPOSAL_B.to_owned(),
+        PROPOSAL_A.to_owned(),
+    ];
+    let second = Fx::new();
+    for (round, added) in [(1, 2), (2, 0)] {
+        let imported = second
+            .person("ideas-import", json!({ "items": items }))
+            .await;
+        assert_eq!(waiting(&imported), expected, "round {round}");
+        assert_eq!(data(&imported)["added"]["idea"], added);
+        assert_eq!(data(&imported)["added"]["wording"], added);
+        assert_eq!(data(&imported)["unaffirmed"]["count"], 0);
+        let message = warning(&imported, "RECORDS_WAITING").unwrap()["message"].clone();
+        // With nothing new added, the warning says why instead of only asking for a retry.
+        assert_eq!(
+            message
+                .as_str()
+                .unwrap()
+                .contains("their parents are not in the pages imported so far or cannot be read"),
+            added == 0,
+            "round {round}: {message}"
+        );
+        let (stored, _) = export_all(&second, 1000).await;
+        assert_eq!(stored.len(), 4, "round {round}: {stored:?}");
+        assert!(
+            stored
+                .iter()
+                .all(|item| !expected.iter().any(|id| item["id"] == id.as_str())),
+            "round {round}: {stored:?}"
+        );
+    }
+}
+
+/// #3417: whether a parent exists is not told to a writer who may not read it.
+#[tokio::test]
+async fn a_missing_parent_and_an_unreadable_parent_give_the_same_answer() {
+    let (items, _) = export_all(&reworded_store().await, 1000).await;
+    let of = |id: &str| -> Vec<Value> {
+        let found = items.iter().filter(|item| item["id"] == id);
+        found.cloned().collect()
+    };
+    let child = of(&format!("{IDEA_A}.1"));
+    let mut answers = Vec::new();
+    for parent_exists in [false, true] {
+        let mut fx = Fx::with(&config_with(""));
+        if parent_exists {
+            let private = fx
+                .person("ideas-import", json!({ "items": of(IDEA_A) }))
+                .await;
+            assert_eq!(data(&private)["added"]["idea"], 1, "{private}");
+        }
+        std::fs::write(
+            fx.path("umbel.toml"),
+            config_with("").replace("local_id = \"ada\"", "local_id = \"bo\""),
+        )
+        .unwrap();
+        fx.at(NOW + 1_000);
+        // Twice: the second import adds nothing either, and says so the same way.
+        for _ in 0..2 {
+            let imported = fx.person("ideas-import", json!({ "items": child })).await;
+            assert_eq!(waiting(&imported), [format!("{IDEA_A}.1")]);
+            answers.push(json!([imported["data"], imported["warnings"]]));
+        }
+    }
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+}
+
+/// The host answers a parent id it cannot accept with the same code as a missing parent.
+#[tokio::test]
+async fn a_malformed_parent_still_stops_an_import_that_went_past_a_missing_one() {
+    let (items, _) = export_all(&reworded_store().await, 1000).await;
+    let of = |id: &str| items.iter().find(|item| item["id"] == id).unwrap().clone();
+    let mut malformed = of(PROPOSAL_A);
+    malformed["body"]["idea"] = Value::Null;
+    malformed["body"]["keep"] = json!("idea\n");
+    let fx = Fx::new();
+    let refused = fx
+        .person(
+            "ideas-import",
+            json!({ "items": [of(&format!("{IDEA_A}.1")), of(REVIEW_ID), malformed] }),
+        )
+        .await;
+    assert_eq!(code(&refused), "SERVICE_UNAVAILABLE", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["host"],
+        "RECORD_ACCESS_TARGET_INVALID"
+    );
+    // The record with a missing parent did not stop it: the review after it was written.
+    let (stored, _) = export_all(&fx, 1000).await;
+    assert_eq!(stored, [of(REVIEW_ID)]);
+}
+
+/// `n` archive wordings of an idea no store holds, each about `offered` missing candidates.
+fn orphans(n: u64, offered: u64) -> Vec<Value> {
+    let candidates: Vec<Value> = (1..=offered)
+        .map(|n| json!({ "idea": IDEA_B, "n": n }))
+        .collect();
+    let stub = support::stub::Stub::default();
+    stub.call(
+        "ideas-capture",
+        json!({ "ideas": [{ "statement": STATEMENTS[0], "type": "principle", "said": "person" }] }),
+    );
+    let exported = stub.call("ideas-export", json!({}));
+    let wording = data(&exported)["items"][1].clone();
+    (1..=n)
+        .map(|n| {
+            let mut item = wording.clone();
+            item["id"] = json!(format!("{IDEA_A}.{n}"));
+            item["body"]["idea"] = json!(IDEA_A);
+            item["body"]["n"] = json!(n);
+            item["body"]["offered"] = json!(candidates);
+            item
+        })
+        .collect()
+}
+
+#[test]
+fn waiting_counts_every_record_and_lists_at_most_a_hundred() {
+    let stub = support::stub::Stub::default();
+    let imported = stub.person("ideas-import", json!({ "items": orphans(101, 0) }));
+    let waiting = &data(&imported)["waiting"];
+    assert_eq!(waiting["count"], 101);
+    assert_eq!(waiting["ids"].as_array().unwrap().len(), 100);
+}
+
+/// A put names at most 16 parents. Named with only some of them, a record could be written with
+/// the rest unchecked, if the one that was missing arrived before the put (#3417).
+#[test]
+fn a_record_with_more_parents_than_a_put_names_is_not_put_while_one_is_missing() {
+    let stub = support::stub::Stub::default();
+    let imported = stub.person("ideas-import", json!({ "items": orphans(1, 17) }));
+    assert_eq!(data(&imported)["waiting"]["count"], 1, "{imported}");
+    assert!(
+        stub.state.lock().unwrap().writes.is_empty(),
+        "nothing is put"
+    );
+    // A record already stored is still compared, not said to wait.
+    let mut item = orphans(1, 17).remove(0);
+    let key = (
+        "wording".to_owned(),
+        item["id"].as_str().unwrap().to_owned(),
+    );
+    let stored = item["body"].clone();
+    stub.state.lock().unwrap().records.insert(key, stored);
+    let same = stub.person("ideas-import", json!({ "items": [item] }));
+    item["body"]["tags"] = json!(["handles"]);
+    let differs = stub.person("ideas-import", json!({ "items": [item] }));
+    assert_eq!(data(&same)["same"]["wording"], 1, "{same}");
+    assert_eq!(data(&differs)["differs"]["count"], 1, "{differs}");
+    for compared in [&same, &differs] {
+        assert_eq!(data(compared)["waiting"]["count"], 0, "{compared}");
+    }
+    assert!(stub.state.lock().unwrap().writes.is_empty());
+}
+
+/// As with few parents, an id the host cannot accept stops the import, wherever it stands.
+#[tokio::test]
+async fn a_malformed_parent_among_many_still_stops_the_import() {
+    let mut items = orphans(1, 17);
+    items[0]["body"]["offered"][16]["idea"] = json!("idea\n");
+    let refused = Fx::new()
+        .person("ideas-import", json!({ "items": items }))
+        .await;
+    assert_eq!(code(&refused), "SERVICE_UNAVAILABLE", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["host"],
+        "RECORD_ACCESS_TARGET_INVALID"
+    );
 }
