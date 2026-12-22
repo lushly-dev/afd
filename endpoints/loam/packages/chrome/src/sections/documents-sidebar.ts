@@ -159,8 +159,6 @@ type Shown = { kind: 'doc'; record: DocumentRecordV1 } | { kind: 'more'; type: s
 export class LoamDocumentsSidebar extends FASTElement {
 	kernel: LoamKernel | null = null;
 	host: LoamShell | null = null;
-	/** The compact class: no `Open beside` (5.2). */
-	compact = false;
 	declare dialogKind: 'rename' | 'links' | null;
 	declare dialogTitle: string;
 	declare error: string;
@@ -408,7 +406,10 @@ export class LoamDocumentsSidebar extends FASTElement {
 			];
 		}
 		return [
-			...(this.compact ? [] : [{ action: 'beside', label: 'Open beside' }]),
+			// None in the compact class (5.2), read as the menu opens, so a resize since counts (#5558).
+			...(this.host?.presentation.layoutClass === 'compact'
+				? []
+				: [{ action: 'beside', label: 'Open beside' }]),
 			{ action: 'rename', label: 'Rename' },
 			{ action: 'links', label: 'Links' },
 			{ action: 'trash', label: 'Trash' },

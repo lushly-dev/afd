@@ -77,7 +77,7 @@ export async function syncInspector(
 	if (!heard.has(shell)) {
 		heard.add(shell);
 		kernel.subscribe((event) => hear(shell, event, resync));
-		watchDrawer(shell);
+		watchLayout(shell);
 	}
 	const document = shows ? await activeDocument(kernel) : undefined;
 	const read =
@@ -105,7 +105,7 @@ export async function syncInspector(
 	const focused = !!was?.mount?.matches(':focus-within');
 	drop(shell, part);
 	if (!part || !record || !type || element === undefined) {
-		if (focused && part) focusAfter(shell, part);
+		if (focused) focusAfter(shell);
 		// No inspector for the active type: `layout-get` answers the part closed, writing nothing, so the shell hides
 		// it, and a note shows it again as the person left it (A-S3; the re-check's B1).
 		return false;
@@ -140,39 +140,55 @@ export async function syncInspector(
 	const empty = part.querySelector<HTMLElement>('loam-empty-state');
 	if (empty) empty.hidden = true;
 	part.prepend(mine.mount);
-	if (focused) focusAfter(shell, part, mine.mount);
+	if (focused) focusAfter(shell, mine.mount);
 	return true;
 }
 
 /** Whether the inspector's own `document-open` came while it held focus, which then follows the document (A-B1). */
 let opened = false;
 
-/** The shells whose inspector drawer is open, as their presentation last said. */
-const drawers = new WeakSet<LoamShell>();
-
-const drawerOpen = (shell: LoamShell) => shell.presentation.inspector === 'drawer';
-
 /**
- * Focus handed to the page as the inspector's drawer closed: the drawer gives focus back to what opened it, which
- * may be the page or gone, as after an agent's open or a return to a note that reopened it, so the active editor
- * takes it, else main (B1, N-1). Watched on the shell's presentation, which every open and close changes.
+ * Follow the shell's presentation, which every change of width, and every open and close of a part, changes. Each group
+ * of the editor area learns that the compact class began or ended, which changes no state the area would hear (5.2;
+ * #5558). And focus handed to the page as a drawer closed goes on: the drawer gives focus back to what opened it, which
+ * may be the page, gone or hidden, as after an agent's open, a return to a note that reopened it, or a document opened
+ * from the sidebar's own, so the active editor takes it, else main (B1, N-1).
  */
-function watchDrawer(shell: LoamShell): void {
-	if (drawerOpen(shell)) drawers.add(shell);
-	Observable.getNotifier(shell).subscribe(
-		{
-			handleChange() {
-				if (drawerOpen(shell)) drawers.add(shell);
-				else if (drawers.delete(shell))
-					void Updates.next().then(() => {
-						const doc = shell.ownerDocument;
-						const part = shell.shadowRoot?.querySelector<HTMLElement>('loam-inspector');
-						if (part?.hidden && doc.activeElement === doc.body) focusAfter(shell, part);
-					});
-			},
-		},
-		'presentation'
-	);
+function watchLayout(shell: LoamShell): void {
+	let was = shell.presentation;
+	const handleChange = () => {
+		const before = was;
+		was = shell.presentation;
+		const root = shell.shadowRoot;
+		const group = root?.querySelector<HTMLElement & { compact: boolean }>(
+			'loam-editor-area:not([hidden]) loam-editor-group'
+		);
+		if (group && group.compact !== (was.layoutClass === 'compact'))
+			void (shell as LoamShell & { editor?: { sync(): Promise<void> } }).editor?.sync();
+		for (const name of ['sidebar', 'inspector'] as const) {
+			if (before[name] !== 'drawer' || was[name] === 'drawer') continue;
+			void Updates.next().then(() => {
+				if (root?.querySelector<HTMLElement>(`loam-${name}`)?.hidden) focusEditor(shell);
+			});
+		}
+	};
+	Observable.getNotifier(shell).subscribe({ handleChange }, 'presentation');
+	// The class may have changed since the area rendered, while this chunk loaded.
+	handleChange();
+}
+
+/** Whether focus is on the page, or on something hidden, which the browser takes it from only as it next renders. */
+function adrift(shell: LoamShell): boolean {
+	const doc = shell.ownerDocument;
+	let at = doc.activeElement;
+	// The deepest: a dialog's or a drawer's own host is `display: contents`, which is never visible itself.
+	while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+	return at === doc.body || !at?.checkVisibility();
+}
+
+/** Focus left adrift goes to the active editor, else main; focus anything else has taken by then stays there. */
+export function focusEditor(shell: LoamShell): void {
+	if (adrift(shell)) focusAfter(shell);
 }
 
 /**
@@ -182,7 +198,7 @@ function watchDrawer(shell: LoamShell): void {
  * only after the inspector's own open: when an agent's or a server's call hid the part, focus inside a sandboxed
  * frame would leave the shell's chords, F6 among them, out of the person's reach, so main takes it.
  */
-function focusAfter(shell: LoamShell, part: HTMLElement, mount?: LoamMount): void {
+function focusAfter(shell: LoamShell, mount?: LoamMount): void {
 	const open = opened;
 	opened = false;
 	const kernel = shell.kernel as LoamKernel;
@@ -201,15 +217,18 @@ function focusAfter(shell: LoamShell, part: HTMLElement, mount?: LoamMount): voi
 			shell.shadowRoot?.querySelector<
 				HTMLElement & { kind: 'native' | 'view'; focusEditor(): void }
 			>(`loam-main loam-editor-frame[data-tab="${active}"]`);
-		const doc = shell.ownerDocument;
+		// Taken meanwhile, as by the palette that closed a drawer: it stays there.
+		if (!open && !mount && !adrift(shell)) return;
 		// A view still loading takes no focus: main does then.
 		if (frame && (open || frame.kind !== 'view')) {
 			frame.focusEditor();
-			if (doc.activeElement !== doc.body) return;
+			if (!adrift(shell)) return;
 		}
 		if ((mount?.surface as (HTMLElement & { focusFirst?(): boolean }) | null)?.focusFirst?.())
 			return;
-		const target = mount ? part : shell.shadowRoot?.querySelector<HTMLElement>('loam-main');
+		const target = shell.shadowRoot?.querySelector<HTMLElement>(
+			mount ? 'loam-inspector' : 'loam-main'
+		);
 		target?.setAttribute('tabindex', '-1');
 		target?.focus();
 	});
