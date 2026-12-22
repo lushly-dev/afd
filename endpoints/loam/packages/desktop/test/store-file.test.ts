@@ -88,6 +88,43 @@ function integrity(path: string): string {
 	}
 }
 
+/**
+ * Wait until the shell's own boot calls are journaled, and answer the journal's head. `ready()` ends at the
+ * `loam-stage-b` mark, before stage B imports `loam-project-links`, whose `project-list` is the last call an empty
+ * profile's boot journals: it can land, and move `lastProjectedJournalSeq`, between any two later reads (#3617).
+ * `after` is the head the page before a reload left, so its `project-list` never stands for this page's.
+ */
+async function bootJournaled(desktop: Desktop, after = 0): Promise<number> {
+	let head = 0;
+	await desktop.browser.waitUntil(
+		async () => {
+			const urlBooted = await desktop.browser.execute(
+				() =>
+					(document.querySelector('loam-shell') as unknown as { urlBooted?: boolean } | null)
+						?.urlBooted === true
+			);
+			if (!urlBooted) return false;
+			const database = new DatabaseSync(storeFile(desktop.data), { readOnly: true });
+			try {
+				const rows = database
+					.prepare('SELECT seq, entry FROM journal WHERE seq > ? ORDER BY seq')
+					.all(after) as Array<{ seq: number; entry: string }>;
+				head = rows.at(-1)?.seq ?? after;
+				return rows.some(
+					({ entry }) => (JSON.parse(entry) as { command: string }).command === 'project-list'
+				);
+			} finally {
+				database.close();
+			}
+		},
+		{
+			timeout: 30_000,
+			timeoutMsg: "the shell's boot never set urlBooted and journaled its project-list",
+		}
+	);
+	return head;
+}
+
 /** The IndexedDB databases the webview holds, by `indexedDB.databases()` and by the move's probe, which finds one by name. */
 function webviewDatabases(
 	desktop: Desktop
@@ -127,6 +164,8 @@ describe('P6-D8: the store file on the desktop (step 11d)', () => {
 			probed: { 'loam-store': 'absent', 'loam-journal': 'absent' },
 		});
 
+		await bootJournaled(desktop);
+
 		// Phase 0's layout scenario, journaled into the file and replayed from it with no difference.
 		expect((await desktop.call('layout-set', { sidebar: { open: false } })).success).toBe(true);
 		expect((await desktop.call('layout-set', { panel: { open: true } })).success).toBe(true);
@@ -148,6 +187,7 @@ describe('P6-D8: the store file on the desktop (step 11d)', () => {
 
 		// The layout's write is debounced by 300 ms (phase 0); a reload inside it can cut the write off.
 		await new Promise((resolve) => setTimeout(resolve, 800));
+		const left = await bootJournaled(desktop);
 		await desktop.browser.refresh();
 		await desktop.ready();
 		expect((await desktop.call('layout-get')).data).toEqual(before);
@@ -163,6 +203,8 @@ describe('P6-D8: the store file on the desktop (step 11d)', () => {
 			};
 			HTMLAnchorElement.prototype.click = () => undefined;
 		});
+		// The export is a snapshot and the file is read after it, so nothing may be journaled between the two.
+		const head = await bootJournaled(desktop, left);
 		const exported = await desktop.call('workspace-export');
 		expect(exported).toMatchObject({ success: true, data: { filename: 'loam-workspace.json' } });
 		const text = (await desktop.browser.execute(
@@ -175,6 +217,10 @@ describe('P6-D8: the store file on the desktop (step 11d)', () => {
 		};
 		expect(backup).toMatchObject({ format: 'loam-workspace', version: 1 });
 		const stored = records(storeFile(desktop.data));
+		// The snapshot holds the projection of every entry journaled before it, the shell's own last one included.
+		expect(backup.records.find(({ table }) => table === 'event_meta')?.row).toMatchObject({
+			lastProjectedJournalSeq: head,
+		});
 		expect(backup.records.map(({ table, id, row }) => [table, id, row])).toEqual(
 			stored.map(({ tbl, id, value }) => [tbl, id, JSON.parse(value)])
 		);
