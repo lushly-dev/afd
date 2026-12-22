@@ -11,7 +11,7 @@ class, file, line, disposition and decision, and the tree each reviewer read.
 
 ```bash
 node scripts/findings.mjs snapshot          # before each reviewer starts; prints the tree id
-node scripts/findings.mjs add --report review.txt --reviewer "Claude Opus 5.5" --effort high \
+node scripts/findings.mjs add --report review.txt --reviewer "Claude Opus 5.6" --effort high \
   --dispositions valid,declined,noise --reason 2="the port follows in #1234"
 node scripts/findings.mjs amend --finding 1 --decision check-added --tests scripts/a.test.mjs
 node scripts/findings.mjs prove             # the check added fails on the reviewed state
@@ -123,7 +123,7 @@ order of id. With no findings the block is its header alone.
 
 ````text
 ```afd-findings
-{"format":"afd-findings","version":1,"passes":[{"pass":1,"reviewer":"Claude Opus 5.5","effort":"high","tree":"3056079ed796c362b85f837590ac636248574215"},{"pass":2,"reviewer":"Gemini 4 Neon","effort":"high","tree":"3056079ed796c362b85f837590ac636248574215"}],"findings":3,"missing_tests":1}
+{"format":"afd-findings","version":1,"passes":[{"pass":1,"reviewer":"Claude Opus 5.6","effort":"high","tree":"3056079ed796c362b85f837590ac636248574215"},{"pass":2,"reviewer":"Gemini 4 Neon","effort":"high","tree":"3056079ed796c362b85f837590ac636248574215"}],"findings":3,"missing_tests":1}
 {"id":"1","pass":1,"label":"blocker","class":"logic","file":"scripts/a.mjs","lines":"12","disposition":"valid","decision":"check-added","added":{"tests":["scripts/a.test.mjs"]},"proof":null}
 {"id":"2","pass":1,"label":"improvement","class":"parity","file":"scripts/b.mjs","lines":"3-9","disposition":"declined","reason":"the port follows in #1234"}
 {"id":"3","pass":1,"label":"improvement","class":"missing-test","file":"scripts/c.mjs","lines":"1","disposition":"valid"}
