@@ -15,7 +15,7 @@ import '@lushly-dev/violet-elements/select/define';
 import type { VioletSelect } from '@lushly-dev/violet-elements/select';
 import { formatRoute } from '../route-format.js';
 import { documentsStyles } from './documents-styles.js';
-import { changesDocuments, dateOf, el, isoOf, numberOf } from './dom.js';
+import { changesDocuments, dateOf, el, isoOf, numberOf, resetsProjectAccess } from './dom.js';
 
 const DAY_MS = 86_400_000;
 /** How many rows the list reads at a time. */
@@ -135,6 +135,10 @@ export class LoamDocumentsSection extends FASTElement {
 	#refocus: number | null = null;
 	/** How many rows showed before a Show more: the first one after them takes focus once they render. */
 	#shown: number | null = null;
+	/** Replaced when the project or person changes, so what an earlier one's call ends with is dropped. */
+	#scope = {};
+	/** Counts what is said, so the newest wins. */
+	#saying = 0;
 
 	constructor() {
 		super();
@@ -156,6 +160,10 @@ export class LoamDocumentsSection extends FASTElement {
 		super.connectedCallback();
 		this.#unsubscribe ??=
 			this.kernel?.subscribe((event) => {
+				if (event.scopeChanged || resetsProjectAccess(event)) {
+					this.#scope = {};
+					void this.#say('');
+				}
 				// From anyone: a document or an app changed, or the actor did.
 				if (changesDocuments(event)) void this.read();
 			}) ?? null;
@@ -174,6 +182,14 @@ export class LoamDocumentsSection extends FASTElement {
 			: this.status === 'archived'
 				? 'No archived documents'
 				: 'No documents yet';
+	}
+
+	/** Say `text`: the region empties first, so the same words again are a change (#5559). */
+	async #say(text: string): Promise<void> {
+		const saying = ++this.#saying;
+		this.said = '';
+		await Updates.next();
+		if (saying === this.#saying) this.said = text;
 	}
 
 	focusHeading(): void {
@@ -259,6 +275,7 @@ export class LoamDocumentsSection extends FASTElement {
 		const kernel = this.kernel;
 		if (!kernel) return;
 		const read = ++this.#reads;
+		const scope = this.#scope;
 		try {
 			const [types, listed, workspace, projects] = await Promise.all([
 				kernel.call<{ types: DocumentTypeV1[] }>('document-type-list', { all: true }),
@@ -282,14 +299,15 @@ export class LoamDocumentsSection extends FASTElement {
 			this.documents = listed.data?.documents ?? [];
 			this.total = listed.data?.total ?? 0;
 			this.failure = '';
-			if (say) {
+			if (say && scope === this.#scope) {
 				const total = this.total;
-				this.said =
+				void this.#say(
 					total > this.documents.length
 						? `Showing ${numberOf(this.documents.length)} of ${numberOf(total)}`
 						: total === 1
 							? '1 document'
-							: `${numberOf(total)} documents`;
+							: `${numberOf(total)} documents`
+				);
 			}
 		} catch (cause) {
 			if (read !== this.#reads) return;
@@ -402,13 +420,17 @@ export class LoamDocumentsSection extends FASTElement {
 	}
 
 	async #restore(record: DocumentRecordV1): Promise<void> {
+		const scope = this.#scope;
 		const at = this.documents.findIndex((row) => row.id === record.id);
 		const result = await this.kernel?.call('document-restore', { document: record.id });
+		if (scope !== this.#scope) return;
 		// Only while the trash still shows: a view left meanwhile takes no focus from it later.
 		if (result?.success && this.status === 'trashed') this.#refocus = at;
-		this.said = result?.success
-			? `${record.title} restored`
-			: `${record.title} was not restored: ${result?.error?.message ?? 'it failed'}`;
+		await this.#say(
+			result?.success
+				? `${record.title} restored`
+				: `${record.title} was not restored: ${result?.error?.message ?? 'it failed'}`
+		);
 	}
 
 	/** The type and tag pickers, from the types and the tags of what is listed, the choice kept. */
