@@ -19,6 +19,8 @@
 //!   refusals including a real PostgreSQL v3 transaction-pooling proxy, and 64-caller journal
 //!   throughput >= 200 journaled commands/s on Linux, warned below the 300 target; D243, #4390,
 //!   #4476).
+//! - [`journal_report`]: what a short journal count in [`shared_machines`] prints before it fails
+//!   (#5413).
 //! - [`shared_leaks`]: exit point 5 (`hosted_leaks` probe suite re-run with every space on
 //!   PostgreSQL in `instances = "shared"`).
 //! - [`erasure_and_local`]: exit points 6 (end-to-end erasure across `pg_dump`s and keyring copies
@@ -28,6 +30,7 @@
 mod certified_and_diff;
 mod erasure_and_local;
 mod fixture;
+mod journal_report;
 mod moves_and_archive;
 mod shared_leaks;
 mod shared_machines;
