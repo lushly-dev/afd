@@ -327,7 +327,7 @@ describe('DirectClient onApprovalNeeded', () => {
 		});
 
 		it('counts the wait against the pipeline timeoutMs', async () => {
-			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
 			try {
 				let waitSignal: AbortSignal | undefined;
 				const hook = vi.fn<DirectApprovalHook>(({ signal }) => {
