@@ -1,0 +1,8 @@
+{
+	"about": "The page-check trial's arms (#5569), for phase 0's tasks (../prototype/tasks.json, whose preamble and task texts are used unchanged). {dir} is the folder that holds check-page.mjs, which only arm check may read.",
+	"arms": {
+		"none": "",
+		"brief": "Before you write, run `node scripts/components-brief.mjs <the components you will use>` from the repository root, once for the whole page, and work from its answer.",
+		"check": "Before you write, run `node scripts/components-brief.mjs <the components you will use>` from the repository root, once for the whole page, and work from its answer. After you write, run `node {dir}/check-page.mjs <your file>`. It opens each story in a browser and reports page errors, elements that were never defined and accessibility violations, and saves a screenshot of each that you can read. Fix what is wrong with your page and run it again until nothing is."
+	}
+}
