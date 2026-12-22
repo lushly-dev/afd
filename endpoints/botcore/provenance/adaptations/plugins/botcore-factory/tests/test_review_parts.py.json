@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_review_parts.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4420c5a7d317b8bdd55e2eabc3545e25418d460b66568ef99b7a65c2c89a4fbf",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Carry ordered multi-part afd-findings review files through factory lane handoff and post/replace PR comments via gateway pr-review-parts (#4506); Carry ordered afd-findings review parts through factory lane handoff and post/reconcile PR comments via gateway (#4506); Add regression tests covering review findings on multipart review handoff (#4506); Mark paused draft multipart PR ready on single-body repair and align lane_handoff docs (#4506); Provide isolated Git author/committer identity for temp repo commit-tree in test_review_parts.py (#4506); Carry ordered afd-findings review parts through factory lane handoff and post/reconcile PR comments via gateway (#4506); Address reconciled review findings on draft PR reconciliation, write budget, UTF-8 byte cap, and line splitting (#4506); Cover pre-open_pr closure recovery in test_review_parts.py (#4506); Guard multipart review gateway capabilities (draft, pr-review-parts) before push and fix UTF-8 subprocess decoding on Windows (#4506); Address Opus 5.6 review improvements on capability guard, remote handoff message, and test fixtures (#4506); Pass _check_pr_with_4510_ci_ok JSON payload over stdin to avoid Windows CreateProcess WinError 206 (#4506)"
+}

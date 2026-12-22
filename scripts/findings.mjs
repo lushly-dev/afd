@@ -730,7 +730,7 @@ export function checkBody(body) {
 		wantsParts: true,
 		count,
 		headerLine: block.lines.find((line) => line.trim() !== ''),
-		reason: `the header has "parts":${count}: its findings are in ${count} ${PART_FENCE} parts, so pass each part's file with --part-file (render --parts writes them). The factory lane cannot post parts yet (lushly-dev/afd#4506)`,
+		reason: `the header has "parts":${count}: its findings are in ${count} ${PART_FENCE} parts, so pass each part's file with --part-file (render --parts writes them; in the factory lane, pass them in part_files beside body_file)`,
 	};
 }
 

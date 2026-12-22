@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/service_pr_parts.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ee3e0d3ac5fe0c08d39e8098436408c1a56ea9d8a09a6f8d32e894b74b62b275",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Carry ordered multi-part afd-findings review files through factory lane handoff and post/replace PR comments via gateway pr-review-parts (#4506); Carry ordered afd-findings review parts through factory lane handoff and post/reconcile PR comments via gateway (#4506)"
+}

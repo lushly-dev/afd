@@ -159,6 +159,9 @@ class RouteClient:
             self.route, command, arguments or {}, on_behalf_of=on_behalf_of, token=self.token
         )
 
+    def catalog(self) -> dict[str, Any]:
+        return self._harness.catalog(self.route)
+
     def upload(self, data: bytes, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if self.token is None:
             return self._harness.upload(self.route, data, params or {})
@@ -257,6 +260,16 @@ class FakeGatewayHarness:
 
     def client(self, route: str = "owner", token: TokenRecord | None = None) -> RouteClient:
         return RouteClient(self, route, token)
+
+    def catalog(self, route: str) -> dict[str, Any]:
+        host = self._hosts[route]
+        return {
+            "name": host.name,
+            "route": route,
+            "profile": host.context.profile,
+            "commands": host.catalog(),
+            "topics": sorted(host.docs),
+        }
 
     def world_data(self) -> dict[str, Any]:
         return json.loads(self.github_file.read_text(encoding="utf-8"))

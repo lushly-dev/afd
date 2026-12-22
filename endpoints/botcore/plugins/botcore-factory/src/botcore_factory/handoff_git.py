@@ -8,10 +8,12 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from botcore_factory.real_run import Run
+from botcore_factory.review_parts import MAX_REVIEW_PARTS, PART_FILENAME_RE
 from botcore_factory.world import GatewayError, WorldError
 
 _COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{7,64}$")
@@ -124,22 +126,63 @@ class HandoffGitMixin:
         branch: str,
         head: str,
         payload: dict[str, Any],
+        *,
+        body_parts: Sequence[str] = (),
     ) -> None:
         safe_id = self._validate_ref_part(request_id, allow_slash=False)
         safe_branch = self._validate_ref_part(branch, allow_slash=True)
         safe_head = self._validate_sha(head)
         # Push the commit first so the lane host never reads an inbox entry whose head is missing.
         self.push_queue_ref(worktree, safe_branch, safe_head)
-        body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        files: dict[str, str] = {
+            "request.json": json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        }
+        for index, part_text in enumerate(body_parts, 1):
+            files[f"part-{index}.md"] = part_text
         self._gateway.call(
             "ref-publish",
             {
                 "repo": self._repo(worktree),
                 "ref": f"refs/factory/inbox/{safe_id}",
-                "files": {"request.json": body},
+                "files": files,
                 "message": f"Handoff request {safe_id}",
             },
         )
+
+    def _read_inbox_parts(self, ref: str, raw: dict[str, Any]) -> list[str] | None:
+        """Read ordered ``part-1.md..part-N.md`` files from ``ref``, validating completeness."""
+        tree_files = [
+            name.strip()
+            for name in self.run(["git", "ls-tree", "--name-only", ref]).splitlines()
+            if name.strip()
+        ]
+        part_entries: dict[int, str] = {}
+        for name in tree_files:
+            if name == "request.json":
+                continue
+            matched = PART_FILENAME_RE.fullmatch(name)
+            if not matched:
+                raise WorldError(f"unexpected file {name!r} in {ref}")
+            part_entries[int(matched.group(1))] = name
+        declared = raw.get("reviewPartsCount")
+        if declared is not None and (
+            type(declared) is not int or declared < 0 or declared > MAX_REVIEW_PARTS
+        ):
+            raise WorldError(f"invalid reviewPartsCount {declared!r} in {ref}")
+        expected_count = declared if declared is not None else len(part_entries)
+        if expected_count == 0 and not part_entries:
+            return None
+        if expected_count > MAX_REVIEW_PARTS:
+            raise WorldError(f"too many review parts ({expected_count}) in {ref}")
+        if sorted(part_entries) != list(range(1, expected_count + 1)):
+            raise WorldError(
+                f"incomplete review parts in {ref}: declared {expected_count}, "
+                f"found {sorted(part_entries.values())}"
+            )
+        return [
+            self.run(["git", "show", f"{ref}:part-{index}.md"])
+            for index in range(1, expected_count + 1)
+        ]
 
     def handoff_inbox(self) -> list[dict[str, Any]]:
         listed = self.run(["git", "ls-remote", "origin", "refs/factory/inbox/*"]).strip()
@@ -164,11 +207,19 @@ class HandoffGitMixin:
                 raw = _parse_json_object(
                     self.run(["git", "show", f"{ref}:request.json"]), f"git show {ref}"
                 )
+                if "bodyParts" in raw:
+                    raise WorldError(
+                        f"request.json in {ref} must not carry inline bodyParts; "
+                        "store review parts in part-<k>.md files"
+                    )
+                parts = self._read_inbox_parts(ref, raw)
             except WorldError as exc:
                 items.append({"id": ref_id, "_malformed": str(exc)})
                 continue
             # Ref name is authoritative so a payload cannot spoof or hide its own ref id.
             raw["id"] = ref_id
+            if parts is not None:
+                raw["bodyParts"] = parts
             items.append(raw)
         return items
 

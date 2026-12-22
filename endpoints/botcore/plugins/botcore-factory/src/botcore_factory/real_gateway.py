@@ -216,6 +216,19 @@ class GatewayBridge:
         client = self._resolve()
         return _raise_for_result(command, client.call(command, args))
 
+    def catalog(self) -> dict[str, Any]:
+        """Fetch this route's command catalog (``GET /<route>/catalog``)."""
+        client = self._resolve()
+        fetch = getattr(client, "catalog", None)
+        if not callable(fetch):
+            return {"commands": []}
+        result = fetch()
+        if not isinstance(result, dict):
+            raise GatewayUnavailable("Gateway returned a non-object answer for catalog")
+        if result.get("success") is False:
+            _raise_for_result("catalog", result)
+        return result
+
     def upload(self, data: bytes, repo: str) -> str:
         client = self._resolve()
         uploaded = _raise_for_result("upload", client.upload(data, {"repo": repo}))

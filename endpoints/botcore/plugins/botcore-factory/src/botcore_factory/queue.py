@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from collections.abc import Sequence
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -38,6 +39,11 @@ from botcore_factory.labels import Trust, outside_reason
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
 from botcore_factory.lane_host import read_lane_host
 from botcore_factory.real_gateway import strip_closing_lines
+from botcore_factory.review_parts import (
+    read_part_files,
+    validate_part_file_paths,
+    validate_review_parts,
+)
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.trunk_commands import CONFLICT_LIST_LIMIT, format_conflict_list
 from botcore_factory.trunk_units import (
@@ -256,22 +262,83 @@ def _check_review(
         )
 
 
-def _check_body(
-    factory: Factory, worktree: str, body_file: str | None, closes: list[int] | None = None
-) -> None:
-    """The adapter's ``body_check`` on the resolved body file, from the cell's own worktree,
-    after the gateway's closing-keyword rule (``stray_closing_keyword``, with ``closes`` the
-    issues the lane will write Closes lines for).
+def _resolve_part_files(
+    body_file: str | None,
+    part_files: Sequence[str] | None,
+    cell: dict[str, Any] | None,
+) -> list[str]:
+    """Resolve ordered review part files for this enqueue/handoff.
 
-    Fast feedback only, since it runs the branch's copy: the lane checks the whole body again
-    with the base's copy before it posts it, and ejects as ``body-invalid``. No body file, or one
-    that is not there, leaves the lane nothing of the cell's to post, so nothing is checked."""
+    Explicit ``part_files`` wins (``[]`` clears prior part files). Omitting both ``body_file`` and
+    ``part_files`` inherits the previous attempt's ``partFiles`` alongside ``bodyFile``; supplying a
+    new ``body_file`` without ``part_files`` treats the new render as single-body (``[]``).
+    """
+    if part_files is not None:
+        return list(part_files)
+    if body_file is None:
+        prior = (cell or {}).get("partFiles")
+        if isinstance(prior, list):
+            return [str(p) for p in prior]
+    return []
+
+
+def _check_body(
+    factory: Factory,
+    worktree: str,
+    body_file: str | None,
+    closes: list[int] | None = None,
+    part_files: Sequence[str] | None = None,
+) -> tuple[str | None, list[str]]:
+    """The adapter's ``body_check`` on the resolved body file (and optional ordered ``part_files``),
+    from the cell's own worktree, after the gateway's closing-keyword rule and part-set checks.
+
+    Fast feedback only, since it runs the branch's copy: the lane checks the whole body and parts
+    again with the base's copy before it posts them, and ejects as ``body-invalid``. Returns the
+    checked ``(body_text, ordered_parts)`` pair read from the worktree."""
     command = factory.config.body_check
+    resolved_parts = list(part_files or ())
+    if resolved_parts and not body_file:
+        raise Refusal(
+            "BODY_INVALID",
+            "part_files were provided without a pull request body_file",
+            "Pass body_file beside part_files (e.g. .factory/pr-body.md), then lane-enqueue or "
+            "lane-handoff again, with nothing to commit",
+            recovery=fix_input("body_file"),
+        )
     if not body_file:
-        return
+        return None, []
     body = factory.world.git.read_file(worktree, body_file)
     if not body:
-        return
+        if resolved_parts:
+            raise Refusal(
+                "BODY_INVALID",
+                f"The pull request body {body_file} is missing or empty while part_files "
+                "were given",
+                f"Write {body_file} beside part_files, then lane-enqueue or lane-handoff again, "
+                "with nothing to commit",
+                recovery=EXTERNAL,
+            )
+        return body, []
+    parts: list[str] = []
+    if resolved_parts:
+        parts, read_err = read_part_files(factory.world.git.read_file, worktree, resolved_parts)
+        if read_err is not None:
+            raise Refusal(
+                "BODY_INVALID",
+                f"The pull request review parts were refused: {read_err}",
+                "Pass every existing part-<k>.md written by findings.mjs render --parts, then "
+                "lane-enqueue or lane-handoff again, with nothing to commit",
+                recovery=EXTERNAL,
+            )
+        part_err = validate_review_parts(parts)
+        if part_err is not None:
+            raise Refusal(
+                "BODY_INVALID",
+                f"The pull request review parts were refused: {part_err}",
+                "Pass the complete ordered part-1.md..part-N.md set from findings.mjs render "
+                "--parts, then lane-enqueue or lane-handoff again, with nothing to commit",
+                recovery=EXTERNAL,
+            )
     keyword = stray_closing_keyword(body, closes or [])
     if keyword is not None:
         raise Refusal(
@@ -282,9 +349,9 @@ def _check_body(
             recovery=EXTERNAL,
         )
     if not command:
-        return
+        return body, parts
     try:
-        done = run_body_check(factory.world.processes, command, body, worktree)
+        done = run_body_check(factory.world.processes, command, body, worktree, parts=parts)
     except WorldError as exc:  # It could not run, or ran too long.
         raise Refusal(
             "BODY_CHECK_FAILED",
@@ -293,7 +360,7 @@ def _check_body(
             recovery=EXTERNAL,
         ) from exc
     if done.returncode == 0:
-        return
+        return body, parts
     lines = _first_lines(done.stderr + "\n" + done.stdout)
     why = f": {lines[0][:300]}" if lines else ""
     if done.returncode != BODY_REFUSED:
@@ -462,7 +529,12 @@ def _read_test_changes(
         ) from exc
 
 
-def _check_inputs(factory: Factory, branch: str, body_file: str | None) -> None:
+def _check_inputs(
+    factory: Factory,
+    branch: str,
+    body_file: str | None,
+    part_files: Sequence[str] | None = None,
+) -> None:
     if matches(branch, factory.config.ignore_branches):
         raise Refusal(
             "IGNORED_BRANCH",
@@ -478,6 +550,16 @@ def _check_inputs(factory: Factory, branch: str, body_file: str | None) -> None:
                 f"body_file must be a path inside the worktree: {body_file!r}",
                 "Pass the PR body's path relative to the worktree, e.g. pr-body.md",
                 recovery=fix_input("body_file"),
+            )
+    if part_files is not None:
+        problem = validate_part_file_paths(part_files)
+        if problem is not None:
+            raise Refusal(
+                "BODY_FILE_OUTSIDE",
+                problem,
+                "Pass ordered paths relative to the worktree in part_files, e.g. "
+                "[.factory/review-parts/part-1.md, .factory/review-parts/part-2.md]",
+                recovery=fix_input("part_files"),
             )
 
 
@@ -913,11 +995,12 @@ def enqueue(
     *,
     session: bool = False,
     issues: list[int] | None = None,
+    part_files: list[str] | None = None,
 ) -> dict[str, Any]:
     """The checks run outside the state lock (the cheap stages take minutes); the worktree is
     read again under it, so what joins the queue is the head that was checked."""
     branch, head = _worktree(factory, worktree)
-    _check_inputs(factory, branch, body_file)
+    _check_inputs(factory, branch, body_file, part_files)
     snapshot_state = factory.store.read()
     cell, session_issues = _resolve_enqueue_cell(
         factory,
@@ -932,8 +1015,13 @@ def enqueue(
     _check_host(factory)
     _check_clean(factory, worktree)
     _check_review(factory, worktree, head, branch, session=bool(cell.get("session")))
+    resolved_part_files = _resolve_part_files(body_file, part_files, cell)
     _check_body(
-        factory, worktree, body_file or cell.get("bodyFile"), list(cell.get("issues") or [])
+        factory,
+        worktree,
+        body_file or cell.get("bodyFile"),
+        list(cell.get("issues") or []),
+        resolved_part_files,
     )
     _check_gate(factory, worktree, branch, head, cell, snapshot_state)
     stages = _prequeue(factory, worktree)
@@ -1023,6 +1111,7 @@ def enqueue(
         first_enqueued_at = factory.store.first_enqueued(branch) or now
         repaired = cell.get("state") == "ejected"
         title = title or cell.get("title")
+        resolved_part_files = _resolve_part_files(body_file, part_files, cell)
         body_file = body_file or cell.get("bodyFile")
         entry = {
             "branch": branch,
@@ -1031,6 +1120,7 @@ def enqueue(
             "enqueuedAt": now,
             "title": title,
             "bodyFile": body_file,
+            **({"partFiles": resolved_part_files} if resolved_part_files else {}),
             "issues": cell.get("issues", []),
             **({"units": trunk_units, "changed": changed_paths} if factory.trunk_mode else {}),
             **({"session": True} if session else {}),
@@ -1051,8 +1141,12 @@ def enqueue(
             now=now,
         )
         cell.update(state=placed, head=head, title=title, bodyFile=body_file, worktree=worktree)
-        cell.pop("question", None)
-        cell.pop("parkedAt", None)
+        if resolved_part_files:
+            cell["partFiles"] = resolved_part_files
+        else:
+            cell.pop("partFiles", None)
+        for key in ("bodyParts", "bodyText", "question", "parkedAt"):
+            cell.pop(key, None)
         if report is not None:
             cell["testChanges"] = report
         answered = answer(state, "lane-enqueue", now, branch=branch)

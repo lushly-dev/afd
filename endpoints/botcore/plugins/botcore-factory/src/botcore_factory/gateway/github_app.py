@@ -711,6 +711,13 @@ class GitHubApp(PullArtifactReads):
         row = self._call("POST", f"/repos/{repo}/issues/{number}/comments", json={"body": body})
         return _rest_comment(row)
 
+    def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]:
+        path = f"/repos/{repo}/issues/comments/{comment_id}"
+        return _rest_comment(self._call("PATCH", path, json={"body": body}))
+
+    def delete_comment(self, repo: str, comment_id: int) -> None:
+        self._call("DELETE", f"/repos/{repo}/issues/comments/{comment_id}", none=(404,))
+
     def create_issue(
         self, repo: str, title: str, body: str, labels: list[str], type: str | None = None
     ) -> int:
@@ -952,17 +959,26 @@ class GitHubApp(PullArtifactReads):
         }
 
     def create_pull(
-        self, repo: str, branch: str, title: str, body: str, *, base: str = "main"
+        self,
+        repo: str,
+        branch: str,
+        title: str,
+        body: str,
+        *,
+        base: str = "main",
+        draft: bool = False,
     ) -> int:
-        row = self._call(
-            "POST",
-            f"/repos/{repo}/pulls",
-            json={"head": branch, "base": base, "title": title, "body": body},
-        )
+        payload: dict[str, Any] = {"head": branch, "base": base, "title": title, "body": body}
+        if draft:
+            payload["draft"] = True
+        row = self._call("POST", f"/repos/{repo}/pulls", json=payload)
         return int(row["number"])
 
     def update_pull(self, repo: str, number: int, *, title: str, body: str) -> None:
         self._call("PATCH", f"/repos/{repo}/pulls/{number}", json={"title": title, "body": body})
+
+    def mark_ready(self, repo: str, number: int) -> None:
+        self._graphql(_MARK_READY, id=self._node_id(repo, number))
 
     def _squash_body(self, repo: str, number: int, method: str) -> str | None:
         """A squash's body (``squash_body``); None for another method, which adds no trailers."""
@@ -1230,6 +1246,7 @@ def _pull_shape(node: dict[str, Any], bot: str, repo: str | None = None) -> dict
         "title": node["title"],
         "body": node["body"],
         "author": author,
+        "draft": bool(node.get("isDraft")),
         "labels": [label["name"] for label in node["labels"]["nodes"]],
         "mergeable": mergeable,
         "mergedAt": node.get("mergedAt"),
@@ -1379,7 +1396,7 @@ _ISSUE_FIELDS = f"""number state title body createdAt closedAt authorAssociation
       nodes {{ ... on ClosedEvent {{ createdAt }} }}
     }}
     {_COMMENTS}"""
-_PULL_FIELDS = """number state title body headRefName baseRefName headRefOid mergeable
+_PULL_FIELDS = """number state isDraft title body headRefName baseRefName headRefOid mergeable
     mergeStateStatus mergedAt author { __typename login } autoMergeRequest { enabledAt }
     isMergeQueueEnabled isInMergeQueue mergeQueueEntry { state position headCommit { oid } }
     timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
@@ -1426,67 +1443,55 @@ _INTAKE_PAGE_QUERY = """query($owner: String!, $name: String!, $number: Int!, $b
     }
   }
 }""".replace("{_INTAKE_NODES}", _INTAKE_NODES)
-_ISSUE_TYPES = """query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { issueTypes(first: 100) { nodes { name isEnabled } } }
-}"""
-_ISSUE_QUERY = f"""query($owner: String!, $name: String!, $number: Int!) {{
-  repository(owner: $owner, name: $name) {{
-    issue(number: $number) {{ {_ISSUE_FIELDS} {_CLOSED_BY} }}
-  }}
-}}"""
-_ISSUES_QUERY = f"""query($owner: String!, $name: String!, $states: [IssueState!],
-                   $cursor: String) {{
-  repository(owner: $owner, name: $name) {{
-    issues(first: 50, after: $cursor, states: $states,
-           orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
-      pageInfo {{ hasNextPage endCursor }}
-      nodes {{ {_ISSUE_FIELDS} }}
-    }}
-  }}
-}}"""
-_PULL_QUERY = f"""query($owner: String!, $name: String!, $number: Int!) {{
-  repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ {_PULL_FIELDS} }} }}
-}}"""
-_PULLS_QUERY = f"""query($owner: String!, $name: String!, $states: [PullRequestState!],
-                  $cursor: String) {{
-  repository(owner: $owner, name: $name) {{
-    pullRequests(first: 50, after: $cursor, states: $states,
-                 orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
-      pageInfo {{ hasNextPage endCursor }}
-      nodes {{ {_PULL_FIELDS} }}
-    }}
-  }}
-}}"""
-_BRANCH_PULLS_QUERY = f"""query($owner: String!, $name: String!, $branch: String!,
-                         $cursor: String) {{
-  repository(owner: $owner, name: $name) {{
-    pullRequests(first: 50, after: $cursor, headRefName: $branch,
-                 states: [OPEN, CLOSED, MERGED]) {{
-      pageInfo {{ hasNextPage endCursor }}
-      nodes {{ {_PULL_FIELDS} }}
-    }}
-  }}
-}}"""
-_ENABLE_AUTO_MERGE = """mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!,
-                 $body: String) {
-  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method,
-                                     expectedHeadOid: $head, commitBody: $body}) {
-    clientMutationId
-  }
-}"""
-_DISABLE_AUTO_MERGE = """mutation($id: ID!) {
-  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
-}"""
-_ENQUEUE = """mutation($id: ID!, $head: GitObjectID!) {
-  enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) {
-    mergeQueueEntry { state position }
-  }
-}"""
-_DEQUEUE = """mutation($id: ID!) {
-  dequeuePullRequest(input: {id: $id}) { clientMutationId }
-}"""
-_REVERT = """mutation($id: ID!, $title: String!, $body: String!) {
-  revertPullRequest(input: {pullRequestId: $id, title: $title, body: $body}) {
-    revertPullRequest { number }
-  }
-}"""
+_ISSUE_TYPES = (
+    "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) "
+    "{ issueTypes(first: 100) { nodes { name isEnabled } } } }"
+)
+_ISSUE_QUERY = (
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, "
+    f"name: $name) {{ issue(number: $number) {{ {_ISSUE_FIELDS} {_CLOSED_BY} }} }} }}"
+)
+_ISSUES_QUERY = (
+    "query($owner: String!, $name: String!, $states: [IssueState!], $cursor: String) { "
+    "repository(owner: $owner, name: $name) { issues(first: 50, after: $cursor, states: $states, "
+    f"orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} "
+    f"nodes {{ {_ISSUE_FIELDS} }} }} }} }}"
+)
+_PULL_QUERY = (
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, "
+    f"name: $name) {{ pullRequest(number: $number) {{ {_PULL_FIELDS} }} }} }}"
+)
+_PULLS_QUERY = (
+    "query($owner: String!, $name: String!, $states: [PullRequestState!], $cursor: String) { "
+    "repository(owner: $owner, name: $name) { pullRequests(first: 50, after: $cursor, "
+    "states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage "
+    f"endCursor }} nodes {{ {_PULL_FIELDS} }} }} }} }}"
+)
+_BRANCH_PULLS_QUERY = (
+    "query($owner: String!, $name: String!, $branch: String!, $cursor: String) { "
+    "repository(owner: $owner, name: $name) { pullRequests(first: 50, after: $cursor, "
+    "headRefName: $branch, states: [OPEN, CLOSED, MERGED]) { pageInfo { hasNextPage endCursor } "
+    f"nodes {{ {_PULL_FIELDS} }} }} }} }}"
+)
+_ENABLE_AUTO_MERGE = (
+    "mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!, $body: String) { "
+    "enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, "
+    "expectedHeadOid: $head, commitBody: $body}) { clientMutationId } }"
+)
+_DISABLE_AUTO_MERGE = (
+    "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) "
+    "{ clientMutationId } }"
+)
+_MARK_READY = (
+    "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+    "{ clientMutationId } }"
+)
+_ENQUEUE = (
+    "mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, "
+    "expectedHeadOid: $head}) { mergeQueueEntry { state position } } }"
+)
+_DEQUEUE = "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }"
+_REVERT = (
+    "mutation($id: ID!, $title: String!, $body: String!) { revertPullRequest(input: "
+    "{pullRequestId: $id, title: $title, body: $body}) { revertPullRequest { number } } }"
+)

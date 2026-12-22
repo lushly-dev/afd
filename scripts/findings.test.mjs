@@ -1715,7 +1715,7 @@ describe('a long record in parts', () => {
 			assert.match(result.reason, reason);
 		});
 
-	it("finding 3: the lane's body_check is main's plain check, which refuses a parts header and names #4506", () => {
+	it("finding 3: the lane's body_check refuses a parts header without --part-file and accepts it with its part files", () => {
 		const toml = readFileSync(join(dirname(script), '..', 'botcore.toml'), 'utf8');
 		const argv = [.../^body_check = \[([\s\S]*?)\]/m.exec(toml)[1].matchAll(/"([^"]*)"/g)].map(
 			(m) => m[1]
@@ -1730,14 +1730,30 @@ describe('a long record in parts', () => {
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), 'afd-findings-lane-')));
 		temporary.push(directory);
 		const file = join(directory, 'body.md');
-		writeFileSync(file, headerBody());
+		const rendered = renderParts(stateOf(30), 4_000);
+		writeFileSync(file, body(rendered.block));
+		const partFiles = rendered.parts.map((part, index) => {
+			const partPath = join(directory, `part-${index + 1}.md`);
+			writeFileSync(partPath, `${part}\n`);
+			return partPath;
+		});
 		const lane = spawnSync(
 			process.execPath,
 			[script, ...argv.slice(2).map((a) => a.replace('{body_file}', file))],
 			{ encoding: 'utf8', env: environment }
 		);
 		assert.equal(lane.status, REFUSED, lane.stderr);
-		assert.match(lane.stderr, /pass each part's file with --part-file.*lushly-dev\/afd#4506/);
+		assert.match(lane.stderr, /pass each part's file with --part-file.*part_files/);
+		const laneWithParts = spawnSync(
+			process.execPath,
+			[
+				script,
+				...argv.slice(2).map((a) => a.replace('{body_file}', file)),
+				...partFiles.flatMap((partPath) => ['--part-file', partPath]),
+			],
+			{ encoding: 'utf8', env: environment }
+		);
+		assert.equal(laneWithParts.status, 0, laneWithParts.stderr);
 		const unknown = run(['check-body', '--body-file', 'b', '--parts-from', 'comments'], {
 			readInput: () => headerBody(),
 		});

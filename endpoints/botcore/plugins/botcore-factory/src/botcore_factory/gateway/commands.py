@@ -24,6 +24,7 @@ from botcore_factory.gateway import (
     maintenance,
     records,
     reservations,
+    service_pr_parts,
     writers,
 )
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
@@ -227,6 +228,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "ref-publish",
         "ref-delete",
         "pr-open",
+        "pr-review-parts",
         "verification-record",
         "pr-merge",
         "pr-dequeue",
@@ -720,6 +722,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         body: str,
         closes: list[int] | None = None,
         base: Name = "main",
+        draft: bool = False,
     ) -> CommandResult[Any]:
         """Open the branch's pull request, or update the open one; the gateway writes the
         closing lines.
@@ -731,8 +734,12 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             body: The body, without closing keywords, checked for secrets.
             closes: The issues it closes.
             base: The target base branch (defaults to ``main``).
+            draft: Open a new pull request as a draft (passing ``false`` on an existing draft
+                marks it ready for review).
         """
-        return await write(lambda: get().pr_open(repo, branch, title, body, closes or [], base))
+        return await write(
+            lambda: get().pr_open(repo, branch, title, body, closes or [], base, draft=draft)
+        )
 
     async def verification_record(
         repo: Repo, head: Sha, result: Literal["passed", "failed"], summary: str
@@ -1170,6 +1177,26 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
     }
 
 
+def _pr_part_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
+    """``pr-review-parts`` (#4506)."""
+    write = _writer(get)
+
+    async def pr_review_parts(repo: Repo, number: Number, parts: list[str]) -> CommandResult[Any]:
+        """Post, replace, or delete bot-authored ``afd-findings-part`` comments on an open
+        gateway pull request (#4506).
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The open gateway-authored pull request number.
+            parts: Ordered ``afd-findings-part`` comment bodies (part 1..N of N), or ``[]`` to
+                delete existing bot review part comments. Each part is checked for secrets, size
+                and strict v1 block format before any comment is written.
+        """
+        return await write(lambda: service_pr_parts.pr_review_parts(get(), repo, number, parts))
+
+    return {"pr-review-parts": pr_review_parts}
+
+
 def _recovery_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
     """issue-claim-pending and issue-claim-recover (#5501)."""
     run, write = _run, _writer(get)
@@ -1232,6 +1259,7 @@ def make_commands(
     handlers = {
         **_reads_claims_and_issues(route, get, host),
         **_lane_and_records(get),
+        **_pr_part_commands(get),
         **_writer_commands(get),
         **_reservation_commands(route, get),
         **_recovery_commands(get),

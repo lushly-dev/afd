@@ -17,6 +17,7 @@ from botcore_factory.gateway.github import (
     MergeMethodNotAllowed,
 )
 from botcore_factory.gateway.retained_scope import require_pull, require_writable
+from botcore_factory.gateway.secrets import CLOSING_KEYWORD, ref_is_well_formed
 
 if TYPE_CHECKING:
     from botcore_factory.gateway.service import Gateway, Refusal
@@ -28,7 +29,13 @@ _MAX_PENDING_MERGES = 500
 
 
 def opened(
-    gw: Gateway, number: int, created: bool, updated: bool, closes: list[int]
+    gw: Gateway,
+    number: int,
+    created: bool,
+    updated: bool,
+    closes: list[int],
+    *,
+    draft: bool = False,
 ) -> dict[str, Any]:
     return {
         "number": number,
@@ -36,7 +43,99 @@ def opened(
         "updated": updated,
         "closes": closes,
         "author": gw.config.bot,
+        "draft": draft,
     }
+
+
+def pr_open(
+    gw: Gateway,
+    repo: str,
+    branch: str,
+    title: str,
+    body: str,
+    closes: list[int],
+    base: str = "main",
+    *,
+    draft: bool = False,
+) -> CommandResult[Any]:
+    from botcore_factory.gateway.service import HEADS_PREFIX, refuse
+
+    gw.repo(repo)
+    require_writable(gw.state, repo, base)
+    require_writable(gw.state, repo, branch, issues=closes)
+    gw.text(branch=branch, base=base, title=title, body=body)
+    if not ref_is_well_formed(f"{HEADS_PREFIX}{branch}"):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{branch} is not a well-formed branch name",
+            "Pass the branch's name as git spells it, without '..', '//', '#', '%' or spaces",
+            branch=branch,
+        )
+    if not ref_is_well_formed(f"{HEADS_PREFIX}{base}"):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{base} is not a well-formed base branch name",
+            "Pass the base branch name as git spells it, without '..', '//', '#', '%' or spaces",
+            base=base,
+        )
+    if CLOSING_KEYWORD.search(body):
+        raise refuse(
+            "CLOSING_KEYWORD_IN_BODY",
+            "The body holds a closing keyword; the gateway writes those from closes[]",
+            "Remove 'Closes #N' (and fixes, resolves) from the body and pass the issues in closes",
+        )
+    head = gw.github.ref(repo, f"{HEADS_PREFIX}{branch}")
+    if head is None:
+        raise refuse(
+            "NO_BRANCH",
+            f"{branch} is not on GitHub",
+            "Push the branch first with branch-push, then call pr-open again",
+        )
+    require_writable(gw.state, repo, branch, head=head)
+    gw.claim_lost(repo, closes, branch)
+    full = body.rstrip() + "".join(f"\n\nCloses #{n}" for n in closes[:1])
+    full += "".join(f"\nCloses #{n}" for n in closes[1:])
+    existing = next(
+        (
+            p
+            for p in gw.github.pulls(repo)
+            if p.get("branch") == branch
+            and p.get("base", "main") == base
+            and gw.pull_state(p) == "open"
+        ),
+        None,
+    )
+    if existing is not None:
+        require_pull(gw.state, repo, existing)
+        if existing.get("author") != gw.config.bot:
+            raise refuse(
+                "NOT_GATEWAY_PR",
+                f"Pull request {existing['number']} for {branch} was not opened by the gateway",
+                "Ask the owner to close it or take it over; the gateway updates only the "
+                "pull requests it opened",
+                number=existing["number"],
+            )
+        changed = (existing.get("title"), existing.get("body")) != (title, full)
+        readying = not draft and bool(existing.get("draft"))
+        writes = int(changed) + int(readying)
+        if writes:
+            gw.spend("pr-open", writes)
+        if changed:
+            gw.github.update_pull(repo, existing["number"], title=title, body=full)
+        if readying:
+            gw.github.mark_ready(repo, existing["number"])
+        is_draft = bool(existing.get("draft")) and not readying
+        updated = changed or readying
+        return success(
+            opened(gw, existing["number"], False, updated, closes, draft=is_draft),
+            reasoning=f"Pull request {existing['number']} "
+            f"{'updated' if updated else 'already open'}",
+        )
+    gw.spend("pr-open")
+    number = gw.github.create_pull(repo, branch, title, full, base=base, draft=draft)
+    return success(
+        opened(gw, number, True, False, closes, draft=draft), reasoning=f"Opened {number}"
+    )
 
 
 def pr_merge(

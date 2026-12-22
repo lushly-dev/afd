@@ -50,7 +50,7 @@ from botcore_factory.gateway.github import (
 )
 from botcore_factory.gateway.intake import read_trust
 from botcore_factory.gateway.retained_scope import require_pull, require_writable
-from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
+from botcore_factory.gateway.secrets import check_text
 from botcore_factory.gateway.state import GatewayState, journal_size
 from botcore_factory.gateway.write_gate import OverlapPort
 from botcore_factory.labels import ACCEPTED, PARKED
@@ -1213,78 +1213,10 @@ class Gateway:
         body: str,
         closes: list[int],
         base: str = "main",
+        *,
+        draft: bool = False,
     ) -> CommandResult[Any]:
-        self.repo(repo)
-        require_writable(self.state, repo, base)
-        require_writable(self.state, repo, branch, issues=closes)
-        self.text(branch=branch, base=base, title=title, body=body)
-        if not ref_is_well_formed(f"{HEADS_PREFIX}{branch}"):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"{branch} is not a well-formed branch name",
-                "Pass the branch's name as git spells it, without '..', '//', '#', '%' or spaces",
-                branch=branch,
-            )
-        if not ref_is_well_formed(f"{HEADS_PREFIX}{base}"):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"{base} is not a well-formed base branch name",
-                "Pass the base branch name as git spells it, without '..', '//', '#', '%' "
-                "or spaces",
-                base=base,
-            )
-        if CLOSING_KEYWORD.search(body):
-            raise refuse(
-                "CLOSING_KEYWORD_IN_BODY",
-                "The body holds a closing keyword; the gateway writes those from closes[]",
-                "Remove 'Closes #N' (and fixes, resolves) from the body and pass the issues "
-                "in closes",
-            )
-        head = self.github.ref(repo, f"{HEADS_PREFIX}{branch}")
-        if head is None:
-            raise refuse(
-                "NO_BRANCH",
-                f"{branch} is not on GitHub",
-                "Push the branch first with branch-push, then call pr-open again",
-            )
-        require_writable(self.state, repo, branch, head=head)
-        self.claim_lost(repo, closes, branch)
-        full = body.rstrip() + "".join(f"\n\nCloses #{n}" for n in closes[:1])
-        full += "".join(f"\nCloses #{n}" for n in closes[1:])
-        existing = next(
-            (
-                p
-                for p in self.github.pulls(repo)
-                if p.get("branch") == branch
-                and p.get("base", "main") == base
-                and self.pull_state(p) == "open"
-            ),
-            None,
-        )
-        if existing is not None:
-            require_pull(self.state, repo, existing)
-            if existing.get("author") != self.config.bot:
-                raise refuse(
-                    "NOT_GATEWAY_PR",
-                    f"Pull request {existing['number']} for {branch} was not opened by the gateway",
-                    "Ask the owner to close it or take it over; the gateway updates only the "
-                    "pull requests it opened",
-                    number=existing["number"],
-                )
-            changed = (existing.get("title"), existing.get("body")) != (title, full)
-            if changed:
-                self.spend("pr-open")
-                self.github.update_pull(repo, existing["number"], title=title, body=full)
-            return success(
-                service_merge.opened(self, existing["number"], False, changed, closes),
-                reasoning=f"Pull request {existing['number']} "
-                f"{'updated' if changed else 'already open'}",
-            )
-        self.spend("pr-open")
-        number = self.github.create_pull(repo, branch, title, full, base=base)
-        return success(
-            service_merge.opened(self, number, True, False, closes), reasoning=f"Opened {number}"
-        )
+        return service_merge.pr_open(self, repo, branch, title, body, closes, base, draft=draft)
 
     def verification_record(
         self, repo: str, head: str, result: str, summary: str

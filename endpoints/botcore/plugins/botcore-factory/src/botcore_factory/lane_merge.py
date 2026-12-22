@@ -76,6 +76,13 @@ from botcore_factory.lane_base import (
     LaneTrouble,
     first_lines,
 )
+from botcore_factory.review_parts import (
+    check_gateway_review_parts_support,
+    parts_placeholder_body,
+    resolve_entry_review_parts,
+    sync_entry_review_parts,
+    validate_review_parts,
+)
 from botcore_factory.world import LANE_HOST_VARIABLE, MergeProgress, WorldError
 
 #: How long a pull request the lane asked GitHub to merge may show neither a merge, a queue
@@ -182,35 +189,133 @@ class Merging(Advancing):
             list(entry.get("changed") or [])
         )
 
-    def push_and_open(self, entry: dict[str, Any]) -> None:
-        branch, head = entry["branch"], entry["validatedHead"]
-        cell = self.cell(branch) or {}
-        # The screens go in the body, which is composed and checked before the push; they need
-        # only the validated checkout, and a head already captured is not captured again.
-        self._capture_experience(entry)
-        body = self.pr_body(entry)
-        if not self.body_accepted(entry, body):
-            return
-        title = entry.get("title") or branch
-        closes = list(entry.get("issues", []))
+    def _prepare_existing_pr(
+        self,
+        entry: dict[str, Any],
+        cell: dict[str, Any],
+        title: str,
+        body: str,
+        closes: list[int],
+        parts: Sequence[str],
+    ) -> tuple[bool, int | None]:
+        """Update an already-open PR before pushing, syncing review parts first when needed."""
+        branch = entry["branch"]
+        needs_sync = (
+            bool(parts) or bool(entry.get("hadReviewParts")) or bool(cell.get("hadReviewParts"))
+        )
+        existing_pr: int | None = None
+        if needs_sync:
+            if parts and not check_gateway_review_parts_support(self, entry):
+                return False, None
+            try:
+                existing_pr = self.world.github.open_pr_number(branch, self.config.base_branch)
+            except WorldError as exc:
+                raise LaneTrouble(f"Checking for an open PR for {branch} failed: {exc}") from exc
+            if existing_pr is None:
+                return True, None
+            if not parts and not check_gateway_review_parts_support(self, entry):
+                return False, None
+            if not self._sync_review_parts(entry, cell, existing_pr, parts):
+                return False, None
         try:
-            # A repair's pull request stays open: it gets the body checked now, before the push,
-            # so the run the edit starts is on the older head and the push's run supersedes it
-            # (an edit after the push would cancel the push's run on the same head).
             edited_pr = self.world.github.set_open_pr_body(
-                branch, body, self.config.base_branch, title=title, closes=closes
+                branch, body, self.config.base_branch, title=title, closes=closes, ready=needs_sync
             )
         except WorldError as exc:
             if PR_REFUSED.search(str(exc)):
                 self.eject(entry, "pr-failed", str(exc))
-                return
+                return False, None
             raise LaneTrouble(f"Giving the open PR for {branch} its body failed: {exc}") from exc
+        if needs_sync and edited_pr != existing_pr:
+            raise LaneTrouble(
+                f"Confirming PR {existing_pr} body update for {branch} failed (got {edited_pr})"
+            )
+        return True, edited_pr
+
+    def _call_open_pr(
+        self,
+        entry: dict[str, Any],
+        title: str,
+        body: str,
+        closes: list[int],
+        *,
+        draft: bool | None = None,
+        action: str = "Opening the PR",
+    ) -> int | None:
+        branch = entry["branch"]
+        kwargs: dict[str, Any] = {"draft": draft} if draft is not None else {}
+        try:
+            return self.world.github.open_pr(
+                branch, title, body, self.config.base_branch, closes=closes, **kwargs
+            )
+        except WorldError as exc:
+            if PR_REFUSED.search(str(exc)):
+                self.eject(entry, "pr-failed", str(exc))
+                return None
+            raise LaneTrouble(f"{action} for {branch} failed: {exc}") from exc
+
+    def _open_pr_after_push(
+        self,
+        entry: dict[str, Any],
+        cell: dict[str, Any],
+        title: str,
+        body: str,
+        closes: list[int],
+        parts: Sequence[str],
+        edited_pr: int | None,
+    ) -> bool:
+        """Open the PR (or finalize a newly opened multi-part draft PR after posting parts)."""
+        branch, head = entry["branch"], entry["validatedHead"]
+        if edited_pr is not None and parts:
+            try:
+                if self.world.github.open_pr_number(branch, self.config.base_branch) != edited_pr:
+                    edited_pr = None
+            except WorldError as exc:
+                raise LaneTrouble(
+                    f"Confirming open PR {edited_pr} for {branch} failed: {exc}"
+                ) from exc
+        is_new_multipart = edited_pr is None and bool(parts)
+        initial_body = parts_placeholder_body(str(branch), len(parts)) if is_new_multipart else body
+        opened = self._call_open_pr(
+            entry, title, initial_body, closes, draft=True if is_new_multipart else None
+        )
+        if opened is None:
+            return False
+        entry["pr"] = opened
+        if cell:
+            cell.pop("prUnopened", None)
+        if edited_pr is not None and parts and opened != edited_pr:
+            raise LaneTrouble(
+                f"PR for {branch} changed from {edited_pr} to {opened}; retrying reconciliation"
+            )
+        if is_new_multipart:
+            if not self._sync_review_parts(entry, cell, opened, parts):
+                return False
+            final_pr = self._call_open_pr(
+                entry, title, body, closes, draft=False, action="Publishing final PR body"
+            )
+            if final_pr is None:
+                return False
+            if final_pr != opened:
+                raise LaneTrouble(
+                    f"Final PR body for {branch} did not confirm PR {opened} (got {final_pr})"
+                )
+            entry["bodyEditedHead"] = head
+            entry["bodyEditedAt"], entry["bodyEditPending"] = self.at, "failure"
+        return True
+
+    def _push_validated_head(
+        self, entry: dict[str, Any], cell: dict[str, Any], edited_pr: int | None
+    ) -> bool:
+        branch, head = entry["branch"], entry["validatedHead"]
+        if edited_pr is not None and entry.get("pushedHead") == head:
+            return True
         lease = self._push_lease(branch, cell, edited_pr)
         use_machine = bool(entry.get("machineRun")) or lane_machine.is_machine_mode(self.config)
         if use_machine and not self._verify_machine_before_push(
             entry, cell, branch, head, lease=lease
         ):
-            return
+            return False
         try:
             self.world.git.push_head(
                 entry["path"],
@@ -222,20 +327,45 @@ class Merging(Advancing):
         except WorldError as exc:
             if NON_FAST_FORWARD.search(str(exc)):
                 self.eject(entry, "push-failed", str(exc))
-                return
+                return False
             raise LaneTrouble(f"Pushing {branch} failed: {exc}") from exc
         if use_machine:
             # Slot is freed as the branch moves to merging: release its machine seat now.
             lane_machine.destroy_machine(self.world, entry, reason="pushed", force=True)
+        return True
+
+    def push_and_open(self, entry: dict[str, Any]) -> None:
+        branch, head = entry["branch"], entry["validatedHead"]
+        cell = self.cell(branch) or {}
+        # The screens go in the body, which is composed and checked before the push; they need
+        # only the validated checkout, and a head already captured is not captured again.
+        self._capture_experience(entry)
+        body = self.pr_body(entry)
+        parts, parts_error = self.pr_review_parts(entry)
+        if not self.body_accepted(entry, body, parts, parts_error):
+            return
+        title = entry.get("title") or branch
+        closes = list(entry.get("issues", []))
+        ok, edited_pr = self._prepare_existing_pr(entry, cell, title, body, closes, parts)
+        if not ok:
+            return
+        reused_pushed = edited_pr is not None and entry.get("pushedHead") == head
+        if not self._push_validated_head(entry, cell, edited_pr):
+            return
         entry["pushedHead"] = head
         entry["checkBase"] = entry["base"]  # What the required check's merge ref holds at least.
         if edited_pr is not None:
             entry["bodyEditedHead"] = head
+            if reused_pushed and parts:
+                entry["bodyEditedAt"], entry["bodyEditPending"] = self.at, "failure"
+            else:
+                entry.pop("bodyEditedAt", None)
+                entry.pop("bodyEditPending", None)
         else:
-            entry.pop("bodyEditedHead", None)
-        entry.pop("cancelledRerunHead", None)
-        entry.pop("cancelledRerunAt", None)
-        entry.pop("cancelledRerunPending", None)
+            for key in ("bodyEditedHead", "bodyEditedAt", "bodyEditPending"):
+                entry.pop(key, None)
+        for key in ("cancelledRerunHead", "cancelledRerunAt", "cancelledRerunPending"):
+            entry.pop(key, None)
         if cell:
             cell["pushedHead"] = head
             if edited_pr is None:
@@ -247,17 +377,8 @@ class Merging(Advancing):
             raise LaneTrouble(
                 f"Recording verification for {branch} at {head} failed: {exc}"
             ) from exc
-        try:
-            entry["pr"] = self.world.github.open_pr(
-                branch, title, body, self.config.base_branch, closes=closes
-            )
-        except WorldError as exc:
-            if PR_REFUSED.search(str(exc)):
-                self.eject(entry, "pr-failed", str(exc))
-                return
-            raise LaneTrouble(f"Opening the PR for {branch} failed: {exc}") from exc
-        if cell:
-            cell.pop("prUnopened", None)
+        if not self._open_pr_after_push(entry, cell, title, body, closes, parts, edited_pr):
+            return
         if entry.get("isUi"):
             experience.record_experience(
                 self.state,
@@ -450,8 +571,26 @@ class Merging(Advancing):
             if pairs:
                 self.actions.append(f"captured {len(pairs)} screen pair(s) for {entry['branch']}")
 
-    def body_accepted(self, entry: dict[str, Any], body: str) -> bool:
-        """Whether the base's ``body_check`` accepts the body the lane is about to post.
+    def _sync_review_parts(
+        self, entry: dict[str, Any], cell: dict[str, Any], pr: int, parts: Sequence[str]
+    ) -> bool:
+        return sync_entry_review_parts(self, entry, cell, pr, parts)
+
+    def pr_review_parts(self, entry: dict[str, Any]) -> tuple[list[str], str | None]:
+        """Resolve ordered ``afd-findings-part`` comment texts for ``entry``, or an error."""
+        return resolve_entry_review_parts(
+            entry, self.cell(entry["branch"]) or {}, self.world.git.read_file
+        )
+
+    def body_accepted(
+        self,
+        entry: dict[str, Any],
+        body: str,
+        parts: Sequence[str] = (),
+        parts_error: str | None = None,
+    ) -> bool:
+        """Whether the base's ``body_check`` accepts the body (and ordered review ``parts``) the
+        lane is about to post.
 
         ``lane-enqueue`` ran the cell's own copy on its body file; this check binds, as the
         review's does (lushly-dev/afd#1308): it runs from the ``review`` slot, a clean checkout
@@ -459,10 +598,15 @@ class Merging(Advancing):
         ``BODY_REFUSED``) ejects as ``body-invalid``, the branch's own failure; any other failure
         of the check is the lane's trouble, so a check broken on the base pauses the lane rather
         than ejecting every branch. No ``body_check`` checks nothing but the gateway's
-        closing-keyword rule, which ejects as ``body-invalid`` too (lushly-dev/afd#4034)."""
+        closing-keyword rule and part-set structure, which eject as ``body-invalid`` too."""
         keyword = stray_closing_keyword(body, list(entry.get("issues", [])))
-        if keyword is not None:
-            self.eject(entry, "body-invalid", closing_keyword_reason(keyword))
+        pre_err = (
+            parts_error
+            or (closing_keyword_reason(keyword) if keyword is not None else None)
+            or (validate_review_parts(parts) if parts else None)
+        )
+        if pre_err is not None:
+            self.eject(entry, "body-invalid", pre_err)
             return False
         command = self.config.body_check
         if not command:
@@ -475,7 +619,9 @@ class Merging(Advancing):
             ) from exc
         node = self.base_node_path(checkout, f"checking the pull request body of {entry['branch']}")
         try:
-            done = run_body_check(self.world.processes, command, body, checkout, node_path=node)
+            done = run_body_check(
+                self.world.processes, command, body, checkout, parts=parts, node_path=node
+            )
         except WorldError as exc:
             raise LaneTrouble(
                 f"Checking the pull request body of {entry['branch']} failed: {exc}"
@@ -772,11 +918,7 @@ class Merging(Advancing):
                 entry, pr, progress.group_head or head, check, pr_events, queue=True
             )
             return
-        pending_rerun = entry.get("cancelledRerunPending")
-        pending_status = "cancelled" if pending_rerun is True else pending_rerun
-        if pending_status and status != pending_status:
-            entry.pop("cancelledRerunPending", None)
-            pending_status = None
+        pending_status = self._clear_pending_grace(entry, status)
         stall_detail = self._matching_stall(pr_events, pr, head, check)
         if status == "stalled" or stall_detail is not None:
             entry["checkSince"] = self.at  # Fresh wait after lane-resume.
@@ -812,6 +954,17 @@ class Merging(Advancing):
             return
         self.merge(entry, progress)
 
+    @staticmethod
+    def _clear_pending_grace(entry: dict[str, Any], status: str) -> Any:
+        pending_rerun = entry.get("cancelledRerunPending")
+        pending_status = "cancelled" if pending_rerun is True else pending_rerun
+        if pending_status and status != pending_status:
+            entry.pop("cancelledRerunPending", None)
+            pending_status = None
+        if entry.get("bodyEditPending") and status != entry["bodyEditPending"]:
+            entry.pop("bodyEditPending", None)
+        return pending_status
+
     def _handle_failed_check(
         self,
         entry: dict[str, Any],
@@ -820,6 +973,13 @@ class Merging(Advancing):
         head: str,
         pending_status: Any,
     ) -> None:
+        if (
+            entry.get("bodyEditedHead") == head
+            and entry.get("bodyEditPending") == "failure"
+            and self.minutes(entry.get("bodyEditedAt")) <= RERUN_GRACE_MINUTES
+        ):
+            return
+        entry.pop("bodyEditPending", None)
         if entry.get("bodyEditedHead") == head and entry.get("cancelledRerunHead") != head:
             try:
                 reran = self.world.github.rerun_check_if_cancelled_siblings(pr, check, head)

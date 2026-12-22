@@ -278,6 +278,7 @@ def _make_handoff_commands(get: Callable[[], Factory]) -> list[Callable[..., Any
         body_file: str | None = None,
         session: bool = False,
         issues: list[StrictInt] | None = None,
+        part_files: list[str] | None = None,
     ) -> CommandResult[Any]:
         """Hand a reviewed, committed branch from a remote machine (or interactive ``/session``)
         to the lane host.
@@ -288,11 +289,19 @@ def _make_handoff_commands(get: Callable[[], Factory]) -> list[Callable[..., Any
             body_file: The PR body file in the worktree; the previous attempt's when left out.
             session: True for an interactive ``/session`` hand-off without a registered fleet cell.
             issues: Issue numbers closed by a session PR; inferred from ``Closes #N`` when omitted.
+            part_files: Ordered ``afd-findings-part`` files beside ``body_file`` for a long review
+                (e.g. ``.factory/review-parts/part-1.md``, ...); ``[]`` clears prior part files.
         """
 
         def body() -> CommandResult[Any]:
             data = handoff.lane_handoff(
-                get(), worktree, title, body_file, session=session, issues=issues
+                get(),
+                worktree,
+                title,
+                body_file,
+                session=session,
+                issues=issues,
+                part_files=part_files,
             )
             return success(
                 data,

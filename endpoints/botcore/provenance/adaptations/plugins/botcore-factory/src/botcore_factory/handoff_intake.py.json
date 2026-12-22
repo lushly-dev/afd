@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "22009ed514d361c5aea1ba07147825793b163b02a19f6776f699e3cfc7e8fe14",
+  "current_import_sha256": "aa52b3b67a896548c9d88d34d8f05a7001fb3deab6b67a6cf35baa3aae2c8a46",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "reviewed change: trust authors by account id, from the base (#4584); Record waits and drop missing issues on same-head hand-offs (lushly-dev/afd#4865)"
+  "import_reason": "reviewed change: trust authors by account id, from the base (#4584); Record waits and drop missing issues on same-head hand-offs (lushly-dev/afd#4865); Carry ordered multi-part afd-findings review files through factory lane handoff and post/replace PR comments via gateway pr-review-parts (#4506); Carry ordered afd-findings review parts through factory lane handoff and post/reconcile PR comments via gateway (#4506)"
 }
