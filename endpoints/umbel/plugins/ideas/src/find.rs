@@ -124,33 +124,34 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         )
     };
     let total = page.items.len();
-    let (kept, fitted) = budget::fit_count(total, budget, |kept| {
+    let full = build(&page, total, page.next.as_deref());
+    if total <= 1 || budget::fits(&full, budget) {
+        return Ok(full);
+    }
+    let (candidate, _) = budget::fit_count(total - 1, budget, |kept| {
         // A shortened page has a next page; its cursor is taken below.
-        budget::limited(
-            build(&page, kept, page.next.as_deref().or(Some(""))),
-            total - kept,
-            "ideas",
-        )
+        budget::limited(build(&page, kept, Some("")), total - kept, "ideas")
     });
-    if kept == total {
-        return Ok(build(&page, kept, page.next.as_deref()));
+    let mut kept = candidate.max(1);
+    loop {
+        // The page again with the limit that fits, for the host's cursor after its last item.
+        let mut shorter = query.clone();
+        shorter.limit = u32::try_from(kept).unwrap_or(1);
+        page = cx
+            .record_find(&call.space, &shorter)
+            .map_err(|error| refused(&error))?;
+        let shown = page.items.len();
+        let omitted = if page.next.is_some() {
+            total.saturating_sub(shown)
+        } else {
+            0
+        };
+        let outcome = budget::limited(build(&page, shown, page.next.as_deref()), omitted, "ideas");
+        if shown <= 1 || kept <= 1 || budget::fits(&outcome, budget) {
+            return Ok(outcome);
+        }
+        kept = (kept - 1).min(shown - 1);
     }
-    if kept == 0 {
-        // Not one item fits: AFD's check refuses it.
-        return Ok(fitted);
-    }
-    // The page again with the limit that fits, for the host's cursor after its last item.
-    let mut shorter = query.clone();
-    shorter.limit = u32::try_from(kept).unwrap_or(1);
-    page = cx
-        .record_find(&call.space, &shorter)
-        .map_err(|error| refused(&error))?;
-    let kept = page.items.len();
-    Ok(budget::limited(
-        build(&page, kept, page.next.as_deref()),
-        total - kept,
-        "ideas",
-    ))
 }
 
 /// `/statement`, the wording's one text pointer.
