@@ -164,7 +164,7 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     };
     let (mut items, mut next) = fill(cx, call, start.clone(), limit).map_err(host)?;
     let pending = pending(cx, call).map_err(host)?;
-    let manifest = match &next {
+    let page_manifest = match &next {
         Some(_) => None,
         None => Some(manifest(cx, call).map_err(host)?),
     };
@@ -178,25 +178,41 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
         data["pending"] = pending.clone();
         success(data)
     };
+    let budget = cx.call().output_budget;
     let total = items.len();
-    let (kept, fitted) = budget::fit_count(total, cx.call().output_budget, |kept| {
-        if kept == total {
-            build(&items, next.as_deref(), manifest.as_ref())
-        } else {
+    let full = build(&items, next.as_deref(), page_manifest.as_ref());
+    let outcome = if total <= 1 || budget::fits(&full, budget) {
+        full
+    } else {
+        let (candidate, _) = budget::fit_count(total - 1, budget, |kept| {
             // A shortened page has a next page instead of the manifest.
             budget::limited(build(&items[..kept], Some(""), None), total - kept, "items")
+        });
+        let mut kept = candidate.max(1);
+        loop {
+            // The page again with the limit that fits, for the cursor after its last item.
+            (items, next) = fill(cx, call, start.clone(), kept as u64).map_err(host)?;
+            let page_manifest = match &next {
+                Some(_) => None,
+                None => Some(manifest(cx, call).map_err(host)?),
+            };
+            let shown = items.len();
+            let omitted = if next.is_some() {
+                total.saturating_sub(shown)
+            } else {
+                0
+            };
+            let outcome = budget::limited(
+                build(&items, next.as_deref(), page_manifest.as_ref()),
+                omitted,
+                "items",
+            );
+            if shown <= 1 || kept <= 1 || budget::fits(&outcome, budget) {
+                break outcome;
+            }
+            kept = (kept - 1).min(shown - 1);
         }
-    });
-    let mut outcome = fitted;
-    if kept < total && kept > 0 {
-        // The page again with the limit that fits, for the cursor after its last item.
-        (items, next) = fill(cx, call, start, kept as u64).map_err(host)?;
-        outcome = budget::limited(
-            build(&items, next.as_deref(), None),
-            total - items.len(),
-            "items",
-        );
-    }
+    };
     cx.log(
         Level::Info,
         &format!(

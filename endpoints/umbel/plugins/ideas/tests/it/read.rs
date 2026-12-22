@@ -437,3 +437,457 @@ async fn ask_cut_to_nothing_by_the_budget_warns_and_gives_no_reasoning() {
         1
     );
 }
+
+#[tokio::test]
+async fn find_budget_shortening_accounts_for_cursor_refuses_oversized_and_preserves_single_and_empty()
+ {
+    let fx = Fx::new();
+    let statements: Vec<String> = (0..6)
+        .map(|n| {
+            format!("Allotment plot {n} receives leaf mould every autumn before winter frost.")
+        })
+        .collect();
+    let refs: Vec<&str> = statements.iter().map(String::as_str).collect();
+    let mut expected_ids = fx.capture(&refs).await;
+    expected_ids.sort();
+
+    let full = fx
+        .agent_with_budget("ideas-find", json!({ "order": "id", "limit": 6 }), 64_000)
+        .await;
+    assert_eq!(ids(&full), expected_ids);
+    assert!(data(&full)["next"].is_null());
+    assert!(warning(&full, "RESULTS_LIMITED").is_none());
+    let full_size = metadata_free_size(&full);
+    assert_eq!(
+        full["metadata"]["dev.afd/outputBudget"]["usedBytes"],
+        full_size
+    );
+
+    // Full page fits at measured metadata-free size + 256 and shortens at + 255.
+    let exact_fit = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6 }),
+            full_size + 256,
+        )
+        .await;
+    assert_eq!(ids(&exact_fit), expected_ids);
+    assert!(data(&exact_fit)["next"].is_null());
+    assert!(warning(&exact_fit, "RESULTS_LIMITED").is_none());
+
+    let shortened = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6 }),
+            full_size + 255,
+        )
+        .await;
+    let first_shown = ids(&shortened);
+    assert!(!first_shown.is_empty() && first_shown.len() < 6);
+    assert_eq!(
+        warning(&shortened, "RESULTS_LIMITED").unwrap()["details"]["omitted"],
+        6 - first_shown.len()
+    );
+    let next = data(&shortened)["next"].as_str().unwrap().to_owned();
+    assert!(!next.is_empty());
+    let rest = fx
+        .agent(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6, "after": next }),
+        )
+        .await;
+    let mut combined = first_shown;
+    combined.extend(ids(&rest));
+    assert_eq!(combined, expected_ids);
+
+    // Account for real cursor size during fitting: build a budget where 2 items with an empty
+    // placeholder cursor would fit with +256 headroom, but 2 items with the real cursor do not.
+    let two_unshortened = fx
+        .agent("ideas-find", json!({ "order": "id", "limit": 2 }))
+        .await;
+    let real_cursor = data(&two_unshortened)["next"].as_str().unwrap().to_owned();
+    assert!(real_cursor.len() > 4, "cursor should exceed placeholder");
+    let mut two_shortened_shape = two_unshortened.clone();
+    two_shortened_shape["warnings"] = json!([{
+        "code": "RESULTS_LIMITED",
+        "message": "4 ideas were left out to fit the output budget; ask for fewer",
+        "details": { "omitted": 4 }
+    }]);
+    let two_with_real_cursor = metadata_free_size(&two_shortened_shape);
+    let two_at_headroom = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6 }),
+            two_with_real_cursor + 256,
+        )
+        .await;
+    assert_eq!(ids(&two_at_headroom), expected_ids[..2]);
+    assert_eq!(
+        data(&two_at_headroom)["next"].as_str().unwrap(),
+        real_cursor
+    );
+    let one_because_of_cursor = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6 }),
+            two_with_real_cursor + 255,
+        )
+        .await;
+    assert_eq!(ids(&one_because_of_cursor), expected_ids[..1]);
+    assert_eq!(
+        warning(&one_because_of_cursor, "RESULTS_LIMITED").unwrap()["details"]["omitted"],
+        5
+    );
+    let one_cursor = data(&one_because_of_cursor)["next"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!one_cursor.is_empty());
+    let tail = fx
+        .agent(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6, "after": one_cursor }),
+        )
+        .await;
+    assert_eq!(ids(&tail), expected_ids[1..]);
+
+    // When a single shortened item fits the host check, return it; one byte below (or a tiny
+    // budget where an empty placeholder page would fit) must be refused with OUTPUT_BUDGET_EXCEEDED.
+    let one_short_size = metadata_free_size(&one_because_of_cursor);
+    let tight_one = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6 }),
+            one_short_size,
+        )
+        .await;
+    assert_eq!(ids(&tight_one), expected_ids[..1]);
+    assert_eq!(data(&tight_one)["next"].as_str().unwrap(), one_cursor);
+
+    let below_one = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 6 }),
+            one_short_size - 1,
+        )
+        .await;
+    assert_eq!(code(&below_one), "OUTPUT_BUDGET_EXCEEDED", "{below_one}");
+    assert_eq!(
+        below_one["error"]["details"]["limitBytes"],
+        one_short_size - 1
+    );
+    assert_eq!(below_one["error"]["details"]["actualBytes"], one_short_size);
+
+    let tiny = fx
+        .agent_with_budget("ideas-find", json!({ "order": "id", "limit": 6 }), 400)
+        .await;
+    assert_eq!(code(&tiny), "OUTPUT_BUDGET_EXCEEDED", "{tiny}");
+
+    // Single-item page keeps its original cursor and no RESULTS_LIMITED warning at exact size,
+    // and is refused one byte below.
+    let single = fx
+        .agent_with_budget("ideas-find", json!({ "order": "id", "limit": 1 }), 64_000)
+        .await;
+    let single_size = metadata_free_size(&single);
+    let single_cursor = data(&single)["next"].as_str().unwrap().to_owned();
+    let single_exact = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 1 }),
+            single_size,
+        )
+        .await;
+    assert_eq!(ids(&single_exact), expected_ids[..1]);
+    assert_eq!(data(&single_exact)["next"].as_str().unwrap(), single_cursor);
+    assert!(warning(&single_exact, "RESULTS_LIMITED").is_none());
+
+    let single_below = fx
+        .agent_with_budget(
+            "ideas-find",
+            json!({ "order": "id", "limit": 1 }),
+            single_size - 1,
+        )
+        .await;
+    assert_eq!(
+        code(&single_below),
+        "OUTPUT_BUDGET_EXCEEDED",
+        "{single_below}"
+    );
+
+    // Genuinely empty reads stay empty without RESULTS_LIMITED.
+    let empty = fx
+        .agent_with_budget("ideas-find", json!({ "type": "question" }), 1000)
+        .await;
+    assert_eq!(ids(&empty), Vec::<String>::new());
+    assert!(data(&empty)["next"].is_null());
+    assert_eq!(data(&empty)["total"], 0);
+    assert!(warning(&empty, "RESULTS_LIMITED").is_none());
+}
+
+/// Collect the remaining pages of an export starting at `after`, checking order and final manifest.
+async fn export_from(fx: &Fx, start: String) -> (Vec<Value>, Value) {
+    let mut items = Vec::new();
+    let mut after = Some(start);
+    loop {
+        let mut input = json!({});
+        if let Some(cursor) = &after {
+            input["after"] = json!(cursor);
+        }
+        let page = fx.operator("ideas-export", input).await;
+        let d = data(&page).clone();
+        items.extend(d["items"].as_array().unwrap().iter().cloned());
+        match d["next"].as_str() {
+            Some(next) => {
+                assert!(d.get("manifest").is_none(), "only last page has manifest");
+                after = Some(next.to_owned());
+            }
+            None => return (items, d["manifest"].clone()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_budget_headroom_boundary_cursor_fitting_and_oversized_refusal() {
+    let fx = Fx::new();
+    let statements: Vec<String> = (0..4)
+        .map(|n| format!("Greenhouse bench {n} starts sweet peas in deep root trainers."))
+        .collect();
+    let refs: Vec<&str> = statements.iter().map(String::as_str).collect();
+    fx.capture(&refs).await;
+
+    let full = fx
+        .operator_with_budget("ideas-export", json!({}), 64_000)
+        .await;
+    let full_items = data(&full)["items"].as_array().unwrap().clone();
+    assert_eq!(full_items.len(), 8);
+    let expected_manifest = data(&full)["manifest"].clone();
+    assert!(data(&full).get("next").is_none());
+    assert!(warning(&full, "RESULTS_LIMITED").is_none());
+    let full_size = metadata_free_size(&full);
+    assert_eq!(
+        full["metadata"]["dev.afd/outputBudget"]["usedBytes"],
+        full_size
+    );
+
+    // Deterministic multi-item export boundary: measured metadata-free size + 256 fits whole,
+    // while + 255 shortens cleanly with a usable continuation cursor and warning.
+    let at_256 = fx
+        .operator_with_budget("ideas-export", json!({}), full_size + 256)
+        .await;
+    assert_eq!(data(&at_256)["items"], json!(full_items));
+    assert_eq!(data(&at_256)["manifest"], expected_manifest);
+    assert!(data(&at_256).get("next").is_none());
+    assert!(warning(&at_256, "RESULTS_LIMITED").is_none());
+
+    let at_255 = fx
+        .operator_with_budget("ideas-export", json!({}), full_size + 255)
+        .await;
+    let first_items = data(&at_255)["items"].as_array().unwrap().clone();
+    assert!(!first_items.is_empty() && first_items.len() < full_items.len());
+    assert!(data(&at_255).get("manifest").is_none());
+    assert_eq!(
+        warning(&at_255, "RESULTS_LIMITED").unwrap()["details"]["omitted"],
+        full_items.len() - first_items.len()
+    );
+    let next = data(&at_255)["next"].as_str().unwrap().to_owned();
+    assert!(!next.is_empty());
+    let (rest_items, rest_manifest) = export_from(&fx, next).await;
+    let mut combined = first_items;
+    combined.extend(rest_items);
+    assert_eq!(combined, full_items);
+    assert_eq!(rest_manifest, expected_manifest);
+
+    // Real cursor size boundary on export: 2 items with real cursor `"0:<base64>"` fits at
+    // +256 and steps down to 1 item at +255 (where the empty `""` placeholder would have fit).
+    let two_page = fx.operator("ideas-export", json!({ "limit": 2 })).await;
+    let real_cursor = data(&two_page)["next"].as_str().unwrap().to_owned();
+    assert!(real_cursor.len() > 4, "cursor should exceed placeholder");
+    let mut two_shortened_shape = two_page.clone();
+    two_shortened_shape["warnings"] = json!([{
+        "code": "RESULTS_LIMITED",
+        "message": "6 items were left out to fit the output budget; ask for fewer",
+        "details": { "omitted": 6 }
+    }]);
+    let two_real_size = metadata_free_size(&two_shortened_shape);
+
+    let two_fit = fx
+        .operator_with_budget("ideas-export", json!({}), two_real_size + 256)
+        .await;
+    assert_eq!(data(&two_fit)["items"].as_array().unwrap().len(), 2);
+    assert_eq!(data(&two_fit)["next"].as_str().unwrap(), real_cursor);
+
+    let stepped_down = fx
+        .operator_with_budget("ideas-export", json!({}), two_real_size + 255)
+        .await;
+    let one_items = data(&stepped_down)["items"].as_array().unwrap().clone();
+    assert_eq!(one_items, vec![full_items[0].clone()]);
+    assert_eq!(
+        warning(&stepped_down, "RESULTS_LIMITED").unwrap()["details"]["omitted"],
+        7
+    );
+    let one_cursor = data(&stepped_down)["next"].as_str().unwrap().to_owned();
+    assert!(!one_cursor.is_empty());
+    let (tail_items, tail_manifest) = export_from(&fx, one_cursor.clone()).await;
+    assert_eq!(tail_items, full_items[1..]);
+    assert_eq!(tail_manifest, expected_manifest);
+
+    // Oversized single-item refusal: exact single-item size succeeds; one byte below or a tiny
+    // budget where an empty placeholder page would fit is refused with OUTPUT_BUDGET_EXCEEDED.
+    let one_short_size = metadata_free_size(&stepped_down);
+    let tight_one = fx
+        .operator_with_budget("ideas-export", json!({}), one_short_size)
+        .await;
+    assert_eq!(data(&tight_one)["items"], json!(one_items));
+    assert_eq!(data(&tight_one)["next"].as_str().unwrap(), one_cursor);
+
+    let below_one = fx
+        .operator_with_budget("ideas-export", json!({}), one_short_size - 1)
+        .await;
+    assert_eq!(code(&below_one), "OUTPUT_BUDGET_EXCEEDED", "{below_one}");
+    assert_eq!(
+        below_one["error"]["details"]["limitBytes"],
+        one_short_size - 1
+    );
+    assert_eq!(below_one["error"]["details"]["actualBytes"], one_short_size);
+
+    let tiny = fx
+        .operator_with_budget("ideas-export", json!({}), 350)
+        .await;
+    assert_eq!(code(&tiny), "OUTPUT_BUDGET_EXCEEDED", "{tiny}");
+
+    // Genuinely empty archive export stays empty with manifest and no RESULTS_LIMITED.
+    let empty_fx = Fx::new();
+    let empty_export = empty_fx
+        .operator_with_budget("ideas-export", json!({}), 2000)
+        .await;
+    assert_eq!(data(&empty_export)["items"], json!([]));
+    assert!(data(&empty_export).get("next").is_none());
+    assert_eq!(
+        data(&empty_export)["manifest"]["counts"],
+        json!({ "idea": 0, "wording": 0, "review": 0, "proposal": 0, "affirmed": 0 })
+    );
+    assert!(warning(&empty_export, "RESULTS_LIMITED").is_none());
+}
+
+#[tokio::test]
+async fn export_last_page_preserves_manifest_and_refuses_below_single_item_size() {
+    // Without a final proposal: last record is a wording (trailing review/proposal kinds empty).
+    let without_proposal = Fx::new();
+    without_proposal
+        .capture(&["Cloches protect early lettuce seedlings from late frost."])
+        .await;
+    let full = without_proposal.operator("ideas-export", json!({})).await;
+    let expected_manifest = data(&full)["manifest"].clone();
+    let first = without_proposal
+        .operator("ideas-export", json!({ "limit": 1 }))
+        .await;
+    let cursor = data(&first)["next"].as_str().unwrap().to_owned();
+    let last = without_proposal
+        .operator_with_budget("ideas-export", json!({ "after": cursor }), 64_000)
+        .await;
+    assert_eq!(data(&last)["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data(&last)["items"][0]["kind"], "wording");
+    assert!(data(&last).get("next").is_none());
+    assert_eq!(data(&last)["manifest"], expected_manifest);
+    assert!(warning(&last, "RESULTS_LIMITED").is_none());
+    let last_size = metadata_free_size(&last);
+    assert_eq!(
+        last["metadata"]["dev.afd/outputBudget"]["usedBytes"],
+        last_size
+    );
+
+    for budget in [last_size + 256, last_size + 255, last_size] {
+        let page = without_proposal
+            .operator_with_budget("ideas-export", json!({ "after": cursor }), budget)
+            .await;
+        assert_eq!(
+            data(&page)["items"],
+            data(&last)["items"],
+            "budget {budget}"
+        );
+        assert!(data(&page).get("next").is_none(), "budget {budget}: {page}");
+        assert_eq!(
+            data(&page)["manifest"],
+            expected_manifest,
+            "budget {budget}"
+        );
+        assert!(warning(&page, "RESULTS_LIMITED").is_none());
+    }
+    let below = without_proposal
+        .operator_with_budget("ideas-export", json!({ "after": cursor }), last_size - 1)
+        .await;
+    assert_eq!(code(&below), "OUTPUT_BUDGET_EXCEEDED", "{below}");
+    assert_eq!(below["error"]["details"]["limitBytes"], last_size - 1);
+    assert_eq!(below["error"]["details"]["actualBytes"], last_size);
+
+    // With a final proposal: last record is a proposal (the final kind in KINDS).
+    let with_proposal = Fx::new();
+    let captured = with_proposal
+        .capture(&["Fleece draped over hoops keeps carrot fly off the bed."])
+        .await;
+    let staged = with_proposal
+        .agent(
+            "ideas-review-stage",
+            json!({
+                "name": "spring review",
+                "proposals": [{
+                    "decide": "affirm",
+                    "idea": captured[0],
+                    "version": 1,
+                    "reason": "The person said it."
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(data(&staged)["staged"], 1);
+    let full_prop = with_proposal.operator("ideas-export", json!({})).await;
+    let expected_prop_manifest = data(&full_prop)["manifest"].clone();
+    assert_eq!(data(&full_prop)["items"].as_array().unwrap().len(), 4);
+    assert_eq!(data(&full_prop)["items"][3]["kind"], "proposal");
+
+    let before_last = with_proposal
+        .operator("ideas-export", json!({ "limit": 3 }))
+        .await;
+    let prop_cursor = data(&before_last)["next"].as_str().unwrap().to_owned();
+    let last_prop = with_proposal
+        .operator_with_budget("ideas-export", json!({ "after": prop_cursor }), 64_000)
+        .await;
+    assert_eq!(data(&last_prop)["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data(&last_prop)["items"][0]["kind"], "proposal");
+    assert!(data(&last_prop).get("next").is_none());
+    assert_eq!(data(&last_prop)["manifest"], expected_prop_manifest);
+    assert!(warning(&last_prop, "RESULTS_LIMITED").is_none());
+    let prop_size = metadata_free_size(&last_prop);
+    assert_eq!(
+        last_prop["metadata"]["dev.afd/outputBudget"]["usedBytes"],
+        prop_size
+    );
+
+    for budget in [prop_size + 256, prop_size + 255, prop_size] {
+        let page = with_proposal
+            .operator_with_budget("ideas-export", json!({ "after": prop_cursor }), budget)
+            .await;
+        assert_eq!(
+            data(&page)["items"],
+            data(&last_prop)["items"],
+            "budget {budget}"
+        );
+        assert!(data(&page).get("next").is_none(), "budget {budget}: {page}");
+        assert_eq!(
+            data(&page)["manifest"],
+            expected_prop_manifest,
+            "budget {budget}"
+        );
+        assert!(warning(&page, "RESULTS_LIMITED").is_none());
+    }
+    let below_prop = with_proposal
+        .operator_with_budget(
+            "ideas-export",
+            json!({ "after": prop_cursor }),
+            prop_size - 1,
+        )
+        .await;
+    assert_eq!(code(&below_prop), "OUTPUT_BUDGET_EXCEEDED", "{below_prop}");
+    assert_eq!(below_prop["error"]["details"]["limitBytes"], prop_size - 1);
+    assert_eq!(below_prop["error"]["details"]["actualBytes"], prop_size);
+}
