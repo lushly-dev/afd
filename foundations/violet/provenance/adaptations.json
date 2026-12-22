@@ -1162,9 +1162,9 @@
       "path": "endpoints/violet-service/test/app-export.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "367c0d5244554b655dbaec94bf055c3ad5efb4dd93e31193e7eed9248a69b0c3",
+      "current_import_sha256": "21c22af6014fe0e8dace2c4eb9e24456884b74bc9b1b14cffb41eb2f7b5781f0",
       "classification": "afd-authored",
-      "reason": "Fresh-process test importing built @lushly-dev/violet-api/app to verify createApp() initializes commands (#3630)",
+      "reason": "Fresh-process test importing built @lushly-dev/violet-api/app to verify createApp() initializes commands (#3630); #5594: the test has a 30 s limit of its own",
       "candidate": {
         "path": null,
         "sha256": null,

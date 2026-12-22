@@ -782,7 +782,7 @@ A separate integration test suite validates that `@microsoft/webui` can build an
    `temp/integrations/webui/fixtures/`.
 2. **Test** (`npm run test:webui-integration`) — builds the fixtures, then runs
    the same Playwright specs against the webui-rendered output served by a Vite
-   dev server on port 5174 (configured in
+   dev server on port 15174 (configured in
    `playwright.declarative.webui.config.ts`).
 
 Fixtures that intentionally contain invalid FAST declarative templates are skipped in

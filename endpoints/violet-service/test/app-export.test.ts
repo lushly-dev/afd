@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest';
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 describe('@lushly-dev/violet-api/app fresh process export', () => {
-	it('initializes the command registry inside createApp() without private imports', () => {
+	// It starts a Node process, which on a loaded machine alone can outlast Vitest's 5 s default (#5594).
+	it('initializes the command registry inside createApp() without private imports', {
+		timeout: 30_000,
+	}, () => {
 		const script = `
 			import { createApp } from '@lushly-dev/violet-api/app';
 			const app = createApp();

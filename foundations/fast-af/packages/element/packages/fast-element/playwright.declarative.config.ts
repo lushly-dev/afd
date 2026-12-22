@@ -20,7 +20,9 @@ export default defineConfig({
     ],
     webServer: {
         command: "pnpm run test-server:declarative",
-        port: 5174,
-        reuseExistingServer: true,
+        // Not Vite's default port, and never a server that is already there: another
+        // project's pages would fail these tests without saying why.
+        port: 15174,
+        reuseExistingServer: false,
     },
 });

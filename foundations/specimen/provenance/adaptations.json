@@ -8974,11 +8974,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "d92363437b7ed8c54078c257ec858aab85fa294a5a5c58d1584abec00780c800",
+      "current_import_sha256": "eb09f3da1232e7b04a11139fd661d073616ae16dde1551cec2e70c4b1243685f",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214)"
+      "import_reason": "Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); decision-lifecycle.test.ts retries deleting its temporary folder, which Windows can still hold open (#5594)"
     },
     {
       "path": "foundations/specimen/src/decision-lifecycle.ts",
