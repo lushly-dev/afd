@@ -3258,6 +3258,8 @@ and rewrite nothing ([#3415](https://github.com/lushly-dev/afd/issues/3415)).
 
 ## Amendments from D231: asking a person in a task
 
+> **Amended by [#4544](https://github.com/lushly-dev/afd/issues/4544):** `PgTaskStore` now keeps task input (`TaskStore::keeps_input() == true`), so shared PostgreSQL deployments advertise AFD `tasks` 1.1 and serve gated plugin tasks as tasks rather than inline; see the [phase 6 amendment](../6-backends/spec.md#amendments-from-4544-postgresql-tasks-11).
+
 Made on `lush/umbel-tasks-keeps-input`, after AFD made `tasks` 1.1 the default (#3961) and under the owner's
 decision [D231](../../decisions.md) (#2507). Umbel's embedded task store now keeps what AFD's
 `TaskStore::keeps_input` contract asks for, so in a single deployment every hosted process serves a gated task

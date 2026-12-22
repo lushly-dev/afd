@@ -30,7 +30,8 @@ use zeroize::Zeroizing;
 
 use crate::backends_pg::{
     SoftHsmEnv, assert_no_secrets_leaked, collect_secrets, find_check, run_umbel_json,
-    run_with_isolated_softhsm, runtime_pool, seed_signed_certification, toml_str, write_workspace,
+    run_with_isolated_softhsm, runtime_pool, seed_signed_certification,
+    seed_signed_certification_for_version, toml_str, write_workspace,
 };
 use crate::support::store::StoreProbe;
 use crate::support::{self, Scripted};
@@ -3042,45 +3043,84 @@ path = "packs/voice"
     );
 }
 
-/// A plugin's gated task (manifest version 8, D241) in a shared deployment: the hosted surfaces
-/// serve tasks from PostgreSQL's `@state`, whose `PgTaskStore` keeps no input, so the host seals
-/// with the plugin's confirmation-gated `task = "optional"` command registered as never a task
-/// (it runs inline there), and its ungated task keeps the task its manifest declares.
+/// A plugin's gated task (manifest version 8+, D241) in a shared deployment (#4544): PostgreSQL
+/// `@state` keeps task input (`TaskStore::keeps_input() == true`), so the host keeps the plugin's
+/// confirmation-gated `task = "optional"` command as optional and advertises AFD `tasks` 1.1.
 #[test]
-fn shared_deployment_serves_a_plugin_s_gated_task_inline() {
+fn shared_deployment_keeps_task_input_and_advertises_tasks_1_1() {
     run_with_isolated_softhsm(
-        "deployment::shared_deployment_serves_a_plugin_s_gated_task_inline",
+        "deployment::shared_deployment_keeps_task_input_and_advertises_tasks_1_1",
         |hsm| {
             let content = PgCluster::start().expect("start content PG cluster");
             let keyring = PgCluster::start().expect("start keyring PG cluster");
-            let shared_toml = format!(
-                "{}\n[plugins]\nenabled = [\"asker\"]\n",
-                render_shared_toml(&content, &keyring, &hsm, "shared", 24, false)
-            );
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            let kit = rt
+                .block_on(umbel_testkit_idp::TestIdp::start())
+                .expect("start TestIdp");
+            let base_toml = render_shared_toml(&content, &keyring, &hsm, "shared", 24, false)
+                .replace(
+                    "public_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"oauth\"\n\n[auth.namespaces.corp]\n\n[auth.issuers.corp-idp]\nissuer = \"https://idp.example.com\"\naccess_tokens = true\nnamespace = \"corp\"",
+                    &format!(
+                        "public_url = \"https://127.0.0.1/mcp\"\nallowed_hosts = [\"127.0.0.1\"]\n\n[auth]\nmode = \"gateway\"\n\n[auth.namespaces.corp]\n\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = {}\nkeys = \"gateway/jwks.json\"\nmax_scopes = [\"umbel:read\", \"umbel:write\"]",
+                        toml_str(kit.gateway().issuer())
+                    ),
+                );
+            let shared_toml = format!("{base_toml}\n[plugins]\nenabled = [\"asker\"]\n");
             let ws = write_workspace(&shared_toml);
+            crate::support::gateway::write_keys(ws.path(), &kit);
             let (init_out, init_json) = run_umbel_json(ws.path(), &["call", "store-init"]);
             assert!(
                 init_out.status.success() && init_json["success"] == json!(true),
                 "shared store-init failed: {init_json}"
             );
             let now_ms = chrono::Utc::now().timestamp_millis();
-            seed_signed_certification(&content, &keyring, &hsm, CertificationScope::Full, now_ms);
 
             const ASKER: &str = "manifest_version = 9\nprotocol = 1\n\n[plugin]\nid = \"asker\"\ntitle = \"Asker\"\nversion = \"0.1.0\"\ndescription = \"Gated tasks.\"\nkind = \"compiled\"\ndomains = [\"asker\"]\n\n[[commands]]\nname = \"asker-confirm\"\ndescription = \"Echo once confirmed.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\nconfirm_prompt = \"Run it?\"\ntask = \"optional\"\n\n[[commands]]\nname = \"asker-plain\"\ndescription = \"Echo.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\ntask = \"optional\"\n";
-            let plugin = support::plugins::Raw::new(ASKER.to_owned(), |_| {
-                Ok(["asker-confirm", "asker-plain"]
-                    .into_iter()
-                    .map(|name| support::plugins::closure(name, |input, _| afd::success(input)))
-                    .collect())
-            });
+            let make_plugin = || {
+                support::plugins::Raw::new(ASKER.to_owned(), |_| {
+                    Ok(["asker-confirm", "asker-plain"]
+                        .into_iter()
+                        .map(|name| support::plugins::closure(name, |input, _| afd::success(input)))
+                        .collect())
+                })
+            };
+
+            // A pre-#4544 `0.1.0` full-scope suite-v5 report (which only ran `claims_no_input`)
+            // MUST NOT admit an upgraded `tasks` 1.1 (`0.2.0`) shared deployment.
+            seed_signed_certification_for_version(
+                &content,
+                &keyring,
+                &hsm,
+                CertificationScope::Full,
+                now_ms,
+                "0.1.0",
+            );
+            let stale_err = HostBuilder::open(ws.path())
+                .expect("open workspace")
+                .with_compiled(make_plugin())
+                .seal()
+                .err()
+                .expect("pre-#4544 0.1.0 certificate must be rejected by 0.2.0 binary");
+            assert_eq!(
+                stale_err.code(),
+                "STORE_BACKEND_UNCERTIFIED",
+                "expected STORE_BACKEND_UNCERTIFIED for pre-#4544 0.1.0 report, got {stale_err:?}"
+            );
+
+            // Once recertified under the current crate version (`0.2.0`), the host seals, keeps
+            // the gated plugin task optional, and advertises AFD `tasks` 1.1.
+            seed_signed_certification(&content, &keyring, &hsm, CertificationScope::Full, now_ms);
             let host = HostBuilder::open(ws.path())
                 .expect("open workspace")
-                .with_compiled(plugin)
+                .with_compiled(make_plugin())
                 .seal()
                 .expect("a shared host with a gated plugin task seals");
             let registry = host.registry();
             let gated = registry.get("asker-confirm").expect("asker-confirm");
-            assert_eq!(gated.task_support(), afd::TaskSupport::Never);
+            assert_eq!(gated.task_support(), afd::TaskSupport::Optional);
             assert_eq!(gated.confirm_prompt.as_deref(), Some("Run it?"));
             assert_eq!(
                 registry
@@ -3089,7 +3129,127 @@ fn shared_deployment_serves_a_plugin_s_gated_task_inline() {
                     .task_support(),
                 afd::TaskSupport::Optional
             );
+            let server = host.http_server().expect("build http_server");
+            rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+                let serve_handle = tokio::spawn(async move {
+                    server
+                        .serve(listener, async move {
+                            let _ = shutdown_rx.await;
+                        })
+                        .await
+                });
+                let http_client = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .expect("reqwest client");
+                let mcp_url = format!("http://{addr}/mcp");
+                let sign_post = || {
+                    kit.gateway()
+                        .assertion("https://127.0.0.1/mcp", "POST")
+                        .claim("scope", json!("umbel:read umbel:write"))
+                        .sign()
+                };
+                let discover: Value = http_client
+                    .post(&mcp_url)
+                    .header("host", "127.0.0.1")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", "2026-07-28")
+                    .header("mcp-method", "server/discover")
+                    .header("umbel-gateway-assertion", sign_post())
+                    .json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "server/discover",
+                        "params": { "_meta": umbel::testkit::mcp::modern_meta() },
+                    }))
+                    .send()
+                    .await
+                    .expect("MCP server/discover")
+                    .json()
+                    .await
+                    .expect("decode server/discover");
+                assert_eq!(
+                    discover["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"],
+                    json!({ "version": "1.1" }),
+                    "shared deployment server/discover must advertise tasks 1.1: {discover}"
+                );
+                let init: Value = http_client
+                    .post(&mcp_url)
+                    .header("host", "127.0.0.1")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("umbel-gateway-assertion", sign_post())
+                    .json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": { "name": "test", "version": "0" },
+                        },
+                    }))
+                    .send()
+                    .await
+                    .expect("MCP initialize")
+                    .json()
+                    .await
+                    .expect("decode initialize");
+                assert_eq!(
+                    init["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"],
+                    json!({ "version": "1.1" }),
+                    "shared deployment initialize must advertise tasks 1.1: {init}"
+                );
+                let _ = shutdown_tx.send(());
+                let _ = serve_handle.await;
+            });
+
+            // A peer registered with a different deployment config digest cannot coexist with this
+            // `tasks` 1.1 (v11) peer: `check_backends_at_start` fails closed with
+            // `deployment.config`. (That a real pre-#4544 v10 digest differs from v11 is proven by
+            // `deployment_config_digest_separates_tasks_1_1_peers_from_pre_4544_v10_peers`.)
             host.deregister_shared_instance().unwrap();
+            umbel_store::blocking::in_blocking(|| {
+                let c_pool = runtime_pool(&content);
+                let k_pool = runtime_pool(&keyring);
+                let ks = Pkcs11KeyService::open(Pkcs11Config {
+                    module_path: hsm.module_path.clone(),
+                    token_label: hsm.token_label.clone(),
+                    pin: Zeroizing::new(hsm.pin.clone()),
+                    deletion_delay_days: 7,
+                })
+                .expect("open pkcs11");
+                let kr = Arc::new(Keyring::new(Arc::new(PostgresKeyring::new(
+                    k_pool,
+                    Arc::new(ks),
+                ))));
+                let nk = kr.load_long_lived_key(NAMING_KEY).unwrap();
+                let schema = SchemaName::for_space(&nk, STATE_SPACE_NAME);
+                let ctx = PgStateContext::new(c_pool, kr, "pg".to_owned(), schema, 24);
+                ctx.deployment_registry()
+                    .register_instance(
+                        "mismatched-digest-peer",
+                        env!("CARGO_PKG_VERSION"),
+                        "sha256:0000000000000000000000000000000000000000000000000000000000000010",
+                        umbel_store_postgres::DEFAULT_INSTANCE_LIVE_TTL_MS,
+                    )
+                    .expect("seed peer lease with mismatched digest");
+            });
+            let peer_host = HostBuilder::open(ws.path())
+                .expect("open workspace")
+                .with_compiled(make_plugin())
+                .seal()
+                .expect("seal tasks 1.1 peer before admission check");
+            let peer_err = peer_host
+                .check_backends_at_start()
+                .expect_err("peer must refuse to join alongside a peer with a different digest");
+            assert!(
+                peer_err.message().contains("deployment.config")
+                    && peer_err.message().contains("config digest"),
+                "expected deployment.config config-digest refusal against mismatched-digest peer, got {peer_err:?}"
+            );
         },
     );
 }
@@ -3245,7 +3405,11 @@ fn store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_share
                             }),
                             result: None,
                             error: None,
-                            input: umbel_store::state::TaskInput::default(),
+                            input: umbel_store::state::TaskInput {
+                                handler_started: Some(false),
+                                snapshot: Some(json!({ "space": "main", "migrated": true })),
+                                ..umbel_store::state::TaskInput::default()
+                            },
                         },
                         TaskLimits {
                             max_per_owner: 16,
@@ -3448,14 +3612,16 @@ fn store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_share
                         .verifier,
                     pkce_verifier
                 );
+                let migrated_task = stores
+                    .tasks
+                    .read_task_record("task-migrated-1")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(migrated_task.command, "sp-write");
+                assert_eq!(migrated_task.input.handler_started, Some(false));
                 assert_eq!(
-                    stores
-                        .tasks
-                        .read_task_record("task-migrated-1")
-                        .unwrap()
-                        .unwrap()
-                        .command,
-                    "sp-write"
+                    migrated_task.input.snapshot,
+                    Some(json!({ "space": "main", "migrated": true }))
                 );
                 let page = stores
                     .usage

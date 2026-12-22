@@ -1490,101 +1490,527 @@ fn usage_append_verifies_sealed_record_on_duplicate_and_conflict_paths() {
         .expect("ON CONFLICT DO NOTHING path must accept authentic racing row");
 }
 
-/// `PgTaskStore` is a `tasks` 1.0 store: it says it keeps no input, refuses a new task that
-/// carries some, refuses the changes only asking sends, and keeps a message naming a command only
-/// when it names the task's own.
+/// `PgTaskStore` is a `tasks` 1.1 store (#4544): `keeps_input()` returns `true`, `TaskInput`
+/// round-trips sealed inside `sealed_body`, `update` delegates to `TaskRecord::apply`,
+/// `InputRequired` tasks renew leases via `heartbeat` and settle as `TASK_LOST` on dead leases
+/// during `get` and `create`'s room check, `import_task` preserves `TaskInput`, and unrelated
+/// creation refusals remain enforced.
 #[test]
-fn pg_task_store_is_a_tasks_1_0_store_that_keeps_no_input() {
+fn pg_task_store_keeps_input_applies_shared_rules_and_retains_unrelated_refusals() {
     use umbel_store::state::{TaskAnswer, TaskInput, TaskQuestion, TaskUpdate};
     let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, _ctx, stores) =
         setup_state_env(StateClockMode::Caller);
     let tasks = &stores.tasks;
-    assert!(!tasks.keeps_input());
+    assert!(tasks.keeps_input());
     let limits = TaskLimits {
         max_per_owner: 10,
         max_total: 100,
     };
-    let mut asking = sample_task("task-asking-0000000000000", "owner-in", 1_000, 30_000);
+
+    // Unrelated refusals remain intact: missing lease, non-working status, pre-populated
+    // question/answer/approval_refusal.
+    let mut no_lease = sample_task("task-nolease-0000000000000", "owner-in", 1_000, 30_000);
+    no_lease.lease = None;
+    assert!(matches!(
+        tasks.create(&no_lease, limits, &|| 1_000),
+        Err(StateError::Invalid(_))
+    ));
+    let mut bad_status = sample_task("task-badst-000000000000000", "owner-in", 1_000, 30_000);
+    bad_status.status = TaskStatus::InputRequired;
+    assert!(matches!(
+        tasks.create(&bad_status, limits, &|| 1_000),
+        Err(StateError::Invalid(_))
+    ));
+    let mut with_answer = sample_task("task-badans-00000000000000", "owner-in", 1_000, 30_000);
+    with_answer.input.answer = Some(TaskAnswer {
+        key: "k-1".into(),
+        at_ms: 1_000,
+        response: json!({ "action": "accept" }),
+    });
+    assert!(matches!(
+        tasks.create(&with_answer, limits, &|| 1_000),
+        Err(StateError::Invalid(_))
+    ));
+
+    // Create a gated task carrying `handler_started: Some(false)` and `snapshot`, verify
+    // `InputRequested` -> `heartbeat` while `InputRequired` -> `InputAnswered` -> `Working` ->
+    // `HandlerStarted` -> `Completed` (keeping `mutation_result`).
+    let id = "task-asking-00000000000000";
+    let snap = json!({ "space": "main", "doc": "notes/a" });
+    let mut asking = sample_task(id, "owner-in", 1_000, 30_000);
     asking.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(snap.clone()),
+        ..TaskInput::default()
+    };
+    assert_eq!(
+        tasks
+            .create(&asking, limits, &|| 1_000)
+            .expect("create asking task"),
+        TaskCreateOutcome::Created
+    );
+    // Duplicate id refusal remains intact.
+    assert!(matches!(
+        tasks.create(&asking, limits, &|| 1_000),
+        Err(StateError::Conflict(_))
+    ));
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &TaskUpdate::InputRequested {
+                    question: TaskQuestion {
+                        key: "confirm-k1".into(),
+                        expires_ms: 50_000,
+                        answered: true, // TaskRecord::apply resets to false
+                        body: json!({
+                            "request": { "method": "elicitation/create" },
+                            "privateState": { "gate": "confirm" },
+                        }),
+                    },
+                    status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
+                    names: Some("sources-sync".into()),
+                    updated_ms: 1_100,
+                },
+                &|| 1_100,
+            )
+            .unwrap()
+    );
+    // Heartbeat MUST renew an `InputRequired` task's lease.
+    assert!(
+        tasks
+            .heartbeat(
+                id,
+                "owner-in",
+                "runner-a",
+                25_000,
+                umbel_store::state::TaskRenewal {
+                    lease_ms: 30_000,
+                    below_ms: 10_000,
+                },
+            )
+            .unwrap(),
+        "heartbeat must renew an InputRequired task"
+    );
+    let after_hb = tasks
+        .get(id, "owner-in", &|| 25_000, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_hb.status, TaskStatus::InputRequired);
+    assert_eq!(after_hb.lease.as_ref().unwrap().until_ms, 55_000);
+    assert_eq!(after_hb.input.snapshot, Some(snap.clone()));
+    assert!(!after_hb.input.question.as_ref().unwrap().answered);
+
+    // Answer, resume, start handler, and complete.
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &TaskUpdate::InputAnswered {
+                    answer: TaskAnswer {
+                        key: "confirm-k1".into(),
+                        at_ms: 26_000,
+                        response: json!({ "action": "accept", "content": { "confirm": true } }),
+                    },
+                },
+                &|| 26_000,
+            )
+            .unwrap()
+    );
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &TaskUpdate::Working { updated_ms: 27_000 },
+                &|| 27_000
+            )
+            .unwrap()
+    );
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &TaskUpdate::HandlerStarted { updated_ms: 28_000 },
+                &|| 28_000,
+            )
+            .unwrap()
+    );
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &TaskUpdate::Completed {
+                    result: json!({ "kept": "plain" }),
+                    mutation_result: json!({ "kept": "mutation" }),
+                    unstarted_result: json!({ "kept": "unstarted" }),
+                    approval_refusal: false,
+                    updated_ms: 29_000,
+                    ttl_ms: Some(60_000),
+                },
+                &|| 29_000,
+            )
+            .unwrap()
+    );
+    let done = tasks
+        .get(id, "owner-in", &|| 29_500, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.status, TaskStatus::Completed);
+    assert_eq!(done.result, Some(json!({ "kept": "mutation" })));
+    assert_eq!(done.input.handler_started, Some(true));
+    assert_eq!(done.input.snapshot, Some(snap.clone()));
+    assert_eq!(done.input.question, None);
+    assert_eq!(done.input.answer, None);
+
+    // Room check: live `InputRequired` task is NOT evicted (owner limit reached); once its lease
+    // expires, `make_room_tx` settles it as `TASK_LOST` (clearing question/answer/status_message
+    // while keeping snapshot) and evicts it to make room for the next create.
+    let tight = TaskLimits {
+        max_per_owner: 1,
+        max_total: 100,
+    };
+    let room_id = "task-room-inp-000000000000";
+    let mut room_task = sample_task(room_id, "owner-room", 10_000, 5_000);
+    room_task.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(snap.clone()),
+        ..TaskInput::default()
+    };
+    assert_eq!(
+        tasks.create(&room_task, tight, &|| 10_000).unwrap(),
+        TaskCreateOutcome::Created
+    );
+    assert!(
+        tasks
+            .update(
+                room_id,
+                "owner-room",
+                &TaskUpdate::InputRequested {
+                    question: TaskQuestion {
+                        key: "confirm-room".into(),
+                        expires_ms: 30_000,
+                        answered: false,
+                        body: json!({ "request": {} }),
+                    },
+                    status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
+                    names: Some("sources-sync".into()),
+                    updated_ms: 10_100,
+                },
+                &|| 10_100,
+            )
+            .unwrap()
+    );
+    // Still live at t = 14_000: cannot evict `InputRequired`.
+    let challenger = sample_task("task-room-next-00000000000", "owner-room", 14_000, 5_000);
+    assert_eq!(
+        tasks.create(&challenger, tight, &|| 14_000).unwrap(),
+        TaskCreateOutcome::OwnerLimitReached
+    );
+    // Lease expired at t = 15_000: `make_room_tx` settles `InputRequired` as `TASK_LOST` and
+    // evicts it so the new task succeeds.
+    let challenger2 = sample_task("task-room-next2-0000000000", "owner-room", 15_001, 5_000);
+    assert_eq!(
+        tasks.create(&challenger2, tight, &|| 15_001).unwrap(),
+        TaskCreateOutcome::Created
+    );
+    assert!(
+        tasks
+            .get(room_id, "owner-room", &|| 15_001, None)
+            .unwrap()
+            .is_none(),
+        "expired-lease InputRequired task should have been settled and evicted"
+    );
+
+    // `import_task` preserves full `TaskInput` (including `InputRequired` question/answer) and
+    // stays idempotent on identical re-import.
+    let mut imported = sample_task("task-import-inp-0000000000", "owner-imp", 2_000, 30_000);
+    imported.status = TaskStatus::InputRequired;
+    imported.status_message = Some("Waiting for confirmation of 'sources-sync'".into());
+    imported.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(json!({ "space": "main", "imported": true })),
+        question: Some(TaskQuestion {
+            key: "confirm-imp".into(),
+            expires_ms: 50_000,
+            answered: true,
+            body: json!({ "request": { "method": "elicitation/create" } }),
+        }),
+        answer: Some(TaskAnswer {
+            key: "confirm-imp".into(),
+            at_ms: 2_500,
+            response: json!({ "action": "accept" }),
+        }),
+        approval_refusal: false,
+    };
+    tasks
+        .import_task(&imported)
+        .expect("import task with input");
+    tasks
+        .import_task(&imported)
+        .expect("idempotent re-import of task with input");
+    assert_eq!(
+        tasks.read_task_record(&imported.id).unwrap(),
+        Some(imported)
+    );
+
+    // Snapshot presence parity (`None` vs `Some(Value::Null)`): both round-trip distinctly on
+    // `create`/`get` and `import_task`, re-importing the identical record is idempotent, and
+    // re-importing `None` over `Some(Value::Null)` is refused as a conflict.
+    let mut null_snap_created =
+        sample_task("task-nullsnap-cr-000000000", "owner-imp", 2_000, 30_000);
+    null_snap_created.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(serde_json::Value::Null),
+        ..TaskInput::default()
+    };
+    assert_eq!(
+        tasks
+            .create(&null_snap_created, limits, &|| 2_000)
+            .expect("create task with JSON-null snapshot"),
+        TaskCreateOutcome::Created
+    );
+    let read_null_snap = tasks
+        .get(&null_snap_created.id, "owner-imp", &|| 2_100, None)
+        .unwrap()
+        .expect("task with JSON-null snapshot present");
+    assert_eq!(read_null_snap.input.snapshot, Some(serde_json::Value::Null));
+
+    let mut null_snap_imported =
+        sample_task("task-nullsnap-im-000000000", "owner-imp", 2_000, 30_000);
+    null_snap_imported.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(serde_json::Value::Null),
+        ..TaskInput::default()
+    };
+    tasks
+        .import_task(&null_snap_imported)
+        .expect("import task with JSON-null snapshot");
+    tasks
+        .import_task(&null_snap_imported)
+        .expect("idempotent re-import of JSON-null snapshot");
+    assert_eq!(
+        tasks.read_task_record(&null_snap_imported.id).unwrap(),
+        Some(null_snap_imported.clone())
+    );
+    let mut absent_snap_conflict = null_snap_imported;
+    absent_snap_conflict.input.snapshot = None;
+    assert!(
+        matches!(
+            tasks.import_task(&absent_snap_conflict),
+            Err(StateError::Conflict(_))
+        ),
+        "importing snapshot=None over snapshot=Some(Value::Null) must conflict"
+    );
+
+    let mut absent_snap_imported =
+        sample_task("task-nonesnap-im-000000000", "owner-imp", 2_000, 30_000);
+    absent_snap_imported.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: None,
+        ..TaskInput::default()
+    };
+    tasks
+        .import_task(&absent_snap_imported)
+        .expect("import task with absent snapshot");
+    tasks
+        .import_task(&absent_snap_imported)
+        .expect("idempotent re-import of absent snapshot");
+    assert_eq!(
+        tasks.read_task_record(&absent_snap_imported.id).unwrap(),
+        Some(absent_snap_imported)
+    );
+}
+
+/// In `StateClockMode::Database`, `PgTaskStore` enforces `InputAnswered` question deadlines and
+/// `InputRequired` lease expiry against PostgreSQL's `clock_timestamp()` even when callers carry
+/// skewed clocks.
+#[test]
+fn pg_task_input_database_clock_mode_enforces_deadlines_across_skewed_clocks() {
+    use umbel_store::state::{TaskAnswer, TaskInput, TaskQuestion, TaskUpdate};
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, handle_a) =
+        setup_state_env(StateClockMode::Database);
+    let handle_b = PgStateStores::new(ctx.clone(), suite_projection());
+    let db_now = ctx.query_db_clock_ms().expect("db clock");
+    let skew_minus = db_now - 600_000;
+    let limits = TaskLimits {
+        max_per_owner: 10,
+        max_total: 100,
+    };
+
+    // 1. A skewed caller's `updated_ms` is anchored to PostgreSQL `clock_timestamp()` under
+    //    `StateClockMode::Database`, and a question with a still-future deadline refuses an answer
+    //    stamped at or past that deadline (preserving `answer.at_ms` checking alongside DB clock).
+    let id_skew_upd = "task-dbupd-000000000000000";
+    let mut rec_upd = sample_task(id_skew_upd, "owner-dbin", db_now, 60_000);
+    rec_upd.input = TaskInput {
         handler_started: Some(false),
         snapshot: Some(json!({ "space": "main" })),
         ..TaskInput::default()
     };
-    assert!(matches!(
-        tasks.create(&asking, limits, &|| 1_000),
-        Err(StateError::Invalid(_))
-    ));
-    let id = "task-plain-00000000000000";
     assert_eq!(
-        tasks
-            .create(&sample_task(id, "owner-in", 1_000, 30_000), limits, &|| {
-                1_000
-            })
-            .expect("create plain task"),
+        handle_a.tasks.create(&rec_upd, limits, &|| db_now).unwrap(),
         TaskCreateOutcome::Created
     );
-    let before = tasks.get(id, "owner-in", &|| 1_100, None).unwrap().unwrap();
-    for change in [
-        TaskUpdate::InputRequested {
-            question: TaskQuestion {
-                key: "k-1".into(),
-                expires_ms: 20_000,
-                answered: false,
-                body: json!({ "request": { "method": "elicitation/create" } }),
-            },
-            status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
-            names: Some("sources-sync".into()),
-            updated_ms: 1_100,
-        },
-        TaskUpdate::InputAnswered {
-            answer: TaskAnswer {
-                key: "k-1".into(),
-                at_ms: 1_100,
-                response: json!({ "action": "accept" }),
-            },
-        },
-        TaskUpdate::Working { updated_ms: 1_100 },
-        TaskUpdate::HandlerStarted { updated_ms: 1_100 },
-    ] {
-        assert!(!tasks.update(id, "owner-in", &change, &|| 1_100).unwrap());
-    }
-    // A refused change writes nothing.
-    assert_eq!(
-        tasks.get(id, "owner-in", &|| 1_100, None).unwrap().unwrap(),
-        before
+    let future_deadline = db_now + 60_000;
+    let db_before = ctx.query_db_clock_ms().expect("db clock before");
+    assert!(
+        handle_a
+            .tasks
+            .update(
+                id_skew_upd,
+                "owner-dbin",
+                &TaskUpdate::InputRequested {
+                    question: TaskQuestion {
+                        key: "confirm-dbupd".into(),
+                        expires_ms: future_deadline,
+                        answered: false,
+                        body: json!({ "request": {} }),
+                    },
+                    status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
+                    names: Some("sources-sync".into()),
+                    updated_ms: skew_minus,
+                },
+                &|| skew_minus,
+            )
+            .unwrap()
     );
-    let progress = |message: &str, names: &str| TaskUpdate::Progress {
-        message: Some(message.to_owned()),
-        names: Some(names.to_owned()),
-        updated_ms: 1_200,
+    let db_after = ctx.query_db_clock_ms().expect("db clock after");
+    let asked_row = handle_b
+        .tasks
+        .get(id_skew_upd, "owner-dbin", &|| skew_minus, None)
+        .unwrap()
+        .expect("asked row present");
+    assert!(
+        db_before <= asked_row.updated_ms && asked_row.updated_ms <= db_after,
+        "Database clock mode must replace skewed caller updated_ms ({skew_minus}) with PG clock_timestamp() in [{db_before}, {db_after}], got {}",
+        asked_row.updated_ms
+    );
+    assert!(
+        !handle_b
+            .tasks
+            .update(
+                id_skew_upd,
+                "owner-dbin",
+                &TaskUpdate::InputAnswered {
+                    answer: TaskAnswer {
+                        key: "confirm-dbupd".into(),
+                        at_ms: future_deadline,
+                        response: json!({ "action": "accept" }),
+                    },
+                },
+                &|| db_now,
+            )
+            .unwrap(),
+        "answer stamped at a still-future deadline must still be refused in Database clock mode"
+    );
+
+    // 2. A question with a 1 ms deadline cannot be answered after 20 ms even when handle_b stamps
+    //    `answer.at_ms` and its caller clock 10 minutes in the past.
+    let id_dl = "task-dbdl-0000000000000000";
+    let mut rec_dl = sample_task(id_dl, "owner-dbin", db_now, 60_000);
+    rec_dl.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(json!({ "space": "main" })),
+        ..TaskInput::default()
     };
-    assert!(
-        tasks
-            .update(
-                id,
-                "owner-in",
-                &progress("Waiting for decision on 'other-run'", "other-run"),
-                &|| 1_200,
-            )
-            .unwrap()
-    );
-    let row = tasks.get(id, "owner-in", &|| 1_200, None).unwrap().unwrap();
-    assert_eq!(row.status_message, None);
-    assert_eq!(row.input, TaskInput::default());
-    assert!(
-        tasks
-            .update(
-                id,
-                "owner-in",
-                &progress("Waiting for decision on 'sources-sync'", "sources-sync"),
-                &|| 1_200,
-            )
-            .unwrap()
-    );
-    let row = tasks.get(id, "owner-in", &|| 1_200, None).unwrap().unwrap();
     assert_eq!(
-        row.status_message.as_deref(),
-        Some("Waiting for decision on 'sources-sync'")
+        handle_a.tasks.create(&rec_dl, limits, &|| db_now).unwrap(),
+        TaskCreateOutcome::Created
     );
-    assert_eq!(row.status, TaskStatus::Working);
+    assert!(
+        handle_a
+            .tasks
+            .update(
+                id_dl,
+                "owner-dbin",
+                &TaskUpdate::InputRequested {
+                    question: TaskQuestion {
+                        key: "confirm-dbdl".into(),
+                        expires_ms: db_now + 1,
+                        answered: false,
+                        body: json!({ "request": {} }),
+                    },
+                    status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
+                    names: Some("sources-sync".into()),
+                    updated_ms: db_now,
+                },
+                &|| db_now,
+            )
+            .unwrap()
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        !handle_b
+            .tasks
+            .update(
+                id_dl,
+                "owner-dbin",
+                &TaskUpdate::InputAnswered {
+                    answer: TaskAnswer {
+                        key: "confirm-dbdl".into(),
+                        at_ms: skew_minus,
+                        response: json!({ "action": "accept" }),
+                    },
+                },
+                &|| skew_minus,
+            )
+            .unwrap(),
+        "expired question must be refused by PG clock_timestamp() despite -10m skewed caller"
+    );
+
+    // 3. An `InputRequired` task whose lease is 1 ms settles as `TASK_LOST` (clearing question and
+    //    status_message, keeping snapshot) when handle_b polls with a -10m skewed clock.
+    let id_lost = "task-dblost-00000000000000";
+    let t_now = ctx.query_db_clock_ms().expect("db clock");
+    let mut rec_lost = sample_task(id_lost, "owner-dbin", t_now, 1);
+    rec_lost.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(json!({ "space": "main", "keep": true })),
+        ..TaskInput::default()
+    };
+    assert_eq!(
+        handle_a.tasks.create(&rec_lost, limits, &|| t_now).unwrap(),
+        TaskCreateOutcome::Created
+    );
+    assert!(
+        handle_a
+            .tasks
+            .update(
+                id_lost,
+                "owner-dbin",
+                &TaskUpdate::InputRequested {
+                    question: TaskQuestion {
+                        key: "confirm-dblost".into(),
+                        expires_ms: t_now + 60_000,
+                        answered: false,
+                        body: json!({ "request": {} }),
+                    },
+                    status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
+                    names: Some("sources-sync".into()),
+                    updated_ms: t_now,
+                },
+                &|| t_now,
+            )
+            .unwrap()
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    let settled = handle_b
+        .tasks
+        .get(id_lost, "owner-dbin", &|| skew_minus, None)
+        .unwrap()
+        .expect("settled task present");
+    assert_eq!(settled.status, TaskStatus::Completed);
+    assert_eq!(settled.result, Some(task_lost_result(true)));
+    assert_eq!(settled.status_message, None);
+    assert_eq!(settled.input.question, None);
+    assert_eq!(settled.input.answer, None);
+    assert_eq!(
+        settled.input.snapshot,
+        Some(json!({ "space": "main", "keep": true }))
+    );
 }

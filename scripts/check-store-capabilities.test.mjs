@@ -22,10 +22,22 @@ const states = (map) => (issue) => {
 	return map[issue];
 };
 
-test('the checked-in register names its open entries', () => {
+test('the checked-in register parses and its reader finds issue entries in its real shape', () => {
 	const real = JSON.parse(readFileSync(join(root, DEFAULT_REGISTER), 'utf8'));
-	// A register whose issues the reader could not find would pass vacuously.
-	assert.ok(registerIssues(real).length > 0);
+	assert.ok(real.capabilities.length > 0);
+	// Every open ("supports": false without a permanent decision) entry is reported, and an issue
+	// placed in the checked-in register's shape is never missed vacuously (#4544 closed the last
+	// open entry).
+	const expected = real.capabilities.flatMap((c) =>
+		Object.entries(c.answers ?? {})
+			.filter(([, a]) => a.issue !== undefined)
+			.map(([backend, a]) => ({ capability: c.id, backend, issue: a.issue }))
+	);
+	assert.deepEqual(registerIssues(real), expected);
+	const withIssue = structuredClone(real);
+	withIssue.capabilities[0].answers.postgres = { supports: false, issue: 99999 };
+	assert.equal(registerIssues(withIssue).length, expected.length + 1);
+	assert.ok(registerIssues(withIssue).some((e) => e.issue === 99999));
 });
 
 test('an open issue is accepted, and each issue is asked once', () => {
