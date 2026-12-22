@@ -6594,6 +6594,32 @@
         "sha256": null,
         "relation": "absent"
       }
+    },
+    {
+      "path": "endpoints/violet-service/test/openapi-route-contracts.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "5ded87896a758bff1dcc7d821e3e85c0b01fa803c9468a8b4f2a2a9641b5ce84",
+      "classification": "afd-authored",
+      "reason": "Live checks, outside development mode and on in-memory fixtures made here, that the 13 hosted routes #5184 documented and /api/v1/health behave as buildOpenApiSpec() says: public routes answer without a key and unthrottled, protected routes answer 401, 403 INSUFFICIENT_SCOPE naming the documented scope and 429 RATE_LIMITED with the documented headers; the deprecated compare route, AddTokenInput.reason and the export query parameters; known undocumented statuses pinned until documented. Scenarios named by Violet PRs 157 and 162, written against AFD contracts only (#5323)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/docs/route-contracts.md",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "60a9819a898614e977f41e29d4ba1029a3e4d576af9fba105fa689ddac983cfe",
+      "classification": "afd-authored",
+      "reason": "Coverage map for the hosted route contract tests and the known deviations between the service and the OpenAPI document, recorded without changing either (#5323)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
     }
   ]
 }
