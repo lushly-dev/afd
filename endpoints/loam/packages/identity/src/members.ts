@@ -6,6 +6,7 @@
  */
 
 import { createAuthEndpoint, sessionMiddleware } from 'better-auth/api';
+import { servedAvatarOrNull } from './avatar-import.js';
 import { type BindingAdapter, membershipDigest, readBinding } from './binding.js';
 import { linkRefusal } from './enrolment.js';
 import { isOwnerRole, loamRole } from './roles.js';
@@ -45,6 +46,8 @@ export interface MembersDeps {
 	workspace: string;
 	/** The deployer's single sign-on providers, by id. */
 	oidc: readonly string[];
+	/** Provider base path for sanitizing served avatar paths. */
+	basePath?: string;
 }
 
 const notMember = () =>
@@ -104,7 +107,7 @@ export async function readAccount(adapter: Reads, deps: MembersDeps, id: string)
 		id: user.id,
 		email: user.email,
 		name: user.name,
-		image: user.image ?? null,
+		image: servedAvatarOrNull(deps.basePath ?? '/api/auth', user.id, user.image),
 		organizations,
 		workspace: {
 			member: bound !== undefined,
@@ -194,7 +197,7 @@ export async function readMembers(
 			id: user.id,
 			memberId: row.id,
 			name: user.name,
-			image: user.image ?? null,
+			image: servedAvatarOrNull(deps.basePath ?? '/api/auth', user.id, user.image),
 			role: loamRole(row.role),
 			// What `membership-settle` journals of a sponsor (4.4): a hash of what this answer already shows.
 			digest: membershipDigest(binding.organizationId, row),

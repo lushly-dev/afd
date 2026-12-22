@@ -16,6 +16,7 @@ import {
 	type ConnectedAgentProjectsHookV1,
 	createLoamAuthOptions,
 	drainPendingAccountCleanups,
+	type LoamAvatarConfig,
 	type LoamOAuthConfig,
 	type LoamOidcProviderV1,
 	type MemberRemovedV1,
@@ -198,6 +199,8 @@ export async function openProvider(options: {
 	rateLimit?: { window: number; max: number };
 	/** Tests only: {@link TestOAuthV1}. */
 	testOAuth?: TestOAuthV1;
+	/** Optional remote avatar import settings (e.g. deployment RFC 6052 NAT64 `blockedPrefixes`). */
+	avatar?: LoamAvatarConfig;
 }): Promise<HostProvider> {
 	const { server, secrets, identity, workspace, basePath } = options;
 	if (secrets.auth === undefined) {
@@ -255,6 +258,7 @@ export async function openProvider(options: {
 			shell,
 			...(oidc ? { oidc } : {}),
 			...(options.rateLimit ? { rateLimit: options.rateLimit } : {}),
+			...(options.avatar ? { avatar: options.avatar } : {}),
 			...(oauth ? { oauth } : {}),
 		});
 		await (await getMigrations(authOptions)).runMigrations();

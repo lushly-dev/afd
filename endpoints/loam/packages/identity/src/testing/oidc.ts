@@ -17,6 +17,8 @@ export interface TestOidcPersonV1 {
 	/** Default true. */
 	emailVerified?: boolean;
 	name?: string;
+	/** Optional `picture` claim returned in the ID token and `/userinfo` (#2774). */
+	picture?: string;
 }
 
 export interface TestOidcProvider {
@@ -131,6 +133,7 @@ export async function startTestOidcProvider(
 					email: held.person.email,
 					email_verified: held.person.emailVerified ?? true,
 					name: held.person.name ?? held.person.email.split('@')[0],
+					...(held.person.picture ? { picture: held.person.picture } : {}),
 					iat: now,
 					exp: now + 600,
 					...(held.nonce ? { nonce: held.nonce } : {}),
@@ -149,6 +152,7 @@ export async function startTestOidcProvider(
 					email: person.email,
 					email_verified: person.emailVerified ?? true,
 					name: person.name ?? person.email.split('@')[0],
+					...(person.picture ? { picture: person.picture } : {}),
 				});
 			}
 			json(404, { error: 'not_found' });

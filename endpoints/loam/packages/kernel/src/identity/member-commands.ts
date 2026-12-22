@@ -542,9 +542,20 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				const before = await readAccount(context);
 				await held.update(input);
 				const after = await readAccount(context);
+				// When replacing or clearing a previously imported avatar copy, its old served bytes are
+				// overwritten/deleted at the provider and `/update-user` refuses a stale served path (#2774).
+				// Preserve `undoArgs.name` if `name` was also changed in the same call.
+				const replacingServedAvatar =
+					input.image !== undefined &&
+					typeof before.image === 'string' &&
+					before.image.includes('/loam/avatar/') &&
+					input.image !== before.image;
 				const undoArgs: Record<string, unknown> = {};
 				if (input.name !== undefined) undoArgs.name = before.name;
-				if (input.image !== undefined) undoArgs.image = before.image;
+				if (input.image !== undefined && !replacingServedAvatar) undoArgs.image = before.image;
+				if (Object.keys(undoArgs).length === 0) {
+					return kit.success(after);
+				}
 				return kit.success(after, { undoCommand: 'account-update', undoArgs });
 			}),
 	});

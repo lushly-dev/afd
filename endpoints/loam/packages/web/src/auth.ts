@@ -119,13 +119,16 @@ function loamSessions(authBase: string): NonNullable<AuthAdapter['sessions']> {
 }
 
 /** Loam's account capability (5.1, 5.3, 5.4, 7.2): `loamServerPlugin`'s reads and Better Auth's `update-user`. */
-function loamAccount(authBase: string): LoamAccountAccessV1 {
+function loamAccount(authBase: string, onUpdated?: () => Promise<void>): LoamAccountAccessV1 {
 	const request = requester(authBase);
 	const post = (p: string, b: unknown) => request(p, b).then(() => undefined);
 	const bound = (expectedPerson?: string) => (expectedPerson ? { expectedPerson } : {});
 	return {
 		get: () => request('/loam/account') as never,
-		update: (changes) => post('/update-user', changes),
+		update: async (changes) => {
+			await post('/update-user', changes);
+			await onUpdated?.();
+		},
 		members({ limit, offset }) {
 			const query = new URLSearchParams();
 			if (limit !== undefined) query.set('limit', String(limit));
@@ -251,7 +254,12 @@ export function createProviderAdapter(
 		sessions: loamSessions(authBase),
 		passkeys: loamPasskeys(client),
 		organization: loamOrganization(authBase),
-		account: loamAccount(authBase),
+		account: loamAccount(authBase, () =>
+			adapter.refresh().then(
+				() => undefined,
+				() => undefined
+			)
+		),
 	});
 	// Created here, and only in `provider` mode: the Mock's sessions are per page (4.2).
 	const sync = new SessionSync({ channelName: 'loam-session' });

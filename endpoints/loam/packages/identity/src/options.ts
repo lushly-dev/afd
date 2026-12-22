@@ -15,6 +15,12 @@ import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { organization } from 'better-auth/plugins/organization';
 import type { AccountDeletedV1, ServerAccountExportSliceV1 } from './account-lifecycle.js';
+import {
+	clearOidcPicture,
+	createAvatarRuntime,
+	type LoamAvatarConfig,
+	rememberOidcPicture,
+} from './avatar-import.js';
 import { membershipOf } from './binding.js';
 import type { ConnectedAgentProjectsHookV1 } from './connected-agents.js';
 import { invitationMailer, JOIN_INVITATION_MS } from './enrolment.js';
@@ -94,6 +100,8 @@ export interface LoamAuthConfig {
 	onAccountExport?: (userId: string) => Promise<ServerAccountExportSliceV1>;
 	/** The host's read-only connected-agent project visibility hook (#3845): resolves enterable projects and SPONSOR_PROJECT_LOST for owners. */
 	onConnectedAgentProjects?: ConnectedAgentProjectsHookV1;
+	/** Remote avatar import configuration (#2774): deployment NAT64 prefixes, per-person rate limit, or test fixture importer. */
+	avatar?: LoamAvatarConfig;
 }
 
 /**
@@ -277,6 +285,12 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 			? `${url.origin}${url.pathname.replace(/\/$/, '').slice(0, -'api/auth'.length)}`
 			: `${url.origin}/`);
 	if (!shell.endsWith('/')) throw new Error("shell is the shell's address, ending with a slash");
+	const basePath = url.pathname.replace(/\/$/, '');
+	const avatar = createAvatarRuntime({
+		basePath,
+		workspace: config.workspace,
+		...(config.avatar ? { config: config.avatar } : {}),
+	});
 	const state: LoamProviderState = {
 		workspace: config.workspace,
 		organization: config.organization,
@@ -284,6 +298,7 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 		mail: config.mail,
 		password,
 		oidc: oidc.map((provider) => provider.id),
+		avatar,
 		...(config.onMemberRemoved ? { onMemberRemoved: config.onMemberRemoved } : {}),
 		...(config.onAccountDeleted ? { onAccountDeleted: config.onAccountDeleted } : {}),
 		...(config.onAccountExport ? { onAccountExport: config.onAccountExport } : {}),
@@ -294,7 +309,7 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 
 	return {
 		baseURL: url.origin,
-		basePath: url.pathname.replace(/\/$/, ''),
+		basePath,
 		secret: config.secret,
 		// The secret given, never one from the environment: Better Auth 1.7.26 takes `BETTER_AUTH_SECRETS` over `secret`
 		// when no `secrets` are passed (B1 of step 3's review; the coordinator's decision of 2026-11-16). `loam-host`
@@ -372,7 +387,10 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 							: undefined;
 						const fromOidc = oidc.some(({ id }) => id === provider);
 						// Better Auth's own refusal: the user is not created, and its caller answers so.
-						return fromOidc && user.emailVerified === true;
+						if (!fromOidc || user.emailVerified !== true) return false;
+						// Never store a raw remote OIDC picture URL in `user.image` (#2774): the callback's after-hook
+						// imports it into `loam_avatar` and writes only the served path.
+						return { data: { ...user, image: null } };
 					},
 				},
 			},
@@ -415,6 +433,23 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 								scopes: ['openid', 'email', 'profile'],
 								pkce: true,
 								requireIdTokenVerification: true,
+								mapProfileToUser(profile) {
+									const raw = profile as { picture?: unknown; image?: unknown; email?: unknown };
+									const picture =
+										typeof raw.picture === 'string' && raw.picture !== ''
+											? raw.picture
+											: typeof raw.image === 'string' && raw.image !== ''
+												? raw.image
+												: undefined;
+									if (typeof raw.email === 'string' && raw.email !== '') {
+										if (picture) {
+											rememberOidcPicture(avatar, provider.id, raw.email, picture);
+										} else {
+											clearOidcPicture(avatar, provider.id, raw.email);
+										}
+									}
+									return { image: undefined };
+								},
 							})),
 						}),
 					]

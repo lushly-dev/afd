@@ -10,7 +10,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { LOAM_DISABLED_PATHS } from '@lushly-dev/loam-identity';
+import {
+	AVATAR_CACHE_CONTROL,
+	AVATAR_CORP,
+	AVATAR_CSP,
+	LOAM_DISABLED_PATHS,
+} from '@lushly-dev/loam-identity';
 import { seedTestPeople, TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -200,6 +205,8 @@ const SERVED: Record<string, string> = {
 	'/loam/account': "5.1: the person's own account",
 	'/loam/account/export': "D184: the person's own export; fresh passkey session, no secrets",
 	'/loam/account/delete': 'D184: self-deletion; fresh passkey session, refuses sole owner',
+	'/loam/avatar/:userId':
+		'#2774: member-only served copy of an imported avatar; private cache, nosniff, sandbox CSP',
 	'/loam/members': '7.2: emails to an owner only',
 	'/loam/invitations': "5.3: the person's own",
 	'/organization/create': '7.5: refused',
@@ -380,6 +387,60 @@ describe("the provider's trust rules, by direct requests against the real host (
 			membership: { role: 'member' },
 		});
 		expect(who.headers['cache-control']).toBe('no-store');
+	});
+
+	it('serves a stored member avatar with private caching and sandbox CSP while keeping misses no-store (#2774)', async () => {
+		const { deployment, dist } = await setup();
+		await bootstrapped(deployment);
+		const profile = await dev(deployment, dist);
+		const signedIn = await signIn(profile);
+		const cookie = cookieHeader(signedIn);
+		const who = JSON.parse(
+			(await call(profile, '/api/auth/loam/whoami', { headers: { cookie } })).body
+		) as {
+			user: { id: string };
+		};
+		const userId = who.user.id;
+		const png = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+			'base64'
+		);
+
+		// Missing copy: 404 with no-store; unauthenticated: 401 with no-store.
+		const missing = await call(profile, `/api/auth/loam/avatar/${userId}`, { headers: { cookie } });
+		expect(missing.status).toBe(404);
+		expect(missing.headers['cache-control']).toBe('no-store');
+		const unauth = await call(profile, `/api/auth/loam/avatar/${userId}`);
+		expect(unauth.status).toBe(401);
+		expect(unauth.headers['cache-control']).toBe('no-store');
+
+		// Seed a checked PNG copy in `loam_avatar`: host preserves private caching, CORP, nosniff and sandbox CSP.
+		const db = new DatabaseSync(join(profile.data, AUTH_DATABASE));
+		try {
+			db.prepare(
+				'INSERT INTO loam_avatar (id, userId, sourceUrl, contentType, bytes, hash, managedBy, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+			).run(
+				'av_bea',
+				userId,
+				'https://avatars.example/bea.png',
+				'image/png',
+				png.toString('base64'),
+				'deadbeef01234567',
+				'user',
+				Date.now()
+			);
+		} finally {
+			db.close();
+		}
+		const served = await call(profile, `/api/auth/loam/avatar/${userId}?v=deadbeef01234567`, {
+			headers: { cookie },
+		});
+		expect(served.status).toBe(200);
+		expect(served.headers['content-type']).toBe('image/png');
+		expect(served.headers['x-content-type-options']).toBe('nosniff');
+		expect(served.headers['content-security-policy']).toBe(AVATAR_CSP);
+		expect(served.headers['cross-origin-resource-policy']).toBe(AVATAR_CORP);
+		expect(served.headers['cache-control']).toBe(AVATAR_CACHE_CONTROL);
 	});
 
 	it('refuses a foreign Origin, with or without a session: INVALID_ORIGIN, nothing run (the explicit origin and CSRF checks)', async () => {

@@ -708,9 +708,10 @@ export class LoamAccountSection extends AccountElement {
 	}
 
 	async #members(kernel: LoamKernel): Promise<Node[]> {
-		const [read, me] = (await Promise.all([
+		const [read, me, avatarMod] = (await Promise.all([
 			kernel.call('member-list'),
 			kernel.call('account-get'),
+			import('./avatar.js'),
 		])) as [
 			Answer<{
 				people: MemberV1[];
@@ -718,14 +719,25 @@ export class LoamAccountSection extends AccountElement {
 				total: number;
 			}>,
 			Answer<AccountV1>,
+			typeof import('./avatar.js'),
 		];
 		if (!read.success || !read.data) return [el('p', {}, this.#failed(read))];
+		avatarMod.adoptAvatarStyles(this.shadowRoot);
 		// Owner controls are absent, not disabled, for anyone else; in `local` mode too (5.1, 14).
 		const owner = this.provider && me.data?.workspace.owner === true;
 		const people = read.data.people;
 		const rows = people.map((person) => {
 			const cells: Node[] = [
-				el('th', { scope: 'row' }, person.name || person.email || person.id),
+				el(
+					'th',
+					{ scope: 'row' },
+					el(
+						'span',
+						{ class: 'member' },
+						avatarMod.avatarElement(document, person, { compact: true }),
+						el('span', { class: 'member-name' }, person.name || person.email || person.id)
+					)
+				),
 				el('td', {}, ROLE_NAMES[person.role] ?? person.role),
 			];
 			if (owner) {

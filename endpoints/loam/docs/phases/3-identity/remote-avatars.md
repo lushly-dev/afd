@@ -1,6 +1,6 @@
 # Remote avatars: approach (#2774)
 
-**State:** proposed 2026-12-14; Q1 to Q3 decided the same day as recommended ([Questions](#questions)), by the Factory Orchestrator for the Chief of Staff, who ruled these factory calls, not the owner's. No policy has changed: the shell's `img-src 'self' data:`, the provider, the server's routes and what the chrome renders are as they were. What landed is this approach and its acceptance cases A1 to A5, held by fixtures in two pure modules that nothing calls yet.
+**State:** implemented 2026-12-17 under [#2774](https://github.com/lushly-dev/afd/issues/2774), continuing from the approach and A1 to A5 fixtures merged in [#5182](https://github.com/lushly-dev/afd/pull/5182) (Q1 to Q3 decided 2026-12-14 as recommended by the Factory Orchestrator for the Chief of Staff). The shell's `img-src 'self' data:` is unchanged. The hosted provider now imports remote avatars once on OIDC sign-in or `/update-user`, stores checked copies in `loam_avatar`, serves them from `GET <base_path><identity path>/loam/avatar/<user id>`, deletes them on member removal and account deletion, lists their metadata and source URL in account export, and renders initials with the served copy in the account menu and members tab. All acceptance cases A1 to A7 pass against offline fixtures.
 
 The [phase 3 specification](spec.md)'s follow-up row "Remote avatars: a CSP source or a proxied image" ([#2774](https://github.com/lushly-dev/afd/issues/2774)) asks which of the two lets a person's picture show. This document traces where the picture comes from and where it would show, compares the two, and recommends a third form of the proxy.
 
@@ -60,8 +60,8 @@ What the follow-up builds, if [Q1](#questions) is answered C. Each check is the 
 | A3 | Only a PNG, JPEG, GIF or WebP whose declared type matches its bytes and of at most 256 KiB is kept; SVG with script, HTML posing as PNG, a mismatched or missing type, an empty body and one byte past the limit are refused | `identity/src/avatar.test.ts` | Passing |
 | A4 | Initials (a name or email that is not a string read as none): first and last word, combining marks kept with their letter, scripts upper-cased the same in every locale and one grapheme each (`ß` gives `S`), punctuation, modifier letters and emoji (keycaps included) skipped, the email's local part when the name gives nothing, `?` when nothing does | `chrome/src/identity/avatar.test.ts` | Passing |
 | A5 | The page draws a picture only from the import's route or a base64 raster `data:` URL; another path on this origin (`/identity/sign-out`), a dot segment, extra query, a remote URL, a scheme-relative or backslash path, a control character or space anywhere (a browser drops a tab or newline, so `/<tab>/host` is `//host`), `javascript:`, SVG, malformed `data:` and a value that is not a string show initials only | `chrome/src/identity/avatar.test.ts` | Passing |
-| A6 | The import end to end against a local fixture server: a good PNG is served from the route; a redirect to `127.0.0.1`, a DNS answer that changes to a private address, a slow body and a large body store nothing and leave initials; a non-member's request is refused | The follow-up's `identity` test | After Q1 |
-| A7 | The members tab and the account menu draw initials, the copy over them, under axe and in forced colors; a failed load leaves the initials | The follow-up's Chromium test | After Q1 |
+| A6 | The import end to end against a local fixture server: a good PNG is served from the route; a redirect to `127.0.0.1`, a DNS answer that changes to a private address, a slow body and a large body store nothing and leave initials; a non-member's request is refused | `identity/src/avatar-import.test.ts`, `host/src/provider.test.ts` | Passing |
+| A7 | The members tab and the account menu draw initials, the copy over them, under axe and in forced colors; a failed load leaves the initials | `web/test/browser/identity/avatar.test.ts` | Passing |
 
 Each passing case was seen to fail with its guard removed (the scheme check, the link-local range, the 6to4 prefix, the type match, SVG in the page's `data:` rule, the scheme-relative path rule; after the review, the trailing dot, the IPv6 allow-list, the control-character rule and the one-grapheme upper case).
 
@@ -73,4 +73,4 @@ Each passing case was seen to fail with its guard removed (the scheme check, the
 
 ## Not changed
 
-The shell's and the renderer's `img-src`, `deployment write`, the provider's schema and routes, `account-update`'s input, `member-list`'s answer and every element of the chrome. Live providers, deployments and credentials were not touched.
+The shell's and the renderer's `img-src` (`img-src 'self' data:`), `deployment write`, `account-update`'s input schema and bundle ceilings. Live providers, deployments and credentials were not touched.

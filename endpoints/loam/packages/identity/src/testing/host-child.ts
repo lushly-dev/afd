@@ -11,8 +11,34 @@ import {
 	runTestHostChild,
 } from '@lushly-dev/afd-auth/testing';
 import { toNodeHandler } from 'better-auth/node';
-import type { HostChildConfig, HostReadyPayload } from './index.js';
+import { avatarBytesCheck, avatarUrlCheck } from '../avatar.js';
+import { type AvatarImporter, avatarContentHash } from '../avatar-import.js';
+import type { HostChildConfig, HostReadyPayload, TestAvatarFixtureV1 } from './index.js';
 import { createTestProvider } from './provider.js';
+
+/** Build an offline avatar importer over `fixtures` so browser suites never make external requests (#2774). */
+function fixtureAvatarImporter(
+	fixtures: Readonly<Record<string, TestAvatarFixtureV1>>
+): AvatarImporter {
+	return async (rawUrl) => {
+		const checkedUrl = avatarUrlCheck(rawUrl);
+		if (!checkedUrl.ok) return checkedUrl;
+		if (!Object.hasOwn(fixtures, rawUrl)) {
+			return { ok: false, reason: 'no offline avatar fixture is registered for this URL' };
+		}
+		const entry = fixtures[rawUrl] as TestAvatarFixtureV1;
+		const bytes = Buffer.from(entry.bodyBase64, 'base64');
+		const checkedBytes = avatarBytesCheck(bytes, entry.contentType);
+		if (!checkedBytes.ok) return checkedBytes;
+		return {
+			ok: true,
+			sourceUrl: rawUrl,
+			contentType: checkedBytes.value,
+			bytes,
+			hash: avatarContentHash(bytes),
+		};
+	};
+}
 
 /** The deployer's pre-registration (9.4): an owner's session, through the server API, as `loam-host` will do it. */
 async function registerClients(
@@ -58,6 +84,9 @@ void runTestHostChild<HostChildConfig, HostReadyPayload>({
 			const { auth, organizationId, people } = await createTestProvider({
 				...config,
 				database,
+				...(config.avatarFixtures
+					? { avatar: { importer: fixtureAvatarImporter(config.avatarFixtures) } }
+					: {}),
 				async send(message) {
 					await appendFile(config.mailPath, `${JSON.stringify(message)}\n`);
 				},

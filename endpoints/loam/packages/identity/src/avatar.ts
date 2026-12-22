@@ -84,16 +84,48 @@ function v4Special(address: string): boolean {
 /** The 8 groups of an IPv6 address, as numbers; an embedded IPv4 tail fills the last two. */
 function v6Groups(address: string): number[] {
 	let text = address.toLowerCase();
-	const tail = text.match(/(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-	if (tail) {
-		const [a = 0, b = 0, c = 0, d = 0] = v4(tail);
-		text = `${text.slice(0, -tail.length)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+	const lastColon = text.lastIndexOf(':');
+	const candidate = lastColon === -1 ? '' : text.slice(lastColon + 1);
+	if (isIP(candidate) === 4) {
+		const [a = 0, b = 0, c = 0, d = 0] = v4(candidate);
+		text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
 	}
 	const [head = '', rest] = text.split('::');
 	const left = head ? head.split(':') : [];
 	const right = rest === undefined ? [] : rest ? rest.split(':') : [];
 	const fill = rest === undefined ? [] : Array(8 - left.length - right.length).fill('0');
 	return [...left, ...fill, ...right].map((group) => Number.parseInt(group, 16));
+}
+
+/** Convert an IPv6 address's 8 groups into a 128-bit unsigned integer for CIDR prefix checks. */
+function v6Bits(address: string): bigint {
+	return v6Groups(address).reduce((acc, group) => (acc << 16n) | BigInt(group), 0n);
+}
+
+/**
+ * Parse an IPv6 CIDR prefix (such as a deployment's network-specific RFC 6052 NAT64 prefix inside `2000::/3`).
+ * Returns `undefined` if `raw` is not a valid `<ipv6>/<0..128>` prefix.
+ */
+export function parseIpv6Prefix(raw: string): { network: bigint; shift: bigint } | undefined {
+	const slash = raw.indexOf('/');
+	if (slash <= 0 || raw.indexOf('/', slash + 1) !== -1) return undefined;
+	const address = raw.slice(0, slash);
+	const lengthText = raw.slice(slash + 1);
+	if (!/^\d{1,3}$/.test(lengthText)) return undefined;
+	const length = Number(lengthText);
+	if (!Number.isInteger(length) || length < 0 || length > 128) return undefined;
+	if (address.includes('%') || isIP(address) !== 6) return undefined;
+	const shift = BigInt(128 - length);
+	return { network: v6Bits(address) >> shift, shift };
+}
+
+/** Optional extra restrictions for {@link avatarAddressCheck}. */
+export interface AvatarAddressOptions {
+	/**
+	 * Deployment-specific IPv6 CIDR prefixes to refuse (for example, a network-specific RFC 6052 NAT64 prefix
+	 * allocated inside `2000::/3`). An unparseable prefix fails closed and refuses every IPv6 address.
+	 */
+	blockedPrefixes?: readonly string[];
 }
 
 /**
@@ -103,13 +135,17 @@ function v6Groups(address: string): number[] {
  * (`2000::/3`) only, without the IETF's protocol assignments (`2001::/23`: Teredo, benchmarking and others), the
  * documentation prefixes and 6to4, so every mapped, translated, compatible, local and multicast form is refused.
  */
-export function avatarAddressCheck(address: string): AvatarCheck<string> {
+export function avatarAddressCheck(
+	address: string,
+	options?: AvatarAddressOptions
+): AvatarCheck<string> {
 	const family = isIP(address);
 	if (family === 4)
 		return v4Special(address)
 			? refuse(`${address} is not a public address`)
 			: { ok: true, value: address };
 	if (family !== 6) return refuse(`${address} is not an address`);
+	if (address.includes('%')) return refuse(`${address} is not a public address`);
 	const g = v6Groups(address);
 	const first = g[0] ?? 0;
 	const special =
@@ -118,7 +154,17 @@ export function avatarAddressCheck(address: string): AvatarCheck<string> {
 		(first === 0x2001 && g[1] === 0x0db8) || // documentation
 		(first === 0x3fff && (g[1] ?? 0) < 0x1000) || // documentation, 3fff::/20 (RFC 9637)
 		first === 0x2002; // 6to4, which embeds any IPv4 address
-	return special ? refuse(`${address} is not a public address`) : { ok: true, value: address };
+	if (special) return refuse(`${address} is not a public address`);
+	if (options?.blockedPrefixes?.length) {
+		const bits = v6Bits(address);
+		for (const raw of options.blockedPrefixes) {
+			const parsed = parseIpv6Prefix(raw);
+			if (!parsed) return refuse(`blocked prefix ${raw} is invalid`);
+			if (bits >> parsed.shift === parsed.network)
+				return refuse(`${address} is in blocked prefix ${raw}`);
+		}
+	}
+	return { ok: true, value: address };
 }
 
 const starts = (bytes: Uint8Array, at: number, sig: number[]): boolean =>

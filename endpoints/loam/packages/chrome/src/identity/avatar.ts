@@ -1,10 +1,9 @@
 /**
  * @fileoverview What a person's avatar shows in the page ([#2774], `docs/phases/3-identity/remote-avatars.md`): their
  * initials always, and a picture over them only from a source the shell's `img-src 'self' data:` already allows, so a
- * remote URL never reaches the network and never shows broken. The hosted server's import serves a copy from its own
- * origin; until it is built, every remote `image` falls back to initials, as the phase 3 specification's 5.4 says.
- *
- * Held by fixtures before any element renders it; the members tab and the account menu are its callers to come.
+ * remote URL never reaches the network and never shows broken. The hosted server's import serves a checked copy from
+ * its own origin (`/loam/avatar/:userId?v=<hash>`); any other remote `image` or failed load falls back to initials,
+ * as the phase 3 specification's 5.4 says. Used by the account menu and the account section's members tab.
  *
  * [#2774]: https://github.com/lushly-dev/afd/issues/2774
  */
@@ -83,4 +82,121 @@ export function avatarOf(person: {
 	// `/update-user` checks no type, so a stored `image` may be anything: only a string is read.
 	const image = typeof person.image === 'string' ? person.image.trim() : '';
 	return image && loadable(image) ? { initials, src: image } : { initials };
+}
+
+/** Constructable styles for `.avatar` and `.avatar-img`, tokens only; shared by account menu and members tab. */
+const AVATAR_STYLES = `
+	.avatar {
+		position: relative;
+		display: inline-grid;
+		place-items: center;
+		flex-shrink: 0;
+		inline-size: var(--violet-size-target-natural);
+		block-size: var(--violet-size-target-natural);
+		border: 1px solid var(--violet-color-border-subtle);
+		border-radius: var(--violet-radius-round);
+		background: var(--violet-color-surface-subtle);
+		color: var(--violet-color-text-primary);
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+		font-weight: var(--violet-weight-semibold);
+		overflow: hidden;
+	}
+	.avatar.compact {
+		inline-size: var(--violet-size-target-compact);
+		block-size: var(--violet-size-target-compact);
+	}
+	.avatar-row {
+		display: flex;
+		align-items: center;
+		gap: var(--violet-space-inline-tight);
+	}
+	.avatar-row-text {
+		display: grid;
+		min-inline-size: 0;
+	}
+	.avatar-img {
+		position: absolute;
+		inset: 0;
+		inline-size: 100%;
+		block-size: 100%;
+		object-fit: cover;
+		background: var(--violet-color-surface-subtle);
+	}
+	@media (forced-colors: active) {
+		.avatar {
+			background: Canvas;
+			color: CanvasText;
+			border-color: CanvasText;
+		}
+	}
+`;
+
+let avatarSheet: CSSStyleSheet | undefined;
+
+/** Adopt {@link AVATAR_STYLES} once onto `root` so any shadow host renders `.avatar` consistently. */
+export function adoptAvatarStyles(root: ShadowRoot | null): void {
+	if (!root) return;
+	if (!avatarSheet) {
+		avatarSheet = new CSSStyleSheet();
+		avatarSheet.replaceSync(AVATAR_STYLES);
+	}
+	if (!root.adoptedStyleSheets.includes(avatarSheet)) {
+		root.adoptedStyleSheets = [...root.adoptedStyleSheets, avatarSheet];
+	}
+}
+
+/**
+ * Build an avatar element for `person`: their initials always, and a picture over them only when
+ * {@link avatarOf} admits it. A picture that fails to load removes itself, leaving the initials.
+ */
+export function avatarElement(
+	doc: Document,
+	person: { name?: string; email?: string; image?: string | null },
+	options: { compact?: boolean } = {}
+): HTMLElement {
+	const { initials, src } = avatarOf(person);
+	const wrap = doc.createElement('span');
+	wrap.className = options.compact ? 'avatar compact' : 'avatar';
+	wrap.setAttribute('aria-hidden', 'true');
+	const text = doc.createElement('span');
+	text.className = 'avatar-initials';
+	text.textContent = initials;
+	wrap.append(text);
+	if (src) {
+		const img = doc.createElement('img');
+		img.className = 'avatar-img';
+		img.alt = '';
+		img.decoding = 'async';
+		img.referrerPolicy = 'no-referrer';
+		img.addEventListener('error', () => img.remove(), { once: true });
+		img.src = src;
+		wrap.append(img);
+	}
+	return wrap;
+}
+
+/** Adopt avatar styles, fill `container` with workspace/name/email and prepend the person's avatar. */
+export function prependAvatar(
+	root: ShadowRoot | null,
+	container: HTMLElement,
+	person: { name?: string; email?: string; image?: string | null }
+): void {
+	adoptAvatarStyles(root);
+	const doc = container.ownerDocument;
+	const text = doc.createElement('span');
+	text.className = 'avatar-row-text';
+	text.append(...container.childNodes);
+	for (const [field, value] of [
+		['name', person.name],
+		['email', person.email],
+	] as const) {
+		if (!value) continue;
+		const part = doc.createElement('span');
+		part.className = field;
+		part.textContent = value;
+		text.append(part);
+	}
+	container.classList.add('avatar-row');
+	container.append(avatarElement(doc, person), text);
 }

@@ -3,6 +3,7 @@
  * about the organization, written into the provider, since a person can call its endpoints directly.
  */
 
+import { type AvatarAdapter, deleteStoredAvatar } from './avatar-import.js';
 import { readBinding } from './binding.js';
 import { type ConnectionAdapter, suspendConnections } from './connected-agents.js';
 import { adapterOf, type LoamProviderState, memberOf, ownerRequired, refusal } from './plugin.js';
@@ -45,10 +46,20 @@ export async function memberRemoved(
  * A removed person's sessions, and their OAuth grants and connected agents (7.5, 9.2): a refresh token left would be
  * useful again if they rejoined.
  */
-export async function revokeRemoved(state: LoamProviderState, userId: string): Promise<void> {
+export async function revokeRemoved(
+	state: LoamProviderState,
+	userId: string,
+	options?: { keepAvatar?: boolean }
+): Promise<void> {
 	await state.context?.internalAdapter.deleteUserSessions(userId);
 	const adapter = state.context?.adapter as unknown as ConnectionAdapter | undefined;
-	if (adapter) await suspendConnections(adapter, userId);
+	if (adapter) {
+		await suspendConnections(adapter, userId);
+		if (!options?.keepAvatar) {
+			// A removed member's stored avatar copy is deleted with their membership (#2774, section 3.5).
+			await deleteStoredAvatar(adapter as unknown as AvatarAdapter, userId, true, state.avatar);
+		}
+	}
 }
 
 /** The hooks `createLoamAuthOptions` gives the organization plugin, over the plugin's shared state. */

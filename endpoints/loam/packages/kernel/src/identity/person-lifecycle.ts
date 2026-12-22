@@ -112,6 +112,15 @@ export interface AccountExportProviderV1 {
 		methods: string[];
 		recovery: AccountRecoveryV1;
 		organizations: { id: string; slug: string; name: string; role: string; bound: boolean }[];
+		avatar?: {
+			path: string | null;
+			sourceUrl: string;
+			contentType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+			hash: string;
+			bytes: number;
+			managedBy: 'provider' | 'user';
+			updatedAt: string | null;
+		} | null;
 	};
 	passkeys: Array<{
 		id: string;
