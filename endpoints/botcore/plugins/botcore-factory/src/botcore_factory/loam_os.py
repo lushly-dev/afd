@@ -422,6 +422,12 @@ class HttpLoamOsHost:
     def host_status(self) -> HostCallResult:
         return self._call("host-status", {})
 
+    def checkpoint_list(self, repository: str) -> HostCallResult:
+        return self._call("checkpoint-list", {"repository": repository})
+
+    def checkpoint_create(self, machine: str) -> HostCallResult:
+        return self._call("checkpoint-create", {"machine": machine})
+
     def machine_create(
         self,
         *,
@@ -430,6 +436,7 @@ class HttpLoamOsHost:
         image: str | None = None,
         size: str | None = None,
         ttl_minutes: int | None = None,
+        checkpoint: str | None = None,
     ) -> HostCallResult:
         payload: dict[str, Any] = {"repository": repository, "for": branch}
         if image is not None:
@@ -438,6 +445,8 @@ class HttpLoamOsHost:
             payload["size"] = size
         if ttl_minutes is not None:
             payload["ttlMinutes"] = ttl_minutes
+        if checkpoint is not None:
+            payload["checkpoint"] = checkpoint
         return self._call("machine-create", payload)
 
     def machine_get(self, machine_id: str) -> HostCallResult:
@@ -685,19 +694,39 @@ def machine_toolchain_mismatches(
     return problems
 
 
-def host_capacity_problem(status: dict[str, Any], required_slots: int) -> str | None:
-    """Return a refusal message when the Loam OS host has fewer than ``lane.slots + 1`` machines."""
+def checkpoint_repository(
+    status: dict[str, Any], repo: str, image: str | None = None
+) -> dict[str, Any] | None:
+    """The host resolves current against the repository image, even with an override."""
+    runtime = status.get("runtime") or {}
+    if runtime.get("kind") != "docker" or not runtime.get("reachable"):
+        return None
+    config = next((r for r in status.get("repositories", []) if r.get("name") == repo), None)
+    if not isinstance(config, dict):
+        return None
+    digests = {i["name"]: i.get("digest") for i in status.get("images", [])}
+    pinned = digests.get(config.get("image"))
+    if not pinned or (image and digests.get(image) != pinned):
+        return None
+    return config
+
+
+def host_capacity_problem(
+    status: dict[str, Any], required_slots: int, *, checkpoint: bool = False
+) -> str | None:
+    """Reserve a cell alongside the lane slots and any parallel checkpoint build."""
     runtime = status.get("runtime") or {}
     if runtime.get("reachable") is False:
         return f"Loam OS container runtime is unreachable: {runtime.get('error') or 'down'}"
     cap = status.get("capacity") or {}
     machines = cap.get("machines") or {}
     max_machines = machines.get("max")
-    needed = required_slots + 1
+    needed = required_slots + 1 + int(checkpoint)
+    extra = " + 1 checkpoint" if checkpoint else ""
     if not isinstance(max_machines, int) or max_machines < needed:
         return (
             f"Loam OS host capacity is {max_machines} machine(s), but lane.slots ({required_slots})"
-            f" + 1 cell machine requires at least {needed}"
+            f" + 1 cell machine{extra} requires at least {needed}"
         )
     return None
 

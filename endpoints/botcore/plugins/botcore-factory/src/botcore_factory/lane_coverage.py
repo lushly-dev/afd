@@ -283,7 +283,7 @@ class Coverage(StepBase):
     def queue_empty(self) -> None:
         idle = not self.state["queue"] and not self.state["held"] and not seated(self.state)
         owed = self.coverage_owed() or self.lane.get("uncheckedMerges")
-        if not idle or owed or self.lane.get("coverage"):
+        if not idle or owed or self.lane.get("coverage") or self.lane.get("checkpointBuild"):
             return
         detail = None
         extra: dict[str, Any] = {}

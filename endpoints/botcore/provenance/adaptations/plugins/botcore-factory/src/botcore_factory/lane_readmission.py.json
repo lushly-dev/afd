@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "c2d6e62ba0f1cb1c26a14afd9ac6e74424b740f2f4d461b3396bca4888054818",
+  "current_import_sha256": "bb627ec751cc65ebf0956099861570f41e1368f39954cf9364fa744bf278a48d",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Allow one lane-only enqueue for a verified documented merge-group flake (#5298)"
+  "import_reason": "Allow one lane-only enqueue for a verified documented merge-group flake (#5298); Guard readmission, checkpoint retries and machine admission (#4878)"
 }

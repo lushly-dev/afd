@@ -1110,6 +1110,10 @@ class LoamOsHost(Protocol):
 
     def host_status(self) -> HostCallResult: ...
 
+    def checkpoint_list(self, repository: str) -> HostCallResult: ...
+
+    def checkpoint_create(self, machine: str) -> HostCallResult: ...
+
     def machine_create(
         self,
         *,
@@ -1118,6 +1122,7 @@ class LoamOsHost(Protocol):
         image: str | None = None,
         size: str | None = None,
         ttl_minutes: int | None = None,
+        checkpoint: str | None = None,
     ) -> HostCallResult: ...
 
     def machine_get(self, machine_id: str) -> HostCallResult: ...

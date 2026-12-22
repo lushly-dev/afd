@@ -57,6 +57,7 @@ from botcore_factory import (
     dials,
     handoff,
     job,
+    lane_checkpoint,
     lane_machine,
     loam_os,
     queue,
@@ -112,6 +113,7 @@ class Step(Merging, Coverage):
     def __init__(self, factory: Factory, state: dict[str, Any], *, poll_inbox: bool = True) -> None:
         super().__init__(factory, state)
         self._poll_inbox = poll_inbox
+        self.machine_status: dict[str, Any] = {}
         self.failed = False
         self._pending_gateway_acks: list[tuple[str, tuple[str, ...], list[str]]] = []
 
@@ -131,6 +133,7 @@ class Step(Merging, Coverage):
                     step_trunk(self)
             else:
                 self.poll_validations()
+                lane_checkpoint.poll(self)
                 self.poll_coverage()
                 self.poll_unchecked()
                 if not self.lane.get("paused"):
@@ -142,7 +145,9 @@ class Step(Merging, Coverage):
                     self.sweep_kept()
                     if not self.lane.get("stopRequested"):
                         self.start_validations()
-                        self.start_coverage()
+                        if not self.lane.get("checkpointBuild"):
+                            self.start_coverage()
+                            lane_checkpoint.start(self)
                     self.queue_empty()
         except LaneTrouble as trouble:
             failed = True
@@ -177,7 +182,7 @@ class Step(Merging, Coverage):
             for entry in self.state["queue"]
             if entry.get("state") == "validating" and entry.get("slot")
         ]
-        if self.lane.get("coverage"):
+        if self.lane.get("coverage") or self.lane.get("checkpointBuild"):
             active.append("coverage")
 
         def sync() -> None:
@@ -222,7 +227,11 @@ class Step(Merging, Coverage):
         ]
         for other in other_validating:
             other["validationConcurrent"] = True
-        concurrent = bool(other_validating) or bool(self.lane.get("coverage")) or self._host_busy()
+        concurrent = (
+            bool(other_validating)
+            or bool(self.lane.get("coverage") or self.lane.get("checkpointBuild"))
+            or self._host_busy()
+        )
         tracking: dict[str, Any] = {"validationConcurrent": concurrent}
         if baseline_free is not None:
             tracking["baselineFreeMemoryGb"] = baseline_free
@@ -240,7 +249,7 @@ class Step(Merging, Coverage):
         # The /proc scan runs only while some run could still read the host alone.
         if (
             len(validating) > 1
-            or bool(self.lane.get("coverage"))
+            or bool(self.lane.get("coverage") or self.lane.get("checkpointBuild"))
             or (
                 not all(item.get("validationConcurrent") for item in validating)
                 and self._host_busy()
@@ -461,8 +470,11 @@ class Step(Merging, Coverage):
         A waiting rerun past ``lane.maxBaseReruns`` goes after the queued branches, so reruns no
         check can stand in for never keep a first validation out for ever.
         """
+        build = self.lane.get("checkpointBuild")
         needing = self.needing_slots()
-        if not needing:
+        if not needing or (
+            build and (not build.get("parallel") or build.get("cleanup") or build.get("copying"))
+        ):
             return
         configured = max(1, int(self.dial("lane.slots")))
         active_validating = sum(1 for e in self.state["queue"] if e.get("state") == "validating")
@@ -478,8 +490,6 @@ class Step(Merging, Coverage):
         if active_validating >= configured:
             return
         effective = self.effective_slots()
-        if active_validating >= effective:
-            return
         allowed = {str(n) for n in range(1, effective + 1)}
         free = [str(n) for n in range(1, effective + 1) if str(n) not in busy]
         for entry in needing:
@@ -494,6 +504,8 @@ class Step(Merging, Coverage):
                     continue
             if not self._can_open_slot(entry, active_validating):
                 return
+            if build and not lane_checkpoint.admit_branch(self, entry, reserved):
+                continue
             # Checked once a slot is to be had, and before a validated branch gives one up.
             if not self.review_verified(entry, self.base_head()):
                 if own is not None:
@@ -507,6 +519,8 @@ class Step(Merging, Coverage):
                 return
             handed_off = False
             try:
+                if build and not lane_checkpoint.admit_branch(self, entry, reserved, release=True):
+                    continue
                 if reserved is not None:
                     self.release_slot(reserved)
                 elif own is None:

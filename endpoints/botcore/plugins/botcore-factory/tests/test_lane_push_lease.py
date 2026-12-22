@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from test_lane import events, prs, run_steps
+from test_lane_machine import FakeLoamOsHost, _machine_factory
 
 from botcore_factory import cells, loam_os
 from botcore_factory import queue as lane_queue
@@ -131,7 +132,7 @@ def test_closed_pr_after_drop_pushes_without_stale_lease(lane):
 
 
 def test_live_cell_repair_after_closed_pr_and_deleted_branch_sends_no_stale_lease(
-    lane, monkeypatch
+    lane, monkeypatch, tmp_path
 ):
     # Push attempt 1 to open PR 600, then close PR 600 and delete the remote branch without drop.
     lane.change_world(outcomes={"checks": {BRANCH: "pending"}})
@@ -175,15 +176,7 @@ def test_live_cell_repair_after_closed_pr_and_deleted_branch_sends_no_stale_leas
         return loam_os.PushVerification(True, "accepted")
 
     monkeypatch.setattr(loam_os, "verify_machine_push", fake_verify)
-    monkeypatch.setattr("botcore_factory.lane_machine.require_host", lambda _world: object())
-    monkeypatch.setattr(
-        "botcore_factory.lane_machine.destroy_machine", lambda *_args, **_kwargs: None
-    )
-
-    factory = lane.factory()
-    factory.config = factory.config.model_copy(
-        update={"validate_in": "machine", "machine_verify_record": True}
-    )
+    factory = _machine_factory(lane, FakeLoamOsHost(tmp_path), machine_verify_record=True)
     with factory.store.update("push live repair after closed PR") as state:
         Step(factory, state).run()
 
@@ -273,7 +266,7 @@ def test_dropped_lease_eviction_preserves_open_prs_and_prunes_oldest_closed_acro
     assert "z/oldest-closed" not in saved
 
 
-def test_machine_mode_verify_receives_preserved_push_lease(lane, monkeypatch):
+def test_machine_mode_verify_receives_preserved_push_lease(lane, monkeypatch, tmp_path):
     first_head = _push_open_pr_then_drop(lane)
     _reregister_and_enqueue_new_fold(lane)
     # Run step 1 (prepares slot & folds head), then mark validated in machine mode
@@ -294,15 +287,7 @@ def test_machine_mode_verify_receives_preserved_push_lease(lane, monkeypatch):
         return loam_os.PushVerification(True, "accepted")
 
     monkeypatch.setattr(loam_os, "verify_machine_push", fake_verify)
-    monkeypatch.setattr("botcore_factory.lane_machine.require_host", lambda _world: object())
-    monkeypatch.setattr(
-        "botcore_factory.lane_machine.destroy_machine", lambda *_args, **_kwargs: None
-    )
-
-    factory = lane.factory()
-    factory.config = factory.config.model_copy(
-        update={"validate_in": "machine", "machine_verify_record": True}
-    )
+    factory = _machine_factory(lane, FakeLoamOsHost(tmp_path), machine_verify_record=True)
     with factory.store.update("push machine entry") as state:
         Step(factory, state).run()
 

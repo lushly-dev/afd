@@ -500,3 +500,65 @@ def test_resume_finishes_startup_after_unavailable_first_read(lane, monkeypatch)
     assert lane.state()["lane"]["handoffStatusDigest"] == "lane-started"
     assert not lane.state()["queue"]
     assert any(r["kind"] == "merged" for r in lane.store.read_records())
+
+
+@pytest.mark.parametrize(
+    "key,cleanup",
+    [("checkpointBuild", False), ("checkpointBuild", True), ("checkpointCleanup", True)],
+)
+def test_readmission_waits_for_checkpoint_release(lane, monkeypatch, key, cleanup):
+    with lane.store.update("checkpoint held") as state:
+        state["lane"][key] = {
+            "machineId": "m-main",
+            **({"cleanup": "lane-stop"} if cleanup else {"machineRun": "r-main"}),
+        }
+    with monkeypatch.context() as patch:
+        patch.setattr(FixtureGitHub, "enqueue_pr", lambda *a, **kw: pytest.fail("sent while held"))
+        refused(lane)
+    with lane.store.update("confirmed cleanup") as state:
+        state["lane"].pop(key)
+    assert retry(lane)["outcome"] == "queued"
+    assert retry(lane)["outcome"] == "refused"
+
+
+def test_resume_checkpoint_after_readmission(lane, tmp_path, monkeypatch):
+    from test_lane_machine import CheckpointHost, _machine_factory
+
+    lane.change_world(outcomes={"mergePr": {BRANCH: "fail: timeout"}})
+    assert retry(lane)["outcome"] == "uncertain"
+    host = CheckpointHost(tmp_path)
+    f = _machine_factory(lane, host, review_source="gateway")
+    mid = host.machine_create(repository="example", branch="main", ttl_minutes=360).data["machine"][
+        "id"
+    ]
+    rid = host.run_start(
+        machine=mid,
+        head="a" * 40,
+        base="a" * 40,
+        steps=host.status_data["repositories"][0]["checkpointSteps"],
+    ).data["run"]["id"]
+    with lane.store.update("saved build before restart") as state:
+        state["lane"]["checkpointBuild"] = {
+            "machineId": mid,
+            "machineRun": rid,
+            "main": "a" * 40,
+            "parallel": False,
+        }
+
+    def offline(*args):
+        raise WorldError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FixtureGitHub, "merge_progress", offline)
+        resume(f)
+        step(f)
+        assert lane.state()["lane"]["checkpointBuild"]["machineRun"] == rid
+        assert not host.destroyed and not host.requests("checkpoint-create")
+    lane.change_world(prs={"5296": {"state": "MERGED"}})
+    f = _machine_factory(lane, host, review_source="gateway")
+    resume(f)
+    assert not lane.state()["queue"]
+    assert any(r["kind"] == "merged" for r in lane.store.read_records())
+    step(f)
+    assert host.current == "a" * 40 and not host.machines
+    assert len(host.requests("run-start")) == len(host.requests("checkpoint-create")) == 1
