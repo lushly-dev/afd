@@ -35,7 +35,6 @@
 		.build-story,
 		.evidence-band,
 		.finale,
-		.contract-panel,
 		.command-source,
 		.install-command,
 		.recovery-response,
@@ -81,22 +80,35 @@
 	outline-offset: 2px;
 }
 
-/* ── 1. Statements: the figure label sits above the headline ── */
+/* ── 1. Section headings ─────────────────────────────────────────
+   A heading is one plain sentence. Its first clause is heavy and the
+   rest is light, on its own line, so a long sentence still reads as
+   a headline. */
 
-.editorial-heading,
-.start-heading {
+.editorial-heading {
 	display: block;
 }
 
-.editorial-heading .section-index,
-.start-heading .section-index {
-	margin-bottom: var(--space-5);
+:root .editorial-heading h2,
+:root .plain-head h2 {
+	margin: 0;
+	font-size: var(--t-sentence);
+	line-height: 1.04;
+	text-wrap: balance;
 }
 
-.editorial-heading h2,
-.start-heading h2,
-.thesis h2 {
-	text-wrap: balance;
+:root :is(.editorial-heading, .plain-head) h2 > span {
+	display: block;
+}
+
+/* A button or link keeps its words on one line. When two do not fit side by side, the second
+   goes under the first. */
+.opening-actions {
+	flex-wrap: wrap;
+}
+
+.opening-actions > * {
+	white-space: nowrap;
 }
 
 /* ── No widows ───────────────────────────────────────────────────
@@ -120,9 +132,7 @@ blockquote {
 }
 
 /* Display type is set line by line on purpose: one word on the last line is the design. */
-.display,
-.slab__quote p,
-.honesty-statement {
+.display {
 	text-wrap: wrap;
 }
 
@@ -178,6 +188,11 @@ blockquote {
 	overflow-wrap: anywhere;
 }
 
+.hero-already {
+	margin-top: var(--space-3);
+	font-size: var(--t-small);
+}
+
 .hero-install button {
 	padding: var(--space-2) 0;
 	border: 0;
@@ -192,18 +207,30 @@ blockquote {
 	cursor: pointer;
 }
 
-/* ── Home hero: the poster line, then what AFD is ─────────────────
-   The big line stays, a fifth smaller, so the first screen also has
-   room for a definition, the way in and the three facts. */
+/* ── Home hero: what you can build, then what AFD is ──────────────
+   One sentence, sized so the first screen also has room for a
+   definition, the way in and the three facts. */
 
 .opening--home > .wrap {
 	gap: var(--space-6);
 }
 
-/* Below this width manifesto-2.css already sets the poster line smaller. */
-@media (min-width: 851px) {
-	.opening--home .display {
-		font-size: calc(var(--t-display) * 0.8);
+:root .opening--home .display {
+	font-size: var(--t-opening);
+	line-height: 1.04;
+	letter-spacing: var(--tracking-display);
+	text-transform: none;
+}
+
+/* On a phone it wraps where it fits. */
+@media (max-width: 620px) {
+	:root .opening--home .display {
+		display: block;
+		text-wrap: balance;
+	}
+
+	:root .opening--home .display-line {
+		display: inline;
 	}
 }
 
@@ -219,12 +246,29 @@ blockquote {
 }
 
 .opening--home .opening-footer > p {
-	max-width: 33em;
+	max-width: 36em;
 	line-height: 1.45;
 }
 
 .opening--home .opening-footer > p b {
 	font-weight: var(--weight-strong);
+}
+
+/* A second, smaller paragraph under the definition. */
+.opening-copy {
+	display: grid;
+	gap: var(--space-3);
+	max-width: 36em;
+	font-size: var(--t-lead);
+	line-height: 1.45;
+}
+
+.opening-copy b {
+	font-weight: var(--weight-strong);
+}
+
+.opening-copy p + p {
+	font-size: var(--t-small);
 }
 
 .opening-way {
@@ -236,6 +280,7 @@ blockquote {
 
 @media (max-width: 850px) {
 	.opening--home .opening-footer {
+		flex-direction: column;
 		align-items: start;
 	}
 
@@ -252,19 +297,6 @@ blockquote {
 }
 
 /* ── 3. The demo: one list, four ways to run it ──────────────── */
-
-.experience-heading {
-	flex-wrap: wrap;
-	gap: var(--space-2) var(--space-5);
-	margin-bottom: var(--space-5);
-}
-
-/* One line, on a row of its own when it does not fit beside the heading. The base
-   stylesheet caps its width on small screens, which a single line then runs past. */
-.local-label {
-	max-width: none;
-	white-space: nowrap;
-}
 
 /* What to try on this surface, and where to look next. */
 .surface-hint {
@@ -675,10 +707,6 @@ blockquote {
 	text-transform: uppercase;
 }
 
-.agent-log .agent-log__alfred b {
-	color: var(--accent-agent);
-}
-
 .agent-log .agent-log__empty {
 	max-width: 38ch;
 	margin-block: auto;
@@ -743,20 +771,6 @@ blockquote {
 
 /* ── 4a. Fig. 01: the claim, beside the thing it claims ──────── */
 
-.thesis {
-	grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
-	align-items: center;
-	gap: var(--space-8);
-}
-
-.thesis .section-index {
-	margin-bottom: var(--space-5);
-}
-
-.thesis .text-link {
-	margin-top: var(--space-5);
-}
-
 .command-source {
 	min-width: 0;
 	margin: 0;
@@ -802,252 +816,6 @@ blockquote {
 	font-size: var(--t-code);
 }
 
-/* ── 4b. Fig. 03: three panels at once, not one behind tabs ──── */
-
-.agent-design-lead {
-	max-width: 760px;
-	margin-bottom: var(--space-8);
-	font-size: var(--t-lead);
-	font-weight: var(--weight-thin);
-	line-height: 1.45;
-}
-
-/* Four shared rows (head, people, agents, note), so the three panels line up
-   whatever the length of their titles. */
-.contract-grid {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	grid-template-rows: auto auto 1fr auto;
-	gap: var(--space-5);
-}
-
-.contract-grid .contract-panel {
-	display: grid;
-	grid-row: span 4;
-	grid-template-rows: subgrid;
-	gap: var(--space-5);
-	height: auto;
-	min-height: 0;
-	min-width: 0;
-	padding: var(--space-5);
-	background: var(--color-code-bg);
-	color: var(--color-on-dark);
-}
-
-.contract-head .step-number {
-	display: block;
-	color: var(--accent-agent);
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
-}
-
-.contract-head h3 {
-	margin-top: var(--space-3);
-	font-size: var(--t-title);
-	font-weight: var(--weight-medium);
-	line-height: 1.1;
-	letter-spacing: -0.02em;
-}
-
-.contract-head p {
-	margin-top: var(--space-3);
-	color: var(--color-on-dark-muted);
-	font-size: var(--t-small);
-	line-height: var(--leading-body);
-}
-
-/* The spine of each panel: what people get, then what agents get. */
-.pair {
-	display: grid;
-	align-content: start;
-	gap: var(--space-3);
-	min-width: 0;
-}
-
-.pair--agents {
-	padding-top: var(--space-4);
-	border-top: var(--rule-thin) solid var(--color-on-dark-line);
-}
-
-.pair-label {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: var(--space-3);
-	min-height: 34px;
-	color: var(--color-on-dark-muted);
-	font: var(--t-label) / 1.5 var(--mono);
-}
-
-.pair-label b {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-2);
-	color: var(--color-on-dark);
-	font-weight: 600;
-	letter-spacing: 0.08em;
-	text-transform: uppercase;
-}
-
-/* Red means a person, mint means an agent: the same squares as the task list. */
-.pair-label b::before {
-	content: "";
-	width: 6px;
-	height: 6px;
-	background: var(--accent-human);
-}
-
-.pair--agents .pair-label b::before {
-	background: var(--accent-agent);
-}
-
-.pair-label select {
-	max-width: 150px;
-	padding: 7px;
-	border: var(--rule-thin) solid var(--afd-sage-500);
-	background: var(--color-code-bg);
-	color: var(--color-on-dark);
-	font: var(--t-label) var(--mono);
-}
-
-/* The human patterns, drawn in the page's own interface style: flat paper,
-   thin rules, ink for the active control. */
-.contract-grid .ux-art {
-	height: 128px;
-	padding-top: 0;
-	background: var(--color-page);
-	font-family: var(--font-sans);
-	font-size: var(--t-code);
-	line-height: 1.3;
-}
-
-.contract-grid .ux-art::before {
-	content: none;
-}
-
-.mini-menu,
-.mini-dialog {
-	background: var(--color-surface);
-	border: var(--rule-thin) solid var(--afd-stone-300);
-}
-
-.mini-menu {
-	display: grid;
-	width: 176px;
-}
-
-.mini-menu span {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: var(--space-4);
-	padding: 6px var(--space-3);
-	border-top: var(--rule-thin) solid var(--color-line);
-	font-weight: var(--weight-medium);
-}
-
-.mini-menu span:first-child {
-	border-top: 0;
-}
-
-.mini-menu .is-active {
-	background: var(--color-text);
-	color: var(--color-page);
-}
-
-.mini-menu kbd {
-	color: var(--color-text-subtle);
-	font: var(--t-label) var(--mono);
-}
-
-.mini-menu .is-active kbd {
-	color: var(--afd-stone-400);
-}
-
-.mini-toast {
-	display: flex;
-	align-items: center;
-	gap: var(--space-3);
-	padding: var(--space-3) var(--space-4);
-	background: var(--color-text);
-	color: var(--color-page);
-	font-weight: var(--weight-medium);
-}
-
-.mini-toast i {
-	width: 6px;
-	height: 6px;
-	background: var(--accent-agent);
-}
-
-.mini-toast u {
-	margin-left: var(--space-3);
-	font-weight: var(--weight-strong);
-	text-underline-offset: 3px;
-}
-
-.mini-dialog {
-	display: grid;
-	gap: 2px;
-	width: 216px;
-	padding: var(--space-3) var(--space-4);
-}
-
-.mini-dialog strong {
-	font-size: var(--t-small);
-	font-weight: var(--weight-strong);
-}
-
-.mini-dialog span {
-	color: var(--color-text-muted);
-	font-size: var(--t-label);
-}
-
-.mini-dialog div {
-	display: flex;
-	justify-content: flex-end;
-	gap: var(--space-2);
-	margin-top: var(--space-2);
-}
-
-.mini-dialog div i {
-	padding: var(--space-1) 10px;
-	border: var(--rule-thin) solid var(--color-text);
-	font-size: var(--t-label);
-	font-weight: var(--weight-strong);
-}
-
-.mini-dialog .is-primary {
-	background: var(--color-text);
-	color: var(--color-page);
-}
-
-.contract-grid .contract-summary > div {
-	grid-template-columns: 92px minmax(0, 1fr);
-}
-
-.contract-grid .control-decision {
-	align-self: start;
-}
-
-.control-decision h4 {
-	margin: 0;
-	font-size: var(--t-lead);
-	font-weight: var(--weight-medium);
-	line-height: var(--leading-snug);
-}
-
-.control-decision p {
-	margin-top: var(--space-2);
-	color: var(--color-on-dark-muted);
-	font-size: var(--t-small);
-}
-
-/* The note closes each panel, on one line across all three. */
-.contract-grid .contract-note {
-	align-self: end;
-}
-
 /* ── Fig. 04: headline across the top, so it holds two lines ── */
 
 .recovery .editorial-heading h2 > span:not(.lit-word) {
@@ -1059,65 +827,6 @@ blockquote {
 	text-decoration: underline;
 	text-decoration-thickness: var(--rule-heavy);
 	text-underline-offset: 0.1em;
-}
-
-.recovery-layout {
-	align-items: start;
-	gap: var(--space-9);
-}
-
-.recovery .story-copy > p {
-	max-width: 440px;
-}
-
-/* The suggestion sits beside the button that applies it, at reading size. */
-.recovery .recovery-note {
-	min-height: 0;
-	max-width: 440px;
-	margin-top: var(--space-7);
-	padding: var(--space-5) 0 0;
-	border-top: var(--rule) solid var(--color-rule);
-}
-
-.recovery .recovery-note p {
-	margin-top: var(--space-3);
-	font-size: var(--t-lead);
-	font-weight: var(--weight-thin);
-	line-height: 1.4;
-}
-
-/* A fixed request height: the panel no longer grows when a call is made. */
-.request-code {
-	min-height: calc(4 * 1.5em + 2 * var(--space-5));
-	padding-block: var(--space-5);
-	line-height: 1.5;
-}
-
-/* ── 5. No hard offset shadows ───────────────────────────────── */
-
-.recovery-lab {
-	border: var(--rule) solid var(--color-rule);
-	box-shadow: none;
-}
-
-.slab__quote mark {
-	box-shadow: none;
-}
-
-.finale__out {
-	border-left: var(--rule-heavy) solid var(--accent-human);
-	box-shadow: none;
-}
-
-/* ── Proof: label above, and a mark for Alfred ───────────────── */
-
-.evidence-band .evidence-heading {
-	display: block;
-}
-
-.evidence-band .evidence-heading .section-index {
-	margin-bottom: var(--space-5);
-	color: var(--color-on-dark-muted);
 }
 
 /* ── Alfred: the agent's mark, and sometimes its face ────────── */
@@ -1143,70 +852,7 @@ blockquote {
 	--icon: url("../svg/alfred-glyph.svg");
 }
 
-/* In the proof row he stands where the other two figures do. */
-.alfred--figure {
-	margin-block: -4px;
-}
-
-/* He speaks the handoff's line. */
-.agent-speech {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr);
-	align-items: center;
-	gap: var(--space-5);
-}
-
 /* ── Fig. 07: two ways in, side by side ──────────────────────── */
-
-.install-grid {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	grid-template-rows: repeat(5, auto);
-	gap: 0 var(--space-7);
-}
-
-.install-col {
-	display: grid;
-	grid-row: span 5;
-	grid-template-rows: subgrid;
-	min-width: 0;
-}
-
-.install-col.skill-install {
-	margin-top: 0;
-	padding-top: 0;
-	border-top: 0;
-}
-
-.install-col > p:not(.copy-status) {
-	margin-top: var(--space-3);
-	color: var(--muted);
-	font-size: var(--t-small);
-	line-height: var(--leading-body);
-}
-
-.install-col .install-tabs,
-.install-kind {
-	align-self: end;
-	margin-top: var(--space-5);
-}
-
-.install-kind {
-	display: block;
-	padding-block: 6px;
-	border-bottom: var(--rule) solid transparent;
-	color: var(--muted);
-	font: var(--t-code) var(--mono);
-}
-
-.install-col .install-command {
-	align-items: flex-start;
-	margin-top: var(--space-3);
-}
-
-.install-col .install-command pre {
-	font-size: var(--t-code);
-}
 
 /* Each implementation's live version, stamped at deploy (scripts/stamp-site-versions.mjs). */
 .install-versions {
@@ -1246,104 +892,12 @@ blockquote {
 	margin-top: var(--space-5);
 }
 
-/* ── Fig. 08: the slash closes the page it opened ────────────── */
-
-.finale {
-	--slash-w: clamp(140px, 19vw, 340px);
-	--slash-x: 66%;
-	--slash-tone: var(--numeral-on-ink);
-}
-
-.finale-art {
-	position: absolute;
-	inset: 0;
-	z-index: var(--layer-art);
-	pointer-events: none;
-}
-
-.finale .slash--thin {
-	background: var(--accent-human);
-}
-
-.finale__resources {
-	align-items: center;
-}
-
-.finale__out a.button--red {
-	color: var(--color-on-accent);
-	text-decoration: none;
-}
-
-/* ── Closing: the founder's line, at a size that can be read ── */
-
-.footer .founder-note {
-	display: block;
-	padding-block: var(--section-pad) var(--space-8);
-}
-
-.footer .founder-note .section-index {
-	margin-bottom: var(--space-5);
-	color: var(--muted);
-}
-
-.footer .founder-note p {
-	max-width: 21em;
-	font-size: var(--t-title);
-	font-weight: var(--weight-thin);
-	line-height: 1.25;
-	letter-spacing: -0.02em;
-}
-
-.footer .founder-note strong {
-	font-weight: var(--weight-medium);
-}
-
-.footer .founder-note a {
-	display: inline-block;
-	margin-top: var(--space-5);
-}
-
 /* ── Narrower screens ────────────────────────────────────────── */
 
-@media (max-width: 1100px) {
-	.contract-grid {
-		grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: none;
-	}
-
-	.contract-grid .contract-panel {
-		grid-row: auto;
-		grid-template-rows: none;
-	}
-
-	.thesis {
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--space-7);
-	}
-}
-
 @media (max-width: 850px) {
-	/* One column: drop the shared rows, so each block keeps its own rhythm. */
-	.install-grid,
-	.install-col {
-		display: block;
-	}
-
-	.install-col + .install-col {
-		margin-top: var(--space-7);
-	}
 
 	.install-versions dl {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-
-	.recovery-layout {
-		gap: var(--space-7);
-	}
-
-	.finale {
-		--slash-x: 70%;
-		--slash-w: 30vw;
 	}
 }
 
@@ -1410,37 +964,10 @@ blockquote {
 		display: none;
 	}
 
-	/* Three stacked panels are long on a phone: keep the proof, trim the rest. */
-	.contract-grid .contract-panel {
-		gap: var(--space-4);
-		padding: var(--space-4);
-	}
-
-	.contract-grid .ux-art {
-		height: 116px;
-	}
-
 	/* The hero says what AFD is on a phone too. */
 	.edition {
 		margin-left: 0;
 		text-align: left;
-	}
-
-	.contract-grid .contract-note {
-		display: none;
-	}
-
-	.agent-speech {
-		gap: var(--space-4);
-	}
-
-	.agent-speech .alfred {
-		width: 44px;
-	}
-
-	/* The prompt sits on the command's baseline, not its middle. */
-	.finale__line {
-		align-items: baseline;
 	}
 }
 

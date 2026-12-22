@@ -58,45 +58,6 @@
 	font-weight: var(--weight-strong);
 }
 
-/* ── Fig. 01: five readings ──────────────────────────────────── */
-
-.readings {
-	display: grid;
-	grid-template-columns: repeat(5, minmax(0, 1fr));
-	gap: var(--space-6);
-	margin: var(--space-8) 0 0;
-	padding: 0;
-	list-style: none;
-}
-
-.readings li {
-	display: grid;
-	grid-template-rows: auto 1fr auto;
-	gap: var(--space-3);
-	min-width: 0;
-	padding-top: var(--space-4);
-	border-top: var(--rule) solid var(--color-rule);
-}
-
-.readings .mono {
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
-}
-
-.readings p {
-	color: var(--color-text-muted);
-	font-size: var(--t-small);
-	line-height: var(--leading-body);
-}
-
-.readings code {
-	padding: var(--space-3);
-	background: var(--color-code-bg);
-	color: var(--color-code-text);
-	font: var(--t-code) / 1.6 var(--mono);
-	overflow-wrap: anywhere;
-}
-
 /* ── The comparison ──────────────────────────────────────────── */
 
 .sstage {
@@ -364,7 +325,7 @@
 	text-underline-offset: 3px;
 }
 
-/* ── Fig. 06: the theme audit ────────────────────────────────── */
+/* ── The theme audit ────────────────────────────────── */
 
 .themes-hint {
 	max-width: 760px;
@@ -524,7 +485,7 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	font: var(--t-label) / 1.5 var(--mono);
 }
 
-/* ── Fig. 04: the catch ──────────────────────────────────────── */
+/* ── The catch ──────────────────────────────────────── */
 
 .found {
 	display: grid;
@@ -540,7 +501,8 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	min-width: 0;
 	margin: 0;
 	padding: var(--space-5);
-	background: var(--afd-green-700);
+	background: var(--field-deep);
+	color: var(--color-on-dark);
 }
 
 .found figcaption {
@@ -566,7 +528,7 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 .found-note {
 	max-width: 760px;
 	margin-top: var(--space-6);
-	color: var(--color-on-dark-muted);
+	color: var(--color-text-muted);
 	font-size: var(--t-body);
 	line-height: var(--leading-body);
 }
@@ -660,15 +622,14 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	text-underline-offset: 3px;
 }
 
-.found-note a {
-	color: var(--accent-agent);
-}
-
-/* The file itself: a sheet of paper on the mint field. */
+/* The file itself: a sheet of paper on the mint field, in a window that scrolls. */
 .brief-doc {
 	display: grid;
+	align-content: start;
 	gap: var(--space-5);
 	min-width: 0;
+	max-height: min(640px, 80vh);
+	overflow: auto;
 	padding: var(--space-6);
 	background: var(--color-surface);
 }
@@ -732,7 +693,6 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	border-bottom: var(--rule-thin) solid var(--color-line);
 	font-size: var(--t-small);
 	line-height: var(--leading-body);
-	transition: opacity 160ms;
 }
 
 .brief-doc li code {
@@ -744,12 +704,16 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	color: var(--color-text-muted);
 }
 
-/* One word picked: the other facts step back. */
+/* One word picked: only the facts that carry it, and the headings over them. */
 .brief-doc[data-show="verified"] li:not([data-basis="verified"]),
 .brief-doc[data-show="observed"] li:not([data-basis="observed"]),
 .brief-doc[data-show="declared"] li:not([data-basis="declared"]),
-.brief-doc[data-show="authored"] li:not([data-basis="authored"]) {
-	opacity: 0.22;
+.brief-doc[data-show="authored"] li:not([data-basis="authored"]),
+.brief-doc[data-show="verified"] section:not(:has([data-basis="verified"])),
+.brief-doc[data-show="observed"] section:not(:has([data-basis="observed"])),
+.brief-doc[data-show="declared"] section:not(:has([data-basis="declared"])),
+.brief-doc[data-show="authored"] section:not(:has([data-basis="authored"])) {
+	display: none;
 }
 
 /* ── A few numbers, large ────────────────────────────────────── */
@@ -781,76 +745,9 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	line-height: var(--leading-body);
 }
 
-/* ── Fig. 08: the levels ─────────────────────────────────────── */
-
-.levels {
-	margin: var(--space-8) 0 0;
-	padding: 0;
-	list-style: none;
-}
-
-.levels li {
-	display: grid;
-	grid-template-columns: minmax(0, 0.7fr) minmax(0, 2fr) minmax(0, 0.8fr);
-	align-items: baseline;
-	gap: var(--space-5);
-	padding-block: var(--space-4);
-	border-top: var(--rule-thin) solid var(--color-line);
-	color: var(--color-text-muted);
-}
-
-.levels li:last-child {
-	border-bottom: var(--rule-thin) solid var(--color-line);
-}
-
-.levels b {
-	font-size: var(--t-title);
-	font-weight: var(--weight-thin);
-	line-height: 1.1;
-	letter-spacing: -0.02em;
-}
-
-.levels p {
-	font-size: var(--t-body);
-	line-height: var(--leading-body);
-}
-
-.levels span {
-	font: var(--t-label) / 1.5 var(--mono);
-	letter-spacing: var(--tracking-label);
-	text-align: right;
-	text-transform: uppercase;
-}
-
-/* The one level that counts is the one in ink. */
-.levels li[data-level="verified"] {
-	border-top: var(--rule) solid var(--color-rule);
-	color: var(--color-text);
-}
-
-.levels li[data-level="verified"] b {
-	font-weight: var(--weight-strong);
-}
-
-.levels li[data-level="verified"] span {
-	font-weight: var(--weight-strong);
-}
-
-.levels-note {
-	max-width: 760px;
-	margin-top: var(--space-6);
-	font-size: var(--t-body);
-	line-height: var(--leading-body);
-}
-
 /* ── Narrower screens ────────────────────────────────────────── */
 
 @media (max-width: 1100px) {
-	.readings {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		row-gap: var(--space-7);
-	}
-
 	.brief {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-6);
@@ -921,27 +818,9 @@ tr[data-status="undeclared"] td[data-same] .themes-note {
 	.themes-theme {
 		display: block;
 	}
-
-	.levels li {
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--space-2);
-	}
-
-	.levels span {
-		text-align: left;
-	}
 }
 
 @media (max-width: 620px) {
-	.readings {
-		grid-template-columns: minmax(0, 1fr);
-		row-gap: var(--space-5);
-	}
-
-	.readings li {
-		grid-template-rows: none;
-	}
-
 	.sframe {
 		padding: var(--space-3);
 	}

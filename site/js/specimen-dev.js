@@ -8,7 +8,6 @@ import { BASES, basisCounts, loadBrief } from './specimen-brief.js';
 import { CHANNELS, SCENARIOS, call, commands, diff, observation, reading, start, tally } from './specimen-runtime.js';
 import { initSpecimenTerminal } from './specimen-terminal.js';
 import { browserName, el, renderTally, stateName } from './specimen-view.js';
-import { initStatements } from './statements.js';
 import { initTabs } from './util.js';
 import './widows.js';
 
@@ -21,7 +20,7 @@ const entries = await start();
 const CAPTURE_IDS = [...entries.filter((entry) => entry.id.startsWith('bar')).map((entry) => entry.id), 'bar-again'];
 const file = (id) => `captures/${id}.json`;
 
-// ── Fig. 01: the prompt, and the last result read out ───────────────────
+// ── the prompt, and the last result read out ───────────────────
 
 const STATUS = {
 	changed: 'Changed',
@@ -139,7 +138,7 @@ for (const button of $$('[data-copy-inline]')) {
 	});
 }
 
-// ── Fig. 02: one capture's manifest and completeness ────────────────────
+// ── one capture's manifest and completeness ────────────────────
 
 const COMPLETENESS = ['dom', 'a11y', 'layout', 'styles', 'events', 'tokens', 'visual'];
 /** Which mark each status wears (area-kit.css): complete is the one in ink. */
@@ -179,7 +178,7 @@ async function renderCapture() {
 	);
 }
 
-// ── Fig. 04: the code samples ───────────────────────────────────────────
+// ── the code samples ───────────────────────────────────────────
 
 /** Enough highlighting for the samples: comments, strings and a few keywords. */
 function highlight(code) {
@@ -197,7 +196,7 @@ function highlight(code) {
 for (const code of $$('[data-code]')) code.innerHTML = highlight(code.textContent);
 initTabs($('.code-tabs [role="tablist"]'));
 
-// ── Fig. 06: the component record, as Specimen wrote it ─────────────────
+// ── the component record, as Specimen wrote it ─────────────────
 
 async function renderPack() {
 	const brief = await loadBrief('change-bar');
@@ -206,7 +205,7 @@ async function renderPack() {
 	$('[data-pack-counts]').textContent = BASES.map(([basis]) => `${counts[basis]} ${basis}`).join(' · ');
 }
 
-// ── Fig. 07: every command, from the definitions ────────────────────────
+// ── every command, from the definitions ────────────────────────
 
 /** What each command is for, in a line. The names and the write flag come from the definitions. */
 const GROUPS = [
@@ -289,7 +288,7 @@ function renderCommands() {
 	);
 }
 
-// ── Fig. 08: copy an install line ───────────────────────────────────────
+// ── copy an install line ───────────────────────────────────────
 
 for (const button of $$('[data-copy]')) {
 	button.addEventListener('click', async () => {
@@ -305,7 +304,6 @@ for (const button of $$('[data-copy]')) {
 
 // ── Start ───────────────────────────────────────────────────────────────
 
-initStatements();
 renderCommands();
 await Promise.all([renderHero(), renderCapture(), renderPack()]);
 // One command, so the screen is not blank: the pair where the markup did not change.

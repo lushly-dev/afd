@@ -37,7 +37,7 @@
 	line-height: var(--leading-snug);
 }
 
-/* ── Fig. 01: a step is what was sent, then what came back ───── */
+/* ── A step is what was sent, then what came back ───── */
 
 .bc-step pre {
 	height: auto;
@@ -90,7 +90,7 @@
 	color: var(--color-on-dark-muted);
 }
 
-/* ── Fig. 02: what each server makes an agent read ───────────── */
+/* ── What each server makes an agent read ───────────── */
 
 .bc-cost {
 	display: grid;
@@ -202,7 +202,7 @@
 	line-height: var(--leading-body);
 }
 
-/* ── Fig. 03: the same line in three projects ────────────────── */
+/* ── The same line in three projects ────────────────── */
 
 .bc-scroll {
 	margin-top: var(--space-8);
@@ -289,14 +289,14 @@
 	text-transform: none;
 }
 
-/* ── Fig. 04: the plugin's files, and its two results ────────── */
+/* ── The plugin's files, and its two results ────────── */
 
 #plugins .code-tabs pre {
 	max-height: 520px;
 	overflow: auto;
 }
 
-/* ── Fig. 05: skills before and after they drift, on mint ────── */
+/* ── Skills before and after they drift, on mint ────── */
 
 .bc-skills thead th {
 	border-bottom: var(--rule) solid var(--color-rule);

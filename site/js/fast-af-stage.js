@@ -1,4 +1,4 @@
-// What every FAST-AF page needs to run the components: the library, the pack
+// What every page of Violet Components needs to run them: the library, the pack
 // and a theme. vendor/fast-af.js is every component in
 // @lushly-dev/violet-elements on @lushly-dev/fast-element, bundled by
 // scripts/build-site-fast-af.mjs, and fast-af/library.json is the component
@@ -24,7 +24,8 @@ export const fa = await import(`./vendor/fast-af${bundle}.js`);
 const asked = new URLSearchParams(location.search).get('theme');
 export const themeName = asked && /^[a-z0-9-]+$/.test(asked) ? asked : null;
 // Without one, the approved Refined set (lushly-dev/afd#1430), for components that carry Refined's styles.
-export const theme = await json(`afd-theme.${themeName ?? 'refined-ported'}.json`);
+export const themeFile = `afd-theme.${themeName ?? 'refined-ported'}.json`;
+export const theme = await json(themeFile);
 fa.installVioletThemeSet(theme.set);
 
 // A candidate may carry a patch: CSS for the components' own shadow roots, to

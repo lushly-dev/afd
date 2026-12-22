@@ -271,12 +271,20 @@ describe('checkInventory', () => {
 });
 
 describe('generated blocks', () => {
-	const map = resolveMap(
-		inventory(
-			[unit('a', { maturity: 'preview' })],
-			[{ id: 'fast-af', name: 'FAST-AF', units: ['a'], standalone: true }]
-		)
+	const sample = inventory(
+		[unit('a', { maturity: 'preview' }), unit('b'), unit('c')],
+		[{ id: 'fast-af', name: 'FAST-AF', units: ['a'], standalone: true }]
 	);
+	// The two parts the design home lists.
+	sample.map.groups.push({
+		id: 'apps',
+		label: 'Apps',
+		parts: [
+			{ id: 'umbel', name: 'Umbel', units: ['b'] },
+			{ id: 'loam', name: 'Loam', units: ['c'] },
+		],
+	});
+	const map = resolveMap(sample);
 
 	it('render every part with its word and mark the standalone ones', () => {
 		const blocks = renderBlocks(map);
@@ -320,6 +328,7 @@ describe('generated blocks', () => {
 });
 
 describe('the site map', () => {
+	const DESIGN = { side: 'design', base: 'design/', group: 'h3', part: 'h4' };
 	const npm = { registry: 'npm', name: '@x/a' };
 	const map = resolveMap({
 		units: [
@@ -364,8 +373,8 @@ describe('the site map', () => {
 
 	it('draws every group and part, with labels the site check reads', () => {
 		const dev = renderSiteMap(map, 'site/index.html');
-		assert.match(dev, /<h4 class="family-group-name">Design &lt;for&gt; agents<\/h4>/);
-		assert.match(dev, /<h5 class="family-name">Violet<\/h5>/);
+		assert.match(dev, /<h3 class="family-group-name">Design &lt;for&gt; agents<\/h3>/);
+		assert.match(dev, /<h4 class="family-name">Violet<\/h4>/);
 		assert.match(dev, /<p>Tokens, with <code>code<\/code>\.<\/p>/);
 		assert.match(dev, /<li class="family-part--standalone">/);
 		assert.match(dev, /Stands alone/);
@@ -373,9 +382,27 @@ describe('the site map', () => {
 		assert.match(dev, /href="https:\/\/github\.com\/lushly-dev\/afd\/tree\/main\/alfred"/);
 		assert.deepEqual(checkSiteText('site/index.html', dev, map.parts).errors, []);
 		assert.equal(checkSiteText('site/index.html', dev, map.parts).checked, 2);
-		const design = renderSiteMap(map, 'site/design/index.html');
+		const design = renderSiteMap(map, 'site/design/index.html', DESIGN);
 		assert.match(design, /<h3 class="family-group-name">/);
 		assert.match(design, /<a href="violet\/" aria-label="Violet: try it">/);
+	});
+
+	it('draws only the parts a page asks for, in its order and without their groups', () => {
+		const some = renderSiteMap(map, 'site/design/index.html', {
+			...DESIGN,
+			parts: ['alfred', 'violet'],
+		});
+		assert.deepEqual(
+			[...some.matchAll(/class="family-name">([^<]+)</g)].map((match) => match[1]),
+			['Alfred', 'Violet']
+		);
+		assert.doesNotMatch(some, /family-group-name/);
+		const alfred = renderSiteMap(map, 'site/design/index.html', { ...DESIGN, parts: ['alfred'] });
+		assert.doesNotMatch(alfred, /Violet|stands alone/);
+		assert.throws(
+			() => renderSiteMap(map, 'site/design/index.html', { ...DESIGN, parts: ['gone'] }),
+			/site\/design\/index\.html: the inventory's map has no part called gone/
+		);
 	});
 
 	it('links a page on the other side relative to the drawing page', () => {
@@ -400,7 +427,7 @@ describe('the site map', () => {
 				],
 			},
 		});
-		assert.match(renderSiteMap(other, 'site/design/index.html'), /href="\.\.\/p\/"/);
+		assert.match(renderSiteMap(other, 'site/design/index.html', DESIGN), /href="\.\.\/p\/"/);
 	});
 
 	it('refuses a missing summary, a bad side and a page that does not exist', () => {

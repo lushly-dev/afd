@@ -110,7 +110,7 @@
 	font-weight: var(--weight-strong);
 }
 
-/* ── Fig. 01: what a node can do with a token ────────────────── */
+/* ── What a node can do with a token ────────────────── */
 
 .moves {
 	display: grid;
@@ -233,7 +233,7 @@
 	border-top: var(--rule) solid var(--color-text);
 }
 
-/* ── Fig. 02: the stage ──────────────────────────────────────── */
+/* ── The stage ──────────────────────────────────────── */
 
 .violet-demo .surface-hint {
 	margin-top: var(--heading-gap);
@@ -941,7 +941,7 @@
 	color: var(--color-text-subtle);
 }
 
-/* ── Fig. 04: the rules ──────────────────────────────────────── */
+/* ── The rules ──────────────────────────────────────── */
 
 .rules {
 	display: grid;
@@ -1002,7 +1002,7 @@
 	line-height: var(--leading-body);
 }
 
-/* ── Fig. 05: the export ─────────────────────────────────────── */
+/* ── The export ─────────────────────────────────────── */
 
 .export {
 	display: grid;
@@ -1049,7 +1049,7 @@
 	font: var(--t-label) / 1.5 var(--mono);
 }
 
-/* ── Fig. 06: the comparison ─────────────────────────────────── */
+/* ── The comparison ─────────────────────────────────── */
 
 .compare {
 	display: grid;

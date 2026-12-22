@@ -1,9 +1,7 @@
-// Agent-First Design: the design side of AFD. This page has no command
-// runtime of its own; it shows the patterns and the character, and links to
-// the dev side for the code.
+// Agent-First Design: the design side of AFD. The screens on this page run the example shop's
+// commands. They load after the page, which shows pictures and the recorded words until then.
 
 import { createAlfred } from './alfred.js';
-import { initStatements } from './statements.js';
 import './widows.js';
 
 const alfreds = Object.fromEntries(
@@ -20,4 +18,6 @@ for (const button of document.querySelectorAll('[data-express]')) {
 	});
 }
 
-initStatements();
+import('./design-refund.js')
+	.then(({ openRefund }) => openRefund())
+	.catch((error) => console.warn('The working screens did not load. The pictures stay.', error));

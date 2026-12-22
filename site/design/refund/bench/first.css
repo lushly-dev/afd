@@ -1,0 +1,97 @@
+/* The home page's first "Which headphones?", with the values its tokens had. */
+@import "../../../css/tokens-m2.css";
+
+@font-face {
+	font-family: "Space Grotesk";
+	font-weight: 300 700;
+	src: url("../../../../scripts/fixtures/site-fonts/space-grotesk-var.woff2");
+}
+
+@font-face {
+	font-family: Inter;
+	font-weight: 400 600;
+	src: url("../../../../scripts/fixtures/site-fonts/inter-var.woff2");
+}
+
+body {
+	margin: 0;
+	background: var(--color-page);
+}
+
+:root {
+	--shop-blue: var(--afd-blue-300);
+}
+
+.first {
+	padding: 28px;
+	color: var(--color-text);
+	font: var(--t-body) / 1.45 var(--font-sans);
+}
+
+.first p {
+	margin: 0;
+	color: var(--color-text-muted);
+	font-size: var(--t-small);
+}
+
+.first .question {
+	color: var(--color-text);
+	font-size: var(--t-title);
+	line-height: 1.2;
+}
+
+.first .choices {
+	display: grid;
+	gap: var(--space-3);
+	margin-top: var(--space-4);
+}
+
+.first button {
+	display: grid;
+	grid-template-columns: 44px minmax(0, 1fr) 7em;
+	align-items: center;
+	gap: 0 var(--space-4);
+	padding: var(--space-4);
+	border: var(--rule-thin) solid var(--color-line);
+	border-radius: 8px;
+	background: var(--color-surface);
+	color: var(--color-text);
+	font: inherit;
+	text-align: left;
+}
+
+.first svg {
+	grid-row: 1 / 3;
+	fill: currentColor;
+}
+
+.first .kids svg {
+	color: var(--afd-blue-300);
+}
+
+.first path {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 9;
+	stroke-linecap: round;
+}
+
+.first b {
+	font-weight: var(--weight-strong);
+}
+
+.first span {
+	grid-row: 2;
+	grid-column: 2;
+	color: var(--color-text-muted);
+	font-size: var(--t-small);
+}
+
+.first i {
+	grid-row: 1 / 3;
+	grid-column: 3;
+	height: 10px;
+	border-radius: 5px;
+	background: linear-gradient(var(--color-text) 0 0) 0 / calc(var(--share) * 100%) 100% no-repeat
+		color-mix(in srgb, currentColor 14%, transparent);
+}

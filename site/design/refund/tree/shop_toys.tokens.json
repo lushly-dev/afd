@@ -1,0 +1,114 @@
+{
+  "$extensions": {
+    "dev.lushly.violet": {
+      "node": "shop/toys",
+      "parent": "shop",
+      "type": "theme"
+    }
+  },
+  "color": {
+    "accent": {
+      "background": {
+        "$value": "#e3e8ff"
+      },
+      "text": {
+        "$value": "#2f49d1"
+      }
+    },
+    "action": {
+      "primary": {
+        "background": {
+          "$value": "#2f49d1"
+        },
+        "hover": {
+          "$value": "#263cb0"
+        },
+        "pressed": {
+          "$value": "#1e3090"
+        },
+        "text": {
+          "$value": "#ffffff"
+        }
+      },
+      "secondary": {
+        "text": {
+          "$value": "#1b2150"
+        }
+      }
+    },
+    "border": {
+      "strong": {
+        "$value": "#6a6f9c"
+      }
+    },
+    "control": {
+      "selected": {
+        "background": {
+          "$value": "#e3e8ff"
+        },
+        "border": {
+          "$value": "#2f49d1"
+        },
+        "foreground": {
+          "$value": "#2f49d1"
+        }
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "#2f49d1"
+      }
+    },
+    "surface": {
+      "card": {
+        "$value": "#ffffff"
+      },
+      "page": {
+        "$value": "#fff4d6"
+      },
+      "selected": {
+        "$value": "#e3e8ff"
+      },
+      "subtle": {
+        "$value": "#ffe9b0"
+      }
+    },
+    "text": {
+      "muted": {
+        "$value": "#565b84"
+      },
+      "primary": {
+        "$value": "#1b2150"
+      },
+      "secondary": {
+        "$value": "#3a4070"
+      }
+    }
+  },
+  "font": {
+    "family": {
+      "body": {
+        "$value": [
+          "Space Grotesk",
+          "Segoe UI",
+          "system-ui",
+          "sans-serif"
+        ]
+      }
+    }
+  },
+  "radius": {
+    "control": {
+      "$value": {
+        "value": 20,
+        "unit": "px"
+      }
+    },
+    "floating": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      }
+    }
+  }
+}

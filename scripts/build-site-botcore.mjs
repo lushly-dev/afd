@@ -419,6 +419,7 @@ import json
 
 from botcore._mcp import sdk_types
 from botcore.server import build_namespace
+from pydantic.errors import PydanticInvalidForJsonSchema
 
 FastMCP, _ = sdk_types()
 namespace, _registry = build_namespace()
@@ -429,7 +430,11 @@ for name in sorted(namespace):
         skipped.append(name)
         continue
     # Only the input side is compared, so no output schema is asked for.
-    server.add_tool(namespace[name], name=name, structured_output=False)
+    try:
+        server.add_tool(namespace[name], name=name, structured_output=False)
+    except PydanticInvalidForJsonSchema:
+        # It takes a Python function, which no tool's input schema can describe.
+        skipped.append(name)
 tools =asyncio.run(server.list_tools())
 print(json.dumps({
     "skipped": skipped,
@@ -453,7 +458,7 @@ if (flatRun.status !== 0)
 // (a docstring's example path would trip it).
 const flat = JSON.parse(flatRun.stdout);
 console.log(
-	`ok      one tool each: ${flat.tools.length} tools${flat.skipped.length ? ` (not callable: ${flat.skipped.join(', ')})` : ''}`
+	`ok      one tool each: ${flat.tools.length} tools${flat.skipped.length ? ` (cannot be a tool: ${flat.skipped.join(', ')})` : ''}`
 );
 
 // ── What produced it ────────────────────────────────────────────────────

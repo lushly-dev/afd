@@ -4,63 +4,62 @@ Markup for the recurring pieces of the AFD sites, shown on `site/styleguide.html
 The product hero, the plain `d-section` and the parts a tool's page shares are in
 [area-pages.md](area-pages.md).
 
-## Figure label
-
-Opens every numbered section. Numbers run from 01 in page order.
+## Section heading
 
 ```html
-<span class="section-index"><span class="fig-chip">Fig. 04</span>The recovery</span>
+<div class="editorial-heading">
+	<h2>When a call fails, <span>the error says how to fix it.</span></h2>
+</div>
 ```
 
-On dark and agent fields the chip inverts (mint on ink); on the salmon slab it's ink
-with salmon text. That's handled in CSS per section.
+- One sentence. The first clause is heavy (Archivo Black); the direct child `<span>` is thin
+  (Space Grotesk 300), the same size, on its own line. No `<br>`, and nothing above it.
+- On the dev home the wrapper is `<header class="plain-head">`, with the lead in it as a `<p>`.
+- The rules for the words are under Type in `SKILL.md`.
 
-## Statement headline
+## The honesty check
 
-```html
-<h2>A dead end.<br><span>Or a way <em>forward.</em></span></h2>
-```
-
-- The first line is heavy (Archivo Black). The direct child `<span>` is thin (Space
-  Grotesk 300) at the same size.
-- Add `class="lit" data-lit` to make it light up on scroll. Budget: three per page.
-
-## Giant numeral
-
-Colour fields only. First child of the section, before `.wrap`.
+The rule AFD is built on, once, on the dev home, in the salmon field.
 
 ```html
-<section class="handoff" id="workflow">
-	<span class="big-numeral" aria-hidden="true">02</span>
-	<div class="wrap">…</div>
-</section>
-```
-
-The section needs `position: relative; isolation: isolate; overflow: clip`, a
-`--numeral-fill`, and `> .wrap { position: relative; z-index: 1 }`. For a numeral at
-bottom-left, override `right: auto; left: -0.05em`.
-
-## The honesty slab
-
-The page's second-loudest moment, in the salmon rule field.
-
-```html
-<section class="slab" id="honesty" aria-labelledby="honesty-quote">
+<section class="slab" id="honesty">
 	<span class="crop crop--tl" aria-hidden="true"></span> … (tr, bl, br)
-	<span class="big-numeral" aria-hidden="true">05</span>
-	<div class="wrap slab__inner">
-		<span class="section-index"><span class="fig-chip">Fig. 05</span>The honesty check</span>
-		<blockquote class="slab__quote lit" id="honesty-quote" data-lit>
-			<p>“If it can’t be done via <mark>CLI</mark>, the architecture is wrong.”</p>
-		</blockquote>
-		<p class="slab__caption">One rule, applied to every feature. No UI-only code paths.</p>
+	<div class="wrap slab__inner rule">
+		<h2>Every feature has to work from the command line.</h2>
+		<p>Why, in two or three sentences.</p>
 	</div>
 </section>
 ```
 
+## A measured number
+
+A number or a quotation from a recorded agent test names its place in `site/data/agent-test.json`.
+`scripts/build-site-agent-test.mjs` writes the text and the results table, and `check-site`
+refuses a page that differs. Edit the words around a number, never the number.
+
+```html
+<span data-measured="settings.commands.seconds">11 seconds</span>
+<i data-share="refund.result.confidence" style="--share: 0.60" aria-hidden="true"></i>
+```
+
+`data-share` sets a bar's length from a value between 0 and 1. The number beside it stays in
+the text.
+
+| Test | Runner | Method |
+|------|--------|--------|
+| `settings`, `move`: a screen or commands | `packages/examples/todo/frontends/shared/benchmark/run-measure.mjs` | `docs/features/active/controls/measure.md` |
+| `refund`: only the answer, or the whole result | `packages/examples/shop/measure/run-measure.mjs` | the `README.md` beside it |
+| `trace`: a request log, or the command journal | the same | the same |
+
+`refunds` holds three real replies from the example shop, not a test. The shop's
+`src/replies.test.ts` records them, and the two logs. The design home takes numbers and words from
+the same file, and from what the design tools wrote in `site/design/refund/`.
+
+Say on the page what the test does not show.
+
 ## Crop marks
 
-Only on the hero poster, the honesty slab and live stages.
+Only on a home page's hero, the honesty check and live stages.
 
 ```html
 <span class="crop crop--tl" aria-hidden="true"></span>
@@ -76,15 +75,12 @@ The AFD slash as a tone-on-tone poster shape, at the wordmark's lean (`skewX(-20
 ```html
 <div class="opening-art" aria-hidden="true">
 	<span class="slash"></span>
-	<span class="slash slash--thin"></span>
 </div>
 ```
 
 The slash was chosen over diagonal stripes and a warm gradient. Keep the hero to this one shape.
 
-The thin slash is for `index.html` only. A hero with a facts strip (the proposed home
-pages and every tool's page) uses the wide slash alone: the thin one runs through the
-facts.
+Use the wide slash alone: `slash--thin` runs through the facts.
 
 ## Mark
 
@@ -135,29 +131,10 @@ Available drawings: `ua-menu` (discovery), `ua-toast` (feedback), `ua-dialog`
 
 ## The family list
 
-The rest of the AFD family (Specimen, FAST-AF, Violet, Umbel, Botcore, Loam), as a second block inside
-the ink proof band. It isn't a numbered section, so it has no figure label or numeral.
+The last section of each home page: everything else in the repository, grouped, with its
+status. The list is generated between `generated:maturity:map` markers, so edit
+`scripts/release/inventory.json` and run `pnpm maturity:sync`.
 
-```html
-<div class="evidence family" id="family">
-	<div class="evidence-heading">
-		<h3>The same rule,<br><span>one layer up.</span></h3>
-		<span class="mono">THE AFD FAMILY</span>
-	</div>
-	<p class="family-lead">…</p>
-	<ul class="family-list">
-		<li>
-			<h4>Specimen</h4>
-			<p>One or two sentences.</p>
-			<span data-maturity="specimen" class="mono family-status family-status--out">Preview, on npm</span>
-			<a href="specimen/" aria-label="Specimen: compare two captures">Compare two captures <i class="icon icon--right" aria-hidden="true"></i></a>
-		</li>
-	</ul>
-</div>
-```
-
-- The heading is `--t-title`, not `--t-statement`: "Don't take it on faith" stays the
-  band's one statement.
 - `family-status--out` (paper) marks a project people can install; without it the status
   is muted. Mint and red keep their meanings, so neither is used for status.
 - A status opens with its word from the one ladder (Stable, Beta, Preview, In development,
@@ -169,7 +146,7 @@ the ink proof band. It isn't a numbered section, so it has no figure label or nu
   one; `data-maturity="none"` marks an `.edition` that is not a status ("Open source,
   MIT"). To change a status, change the unit's `maturity` there, run
   `pnpm maturity:sync`, and fix what the check then names.
-- On the proposed home pages, a tool with a page links to it on that side, with a link
+- A tool with a page links to it on that side, with a link
   that says what you will do there; the rest link out to the repository.
 
 ## Buttons
@@ -183,17 +160,3 @@ the ink proof band. It isn't a numbered section, so it has no figure label or nu
 
 Buttons are keys: rounded and one step up, flat when pressed (`refined.css`). Use `--red` for
 the primary CTA, `--ink` on light fields, `--mint` for agent actions.
-
-## Finale
-
-```html
-<form class="finale__line" data-finale>
-	<span class="finale__prompt" aria-hidden="true">$</span>
-	<label class="finale__cmd" for="finale-run">afd call get-started</label>
-	<button class="button button--red finale__run" id="finale-run" type="submit">Run …</button>
-</form>
-<pre class="finale__out" data-finale-out aria-live="polite" tabindex="0">…static fallback…</pre>
-```
-
-The `<pre>` holds a static fallback, so the CTA works without JS. `manifesto-2.js`
-replaces it with the real `get-started` CommandResult on submit.

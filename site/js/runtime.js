@@ -12,17 +12,33 @@ import {
 
 export const SECTIONS = [
 	'top',
+	'interface',
+	'mcp',
+	'log',
+	'measured',
+	'command',
 	'inversion',
-	'problem',
-	'workflow',
 	'agent-ux',
-	'result',
+	'existing',
 	'honesty',
-	'build',
-	'testing',
 	'start',
-	'get-started',
+	'questions',
+	'testing',
+	'family',
 ];
+
+/** Sections that have moved or merged. Older links and commands still reach the right place. */
+export const SECTION_ALIASES = {
+	// No prototype, so `#constructor` is not an older name for anything.
+	__proto__: null,
+	problem: 'command',
+	result: 'mcp',
+	workflow: 'inversion',
+	build: 'existing',
+	toolkit: 'start',
+	'get-started': 'start',
+	botcore: 'family',
+};
 
 const INSTALL = {
 	typescript: 'npm install @lushly-dev/afd-server @lushly-dev/afd-cli zod',
@@ -256,7 +272,7 @@ registry.register({
 		{ name: 'section', type: 'string', description: 'Section id', required: true, enum: SECTIONS },
 	],
 	async handler(input = {}) {
-		const { section } = input;
+		const section = SECTION_ALIASES[input.section] ?? input.section;
 		if (!SECTIONS.includes(section)) {
 			const close = findSimilarTools(String(section ?? ''), SECTIONS, 1)[0];
 			return failure({

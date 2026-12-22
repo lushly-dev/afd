@@ -33,8 +33,8 @@
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
 			<nav aria-label="On this page">
-				<a href="#compare">Compare</a><a href="#brief">For agents</a><a href="#themes">Themes</a
-				><a href="#start">Start</a>
+				<a href="#compare">Compare</a><a href="#themes">Themes</a
+				><a href="#brief">For agents</a><a href="#start">Start</a>
 			</nav>
 			<div class="nav-actions">
 				<nav class="side-switch" aria-label="Side of AFD">
@@ -60,7 +60,7 @@
 						<div class="area-hero-text">
 							<h1 class="area-name area-name--long">Specimen</h1>
 							<p class="area-is">
-								A test bench for components.<br><span>It shows what really rendered.</span>
+								A test bench for components.<br><span>It records what the browser rendered.</span>
 							</p>
 							<p class="area-lead">
 								Specimen renders each state of a component in a real browser and keeps what it
@@ -101,7 +101,7 @@
 					</div>
 					<dl class="hero-facts">
 						<div>
-							<dt>Measured, not eyeballed</dt>
+							<dt>Measured values</dt>
 							<dd>Every size, colour and state is read from the browser, so a review starts from facts.</dd>
 						</div>
 						<div>
@@ -116,61 +116,53 @@
 				</div>
 			</section>
 
-			<section class="d-section d-section--rest" id="idea">
-				<div class="wrap">
+			<section class="d-section d-section--rest" id="found">
+				<div class="wrap" id="idea">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 01</span>The idea</span>
-						<h2 class="lit" data-lit>Five readings,<br><span>all from the browser.</span></h2>
+						<h2>These two bars look the same, <span>but the first one tells a screen reader the wrong thing.</span></h2>
 					</div>
 					<p class="d-lead">
-						A screenshot is a picture of a component. A capture is what the browser knows about
-						it, written down. These are the five things Specimen reads, each with a value from
-						the Save button in the bar above.
+						Only Save should be switched off. We wrote this bar for this page, and its first version
+						did that with a <code>disabled</code> attribute on the bar. It looked right. Specimen
+						showed that all three buttons were announced as disabled, because Chromium reports the
+						attribute for every control inside the element that carries it.
 					</p>
-					<ol class="readings" aria-label="What a capture holds">
-						<li>
-							<span class="mono">Markup</span>
-							<p>The elements and their attributes, inside shadow roots too.</p>
-							<code data-sample="dom">&lt;button class="keep" type="button"&gt;Save&lt;/button&gt;</code>
-						</li>
-						<li>
-							<span class="mono">Layout</span>
-							<p>Where each element sits and how big it is, to a fraction of a pixel.</p>
-							<code data-sample="layout">55.38 × 32 at 363.63, 21</code>
-						</li>
-						<li>
-							<span class="mono">Styles</span>
-							<p>
-								<span data-style-count>63</span> computed properties for every element: spacing,
-								type, colour, borders.
-							</p>
-							<code data-sample="styles">padding 5px 12px · rgb(23, 18, 15)</code>
-						</li>
-						<li>
-							<span class="mono">State</span>
-							<p>What a control is doing right now: disabled, checked, focused, its value.</p>
-							<code data-sample="state">disabled false · focused false</code>
-						</li>
-						<li>
-							<span class="mono">Accessibility</span>
-							<p>The role and name the browser gives each element, as a screen reader gets them.</p>
-							<code data-sample="a11y">button "Save"</code>
-						</li>
-					</ol>
+					<div class="found">
+						<figure data-found="bar-disabled">
+							<figcaption><span class="mono">As first written</span><code data-found-tag></code></figcaption>
+							<img src="../../specimen/captures/bar-disabled.png" width="480" height="100" alt="The bar with Save dimmed.">
+							<pre data-found-snapshot></pre>
+						</figure>
+						<figure data-found="bar-disabled-fixed">
+							<figcaption><span class="mono">After the fix</span><code data-found-tag></code></figcaption>
+							<img
+								src="../../specimen/captures/bar-disabled-fixed.png"
+								width="480"
+								height="100"
+								alt="The bar with Save dimmed, looking the same as before."
+							>
+							<pre data-found-snapshot></pre>
+						</figure>
+					</div>
+					<p class="found-note">
+						The fix was one attribute name, and the second capture is how we know it worked.
+						What we learned is <a href="#brief">now a line in the bar's brief</a>, where the next
+						agent to use the bar will read it.
+					</p>
 				</div>
 			</section>
 
 			<section class="d-section d-section--ink" id="compare">
-				<div class="wrap">
+				<div class="wrap" id="line">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 02</span>The comparison</span>
-						<h2>Change one thing.<br><span>See what it moved.</span></h2>
+						<h2>Compare two versions of a component <span>and see exactly what changed.</span></h2>
 					</div>
 					<p class="surface-hint">
 						<b>Try it</b
 						><span
-							>Pick a change. Both pictures are captures from a real browser, and the comparison
-							runs on this page when you pick.</span
+							>Pick a change. Specimen compares the markup, the layout, the styles, the state of
+							each control and what a screen reader is told. Both pictures are captures from a real
+							browser, and the comparison runs on this page when you pick.</span
 						>
 					</p>
 					<div class="sstage">
@@ -196,109 +188,18 @@
 				</div>
 			</section>
 
-			<section class="slab" id="line" aria-labelledby="line-quote">
-				<span class="crop crop--tl" aria-hidden="true"></span>
-				<span class="crop crop--tr" aria-hidden="true"></span>
-				<span class="crop crop--bl" aria-hidden="true"></span>
-				<span class="crop crop--br" aria-hidden="true"></span>
-				<span class="big-numeral" aria-hidden="true">03</span>
-				<div class="wrap slab__inner">
-					<span class="section-index"><span class="fig-chip">Fig. 03</span>In one line</span>
-					<blockquote class="slab__quote lit" id="line-quote" data-lit>
-						<p>“Looking the same is not being the <span class="keep"><mark>same</mark>.”</span></p>
-					</blockquote>
-					<p class="slab__caption">
-						Two of the changes above leave every pixel where it was. Both change what a screen
-						reader says.
-					</p>
-				</div>
-			</section>
-
-			<section class="d-section d-section--deep" id="found">
-				<span class="big-numeral" aria-hidden="true">04</span>
-				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 04</span>The catch</span>
-						<h2>It found one<br><span>in our own.</span></h2>
-					</div>
-					<p class="d-lead">
-						We wrote the bar on this page for this page. Its first version switched off Save
-						with a <code>disabled</code> attribute on the bar. It looked right. The capture
-						showed all three buttons announced as disabled, because Chromium reports that
-						attribute for every control inside the element that carries it.
-					</p>
-					<div class="found">
-						<figure data-found="bar-disabled">
-							<figcaption><span class="mono">As first written</span><code data-found-tag></code></figcaption>
-							<img src="../../specimen/captures/bar-disabled.png" width="480" height="100" alt="The bar with Save dimmed.">
-							<pre data-found-snapshot></pre>
-						</figure>
-						<figure data-found="bar-disabled-fixed">
-							<figcaption><span class="mono">After the fix</span><code data-found-tag></code></figcaption>
-							<img
-								src="../../specimen/captures/bar-disabled-fixed.png"
-								width="480"
-								height="100"
-								alt="The bar with Save dimmed, looking the same as before."
-							>
-							<pre data-found-snapshot></pre>
-						</figure>
-					</div>
-					<p class="found-note">
-						The two pictures are the same. The fix was one attribute name, and the second
-						capture is how we know it worked. The lesson did not stay in our heads:
-						<a href="#brief">it is now a line in the bar's brief</a>.
-					</p>
-				</div>
-			</section>
-
-			<section class="d-section d-section--agent" id="brief">
-				<span class="big-numeral" aria-hidden="true">05</span>
-				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 05</span>The brief</span>
-						<h2 class="lit" data-lit>A brief for the agent.<br><span>Every fact shows its source.</span></h2>
-					</div>
-					<p class="d-lead">
-						An agent asked to use a component needs to know what it is for and how to use it
-						well. Specimen writes that down from the same runs, as one small file for each
-						component. This is the one it built for the bar, lesson included.
-					</p>
-					<div class="brief">
-						<div class="brief-key">
-							<p class="brief-count" data-brief-count aria-live="polite">Reading the brief…</p>
-							<div class="brief-bases" role="group" aria-label="Show facts by where they came from" data-brief-bases></div>
-							<p class="brief-note">
-								Pick a word to see only those facts. An agent reading this knows which lines were
-								proven and which are someone's advice.
-							</p>
-						</div>
-						<article class="brief-doc" data-brief aria-label="The brief for the change bar">
-							<p class="brief-wait">Loading…<noscript> It needs JavaScript to draw.</noscript></p>
-						</article>
-					</div>
-					<p class="brief-foot">
-						<span data-brief-built>Built by specimen pack.</span>
-						<a href="../../specimen/pack/data/bench/components/change-bar.json">Open the file an agent reads</a>
-					</p>
-				</div>
-			</section>
-
 			<section class="d-section d-section--rest" id="themes">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 06</span>The themes</span>
-						<h2>Is every screen covered?<br><span>In all three themes.</span></h2>
+						<h2>Check every screen <span>in light, dark and high contrast.</span></h2>
 					</div>
 					<p class="d-lead">
-						Specimen renders each screen in light, dark and high contrast and compares the three
-						pictures. A screen that looks the same in all three is not always a mistake: a
-						receipt should stay white. So the rule is simple. If it does not change, the project
-						has to say why.
+						Specimen compares the three pictures. A screen that never changes is not always a
+						mistake: a receipt should stay white. If a screen does not change, the project has to
+						say why.
 					</p>
 					<p class="themes-hint">
-						Below, each picture sits on the page colour of its theme. Two of these screens stay
-						white on a dark page. Only one of them is meant to.
+						Two of these screens stay white on a dark page. Only one of them is meant to.
 					</p>
 					<div class="themes-wrap">
 						<table class="themes-table" data-themes>
@@ -312,105 +213,40 @@
 				</div>
 			</section>
 
-			<section class="d-section d-section--ink" id="stories">
-				<span class="big-numeral" aria-hidden="true">07</span>
-				<div class="wrap">
+			<section class="d-section d-section--agent" id="brief">
+				<div class="wrap" id="proof">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 07</span>The stories</span>
-						<h2>Already on Storybook?<br><span>Keep your stories.</span></h2>
+						<h2>The notes it writes for an agent <span>with a source for every fact.</span></h2>
 					</div>
 					<p class="d-lead">
-						Specimen runs stories written for Storybook as they are: the same files, the same
-						interactions, the same accessibility checks. Storybook does not have to be
-						installed, and nothing has to be rewritten to try it.
+						An agent asked to use a component needs to know what it is for and how to use it.
+						Specimen writes that down from the same runs, as one small file for each component.
+						This is the one it built for the bar.
 					</p>
-					<ol class="steps">
-						<li>
-							<span class="mono">Step 1</span>
-							<h3>Point it at your stories</h3>
-							<p>A short configuration names your story files and the preview file you already have.</p>
-						</li>
-						<li>
-							<span class="mono">Step 2</span>
-							<h3>Run both, side by side</h3>
-							<p>
-								Your stories keep running in Storybook while you compare. A story that needs
-								something Specimen lacks fails loudly. It is never quietly skipped.
+					<div class="brief">
+						<div class="brief-key">
+							<p class="brief-count" data-brief-count aria-live="polite">Reading the brief…</p>
+							<div class="brief-bases" role="group" aria-label="Show facts by where they came from" data-brief-bases></div>
+							<p class="brief-note">
+								Pick a word to see only those facts. An agent reading this knows which lines were
+								proven and which are someone's advice.
 							</p>
-						</li>
-						<li>
-							<span class="mono">Step 3</span>
-							<h3>Switch when they agree</h3>
-							<p>
-								A codemod changes the imports and shows you every change before it writes. A
-								built review page takes over from Storybook's browser.
-							</p>
-						</li>
-					</ol>
-					<dl class="stats">
-						<div>
-							<dt>407</dt>
-							<dd>stories in AFD's own component library made the move.</dd>
 						</div>
-						<div>
-							<dt>0</dt>
-							<dd>disagreements with Storybook, over three full runs of all of them.</dd>
-						</div>
-					</dl>
-				</div>
-			</section>
-
-			<section class="d-section d-section--rest" id="proof">
-				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 08</span>The proof</span>
-						<h2>Shown is not proven.<br><span>Specimen keeps them apart.</span></h2>
+						<article class="brief-doc" data-brief tabindex="0" aria-label="The brief for the change bar">
+							<p class="brief-wait">Loading…<noscript> It needs JavaScript to draw.</noscript></p>
+						</article>
 					</div>
-					<p class="d-lead">
-						A story called Disabled proves nothing if nothing in it is disabled. Specimen lists
-						every state a component can be in, then grades each one by what a run really saw.
-					</p>
-					<ol class="levels">
-						<li data-level="verified">
-							<b>Verified</b>
-							<p>A check ran against this element, in this state, and held.</p>
-							<span>Counts as covered</span>
-						</li>
-						<li data-level="asserted">
-							<b>Asserted</b>
-							<p>The component was in the state and a check held, but the check was about something else.</p>
-							<span>Does not count</span>
-						</li>
-						<li data-level="represented">
-							<b>Represented</b>
-							<p>Something shows the component in this state. Nothing checked it.</p>
-							<span>Does not count</span>
-						</li>
-						<li data-level="missing">
-							<b>Missing</b>
-							<p>Nothing shows it at all.</p>
-							<span>Does not count</span>
-						</li>
-						<li data-level="unknown">
-							<b>Unknown</b>
-							<p>The capture could not tell. It is never rounded up to covered.</p>
-							<span>Does not count</span>
-						</li>
-					</ol>
-					<p class="levels-note">
-						Written guidance is graded the same way. Each line about how to use a component, or
-						what it needs to be accessible, is marked <b>verified</b> once a check proves it and
-						<b>authored</b> until then. An agent reading the guidance can tell which is which.
+					<p class="brief-foot">
+						<span data-brief-built>Built by specimen pack.</span>
+						<a href="../../specimen/pack/data/bench/components/change-bar.json">Open the file an agent reads</a>
 					</p>
 				</div>
 			</section>
 
 			<section class="d-section d-section--deep" id="start">
-				<span class="big-numeral" aria-hidden="true">09</span>
-				<div class="wrap">
+				<div class="wrap" id="stories">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 09</span>The work</span>
-						<h2>Where it<br><span>earns its place.</span></h2>
+						<h2>When to use it <span>in reviews, pull requests, CI and agent work.</span></h2>
 					</div>
 					<ul class="family-list runs-list">
 						<li>
@@ -430,13 +266,17 @@
 							<h4>In CI</h4>
 							<p>
 								Stop the build when a screen ignores the theme, or when an accessibility check
-								finds a problem.
+								finds a problem. A state counts as covered only when a check ran on that element,
+								in that state, and held.
 							</p>
 							<code>specimen themes</code>
 						</li>
 						<li>
 							<h4>With your stories</h4>
-							<p>It runs stories written for Storybook, with their interactions, without Storybook installed.</p>
+							<p>
+								It runs stories written for Storybook as they are, without Storybook installed. AFD's
+								own 407 stories <a href="../../specimen/#stories">gave the same results in both</a>.
+							</p>
 							<code>specimen run</code>
 						</li>
 						<li>
@@ -450,7 +290,7 @@
 					</ul>
 					<div class="area-start">
 						<div>
-							<h3>Start with one component.</h3>
+							<h3>Start with one component</h3>
 							<p>
 								Point Specimen at a component and a few of its states. A first capture takes a
 								short configuration file and one command.
@@ -493,18 +333,9 @@
 			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="../" class="wordmark" aria-label="AFD design home"
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="../">Agent-First Design</a><a href="../../specimen/">The dev side</a
 				><a href="https://github.com/lushly-dev/afd">Source</a>

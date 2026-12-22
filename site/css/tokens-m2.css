@@ -130,6 +130,8 @@
 	--t-lead: clamp(19px, 1.1rem + 0.35vw, 23px); /* opening paragraphs, light */
 	--t-title: clamp(26px, 1.2rem + 1.3vw, 40px); /* sub-headlines, step titles */
 	--t-statement: clamp(34px, 1.3rem + 4.6vw, 96px); /* section headlines */
+	--t-sentence: clamp(32px, 1.1rem + 3.2vw, 64px); /* section headlines written as a sentence */
+	--t-opening: clamp(34px, 6.3vw - 8px, 78px); /* the two home pages' opening sentence */
 	--t-display: 132px; /* the hero only; fixed sizes at fitting breakpoints */
 	--t-command: 64px; /* the closing command */
 	--t-honesty: 96px; /* the honesty statement */
@@ -224,7 +226,7 @@
 	   windows drawn inside them, take the light set
 	   back, so their text stays dark on red, salmon and mint. Zero
 	   specificity, so a field's own --muted or --line still wins. */
-	:where(:root:not([data-theme="light"])) :where(.opening, .slab, .agent-design, .d-section--agent, .surface-toolbar, .surface-stage, .recovery-lab, .ux-art, [data-scheme="light"]) {
+	:where(:root:not([data-theme="light"])) :where(.opening, .slab, .agent-design, .d-section--agent, .surface-toolbar, .surface-stage, .ux-art, [data-scheme="light"]) {
 		--color-page: var(--afd-paper);
 		--color-surface: var(--afd-paper-bright);
 		--color-text: var(--afd-ink);

@@ -3,10 +3,10 @@
 	<head>
 		<meta charset="UTF-8">
 		<meta name="viewport" content="width=device-width, initial-scale=1">
-		<title>FAST-AF — web components and their runtime, an independent fork of Microsoft FAST · Agent-First Development</title>
+		<title>Violet Components — web components with a record for agents · Agent-First Development</title>
 		<meta
 			name="description"
-			content="FAST-AF is a component library and its runtime: web components on a fork of Microsoft's FAST Element, each with a record an agent can read. Every component on this page is the real one, running."
+			content="Violet Components is a library of web components for any framework. Each one ships a record an agent can read before using it. Every component on this page is the real one, running."
 		>
 		<meta name="theme-color" content="#f74431">
 		<link rel="icon" href="../svg/favicon.svg" type="image/svg+xml">
@@ -33,7 +33,7 @@
 			>
 			<nav aria-label="On this page">
 				<a href="#components">The components</a><a href="#intent">Events, then commands</a
-				><a href="#fast">FAST</a><a href="#agent">For an agent</a><a href="#start">Start</a>
+				><a href="#agent">For an agent</a><a href="#start">Start</a><a href="#fast">FAST-AF</a>
 			</nav>
 			<div class="nav-actions">
 				<nav class="side-switch" aria-label="Side of AFD">
@@ -51,29 +51,27 @@
 				</div>
 				<div class="wrap">
 					<div class="opening-label">
-						<span class="crumb"><a href="../">Agent-First Development</a> / <b>FAST-AF</b></span>
+						<span class="crumb"><a href="../">Agent-First Development</a> / <b>Violet Components</b></span>
 						<p class="crumb-about">Agent-First Development: software built as commands that people and agents both call. Not AI that writes your code.</p>
 						<span data-maturity="fast-af" class="edition">Preview, on npm</span>
 					</div>
 					<div class="area-hero">
 						<div class="area-hero-text">
-							<h1 class="area-name">FAST-AF</h1>
+							<h1 class="area-name area-name--two">Violet Components</h1>
 							<p class="area-is">
-								Web components, and their runtime.<br><span>Forked from Microsoft FAST.</span>
+								Web components for any framework.<br><span>Each has a record for agents.</span>
 							</p>
 							<p class="area-lead">
-								<span class="keep">FAST-AF</span> is a runtime, a fork of Microsoft's FAST Element not
-								affiliated with or endorsed by Microsoft, and its component library,
-								<code>violet-elements</code>: <span data-component-count>77</span> web components, named for
-								the Violet tokens they read. Each works with any framework and ships a record an agent can
-								read.
+								<span data-component-count>83</span> components, from buttons and menus to a data grid and a
+								chat thread. Their look comes from a theme you can change, and an agent can read what each
+								one is for, what it accepts and which rules apply before it uses it.
 							</p>
 							<div class="opening-actions">
 								<a href="#components" class="button button--ink"
 									>See every component <i class="icon icon--down" aria-hidden="true"></i></a
 								>
-								<a href="#fast" class="text-link"
-									>What it adds to FAST <i class="icon icon--down" aria-hidden="true"></i></a
+								<a href="#agent" class="text-link"
+									>What an agent reads <i class="icon icon--down" aria-hidden="true"></i></a
 								>
 							</div>
 							<p class="hero-install">
@@ -94,15 +92,12 @@
 					</div>
 					<dl class="hero-facts">
 						<div>
-							<dt><span data-component-count>77</span> components</dt>
-							<dd>Buttons, fields, menus, a data grid, a chat thread. Each one has a record written for an agent.</dd>
+							<dt>Any framework, or none</dt>
+							<dd>Each component is an HTML tag, built on the browser's own custom elements.</dd>
 						</div>
 						<div>
-							<dt>Microsoft FAST underneath</dt>
-							<dd>
-								The runtime is an independent fork of FAST Element
-								<span data-microsoft-version>3.1.4</span>, and it takes Microsoft's releases as they ship.
-							</dd>
+							<dt>A record for each one</dt>
+							<dd>What it is for, its attributes, slots and events, and examples that work.</dd>
 						</div>
 						<div>
 							<dt><span data-command-count>0</span> commands in a component</dt>
@@ -115,8 +110,7 @@
 			<section class="d-section d-section--ink" id="components">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 01</span>The components</span>
-						<h2>Every component,<br><span>running in this tab.</span></h2>
+						<h2>Every component <span>running on this page.</span></h2>
 					</div>
 					<p class="surface-hint">
 						<b>Pick one</b
@@ -172,11 +166,10 @@
 				</div>
 			</section>
 
-			<section class="d-section d-section--rest" id="intent" data-lit>
+			<section class="d-section d-section--rest" id="intent">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 02</span>The layer</span>
-						<h2>A component says what was meant.<br><span>The app decides what happens.</span></h2>
+						<h2>Components send events <span>and your app decides which command to run.</span></h2>
 					</div>
 					<p class="d-lead">
 						No component calls a command. A field says the person typed, a checkbox says it was
@@ -187,7 +180,7 @@
 					<p class="surface-hint">
 						<b>Try it</b
 						><span
-							>Add a task and tick it. The left side is three <span class="keep">FAST-AF</span> components. The right side is
+							>Add a task and tick it. The left side is three of the components. The right side is
 							this site's real command registry, the one the home page's terminal calls.</span
 						>
 					</p>
@@ -217,157 +210,10 @@
 				</div>
 			</section>
 
-			<section class="d-section d-section--deep" id="fast">
-				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 03</span>The runtime</span>
-						<h2>What FAST-AF adds<br><span>to what FAST does.</span></h2>
-					</div>
-					<p class="d-lead">
-						The runtime is a fork of Microsoft's FAST Element. Templates, bindings, attributes and
-						styles are FAST's, unchanged, so what you know about FAST is true here. <span class="keep">FAST-AF</span> adds
-						two things an application built for agents needs, and keeps taking FAST's releases.
-					</p>
-					<aside class="fa-fast" aria-label="About FAST">
-						<span class="mono">Where it comes from</span>
-						<div>
-							<p class="fa-fast-name">FAST</p>
-							<p>
-								Microsoft's open-source library for building web components on the browser's own
-								standards. Jason Falk
-								co-created FAST and later created AFD. <span class="keep">FAST-AF</span> is what the two have in
-								common. It is an independent fork of FAST, not affiliated with or endorsed by Microsoft.
-							</p>
-							<p data-fast-history></p>
-							<div class="start-links">
-								<a class="text-link" href="https://fast.design"
-									>fast.design <i class="icon icon--out" aria-hidden="true"></i></a
-								>
-								<a class="text-link" href="https://github.com/microsoft/fast"
-									>microsoft/fast <i class="icon icon--out" aria-hidden="true"></i></a
-								>
-							</div>
-						</div>
-					</aside>
-
-					<div class="fa-add">
-						<div class="fa-add-text">
-							<span class="mono">From FAST</span>
-							<h3>What FAST gives every component.</h3>
-							<dl class="fa-gives">
-								<div>
-									<dt>A component is an HTML tag.</dt>
-									<dd>
-										FAST builds on the browser's own custom elements and shadow DOM, so a component
-										works in any framework, or with none. <span data-fast-tags></span>
-									</dd>
-								</div>
-								<div>
-									<dt>Only what changed is updated.</dt>
-									<dd>
-										A template knows which value each binding reads. When a value changes, FAST
-										writes to that one place. There is no virtual DOM, and nothing is rendered again.
-									</dd>
-								</div>
-								<div>
-									<dt>It is small.</dt>
-									<dd data-fast-size></dd>
-								</div>
-							</dl>
-						</div>
-						<div class="fa-add-run">
-							<figure class="fa-live">
-								<figcaption class="mono">A FAST component, defined in this tab</figcaption>
-								<div class="fa-live-stage" data-fast-live></div>
-								<p class="fa-live-said" data-fast-changes aria-live="polite">
-									Press Add one, and the page reports what FAST changed in the component.
-								</p>
-							</figure>
-							<details class="fa-source" open>
-								<summary>The component, as it is defined</summary>
-								<pre tabindex="0"><code data-fast-live-source></code></pre>
-							</details>
-						</div>
-					</div>
-
-					<div class="fa-add">
-						<div class="fa-add-text">
-							<span class="mono">Added, 1</span>
-							<h3>A registry of its own, all the way down.</h3>
-							<p>
-								A browser can give one part of a page its own list of custom elements, so two
-								versions of a component, or two teams' components with the same name, can share a
-								page. <span class="keep">FAST-AF</span> creates everything a component's template renders in that
-								component's registry.
-							</p>
-							<p>
-								The test on the right runs in this tab, once on each runtime, from the same
-								function: a host with its own registry renders a child that only that registry
-								knows.
-							</p>
-							<p class="fa-native mono" data-native></p>
-						</div>
-						<div class="fa-add-run">
-							<table class="fa-compare">
-								<caption class="mono">One test, two runtimes</caption>
-								<thead>
-									<tr>
-										<th scope="col"><span class="sr-only">What was checked</span></th>
-										<th scope="col" data-compare-head="microsoft">Microsoft FAST Element</th>
-										<th scope="col" data-compare-head="fast-af">FAST-AF</th>
-									</tr>
-								</thead>
-								<tbody data-compare>
-									<tr><td colspan="3">Running the test…</td></tr>
-								</tbody>
-							</table>
-							<p class="fa-compare-note" data-compare-note></p>
-							<button type="button" class="button button--outline fa-again" data-compare-run>Run it again</button>
-							<details class="fa-source">
-								<summary>The test, as it ran</summary>
-								<pre tabindex="0"><code data-compare-source></code></pre>
-							</details>
-						</div>
-					</div>
-
-					<div class="fa-add">
-						<div class="fa-add-text">
-							<span class="mono">Added, 2</span>
-							<h3>A component you can ask.</h3>
-							<p>
-								Turn the definition schema on and every component defined afterwards can be asked
-								what it is: its attributes, their types, its slots. The answer comes from the
-								running definition, not from a file that might be out of date.
-							</p>
-							<p class="fa-agree" data-schema-agree></p>
-						</div>
-						<div class="fa-add-run">
-							<figure class="command-source">
-								<figcaption><span data-schema-call>getSchema('violet-button')</span><span>Asked in this tab</span></figcaption>
-								<pre tabindex="0" class="fa-schema"><code data-schema></code></pre>
-							</figure>
-						</div>
-					</div>
-
-					<div class="fa-add">
-						<div class="fa-add-text">
-							<span class="mono">Kept</span>
-							<h3>It keeps up with FAST.</h3>
-							<p data-fast-keeps></p>
-						</div>
-						<div class="fa-add-run">
-							<dl class="fa-numbers" data-fast-numbers></dl>
-						</div>
-					</div>
-				</div>
-			</section>
-
 			<section class="d-section d-section--agent" id="agent">
-				<span class="big-numeral" aria-hidden="true">04</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 04</span>The pack</span>
-						<h2>What an agent is told.<br><span>And how it is known.</span></h2>
+						<h2>Every component has a record for agents <span>with a source for each fact.</span></h2>
 					</div>
 					<p class="d-lead">
 						An agent writing a page with these components reads a record for each one it uses:
@@ -377,8 +223,13 @@
 					<div class="fa-bases" data-bases></div>
 					<div class="fa-gaps">
 						<div>
-							<h3>It says what it doesn't know.</h3>
+							<h3>What the records leave open</h3>
 							<p data-gaps-lead></p>
+							<p>
+								We have also tested the records on one simple screen. Agents that read them scored no
+								better there than agents that saw only the components' names. A harder screen is
+								still to be tested. <a href="https://github.com/lushly-dev/afd/blob/main/docs/features/complete/component-briefs/published-files.md">Read the test</a>.
+							</p>
 							<p class="result-live">
 								Counted in this tab from the records.
 								<a href="../specimen/#pack">How Specimen builds a pack</a>
@@ -392,11 +243,10 @@
 			<section class="d-section d-section--ink" id="start">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 05</span>Start</span>
-						<h2>Install it.<br><span>Write a tag.</span></h2>
+						<h2>Install the packages <span>and use the tags.</span></h2>
 					</div>
 					<div class="code-tabs">
-						<div class="chips" role="tablist" aria-label="Ways to use FAST-AF">
+						<div class="chips" role="tablist" aria-label="Ways to use the components">
 							<button type="button" role="tab" id="tab-use" aria-controls="code-use" aria-selected="true">
 								Use a component
 							</button>
@@ -507,26 +357,109 @@ getSchema(<span class="tok-str">'violet-button'</span>).properties;
 					</div>
 				</div>
 			</section>
+
+			<section class="d-section d-section--rest" id="fast">
+				<div class="wrap">
+					<div class="editorial-heading">
+						<h2>The components run on FAST-AF, <span>our fork of Microsoft FAST.</span></h2>
+					</div>
+					<p class="d-lead">
+						FAST is Microsoft's open-source library for building web components on the browser's own
+						standards. You write templates, bindings, attributes and styles the same way in
+						<span class="keep">FAST-AF</span>, so what you know about FAST still holds. It adds the two
+						things below, and it carries some fixes of its own.
+					</p>
+
+					<div class="fa-add">
+						<div class="fa-add-text">
+							<h3>Two versions of a component can share a page</h3>
+							<p>
+								A browser can give one part of a page its own list of custom elements, so two
+								versions of a component, or two teams' components with the same name, can sit side
+								by side. <span class="keep">FAST-AF</span> creates everything a component's template renders in that
+								component's own list.
+							</p>
+							<p>
+								This test runs in your tab, once on each runtime, from the same function: a host with
+								its own list renders a child that only that list knows.
+							</p>
+							<p class="fa-native mono" data-native></p>
+						</div>
+						<div class="fa-add-run">
+							<table class="fa-compare">
+								<caption>One test, two runtimes</caption>
+								<thead>
+									<tr>
+										<th scope="col"><span class="sr-only">What was checked</span></th>
+										<th scope="col" data-compare-head="microsoft">Microsoft FAST Element</th>
+										<th scope="col" data-compare-head="fast-af">FAST-AF</th>
+									</tr>
+								</thead>
+								<tbody data-compare>
+									<tr><td colspan="3">Running the test…</td></tr>
+								</tbody>
+							</table>
+							<p class="fa-compare-note" data-compare-note></p>
+							<button type="button" class="button button--outline fa-again" data-compare-run>Run it again</button>
+							<details class="fa-source">
+								<summary>The test, as it ran</summary>
+								<pre tabindex="0"><code data-compare-source></code></pre>
+							</details>
+						</div>
+					</div>
+
+					<div class="fa-add">
+						<div class="fa-add-text">
+							<h3>A component can describe itself</h3>
+							<p>
+								Turn the definition schema on and every component defined afterwards can be asked
+								what it is: its attributes, their types, its slots. The answer comes from the
+								running definition, not from a file that might be out of date.
+							</p>
+							<p class="fa-agree" data-schema-agree></p>
+						</div>
+						<div class="fa-add-run">
+							<figure class="command-source">
+								<figcaption><span data-schema-call>getSchema('violet-button')</span><span>Asked in this tab</span></figcaption>
+								<pre tabindex="0" class="fa-schema"><code data-schema></code></pre>
+							</figure>
+						</div>
+					</div>
+
+					<aside class="fa-fast" aria-labelledby="fast-credit">
+						<h3 id="fast-credit">Where it comes from</h3>
+						<div>
+							<p>
+								Jason Falk co-created FAST and later created AFD. <span class="keep">FAST-AF</span> is an independent fork.
+								It is not affiliated with or endorsed by Microsoft.
+							</p>
+							<p data-fast-history></p>
+							<div class="start-links">
+								<a class="text-link" href="https://fast.design"
+									>fast.design <i class="icon icon--out" aria-hidden="true"></i></a
+								>
+								<a class="text-link" href="https://github.com/microsoft/fast"
+									>microsoft/fast <i class="icon icon--out" aria-hidden="true"></i></a
+								>
+								<a class="text-link" href="https://www.npmjs.com/package/@lushly-dev/fast-element"
+									>FAST-AF on npm <i class="icon icon--out" aria-hidden="true"></i></a
+								>
+							</div>
+						</div>
+					</aside>
+				</div>
+			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="../" class="wordmark" aria-label="AFD home"
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="../">Agent-First Development</a
 				><a href="../design/">Agent-First Design</a
 				><a href="https://github.com/lushly-dev/afd">Source</a>
 			</nav>
-			<span class="footer-edition">AGENT-FIRST DEVELOPMENT / FAST-AF</span>
+			<span class="footer-edition">AGENT-FIRST DEVELOPMENT / VIOLET COMPONENTS</span>
 		</footer>
 	</body>
 </html>

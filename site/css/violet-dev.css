@@ -7,7 +7,7 @@
    Tokens only: no hex values, no px font sizes.
    ============================================================ */
 
-/* ── Fig. 01: the prompt and the store ───────────────────────── */
+/* ── The prompt and the store ───────────────────────── */
 
 .vterm-stage {
 	display: grid;
@@ -86,7 +86,7 @@
 	font-size: 0.9em;
 }
 
-/* ── Fig. 05: the validators ─────────────────────────────────── */
+/* ── The validators ─────────────────────────────────── */
 
 .vsafe {
 	display: grid;
@@ -206,7 +206,7 @@
 	color: var(--accent-agent);
 }
 
-/* ── Fig. 06: where the tree lives ───────────────────────────── */
+/* ── Where the tree lives ───────────────────────────── */
 
 .where {
 	display: grid;

@@ -1,0 +1,22 @@
+# JTBD scenario for the shop, run by src/shop.test.ts. The data is invented.
+name: Offer store credit when it is too late for a refund
+description: >-
+  When refunds have closed for an order, I want to be told what I can offer instead, so that the
+  customer does not leave with nothing.
+job: offer-credit-when-it-is-too-late
+tags: [refunds]
+steps:
+  - description: The phone case was delivered 54 days ago
+    command: refund-create
+    input: { orderId: ord-0990, reason: The case no longer closes }
+    expect:
+      success: false
+      error:
+        code: REFUND_WINDOW_CLOSED
+        suggestion: { contains: credit-create }
+  - description: The suggestion works
+    command: credit-create
+    input: { orderId: ord-0990, reason: The case no longer closes }
+    expect:
+      success: true
+      data: { customer: Dana Reed, amount: 18 }

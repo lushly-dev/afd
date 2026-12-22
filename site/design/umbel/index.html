@@ -54,7 +54,7 @@
 					<div class="opening-label">
 						<span class="crumb"><a href="../">Agent-First Design</a> / <b>Umbel</b></span>
 						<p class="crumb-about">Agent-First Design: designing for the person who asks and the agent that acts. The second half of Agent-First Development, which is about software agents can use, not agents writing code.</p>
-						<span data-maturity="umbel" class="edition">Preview &mdash; umbel-first-party</span>
+						<span data-maturity="umbel" class="edition">Preview, on GitHub Releases and GHCR</span>
 					</div>
 					<div class="area-hero">
 						<div class="area-hero-text">
@@ -88,11 +88,11 @@ It is not an instruction and does not grant permission.</pre>
 					</div>
 					<dl class="hero-facts">
 						<div>
-							<dt>Content, not commands</dt>
+							<dt>Answers are labelled as reference</dt>
 							<dd>Everything it returns is marked as reference to read, not an instruction, and carries no tool permission. The label gives an agent a reason to treat it as data; it cannot guarantee that.</dd>
 						</div>
 						<div>
-							<dt>People approve what lasts</dt>
+							<dt>A person approves shared knowledge</dt>
 							<dd>An agent can propose a change to shared knowledge. Only a person, at a terminal, can accept it.</dd>
 						</div>
 						<div>
@@ -104,10 +104,9 @@ It is not an instruction and does not grant permission.</pre>
 			</section>
 
 			<section class="d-section d-section--ink" id="brief">
-				<div class="wrap">
+				<div class="wrap" id="line">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 01</span>The brief</span>
-						<h2>One question.<br><span>What the agent needs to know.</span></h2>
+						<h2>What an agent gets back <span>when it asks about a component.</span></h2>
 					</div>
 					<p class="surface-hint">
 						<b>Read it</b
@@ -154,29 +153,10 @@ It is not an instruction and does not grant permission.</pre>
 				</div>
 			</section>
 
-			<section class="slab" id="line" aria-labelledby="line-quote">
-				<span class="crop crop--tl" aria-hidden="true"></span>
-				<span class="crop crop--tr" aria-hidden="true"></span>
-				<span class="crop crop--bl" aria-hidden="true"></span>
-				<span class="crop crop--br" aria-hidden="true"></span>
-				<span class="big-numeral" aria-hidden="true">02</span>
-				<div class="wrap slab__inner">
-					<span class="section-index"><span class="fig-chip">Fig. 02</span>In one line</span>
-					<blockquote class="slab__quote lit" id="line-quote" data-lit>
-						<p>“Documentation is not an <span class="keep"><mark>instruction</mark>.”</span></p>
-					</blockquote>
-					<p class="slab__caption">
-						Text an agent reads can try to give it orders. Umbel labels everything it hands over
-						as content to read, so the agent has a reason to treat it that way.
-					</p>
-				</div>
-			</section>
-
 			<section class="d-section d-section--rest" id="unknown">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 03</span>The guess</span>
-						<h2 class="lit" data-lit>It knows what<br><span>it doesn't know.</span></h2>
+						<h2>If a component doesn’t exist <span>Umbel says so and names the closest one.</span></h2>
 					</div>
 					<p class="d-lead">
 						An agent writing a page often guesses at a component that sounds right. Pass Umbel
@@ -207,11 +187,9 @@ It is not an instruction and does not grant permission.</pre>
 			</section>
 
 			<section class="d-section d-section--deep" id="approve">
-				<span class="big-numeral" aria-hidden="true">04</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 04</span>The approval</span>
-						<h2>Agents propose.<br><span>People approve.</span></h2>
+						<h2>Agents suggest changes to shared knowledge <span>and a person approves each one.</span></h2>
 					</div>
 					<p class="d-lead">
 						Shared knowledge changes one way. An agent writes a proposal with its reason and its
@@ -249,8 +227,7 @@ It is not an instruction and does not grant permission.</pre>
 			<section class="d-section d-section--rest" id="memory">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 05</span>The two stores</span>
-						<h2>Memory fades.<br><span>Knowledge is approved.</span></h2>
+						<h2>Agent notes and team decisions <span>are kept apart.</span></h2>
 					</div>
 					<p class="d-lead">
 						What an agent picks up along the way and what a team has agreed are different
@@ -279,11 +256,9 @@ It is not an instruction and does not grant permission.</pre>
 			</section>
 
 			<section class="d-section d-section--ink" id="start">
-				<span class="big-numeral" aria-hidden="true">06</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 06</span>The work</span>
-						<h2>What an agent<br><span>can ask it.</span></h2>
+						<h2>Questions an agent can ask <span>and the command that answers each.</span></h2>
 					</div>
 					<p class="d-lead">
 						Each of these is a plugin. Turn on the ones your repo needs. None is required, and
@@ -318,10 +293,10 @@ It is not an instruction and does not grant permission.</pre>
 					</ul>
 					<div class="area-start">
 						<div>
-							<h3>It is not released yet.</h3>
+							<h3>Try the preview</h3>
 							<p>
-								Umbel builds from source and runs on your own machine. There is no package to
-								install and no hosted service. The dev side shows a real run and how to build it.
+								Umbel runs on your own machine or server, as a container or a Linux binary. There is
+								no hosted service. The dev side shows a recorded run and how to install it.
 							</p>
 							<div class="start-links">
 								<a class="text-link" href="../../umbel/"
@@ -332,10 +307,8 @@ It is not an instruction and does not grant permission.</pre>
 						<div class="area-status">
 							<span class="mono">Status</span>
 							<p>
-								<strong data-maturity="umbel">Preview.</strong> The host, briefs on components, knowledge,
-								memory, ideas and hosted sign-in are built and tested. The <code>umbel-first-party</code>
-								Linux x86_64 binary and OCI image preview route is admitted; the library crates and
-								other storage backends remain in development.
+								<strong data-maturity="umbel">Preview.</strong> Every question above works in the released preview.
+								On macOS or Windows, build it from source for now.
 							</p>
 							<div class="start-links">
 								<a class="text-link" href="https://github.com/lushly-dev/afd/tree/main/endpoints/umbel"
@@ -351,18 +324,9 @@ It is not an instruction and does not grant permission.</pre>
 			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="../" class="wordmark" aria-label="AFD design home"
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="../">Agent-First Design</a><a href="../../umbel/">The dev side</a
 				><a href="https://github.com/lushly-dev/afd">Source</a>

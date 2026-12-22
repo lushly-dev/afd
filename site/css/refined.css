@@ -75,7 +75,6 @@
 	.surface-tabs button,
 	.surface-hint,
 	.install-tabs button,
-	.contract-tabs button,
 	.chips[role="tablist"] button,
 	.hero-install button,
 	.task strong,
@@ -88,17 +87,10 @@
 	.agent-form label,
 	.fa-find input,
 	.compare-pick select,
-	.contract-head select,
-	.contract-summary,
 	.recovery-controls,
-	.confirm-dialog,
 	.agent-view__bar button,
 	.vstage-reset,
 	.rule-failures button,
-	.mini-menu,
-	.mini-toast,
-	.mini-dialog,
-	.mini-field,
 	.ua-menu,
 	.ua-dialog,
 	.ua-toast
@@ -163,8 +155,7 @@
 }
 
 :root .icon-button,
-:root :is(.terminal-line, .terminal-prompt, .task-form, .dialog-heading) :is(.icon-button, button.icon-button),
-:root .terminal-prompt button {
+:root :is(.terminal-line, .terminal-prompt, .task-form, .dialog-heading) :is(.icon-button, button.icon-button) {
 	width: var(--control);
 	height: var(--control);
 	flex: 0 0 var(--control);
@@ -179,9 +170,7 @@
 	.compare-pick select,
 	.vsafe input,
 	.vsafe select,
-	.terminal-prompt select,
-	.contract-caption select,
-	.pair-label select
+	.terminal-prompt select
 ) {
 	min-height: var(--control);
 	padding-block: 0;
@@ -192,7 +181,7 @@
 	font-size: var(--t-small);
 }
 
-:root :is(.surface-tabs, .install-tabs, .contract-tabs, .chips[role="tablist"]) button {
+:root :is(.surface-tabs, .install-tabs, .chips[role="tablist"]) button {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -379,18 +368,12 @@
 	.fa-find input,
 	.vsafe input,
 	.vsafe select,
-	.terminal-prompt select,
-	.contract-caption select,
-	.pair-label select
+	.terminal-prompt select
 ) {
 	border-color: transparent;
 	border-radius: var(--radius-control);
 	background-color: var(--well-dark);
 	box-shadow: var(--shadow-well-dark);
-}
-
-:root .form-row select {
-	align-self: center;
 }
 
 /* The new-task field: its well is its edge, so the form's rule goes. */
@@ -421,11 +404,11 @@
    the contract tabs and every row of chips that is a tablist.
    ════════════════════════════════════════════════════════════════ */
 
-:root :is(.surface-tabs, .install-tabs, .contract-tabs, .chips[role="tablist"]) {
+:root :is(.surface-tabs, .install-tabs, .chips[role="tablist"]) {
 	gap: 2px;
 }
 
-:root :is(.surface-tabs, .install-tabs, .contract-tabs, .chips[role="tablist"]) button {
+:root :is(.surface-tabs, .install-tabs, .chips[role="tablist"]) button {
 	position: relative;
 	border: 0;
 	border-radius: var(--radius-control);
@@ -445,7 +428,7 @@
 	box-shadow: none;
 }
 
-:root :is(.surface-tabs, .install-tabs, .contract-tabs, .chips[role="tablist"]) button[aria-selected="true"]::after {
+:root :is(.surface-tabs, .install-tabs, .chips[role="tablist"]) button[aria-selected="true"]::after {
 	content: "";
 	position: absolute;
 	inset-inline: var(--space-3);
@@ -456,35 +439,28 @@
 }
 
 /* On a dark field: paper's tint and a mint line. */
-:root :is(.contract-tabs, .chips:not(.chips--light)[role="tablist"]) button {
+:root .chips:not(.chips--light)[role="tablist"] button {
 	color: var(--color-on-dark-muted);
 }
 
-:root :is(.contract-tabs, .chips:not(.chips--light)[role="tablist"]) button:hover:not(:disabled, [aria-selected="true"]) {
+:root .chips:not(.chips--light)[role="tablist"] button:hover:not(:disabled, [aria-selected="true"]) {
 	background: color-mix(in srgb, var(--color-on-dark) 6%, transparent);
 	color: var(--color-on-dark);
 }
 
-:root :is(.contract-tabs, .chips:not(.chips--light)[role="tablist"]) button[aria-selected="true"] {
+:root .chips:not(.chips--light)[role="tablist"] button[aria-selected="true"] {
 	background: color-mix(in srgb, var(--color-on-dark) 10%, transparent);
 	color: var(--color-on-dark);
 	box-shadow: none;
 }
 
-:root :is(.contract-tabs, .chips:not(.chips--light)[role="tablist"]) button[aria-selected="true"]::after {
+:root .chips:not(.chips--light)[role="tablist"] button[aria-selected="true"]::after {
 	background: var(--accent-agent);
 }
 
 /* The first tab's words line up with the text above; its key reaches into the margin. */
 :root :is(.install-tabs, .chips--light[role="tablist"]) {
 	margin-inline-start: calc(-1 * var(--space-3));
-}
-
-/* The contract tabs fill the head of their panel, so they sit in it with a margin. */
-:root .contract-tabs {
-	padding: var(--space-2);
-	border-bottom: 0;
-	box-shadow: inset 0 -1px 0 var(--color-on-dark-line);
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -631,14 +607,10 @@
 /* On light fields: a shadow. */
 :root :is(
 	.command-source,
-	.contract-panel,
-	.contract-tool,
 	.install-command,
-	.recovery-lab,
 	.area-figure,
 	.brief-doc,
 	.fa-stage--app,
-	.confirm-dialog,
 	.ustores > div:not(.ustores-bridge)
 ) {
 	border-radius: var(--radius-panel);
@@ -660,28 +632,12 @@
 }
 
 /* Code and output blocks, and the inspector: rounded, no shadow of their own. */
-:root :is(.sdiff, .uguess pre, .uyours pre, .where-command, .export-out pre, .fa-source pre, .fa-live-stage, .fa-log, .vinspector) {
+:root :is(.sdiff, .uguess pre, .uyours pre, .where-command, .export-out pre, .fa-source pre, .fa-log, .vinspector) {
 	border-radius: var(--radius-panel);
 }
 
-:root :is(.ux-art, .fa-card .fa-stage, .readings code) {
+:root :is(.ux-art, .fa-card .fa-stage) {
 	border-radius: var(--radius-control);
-}
-
-/* A panel's last child that paints its own surface takes the panel's corners,
-   so the panel need not clip: clipping would cut the focus ring of the
-   scrolling code inside it. */
-:root .recovery-lab > :last-child {
-	border-radius: 0 0 var(--radius-panel) var(--radius-panel);
-}
-
-:root .recovery-lab {
-	border: 0;
-}
-
-:root .lab-heading {
-	border-bottom: 0;
-	box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--color-text) 7%, transparent);
 }
 
 /* The app stage clips: the components' own root paints square, and its
@@ -746,10 +702,6 @@
 	box-shadow: var(--shadow-float-dark);
 }
 
-:root .finale__out {
-	background: color-mix(in srgb, var(--afd-ink) 95%, white);
-}
-
 :root .vsafe-out {
 	padding-inline-start: calc(var(--space-5) + var(--rule-heavy));
 }
@@ -776,11 +728,6 @@
    At most one separator under a panel's head; rows are kept apart by
    space. */
 
-:root .contract-panel :is(.raw-details, .contract-note),
-:root .contract-panel > p {
-	border-top: 0;
-}
-
 :root .brief-doc :is(h4, li) {
 	border-bottom: 0;
 }
@@ -804,14 +751,6 @@
 
 :root .ustores > div {
 	border-top: 0;
-}
-
-/* The contract cards' labels and values: one face, the labels muted. */
-:root .contract-summary dt {
-	color: var(--color-on-dark-muted);
-	font: 500 var(--t-small) / 1.5 var(--font-ui);
-	letter-spacing: 0;
-	text-transform: none;
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -847,61 +786,20 @@
 	box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 12px -6px rgb(0 0 0 / 0.25);
 }
 
-/* The handoff's session: one panel, one rule under its head, steps apart by space. */
-:root .agent-session {
-	padding-inline: var(--space-5);
-	/* Opaque, so the section's giant numeral does not show through. */
-	background: color-mix(in srgb, var(--color-on-dark) 4%, var(--field-deep));
-}
-
-:root .session-heading {
-	box-shadow: inset 0 -1px 0 var(--color-on-dark-line);
-}
-
-:root .agent-steps {
-	display: grid;
-	gap: 2px;
-}
-
-:root .agent-steps li {
-	padding: var(--space-3);
-	margin-inline: calc(-1 * var(--space-3));
-	border-top: 0;
-	border-radius: var(--radius-control);
-}
-
-:root .agent-steps li[data-state="active"] {
-	background: color-mix(in srgb, var(--color-on-dark) 8%, transparent);
-}
-
-:root .session-foot {
-	border-top: 0;
-}
-
-/* The step numbers on the panel: the muted on-dark text, which reads at 4.5:1. */
-:root .agent-steps .step-number {
-	color: var(--color-on-dark-muted);
-}
-
 /* ════════════════════════════════════════════════════════════════
    The drawings draw the interface they describe, so they are Refined too
    ════════════════════════════════════════════════════════════════ */
 
-:root :is(.mini-menu, .mini-dialog, .ua-menu, .ua-dialog) {
+:root :is(.ua-menu, .ua-dialog) {
 	border: 0;
 	border-radius: var(--radius-control);
 	background: var(--well);
 	box-shadow: var(--shadow-float-sm);
 }
 
-:root :is(.mini-menu, .ua-menu) {
+:root .ua-menu {
 	gap: 1px;
 	padding: 4px;
-}
-
-:root .mini-menu span {
-	border-top: 0;
-	border-radius: var(--radius-mark);
 }
 
 :root .ua-menu span {
@@ -909,48 +807,24 @@
 	border-radius: var(--radius-mark);
 }
 
-:root .mini-menu .is-active {
-	box-shadow: var(--shadow-key);
-}
-
-:root .mini-dialog {
-	padding: var(--space-3) var(--space-4);
-}
-
 /* The dialog's two buttons: a tonal Cancel and a red Delete, since it destroys. */
-:root :is(.mini-dialog div i, .ua-actions i) {
-	padding: 5px 12px;
+:root .ua-actions i {
+	padding: 2px 8px;
 	border: 0;
 	border-radius: var(--radius-mark);
 	background: color-mix(in srgb, var(--color-text) 8%, transparent);
-	font-style: normal;
-}
-
-:root .ua-actions i {
-	padding: 2px 8px;
 	font: 600 var(--t-label) var(--font-ui);
 }
 
-:root :is(.mini-dialog .is-primary, .ua-actions .ua-danger) {
+:root .ua-actions .ua-danger {
 	background: var(--accent-human-text);
 	color: var(--afd-white);
 	box-shadow: var(--shadow-key);
 }
 
-:root :is(.mini-toast, .ua-toast) {
+:root .ua-toast {
 	border-radius: var(--radius-control);
 	box-shadow: var(--shadow-key), 0 10px 24px -10px rgb(0 0 0 / 0.4);
-}
-
-:root .mini-toast i {
-	border-radius: 50%;
-}
-
-/* The design home's fourth drawing: a field in error. A well; its red ring is the error. */
-:root .mini-field i {
-	border-radius: var(--radius-mark);
-	background: var(--well);
-	box-shadow: var(--shadow-inset);
 }
 
 /* ════════════════════════════════════════════════════════════════
@@ -959,26 +833,9 @@
 
 /* ── Both homes ───────────────────────────────────────────────── */
 
-/* The current home's contract tool is one panel: its tabs, then the card. */
-:root .contract-tool .contract-panel {
-	border-radius: 0 0 var(--radius-panel) var(--radius-panel);
-	box-shadow: none;
-}
-
 /* The current home's handoff is dark: its focus ring is mint, as the proposed home's is. */
 :root .handoff :focus-visible {
 	outline-color: var(--accent-agent);
-}
-
-/* At phone width the closing command keeps its caret, and Run starts its own row. */
-@media (max-width: 620px) {
-	:root .finale__cmd {
-		white-space: nowrap;
-	}
-
-	:root .finale__run {
-		grid-column: 1 / -1;
-	}
 }
 
 /* ── Violet ─────────────────────────────────────────────────────── */
@@ -1031,18 +888,6 @@
 	background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
 
-/* ── FAST-AF ─────────────────────────────────────────────────────── */
-
-/* The live component's figure: a caption, then the stage, without a rule between. */
-:root .fa-live figcaption {
-	border-bottom: 0;
-}
-
-/* One rule between the FAST section's parts, not two. */
-:root .fa-fast {
-	border-bottom: 0;
-}
-
 /* ── The style guide ─────────────────────────────────────────────── */
 
 /* The sample frames in Controls are panels, light and dark alike. */
@@ -1075,7 +920,6 @@
 		.side-switch,
 		.surface-tabs button,
 		.install-tabs button,
-		.contract-tabs button,
 		.chips button,
 		.character-buttons button,
 		.agent-intents button,
@@ -1096,22 +940,16 @@
 		.vsafe select,
 		.terminal-prompt select,
 		.terminal-line input,
-		.compare-pick select,
-		.contract-caption select,
-		.pair-label select
+		.compare-pick select
 	) {
 		border: 1px solid ButtonText;
 	}
 
 	:root:root:root :is(
 		.command-source,
-		.contract-panel,
-		.contract-tool,
 		.install-command,
-		.recovery-lab,
 		.area-figure,
 		.brief-doc,
-		.confirm-dialog,
 		.vterm,
 		.sterm,
 		.vterm-tree,
@@ -1132,15 +970,13 @@
 		.sg-panel,
 		[data-mode="board"] .task,
 		.hero-install code,
-		.mini-menu,
-		.mini-dialog,
 		.ua-menu,
 		.ua-dialog
 	) {
 		border: 1px solid CanvasText;
 	}
 
-	:root:root:root :is(.chips, .record-list, .contract-tabs, .install-tabs, .surface-tabs) button:is([aria-selected="true"], [aria-pressed="true"]),
+	:root:root:root :is(.chips, .record-list, .install-tabs, .surface-tabs) button:is([aria-selected="true"], [aria-pressed="true"]),
 	:root:root:root .brief-bases button[aria-pressed="true"],
 	:root:root:root .manifesto-nav .side-switch a[aria-current="page"] {
 		forced-color-adjust: none;
@@ -1149,7 +985,7 @@
 		color: HighlightText;
 	}
 
-	:root:root:root :is(.chips, .contract-tabs, .install-tabs, .surface-tabs) button[aria-selected="true"]::after {
+	:root:root:root :is(.chips, .install-tabs, .surface-tabs) button[aria-selected="true"]::after {
 		background: HighlightText;
 	}
 }

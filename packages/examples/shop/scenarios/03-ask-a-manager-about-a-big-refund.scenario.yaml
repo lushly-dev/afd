@@ -1,0 +1,23 @@
+# JTBD scenario for the shop, run by src/shop.test.ts. The data is invented.
+name: Ask a manager about a big refund
+description: >-
+  When a refund is over the limit, I want it held until a manager agrees, so that nobody gives back
+  a large amount alone.
+job: ask-a-manager-about-a-big-refund
+tags: [refunds, approval]
+steps:
+  - description: The laptop is $900, so the refund waits
+    command: refund-create
+    input: { orderId: ord-1051, reason: The screen arrived cracked }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        details:
+          summary: { contains: a manager has to agree }
+  - description: Nothing was refunded
+    command: refund-list
+    input: { customer: Sam Ortiz }
+    expect:
+      success: true
+      data: { total: 0 }

@@ -1,0 +1,4 @@
+{
+	"first": "- main:\n  - paragraph: Which headphones?\n  - paragraph: The longer the bar, the likelier the match.\n  - group \"Which headphones?\":\n    - button \"Wireless headphones, black The latest, delivered on 4 March\"\n    - button \"Kids' headphones, blue Also fits, delivered on 27 February\"",
+	"now": "- main:\n  - radiogroup \"Which headphones?\":\n    - text: Which headphones?\n    - radio \"Wireless headphones, black, $240\": Wireless headphones, black, $240 Most likely. Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March.\n    - radio \"Kids' headphones, blue, $35\": Kids' headphones, blue, $35 Also fits, delivered on 27 February.\n  - button \"Refund\""
+}

@@ -1,5 +1,5 @@
 /* ============================================================
-   FAST-AF — the page (proposal)
+   Violet Components — the page
    ------------------------------------------------------------
    Loaded after area-kit.css. The page runs the real library:
    every component is mounted in a stage (a shadow root that
@@ -39,7 +39,7 @@
 	margin-block: var(--space-4);
 }
 
-/* ── Fig. 01: the index ──────────────────────────────────────── */
+/* ── The index ──────────────────────────────────────── */
 
 .fa-index {
 	grid-template-columns: minmax(0, 0.42fr) minmax(0, 1.5fr);
@@ -265,7 +265,7 @@
 	margin-left: var(--space-1);
 }
 
-/* ── Fig. 02: events in, commands out ────────────────────────── */
+/* ── Events in, commands out ────────────────────────── */
 
 #intent .surface-hint {
 	margin-top: var(--space-7);
@@ -363,34 +363,31 @@
 	overflow: auto;
 }
 
-/* ── Fig. 03: FAST, and what is added ────────────────────────── */
+/* ── FAST-AF, and the two ways it differs ───────────── */
 
+.fa-add,
 .fa-fast {
 	display: grid;
-	grid-template-columns: minmax(0, 0.5fr) minmax(0, 1.5fr);
-	gap: var(--space-5);
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+	gap: var(--space-7);
+	align-items: start;
 	margin-top: var(--space-8);
-	padding-block: var(--space-6);
-	border-block: var(--rule-thin) solid var(--color-on-dark-line);
+	padding-top: var(--space-6);
+	border-top: var(--rule-thin) solid var(--line);
 }
 
-.fa-fast > .mono,
-.fa-add-text > .mono {
-	color: var(--accent-agent);
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
+.fa-add-text h3,
+.fa-fast h3 {
+	margin: 0 0 var(--space-4);
+	font-size: var(--t-title);
+	font-weight: var(--weight-strong);
+	line-height: 1.1;
 }
 
-.fa-fast-name {
+.fa-add-text p,
+.fa-fast p {
+	max-width: 52ch;
 	margin: 0 0 var(--space-3);
-	font: var(--t-title) / 1 var(--font-display);
-	letter-spacing: 0.01em;
-}
-
-.fa-fast p:not(.fa-fast-name) {
-	max-width: 62ch;
-	margin: 0 0 var(--space-3);
-	color: var(--color-on-dark);
 	line-height: var(--leading-body);
 }
 
@@ -398,81 +395,14 @@
 	margin-top: var(--space-4);
 }
 
-.fa-add {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-	gap: var(--space-7);
-	align-items: start;
-	margin-top: var(--space-8);
-	padding-top: var(--space-6);
-	border-top: var(--rule) solid var(--color-on-dark-line);
-}
-
-.fa-add-text h3 {
-	margin: var(--space-3) 0 var(--space-4);
-	font-size: var(--t-title);
-	font-weight: var(--weight-strong);
-	line-height: 1.1;
-}
-
-.fa-add-text p {
-	max-width: 52ch;
-	margin: 0 0 var(--space-3);
-	color: var(--color-on-dark);
-	line-height: var(--leading-body);
-}
-
 .fa-add-text .fa-native,
 .fa-add-text .fa-agree {
 	margin-top: var(--space-5);
-	color: var(--color-on-dark-muted);
+	color: var(--muted);
 }
 
 .fa-add-text .fa-agree {
 	font-size: var(--t-small);
-}
-
-.fa-gives {
-	display: grid;
-	gap: var(--space-5);
-	margin: 0;
-}
-
-.fa-gives dt {
-	margin-bottom: var(--space-1);
-	font-weight: var(--weight-strong);
-}
-
-.fa-gives dd {
-	max-width: 52ch;
-	margin: 0;
-	color: var(--color-on-dark);
-	line-height: var(--leading-body);
-}
-
-.fa-live {
-	margin: 0;
-}
-
-.fa-live figcaption {
-	padding-bottom: var(--space-3);
-	border-bottom: var(--rule-heavy) solid var(--accent-agent);
-	color: var(--color-on-dark-muted);
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
-}
-
-.fa-live-stage {
-	padding: var(--space-5);
-	background: var(--afd-black);
-}
-
-.fa-live-said {
-	margin: 0;
-	padding-top: var(--space-3);
-	color: var(--color-on-dark-muted);
-	font-size: var(--t-small);
-	line-height: var(--leading-snug);
 }
 
 .fa-add-run {
@@ -488,67 +418,55 @@
 
 .fa-compare caption {
 	padding-bottom: var(--space-3);
-	color: var(--color-on-dark-muted);
-	letter-spacing: var(--tracking-label);
+	font-weight: var(--weight-strong);
 	text-align: left;
-	text-transform: uppercase;
 }
 
 .fa-compare th,
 .fa-compare td {
 	padding: var(--space-3) var(--space-4) var(--space-3) 0;
-	border-top: var(--rule-thin) solid var(--color-on-dark-line);
+	border-top: var(--rule-thin) solid var(--line);
 	text-align: left;
 	vertical-align: top;
 }
 
 .fa-compare thead th {
-	border-top: var(--rule-heavy) solid var(--accent-agent);
-	color: var(--color-on-dark);
+	border-top: var(--rule) solid var(--color-text);
 	font: var(--weight-medium) var(--t-code) / 1.4 var(--mono);
 }
 
 .fa-compare tbody th {
-	color: var(--color-on-dark-muted);
+	color: var(--muted);
 	font-weight: var(--weight-regular);
 }
 
 .fa-compare code {
-	color: var(--accent-agent);
+	color: var(--accent-agent-text);
 	font: var(--t-code) / 1.5 var(--mono);
 }
 
 .fa-compare-note {
 	margin: 0;
 	padding-top: var(--space-3);
-	border-top: var(--rule-thin) solid var(--color-on-dark-line);
-	color: var(--color-on-dark-muted);
+	border-top: var(--rule-thin) solid var(--line);
+	color: var(--muted);
 	font-size: var(--t-small);
 	line-height: var(--leading-snug);
 }
 
 .fa-again {
 	margin-top: var(--space-4);
-	border-color: var(--color-on-dark);
-	color: var(--color-on-dark);
-}
-
-.fa-again:hover {
-	border-color: var(--accent-agent);
-	color: var(--accent-agent);
 }
 
 .fa-source {
 	margin-top: var(--space-5);
-	border-top: var(--rule-thin) solid var(--color-on-dark-line);
+	border-top: var(--rule-thin) solid var(--line);
 }
 
 .fa-source summary {
 	padding-block: var(--space-3);
-	color: var(--color-on-dark-muted);
-	font: var(--t-label) / 1.5 var(--mono);
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
+	color: var(--muted);
+	font-size: var(--t-small);
 	cursor: pointer;
 }
 
@@ -557,7 +475,7 @@
 	margin: 0;
 	padding: var(--space-5);
 	overflow: auto;
-	background: var(--afd-black);
+	background: var(--color-code-bg);
 	color: var(--color-code-text);
 	font: var(--t-label) / 1.75 var(--mono);
 }
@@ -567,30 +485,7 @@
 	overflow: auto;
 }
 
-.fa-numbers {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: var(--space-5);
-	margin: 0;
-}
-
-.fa-numbers > div {
-	padding-top: var(--space-3);
-	border-top: var(--rule-heavy) solid var(--accent-agent);
-}
-
-.fa-numbers dt {
-	font: var(--t-title) / 1.1 var(--font-display);
-}
-
-.fa-numbers dd {
-	margin: var(--space-2) 0 0;
-	color: var(--color-on-dark-muted);
-	font-size: var(--t-small);
-	line-height: var(--leading-snug);
-}
-
-/* ── Fig. 04: what an agent is told ──────────────────────────── */
+/* ── What an agent is told ──────────────────────────── */
 
 .fa-bases {
 	margin-top: var(--space-8);
@@ -665,6 +560,10 @@
 	line-height: var(--leading-body);
 }
 
+.fa-gaps p + p {
+	margin-top: var(--space-4);
+}
+
 .fa-gaps .result-live {
 	color: var(--accent-agent-text);
 }
@@ -694,7 +593,7 @@
 	font: var(--t-lead) / 1 var(--font-display);
 }
 
-/* ── Fig. 05: the start ──────────────────────────────────────── */
+/* ── The start ──────────────────────────────────────── */
 
 #start .installs {
 	margin-top: var(--space-7);
@@ -724,7 +623,8 @@
 		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.fa-add {
+	.fa-add,
+	.fa-fast {
 		gap: var(--space-5);
 	}
 
@@ -734,8 +634,7 @@
 }
 
 @media (max-width: 620px) {
-	.fa-bases dl,
-	.fa-numbers {
+	.fa-bases dl {
 		grid-template-columns: minmax(0, 1fr);
 	}
 

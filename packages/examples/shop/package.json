@@ -1,0 +1,32 @@
+{
+	"name": "@afd/example-shop",
+	"private": true,
+	"version": "0.1.0",
+	"description": "Example: refunds in a small online shop, with replies an agent can act on and a journal it can read afterwards",
+	"type": "module",
+	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
+	"exports": {
+		".": {
+			"import": "./dist/index.js",
+			"types": "./dist/index.d.ts"
+		}
+	},
+	"scripts": {
+		"build": "tsc",
+		"typecheck": "tsc -p tsconfig.typecheck.json",
+		"test": "vitest run",
+		"test:watch": "vitest"
+	},
+	"dependencies": {
+		"@lushly-dev/afd-core": "workspace:*",
+		"@lushly-dev/afd-server": "workspace:*",
+		"zod": "^4.6.6"
+	},
+	"devDependencies": {
+		"@lushly-dev/afd-client": "workspace:*",
+		"@lushly-dev/afd-testing": "workspace:*",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
+	}
+}

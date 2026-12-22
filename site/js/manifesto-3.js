@@ -1,14 +1,15 @@
+import { initAgentTest } from './agent-test.js';
 import { initAgentView } from './agent-view.js';
 import { createAlfred } from './alfred.js';
 import { initBoardDrag } from './board-drag.js';
 import { jsonHtml } from './cli-format.js';
 import { initTerminal } from './demo-terminal.js';
-import { call, getTodos, listCommands, onCommand, provide } from './runtime.js';
+import { initRefundChoice } from './refund-choice.js';
+import { call, getTodos, listCommands, onCommand, provide, SECTION_ALIASES } from './runtime.js';
 import { initTabs, reducedMotion } from './util.js';
 import './widows.js';
 
-// Command Manifesto 3 (proposal). Same runtime and commands as the main page;
-// this file changes what the page does with them.
+// The home page: the to-do demo, the recorded tests and getting started.
 
 // Results worded for the next operator: what happened, and what it means.
 const tally = (all) =>
@@ -23,8 +24,8 @@ provide('voice', {
 		`Created “${todo.title}” as ${todo.id} at ${todo.priority} priority. The list now holds ${all.length} task${all.length === 1 ? '' : 's'}.`,
 	listed: (all) =>
 		all.length
-			? `Read ${all.length} task${all.length === 1 ? '' : 's'} straight from state: ${tally(all)}. Nothing filtered or truncated.`
-			: 'The list is empty. Nothing was filtered.',
+			? `${all.length} task${all.length === 1 ? '' : 's'} (${tally(all)}), ${all.filter((todo) => !todo.completed).length} still open. Nothing was left out.`
+			: 'The list is empty. Nothing was left out.',
 	toggled: (todo, all) => {
 		const open = all.filter((candidate) => !candidate.completed).length;
 		return `${todo.completed ? 'Completed' : 'Reopened'} “${todo.title}”. ${open} of ${all.length} task${all.length === 1 ? '' : 's'} still open.`;
@@ -37,19 +38,13 @@ const tasks = document.querySelector('[data-tasks]');
 const status = document.querySelector('[data-demo-status]');
 const rail = document.querySelector('[data-command-rail]');
 const dialog = document.querySelector('[data-result-dialog]');
-const confirmDialog = document.querySelector('[data-confirm-dialog]');
-const deleteRequest = document.querySelector('[data-delete-request]');
-const deleteConfirm = document.querySelector('[data-delete-confirm]');
-const controlStatus = document.querySelector('[data-control-status]');
 const createForm = document.querySelector('[data-create-form]');
-const agentForms = [...document.querySelectorAll('[data-agent-form]')];
 const surfaceTabs = [...document.querySelectorAll('[data-surface]')];
 const surfaceNames = { ui: 'Screen', cli: 'Terminal', agent: 'Agent' };
 // Which surface created each task, so one list can show three operators.
 const createdVia = new Map();
 const taskNodes = new Map();
-// Alfred appears wherever the page shows an agent: the demo's Agent tab, the
-// handoff session and the proof card. Each one is live, keyed by data-alfred.
+// Alfred stands wherever the page shows an agent, keyed by data-alfred.
 const alfreds = Object.fromEntries(
 	[...document.querySelectorAll('[data-alfred]')].map((svg) => [svg.dataset.alfred, createAlfred(svg)])
 );
@@ -119,17 +114,13 @@ function renderTasks() {
 	if (!todos.length) {
 		const empty = document.createElement('li');
 		empty.className = 'empty-tasks';
-		empty.textContent = 'A capability is waiting for its first call.';
+		empty.textContent = 'No tasks yet. Add one above.';
 		tasks.append(empty);
 	}
 	const done = todos.filter((todo) => todo.completed).length;
 	document.querySelector('[data-task-count]').textContent = todos.length
 		? `${done} of ${todos.length} done`
 		: 'Empty';
-	deleteRequest.disabled = agentBusy || todos.length === 0;
-	deleteConfirm.disabled = todos.length === 0;
-	document.querySelector('[data-confirm-description]').textContent =
-		`This will permanently delete all ${todos.length} tasks from the shared demo list.`;
 }
 
 // Render, and slide every card from where it was to where it now is.
@@ -176,32 +167,6 @@ onCommand((entry) => {
 	renderTasksInMotion();
 	if (booted) trailCommand(entry);
 	document.querySelector('[data-raw-result]').innerHTML = jsonHtml(entry.result);
-	document.querySelector('[data-contract-result]').innerHTML = jsonHtml(entry.result);
-	document.querySelector('[data-contract-result-name]').textContent = entry.name;
-	document.querySelector('[data-contract-outcome]').textContent = entry.result.success
-		? 'Success'
-		: entry.result.error.message;
-	document.querySelector('[data-contract-reasoning]').textContent =
-		entry.result.reasoning ?? 'Not supplied by this command.';
-	document.querySelector('[data-contract-confidence]').textContent =
-		entry.result.confidence == null
-			? 'Not supplied'
-			: `${Number(entry.result.confidence).toFixed(1)} of 1.0`;
-	// The drawn toast says, in a person's terms, what the live result just said.
-	document.querySelector('[data-toast-text]').textContent = !entry.result.success
-		? 'Couldn’t do that'
-		: entry.name === 'todo-create'
-			? `Task added · ${entry.result.data.priority} priority`
-			: entry.name === 'todo-clear'
-				? `${entry.result.data.deleted} tasks deleted`
-				: entry.name === 'todo-toggle'
-					? `Task ${entry.result.data.completed ? 'completed' : 'reopened'}`
-					: entry.name === 'todo-update'
-						? 'Task updated'
-						: `${entry.result.data.total} tasks loaded`;
-	const recovery = entry.result.error?.suggestion ?? entry.result.suggestions?.join(' ');
-	document.querySelector('[data-contract-recovery-row]').hidden = !recovery;
-	document.querySelector('[data-contract-recovery]').textContent = recovery ?? '';
 	document.querySelector('[data-command-source]').textContent =
 		surfaceNames[entry.surface] ?? entry.surface;
 	document.querySelector('[data-command-name]').textContent = entry.name;
@@ -338,186 +303,6 @@ createForm.addEventListener('submit', async (event) => {
 	}
 });
 
-function agentStep(name, state, message) {
-	const step = document.querySelector(`[data-agent-step="${name}"]`);
-	step.dataset.state = state;
-	step.querySelector('[data-step-state]').textContent = {
-		active: 'calling',
-		done: 'success',
-		error: 'error',
-		waiting: 'waiting',
-	}[state];
-	if (message) document.querySelector(`[data-step-${name}]`).textContent = message;
-}
-
-async function agentCall(step, name, input) {
-	agentStep(step, 'active');
-	// A brief presentation beat, not simulated model or network activity.
-	if (!reducedMotion.matches) await new Promise((resolve) => setTimeout(resolve, 280));
-	const result = await call(name, input, { surface: 'agent' });
-	agentStep(
-		step,
-		result.success ? 'done' : 'error',
-		result.success ? result.reasoning : result.error.suggestion
-	);
-	return result;
-}
-
-for (const form of agentForms) {
-	form.addEventListener('submit', async (event) => {
-		event.preventDefault();
-		if (agentBusy) return;
-		agentBusy = true;
-		deleteRequest.disabled = true;
-		for (const candidate of agentForms) candidate.querySelector('button').disabled = true;
-		const title = form.elements.title.value;
-		const priority = form.elements.priority.value;
-		const agentStatus = document.querySelector('[data-agent-status]');
-		const sessionState = document.querySelector('[data-session-state]');
-		document.querySelector('[data-agent-quote]').textContent = `“${title}”`;
-		for (const [step, message] of Object.entries({
-			read: 'Read the shared state.',
-			create: 'Create the requested task.',
-			verify: 'Verify the result.',
-		}))
-			agentStep(step, 'waiting', message);
-		sessionState.textContent = 'RUNNING';
-		agentStatus.textContent = 'Reading, creating, then verifying.';
-		// Alfred looks up, works while the real commands run, then shows how it went.
-		// The wait is capped so a hidden tab can never hold the commands back.
-		const alfred = alfreds.handoff;
-		await Promise.race([alfred.wake(), new Promise((resolve) => setTimeout(resolve, 1600))]);
-		const stopWorking = alfred.work();
-		let mood = 'warn';
-		try {
-			await agentCall('read', 'todo-list', {});
-			const created = await agentCall('create', 'todo-create', {
-				title,
-				priority,
-			});
-			form.elements.title.setAttribute('aria-invalid', String(!created.success));
-			if (!created.success) {
-				sessionState.textContent = 'NEEDS INPUT';
-				agentStatus.textContent = created.error.suggestion;
-				form.elements.title.focus();
-				return;
-			}
-			const verified = await agentCall('verify', 'todo-list', {});
-			const found =
-				verified.success && verified.data.todos.some((todo) => todo.id === created.data.id);
-			sessionState.textContent = found ? 'COMPLETE' : 'UNVERIFIED';
-			if (found) mood = 'pass';
-			const summary = found
-				? `Task created and verified. ${verified.data.total} tasks in shared state.`
-				: 'Task created; verification did not confirm it.';
-			agentStatus.textContent = summary;
-		} finally {
-			stopWorking().then(() => alfred.express(mood));
-			agentBusy = false;
-			deleteRequest.disabled = getTodos().length === 0;
-			for (const candidate of agentForms) candidate.querySelector('button').disabled = false;
-		}
-	});
-}
-
-// Reaching for the handoff form is engaging with him too.
-const handoffForm = document.querySelector('.handoff-form');
-handoffForm.addEventListener('focusin', () => {
-	alfreds.handoff.engaged = true;
-	alfreds.handoff.wake();
-});
-handoffForm.addEventListener('focusout', () => {
-	alfreds.handoff.engaged = false;
-});
-
-const breakButton = document.querySelector('[data-break]');
-const fixButton = document.querySelector('[data-fix]');
-async function recoveryCall(fix) {
-	breakButton.disabled = true;
-	fixButton.disabled = true;
-	const input = { title: fix ? 'Give the agent a way forward' : '', priority: 'high' };
-	document.querySelector('[data-recovery-input]').textContent = JSON.stringify(input, null, 2);
-	try {
-		const result = await call('todo-create', input, { surface: 'cli' });
-		document.querySelector('[data-recovery-output]').innerHTML = jsonHtml(result);
-		document.querySelector('[data-recovery-state]').textContent = result.success
-			? 'REQUEST / CORRECTED'
-			: 'REQUEST / REJECTED';
-		document.querySelector('[data-recovery-label]').textContent = result.success
-			? 'SUCCESS / the next step worked.'
-			: 'VALIDATION_ERROR / not a dead end.';
-		document.querySelector('[data-recovery-marker]').textContent = result.success ? '+' : '!';
-		document.querySelector('[data-recovery-note-label]').textContent = result.success
-			? 'RECOVERED'
-			: 'SUGGESTION';
-		document.querySelector('[data-recovery-note]').textContent = result.success
-			? 'A title supplied. A task created. The same shared list, one step further.'
-			: result.error.suggestion;
-		fixButton.disabled = result.success;
-	} finally {
-		breakButton.disabled = false;
-	}
-}
-breakButton.addEventListener('click', () => recoveryCall(false));
-fixButton.addEventListener('click', () => recoveryCall(true));
-
-// The three agent-UX panels sit side by side, so there are no tabs to wire.
-const contractCommand = document.querySelector('[data-contract-command]');
-function renderContract() {
-	const command = listCommands().find((candidate) => candidate.name === contractCommand.value);
-	const { name, description, parameters, mutation, destructive } = command;
-	document.querySelector('[data-contract-purpose]').textContent = description;
-	document.querySelector('[data-contract-inputs]').textContent = parameters.length
-		? parameters
-				.map((parameter) => `${parameter.name} (${parameter.required ? 'required' : 'optional'})`)
-				.join(', ')
-		: 'None';
-	document.querySelector('[data-contract-effects]').textContent = destructive
-		? 'Destructive / changes shared state'
-		: mutation
-			? 'Changes shared state'
-			: 'Read only';
-	document.querySelector('[data-contract-metadata]').innerHTML = jsonHtml({
-		name,
-		description,
-		mutation: Boolean(mutation),
-		destructive: Boolean(destructive),
-		parameters,
-	});
-}
-contractCommand.addEventListener('change', renderContract);
-renderContract();
-
-deleteRequest.addEventListener('click', () => {
-	if (agentBusy || !getTodos().length) return;
-	confirmDialog.returnValue = '';
-	confirmDialog.showModal();
-	document.querySelector('[data-delete-cancel]').focus();
-});
-document.querySelector('[data-delete-cancel]').addEventListener('click', () => {
-	confirmDialog.close('cancel');
-});
-confirmDialog.addEventListener('close', () => {
-	if (confirmDialog.returnValue !== 'confirmed') {
-		controlStatus.textContent = 'Cancelled. No deletion command was sent.';
-	}
-});
-deleteConfirm.addEventListener('click', async () => {
-	if (!confirmDialog.open || deleteConfirm.disabled) return;
-	deleteConfirm.disabled = true;
-	// This caller gates execution; destructive metadata alone is not a permission check.
-	try {
-		const result = await call('todo-clear');
-		controlStatus.textContent = result.success
-			? `Deleted ${result.data.deleted} demo tasks after confirmation.`
-			: result.error.suggestion;
-	} finally {
-		confirmDialog.close('confirmed');
-		if (deleteRequest.disabled) document.getElementById('contract-control').focus();
-		else deleteRequest.focus();
-	}
-});
-
 document.querySelector('[data-result-open]').addEventListener('click', () => dialog.showModal());
 document.querySelector('[data-result-close]').addEventListener('click', () => dialog.close());
 dialog.addEventListener('click', (event) => {
@@ -553,6 +338,15 @@ heroCopy.addEventListener('click', async () => {
 		heroCopy.textContent = 'Copy';
 	}, 2000);
 });
+const promptStatus = document.querySelector('[data-prompt-copy-status]');
+document.querySelector('[data-copy-prompt]').addEventListener('click', async () => {
+	try {
+		await navigator.clipboard.writeText(document.querySelector('[data-start-prompt]').textContent);
+		promptStatus.textContent = 'Copied. Paste it into your coding agent.';
+	} catch {
+		promptStatus.textContent = 'Clipboard unavailable. Select the prompt to copy it.';
+	}
+});
 document.querySelector('[data-copy-skill]').addEventListener('click', async () => {
 	const copyStatus = document.querySelector('[data-skill-copy-status]');
 	try {
@@ -565,10 +359,7 @@ document.querySelector('[data-copy-skill]').addEventListener('click', async () =
 	}
 });
 
-const sectionAliases = {
-	toolkit: 'start',
-	botcore: 'workflow',
-};
+const sectionFor = (hash) => document.getElementById(SECTION_ALIASES[hash] ?? hash);
 function focusSection(target) {
 	const heading = target.querySelector('h1, h2, h3') ?? target;
 	if (!heading.hasAttribute('tabindex')) {
@@ -578,16 +369,22 @@ function focusSection(target) {
 	heading.focus({ preventScroll: true });
 }
 provide('scrollTo', (section) => {
-	const target = document.getElementById(sectionAliases[section] ?? section);
+	const target = sectionFor(section);
 	if (!target) return;
 	if (location.hash !== `#${target.id}`) history.pushState(null, '', `#${target.id}`);
 	focusSection(target);
 	target.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
 });
 window.addEventListener('hashchange', () => {
-	const target = document.getElementById(location.hash.slice(1) || 'top');
-	if (target && document.body.dataset.view !== 'agent') focusSection(target);
+	const hash = location.hash.slice(1) || 'top';
+	const target = sectionFor(hash);
+	if (!target || document.body.dataset.view === 'agent') return;
+	if (target.id !== hash) target.scrollIntoView();
+	focusSection(target);
 });
+// An older address becomes the current one, and the browser holds that in place while the page loads.
+const current = SECTION_ALIASES[location.hash.slice(1)];
+if (current) location.replace(`#${current}`);
 document.addEventListener('click', async (event) => {
 	const link = event.target.closest('a[href^="#"]');
 	if (
@@ -600,10 +397,10 @@ document.addEventListener('click', async (event) => {
 	)
 		return;
 	const section = link.getAttribute('href').slice(1);
-	if (section === 'main' || !document.getElementById(section)) return;
+	if (section === 'main' || !sectionFor(section)) return;
 	event.preventDefault();
 	if (document.body.dataset.view === 'agent') await call('view-set', { view: 'human' });
-	await call('section-go', { section });
+	await call('section-go', { section: sectionFor(section).id });
 });
 
 // The Agent tab: ask Alfred, and watch him call the same commands. The asks are
@@ -699,7 +496,6 @@ for (const button of intentButtons) {
 	button.addEventListener('click', async () => {
 		if (agentBusy) return;
 		agentBusy = true;
-		deleteRequest.disabled = true;
 		for (const candidate of intentButtons) candidate.disabled = true;
 		const intent = intents[button.dataset.intent];
 		agentLog.replaceChildren(agentLine('you', 'You', intent.ask));
@@ -714,7 +510,6 @@ for (const button of intentButtons) {
 			agentLog.scrollTop = agentLog.scrollHeight;
 			stopWorking().then(() => alfred.express(outcome.mood));
 			agentBusy = false;
-			deleteRequest.disabled = getTodos().length === 0;
 			for (const candidate of intentButtons) candidate.disabled = false;
 		}
 	});
@@ -722,14 +517,13 @@ for (const button of intentButtons) {
 
 window.afd = { call: (name, input) => call(name, input, { surface: 'cli' }), tools: listCommands };
 initAgentView();
-// The opening state: three tasks, each created through a different surface,
-// with the first step of the method already checked off. The next step is the
-// one open high-priority task, so every ask in the Agent tab has work to do.
+// The opening state: three tasks, each created a different way, with the first one done. The
+// next is the one open high-priority task, so every ask in the Agent tab has work to do.
 let firstStep;
 for (const [title, priority, surface] of [
-	['Build the human interface', 'low', 'ui'],
-	['Prove it in the terminal', 'high', 'cli'],
-	['Define the capability', 'medium', 'agent'],
+	['Add a button for it', 'low', 'ui'],
+	['Call it from the terminal', 'high', 'cli'],
+	['Write the command', 'medium', 'agent'],
 ]) {
 	firstStep = await call('todo-create', { title, priority }, { surface });
 }
@@ -738,102 +532,5 @@ await call('todo-list', {}, { surface: 'ui' });
 booted = true;
 rail.classList.remove('is-firing');
 
-/* ── Command Manifesto 2 additions ─────────────────────────── */
-
-// A few statements light up word by word as they scroll into view; a <mark>
-// inside one is stamped when the whole statement is lit. Used sparingly.
-function initLit(el) {
-	const words = [];
-	const walk = (node) => {
-		for (const child of [...node.childNodes]) {
-			if (child.nodeName === 'MARK') {
-				words.push(child);
-			} else if (child.nodeType === Node.TEXT_NODE) {
-				const frag = document.createDocumentFragment();
-				for (const part of child.textContent.split(/(\s+)/)) {
-					if (!part) continue;
-					if (/^\s+$/.test(part)) {
-						frag.append(part);
-						continue;
-					}
-					const span = document.createElement('span');
-					span.className = 'lit-word';
-					span.textContent = part;
-					frag.append(span);
-					words.push(span);
-				}
-				child.replaceWith(frag);
-			} else if (child.nodeType === Node.ELEMENT_NODE) {
-				walk(child);
-			}
-		}
-	};
-	walk(el);
-	el.classList.add('is-armed');
-	let frame = 0;
-	const update = () => {
-		frame = 0;
-		const top = el.getBoundingClientRect().top;
-		const vh = window.innerHeight;
-		const progress = Math.min(1, Math.max(0, (vh * 0.85 - top) / (vh * 0.5)));
-		const lit = Math.round(progress * words.length);
-		words.forEach((word, i) => word.classList.toggle('is-lit', i < lit));
-		el.classList.toggle('is-complete', lit >= words.length);
-	};
-	const onScroll = () => {
-		if (!frame) frame = requestAnimationFrame(update);
-	};
-	new IntersectionObserver((entries) => {
-		for (const entry of entries) {
-			if (entry.isIntersecting) window.addEventListener('scroll', onScroll, { passive: true });
-			else window.removeEventListener('scroll', onScroll);
-		}
-		update();
-	}).observe(el);
-}
-
-function initStatements() {
-	if (reducedMotion.matches) return;
-	for (const el of document.querySelectorAll('[data-lit]:not(.is-armed)')) initLit(el);
-}
-initStatements();
-reducedMotion.addEventListener('change', initStatements);
-
-// Finale: run the real get-started command and show its CommandResult.
-const finaleForm = document.querySelector('[data-finale]');
-const finaleOut = document.querySelector('[data-finale-out]');
-let finaleBusy = false;
-finaleForm?.addEventListener('submit', async (event) => {
-	event.preventDefault();
-	if (finaleBusy) return;
-	finaleBusy = true;
-	const run = finaleForm.querySelector('button');
-	const status = finaleOut.querySelector('[data-finale-status]');
-	const resources = finaleOut.querySelector('[data-finale-resources]');
-	const details = finaleOut.querySelector('[data-finale-details]');
-	run.disabled = true;
-	finaleForm.setAttribute('aria-busy', 'true');
-	status.textContent = 'Running get-started...';
-	resources.hidden = true;
-	details.hidden = true;
-	details.open = false;
-	try {
-		const result = await call('get-started', {}, { surface: 'cli' });
-		finaleOut.querySelector('[data-finale-result]').innerHTML = jsonHtml(result);
-		details.hidden = false;
-		if (result.success) {
-			status.textContent = result.suggestions?.[0] ?? result.reasoning ?? 'Ready to get started.';
-			finaleOut.querySelector('[data-finale-quickstart]').href = result.data.quickstart;
-			finaleOut.querySelector('[data-finale-source]').href = result.data.source;
-			resources.hidden = false;
-		} else {
-			status.textContent = result.error.suggestion ?? result.error.message;
-		}
-	} catch {
-		status.textContent = 'The command could not finish. Run it again.';
-	} finally {
-		finaleBusy = false;
-		run.disabled = false;
-		finaleForm.removeAttribute('aria-busy');
-	}
-});
+initAgentTest();
+initRefundChoice();

@@ -17,8 +17,8 @@ export function tieLastWords(element) {
 	const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
 	let last = null;
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.data.trim()) last = node;
-	// Code wraps where it wraps, and a lit statement is split into words by statements.js.
-	if (!last || last.parentElement.closest('pre, code, [data-lit]')) return;
+	// Code wraps where it wraps.
+	if (!last || last.parentElement.closest('pre, code')) return;
 	const match = /^([\s\S]*\S)[ \t\n]+(\S+)(\s*)$/.exec(last.data);
 	if (!match) return;
 	const [, before, word, after] = match;

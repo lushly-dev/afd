@@ -7,7 +7,6 @@
 // what each kind of server makes an agent read.
 
 import { escape, jsonHtml, jsonTextHtml } from './cli-format.js';
-import { initStatements } from './statements.js';
 import { initTabs } from './util.js';
 import './widows.js';
 
@@ -57,7 +56,7 @@ $('[data-hero-tools]').replaceChildren(
 $('[data-hero-answer]').textContent =
 	`${count(start.available_functions.length, 'command')} and ${count(start.topics.length, 'page')} of reference, each asked for by name. The whole list above is ${fmt(listBytes)} bytes.`;
 
-// ── Fig. 01: the recorded session ───────────────────────────────────────
+// ── the recorded session ───────────────────────────────────────
 
 const LABELS = {
 	list: 'What the agent is shown',
@@ -161,7 +160,7 @@ $('[data-session-foot]').replaceChildren(
 	el('a', { href: new URL('../botcore/runs.json', import.meta.url).href }, 'The whole recorded run')
 );
 
-// ── Fig. 02: what each kind of server makes an agent read ───────────────
+// ── what each kind of server makes an agent read ───────────────
 
 const flat = recorded.flat.tools.map((tool) => ({ domain: tool.name.split('_')[0], size: toolBytes(tool) }));
 const flatTotal = sum(flat.map((tool) => tool.size));
@@ -262,11 +261,11 @@ const skipped = recorded.flat.skipped;
 $('[data-cost-method]').textContent =
 	`A tool is counted as its name, description and input schema in compact JSON, and an answer as its text, both in UTF-8 bytes. The first list is Botcore's own commands, registered one tool each with the same MCP library.${
 		skipped.length
-			? ` It has ${count(flat.length, 'tool')}, not ${start.available_functions.length}: ${skipped.join(', ')} is named in the start answer, but ${version} cannot call it by that name, so it could not be registered.`
+			? ` It has ${count(flat.length, 'tool')}, not ${start.available_functions.length}: ${skipped.join(', ')} takes a Python function, which no tool's inputs can describe, so it is left out.`
 			: ''
 	}`;
 
-// ── Fig. 03: the same line in three projects ────────────────────────────
+// ── the same line in three projects ────────────────────────────
 
 /** `key = "value"` lines of the file Botcore wrote. */
 const settings = (config) => Object.fromEntries([...config.matchAll(/^(\w+) = "([^"]*)"/gm)].map(([, key, value]) => [key, value]));
@@ -288,7 +287,7 @@ $('[data-languages]').replaceChildren(
 );
 $('[data-config]').textContent = lines(recorded.languages[0].config).trimEnd();
 
-// ── Fig. 04: the project's own command, as a plugin ─────────────────────
+// ── the project's own command, as a plugin ─────────────────────
 
 const plugin = recorded.plugin;
 const [entryPath, codePath] = Object.keys(plugin.files);
@@ -319,7 +318,7 @@ $('[data-plugin-verdict]').textContent =
 			: `went from ${fmt(listBytes)} to ${fmt(pluginList)} bytes: ${gained.length === 1 ? `the word “${gained[0]}”` : `the words ${gained.join(', ')}`}, where the docs tool names its topics.`
 	}`;
 
-// ── Fig. 05: skills, before and after they drift ────────────────────────
+// ── skills, before and after they drift ────────────────────────
 
 const skillRun = (id) => JSON.parse(recorded.skills.runs.find((run) => run.id === id).stdout).data;
 const stages = ['status-seeded', 'status-drifted', 'status-updated'].map((id) => skillRun(id));
@@ -406,5 +405,4 @@ for (const button of $$('[data-copy]')) {
 	});
 }
 
-initStatements();
 document.documentElement.dataset.botcore = 'ready';

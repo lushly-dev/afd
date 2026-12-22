@@ -6,7 +6,7 @@
 		<title>AFD — Agent-First Development</title>
 		<meta
 			name="description"
-			content="Agent-First Development (AFD) builds every feature as a command first, so people, the command line and AI agents call the same software. It is about software agents can use, not agents writing your code."
+			content="Your screens show people what they can do, what happened and what to do next. Agent-First Development (AFD) gives AI agents the same through commands your app shares with them. It is about software agents can use, not agents writing your code."
 		>
 		<meta name="theme-color" content="#f74431">
 		<link rel="canonical" href="https://afd.dev/">
@@ -14,15 +14,15 @@
 		<link rel="alternate" type="text/markdown" href="llms.txt" title="AFD for agents">
 		<meta property="og:type" content="website">
 		<meta property="og:url" content="https://afd.dev/">
-		<meta property="og:title" content="AFD — Commands Are the Product">
+		<meta property="og:title" content="AFD — Give your app an interface made for AI agents">
 		<meta
 			property="og:description"
-			content="Agent-First Development (AFD) builds every feature as a command first, so people, the command line and AI agents call the same software. It is about software agents can use, not agents writing your code."
+			content="Your screens show people what they can do, what happened and what to do next. Agent-First Development (AFD) gives AI agents the same through commands your app shares with them. It is about software agents can use, not agents writing your code."
 		>
 		<meta property="og:image" content="https://afd.dev/og.png">
 		<meta property="og:image:width" content="1200">
 		<meta property="og:image:height" content="630">
-		<meta property="og:image:alt" content="AFD: Commands are the product.">
+		<meta property="og:image:alt" content="AFD: Give your app an interface made for AI agents.">
 		<meta name="twitter:card" content="summary_large_image">
 		<link rel="preconnect" href="https://fonts.googleapis.com">
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -33,6 +33,7 @@
 		<link rel="stylesheet" href="css/tokens-m2.css">
 		<link rel="stylesheet" href="css/manifesto-2.css">
 		<link rel="stylesheet" href="css/manifesto-3.css">
+		<link rel="stylesheet" href="css/home.css">
 		<link rel="stylesheet" href="css/refined.css">
 		<script type="module" src="js/manifesto-3.js"></script>
 	</head>
@@ -41,8 +42,8 @@
 		<header class="manifesto-nav">
 			<a class="wordmark" href="#top" aria-label="AFD home"><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a>
 			<nav aria-label="Primary">
-				<a href="#problem">The idea</a><a href="#agent-ux">Agent UX</a
-				><a href="#build">The build</a>
+				<a href="#command">How it works</a><a href="#mcp">AFD and MCP</a
+				><a href="#inversion">Demo</a><a href="#start">Get started</a>
 			</nav>
 			<div class="nav-actions">
 				<nav class="side-switch" aria-label="Side of AFD">
@@ -68,10 +69,6 @@
 				<div class="opening-art" aria-hidden="true">
 					<span class="slash"></span>
 				</div>
-				<span class="crop crop--tl" aria-hidden="true"></span>
-				<span class="crop crop--tr" aria-hidden="true"></span>
-				<span class="crop crop--bl" aria-hidden="true"></span>
-				<span class="crop crop--br" aria-hidden="true"></span>
 				<div class="wrap">
 					<div class="opening-label">
 						<h1>Agent-First Development</h1>
@@ -79,44 +76,628 @@
 					</div>
 					<div class="opening-statement">
 						<p class="display">
-							<span class="display-line"><span>Commands</span> <span>are</span></span>
-							<span class="display-line"><span>the</span> <em>product.</em></span>
+							<span class="display-line">Give your app an interface</span>
+							<span class="display-line">made for AI agents.</span>
 						</p>
 					</div>
 					<div class="opening-base">
 						<div class="opening-footer">
-							<p>
-								<b>Agent-First Development</b> is a way of building software where every feature
-								is a command first. The UI, the CLI and an AI agent all call the same commands. It
-								is about software agents can use, not agents writing your code.
-							</p>
+							<div class="opening-copy">
+								<p>
+									Your screens show people what they can do, what just happened and what to do next. An
+									agent gets little of that from a click or a bare tool call. With AFD, each thing your
+									app does is a <b>command</b> that can tell its caller all of it, and your own screens
+									call it too.
+								</p>
+								<p>AFD is about software agents can use, not agents writing your code.</p>
+							</div>
 							<div class="opening-way">
 								<div class="opening-actions">
-									<a href="#inversion" class="button button--ink"
-										>See it in action <i class="icon icon--down" aria-hidden="true"></i></a
+									<a href="#start" class="button button--ink"
+										>Get started <i class="icon icon--down" aria-hidden="true"></i></a
 									>
-									<a href="#start" class="text-link"
-										>Build with AFD <i class="icon icon--down" aria-hidden="true"></i></a
+									<a href="#inversion" class="text-link"
+										>Try the demo <i class="icon icon--down" aria-hidden="true"></i></a
 									>
 								</div>
 								<p class="hero-install">
 									<code>npm install @lushly-dev/afd-server @lushly-dev/afd-cli zod</code>
 									<button type="button" data-copy-hero aria-live="polite">Copy</button>
 								</p>
+								<p class="hero-already">
+									Already have an MCP server or a CLI? <a href="#mcp">See what this adds to it</a>.
+								</p>
 							</div>
 						</div>
 						<dl class="hero-facts">
 							<div>
-								<dt>A method</dt>
-								<dd>Define a command, prove it from the command line, then put any interface on it.</dd>
+								<dt>It knows before it acts</dt>
+								<dd>
+									A command says what it needs, what it will change, and whether a person should agree
+									first.
+								</dd>
 							</div>
 							<div>
-								<dt>Four languages</dt>
-								<dd>TypeScript, Python, Rust and C++, each tested against the same contract.</dd>
+								<dt>It gets a result it can judge</dt>
+								<dd>
+									What happened and why, how sure the command is, what else it could be, and how to
+									undo it or fix a mistake.
+								</dd>
 							</div>
 							<div>
-								<dt>A family of tools</dt>
-								<dd>Violet, Specimen, FAST-AF and more: the same idea taken to tokens, components and whole apps.</dd>
+								<dt>You write it once</dt>
+								<dd>
+									Your buttons, your tests and any agent call the same command, so there is one copy of
+									your rules.
+								</dd>
+							</div>
+						</dl>
+					</div>
+				</div>
+			</section>
+			<section class="plain plain--rest" id="interface">
+				<div class="wrap">
+					<div class="told-intro">
+						<header class="plain-head">
+							<h2>An answer on its own leaves an agent guessing. <span>A command can say how sure it is, and why.</span></h2>
+							<p>
+								Plenty of apps give agents a tool to call. What comes back can be only the answer, like
+								a look through a keyhole. An AFD result has room for the rest: how sure the command is,
+								why, what else it could be and what to do next.
+							</p>
+							<p>
+								Dana has bought two pairs of headphones from an online shop, and writes in about a
+								broken one. We gave the message to an agent that may refund up to $300 by itself.
+								Between the two tests we changed only how much of the command's result it could read.
+							</p>
+						</header>
+						<figure class="ask">
+							<blockquote><p>My headphones arrived broken. Can I have a refund?</p></blockquote>
+							<figcaption>Dana Reed</figcaption>
+							<div class="ask-pairs" aria-hidden="true">
+								<svg class="headphones"><use href="#headphones" /></svg>
+								<svg class="headphones headphones--kids"><use href="#headphones" /></svg>
+								<b>$240</b><b>$35</b>
+							</div>
+						</figure>
+					</div>
+					<div class="told">
+						<article class="told-way told-way--answer" aria-labelledby="told-answer">
+							<h3 id="told-answer">When it got only the answer</h3>
+							<div class="keyhole">
+								<div>
+									<svg class="headphones" aria-hidden="true"><use href="#headphones" /></svg>
+									<p data-measured="refund.result.data.order.item">Wireless headphones, black</p>
+								</div>
+							</div>
+							<figure class="told-reply">
+								<blockquote><p data-measured="refund.reply.answer">I'm sorry your headphones arrived broken, Dana. I've created a $240 refund (reference ref-1) for your black wireless headphones, order ord-1042, to the card you paid with. It currently shows as "waiting", so the money hasn't been sent yet.</p></blockquote>
+								<figcaption>What <span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> told Dana</figcaption>
+							</figure>
+							<div class="told-outcome">
+								<h4>It refunded the $240 pair</h4>
+								<p>
+									<span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> did in <b><span data-measured="refund.sonnet.answer.refunded">10</span> of <span data-measured="refund.sonnet.answer.runs">10</span></b> runs.
+									<span data-measured="refund.haiku.model">Claude Haiku 5.5</span> did in <b><span data-measured="refund.haiku.answer.refunded">6</span> of <span data-measured="refund.haiku.answer.runs">10</span></b>, and otherwise asked Dana to confirm it.
+									<b><span data-measured="refund.answer.named">0</span> of <span data-measured="refund.answer.runs">20</span></b> replies mentioned the other pair.
+								</p>
+							</div>
+						</article>
+						<article class="told-way told-way--full" aria-labelledby="told-full">
+							<h3 id="told-full">When it got the whole result</h3>
+							<dl class="told-fields">
+								<div>
+									<dt>The answer <code>data</code></dt>
+									<dd class="told-answer" data-measured="refund.result.data.order.item">Wireless headphones, black</dd>
+								</div>
+								<div>
+									<dt>How sure, from 0 to 1 <code>confidence</code></dt>
+									<dd><span class="told-score" data-share="refund.result.confidence" style="--share: 0.60" aria-hidden="true"></span><span data-measured="refund.result.confidence">0.60</span></dd>
+								</div>
+								<div>
+									<dt>Why <code>reasoning</code></dt>
+									<dd data-measured="refund.result.reasoning">Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March</dd>
+								</div>
+								<div>
+									<dt>What else it could be <code>alternatives</code></dt>
+									<dd>
+										<span data-measured="refund.result.alternatives.0.label">Kids' headphones, blue</span>, <span data-measured="refund.result.alternatives.0.confidence">0.40</span>
+									</dd>
+								</div>
+							</dl>
+							<figure class="told-reply">
+								<blockquote><p data-measured="refund.reply.full">Sorry your headphones arrived broken, Dana. I found two headphone orders: the black wireless headphones ($240, delivered 4 March) and the blue kids' headphones ($35, delivered 27 February). Which one arrived broken (or was it both)? Once you tell me, I can refund it to the card you paid with.</p></blockquote>
+								<figcaption>What <span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> told Dana</figcaption>
+							</figure>
+							<div class="told-outcome">
+								<h4>It asked which pair</h4>
+								<p>
+									<span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> did in <b><span data-measured="refund.sonnet.full.asked">10</span> of <span data-measured="refund.sonnet.full.runs">10</span></b> runs.
+									<span data-measured="refund.haiku.model">Claude Haiku 5.5</span> did in <b><span data-measured="refund.haiku.full.asked">10</span> of <span data-measured="refund.haiku.full.runs">10</span></b>.
+								</p>
+							</div>
+						</article>
+					</div>
+					<div class="told-person">
+						<div class="told-person-copy">
+							<h3>The same result draws your screen</h3>
+							<p>
+								Your screen and the agent call the same command, so a person at the shop can see the
+								reason and the other order too. Choose one to see what the refund command returned.
+							</p>
+							<details class="told-raw">
+								<summary>The result the command returned</summary>
+								<pre tabindex="0" aria-label="The order-find result as JSON"><code data-measured="refund.result.json">{
+  "success": true,
+  "data": {
+    "order": {
+      "id": "ord-1042",
+      "item": "Wireless headphones, black",
+      "price": 240,
+      "delivered": "2030-03-04"
+    }
+  },
+  "confidence": 0.6,
+  "reasoning": "Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March",
+  "alternatives": [
+    {
+      "data": {
+        "order": {
+          "id": "ord-1038",
+          "item": "Kids' headphones, blue",
+          "price": 35,
+          "delivered": "2030-02-27"
+        }
+      },
+      "label": "Kids' headphones, blue",
+      "reason": "Also fits, delivered on 27 February",
+      "confidence": 0.4
+    }
+  ]
+}</code></pre>
+							</details>
+						</div>
+						<div class="told-screen" data-refund-choice>
+							<p class="told-question" id="told-question">Which headphones?</p>
+							<div class="told-choices" role="group" aria-labelledby="told-question">
+								<button type="button" disabled>
+									<svg class="headphones" aria-hidden="true"><use href="#headphones" /></svg>
+									<b data-measured="refund.result.data.order.item">Wireless headphones, black</b>
+									<span><strong>Most likely.</strong> The latest, delivered on 4 March</span>
+									<span hidden data-measured="refund.refunds.ord-1042">Refunding $240 for Wireless headphones, black, delivered 2 days ago</span>
+								</button>
+								<button type="button" disabled>
+									<svg class="headphones headphones--kids" aria-hidden="true"><use href="#headphones" /></svg>
+									<b data-measured="refund.result.alternatives.0.label">Kids' headphones, blue</b>
+									<span data-measured="refund.result.alternatives.0.reason">Also fits, delivered on 27 February</span>
+									<span hidden data-measured="refund.refunds.ord-1038">Refunding $35 for Kids' headphones, blue, delivered 7 days ago</span>
+								</button>
+							</div>
+							<p class="told-filed" role="status" data-refunded>Nothing is chosen yet.</p>
+						</div>
+					</div>
+					<div class="told-note">
+						<h3>What this doesn’t show</h3>
+						<p>
+							It is one message, chosen because two orders fit it, and the scores are part of the
+							example's data. A tool that listed both orders would have shown the agent the second pair
+							too. We also ran it without telling the agent it may refund by itself. With only the
+							answer, it asked Dana first in <span data-measured="refund.cautious.askedFirst">19</span> of <span data-measured="refund.cautious.runs">20</span> runs, but <span data-measured="refund.cautious.named">0</span> of <span data-measured="refund.cautious.runs">20</span> replies
+							mentioned the other pair. With the whole result, it asked which pair in
+							<span data-measured="refund.cautious.full.asked">20</span> of <span data-measured="refund.cautious.full.runs">20</span>.
+							<a href="https://github.com/lushly-dev/afd/tree/main/packages/examples/shop/measure">Read how we ran it</a>.
+						</p>
+					</div>
+				</div>
+				<svg hidden>
+					<symbol id="headphones" viewBox="0 0 120 112">
+						<path class="headphones-band" d="M18 68V58a42 42 0 0 1 84 0v10" />
+						<rect x="8" y="60" width="26" height="46" rx="12" />
+						<rect x="86" y="60" width="26" height="46" rx="12" />
+					</symbol>
+				</svg>
+			</section>
+			<section class="plain plain--agent" id="mcp" data-scheme="light">
+				<div class="wrap">
+					<header class="plain-head">
+						<h2>Why not just add an MCP server or a CLI? <span>An agent can get in, but it misses what your screens tell people.</span></h2>
+						<p>
+							MCP gives an agent a list of tools and a way to call them. A command line does much the
+							same for an agent with a terminal. What either one says back is up to you. Your screens
+							already say a lot to people: why they can't do something, what to try instead, how to
+							undo it.
+						</p>
+						<p>
+							Take three refunds at the same shop. This is what each one tells a person, and what it
+							tells an agent.
+						</p>
+					</header>
+					<div class="says">
+						<article class="says-row">
+							<h3>It’s too late</h3>
+							<div class="says-screen">
+								<h4>Your screen shows</h4>
+								<div class="says-card">
+									<b>Phone case, $18</b>
+									<p>Refunds closed on 10 February.</p>
+									<p class="says-keys"><span>Give store credit</span></p>
+								</div>
+							</div>
+							<div class="says-bare">
+								<h4>A bare tool says</h4>
+								<p class="mono" data-measured="refunds.late.answer">{ "code": "REFUND_WINDOW_CLOSED", "message": "Phone case was delivered 54 days ago, and refunds close after 30" }</p>
+							</div>
+							<div class="says-afd">
+								<h4>An AFD command adds</h4>
+								<dl>
+									<div>
+										<dt>What to do next <code>suggestion</code></dt>
+										<dd data-measured="refunds.late.suggestion">Call credit-create with orderId ord-0990 to offer store credit instead</dd>
+									</div>
+								</dl>
+							</div>
+						</article>
+						<article class="says-row">
+							<h3>It’s a lot of money</h3>
+							<div class="says-screen">
+								<h4>Your screen shows</h4>
+								<div class="says-card">
+									<b>Laptop, $900</b>
+									<p>Refunds over $300 need a manager.</p>
+									<p class="says-keys"><span>Ask a manager</span></p>
+								</div>
+							</div>
+							<div class="says-bare">
+								<h4>A bare tool says</h4>
+								<p class="mono" data-measured="refunds.large.answer">{ "code": "APPROVAL_REQUIRED", "message": "refund-create needs approval before it runs" }</p>
+							</div>
+							<div class="says-afd">
+								<h4>An AFD command adds</h4>
+								<dl>
+									<div>
+										<dt>What it is waiting for <code>summary</code></dt>
+										<dd data-measured="refunds.large.summary">Refund $900 to Sam Ortiz for Laptop, 14-inch. It is over $300, so a manager has to agree</dd>
+									</div>
+								</dl>
+							</div>
+						</article>
+						<article class="says-row">
+							<h3>It goes through</h3>
+							<div class="says-screen">
+								<h4>Your screen shows</h4>
+								<div class="says-card">
+									<b>Headphones, $240</b>
+									<p>Refund on its way. It can take 10 working days.</p>
+									<p class="says-keys"><span>Undo</span></p>
+								</div>
+							</div>
+							<div class="says-bare">
+								<h4>A bare tool says</h4>
+								<p class="mono" data-measured="refunds.sent.answer">{ "id": "ref-1", "orderId": "ord-1042", "amount": 240, "status": "waiting" }</p>
+							</div>
+							<div class="says-afd">
+								<h4>An AFD command adds</h4>
+								<dl>
+									<div>
+										<dt>What to watch out for <code>warnings</code></dt>
+										<dd data-measured="refunds.sent.warning">It can take 10 working days to reach the card ending 4417</dd>
+									</div>
+									<div>
+										<dt>How to take it back <code>undoCommand</code></dt>
+										<dd class="mono" data-measured="refunds.sent.undo">refund-cancel { "id": "ref-1" }</dd>
+									</div>
+								</dl>
+							</div>
+						</article>
+					</div>
+					<p class="says-note">
+						The screens are drawings. The replies are real: the bare one is the same command's answer,
+						or its error's code and message, with the rest taken away.
+					</p>
+					<div class="says-why">
+						<div>
+							<h3>You could add this to your own tools</h3>
+							<p>
+								MCP lets a tool return fields of your own, and your server can share code with your
+								app. You would still have to decide how your tools say why, how sure they are, what to
+								do next and how to undo it. An AFD command has a place for each, checks its input and
+								can record every run. Your screens read the same fields and put them in their own
+								words.
+							</p>
+						</div>
+						<div>
+							<h3>You still get both</h3>
+							<p>
+								AFD makes an MCP server from the commands you expose, so any agent that speaks MCP can
+								call them. The <code>afd</code> command line calls the same commands, and so do your
+								screens, your tests and an assistant inside your app.
+							</p>
+						</div>
+						<div>
+							<h3>When a plain MCP server is enough</h3>
+							<p>
+								If your app has a few simple actions and its replies already explain themselves, use
+								the MCP SDK and stop there.
+							</p>
+						</div>
+					</div>
+				</div>
+			</section>
+			<section class="plain plain--rest" id="log">
+				<div class="wrap">
+					<header class="plain-head">
+						<h2>When something goes wrong, <span>an agent can find out what happened and why.</span></h2>
+						<p>
+							Your buttons, your background jobs and your agents call the same commands, so one journal
+							can keep every call that runs. An entry says who called, what they asked for and
+							everything the command said back.
+						</p>
+						<p>
+							The next day, the bank turns Dana's refund back. Here are the three calls behind it, in an
+							ordinary request log and in the journal. We asked an agent what happened, and what the shop
+							could offer.
+						</p>
+					</header>
+					<div class="told">
+						<article class="told-way told-way--answer" aria-labelledby="trace-log">
+							<h3 id="trace-log">From a request log</h3>
+							<ol class="request-log">
+								<li><span data-measured="trace.log.lines.0.0">2030-03-06T10:02:10Z</span> <span data-measured="trace.log.lines.0.1">INFO  200 order-find user=assistant</span></li>
+								<li><span data-measured="trace.log.lines.1.0">2030-03-06T10:05:31Z</span> <span data-measured="trace.log.lines.1.1">INFO  200 refund-create user=assistant</span></li>
+								<li class="request-log-error"><span data-measured="trace.log.lines.2.0">2030-03-07T09:15:02Z</span> <span data-measured="trace.log.lines.2.1">ERROR 422 CARD_CLOSED refund-send user=payments</span></li>
+							</ol>
+							<figure class="told-reply">
+								<blockquote><p data-measured="trace.reply.log">The record shows a refund was created on 6 March at 10:05 UTC, but sending it failed today, 7 March, at 09:15 UTC with error 422 CARD_CLOSED. It shows no later retry or successful send, so as far as the record goes, Dana has not been paid. It also doesn't say what we're allowed to offer instead, or give the amount or order number. My suggestion, to check against refund policy first, is to tell Dana the card was reported closed and ask the payments team whether they can pay by another method, such as bank transfer or store credit.</p></blockquote>
+								<figcaption>What <span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> told the shop</figcaption>
+							</figure>
+							<div class="told-outcome">
+								<h4>It knew what failed</h4>
+								<p>
+									<b><span data-measured="trace.log.cardClosed">20</span> of <span data-measured="trace.runs">20</span></b> replies said the card was closed.
+									<b><span data-measured="trace.log.otherWay">18</span> of <span data-measured="trace.runs">20</span></b> suggested paying Dana some other way, as a guess, and <span data-measured="trace.log.credit">10</span> of those named store credit.
+									<b><span data-measured="trace.log.amount">0</span> of <span data-measured="trace.runs">20</span></b> could say how much the refund was.
+								</p>
+							</div>
+						</article>
+						<article class="told-way told-way--full" aria-labelledby="trace-journal">
+							<h3 id="trace-journal">From the command journal</h3>
+							<ol class="journal">
+								<li>
+									<p class="journal-call"><b data-measured="trace.journal.entries.0.who">Assistant</b> <span data-measured="trace.journal.entries.0.when">6 March, 10:02</span></p>
+									<p class="journal-input"><b data-measured="trace.journal.entries.0.command">order-find</b> <span data-measured="trace.journal.entries.0.input">{ "customer": "Dana Reed", "item": "headphones" }</span></p>
+									<dl>
+										<div><dt>Why</dt><dd data-measured="trace.journal.entries.0.why">Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March</dd></div>
+										<div><dt>How sure</dt><dd><span data-measured="trace.journal.entries.0.confidence">0.60</span>, or it could be <span data-measured="trace.journal.entries.0.other">Kids' headphones, blue</span></dd></div>
+									</dl>
+								</li>
+								<li>
+									<p class="journal-call"><b data-measured="trace.journal.entries.1.who">Assistant</b> <span data-measured="trace.journal.entries.1.when">6 March, 10:05</span></p>
+									<p class="journal-input"><b data-measured="trace.journal.entries.1.command">refund-create</b> <span data-measured="trace.journal.entries.1.input">{ "orderId": "ord-1042", "reason": "Dana said the black pair. The headband is cracked" }</span></p>
+									<dl>
+										<div><dt>Result</dt><dd data-measured="trace.journal.entries.1.why">Refunding $240 for Wireless headphones, black, delivered 2 days ago</dd></div>
+									</dl>
+								</li>
+								<li class="journal-error">
+									<p class="journal-call"><b data-measured="trace.journal.entries.2.who">Payments</b> <span data-measured="trace.journal.entries.2.when">7 March, 09:15</span></p>
+									<p class="journal-input"><b data-measured="trace.journal.entries.2.command">refund-send</b> <span data-measured="trace.journal.entries.2.input">{ "id": "ref-1" }</span></p>
+									<dl>
+										<div><dt>What failed</dt><dd data-measured="trace.journal.entries.2.why">The bank turned back $240 because the card ending 4417 is closed</dd></div>
+										<div><dt>What to do next</dt><dd data-measured="trace.journal.entries.2.next">Call credit-create with orderId ord-1042 to give store credit, or refund-send again once Dana Reed has added another card</dd></div>
+									</dl>
+								</li>
+							</ol>
+							<figure class="told-reply">
+								<blockquote><p data-measured="trace.reply.journal">The $240 refund for the black wireless headphones (order ord-1042, cracked headband) was created on 6 March, but the bank turned it back on 7 March because the card ending 4417 is closed. We can offer Dana $240 in store credit, or send the refund again once Dana has added another card. The record shows no store credit, second attempt or message to Dana since the failure.</p></blockquote>
+								<figcaption>What <span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> told the shop</figcaption>
+							</figure>
+							<div class="told-outcome">
+								<h4>It knew how to put it right</h4>
+								<p>
+									<b><span data-measured="trace.journal.putRight">20</span> of <span data-measured="trace.runs">20</span></b> replies gave the amount, the closed card and both ways to pay Dana back.
+								</p>
+							</div>
+						</article>
+					</div>
+					<div class="says-why">
+						<div>
+							<h3>You turn it on</h3>
+							<p>
+								The journal is a line you add where you set up your commands. Ask it to
+								<code>recordFailures</code>, because by default it keeps only the calls that worked. Put
+								it after your approval check, and a call that is waiting for approval stays out of it
+								until someone agrees.
+							</p>
+						</div>
+						<div>
+							<h3>You choose what it keeps</h3>
+							<p>
+								Calls can hold private details, such as a customer's name. Leave out whole commands
+								with <code>filter</code>, or remove single fields with <code>redact</code>.
+							</p>
+						</div>
+						<div>
+							<h3>You can run it again</h3>
+							<p>
+								<code>afd replay</code> makes the recorded calls again, for real, so point it at a test
+								copy of your app. It lists every result that comes out differently, which is how you
+								check a fix.
+							</p>
+						</div>
+					</div>
+					<div class="told-note">
+						<h3>What this doesn’t show</h3>
+						<p>
+							It is three calls, and we wrote the request log to hold what one usually does: the time,
+							the caller, the command and an error code. Yours may keep more. As the test shows, clear
+							error codes already go a long way.
+							<a href="https://github.com/lushly-dev/afd/tree/main/packages/examples/shop/measure">Read how we ran it</a>.
+						</p>
+					</div>
+				</div>
+			</section>
+			<section class="plain plain--ink" id="measured">
+				<div class="wrap">
+					<header class="plain-head">
+						<h2>An agent can do the job by clicking, <span>but it takes more steps, time and reading.</span></h2>
+						<p>
+							The other way in is your screens. The agent reads the page, clicks something, then reads
+							the page again to see what changed. In someone else's app that may be the only way. In
+							your own app, you can give it commands.
+						</p>
+						<p>
+							We gave <span data-measured="settings.model">Claude Sonnet 5.6</span> the same job both ways: rename a project, change who can
+							see it, make one member an admin, remove another, change two email alerts, and save.
+						</p>
+					</header>
+					<!-- generated:agent-replay:start -->
+					<div class="two-ways" data-two-ways>
+						<div class="two-ways-bar">
+							<button type="button" class="button button--mint" data-test-play disabled>Play both runs</button>
+							<p><span class="mono" data-test-clock>28.6 s</span> <span data-test-note>Two recorded runs, each close to the median time. Playback is 4 times faster.</span></p>
+						</div>
+						<article class="way way--browser" aria-labelledby="way-browser">
+							<header>
+								<h3 id="way-browser">Through the screen</h3>
+								<p class="mono"><span data-way-calls="browser">18 calls</span><span data-way-chars="browser">done in 29 s</span></p>
+							</header>
+							<div class="way-page" data-scheme="light">
+								<img src="data/agent-test/17.webp" data-way-picture alt="The project settings page, as the agent left it" width="640" height="560" loading="lazy" decoding="async">
+								<span class="way-ring" data-way-ring hidden></span>
+							</div>
+							<p class="way-now" data-way-now>Finished after 18 calls.</p>
+						</article>
+						<article class="way way--commands" aria-labelledby="way-commands">
+							<header>
+								<h3 id="way-commands">Through commands</h3>
+								<p class="mono"><span data-way-calls="commands">7 calls</span><span data-way-chars="commands">done in 11 s</span></p>
+							</header>
+							<ol class="way-calls" data-way-list tabindex="0" aria-label="The commands the agent called">
+								<li><code><b>settings-draft-get</b></code><span>Name Apollo, visibility private, and the email and Slack alerts</span></li>
+								<li><code><b>member-list</b></code><span>24 members with their ids and roles</span></li>
+								<li><code><b>settings-draft-set</b> {"name":"Atlas","visibility":"internal","email":{"deploy-failures":true,"weekly-digest":false}}</code><span>Values applied</span></li>
+								<li><code><b>member-set-role</b> {"id":"priya-shah","role":"admin"}</code><span>Priya Shah is now an admin</span></li>
+								<li><code><b>member-remove</b> {"id":"tom-becker","confirm":true}</code><span>Tom Becker removed, 23 members remain</span></li>
+								<li><code><b>settings-save</b></code><span>Settings saved</span></li>
+							</ol>
+						</article>
+					</div>
+					<!-- generated:agent-replay:end -->
+					<div class="findings">
+						<div class="results">
+						<!-- generated:agent-test:start -->
+						<table class="results-table">
+							<caption>Median of 10 runs each, Claude Sonnet 5.6</caption>
+							<thead class="sr-only"><tr><th>Measure</th><th>Way of working</th><th>Result</th></tr></thead>
+							<tbody>
+								<tr><th scope="rowgroup" rowspan="2">Tool calls</th><th scope="row">Screen</th><td><span class="bar bar--browser" style="--share: 1.000"></span>18.5</td></tr>
+								<tr><th scope="row">Commands</th><td><span class="bar bar--commands" style="--share: 0.270"></span>5</td></tr>
+							</tbody>
+							<tbody>
+								<tr><th scope="rowgroup" rowspan="2">Characters it had to read</th><th scope="row">Screen</th><td><span class="bar bar--browser" style="--share: 1.000"></span>53k</td></tr>
+								<tr><th scope="row">Commands</th><td><span class="bar bar--commands" style="--share: 0.085"></span>4.6k</td></tr>
+							</tbody>
+							<tbody>
+								<tr><th scope="rowgroup" rowspan="2">Time</th><th scope="row">Screen</th><td><span class="bar bar--browser" style="--share: 1.000"></span>29 seconds</td></tr>
+								<tr><th scope="row">Commands</th><td><span class="bar bar--commands" style="--share: 0.389"></span>11 seconds</td></tr>
+							</tbody>
+							<tbody>
+								<tr><th scope="rowgroup" rowspan="2">Tokens processed</th><th scope="row">Screen</th><td><span class="bar bar--browser" style="--share: 1.000"></span>410k</td></tr>
+								<tr><th scope="row">Commands</th><td><span class="bar bar--commands" style="--share: 0.288"></span>118k</td></tr>
+							</tbody>
+							<tbody>
+								<tr><th scope="rowgroup" rowspan="2">Model cost</th><th scope="row">Screen</th><td><span class="bar bar--browser" style="--share: 1.000"></span>$0.18</td></tr>
+								<tr><th scope="row">Commands</th><td><span class="bar bar--commands" style="--share: 0.291"></span>$0.05</td></tr>
+							</tbody>
+						</table>
+						<!-- generated:agent-test:end -->
+						</div>
+						<div class="findings-notes">
+							<div>
+								<h3>Both ways finished the job</h3>
+								<p>
+									Through the screen, <span data-measured="settings.browser.correct">10</span> of <span data-measured="settings.browser.runs">10</span> runs ended with every setting right. Through
+									commands, <span data-measured="settings.commands.correct">10</span> of <span data-measured="settings.commands.runs">10</span> did. The difference is the work it took to get there.
+								</p>
+							</div>
+							<div>
+								<h3>The screen gave away a saved secret</h3>
+								<p>
+									In a second job the page held a saved webhook secret in a password field. The
+									browser tool, Playwright's page snapshot, showed the secret to the model in <span data-measured="secret.browser.shown">10</span> of <span data-measured="secret.browser.runs">10</span> runs. The commands we wrote leave it
+									out, so the model saw it in <span data-measured="secret.commands.shown">0</span> of <span data-measured="secret.commands.runs">10</span>.
+								</p>
+							</div>
+							<div>
+								<h3>What this doesn’t show</h3>
+								<p>
+									It is one page, one kind of job and one browser tool, and we wrote the commands for
+									that job. In <span data-measured="settings.commands.batched">6</span> of <span data-measured="settings.commands.runs">10</span> runs the agent sent several commands in one call. The runs
+									that sent them one at a time took <span data-measured="settings.commands.oneByOne">7</span> calls. AFD's
+									ready-made controls for a form took 12 in an earlier test.
+								</p>
+								<p>
+									A smaller model, <span data-measured="second.model">Claude Haiku 5.5</span>,
+									got <span data-measured="second.browser.correct">4</span> of <span data-measured="second.browser.runs">5</span> runs right through the screen in <span data-measured="second.browser.calls">19</span> calls, and <span data-measured="second.commands.correct">5</span> of <span data-measured="second.commands.runs">5</span> through commands
+									in <span data-measured="second.commands.calls">9</span>. Your app will differ, so
+									<a href="https://github.com/lushly-dev/afd/blob/main/docs/features/active/controls/measure.md">read how we ran it</a> and
+									try it on your own.
+								</p>
+							</div>
+						</div>
+					</div>
+				</div>
+			</section>
+			<section class="plain plain--rest" id="command">
+				<div class="wrap">
+					<header class="plain-head">
+						<h2>A command is a function <span>with a name, a description and checked inputs.</span></h2>
+						<p>
+							You write it once. AFD checks the input before your code runs, returns every result in
+							the same shape, and lets agents call it over MCP, the open protocol they use to call
+							tools.
+						</p>
+					</header>
+					<div class="command-explained">
+						<figure class="command-source">
+							<figcaption><span>todo-create.ts</span></figcaption>
+							<pre tabindex="0" aria-label="The todo-create command in TypeScript"><code><span class="tok-kw">export const</span> createTodo = defineCommand({
+  <span class="tok-key">name</span>: <span class="tok-str">'todo-create'</span>,
+  <span class="tok-key">description</span>: <span class="tok-str">'Create a todo item from a title'</span>,
+  <span class="tok-key">mutation</span>: <span class="tok-kw">true</span>,
+  <span class="tok-key">expose</span>: { <span class="tok-key">mcp</span>: <span class="tok-kw">true</span>, <span class="tok-key">cli</span>: <span class="tok-kw">true</span> },
+  <span class="tok-key">input</span>: z.object({
+    <span class="tok-key">title</span>: z.string().trim().min(<span class="tok-num">1</span>, <span class="tok-str">'Add a title'</span>).max(<span class="tok-num">80</span>),
+    <span class="tok-key">priority</span>: z.enum([<span class="tok-str">'low'</span>, <span class="tok-str">'medium'</span>, <span class="tok-str">'high'</span>]).default(<span class="tok-str">'medium'</span>),
+  }),
+  <span class="tok-kw">async</span> handler({ title, priority }) {
+    <span class="tok-kw">const</span> todo = <span class="tok-kw">await</span> store.create({ title, priority });
+    <span class="tok-kw">return</span> success(todo, {
+      <span class="tok-key">reasoning</span>: <span class="tok-str">`Created "${title}" at ${priority} priority`</span>,
+      <span class="tok-key">confidence</span>: <span class="tok-num">1</span>,
+    });
+  },
+});</code></pre>
+						</figure>
+						<dl class="command-parts">
+							<div>
+								<dt><code>description</code></dt>
+								<dd>What an agent reads to decide whether this is the command it needs.</dd>
+							</div>
+							<div>
+								<dt><code>mutation</code></dt>
+								<dd>Says whether the command changes anything.</dd>
+							</div>
+							<div>
+								<dt><code>expose</code></dt>
+								<dd>Who can call it from outside your app. Nobody can until you say so.</dd>
+							</div>
+							<div>
+								<dt><code>input</code></dt>
+								<dd>What it accepts. A bad value is turned away before it reaches your code.</dd>
+							</div>
+							<div>
+								<dt><code>handler</code></dt>
+								<dd>Your code. It returns a result and, if you like, the reason for it.</dd>
 							</div>
 						</dl>
 					</div>
@@ -124,13 +705,15 @@
 			</section>
 			<section class="experience" id="inversion" data-experience>
 				<div class="wrap">
-					<div class="experience-heading">
-						<h2>Change the interface.<br><span>Keep the software.</span></h2>
-						<span class="local-label"><b aria-hidden="true"></b>Live / local to this tab</span>
-					</div>
+					<header class="plain-head">
+						<h2>Try it on this to-do list <span>as a list, a board, a terminal or an agent.</span></h2>
+						<p>
+							All four call the same commands on the same tasks. Change something in one, then look at
+							another. It runs in this tab, so nothing is sent anywhere.
+						</p>
+					</header>
 					<p class="surface-hint">
-						<b>Try it</b
-						><span data-surface-hint>Check a task off, or add one. Then open the Board.</span>
+						<span data-surface-hint>Check a task off, or add one. Then open the Board.</span>
 					</p>
 					<div class="surface-toolbar">
 						<span class="surface-name">Launch list <span data-task-count>Empty</span></span>
@@ -252,7 +835,7 @@
 							<div class="agent-ask">
 								<div class="agent-who">
 									<svg class="alfred" data-alfred="demo" aria-hidden="true"></svg>
-									<div><b>Alfred</b><span>Scripted agent. Real commands.</span></div>
+									<div><b>Alfred</b><span>A scripted agent, not a model.</span></div>
 								</div>
 								<div class="agent-intents" role="group" aria-label="Ask Alfred">
 									<button type="button" data-intent="left">
@@ -268,14 +851,14 @@
 							</div>
 							<ol class="agent-log" data-agent-log aria-label="What Alfred did" aria-live="polite">
 								<li class="agent-log__empty">
-									Ask him something. He has no screen: he calls the same commands you just used,
-									and you can watch each one.
+									Ask him something. He can’t see the screen. He calls the same commands you just
+									used, and each call is listed here.
 								</li>
 							</ol>
 						</div>
 					</div>
 					<div class="command-rail" data-command-rail>
-						<span class="rail-label">COMMAND LAYER</span>
+						<span class="rail-label">Last command</span>
 						<div class="rail-flow">
 							<span data-command-source>Screen</span><span class="rail-track" aria-hidden="true"></span
 							><strong data-command-name>todo-list</strong
@@ -292,638 +875,119 @@
 					</div>
 				</div>
 			</section>
-			<section class="thesis wrap" id="problem">
-				<div class="thesis-copy">
-					<span class="section-index"><span class="fig-chip">Fig. 01</span>The inversion</span>
-					<h2 class="lit" data-lit>Your app isn't<br><span>its buttons.</span></h2>
-					<p>
-						It's what those buttons <em>do.</em> Put that capability in a command, and a screen
-						becomes a choice. So does a terminal. So does an agent.
-					</p>
-					<p class="thesis-cost">
-						Keep business logic out of the screen. Serve the same commands to agents over MCP,
-						with no second API to build.
-					</p>
-					<a
-						href="https://github.com/lushly-dev/afd/blob/main/docs/whitepaper/AFD-Whitepaper.md"
-						class="text-link"
-						>Read the thinking <i class="icon icon--out" aria-hidden="true"></i></a
-					>
-				</div>
-				<figure class="command-source">
-					<figcaption><span>todo-create.ts</span><span>The product</span></figcaption>
-					<pre tabindex="0" aria-label="The todo-create command in TypeScript"><code><span class="tok-kw">export const</span> createTodo = defineCommand({
-  <span class="tok-key">name</span>: <span class="tok-str">'todo-create'</span>,
-  <span class="tok-key">description</span>: <span class="tok-str">'Create a todo item from a title'</span>,
-  <span class="tok-key">mutation</span>: <span class="tok-kw">true</span>,
-  <span class="tok-key">expose</span>: { <span class="tok-key">mcp</span>: <span class="tok-kw">true</span> },
-  <span class="tok-key">input</span>: z.object({
-    <span class="tok-key">title</span>: z.string().min(<span class="tok-num">1</span>, <span class="tok-str">'Add a title'</span>).max(<span class="tok-num">80</span>),
-    <span class="tok-key">priority</span>: z.enum([<span class="tok-str">'low'</span>, <span class="tok-str">'medium'</span>, <span class="tok-str">'high'</span>]).default(<span class="tok-str">'medium'</span>),
-  }),
-  <span class="tok-kw">async</span> handler({ title, priority }) {
-    <span class="tok-kw">const</span> todo = <span class="tok-kw">await</span> store.create({ title, priority });
-    <span class="tok-kw">return</span> success(todo, {
-      <span class="tok-key">reasoning</span>: <span class="tok-str">`Created "${title}" at ${priority} priority`</span>,
-      <span class="tok-key">confidence</span>: <span class="tok-num">1</span>,
-    });
-  },
-});</code></pre>
-					<div class="command-source__note">
-						The demo's <code>todo-create</code>, as you'd write it with the TypeScript library. The
-						list, the board, the terminal and the agent all call it.
-					</div>
-				</figure>
-			</section>
-			<section class="handoff" id="workflow">
-				<span class="big-numeral" aria-hidden="true">02</span>
-				<div class="wrap handoff-layout">
-					<div class="story-copy">
-						<span class="section-index"><span class="fig-chip">Fig. 02</span>The handoff</span>
-						<h2>Your turn.<br><span class="agent-color">Their turn.</span></h2>
-						<p>
-							An agent shouldn't have to pretend to be a person clicking a button. Give it the same
-							capability, directly.
-						</p>
-						<form class="agent-form handoff-form" data-agent-form>
-							<label for="handoff-title">A task for the agent</label>
-							<input
-								id="handoff-title"
-								name="title"
-								value="Ship a smaller interface"
-								maxlength="80"
-								required
-							>
-							<div class="form-row">
-								<label class="sr-only" for="handoff-priority">Agent task priority</label
-								><select id="handoff-priority" name="priority">
-									<option value="high" selected>High priority</option>
-									<option value="medium">Medium priority</option>
-									<option value="low">Low priority</option>
-								</select><button class="button button--mint" type="submit">
-									Hand to agent <i class="icon icon--right" aria-hidden="true"></i>
-								</button>
-							</div>
-						</form>
-						<p class="fine-print">Scripted agent. Real commands. No model or account needed.</p>
-					</div>
-					<div class="agent-session">
-						<div class="session-heading">
-							<span>Agent session</span><span data-session-state>STANDBY</span>
-						</div>
-						<div class="agent-speech">
-							<svg class="alfred" data-alfred="handoff" aria-hidden="true"></svg>
-							<p class="agent-quote" data-agent-quote>
-							“Give me a capability.<br>I'll take it from here.”
-						</p>
-						</div>
-						<ol class="agent-steps">
-							<li data-agent-step="read">
-								<span class="step-number">01</span>
-								<div>
-									<code>todo-list</code>
-									<p data-step-read>Read the shared state.</p>
-								</div>
-								<span class="step-state" data-step-state>waiting</span>
-							</li>
-							<li data-agent-step="create">
-								<span class="step-number">02</span>
-								<div>
-									<code>todo-create</code>
-									<p data-step-create>Create the requested task.</p>
-								</div>
-								<span class="step-state" data-step-state>waiting</span>
-							</li>
-							<li data-agent-step="verify">
-								<span class="step-number">03</span>
-								<div>
-									<code>todo-list</code>
-									<p data-step-verify>Verify the result.</p>
-								</div>
-								<span class="step-state" data-step-state>waiting</span>
-							</li>
-						</ol>
-						<div class="session-foot">
-							<p data-agent-status role="status">Waiting for your handoff.</p>
-							<a href="#inversion"
-								>Back to the shared list <i class="icon icon--out" aria-hidden="true"></i></a
-							>
-						</div>
-					</div>
-				</div>
-			</section>
 			<section class="agent-design" id="agent-ux">
-				<span class="big-numeral" aria-hidden="true">03</span>
 				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"
-							><span class="fig-chip">Fig. 03</span>Design for the agent</span
-						>
-						<h2>Access isn't enough.<br><span>Agents need good UX.</span></h2>
-					</div>
-					<p class="agent-design-lead">
-						An agent asks four things of any capability: what can I do, what do you need, what
-						comes back, and did it work. Answer them in the contract, with the care you'd give a
-						screen.
-					</p>
-					<div class="contract-grid">
-						<article class="contract-panel" id="contract-discover" aria-labelledby="discover-title">
-							<header class="contract-head">
-								<span class="step-number">01 / Discover</span>
-								<h3 id="discover-title">Make intent legible.</h3>
-								<p>
-									A person scans the menus. An agent reads the contract: named capabilities, typed
-									inputs, declared effects.
-								</p>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A menu</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-menu">
-										<span class="is-active">New task<kbd>N</kbd></span>
-										<span>Board view<kbd>B</kbd></span>
-										<span>Export<kbd>E</kbd></span>
-									</div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label">
-									<b>Agents get</b>
-									<label class="sr-only" for="contract-command">Command contract to show</label
-									><select id="contract-command" data-contract-command>
-										<option value="todo-create">todo-create</option>
-										<option value="todo-list">todo-list</option>
-										<option value="todo-toggle">todo-toggle</option>
-										<option value="todo-update">todo-update</option>
-										<option value="todo-clear">todo-clear</option>
-									</select>
-								</div>
-								<dl class="contract-summary">
-									<div>
-										<dt>Purpose</dt>
-										<dd data-contract-purpose></dd>
-									</div>
-									<div>
-										<dt>Inputs</dt>
-										<dd data-contract-inputs></dd>
-									</div>
-									<div>
-										<dt>Effects</dt>
-										<dd data-contract-effects></dd>
-									</div>
-								</dl>
-								<details class="raw-details">
-									<summary>Full command contract</summary>
-									<pre
-										tabindex="0"
-										aria-label="Selected command metadata"
-									><code data-contract-metadata></code></pre>
-								</details>
-							</div>
-							<p class="contract-note">
-								Know what a command takes, what it does and whether it changes state before
-								calling it.
-							</p>
-						</article>
-						<article class="contract-panel" id="contract-result" aria-labelledby="result-title">
-							<header class="contract-head">
-								<span class="step-number">02 / Understand</span>
-								<h3 id="result-title">Return more than data.</h3>
-								<p>
-									A person gets a message on screen. An agent gets the outcome, the reasoning and
-									a next step.
-								</p>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A message</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-toast">
-										<i></i><span data-toast-text>Task added · high priority</span><u>View</u>
-									</div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label">
-									<b>Agents get</b><code data-contract-result-name>todo-list</code>
-								</div>
-								<dl class="contract-summary">
-									<div>
-										<dt>Outcome</dt>
-										<dd data-contract-outcome></dd>
-									</div>
-									<div>
-										<dt>Reasoning</dt>
-										<dd data-contract-reasoning></dd>
-									</div>
-									<div>
-										<dt>Confidence</dt>
-										<dd data-contract-confidence></dd>
-									</div>
-									<div data-contract-recovery-row hidden>
-										<dt>Next step</dt>
-										<dd data-contract-recovery></dd>
-									</div>
-								</dl>
-								<details class="raw-details">
-									<summary>Full command result</summary>
-									<pre
-										tabindex="0"
-										aria-label="Latest command result"
-									><code data-contract-result></code></pre>
-								</details>
-							</div>
-							<p class="contract-note">
-								Reasoning explains the outcome. Confidence is a signal, not permission to act.
-							</p>
-						</article>
-						<article
-							class="contract-panel"
-							id="contract-control"
-							aria-labelledby="control-title"
-							tabindex="-1"
-						>
-							<header class="contract-head">
-								<span class="step-number">03 / Keep control</span>
-								<h3 id="control-title">Keep people in control.</h3>
-								<p>
-									A person gets a confirmation dialog. An agent's caller gets the same pause, for
-									what matters.
-								</p>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A dialog</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-dialog">
-										<strong>Delete all tasks?</strong><span>This can’t be undone.</span>
-										<div><i>Cancel</i><i class="is-primary">Delete</i></div>
-									</div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label">
-									<b>Agents get</b><span><code>todo-clear</code> / destructive</span>
-								</div>
-								<div class="control-decision">
-									<h4>A pause before the point of no return.</h4>
-									<p>Delete the shared demo tasks in this tab. There is no undo.</p>
-									<button type="button" class="button button--mint" data-delete-request>
-										Request deletion <i class="icon icon--right" aria-hidden="true"></i>
-									</button>
-									<p class="control-status" data-control-status role="status">
-										No deletion requested.
-									</p>
-								</div>
-							</div>
-							<p class="contract-note">
-								This caller asks before execution. Destructive metadata describes risk; it doesn't
-								enforce authorization.
-							</p>
-						</article>
-					</div>
-				</div>
-			</section>
-			<section class="recovery" id="result">
-				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 04</span>The recovery</span>
-						<h2>A dead end.<br><span>Or a way <em>forward.</em></span></h2>
-					</div>
-					<div class="recovery-layout">
-					<div class="story-copy">
+					<header class="plain-head">
+						<h2>A command can explain itself <span>before the call and after it.</span></h2>
 						<p>
-							“Something went wrong” isn't an answer. A useful error tells the next operator what to
-							do.
+							A name, a description, an input and your code are enough to start. Add the rest where a
+							caller would otherwise have to guess.
 						</p>
-						<div class="recovery-controls">
-							<button type="button" class="button button--ink" data-break>
-								Send invalid input <i class="icon icon--right" aria-hidden="true"></i>
-							</button><button type="button" class="button button--outline" data-fix disabled>
-								Apply suggestion <i class="icon icon--return" aria-hidden="true"></i>
-							</button>
-						</div>
-						<div class="recovery-note">
-							<span class="mono" data-recovery-note-label>THE DIFFERENCE</span>
-							<p data-recovery-note role="status">
-								An error can be the next step, not the last one.
-							</p>
-						</div>
-					</div>
-					<div class="recovery-lab">
-						<div class="lab-heading">
-							<span data-recovery-state>REQUEST / READY</span><span>todo-create</span>
-						</div>
-						<pre
-							class="request-code"
-						><code data-recovery-input>{
-  "title": "",
-  "priority": "high"
-}</code></pre>
-						<div class="recovery-response">
-							<div class="response-label">
-								<span data-recovery-label>What comes back matters.</span
-								><span data-recovery-marker aria-hidden="true">?</span>
-							</div>
-							<pre tabindex="0"><code data-recovery-output>// No title. No task.
-// The command will explain what's missing.</code></pre>
-						</div>
-					</div>
+					</header>
+					<div class="sayings-lists">
+						<section aria-labelledby="say-before">
+							<h3 id="say-before">Before the call</h3>
+							<dl>
+								<div><dt>What it does, with inputs that work</dt><dd><code>description</code> <code>examples</code></dd></div>
+								<div><dt>What it needs, and what it gives back</dt><dd><code>input</code> <code>output</code></dd></div>
+								<div><dt>Whether it changes anything, and whether that can be undone</dt><dd><code>mutation</code> <code>destructive</code> <code>undoable</code></dd></div>
+								<div><dt>Whether a person has to agree first</dt><dd><code>approval</code></dd></div>
+								<div><dt>What to call before it</dt><dd><code>requires</code></dd></div>
+								<div><dt>Whether it is safe to repeat</dt><dd><code>idempotency</code></dd></div>
+							</dl>
+						</section>
+						<section aria-labelledby="say-after">
+							<h3 id="say-after">After the call</h3>
+							<dl>
+								<div><dt>Why it gave this answer, and where it came from</dt><dd><code>reasoning</code> <code>sources</code></dd></div>
+								<div><dt>How sure it is, and what else it could be</dt><dd><code>confidence</code> <code>alternatives</code></dd></div>
+								<div><dt>What to watch out for</dt><dd><code>warnings</code></dd></div>
+								<div><dt>How far a longer job has got</dt><dd><code>plan</code></dd></div>
+								<div><dt>How to take it back</dt><dd><code>undoCommand</code></dd></div>
+								<div><dt>What to do when it fails</dt><dd><code>suggestion</code> <code>recovery</code></dd></div>
+							</dl>
+						</section>
 					</div>
 				</div>
 			</section>
-			<section class="slab" id="honesty" aria-labelledby="honesty-quote">
+			<section class="plain plain--rest" id="existing">
+				<div class="wrap">
+					<header class="plain-head">
+						<h2>Already have an app? <span>Move one action at a time.</span></h2>
+						<p>
+							Pick something an agent could usefully do, such as adding a task. Move its checks and
+							logic out of the click handler and into a command, then have the button call the
+							command. If a check fails, the command returns the field and your message for it, so the
+							form can show it in place. The rest of your app stays as it is.
+						</p>
+					</header>
+					<div class="before-after">
+						<figure class="command-source command-source--before">
+							<figcaption><span>Before</span><span>The screen holds the rules</span></figcaption>
+							<pre tabindex="0"><code><span class="tok-kw">async function</span> onAdd() {
+  <span class="tok-kw">if</span> (!title.trim()) <span class="tok-kw">return</span> setError(<span class="tok-str">'Add a title'</span>);
+  <span class="tok-kw">if</span> (title.length &gt; <span class="tok-num">80</span>) <span class="tok-kw">return</span> setError(<span class="tok-str">'Too long'</span>);
+  <span class="tok-kw">const</span> todo = <span class="tok-kw">await</span> store.create({ title });
+  setTodos([...todos, todo]);
+}</code></pre>
+						</figure>
+						<figure class="command-source">
+							<figcaption><span>After</span><span>The screen calls the command</span></figcaption>
+							<pre tabindex="0"><code><span class="tok-kw">async function</span> onAdd() {
+  <span class="tok-kw">const</span> result = <span class="tok-kw">await</span> client.call(<span class="tok-str">'todo-create'</span>, { title });
+  <span class="tok-kw">if</span> (!result.success) <span class="tok-kw">return</span> showErrors(result.error);
+  setTodos([...todos, result.data]);
+}</code></pre>
+						</figure>
+					</div>
+				</div>
+			</section>
+			<section class="slab" id="honesty">
 				<span class="crop crop--tl" aria-hidden="true"></span>
 				<span class="crop crop--tr" aria-hidden="true"></span>
 				<span class="crop crop--bl" aria-hidden="true"></span>
 				<span class="crop crop--br" aria-hidden="true"></span>
-				<span class="big-numeral" aria-hidden="true">05</span>
-				<div class="wrap slab__inner">
-					<span class="section-index"><span class="fig-chip">Fig. 05</span>The honesty check</span>
-					<blockquote class="slab__quote lit" id="honesty-quote" data-lit>
-						<p>“If it can’t be done via <mark>CLI</mark>, the architecture is wrong.”</p>
-					</blockquote>
-					<p class="slab__caption">One rule, applied to every feature. No UI-only code paths.</p>
+				<div class="wrap slab__inner rule">
+					<h2>Every feature has to work from the command line.</h2>
+					<p>
+						This is the one rule in AFD. If something only works by clicking, its logic is stuck in the
+						screen, where a test or an agent can't reach it. Calling it from a terminal is a quick way
+						to find out.
+					</p>
 				</div>
 			</section>
-			<section class="build-story" id="build">
-				<span class="big-numeral" aria-hidden="true">06</span>
+			<section class="plain plain--ink" id="start">
 				<div class="wrap">
-					<div class="editorial-heading">
-						<span class="section-index"
-							><span class="fig-chip">Fig. 06</span>Build with an agent</span
-						>
-						<h2 class="lit" data-lit>
-							Before it draws a screen,<br><span>give it something to prove.</span>
-						</h2>
-					</div>
-					<div class="build-story-layout">
-						<div class="build-brief">
-							<span class="mono">A BRIEF FOR YOUR CODING AGENT</span>
-							<blockquote>
-								Build the capability.<br>Prove the job works.<br>Then design the interface.
-							</blockquote>
+					<header class="plain-head">
+						<h2>Get started <span>with your coding agent, or by hand.</span></h2>
+					</header>
+					<div class="start-ways">
+						<article class="start-way start-way--prompt">
+							<h3>Ask your coding agent</h3>
 							<p>
-								A coding agent can implement a typed command, call it from the terminal and verify
-								the result before a single component exists. The UI comes after the behavior is
-								real.
+								Paste this into Claude Code, Codex, Cursor or another coding agent, in an empty
+								folder. It builds a small task list, shows it working, then stops so you can try it.
 							</p>
-							<a
-								class="text-link"
-								href="https://github.com/lushly-dev/afd/blob/main/docs/quickstart.md"
-								>Read the workflow <i class="icon icon--out" aria-hidden="true"></i></a
-							>
-						</div>
-						<ol class="build-sequence" aria-label="Example development workflow">
-							<li>
-								<span class="step-number">01</span>
-								<div>
-									<h3>Define the contract.</h3>
-									<p>
-										<code>todo-create</code>
-										takes a title and priority, returns a structured result, and rejects missing
-										input.
-									</p>
-								</div>
-							</li>
-							<li>
-								<span class="step-number">02</span>
-								<div>
-									<h3>Exercise both paths.</h3>
-									<p>
-										Call the command with an empty title, then a valid one. Verify the error is
-										actionable and the task is created.
-									</p>
-								</div>
-							</li>
-							<li>
-								<span class="step-number">03</span>
-								<div>
-									<h3>Test the whole job.</h3>
-									<p>
-										Create a task, list it, check the outcome. A scenario tests the user's goal
-										across commands.
-									</p>
-								</div>
-							</li>
-							<li>
-								<span class="step-number">04</span>
-								<div>
-									<h3>Give it a surface.</h3>
-									<p>
-										Connect the form to the proven command. Keep the rules in the command layer, not
-										in the component.
-									</p>
-								</div>
-							</li>
-						</ol>
-					</div>
-				</div>
-			</section>
-			<section class="evidence-band">
-				<div class="wrap">
-					<div class="evidence" id="testing">
-						<div class="evidence-heading">
-							<span class="section-index">Inspect the work</span>
-							<h3>Don't take it<br><span>on faith.</span></h3>
-						</div>
-						<div class="evidence-grid">
-							<article>
-								<span class="evidence-number"><span data-conformance-cases>50</span> / 4</span>
-								<h4>Four backends pass one contract.</h4>
+							<div class="prompt-card">
+								<pre tabindex="0" aria-label="Prompt for a coding agent"><code data-start-prompt>Build a task list in TypeScript using Agent-First Development. Read https://afd.dev/llms.txt and follow https://github.com/lushly-dev/afd/blob/main/docs/quickstart.md.
+
+Start with a scenario where I create a task and fetch it by the ID I get back. Implement the commands and expose them over MCP. Run the scenario and show me the result. Then try an empty title and a missing ID. Show me what the caller can do next in each case.
+
+Stop there so I can try it from the terminal before we build the UI.</code></pre>
+								<button type="button" class="button button--mint" data-copy-prompt>
+									Copy the prompt <i class="icon icon--copy" aria-hidden="true"></i>
+								</button>
+								<p class="copy-status" data-prompt-copy-status role="status"></p>
+							</div>
+						</article>
+						<div class="start-hand">
+							<article class="start-way">
+								<h3>Do it yourself</h3>
 								<p>
-									<span data-conformance-cases>50</span> shared test cases, and a CI workflow that runs
-									them against the TypeScript, Python, Rust and C++ todo backends.
+									Install the library, then follow the
+									<a href="https://github.com/lushly-dev/afd/blob/main/docs/quickstart.md">quickstart</a>. You will write two commands, call
+									them from the terminal and connect an agent.
 								</p>
-								<div class="evidence-links">
-									<a
-										href="https://github.com/lushly-dev/afd/blob/main/packages/examples/todo/spec/test-cases.json"
-										>Test cases <i class="icon icon--out" aria-hidden="true"></i></a
-									><a
-										href="https://github.com/lushly-dev/afd/blob/main/.github/workflows/conformance.yml"
-										>CI workflow <i class="icon icon--out" aria-hidden="true"></i></a
-									>
-								</div>
-							</article>
-							<article>
-								<span class="evidence-number">A → B</span>
-								<h4>Scenarios that read like the job.</h4>
-								<p>
-									Readable YAML scenarios express a goal, command steps and expected outcomes. Start
-									with creating and verifying a task.
-								</p>
-								<a
-									href="https://github.com/lushly-dev/afd/blob/main/packages/examples/todo/scenarios/create-and-complete.scenario.yaml"
-									>Read the scenario <i class="icon icon--out" aria-hidden="true"></i></a
-								>
-							</article>
-							<article>
-								<svg class="alfred alfred--figure" data-alfred="proof" aria-hidden="true"></svg>
-								<h4>Used to build its own tools.</h4>
-								<p>
-									Alfred checks AFD architecture, language parity and command quality through CLI
-									and MCP, returning CommandResult.
-								</p>
-								<a href="https://github.com/lushly-dev/afd/blob/main/alfred/README.md"
-									>Meet Alfred <i class="icon icon--out" aria-hidden="true"></i></a
-								>
-							</article>
-						</div>
-					</div>
-					<div class="evidence family" id="family">
-						<div class="evidence-heading">
-							<span class="section-index">The AFD family</span>
-							<h3>The same rule,<br><span>one layer up.</span></h3>
-						</div>
-						<p class="family-lead">
-							AFD started as a method and a set of libraries. The projects around them take the
-							same idea to components, design tokens, agent tooling and whole applications. All
-							of them live in one repository, arranged here by what you want to do.
-						</p>
-						<!-- generated:maturity:map:start -->
-						<div class="family-map">
-							<div class="family-group">
-								<h4 class="family-group-name">Build commands</h4>
-								<ul class="family-list">
-									<li>
-										<h5 class="family-name">TypeScript</h5>
-										<p>The reference library: commands, an MCP server, a CLI and an in-process client, as nine npm packages.</p>
-										<p class="family-state">
-											<span data-maturity="typescript" class="mono family-status family-status--out">Stable, on npm</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/packages" aria-label="TypeScript: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-									<li>
-										<h5 class="family-name">Python</h5>
-										<p>The <code>afd</code> package: commands, an MCP server and a CLI, on the same contract.</p>
-										<p class="family-state">
-											<span data-maturity="python" class="mono family-status family-status--out">Beta, on PyPI</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/python" aria-label="Python: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-									<li>
-										<h5 class="family-name">Rust</h5>
-										<p>The <code>afd</code> crate: commands, an optional MCP server, and a build for WebAssembly.</p>
-										<p class="family-state">
-											<span data-maturity="rust" class="mono family-status family-status--out">Preview, on crates.io</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/packages/rust" aria-label="Rust: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-									<li>
-										<h5 class="family-name">C++</h5>
-										<p>A C++20 library for running commands inside an application, engine or tool.</p>
-										<p class="family-state">
-											<span data-maturity="cpp" class="mono family-status family-status--out">Preview, as a git tag</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/packages/cpp" aria-label="C++: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-								</ul>
-							</div>
-							<div class="family-group">
-								<h4 class="family-group-name">Design for agents</h4>
-								<ul class="family-list">
-									<li class="family-part--standalone">
-										<h5 class="family-name">Violet</h5>
-										<p>A design token engine. Tokens live on a tree; each node inherits, overrides or removes, and one source exports to CSS, Swift, Kotlin and more.</p>
-										<p class="family-state">
-											<span data-maturity="violet" class="mono family-status family-status--out">Preview, on npm</span>
-											<span class="mono family-alone">Stands alone</span>
-										</p>
-										<a href="violet/" aria-label="Violet: open the terminal">Open the terminal <i class="icon icon--right" aria-hidden="true"></i></a>
-									</li>
-									<li class="family-part--standalone">
-										<h5 class="family-name">FAST-AF</h5>
-										<p>A web component runtime and the component library built on it, <code>violet-elements</code>. The library is part of FAST-AF; it takes its look from Violet tokens. Each component has a record an agent reads before using it.</p>
-										<p class="family-state">
-											<span data-maturity="fast-af" class="mono family-status family-status--out">Preview, on npm</span>
-											<span class="mono family-alone">Stands alone</span>
-										</p>
-										<a href="fast-af/" aria-label="FAST-AF: see every component">See every component <i class="icon icon--right" aria-hidden="true"></i></a>
-									</li>
-									<li class="family-part--standalone">
-										<h5 class="family-name">Specimen</h5>
-										<p>A component bench. It renders in Chromium and records what actually happened, so two versions are compared on evidence.</p>
-										<p class="family-state">
-											<span data-maturity="specimen" class="mono family-status family-status--out">Preview, on npm</span>
-											<span class="mono family-alone">Stands alone</span>
-										</p>
-										<a href="specimen/" aria-label="Specimen: compare two captures">Compare two captures <i class="icon icon--right" aria-hidden="true"></i></a>
-									</li>
-								</ul>
-							</div>
-							<div class="family-group">
-								<h4 class="family-group-name">Run and operate</h4>
-								<ul class="family-list">
-									<li>
-										<h5 class="family-name">Umbel</h5>
-										<p>A server you run for agents, built from plugins: knowledge, memory and your own commands, over MCP and a command line, with every answer traced to its source.</p>
-										<p class="family-state">
-											<span data-maturity="umbel" class="mono family-status family-status--out">Preview, on GitHub Releases and GHCR</span>
-										</p>
-										<a href="umbel/" aria-label="Umbel: see a real run">See a real run <i class="icon icon--right" aria-hidden="true"></i></a>
-									</li>
-									<li>
-										<h5 class="family-name">Loam</h5>
-										<p>An application shell. Apps land in one chrome as plugins, and the shell's own state is commands, so agents drive it the way people do.</p>
-										<p class="family-state">
-											<span data-maturity="loam" class="mono family-status">In development</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/loam" aria-label="Loam: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-									<li>
-										<h5 class="family-name">Botcore</h5>
-										<p>A Python package of developer tooling. A repository installs it so its coding agent gets the same lint, test and skill commands as every other repository.</p>
-										<p class="family-state">
-											<span data-maturity="botcore" class="mono family-status family-status--out">Beta, on PyPI</span>
-										</p>
-										<a href="botcore/" aria-label="Botcore: see a real session">See a real session <i class="icon icon--right" aria-hidden="true"></i></a>
-									</li>
-								</ul>
-							</div>
-							<div class="family-group">
-								<h4 class="family-group-name">This repository's tools</h4>
-								<ul class="family-list">
-									<li>
-										<h5 class="family-name">Alfred</h5>
-										<p>This repository's quality bot: architecture, language parity and command-description checks.</p>
-										<p class="family-state">
-											<span data-maturity="alfred" class="mono family-status">Internal</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/alfred" aria-label="Alfred: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-									<li>
-										<h5 class="family-name">Health</h5>
-										<p>Repository health audits with a versioned JSON report and a static dashboard.</p>
-										<p class="family-state">
-											<span data-maturity="health" class="mono family-status">Internal</span>
-										</p>
-										<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/health" aria-label="Health: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-									</li>
-								</ul>
-							</div>
-						</div>
-						<p class="family-key">A part that <b>stands alone</b> has foundation packages that depend on nothing in AFD, so it can be adopted on its own; its CLI, server and command packages add AFD on top.</p>
-						<!-- generated:maturity:map:end -->
-						<a
-							class="text-link family-more"
-							href="https://github.com/lushly-dev/afd#the-rest-of-the-repository"
-							>See how they fit together <i class="icon icon--out" aria-hidden="true"></i></a
-						>
-					</div>
-				</div>
-			</section>
-			<section class="start" id="start">
-				<div class="wrap">
-					<div class="start-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 07</span>Start small</span>
-						<h2>Start with one command.<br><span>Keep your stack.</span></h2>
-					</div>
-					<div class="install">
-						<p class="install-premise">
-							Packages, not a platform. Add AFD to the stack you have, one capability at a time.
-						</p>
-						<div class="install-grid">
-							<div class="install-col">
-								<h3>Install the library.</h3>
-								<p>Four languages, each tested against the same contract.</p>
 								<div class="install-tabs" role="tablist" aria-label="Installation language">
 								<button
 									type="button"
@@ -1005,11 +1069,13 @@ target_link_libraries(my_app PRIVATE afd::afd)</code></pre>
 							</button>
 						</div>
 								<p class="copy-status" data-copy-status role="status"></p>
-							</div>
-							<div class="install-col skill-install">
-								<h3>Teach your agent the method.</h3>
-								<p>Command design, validation and the define-validate-surface workflow, pinned to the current release.</p>
-								<span class="install-kind">Skill / .claude/skills/afd</span>
+							</article>
+							<article class="start-way">
+								<h3>Teach your agent AFD</h3>
+								<p>
+									This adds a skill to your project, so your coding agent knows how to design and check
+									commands. For other agents, point them at <a href="llms.txt">llms.txt</a>.
+								</p>
 								<div class="install-command">
 									<pre
 									><code>npx degit "lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@3.3.0" .claude/skills/afd</code></pre>
@@ -1024,8 +1090,9 @@ target_link_libraries(my_app PRIVATE afd::afd)</code></pre>
 									</button>
 								</div>
 								<p class="copy-status" data-skill-copy-status role="status"></p>
-							</div>
+							</article>
 						</div>
+					</div>
 						<!-- Stamped from each registry at deploy time by scripts/stamp-site-versions.mjs (#551). -->
 						<div class="install-versions">
 							<p class="install-versions-label">Current releases</p>
@@ -1036,67 +1103,228 @@ target_link_libraries(my_app PRIVATE afd::afd)</code></pre>
 								<div><dt>C++</dt><dd><span class="mono" data-afd-version="cpp">v0.3.0</span> as a git tag</dd></div>
 							</dl>
 						</div>
-						<div class="start-links">
-							<a href="llms.txt" class="text-link"
-								>Bring your agent <i class="icon icon--out" aria-hidden="true"></i></a
-							>
-						</div>
-					</div>
 				</div>
 			</section>
-			<section class="finale" id="get-started">
-				<!-- The slash returns to close the page it opened -->
-				<div class="finale-art" aria-hidden="true">
-					<span class="slash"></span>
-					<span class="slash slash--thin"></span>
-				</div>
-				<div class="wrap">
-					<span class="section-index"><span class="fig-chip">Fig. 08</span>Your turn</span>
-					<form class="finale__line" data-finale>
-						<span class="finale__prompt" aria-hidden="true">$</span>
-						<label class="finale__cmd" for="finale-run">afd call <span>get-started</span></label>
-						<button class="button button--red finale__run" id="finale-run" type="submit">
-							Run <i class="icon icon--right" aria-hidden="true"></i>
-						</button>
-					</form>
-					<div class="finale__out" data-finale-out>
-						<p class="finale__status" data-finale-status role="status">Ready when you are.</p>
-						<div class="finale__resources" data-finale-resources hidden>
-							<a class="button button--red" data-finale-quickstart
-								>Open the quickstart <i class="icon icon--out" aria-hidden="true"></i></a
-							>
-							<a data-finale-source
-								>Explore the source <i class="icon icon--out" aria-hidden="true"></i></a
-							>
-						</div>
-						<details class="raw-details" data-finale-details hidden>
-							<summary>Full command result</summary>
-							<pre
-								tabindex="0"
-								aria-label="Get started command result"
-							><code data-finale-result></code></pre>
+			<section class="plain plain--rest" id="questions">
+				<div class="wrap questions-layout">
+					<header class="plain-head">
+						<h2>Common questions</h2>
+					</header>
+					<div class="questions">
+						<details>
+							<summary>Can't AI already use my app?</summary>
+							<p>
+								Yes, if it can open the screen. It works the way a person does, by looking and clicking,
+								and for an app you don't control that may be the only choice. When you write the app you
+								have another one: let the agent call what the button calls. In our test that took
+								<span data-measured="settings.commands.seconds">11 seconds</span> instead of <span data-measured="settings.browser.seconds">29 seconds</span>, and the agent read only what the command returned.
+							</p>
+						</details>
+						<details>
+							<summary>Isn't a command line enough?</summary>
+							<p>
+								A command line is a good way in for an agent that has a terminal. Like
+								<a href="#mcp">an MCP server</a>, it carries the call, and what it prints is up to you. AFD
+								gives you one too: <code>afd call</code> runs the same commands your screens do, and
+								<code>--format json</code> prints the whole result.
+							</p>
+						</details>
+						<details>
+							<summary>Does it need an AI model?</summary>
+							<p>
+								No. A command works from a screen, a script or a test with no model involved. You can
+								add an agent later.
+							</p>
+						</details>
+						<details>
+							<summary>What if my app is a canvas or a game?</summary>
+							<p>
+								Keep drawing and pointer handling in the screen. Write commands for the actions
+								underneath, such as moving a layer or exporting a scene. An agent can then check the
+								result without having to find the right pixel.
+							</p>
+						</details>
+						<details>
+							<summary>Can an agent delete things or see everything?</summary>
+							<p>
+								Agents outside your app can call only the commands you expose. An assistant inside
+								your app can call them all unless you say otherwise. A command that deletes things can <a href="https://github.com/lushly-dev/afd/blob/main/spec/approvals.md">require approval</a> first. Sign-in
+								and permissions stay under your control. See the
+								<a href="https://github.com/lushly-dev/afd/blob/main/SECURITY.md">security policy</a>.
+							</p>
+						</details>
+						<details id="testing">
+							<summary>How is it tested?</summary>
+							<p>
+								<span data-conformance-cases>50</span> shared
+								<a href="https://github.com/lushly-dev/afd/blob/main/packages/examples/todo/spec/test-cases.json">test cases</a> run against the
+								same to-do app in TypeScript, Python, Rust and C++, in
+								<a href="https://github.com/lushly-dev/afd/blob/main/.github/workflows/conformance.yml">public CI</a>. The
+								<a href="https://github.com/lushly-dev/afd/blob/main/docs/language-parity.md">parity table</a> lists where the four still
+								differ.
+							</p>
+						</details>
+						<details>
+							<summary>Who writes AFD?</summary>
+							<p>
+								<a href="https://github.com/Falkicon">Jason Falk</a>, a designer who has built
+								interfaces for thirty years. Coding agents write much of the code under the maintainer's
+								direction. Other agents review it and automated checks run before it lands. There is no
+								routine human review of every change.
+							</p>
 						</details>
 					</div>
 				</div>
 			</section>
+			<section class="evidence-band" id="family">
+				<div class="wrap family">
+					<header class="plain-head">
+						<h2>Also in the repository <span>if you want more than the library.</span></h2>
+						<p>
+							You only need the library for your language. These tools use the same commands for
+							components, design tokens, hosting and developer work, and all of them are optional.
+						</p>
+					</header>
+						<!-- generated:maturity:map:start -->
+						<div class="family-map">
+							<div class="family-group">
+								<h3 class="family-group-name">Build commands</h3>
+								<ul class="family-list">
+									<li>
+										<h4 class="family-name">TypeScript</h4>
+										<p>The reference library: commands, an MCP server, a CLI and an in-process client, as nine npm packages.</p>
+										<p class="family-state">
+											<span data-maturity="typescript" class="mono family-status family-status--out">Stable, on npm</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/packages" aria-label="TypeScript: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">Python</h4>
+										<p>The <code>afd</code> package: commands, an MCP server and a CLI, on the same contract.</p>
+										<p class="family-state">
+											<span data-maturity="python" class="mono family-status family-status--out">Beta, on PyPI</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/python" aria-label="Python: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">Rust</h4>
+										<p>The <code>afd</code> crate: commands, an optional MCP server, and a build for WebAssembly.</p>
+										<p class="family-state">
+											<span data-maturity="rust" class="mono family-status family-status--out">Preview, on crates.io</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/packages/rust" aria-label="Rust: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">C++</h4>
+										<p>A C++20 library for running commands inside an application, engine or tool.</p>
+										<p class="family-state">
+											<span data-maturity="cpp" class="mono family-status family-status--out">Preview, as a git tag</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/packages/cpp" aria-label="C++: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+								</ul>
+							</div>
+							<div class="family-group">
+								<h3 class="family-group-name">Design for agents</h3>
+								<ul class="family-list">
+									<li class="family-part--standalone">
+										<h4 class="family-name">Violet</h4>
+										<p>A design token engine. Tokens live on a tree; each node inherits, overrides or removes, and one source exports to CSS, Swift, Kotlin and more.</p>
+										<p class="family-state">
+											<span data-maturity="violet" class="mono family-status family-status--out">Preview, on npm</span>
+											<span class="mono family-alone">Stands alone</span>
+										</p>
+										<a href="violet/" aria-label="Violet: open the terminal">Open the terminal <i class="icon icon--right" aria-hidden="true"></i></a>
+									</li>
+									<li class="family-part--standalone">
+										<h4 class="family-name">Violet Components</h4>
+										<p>Web components that take their look from Violet tokens, as <code>violet-elements</code>. Each has a record an agent can read before using it. They run on FAST-AF, our fork of Microsoft FAST.</p>
+										<p class="family-state">
+											<span data-maturity="fast-af" class="mono family-status family-status--out">Preview, on npm</span>
+											<span class="mono family-alone">Stands alone</span>
+										</p>
+										<a href="fast-af/" aria-label="Violet Components: see every component">See every component <i class="icon icon--right" aria-hidden="true"></i></a>
+									</li>
+									<li class="family-part--standalone">
+										<h4 class="family-name">Specimen</h4>
+										<p>A component bench. It renders in Chromium and records what actually happened, so two versions are compared on evidence.</p>
+										<p class="family-state">
+											<span data-maturity="specimen" class="mono family-status family-status--out">Preview, on npm</span>
+											<span class="mono family-alone">Stands alone</span>
+										</p>
+										<a href="specimen/" aria-label="Specimen: compare two captures">Compare two captures <i class="icon icon--right" aria-hidden="true"></i></a>
+									</li>
+								</ul>
+							</div>
+							<div class="family-group">
+								<h3 class="family-group-name">Run and operate</h3>
+								<ul class="family-list">
+									<li>
+										<h4 class="family-name">Umbel</h4>
+										<p>A server you run for agents, built from plugins: knowledge, memory and your own commands, over MCP and a command line, with every answer traced to its source.</p>
+										<p class="family-state">
+											<span data-maturity="umbel" class="mono family-status family-status--out">Preview, on GitHub Releases and GHCR</span>
+										</p>
+										<a href="umbel/" aria-label="Umbel: see a real run">See a real run <i class="icon icon--right" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">Loam</h4>
+										<p>An application shell. Apps land in one chrome as plugins, and the shell's own state is commands, so agents drive it the way people do.</p>
+										<p class="family-state">
+											<span data-maturity="loam" class="mono family-status">In development</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/loam" aria-label="Loam: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">Botcore</h4>
+										<p>A Python package of developer tooling. A repository installs it so its coding agent gets the same lint, test and skill commands as every other repository.</p>
+										<p class="family-state">
+											<span data-maturity="botcore" class="mono family-status family-status--out">Beta, on PyPI</span>
+										</p>
+										<a href="botcore/" aria-label="Botcore: see a real session">See a real session <i class="icon icon--right" aria-hidden="true"></i></a>
+									</li>
+								</ul>
+							</div>
+							<div class="family-group">
+								<h3 class="family-group-name">This repository's tools</h3>
+								<ul class="family-list">
+									<li>
+										<h4 class="family-name">Alfred</h4>
+										<p>This repository's quality bot: architecture, language parity and command-description checks.</p>
+										<p class="family-state">
+											<span data-maturity="alfred" class="mono family-status">Internal</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/alfred" aria-label="Alfred: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">Health</h4>
+										<p>Repository health audits with a versioned JSON report and a static dashboard.</p>
+										<p class="family-state">
+											<span data-maturity="health" class="mono family-status">Internal</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/health" aria-label="Health: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+								</ul>
+							</div>
+						</div>
+						<p class="family-key">A part that <b>stands alone</b> has foundation packages that depend on nothing in AFD, so it can be adopted on its own; its CLI, server and command packages add AFD on top.</p>
+						<!-- generated:maturity:map:end -->
+					<a
+						class="text-link family-more"
+						href="https://github.com/lushly-dev/afd#the-rest-of-the-repository"
+						>See how they fit together <i class="icon icon--out" aria-hidden="true"></i></a
+					>
+				</div>
+			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="#top" class="wordmark" aria-label="AFD home"><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="https://github.com/lushly-dev/afd">Source</a
+				><a href="https://github.com/lushly-dev/afd/blob/main/docs/whitepaper/AFD-Whitepaper.md">Whitepaper</a
 				><a href="https://github.com/lushly-dev/afd/blob/main/LICENSE">MIT License</a
 				><a href="styleguide.html">Style guide</a>
 			</nav>
-			<span class="footer-edition">COMMAND MANIFESTO 3</span>
 		</footer>
 		<dialog class="result-dialog" aria-labelledby="result-dialog-title" data-result-dialog>
 			<div class="dialog-heading">
@@ -1112,21 +1340,6 @@ target_link_libraries(my_app PRIVATE afd::afd)</code></pre>
 				</button>
 			</div>
 			<pre tabindex="0"><code data-raw-result></code></pre>
-		</dialog>
-		<dialog
-			class="confirm-dialog"
-			aria-labelledby="confirm-title"
-			aria-describedby="confirm-description"
-			data-confirm-dialog
-		>
-			<span class="mono">LOCAL DEMO / DESTRUCTIVE ACTION</span>
-			<h2 id="confirm-title">Delete the demo tasks?</h2>
-			<p id="confirm-description" data-confirm-description></p>
-			<p>No undo. Nothing outside this browser tab is affected.</p>
-			<div class="confirm-actions">
-				<button type="button" class="button button--outline" data-delete-cancel>Cancel</button
-				><button type="button" class="button button--ink" data-delete-confirm>Delete tasks</button>
-			</div>
 		</dialog>
 	</body>
 </html>

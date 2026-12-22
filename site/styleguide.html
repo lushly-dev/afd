@@ -37,7 +37,6 @@
 			.sg-swatch code { padding-bottom: var(--space-3); color: var(--color-text-muted); }
 			.sg-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-4); }
 			.sg-field { position: relative; overflow: clip; isolation: isolate; min-height: 220px; padding: var(--space-5); display: flex; flex-direction: column; justify-content: space-between; }
-			.sg-field .big-numeral { font-size: 180px; }
 			.sg-field h3 { position: relative; z-index: 1; font: var(--weight-regular) var(--t-title) / 1 var(--font-display); }
 			.sg-field p { position: relative; z-index: 1; font-size: var(--t-small); max-width: 32ch; }
 			.sg-field code { position: relative; z-index: 1; font: var(--t-label) var(--font-mono); }
@@ -80,8 +79,7 @@
 	<body>
 		<main class="wrap sg">
 			<header class="sg-head">
-				<span class="section-index"><span class="fig-chip">Guide</span>Both sides of AFD</span>
-				<h1>Site style guide.<br><span>Decisions, not decoration.</span></h1>
+				<h1>Site style guide<br><span>for afd.dev and afd.design.</span></h1>
 				<p>
 					Every value on the AFD sites comes from <code>css/tokens-m2.css</code>. This page reads those tokens live
 					and draws every sample with the real classes, so it can't drift. The reasoning behind them lives in
@@ -99,7 +97,7 @@
 				</p>
 				<div class="sg-sides">
 					<div data-scheme="light" class="sg-on sg-on--signal">
-						<span class="section-index">afd.dev</span>
+						<span class="mono">afd.dev</span>
 						<p class="area-name">Development</p>
 						<p>Opens on red, the colour of a person and the UI. It shows commands, code and packages.</p>
 						<div class="manifesto-nav sg-nav">
@@ -109,7 +107,7 @@
 						</div>
 					</div>
 					<div data-scheme="light" class="sg-on sg-on--agent">
-						<span class="section-index">afd.design</span>
+						<span class="mono">afd.design</span>
 						<p class="area-name">Design</p>
 						<p>Opens on mint, the colour of an agent. It shows what a person sees and what an agent is told.</p>
 						<div class="manifesto-nav sg-nav">
@@ -128,39 +126,34 @@
 					colour fields so the page never runs two loud fields, or two light ones, back to back.
 				</p>
 				<div class="sg-fields">
-					<div class="sg-field" data-scheme="light" style="background: var(--field-signal); --numeral-fill: var(--numeral-on-signal)">
-						<span class="big-numeral" aria-hidden="true">01</span>
+					<div class="sg-field" data-scheme="light" style="background: var(--field-signal)">
 						<h3>Signal</h3>
-						<p>A dev-side hero only. The single loudest statement on the page.</p>
+						<p>A dev-side hero only. The loudest thing on the page.</p>
 						<code>--field-signal</code>
 					</div>
-					<div class="sg-field" data-scheme="light" style="background: var(--field-rule); --numeral-fill: var(--numeral-on-rule)">
-						<span class="big-numeral" aria-hidden="true">05</span>
+					<div class="sg-field" data-scheme="light" style="background: var(--field-rule)">
 						<h3>Rule</h3>
-						<p>The one-line slab. A step lighter than signal; never on screen with the hero.</p>
+						<p>The honesty check on the dev home. A step lighter than signal; never on screen with the hero.</p>
 						<code>--field-rule</code>
 					</div>
-					<div class="sg-field" data-scheme="light" style="background: var(--field-agent); --numeral-fill: var(--numeral-on-agent)">
-						<span class="big-numeral" aria-hidden="true">03</span>
+					<div class="sg-field" data-scheme="light" style="background: var(--field-agent)">
 						<h3>Agent</h3>
 						<p>A design-side hero, and any section that is about the agent. Mint always means agent.</p>
 						<code>--field-agent</code>
 					</div>
-					<div class="sg-field" style="background: var(--field-deep); color: var(--color-on-dark); --numeral-fill: var(--numeral-on-deep)">
-						<span class="big-numeral" aria-hidden="true">02</span>
+					<div class="sg-field" style="background: var(--field-deep); color: var(--color-on-dark)">
 						<h3>Deep</h3>
 						<p>The agent at work, packages and the foot of a page.</p>
 						<code>--field-deep</code>
 					</div>
-					<div class="sg-field" style="background: var(--field-ink); color: var(--color-on-dark); --numeral-fill: var(--numeral-on-ink)">
-						<span class="big-numeral" aria-hidden="true">08</span>
+					<div class="sg-field" style="background: var(--field-ink); color: var(--color-on-dark)">
 						<h3>Ink</h3>
-						<p>Live demos, proof and the finale.</p>
+						<p>Live demos and test results.</p>
 						<code>--field-ink</code>
 					</div>
 					<div class="sg-field" style="background: var(--field-rest); border: var(--rule-thin) solid var(--color-line)">
 						<h3>Rest</h3>
-						<p>Cream breathing room. No numeral: rests stay quiet.</p>
+						<p>Cream, between two colour fields. Reading goes here.</p>
 						<code>--field-rest</code>
 					</div>
 				</div>
@@ -169,46 +162,45 @@
 			<section class="sg-section" aria-labelledby="sg-type">
 				<h2 id="sg-type">Type ramp</h2>
 				<p>
-					Eight shared steps, plus sizes for the honesty statement and closing command. Archivo Black carries statements, Space Grotesk
-					carries reading and the thin half of each statement, IBM Plex Mono carries labels and code, and Inter
+					Shared steps, plus a size for a home page's opening sentence. Archivo Black carries headings, Space Grotesk
+					carries reading and the thin half of each heading, IBM Plex Mono carries labels and code, and Inter
 					carries the interface: navigation, buttons, fields, tabs and chips (<code>--font-ui</code>). A size
-					between two steps is a fraction of a step, never a new pixel value: a home page's poster line is
-					four fifths of display, and a long tool name is 0.82 of it.
+					between two steps is a fraction of a step, never a new pixel value: a long tool name is 0.82 of display.
 				</p>
 				<div class="sg-ramp" data-ramp>
-					<div data-token="--t-display"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-display) / var(--leading-tight) var(--font-display); letter-spacing: var(--tracking-display)">Commands</span></div>
-					<div data-token="--t-honesty"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-honesty) / var(--leading-tight) var(--font-display)">Via CLI</span></div>
-					<div data-token="--t-command"><code></code><span class="sample" style="font: var(--weight-strong) var(--t-command) / var(--leading-snug) var(--font-mono)">afd call</span></div>
-					<div data-token="--t-statement"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-statement) / var(--leading-tight) var(--font-display); letter-spacing: var(--tracking-display)">Access isn't enough.</span></div>
-					<div data-token="--t-title"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-title) / 1 var(--font-display)">A pause before the point of no return.</span></div>
-					<div data-token="--t-lead"><code></code><span class="sample" style="font-size: var(--t-lead); font-weight: var(--weight-thin)">An agent deserves the same care in its command contract.</span></div>
+					<div data-token="--t-display"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-display) / var(--leading-tight) var(--font-display); letter-spacing: var(--tracking-display)">Violet</span></div>
+					<div data-token="--t-opening"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-opening) / 1.04 var(--font-display); letter-spacing: var(--tracking-display)">Give your app an interface</span></div>
+					<div data-token="--t-sentence"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-sentence) / 1.04 var(--font-display); letter-spacing: var(--tracking-display)">When a call fails,</span></div>
+					<div data-token="--t-title"><code></code><span class="sample" style="font: var(--weight-regular) var(--t-title) / 1 var(--font-display)">Ask your coding agent</span></div>
+					<div data-token="--t-lead"><code></code><span class="sample" style="font-size: var(--t-lead); font-weight: var(--weight-thin)">A command is a function with a name, a description and checked inputs.</span></div>
 					<div data-token="--t-body"><code></code><span class="sample" style="font-size: var(--t-body)">Named capabilities, typed inputs and explicit prerequisites.</span></div>
 					<div data-token="--t-small"><code></code><span class="sample" style="font-size: var(--t-small)">This caller asks before execution.</span></div>
 					<div data-token="--t-code"><code></code><span class="sample" style="font: var(--t-code) var(--font-mono)">npm install @lushly-dev/afd-server @lushly-dev/afd-cli zod</span></div>
-					<div data-token="--t-label"><code></code><span class="sample section-index" style="font-size: var(--t-label)">Design for the agent</span></div>
+					<div data-token="--t-label"><code></code><span class="sample mono" style="font-size: var(--t-label)">Preview, on npm</span></div>
 				</div>
 			</section>
 
 			<section class="sg-section" aria-labelledby="sg-statement">
-				<h2 id="sg-statement">The statement</h2>
+				<h2 id="sg-statement">Section headings</h2>
 				<p>
-					Section headlines pair a heavy line with a thin one at the same size: the claim, then its turn. The
-					thin line sits in a direct child <code>&lt;span&gt;</code> of the <code>h2</code>.
+					A heading is one plain sentence that states a fact or says what you can do. It makes sense with
+					nothing else read, and nothing sits above it. Its first clause is heavy; the rest is thin, the same
+					size, in a direct child <code>&lt;span&gt;</code> of the <code>h2</code>.
 				</p>
-				<div class="sg-panel editorial-heading" style="display: block; margin: 0">
-					<h2>Access isn't enough.<br><span>Agents need good UX.</span></h2>
+				<div class="sg-panel editorial-heading" style="margin: 0">
+					<h2>When a call fails, <span>the error says how to fix it.</span></h2>
 				</div>
 			</section>
 
 			<section class="sg-section" aria-labelledby="sg-heroes">
 				<h2 id="sg-heroes">Heroes</h2>
 				<p>
-					Someone who lands on a page should know what it is before they scroll. A home page keeps its poster
-					line and adds a definition, the way in and three facts. A tool's page opens on a product hero: the
+					Someone who lands on a page should know what it is before they scroll. A home page opens
+					on one sentence, then a definition, the way in and three facts. A tool's page opens on a product hero: the
 					name, one line that says what kind of thing it is, a description of 15 to 35 words, the way in,
 					one small picture as proof, and three facts.
 				</p>
-				<h3>A tool's page</h3>
+				<h3>A tool’s page</h3>
 				<div data-scheme="light" class="sg-on sg-on--signal sg-hero">
 					<div class="opening-label">
 						<span class="crumb"><a href="#sg-heroes">Agent-First Development</a> / <b>Violet</b></span>
@@ -217,7 +209,7 @@
 					<div class="area-hero" style="margin-top: var(--space-6)">
 						<div>
 							<p class="area-name">Violet</p>
-							<p class="area-is">A design token engine.<br><span>Every change is a command.</span></p>
+							<p class="area-is">A design token engine.<br><span>People and agents change it with the same commands.</span></p>
 							<p class="area-lead">
 								Violet keeps a design system's tokens on one tree, where each theme stores only what it
 								changes. The CLI, the MCP server and your own code all call the same commands.
@@ -260,28 +252,25 @@
 				</div>
 				<h3>A home page</h3>
 				<p>
-					The poster line stays, at four fifths of display above 850px. Under it: the name in bold and what
-					it is, the way in, and the same three-facts strip. No proof figure. Only a home page keeps crop
-					marks. Neither hero uses the thin slash, which would run through the facts.
+					One sentence says what you can build. Under it: the name in bold and what it is, the way in, and
+					the same three-facts strip. No proof figure. Only a home page keeps crop marks. Neither hero uses
+					the thin slash, which would run through the facts.
 				</p>
 			</section>
 
 			<section class="sg-section" aria-labelledby="sg-anatomy">
 				<h2 id="sg-anatomy">Section anatomy</h2>
 				<p>
-					A figure label opens every numbered section. Colour fields carry a giant tone-on-tone numeral, bottom
-					right (bottom left when a panel fills the right). Crop marks frame posters and live stages. Stamps
-					confirm a result.
+					A heading, a sentence or two of explanation, then the thing itself. Crop marks frame a home page's
+					hero, the honesty check and live stages, and nothing else.
 				</p>
 				<div class="sg-row">
-					<span class="section-index"><span class="fig-chip">Fig. 03</span>Design for the agent</span>
 					<div class="sg-panel" style="width: 220px; height: 120px">
 						<span class="crop crop--tl" aria-hidden="true"></span>
 						<span class="crop crop--tr" aria-hidden="true"></span>
 						<span class="crop crop--bl" aria-hidden="true"></span>
 						<span class="crop crop--br" aria-hidden="true"></span>
 					</div>
-					<div class="slab__quote" style="font-size: var(--t-title); margin: 0; max-width: none">Via <mark>CLI</mark></div>
 				</div>
 			</section>
 
@@ -361,7 +350,7 @@
 			</section>
 
 			<section class="sg-section" aria-labelledby="sg-parts">
-				<h2 id="sg-parts">Parts a tool's page shares</h2>
+				<h2 id="sg-parts">Parts a tool’s page shares</h2>
 				<p>
 					A tool's page is not built from a template: each gets the sections its tool needs. Some parts recur,
 					and those live once in <code>css/area-kit.css</code>. Anything only one tool needs stays in that
@@ -482,12 +471,13 @@
 
 			<section class="sg-section" aria-labelledby="sg-words">
 				<h2 id="sg-words">Words</h2>
-				<p>The pages argue that nothing should be claimed that can't be shown. The copy follows the same rule.</p>
+				<p>Clear and practical. Say what the thing is and what it does for you, and show it.</p>
 				<div class="sg-dodont">
 					<div class="do">
 						<h3>Do</h3>
 						<ul>
 							<li>Say what kind of thing it is in the first screen: "A design token engine."</li>
+							<li>Write headings as plain sentences: "When a call fails, the error says how to fix it."</li>
 							<li>Read every number on the page from a run. If the tool changes, the page changes with it.</li>
 							<li>Open a status with its ladder word, then where it is: "Preview, on npm".</li>
 							<li>Label a fact by where it came from, and say what the tool does not do yet.</li>
@@ -495,9 +485,10 @@
 						</ul>
 					</div>
 					<div class="dont">
-						<h3>Don't</h3>
+						<h3>Don’t</h3>
 						<ul>
-							<li>Open a tool's page with a slogan and make the reader scroll to learn what it is.</li>
+							<li>Write slogans: "Call it. The tree answers." or "Don't take it on faith."</li>
+							<li>Number sections, or put a label above a heading.</li>
 							<li>Use a status word outside the ladder (Stable, Beta, Preview, In development, Internal).</li>
 							<li>Type a result into the page, or draw a demo that only looks live.</li>
 							<li>Show two things that look identical without saying why they are being shown.</li>
@@ -517,7 +508,7 @@
 
 			<section class="sg-section" aria-labelledby="sg-space">
 				<h2 id="sg-space">Space</h2>
-				<p>A nine-step scale, plus <code>--section-pad</code> for supporting sections, <code>--statement-pad</code> for major story beats and <code>--heading-gap</code> below each headline.</p>
+				<p>A nine-step scale, plus <code>--section-pad</code> for the dev home's sections, <code>--statement-pad</code> for a tool page's sections and <code>--heading-gap</code> below each headline.</p>
 				<div class="sg-space" data-space></div>
 			</section>
 
@@ -528,19 +519,18 @@
 					<div class="do">
 						<h3>Do</h3>
 						<ul>
-							<li>Light a statement word by word as it scrolls in (<code>data-lit</code>), on at most three statements per page.</li>
-							<li>Stamp a <code>&lt;mark&gt;</code> once its statement is fully lit.</li>
+							<li>Play a recording once when the reader reaches it, and let them skip or replay it.</li>
 							<li>Animate one-time entrances (the hero slash) with <code>--motion-enter</code> and <code>--ease-out</code>.</li>
 							<li>Give every animation a static state under <code>prefers-reduced-motion</code>.</li>
 						</ul>
 					</div>
 					<div class="dont">
-						<h3>Don't</h3>
+						<h3>Don’t</h3>
 						<ul>
 							<li>Loop motion behind text people are reading.</li>
 							<li>Hide content with opacity alone; use <code>hidden</code> or <code>inert</code>.</li>
 							<li>Animate layout properties; stick to transform and opacity.</li>
-							<li>Add a second bright-red field, a second light-up per section, or drafting grids.</li>
+							<li>Add a second bright-red field, text that lights up as you scroll, or drafting grids.</li>
 						</ul>
 					</div>
 				</div>

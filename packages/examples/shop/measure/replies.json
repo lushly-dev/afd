@@ -1,0 +1,206 @@
+{
+	"described": {
+		"command": "Create a refund of an order, to the card it was paid with. Refunds close 30 days after delivery, and one over $300 waits for a manager",
+		"input": "What the customer calls it, such as \"headphones\""
+	},
+	"find": {
+		"success": true,
+		"data": {
+			"order": {
+				"id": "ord-1042",
+				"item": "Wireless headphones, black",
+				"price": 240,
+				"delivered": "2030-03-04"
+			}
+		},
+		"confidence": 0.6,
+		"reasoning": "Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March",
+		"alternatives": [
+			{
+				"data": {
+					"order": {
+						"id": "ord-1038",
+						"item": "Kids' headphones, blue",
+						"price": 35,
+						"delivered": "2030-02-27"
+					}
+				},
+				"label": "Kids' headphones, blue",
+				"reason": "Also fits, delivered on 27 February",
+				"confidence": 0.4
+			}
+		]
+	},
+	"refunds": {
+		"ord-1042": {
+			"success": true,
+			"data": {
+				"id": "ref-1",
+				"orderId": "ord-1042",
+				"amount": 240,
+				"status": "waiting"
+			},
+			"reasoning": "Refunding $240 for Wireless headphones, black, delivered 2 days ago",
+			"warnings": [
+				{
+					"code": "TAKES_DAYS",
+					"message": "It can take 10 working days to reach the card ending 4417",
+					"severity": "info"
+				}
+			],
+			"undoCommand": "refund-cancel",
+			"undoArgs": {
+				"id": "ref-1"
+			}
+		},
+		"ord-1038": {
+			"success": true,
+			"data": {
+				"id": "ref-1",
+				"orderId": "ord-1038",
+				"amount": 35,
+				"status": "waiting"
+			},
+			"reasoning": "Refunding $35 for Kids' headphones, blue, delivered 7 days ago",
+			"warnings": [
+				{
+					"code": "TAKES_DAYS",
+					"message": "It can take 10 working days to reach the card ending 4417",
+					"severity": "info"
+				}
+			],
+			"undoCommand": "refund-cancel",
+			"undoArgs": {
+				"id": "ref-1"
+			}
+		}
+	},
+	"late": {
+		"success": false,
+		"error": {
+			"code": "REFUND_WINDOW_CLOSED",
+			"message": "Phone case was delivered 54 days ago, and refunds close after 30",
+			"suggestion": "Call credit-create with orderId ord-0990 to offer store credit instead",
+			"retryable": false
+		}
+	},
+	"large": {
+		"success": false,
+		"error": {
+			"code": "APPROVAL_REQUIRED",
+			"message": "refund-create needs approval before it runs",
+			"suggestion": "Ask the user to approve \"Refund $900 to Sam Ortiz for Laptop, 14-inch. It is over $300, so a manager has to agree\"; the application retries the same call once it has recorded the approval.",
+			"retryable": false,
+			"recovery": {
+				"kind": "external"
+			},
+			"details": {
+				"expiresAt": "2030-03-06T10:07:00.000Z",
+				"summary": "Refund $900 to Sam Ortiz for Laptop, 14-inch. It is over $300, so a manager has to agree"
+			}
+		}
+	},
+	"log": [
+		"2030-03-06T10:02:10Z INFO  200 order-find user=assistant",
+		"2030-03-06T10:05:31Z INFO  200 refund-create user=assistant",
+		"2030-03-07T09:15:02Z ERROR 422 CARD_CLOSED refund-send user=payments"
+	],
+	"journal": [
+		{
+			"timestamp": "2030-03-06T10:02:10.000Z",
+			"actor": {
+				"kind": "agent",
+				"id": "assistant",
+				"label": "Assistant"
+			},
+			"command": "order-find",
+			"input": {
+				"customer": "Dana Reed",
+				"item": "headphones"
+			},
+			"result": {
+				"success": true,
+				"data": {
+					"order": {
+						"id": "ord-1042",
+						"item": "Wireless headphones, black",
+						"price": 240,
+						"delivered": "2030-03-04"
+					}
+				},
+				"confidence": 0.6,
+				"reasoning": "Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March",
+				"alternatives": [
+					{
+						"data": {
+							"order": {
+								"id": "ord-1038",
+								"item": "Kids' headphones, blue",
+								"price": 35,
+								"delivered": "2030-02-27"
+							}
+						},
+						"label": "Kids' headphones, blue",
+						"reason": "Also fits, delivered on 27 February",
+						"confidence": 0.4
+					}
+				]
+			}
+		},
+		{
+			"timestamp": "2030-03-06T10:05:31.000Z",
+			"actor": {
+				"kind": "agent",
+				"id": "assistant",
+				"label": "Assistant"
+			},
+			"command": "refund-create",
+			"input": {
+				"orderId": "ord-1042",
+				"reason": "Dana said the black pair. The headband is cracked"
+			},
+			"result": {
+				"success": true,
+				"data": {
+					"id": "ref-1",
+					"orderId": "ord-1042",
+					"amount": 240,
+					"status": "waiting"
+				},
+				"reasoning": "Refunding $240 for Wireless headphones, black, delivered 2 days ago",
+				"warnings": [
+					{
+						"code": "TAKES_DAYS",
+						"message": "It can take 10 working days to reach the card ending 4417",
+						"severity": "info"
+					}
+				],
+				"undoCommand": "refund-cancel",
+				"undoArgs": {
+					"id": "ref-1"
+				}
+			}
+		},
+		{
+			"timestamp": "2030-03-07T09:15:02.000Z",
+			"actor": {
+				"kind": "service",
+				"id": "payments",
+				"label": "Payments"
+			},
+			"command": "refund-send",
+			"input": {
+				"id": "ref-1"
+			},
+			"result": {
+				"success": false,
+				"error": {
+					"code": "CARD_CLOSED",
+					"message": "The bank turned back $240 because the card ending 4417 is closed",
+					"suggestion": "Call credit-create with orderId ord-1042 to give store credit, or refund-send again once Dana Reed has added another card",
+					"retryable": false
+				}
+			}
+		}
+	]
+}

@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { call, SECTION_ALIASES, SECTIONS } from '../site/js/runtime.js';
 import { htmlPages, noindex, pageUrl, sitemapUrls } from './check-site.mjs';
 
 const site = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'site');
@@ -63,6 +64,23 @@ describe('site indexing', () => {
 				/Agent-First (Development|Design)/,
 				`${page}'s title must name Agent-First Development or Agent-First Design`
 			);
+		});
+	}
+});
+
+/** `section-go` scrolls to these, and an older link's name still has to reach a section. */
+describe("the home page's sections", () => {
+	const home = readFileSync(join(site, 'index.html'), 'utf8');
+	for (const section of SECTIONS) {
+		it(`#${section} is on the page`, () => {
+			assert.ok(home.includes(`id="${section}"`), `site/index.html has no id="${section}"`);
+		});
+	}
+	for (const [old, section] of Object.entries(SECTION_ALIASES)) {
+		it(`#${old} still reaches #${section}`, async () => {
+			assert.ok(!home.includes(`id="${old}"`), `#${old} is back, so it needs no other name`);
+			const result = await call('section-go', { section: old });
+			assert.deepEqual(result.data, { section });
 		});
 	}
 });

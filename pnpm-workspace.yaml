@@ -17,6 +17,7 @@ packages:
   - "packages/examples/todo-directclient/backend"
   - "packages/examples/todo-directclient/frontend"
   - "packages/examples/seed-library"
+  - "packages/examples/shop"
   - "packages/examples/pond"
   - "packages/examples/professional-workspaces"
   - "packages/examples/showcase/backend"

@@ -1,0 +1,1439 @@
+/* The home page.
+ *
+ * Loaded after manifesto-3.css and before refined.css. The page explains AFD in the order a
+ * developer asks about it: what it is, whether it helps, what you write, a demo, how to start.
+ * Headings state a fact in a sentence. The first clause is heavy and the rest is light, so a long
+ * plain sentence still reads as a headline.
+ *
+ * Tokens only: no hex values, no px font sizes.
+ */
+
+/* ── A section: a sentence, an explanation, then the thing itself ── */
+
+.plain,
+:root :is(.experience, .agent-design, .evidence-band) {
+	padding-block: var(--section-pad);
+}
+
+.plain--ink {
+	--muted: var(--color-on-dark-muted);
+	--line: var(--color-on-dark-line);
+	background: var(--field-ink);
+	color: var(--color-on-dark);
+}
+
+.plain--rest {
+	background: var(--field-rest);
+}
+
+.plain-head {
+	display: grid;
+	gap: var(--space-5);
+	margin-bottom: var(--space-7);
+}
+
+.plain-head h2 > span {
+	color: var(--muted);
+	font-family: var(--font-sans);
+	font-weight: var(--weight-thin);
+	letter-spacing: var(--tracking-thin);
+}
+
+:root :is(.plain--ink, .experience, .evidence-band) .plain-head h2 > span {
+	color: var(--accent-agent);
+}
+
+.agent-design .plain-head h2 > span {
+	color: var(--accent-agent-text);
+}
+
+.plain-head > p {
+	max-width: 36em;
+	font-size: var(--t-lead);
+	font-weight: var(--weight-thin);
+	line-height: 1.5;
+}
+
+.plain h3 {
+	font-size: var(--t-lead);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-snug);
+}
+
+/* A dark section's focus ring and links. */
+.plain--ink :focus-visible {
+	outline-color: var(--accent-agent);
+}
+
+/* ── One result, read in part and in full ─────────────────────── */
+
+.told-intro {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--space-8);
+	margin-bottom: var(--space-7);
+}
+
+.told-intro .plain-head {
+	margin-bottom: 0;
+}
+
+/* Two pairs of headphones, drawn once and used wherever an order is shown. */
+.headphones {
+	display: block;
+	width: 100%;
+	height: auto;
+	aspect-ratio: 120 / 112;
+	fill: currentColor;
+}
+
+.headphones-band {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 9;
+	stroke-linecap: round;
+}
+
+.headphones--kids {
+	color: var(--afd-blue-300);
+}
+
+/* What the customer wrote, over the two orders it could mean. */
+.ask {
+	width: 340px;
+	margin: 0;
+}
+
+.ask blockquote {
+	position: relative;
+	margin: 0;
+	padding: var(--space-5) var(--space-6);
+	border-radius: 24px 24px 24px 6px;
+	background: var(--color-surface);
+	box-shadow: var(--shadow-float);
+	font-size: var(--t-lead);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-snug);
+}
+
+.ask figcaption {
+	margin: var(--space-3) var(--space-2) 0;
+	color: var(--muted);
+	font-size: var(--t-small);
+}
+
+.ask-pairs {
+	display: grid;
+	grid-template-columns: 1.35fr 1fr;
+	align-items: end;
+	justify-items: center;
+	gap: var(--space-3) var(--space-6);
+	margin-top: var(--space-6);
+	padding-inline: var(--space-4);
+}
+
+.ask-pairs b {
+	font-size: var(--t-body);
+	font-weight: var(--weight-strong);
+}
+
+/* Two cards on shared rows: a heading, what the agent read, what it said, what it did. */
+.told {
+	display: grid;
+	grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+	grid-template-rows: auto 1fr auto auto;
+	gap: var(--space-6) var(--space-5);
+}
+
+.told-way {
+	display: grid;
+	grid-row: span 4;
+	grid-template-rows: subgrid;
+	min-width: 0;
+	padding: var(--space-6);
+	border-radius: var(--radius-panel, 14px);
+	box-shadow: var(--shadow-float);
+}
+
+.told-way--answer {
+	--muted: var(--color-on-dark-muted);
+	--line: var(--color-on-dark-line);
+	background: var(--field-ink);
+	color: var(--color-on-dark);
+}
+
+.told-way--full {
+	--muted: var(--color-text-muted);
+	--line: var(--color-line);
+	background: var(--color-surface);
+}
+
+/* The answer, seen through a keyhole. */
+.keyhole {
+	position: relative;
+	display: grid;
+	justify-self: center;
+	align-self: center;
+	place-items: start center;
+	width: 232px;
+	height: 316px;
+	color: var(--afd-ink);
+}
+
+.keyhole::before,
+.keyhole::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	background: var(--afd-paper-bright);
+	translate: -50% 0;
+}
+
+.keyhole::before {
+	top: 0;
+	width: 232px;
+	height: 232px;
+	border-radius: 50%;
+}
+
+.keyhole::after {
+	bottom: 0;
+	width: 160px;
+	height: 150px;
+	clip-path: polygon(31% 0, 69% 0, 100% 100%, 0 100%);
+}
+
+.keyhole > div {
+	z-index: 1;
+	display: grid;
+	align-content: center;
+	justify-items: center;
+	gap: var(--space-3);
+	width: 9.5em;
+	height: 232px;
+	text-align: center;
+}
+
+.keyhole .headphones {
+	width: 76px;
+}
+
+.keyhole p {
+	font-size: var(--t-body);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-snug);
+}
+
+.told-fields {
+	align-self: center;
+	margin: 0;
+}
+
+.told-fields > div {
+	display: grid;
+	grid-template-columns: 11.5em minmax(0, 1fr);
+	gap: var(--space-1) var(--space-5);
+	padding-block: var(--space-4);
+	border-top: var(--rule-thin) solid var(--line);
+}
+
+.told-fields > div:first-child {
+	padding-top: 0;
+	border-top: 0;
+}
+
+.told-fields dt {
+	color: var(--muted);
+	font-size: var(--t-small);
+	line-height: 1.5;
+}
+
+.told-fields dt code,
+.sayings-lists dd code {
+	font-size: var(--t-code);
+}
+
+.told-fields dt code {
+	display: block;
+	color: var(--accent-agent-text);
+}
+
+.told-fields dd {
+	margin: 0;
+	font-size: var(--t-body);
+	line-height: 1.5;
+}
+
+.told-fields .told-answer {
+	font-size: var(--t-lead);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-snug);
+}
+
+.told-score {
+	display: inline-block;
+	width: 9em;
+	height: 10px;
+	margin-right: var(--space-3);
+	border-radius: 5px;
+	background: linear-gradient(var(--accent-agent-text) 0 0) 0 / calc(var(--share) * 100%) 100%
+		no-repeat color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.told-reply {
+	margin: 0;
+	padding-left: var(--space-4);
+	border-left: var(--rule) solid var(--accent-agent);
+}
+
+.told-way--full .told-reply {
+	border-color: var(--accent-agent-text);
+}
+
+.told-reply blockquote {
+	margin: 0;
+	font-size: var(--t-body);
+	line-height: 1.5;
+}
+
+.told-reply figcaption {
+	margin-top: var(--space-2);
+	color: var(--muted);
+	font-size: var(--t-small);
+}
+
+.told-outcome {
+	padding-top: var(--space-5);
+	border-top: var(--rule-thin) solid var(--line);
+}
+
+.told-outcome h4 {
+	margin: 0;
+	font-size: var(--t-title);
+	font-weight: var(--weight-strong);
+	line-height: 1.1;
+	letter-spacing: -0.02em;
+}
+
+.told-outcome p {
+	max-width: 30em;
+	margin-top: var(--space-3);
+	color: var(--muted);
+	font-size: var(--t-body);
+	line-height: 1.5;
+}
+
+.told-outcome b {
+	color: var(--color-text);
+	font-weight: var(--weight-strong);
+}
+
+.told-way--answer .told-outcome b {
+	color: var(--color-on-dark);
+}
+
+/* The person's side of the same result. */
+.told-person {
+	display: grid;
+	grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+	align-items: start;
+	gap: var(--space-5);
+	margin-top: var(--space-8);
+}
+
+.told-person-copy {
+	min-width: 0;
+	padding-right: var(--space-6);
+}
+
+.told-person-copy > p,
+.told-note p {
+	margin-top: var(--space-3);
+	color: var(--color-text-muted);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+.told-raw {
+	margin-top: var(--space-5);
+}
+
+.told-raw summary {
+	font-size: var(--t-small);
+	font-weight: var(--weight-medium);
+	cursor: pointer;
+}
+
+.told-raw pre {
+	max-height: 26em;
+	margin-top: var(--space-4);
+	padding: var(--space-5);
+	overflow: auto;
+	border-radius: var(--radius-panel, 14px);
+	background: var(--color-code-bg);
+	color: var(--color-code-text);
+	font-size: var(--t-code);
+	line-height: 1.6;
+}
+
+.told-screen {
+	padding: var(--space-6);
+	border-radius: var(--radius-panel, 14px);
+	background: var(--color-surface);
+	box-shadow: var(--shadow-float);
+}
+
+.told-question {
+	font-size: var(--t-lead);
+	font-weight: var(--weight-strong);
+}
+
+.told-question + p {
+	margin-top: var(--space-1);
+	color: var(--color-text-muted);
+	font-size: var(--t-small);
+}
+
+.told-choices {
+	display: grid;
+	gap: var(--space-3);
+	margin-top: var(--space-4);
+}
+
+.told-choices button {
+	display: grid;
+	grid-template-columns: 44px minmax(0, 1fr);
+	align-items: center;
+	gap: 0 var(--space-5);
+	padding: var(--space-4);
+	border: var(--rule-thin) solid var(--color-line);
+	border-radius: var(--radius-control, 8px);
+	background: var(--color-surface);
+	color: var(--color-text);
+	font: var(--t-body) / 1.45 var(--font-sans);
+	text-align: left;
+	cursor: pointer;
+	transition: border-color var(--motion-fast), background-color var(--motion-fast);
+}
+
+.told-choices button:hover,
+.told-choices button[aria-pressed="true"] {
+	border-color: var(--color-text);
+}
+
+.told-choices button[aria-pressed="true"] {
+	background: color-mix(in srgb, var(--accent-human) 12%, var(--color-surface));
+}
+
+.told-choices .headphones {
+	grid-row: 1 / 3;
+}
+
+.told-choices button b {
+	font-weight: var(--weight-strong);
+}
+
+.told-choices button span {
+	grid-row: 2;
+	grid-column: 2;
+	color: var(--color-text-muted);
+	font-size: var(--t-small);
+}
+
+.told-choices button strong {
+	color: var(--color-text);
+	font-weight: var(--weight-strong);
+}
+
+.told-filed {
+	margin-top: var(--space-4);
+	color: var(--color-text-muted);
+	font-size: var(--t-small);
+}
+
+.told-note {
+	max-width: 44em;
+	margin-top: var(--space-8);
+}
+
+/* ── What a screen says, and what a tool says ─────────────────── */
+
+.plain--agent {
+	--muted: var(--accent-agent-text);
+	--line: var(--color-on-color-line);
+	background: var(--field-agent);
+	color: var(--color-text);
+}
+
+.says-row {
+	display: grid;
+	grid-template-columns: 9em minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr);
+	gap: var(--space-5);
+	padding-block: var(--space-6);
+	border-top: var(--rule-thin) solid var(--line);
+}
+
+.says-row > h3 {
+	text-wrap: balance;
+}
+
+.says-row > div {
+	display: grid;
+	grid-template-rows: auto 1fr;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.says-row h4 {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--t-small);
+	font-weight: var(--weight-medium);
+}
+
+.says-card,
+.says-bare p,
+.says-afd dl {
+	margin: 0;
+	padding: var(--space-5);
+	border-radius: var(--radius-panel, 14px);
+	font-size: var(--t-body);
+	line-height: 1.5;
+}
+
+.says-card {
+	display: grid;
+	align-content: start;
+	background: var(--color-surface);
+	box-shadow: var(--shadow-float);
+}
+
+.says-card b {
+	font-weight: var(--weight-strong);
+}
+
+.says-card p {
+	color: var(--color-text-muted);
+}
+
+.says-card .says-keys {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+	margin-top: var(--space-4);
+}
+
+.says-keys span {
+	padding: var(--space-2) var(--space-3);
+	border: var(--rule-thin) solid var(--color-text);
+	border-radius: var(--radius-control, 8px);
+	color: var(--color-text);
+	font: var(--weight-medium) var(--t-small) / 1.3 var(--font-ui, var(--font-sans));
+}
+
+.says-keys span:first-child {
+	border-color: var(--accent-human);
+	background: var(--accent-human);
+	color: var(--color-on-signal);
+}
+
+.says-bare p {
+	border: var(--rule-thin) dashed var(--color-text);
+	font-size: var(--t-code);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.says-afd dl {
+	display: grid;
+	align-content: start;
+	gap: var(--space-4);
+	background: var(--field-ink);
+	box-shadow: var(--shadow-float);
+	color: var(--color-on-dark);
+}
+
+.says-afd dt {
+	color: var(--accent-agent);
+	font-size: var(--t-small);
+}
+
+.says-afd dt code {
+	margin-left: var(--space-2);
+	color: var(--color-on-dark-muted);
+	font-size: var(--t-code);
+}
+
+.says-afd dd {
+	margin: var(--space-1) 0 0;
+	overflow-wrap: anywhere;
+}
+
+.says-afd dd.mono {
+	font-size: var(--t-code);
+}
+
+.says-note {
+	padding-top: var(--space-5);
+	border-top: var(--rule-thin) solid var(--line);
+	color: var(--muted);
+	font-size: var(--t-small);
+	line-height: 1.5;
+}
+
+.says-why {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: var(--space-6);
+	margin-top: var(--space-8);
+}
+
+.says-why p {
+	margin-top: var(--space-3);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+/* ── The same three calls, in two logs ────────────────────────── */
+
+.request-log,
+.journal {
+	display: grid;
+	align-content: start;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.request-log {
+	gap: var(--space-4);
+	font: var(--t-code) / 1.6 var(--mono);
+	overflow-wrap: anywhere;
+}
+
+.request-log li {
+	padding-left: var(--space-4);
+	border-left: var(--rule) solid var(--line);
+}
+
+.request-log span {
+	display: block;
+}
+
+.request-log span:first-child {
+	color: var(--muted);
+}
+
+.request-log .request-log-error {
+	border-color: var(--accent-human);
+}
+
+.journal {
+	gap: var(--space-5);
+}
+
+.journal > li {
+	display: grid;
+	gap: var(--space-2);
+	padding-left: var(--space-4);
+	border-left: var(--rule) solid var(--color-line-strong, var(--line));
+}
+
+.journal > .journal-error {
+	border-color: var(--accent-human);
+}
+
+.journal-call {
+	font-size: var(--t-body);
+}
+
+.journal-call b {
+	margin-right: var(--space-2);
+	font-weight: var(--weight-strong);
+}
+
+.journal-call span {
+	color: var(--muted);
+	font-size: var(--t-small);
+}
+
+.journal-input {
+	font: var(--t-code) / 1.6 var(--mono);
+	overflow-wrap: anywhere;
+}
+
+.journal-input b {
+	color: var(--accent-agent-text);
+	font-weight: var(--weight-medium);
+}
+
+.journal dl {
+	display: grid;
+	gap: var(--space-1);
+	margin: 0;
+}
+
+.journal dl > div {
+	display: grid;
+	grid-template-columns: 7.5em minmax(0, 1fr);
+	gap: var(--space-4);
+	font-size: var(--t-body);
+	line-height: 1.5;
+}
+
+.journal dt {
+	color: var(--muted);
+	font-size: var(--t-small);
+	line-height: 1.7;
+}
+
+.journal dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+/* ── The same job, two ways ───────────────────────────────────── */
+
+.two-ways {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-5);
+}
+
+.two-ways-bar {
+	display: flex;
+	grid-column: 1 / -1;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3) var(--space-5);
+}
+
+@media (scripting: none) {
+	.two-ways-bar button {
+		display: none;
+	}
+}
+
+.two-ways-bar p {
+	color: var(--muted);
+	font-size: var(--t-small);
+}
+
+.two-ways-bar .mono {
+	display: inline-block;
+	min-width: 4.5em;
+	color: var(--color-on-dark);
+	font-size: var(--t-body);
+	font-variant-numeric: tabular-nums;
+}
+
+.way {
+	--way: var(--accent-agent);
+	position: relative;
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr);
+	gap: var(--space-4);
+	min-width: 0;
+	padding: var(--space-5);
+	border-radius: var(--radius-panel, 14px);
+	background: var(--panel-on-dark);
+	box-shadow: var(--shadow-float-dark);
+}
+
+.way--browser {
+	--way: var(--accent-human);
+	grid-template-rows: auto auto auto;
+}
+
+.way > header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--space-1) var(--space-4);
+}
+
+.way h3 {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-3);
+}
+
+.way h3::before {
+	content: "";
+	width: 10px;
+	height: 10px;
+	background: var(--way);
+}
+
+.way > header p {
+	display: flex;
+	gap: var(--space-4);
+	color: var(--muted);
+	font-size: var(--t-code);
+	font-variant-numeric: tabular-nums;
+}
+
+/* The page the agent worked on. The ring is what it pressed next. */
+.way-page {
+	position: relative;
+	overflow: hidden;
+	border-radius: var(--radius-control, 8px);
+	background: var(--afd-paper-bright);
+}
+
+.way-page img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.way-ring {
+	position: absolute;
+	top: calc(var(--y) * 100%);
+	left: calc(var(--x) * 100%);
+	width: calc(var(--w) * 100%);
+	height: calc(var(--h) * 100%);
+	border-radius: var(--radius-control, 8px);
+	outline: var(--rule-heavy) solid var(--accent-human);
+	outline-offset: 2px;
+}
+
+.way-now {
+	min-height: 1.5em;
+	font: var(--t-code) / 1.5 var(--mono);
+}
+
+.way-calls {
+	display: grid;
+	align-content: start;
+	gap: var(--space-4);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.way-calls li {
+	display: grid;
+	gap: var(--space-1);
+	padding-left: var(--space-4);
+	border-left: var(--rule) solid var(--accent-agent);
+	animation: way-in var(--motion-fast) var(--ease-out);
+}
+
+.way-calls li[data-coming] {
+	visibility: hidden;
+	animation: none;
+}
+
+.way-calls code {
+	overflow-wrap: anywhere;
+	color: var(--color-on-dark);
+	font-size: var(--t-code);
+	line-height: 1.55;
+}
+
+.way-calls code b {
+	color: var(--accent-agent);
+	font-weight: var(--weight-medium);
+}
+
+.way-calls span {
+	color: var(--muted);
+	font-size: var(--t-small);
+}
+
+@keyframes way-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+}
+
+/* ── What the runs measured ───────────────────────────────────── */
+
+.findings {
+	display: grid;
+	grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+	gap: var(--space-8);
+	margin-top: var(--space-8);
+}
+
+.results-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--t-small);
+}
+
+.results-table caption {
+	padding-bottom: var(--space-4);
+	color: var(--muted);
+	text-align: left;
+}
+
+.results-table tbody {
+	border-top: var(--rule-thin) solid var(--line);
+}
+
+.results-table th {
+	padding: 0 var(--space-5) 0 0;
+	font-weight: var(--weight-regular);
+	text-align: left;
+	vertical-align: top;
+}
+
+.results-table th[scope="rowgroup"] {
+	width: 34%;
+	padding-block: var(--space-4);
+	font-size: var(--t-body);
+	font-weight: var(--weight-medium);
+	line-height: var(--leading-snug);
+}
+
+.results-table th[scope="row"] {
+	width: 7em;
+	color: var(--muted);
+}
+
+.results-table td {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	font-size: var(--t-body);
+	font-variant-numeric: tabular-nums;
+	font-weight: var(--weight-medium);
+	white-space: nowrap;
+}
+
+.results-table tr:first-child > :is(td, th[scope="row"]) {
+	padding-top: var(--space-4);
+}
+
+.results-table tr:last-child > :is(td, th[scope="row"]) {
+	padding-top: var(--space-2);
+	padding-bottom: var(--space-4);
+}
+
+/* One scale for each measure: the longer bar of a pair fills the track. */
+.bar {
+	flex: none;
+	width: calc(var(--share) * (100% - 6.5em));
+	min-width: 3px;
+	height: 12px;
+	border-radius: 0 4px 4px 0;
+	background: var(--accent-human);
+}
+
+.bar--commands {
+	background: var(--accent-agent);
+}
+
+.findings-notes {
+	display: grid;
+	align-content: start;
+	gap: var(--space-6);
+}
+
+.findings-notes p {
+	margin-top: var(--space-2);
+	color: var(--muted);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+.findings-notes span {
+	color: var(--color-on-dark);
+	font-weight: var(--weight-medium);
+}
+
+/* ── What a command is ────────────────────────────────────────── */
+
+.command-explained {
+	display: grid;
+	grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+	align-items: center;
+	gap: var(--space-8);
+}
+
+.command-explained .command-source pre {
+	font-size: var(--t-code);
+}
+
+.command-parts {
+	margin: 0;
+}
+
+.command-parts > div {
+	padding-block: var(--space-4);
+	border-top: var(--rule-thin) solid var(--color-line);
+}
+
+.command-parts > div:first-child {
+	border-top: 0;
+}
+
+.command-parts dt code {
+	font-size: var(--t-body);
+	font-weight: var(--weight-strong);
+}
+
+.command-parts dd {
+	margin: var(--space-1) 0 0;
+	color: var(--color-text-muted);
+	font-size: var(--t-body);
+	line-height: 1.5;
+}
+
+/* ── The demo keeps one heading style with the rest of the page ── */
+
+:root .experience .plain-head {
+	margin-bottom: var(--space-6);
+}
+
+.experience .plain-head > p {
+	color: var(--color-on-dark-muted);
+}
+
+/* Every field, by when a caller reads it. */
+.sayings-lists {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-8);
+}
+
+.sayings-lists h3 {
+	margin: 0;
+	padding-bottom: var(--space-3);
+	border-bottom: var(--rule) solid var(--color-text);
+	font-size: var(--t-lead);
+	font-weight: var(--weight-strong);
+}
+
+.sayings-lists dl {
+	margin: 0;
+}
+
+.sayings-lists dl > div {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 0.72fr);
+	align-items: baseline;
+	gap: var(--space-4);
+	padding-block: var(--space-3);
+	border-bottom: var(--rule-thin) solid var(--color-on-color-line);
+}
+
+.sayings-lists dt {
+	font-size: var(--t-body);
+	line-height: 1.45;
+}
+
+.sayings-lists dd {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 var(--space-3);
+	margin: 0;
+	color: var(--accent-agent-text);
+}
+
+/* ── The rule ─────────────────────────────────────────────────── */
+
+.rule {
+	display: grid;
+	gap: var(--space-6);
+}
+
+:root .rule h2 {
+	max-width: 12em;
+	font-size: clamp(36px, 1rem + 5.2vw, 92px);
+	line-height: 1;
+	text-wrap: balance;
+}
+
+.rule p {
+	max-width: 34em;
+	font-size: var(--t-lead);
+	line-height: 1.5;
+}
+
+/* ── An app you already have ──────────────────────────────────── */
+
+.before-after {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	align-items: start;
+	gap: var(--space-5);
+}
+
+.before-after .command-source pre {
+	font-size: var(--t-code);
+}
+
+:root .before-after .command-source figcaption span + span {
+	color: inherit;
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+:root .before-after .command-source {
+	--source-accent: var(--accent-agent);
+}
+
+:root .before-after .command-source--before {
+	--source-accent: var(--accent-human);
+}
+
+/* ── Getting started ──────────────────────────────────────────── */
+
+.start-ways {
+	display: grid;
+	grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+	gap: var(--space-8);
+}
+
+.start-hand {
+	display: grid;
+	align-content: start;
+	gap: var(--space-7);
+	min-width: 0;
+}
+
+.start-way {
+	min-width: 0;
+}
+
+.start-way > p:not(.copy-status) {
+	margin-top: var(--space-3);
+	color: var(--muted);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+.start-way .install-tabs {
+	margin-top: var(--space-4);
+}
+
+:root .plain--ink .install-command {
+	margin-top: var(--space-4);
+	padding: var(--space-4) var(--space-5);
+	background: var(--panel-on-dark);
+	box-shadow: var(--shadow-float-dark);
+}
+
+.plain--ink .install-command pre {
+	font-size: var(--t-code);
+}
+
+.prompt-card {
+	margin-top: var(--space-5);
+	padding: var(--space-5);
+	border-radius: var(--radius-panel, 14px);
+	background: var(--panel-on-dark);
+	box-shadow: var(--shadow-float-dark);
+}
+
+.prompt-card pre {
+	margin-bottom: var(--space-5);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font: var(--t-body) / 1.6 var(--font-sans);
+}
+
+.prompt-card code {
+	font: inherit;
+}
+
+/* The chosen language, on a dark field. */
+:root .plain.plain--ink .install-tabs button {
+	color: var(--color-on-dark-muted);
+}
+
+:root .plain.plain--ink .install-tabs button:hover {
+	background: var(--key-on-dark);
+}
+
+:root .plain.plain--ink .install-tabs button[aria-selected="true"]::after {
+	background: var(--accent-agent);
+}
+
+:root .plain.plain--ink .install-tabs button[aria-selected="true"] {
+	border-color: var(--accent-agent);
+	background: var(--key-on-dark-hover);
+	color: var(--color-on-dark);
+}
+
+.plain--ink .install-versions {
+	border-top-color: var(--line);
+}
+
+.plain--ink .install-versions dd .mono {
+	color: var(--color-on-dark);
+}
+
+/* ── Questions ────────────────────────────────────────────────── */
+
+.questions-layout {
+	display: grid;
+	grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+	gap: var(--space-8);
+}
+
+.questions details {
+	border-top: var(--rule-thin) solid var(--color-line);
+}
+
+.questions details:last-child {
+	border-bottom: var(--rule-thin) solid var(--color-line);
+}
+
+.questions summary {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--space-5);
+	padding-block: var(--space-5);
+	font-size: var(--t-lead);
+	font-weight: var(--weight-medium);
+	line-height: var(--leading-snug);
+	list-style: none;
+	cursor: pointer;
+}
+
+.questions summary::-webkit-details-marker {
+	display: none;
+}
+
+.questions summary::after {
+	content: "+";
+	color: var(--color-text-muted);
+	font-weight: var(--weight-thin);
+}
+
+.questions details[open] summary::after {
+	content: "−";
+}
+
+.questions details p {
+	max-width: 38em;
+	padding-bottom: var(--space-6);
+	color: var(--color-text-muted);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+/* ── The other tools ──────────────────────────────────────────── */
+
+:root .evidence-band .wrap.family {
+	margin-top: 0;
+	padding-top: 0;
+	border-top: 0;
+}
+
+.evidence-band .plain-head > p {
+	color: var(--muted);
+}
+
+/* Four groups in two columns: a name with its status, then what it is. */
+:root .evidence-band .family-map {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-7) var(--space-8);
+}
+
+:root .evidence-band .family-map .family-group {
+	display: block;
+	grid-column: auto;
+	margin: 0;
+}
+
+:root .evidence-band .family-map .family-group-name {
+	margin-bottom: var(--space-4);
+	font: var(--weight-strong) var(--t-body) var(--font-sans);
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+:root .evidence-band .family-map .family-list {
+	display: block;
+}
+
+:root .evidence-band .family-map .family-list li {
+	grid-template-columns: 7.5em minmax(0, 1fr);
+	gap: var(--space-2) var(--space-5);
+	padding-block: var(--space-4);
+}
+
+:root .evidence-band .family-map .family-list li:last-child {
+	border-bottom: 0;
+}
+
+:root .evidence-band .family-map .family-name {
+	grid-row: 1 / 3;
+	font-size: var(--t-body);
+}
+
+:root .evidence-band .family-map .family-list p:not(.family-state) {
+	grid-column: 2;
+	line-height: 1.55;
+}
+
+:root .evidence-band .family-map .family-state {
+	flex-flow: row wrap;
+	grid-row: 2;
+	grid-column: 2;
+	gap: 0 var(--space-3);
+	padding-right: var(--space-8);
+}
+
+:root .evidence-band .family-map :is(.family-status, .family-alone) {
+	color: var(--muted);
+	font: var(--t-code) / 1.6 var(--font-ui, var(--font-sans));
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+:root .evidence-band .family-map .family-list a {
+	grid-row: 2;
+	grid-column: 2;
+	justify-self: end;
+}
+
+/* ── Narrower screens ─────────────────────────────────────────── */
+
+@media (max-width: 1100px) {
+	.findings,
+	.command-explained,
+	.start-ways,
+	.questions-layout {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-7);
+	}
+
+	.says-row {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.says-row > :is(h3, .says-afd) {
+		grid-column: 1 / -1;
+	}
+
+	.told,
+	.told-person,
+	.sayings-lists,
+	.before-after,
+	:root .evidence-band .family-map {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+@media (max-width: 850px) {
+	.two-ways {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.plain-head {
+		margin-bottom: var(--space-6);
+	}
+
+	.told-intro {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-6);
+	}
+
+	.says-why {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.ask {
+		width: min(340px, 100%);
+	}
+}
+
+@media (max-width: 620px) {
+	.way {
+		padding: var(--space-4);
+	}
+
+	.says-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.told-way,
+	.told-screen {
+		padding: var(--space-5) var(--space-4);
+	}
+
+	.told-person-copy {
+		padding-right: 0;
+	}
+
+	.told-fields > div {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.told-fields dt code {
+		display: inline;
+		margin-left: var(--space-2);
+	}
+
+	.told-choices button {
+		grid-template-columns: 32px minmax(0, 1fr);
+		gap: 0 var(--space-3);
+	}
+
+	.journal dl > div {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0;
+	}
+
+	/* The measure gets its own line, so the bars keep enough length to compare. */
+	.results-table tbody {
+		display: grid;
+		grid-template-columns: 6em minmax(0, 1fr);
+	}
+
+	.results-table tbody tr {
+		display: contents;
+	}
+
+	.results-table th[scope="rowgroup"] {
+		grid-column: 1 / -1;
+		width: auto;
+		padding-bottom: 0;
+	}
+
+	.results-table tr:first-child > :is(td, th[scope="row"]) {
+		padding-top: var(--space-2);
+	}
+
+	:root .evidence-band .family-map .family-list li {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+
+	:root .evidence-band .family-map .family-name,
+	:root .evidence-band .family-map .family-list a {
+		grid-row: 1;
+		grid-column: auto;
+	}
+
+	:root .evidence-band .family-map .family-list :is(p:not(.family-state), .family-state) {
+		grid-row: auto;
+		grid-column: 1 / -1;
+		padding-right: 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.way-calls li {
+		animation: none;
+	}
+}
+
+@media (forced-colors: active) {
+	.bar,
+	.told-score,
+	.keyhole::before,
+	.keyhole::after,
+	.way h3::before {
+		forced-color-adjust: none;
+	}
+}

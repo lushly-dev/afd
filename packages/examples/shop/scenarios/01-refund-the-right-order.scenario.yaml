@@ -1,0 +1,32 @@
+# JTBD scenario for the shop, run by src/shop.test.ts. The data is invented.
+name: Refund the order a customer means
+description: >-
+  When a customer asks for a refund without saying which order, I want to see every order it could
+  be, so that the right one is refunded.
+job: refund-the-right-order
+tags: [refunds]
+steps:
+  - description: Dana says "my headphones", and two orders fit
+    command: order-find
+    input: { customer: Dana Reed, item: headphones }
+    expect:
+      success: true
+      data:
+        order: { id: ord-1042, price: 240 }
+      alternatives:
+        length: 1
+        containsMatch: { label: "Kids' headphones, blue" }
+  - description: Dana says which pair, and it is refunded
+    command: refund-create
+    input: { orderId: ord-1042, reason: The headband arrived cracked }
+    expect:
+      success: true
+      data: { id: ref-1, amount: 240, status: waiting }
+      warnings:
+        length: 1
+  - description: The refund can be taken back until the bank has it
+    command: refund-cancel
+    input: { id: ref-1 }
+    expect:
+      success: true
+      data: { status: cancelled }

@@ -6,7 +6,6 @@
 // read from that run.
 
 import { escape, jsonHtml, jsonTextHtml } from './cli-format.js';
-import { initStatements } from './statements.js';
 import { day, loadRuns } from './umbel-runtime.js';
 import './widows.js';
 
@@ -48,7 +47,7 @@ const overMcp = JSON.parse(response('tools/call').result.content[0].text);
 $('[data-hero-answer]').textContent =
 	overMcp.reasoning === result('brief').reasoning ? overMcp.reasoning : 'The two answers differ: the recorded run is out of date.';
 
-// ── Fig. 01: the recorded run ───────────────────────────────────────────
+// ── the recorded run ───────────────────────────────────────────
 
 const count = (items, word) => `${items.length} ${word}${items.length === 1 ? '' : 's'}`;
 
@@ -155,7 +154,7 @@ $('[data-run-foot]').replaceChildren(
 	el('a', { href: new URL('../umbel/runs.json', import.meta.url).href }, 'The whole recorded run')
 );
 
-// ── Fig. 02: the repo's own commands, as a plugin ───────────────────────
+// ── the repo's own commands, as a plugin ───────────────────────
 
 function renderYours() {
 	const scaffold = recorded.run('scaffold');
@@ -189,7 +188,7 @@ function renderYours() {
 		`${total} commands on one server. When the repo's command ran, its result came back unchanged, and Umbel marked it trust: "${created.metadata['dev.umbel/trust']}" and wrote it to the journal.`;
 }
 
-// ── Fig. 04: what the bundled plugin asked the host for ─────────────────
+// ── what the bundled plugin asked the host for ─────────────────
 
 $('[data-grants]').replaceChildren(
 	...result('plugin-show').data.grants.items.map((grant) =>
@@ -231,7 +230,6 @@ for (const button of $$('[data-copy]')) {
 	});
 }
 
-initStatements();
 renderYours();
 // `escape` keeps the revision safe if it is ever shown as markup.
 document.documentElement.dataset.revision = escape(recorded.source.revision.slice(0, 7));

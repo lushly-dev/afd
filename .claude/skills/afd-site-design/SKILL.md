@@ -8,9 +8,10 @@ description: >
 
 # AFD Site Design
 
-The site argues that **commands are the product**, so each page is itself an AFD
-app: every live demo runs real command code in the browser. The design follows one
-idea: **one loud thing at a time, then room to breathe.**
+The site explains AFD to a developer in plain words and shows it working: every live
+demo runs real command code in the browser. **Clear and practical, never hype.** The
+owner's rule: say what the real value is in plain language, beautifully rendered. The
+design follows one idea: **one loud thing at a time, then room to breathe.**
 
 ## Two sides
 
@@ -46,14 +47,17 @@ sitemap or in that test's `NOT_PUBLIC` list. A tool's page says what AFD is unde
 | `site/css/area.css` | Scaffolding for the design home and every tool's page: the product hero and the plain `d-section`. |
 | `site/css/area-kit.css` | Parts more than one tool's page uses: marks, chips, code tabs, package layers, install rows, steps, the foot. |
 | `site/css/design.css` | The design side's mint hero and the design home's figures. |
+| `site/js/refund-desk.js`, `site/js/design-refund.js` | The design home's working screen, Dana's refund drawn with Violet Components from what the shop's commands return, and what the page says beside it. Specimen captures the same screen file. |
+| `site/design/refund/` | What the three design tools wrote or read for it: the token tree and its four looks (Violet), and the bench and captures (Specimen). |
 | `site/css/<tool>.css`, `<tool>-dev.css` | One tool's own figures: shared by its two pages, then dev only. |
 | `site/css/refined.css` | **The interface layer, Refined.** Loaded last by every page; rounds, raises and wells the controls, panels and drawn UI. See Interface below. |
 | `site/svg/icons/site/` | The control icons, one `.icon--<name>` mask each in `manifesto-2.css`, drawn in Violet's system style (1.75 line, round caps, 2 to 2.5 corners). An icon-kit set: each icon's `icon.json` beside `outline-24.svg`, with `brief.md` and `provenance.md`. Draw a new one from scratch, never from an icon library; `foundations/fast-af/packages/violet-elements/icons/ATTRIBUTION.md` says how. |
+| `site/css/home.css`, `site/js/agent-test.js`, `site/data/agent-test.json` | The dev home's own sections, and its three recorded tests: an agent with only the answer or the whole result, an agent with a request log or the journal, and an agent using a screen or commands. `js/refund-choice.js` runs the order picker. |
 | `site/js/runtime.js` | The home pages' command registry. |
 | `site/js/<tool>-runtime.js` | A tool's commands in the page, over a bundle in `site/js/vendor/`, or its recorded run. |
 | `site/<tool>/` beside the page | What the tool wrote for the page, unedited: Specimen's `captures/` and `pack/`, Umbel's and Botcore's `runs.json`, FAST-AF's `library.json`. |
-| `site/js/widows.js`, `statements.js` | No one-word last lines; statements that light up. Every page imports both. |
-| `scripts/build-site-*.mjs` | Build a vendor bundle (Violet, FAST-AF), the captures and the pack (Specimen), a recorded run (Umbel, Botcore), or the social preview image (`og`, `site/og.png`). |
+| `site/js/widows.js` | No one-word last lines. Every page imports it. |
+| `scripts/build-site-*.mjs` | Build a vendor bundle (Violet, FAST-AF), the design home's screen, looks and captures (`refund`), the captures and the pack (Specimen), a recorded run (Umbel, Botcore), the home page's test numbers (`agent-test`, `--check` in `check-site`), or the social preview image (`og`, `site/og.png`). |
 | `site/styleguide.html` | Living style guide, a working page. Reads tokens and draws samples from the real CSS, so it can't drift. |
 | The family map on both homes | Generated from `scripts/release/inventory.json` (each map part's `summary` and `site` links) between `generated:maturity:map` markers; edit the inventory and run `pnpm maturity:sync`, never the block. |
 
@@ -70,14 +74,14 @@ site's token.
 
 1. **Show, don't claim.** Demos call real commands. Every number on a page is read
    from a run, not typed in. Scripted parts are labelled as scripted.
-2. **Say what it is first.** Someone who lands on a page knows what it is before
-   they scroll. A slogan is not a description.
+2. **Say what it is, in a sentence.** Someone who lands on a page knows what it is
+   before they scroll, and every heading tells them something on its own. No slogans.
 3. **One loud thing at a time.** A hero colour appears once as a hero. Loud fields are
    separated by rests.
 4. **Colour has one job.** Red means a person or the UI; mint means an agent. A field
    colour tells you what kind of section you are in.
-5. **Heavy, then thin.** Statements pair an Archivo Black line with a Space Grotesk
-   Light line at the same size: the claim, then its turn.
+5. **Heavy, then thin.** A heading is one sentence: its first clause in Archivo Black,
+   the rest in Space Grotesk Light at the same size.
 6. **Room to breathe.** Sections are generous; backgrounds never hug their content.
 7. **Motion marks a moment.** Nothing loops behind reading.
 
@@ -89,10 +93,10 @@ Use the semantic field tokens, never raw colours. Full list in
 | Field token | Job | Where it's used |
 |-------------|-----|-----------------|
 | `--field-signal` (bright red) | The single loudest statement | **A dev-side hero only** |
-| `--field-rule` (salmon) | A page's one-line slab | The honesty check; a tool's "in one line" |
+| `--field-rule` (salmon) | The honesty check | The dev home; and the person's half of `.both`, the design home's one split panel |
 | `--field-agent` (mint) | The agent | A design-side hero; any section about the agent |
-| `--field-deep` (dark green) | The agent at work | Handoff, build, package layers, a page's foot |
-| `--field-ink` | Live demos, proof, finale | Demos and terminals |
+| `--field-deep` (dark green) | The agent at work | Package layers, a page's foot |
+| `--field-ink` | Live demos, test results | Demos and terminals |
 | `--field-rest` (cream) | Breathing room | Between colour fields |
 
 **Placement rules**
@@ -103,8 +107,7 @@ Use the semantic field tokens, never raw colours. Full list in
 - Never put two loud fields (signal, rule, agent) next to each other, and never two
   rests next to each other: that reads as one long "sea of text". Avoid two dark
   fields (ink, deep) in a row as well.
-- Numerals and the hero slash are tone-on-tone: use the matching
-  `--numeral-on-*` token for the field. Rests have no numeral.
+- The hero slash is tone-on-tone: use the matching `--numeral-on-*` token for the field.
 - Small red text on light backgrounds uses `--accent-human-text`, not `--accent-human`
   (contrast).
 
@@ -124,9 +127,9 @@ page styles. Put new interface parts there, or style them the same way.
 
 - **Interface text is Inter** (`--font-ui`): navigation, buttons, fields, tabs, chips, pickers,
   and the text inside drawn UI. Headlines, statements, paragraphs and code keep Archivo Black,
-  Space Grotesk and IBM Plex Mono; figure labels and section indexes stay mono.
+  Space Grotesk and IBM Plex Mono.
 - **Press or type into it: rounded** (`--radius-control` 8px, `--radius-mark` 5px for small marks);
-  **panels a step more** (`--radius-panel` 14px). Posters, colour fields, figure chips and crop
+  **panels a step more** (`--radius-panel` 14px). Posters, colour fields and crop
   marks stay square: the rounding is the contrast to them.
 - **Surfaces and shadows, not outlines.** Filled buttons are keys (`--shadow-key`, flat with
   `--shadow-key-pressed`); an outline button is a tonal key; fields are wells (`--well`,
@@ -141,37 +144,56 @@ page styles. Put new interface parts there, or style them the same way.
 
 Font sizes use the shared ramp or a role-specific token. **Never write a px font
 size in component CSS.** A size between two steps is a fraction of a step
-(`calc(var(--t-display) * 0.8)`), never a new pixel value. Hero, honesty and
-closing-command sizes use fixed breakpoints; check the longest word at the narrow
-edge of each breakpoint.
+(`calc(var(--t-display) * 0.82)`), never a new pixel value. `--t-display` uses fixed
+breakpoints; check the longest word at the narrow edge of each.
 
 | Token | Use |
 |-------|-----|
-| `--t-display` | A hero's poster line or a tool's name |
-| `--t-honesty` | The honesty statement |
-| `--t-command` | The closing command |
-| `--t-statement` | Section headlines (the statement pattern) |
+| `--t-display` | A tool's name |
+| `--t-opening` | A home page's opening sentence |
+| `--t-sentence` | Section headings |
+| `--t-statement` | A large number, as a fraction of the step |
 | `--t-title` | Sub-headlines, step titles, a hero's "what it is" line |
 | `--t-lead` | Opening paragraph of a section, `--weight-thin` |
 | `--t-body` | Running text |
 | `--t-small` | Notes, secondary UI |
 | `--t-code` | Code, terminal output |
-| `--t-label` | Uppercase mono labels, figure chips, marks |
+| `--t-label` | Mono labels, marks |
 
-**The statement pattern.** The thin line is a *direct child* `<span>` of the `h2`:
+**Headings are plain sentences.** The thin clause is a *direct child* `<span>` of the
+`h2`, which puts it on its own line (no `<br>`):
 
 ```html
-<h2>Access isn't enough.<br><span>Agents need good UX.</span></h2>
+<h2>When a call fails, <span>the error says how to fix it.</span></h2>
 ```
 
-CSS targets `h2 > span:not(.lit-word)`, so light-up word spans stay heavy. In dark
-fields the thin line takes the field's accent (mint on deep green); in light fields it
-takes a muted or accent-text colour. Keep each line short enough to sit on one line
-at 1440px: a thin line that wraps leaves a one-word last line.
+- It states a fact, or what the reader gets or can do, and makes sense with nothing else
+  read. "Try it on this to-do list" and "Common questions" pass. "Call it. The tree
+  answers." and "Don't take it on faith" are the kind the owner turned down.
+- Nothing sits above it: no figure number, section index or kicker.
+- One clause is fine when there is no second thing to say.
+- Apostrophes in a heading are curly (’): at this size a straight one shows.
+- The reader already knows that AI can use apps, by reading the screen and clicking, and has
+  heard of MCP. Don't announce that agents can use yours. Say what the agent gets from an AFD
+  command that a click or a bare tool call doesn't give it: what the command needs, how sure
+  the result is and why, what else it could be, what to do next. The home page's hero,
+  `#interface` and `#mcp` make that case; other pages and the README follow it.
+- The home page tells it with one example, Dana's refund from `packages/examples/shop`:
+  `#interface` (what the agent gets), `#mcp` (what a bare tool leaves out), `#log` (finding out
+  later what went wrong). The design home shows the same refund as a screen, beside the words the
+  agent reads. Keep to that example; a second one costs the reader a new setting.
+- "Why not just add an MCP server or a CLI?" is the first thing a developer asks, so the hero links
+  to `#mcp`, which answers it near the top. Be fair to MCP: AFD includes a server, a hand-written tool can say all the
+  same things, and for a few simple actions it is enough.
+- In dark fields the thin clause takes the field's accent (mint on deep green); in light
+  fields a muted or accent-text colour.
+
+The same goes for the text: no words that sell (powerful, seamless, effortless), no
+"it's not X, it's Y", no claim without the run or the link behind it.
 
 **Running text never ends on one word.** `p, li, dd, figcaption, blockquote` use
 `text-wrap: pretty`, and `js/widows.js` ties the last two words together where a
-browser lacks it. Display type (`.display`, `.slab__quote p`) is exempt. A hyphenated
+browser lacks it. Display type (`.display`) is exempt. A hyphenated
 name in running text (FAST-AF) goes in `<span class="keep">` so it cannot break at
 the hyphen.
 
@@ -181,9 +203,9 @@ in one sentence under the table.
 
 ## Heroes
 
-A **home page** opens on a poster: one loud line (four fifths of display above
-850px), then the name in bold and what it is, the way in, and three facts. It keeps
-its crop marks and has no proof figure.
+A **home page** opens on one sentence saying what you can build, then the name in bold
+and what it is, the way in, and three facts. It keeps its crop marks and has no proof
+figure.
 
 A **tool's page** opens on a product hero: the name, one line naming what kind of
 thing it is, 15 to 35 words of description, the way in, one small picture as proof,
@@ -191,45 +213,47 @@ and three facts. No crop marks. Neither hero uses the thin slash, which would ru
 through the facts. Markup and the rules for each part are in
 [references/area-pages.md](references/area-pages.md).
 
-On `index.html`, the hero must stay on two lines at 1440px ("COMMANDS ARE / THE
-PRODUCT."). If you change `--t-display`, check it.
+Each home's sentence is two `.display-line`s from 621px up and wraps on a phone. If you
+change `--t-opening` or the words, check that both lines fit at 621, 900 and 1440px.
 
 ## Space
 
-- Supporting sections use `padding-block: var(--section-pad)`; statements use
-  `--statement-pad` for more space. On the home page the demo starts at `--space-6`
-  so its headline peeks below the hero.
+- The dev home's sections use `padding-block: var(--section-pad)`; a `d-section` uses
+  `--statement-pad`.
 - Below every section headline: `var(--heading-gap)`.
 - Inside components: the `--space-1`…`--space-9` scale.
 
 ## Section anatomy
 
-Every numbered section has a figure label. Colour fields also get a giant numeral.
-Snippets for each piece are in [references/patterns.md](references/patterns.md).
+A heading, a sentence or two of explanation, then the thing itself. Snippets for each
+piece are in [references/patterns.md](references/patterns.md).
 
 ```html
 <section class="d-section d-section--deep" id="packages">
-	<span class="big-numeral" aria-hidden="true">03</span>
 	<div class="wrap">
 		<div class="editorial-heading">
-			<span class="section-index"><span class="fig-chip">Fig. 03</span>The layers</span>
-			<h2>Five packages.<br><span>Take the layer you need.</span></h2>
+			<h2>Violet is five packages. <span>Install only the ones you need.</span></h2>
 		</div>
+		<p class="d-lead">…</p>
 		…
 	</div>
 </section>
 ```
 
 - The design home and every tool's page use `d-section` with one of `--rest`, `--ink`,
-  `--deep` or `--agent`; the modifier sets the field, the numeral fill and the thin
-  line's colour. `index.html` uses a class per section.
-- Figure numbers run in page order from 01. Renumber when you move a section, and
-  the numeral with it.
-- Numerals sit bottom-right, bleeding off the edge; bottom-left when a panel fills the
-  right side (recovery pattern). One size for all.
-- Crop marks frame a home page's hero poster, the salmon slab and live stages. Nothing
-  else.
-- No drafting grids or graph-paper backgrounds. They were tried and removed.
+  `--deep` or `--agent`; the modifier sets the field and the thin clause's colour.
+  `index.html` uses `plain` with `--ink`, `--rest` or `--agent`, or a class per section, with
+  the heading and its lead in `.plain-head`.
+- The dev home follows the order a developer asks in: what it is, what an agent gets from it
+  (a recorded test), why an MCP server alone doesn't give that, how it compares with using the
+  screen (a second test), what you write, a demo, how to add it to an
+  app they have, how to start.
+- The design home shows what a person and an agent each get from one answer, the moments that
+  need a screen, the words an agent goes by, what each design tool did for that screen, then
+  Alfred. How to install and call the tools is on their dev pages.
+- Crop marks frame a home page's hero, the honesty check and live stages. Nothing else.
+- Tried and removed: figure numbers and giant numerals, quote slabs, statements that light
+  up or stamp as you scroll, a founder's note in every footer, drafting grids.
 
 ## Marks
 
@@ -251,19 +275,14 @@ don't add a sixth look.
 
 ## Motion
 
-- **Light-up** (`class="lit" data-lit`): words gain emphasis as the statement scrolls in;
-  `--motion-rest-opacity` is 0.65 so the whole statement stays readable while the
-  word-by-word emphasis remains visible. At most **three per page**, far apart.
-- **Stamp**: a `<mark>` inside a lit statement slams in at 1.35× scale when the
-  statement completes. It stays readable throughout the animation.
 - **Entrance**: the hero slash slides in once (`--motion-enter`, `--ease-out`).
+- **Playback**: the home page's recorded test plays once when the reader reaches it, says
+  how much faster than real it runs, and can be skipped or replayed.
 - Every animation has a static state under `prefers-reduced-motion`. Animate only
   transform and opacity. Hide content with `hidden`/`inert`, never opacity alone.
-  Statements also initialize when reduced motion is turned off after page load.
 - Contract panels show live metadata and outcome summaries first. Full JSON is
   available in native disclosures with bounded, scrollable code regions.
-- Section jumps add history entries and focus the destination heading. The finale
-  renders one complete real result per run and blocks concurrent submissions.
+- Section jumps add history entries and focus the destination heading.
 
 ## The live runtime
 
@@ -287,7 +306,7 @@ don't add a sixth look.
    px font sizes.
 3. A part a second tool's page needs moves to `area-kit.css`, with a neutral name.
    Compare full-page screenshots of the pages that used it, before and after.
-4. New section? Pick its field from the placement rules first, then follow the anatomy
-   above. New page for a tool? Start from
+4. New section? Write its heading and lead first, then pick its field from the placement
+   rules. New page for a tool? Start from
    [references/area-pages.md](references/area-pages.md).
 5. Verify with [references/checklist.md](references/checklist.md) before committing.

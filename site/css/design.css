@@ -15,162 +15,406 @@
 	background: var(--field-agent);
 }
 
-/* The stamped word, as on the honesty check: an ink block, mint letters. */
-.opening--design .display mark {
-	display: inline-block;
-	padding: 0 0.08em;
-	background: var(--color-text);
-	color: var(--accent-agent);
+/* ── One answer, two readers ─────────────────────────────────── */
+
+/* Salmon for the person and mint for the agent, side by side: the page's one split field. */
+.both {
+	display: grid;
+	grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+	margin-top: var(--space-7);
 }
 
-/* ── Fig. 01: three things to design ─────────────────────────── */
+.both-side {
+	min-width: 0;
+	padding: var(--space-6);
+	color: var(--color-on-accent);
+}
 
-.targets {
+.both-side--person {
+	padding-right: var(--space-7);
+	background: var(--field-rule);
+}
+
+.both-side--agent {
+	background: var(--field-agent);
+}
+
+.both-side h3 {
+	margin-bottom: var(--space-5);
+	font-size: var(--t-lead);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-snug);
+}
+
+/* A window on the shop. It keeps its height, so the page holds still when the screen changes. */
+.desk-window {
+	overflow: hidden;
+	border-radius: var(--radius-panel);
+	background: var(--afd-paper-bright);
+	box-shadow: var(--shadow-float);
+}
+
+.desk-window > img,
+.look > img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.desk-spot {
+	position: relative;
+}
+
+[data-desk] {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: var(--space-7);
+	min-height: 440px;
+}
+
+/* The kids' pair, on every screen. */
+.desk-window,
+.look {
+	--shop-blue: var(--afd-blue-300);
+}
+
+/* The numbers on the window's edge are the numbers in the list. */
+.marks > span,
+.answer > li::before {
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	background: var(--afd-ink);
+	color: var(--afd-paper-bright);
+	font: var(--weight-medium) var(--t-code) / 1 var(--mono);
+}
+
+.marks > span {
+	position: absolute;
+	left: 100%;
+	translate: -50% -50%;
+}
+
+.both-try {
+	margin-top: var(--space-4);
+	font-size: var(--t-small);
+	line-height: var(--leading-body);
+}
+
+.call {
+	font-size: var(--t-body);
+	line-height: var(--leading-snug);
+}
+
+.call b {
+	font: var(--weight-medium) var(--t-small) / 1.5 var(--mono);
+}
+
+.answer {
+	margin: var(--space-4) 0 0;
+	padding: 0;
+	counter-reset: part;
+	list-style: none;
+}
+
+.answer > li {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: var(--space-1) var(--space-4);
+	padding-block: var(--space-4);
+	border-top: var(--rule-thin) solid color-mix(in srgb, var(--afd-ink) 28%, transparent);
+	counter-increment: part;
+}
+
+.answer > li::before {
+	content: counter(part);
+	grid-row: 1 / 3;
+}
+
+.answer h4,
+.answer p {
+	margin: 0;
+}
+
+.answer h4 {
+	font-size: var(--t-body);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-snug);
+}
+
+.answer h4 code {
+	display: block;
+	font: var(--weight-regular) var(--t-code) / 1.8 var(--mono);
+}
+
+.answer p {
+	font-size: var(--t-small);
+	line-height: var(--leading-body);
+}
+
+/* ── Four more moments ───────────────────────────────────────── */
+
+.moments {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-8) var(--space-7);
 	margin-top: var(--space-8);
 }
 
-.targets > div {
-	padding-top: var(--space-5);
-	border-top: var(--rule) solid var(--color-rule);
+.moment {
+	display: grid;
+	grid-row: span 4;
+	grid-template-rows: subgrid;
+	gap: var(--space-3);
+	min-width: 0;
 }
 
-.targets .mono {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-2);
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
-}
-
-/* The same squares as everywhere else: red for a person, green for an agent. */
-.targets .mono::before {
-	content: "";
-	width: 8px;
-	height: 8px;
-	background: var(--accent-human);
-}
-
-.targets [data-who="agent"] .mono::before {
-	background: var(--accent-agent-text);
-}
-
-.targets [data-who="both"] .mono::before {
-	background: linear-gradient(90deg, var(--accent-human) 50%, var(--accent-agent-text) 50%);
-}
-
-.targets h3 {
-	margin-top: var(--space-4);
+.moment h3,
+.tool h3,
+.tool-more h3 {
 	font-size: var(--t-title);
 	font-weight: var(--weight-medium);
 	line-height: 1.1;
 	letter-spacing: -0.02em;
 }
 
-.targets p {
+.moment > p {
+	color: var(--muted);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+.moment-screen {
+	display: grid;
+	min-height: 264px;
 	margin-top: var(--space-3);
+	overflow: hidden;
+	border-radius: var(--radius-panel);
+	background: var(--afd-paper);
+	color: var(--afd-ink);
+}
+
+.moment-screen > img {
+	display: block;
+	width: 100%;
+	height: auto;
+	min-height: 264px;
+	object-fit: contain;
+}
+
+.moment-reads {
+	margin: 0;
+	font: var(--t-code) / 1.6 var(--mono);
+}
+
+.moment-reads > div {
+	display: grid;
+	grid-template-columns: 8.5em minmax(0, 1fr);
+	gap: var(--space-4);
+	padding-block: var(--space-2);
+}
+
+.moment-reads > div + div {
+	border-top: var(--rule-thin) solid var(--line);
+}
+
+.moment-reads dt {
+	color: var(--accent-agent);
+}
+
+.moment-reads dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+/* ── What to write instead ───────────────────────────────────── */
+
+.words {
+	width: 100%;
+	margin-top: var(--space-7);
+	border-collapse: collapse;
+	table-layout: fixed;
+	text-align: left;
+}
+
+.words th,
+.words td {
+	padding: var(--space-5) var(--space-6) var(--space-5) 0;
+	border-top: var(--rule-thin) solid color-mix(in srgb, var(--afd-ink) 32%, transparent);
+	font-weight: var(--weight-regular);
+	line-height: var(--leading-snug);
+	vertical-align: top;
+}
+
+.words thead th {
+	padding-block: 0 var(--space-3);
+	border-top: 0;
+	font-size: var(--t-small);
+}
+
+.words th:nth-child(1),
+.words th:nth-child(2) {
+	width: 24%;
+}
+
+.words tbody th {
+	font-size: var(--t-body);
+	font-weight: var(--weight-strong);
+}
+
+.words td {
+	font-size: var(--t-body);
+}
+
+/* In mono, as code is: these are the commands' own words. */
+.words td:last-child {
+	padding-right: 0;
+	font: var(--weight-medium) var(--t-body) / 1.5 var(--mono);
+}
+
+/* ── The tools ───────────────────────────────────────────────── */
+
+.tool {
+	display: grid;
+	grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+	align-items: start;
+	gap: var(--space-6) var(--space-8);
+	margin-top: var(--space-8);
+	padding-top: var(--space-6);
+	border-top: var(--rule) solid var(--color-rule);
+}
+
+/* The words stay beside a figure taller than they are. */
+.tool > header {
+	position: sticky;
+	top: var(--space-9);
+}
+
+.tool header > p {
+	margin-top: var(--space-4);
 	color: var(--color-text-muted);
 	font-size: var(--t-body);
 	line-height: var(--leading-body);
 }
 
-/* ── Fig. 02: four patterns ──────────────────────────────────── */
-
-.pattern-grid {
+.tool .tool-links {
 	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
-	grid-template-rows: auto auto 1fr auto;
-	gap: var(--space-5);
-	margin-top: var(--space-8);
+	justify-items: start;
+	gap: var(--space-3);
+	margin-top: var(--space-5);
 }
 
-.pattern {
-	display: grid;
-	grid-row: span 4;
-	grid-template-rows: subgrid;
-	gap: var(--space-5);
-	min-width: 0;
-	padding: var(--space-5);
-	background: var(--afd-ink-raised);
-}
-
-.pattern .step-number {
-	display: block;
-	color: var(--accent-agent);
-	letter-spacing: var(--tracking-label);
-	text-transform: uppercase;
-}
-
-.pattern h3 {
-	margin-top: var(--space-3);
-	font-size: var(--t-title);
-	font-weight: var(--weight-medium);
-	line-height: 1.1;
-	letter-spacing: -0.02em;
-}
-
-.pattern .ux-art {
-	height: 128px;
-	padding-top: 0;
-	background: var(--color-page);
-	font-family: var(--font-sans);
-	font-size: var(--t-code);
-	line-height: 1.3;
-}
-
-.pattern .ux-art::before {
-	content: none;
-}
-
-.pattern .pair p {
-	color: var(--color-on-dark-muted);
-	font-size: var(--t-small);
-	line-height: var(--leading-body);
-}
-
-.pattern .text-link {
-	align-self: end;
-	color: var(--accent-agent);
-}
-
-/* The fourth drawing: a field that says what is wrong and what to do. */
-.mini-field {
-	display: grid;
-	gap: var(--space-1);
-	width: 200px;
-}
-
-.mini-field span {
-	color: var(--color-text-muted);
-	font-size: var(--t-label);
-}
-
-.mini-field i {
-	height: 30px;
-	border: var(--rule) solid var(--accent-human-text);
-	background: var(--color-surface);
-}
-
-.mini-field em {
-	color: var(--accent-human-text);
-	font-size: var(--t-label);
-	font-style: normal;
-	font-weight: var(--weight-medium);
-}
-
-/* ── Fig. 03: the family, on a light field ───────────────────── */
-
-.d-section .family-map {
-	margin-top: var(--space-8);
-}
-
-.d-section--rest .family-status--out {
+.tool-links .family-status--out,
+.tool-more .family-status--out {
 	color: var(--color-text);
 }
 
-/* ── Fig. 05: the character ──────────────────────────────────── */
+.tool figure {
+	min-width: 0;
+	margin: 0;
+}
+
+.tool figcaption {
+	font-size: var(--t-small);
+	font-weight: var(--weight-strong);
+	line-height: var(--leading-body);
+}
+
+.looks,
+.heard {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-6) var(--space-5);
+}
+
+.looks figcaption {
+	margin-top: var(--space-3);
+}
+
+.looks figcaption > span {
+	color: var(--color-text-muted);
+	font-weight: var(--weight-regular);
+}
+
+.look {
+	min-height: 300px;
+	overflow: hidden;
+	border-radius: var(--radius-panel);
+	box-shadow: var(--shadow-float);
+	zoom: 0.78;
+}
+
+.parts {
+	display: grid;
+	gap: var(--space-5);
+}
+
+.parts-code,
+.heard pre {
+	margin: 0;
+	padding: var(--space-5);
+	overflow: auto;
+	border-radius: var(--radius-panel);
+	background: var(--field-ink);
+	color: var(--color-on-dark);
+	font: var(--t-code) / 1.7 var(--mono);
+	white-space: pre-wrap;
+}
+
+.parts-screen {
+	--part-font: var(--mono);
+
+	min-height: 300px;
+}
+
+.heard {
+	grid-template-rows: repeat(4, auto);
+	gap: 0 var(--space-5);
+}
+
+.heard figure {
+	display: grid;
+	grid-row: span 4;
+	grid-template-rows: subgrid;
+}
+
+.heard img {
+	display: block;
+	width: 100%;
+	height: auto;
+	margin-top: var(--space-3);
+	border-radius: var(--radius-panel);
+	box-shadow: var(--shadow-float);
+}
+
+.heard h4 {
+	margin-block: var(--space-5) var(--space-3);
+	font-size: var(--t-small);
+	font-weight: var(--weight-strong);
+}
+
+/* The generated list of the two tools for a whole app. */
+.tool-more {
+	margin-top: var(--space-8);
+	padding-top: var(--space-6);
+	border-top: var(--rule) solid var(--color-rule);
+}
+
+.tool-more .family-map {
+	margin-top: var(--space-5);
+}
+
+.tool-more > p {
+	margin-top: var(--space-5);
+	color: var(--color-text-muted);
+	font-size: var(--t-body);
+	line-height: var(--leading-body);
+}
+
+.tool-more > p a {
+	color: var(--color-link);
+}
+
+/* ── The character ──────────────────────────────────── */
 
 .character {
 	display: grid;
@@ -234,36 +478,88 @@
 
 /* ── Narrower screens ────────────────────────────────────────── */
 
-@media (max-width: 1100px) {
-	.pattern-grid {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		grid-template-rows: none;
+@media (max-width: 1000px) {
+	.both,
+	.tool {
+		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.pattern {
-		grid-row: auto;
-		grid-template-rows: none;
+	.both-side--person {
+		padding-right: var(--space-6);
+	}
+
+	.tool > header {
+		position: static;
 	}
 }
 
 @media (max-width: 850px) {
-	.targets {
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--space-6);
-	}
-
+	.moments,
 	.character {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--space-7);
 	}
+
+	.moment {
+		grid-row: auto;
+		grid-template-rows: none;
+	}
+
+	/* Each row of the table becomes a block: the job, the thin words, then the ones to write. */
+	.words thead {
+		display: none;
+	}
+
+	.words tr {
+		display: grid;
+		gap: var(--space-2);
+		padding-block: var(--space-5);
+		border-top: var(--rule-thin) solid color-mix(in srgb, var(--afd-ink) 32%, transparent);
+	}
+
+	.words tbody :is(th, td) {
+		width: auto;
+		padding: 0;
+		border: 0;
+	}
+
+	.words td:nth-child(2) {
+		text-decoration: line-through;
+	}
 }
 
 @media (max-width: 620px) {
-	.pattern-grid {
+	/* The two halves run to the edges of the screen. */
+	.both {
+		margin-inline: calc(var(--space-5) * -1);
+	}
+
+	.both-side,
+	.both-side--person {
+		padding: var(--space-5);
+	}
+
+	/* One look to a row, so its words can be read. */
+	.looks {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.pattern {
-		padding: var(--space-4);
+	.look {
+		min-height: 0;
+	}
+
+	.heard {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: none;
+		gap: var(--space-7);
+	}
+
+	.heard figure {
+		display: block;
+	}
+
+	.moment-reads > div {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0;
 	}
 }

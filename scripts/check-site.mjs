@@ -8,6 +8,8 @@
  *   - sitemap.xml lists exactly the pages a search engine may index: every HTML page under
  *     site/ that is not marked `noindex`, does not redirect, and is not 404.html.
  *   - robots.txt names the sitemap, and 404.html exists.
+ *   - The home pages' measured numbers are the ones in site/data/agent-test.json, and that file and
+ *     README.md's quotations agree with the committed reports.
  *   - Component and rule files in site/umbel/pack match site/specimen/pack byte for byte (#4851).
  *
  * Usage: node scripts/check-site.mjs
@@ -15,6 +17,12 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+	homePages,
+	matchesReports,
+	missingQuotes,
+	recordedValues,
+} from './build-site-agent-test.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const ORIGIN = 'https://afd.dev';
@@ -154,8 +162,31 @@ export function checkUmbelPack(siteDir) {
 	return problems;
 }
 
+/**
+ * The numbers and replies on the two home pages are the ones in site/data/agent-test.json. That file
+ * is what the committed reports say, when the caller passes `reported`, the values worked out again.
+ */
+export function checkAgentTest(siteDir, reported) {
+	const page = join(siteDir, 'index.html');
+	if (!existsSync(page) || !/\bdata-measured=/.test(readFileSync(page, 'utf8'))) return [];
+	const data = join(siteDir, 'data/agent-test.json');
+	if (!existsSync(data)) return ['site/data/agent-test.json is missing.'];
+	const recorded = JSON.parse(readFileSync(data, 'utf8'));
+	if (reported && !matchesReports(recorded, reported)) {
+		return [
+			'site/data/agent-test.json differs from the committed reports. Run: node scripts/build-site-agent-test.mjs',
+		];
+	}
+	return homePages(siteDir, recorded)
+		.filter(({ html, stamped }) => html !== stamped)
+		.map(
+			({ page }) =>
+				`site/${page}: a measured number differs from what was recorded. Run: node scripts/build-site-agent-test.mjs`
+		);
+}
+
 /** Every problem found, as messages; empty when the site agrees with the repository. */
-export function checkSite({ siteDir, caseCount }) {
+export function checkSite({ siteDir, caseCount, reported }) {
 	const problems = [];
 	const pages = htmlPages(siteDir);
 	let counted = 0;
@@ -224,7 +255,7 @@ export function checkSite({ siteDir, caseCount }) {
 	}
 
 	if (!existsSync(join(siteDir, '404.html'))) problems.push('site/404.html is missing.');
-	problems.push(...checkUmbelPack(siteDir));
+	problems.push(...checkUmbelPack(siteDir), ...checkAgentTest(siteDir, reported));
 	return problems;
 }
 
@@ -232,7 +263,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	const suite = JSON.parse(
 		readFileSync(join(REPO_ROOT, 'packages/examples/todo/spec/test-cases.json'), 'utf8')
 	);
-	const problems = checkSite({ siteDir: join(REPO_ROOT, 'site'), caseCount: suite.tests.length });
+	const reported = recordedValues();
+	const problems = checkSite({
+		siteDir: join(REPO_ROOT, 'site'),
+		caseCount: suite.tests.length,
+		reported,
+	});
+	for (const quote of missingQuotes(readFileSync(join(REPO_ROOT, 'README.md'), 'utf8'), reported)) {
+		problems.push(`README.md no longer quotes the example shop word for word: "${quote}"`);
+	}
 	if (problems.length) {
 		for (const p of problems) console.error(`✗ ${p}`);
 		process.exit(1);
