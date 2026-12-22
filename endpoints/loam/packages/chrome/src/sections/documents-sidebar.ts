@@ -176,6 +176,8 @@ export class LoamDocumentsSidebar extends FASTElement {
 	#pressed: string | null = null;
 	/** The record the dialog is for, and the row focus goes back to. */
 	#dialogFor: { record: DocumentRecordV1; row: string } | null = null;
+	/** Counts what is said, so the newest wins. */
+	#saying = 0;
 
 	constructor() {
 		super();
@@ -258,10 +260,18 @@ export class LoamDocumentsSidebar extends FASTElement {
 		super.disconnectedCallback();
 	}
 
+	/** Say `text`: the region empties first, so the same words again are a change (#5559). */
+	async #say(text: string): Promise<void> {
+		const saying = ++this.#saying;
+		this.said = '';
+		await Updates.next();
+		if (saying === this.#saying) this.said = text;
+	}
+
 	#reset(): void {
 		this.#scope = null;
 		this.#types = [];
-		this.said = '';
+		void this.#say('');
 		this.dialogKind = null;
 		this.dialogTitle = '';
 		this.error = '';
@@ -438,8 +448,9 @@ export class LoamDocumentsSidebar extends FASTElement {
 					});
 		if (scope !== this.#scope) return;
 		if (result.success && action !== 'beside') {
-			this.said =
-				action === 'trash' ? `${record.title} moved to Trash` : `${record.title} restored`;
+			await this.#say(
+				action === 'trash' ? `${record.title} moved to Trash` : `${record.title} restored`
+			);
 		}
 		if (!result.success) {
 			const error = result.error;
