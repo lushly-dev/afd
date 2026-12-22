@@ -181,7 +181,7 @@ node scripts/findings.mjs check-body --body-file body.md   --part-file review-pa
 
 Then, in this order: open the pull request with the body, post each part as its own comment with
 its file as the comment's body, and then start `ci-ok` again, by editing the body or re-running it
-(`prepare-pr`'s step 7 has the commands; the fold and push that follows the opening does it too). A
+(`prepare-pr`'s step 7 has the commands; a push does it too). A
 comment starts no check: the run the pull request's opening started read the comments before the
 parts were there and failed, and posting, replacing or deleting a part leaves the last verdict
 standing until the next run. The merge group's run reads the parts again, so a part deleted or

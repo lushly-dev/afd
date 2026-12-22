@@ -443,7 +443,7 @@ export const AHEAD_FIX = [
 
 /** What a refusal in `ci-ok` says to do, after the problems and FOUND_BY_HELP. */
 export const CI_FIX = [
-	'Correct the commit that lands: git commit --amend, then pnpm branch:squash --pr <number> and',
+	'Correct the commit that lands: git commit --amend, then pnpm branch:squash and',
 	'the push it prints. In the merge queue, the pull request has left it: fix it and queue it again.',
 ];
 

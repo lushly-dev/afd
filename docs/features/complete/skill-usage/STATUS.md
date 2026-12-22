@@ -80,9 +80,9 @@ in `botcore.toml`.
 - **Nothing else on a machine ties a commit to its pull request.** T3 Code's link to a pull
   request holds when it merged, its head branch and, where it was watched, its last head,
   and not the commit it merged as, which the queue makes anew.
-- **The number goes in the commit (the owner, 2026-11-22).** `pnpm branch:squash` ends the
-  subject with the number of the branch's open pull request, so the fold after opening one
-  writes it. That covers a branch published through `prepare-pr`.
+- **The number went in the commit (the owner, 2026-11-22), until #5552 (the owner,
+  2026-12-22).** `pnpm branch:squash` ended the subject with the number of the branch's open
+  pull request, for a branch published through `prepare-pr`. It adds none now.
 - **The commits merged without one stay as they were written.**
 - **Not done: the fleet lane.** It folds and validates a branch before it opens the pull
   request, and merges exactly the commit it validated. Giving that commit its number means a
@@ -375,7 +375,7 @@ skill for `lefthook.yml`, `ci.yml` and `scripts/check-*.mjs`), before Lushly dec
 
 - A project first seen while git could not read its origin keeps its folder name (#2052): merged in #2337.
 
-- A change's pull request under a queue that rebases (#2023): `pnpm branch:squash` merged in #2088; the fleet lane's half is #1887's `Factory-session:` trailer, merged in #2769 (the owner, 2026-11-26).
+- A change's pull request under a queue that rebases (#2023): `pnpm branch:squash` merged in #2088, and adds no number since #5552 (the owner, 2026-12-22); the fleet lane's half is #1887's `Factory-session:` trailer, merged in #2769 (the owner, 2026-11-26).
 
 - A removed checkout's skills leave the reports (#2123): merged in #2152.
 

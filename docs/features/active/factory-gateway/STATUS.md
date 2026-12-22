@@ -269,7 +269,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   the number botcore's skill-usage audit read every change as `no_pull_request`
   ([#2023](https://github.com/lushly-dev/afd/issues/2023)): `pnpm branch:squash` now ends the
   folded subject with the open pull request's number
-  ([#2088](https://github.com/lushly-dev/afd/pull/2088)); the lane's half waits, by the owner's
+  ([#2088](https://github.com/lushly-dev/afd/pull/2088)), until the owner's decision of
+  2026-12-22 dropped it ([#5552](https://github.com/lushly-dev/afd/issues/5552)); the lane's half waits, by the owner's
   decision of 2026-11-22, until [#1887](https://github.com/lushly-dev/afd/issues/1887) is
   designed. **Closed 2026-11-23:** the first merge the gateway's App enqueued in AFD,
   [#2400](https://github.com/lushly-dev/afd/pull/2400) by `pr-merge`, landed as `38f5c2bb`:

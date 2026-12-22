@@ -2,7 +2,7 @@
 /**
  * Folds the current branch into one commit on its merge base with `origin/main`, keeping its tree.
  *
- *   pnpm branch:squash [--message <file>] [--pr <number>]
+ *   pnpm branch:squash [--message <file>]
  *
  * A pull request hands the merge queue one commit of its own. AFD's queue rebases: it lands each
  * of a branch's own commits on main as it is, author kept, and drops its merges of main (#1809).
@@ -24,17 +24,9 @@
  * branch that is already one commit included: only this commit lands, so the branch's own
  * commits that answer its review need none.
  *
- * Its subject ends with the pull request's number, ` (#n)`, once the branch has an open one. A
- * squash merge wrote that; the rebasing queue lands the commit as it is, so nothing else does, and
- * what reads a change's pull request from main's subjects (botcore's skill-usage audit, #2023)
- * finds none. The number is the open pull request's from this branch of this repository to main,
- * asked of GitHub with `gh` (a fork's pull request from a branch of the same name is not it), or
- * the one `--pr` gives, which is how the fold right after opening one is told. A subject that
- * already ends with it is left alone; one that ends with another number gains this one after
- * it. Git reads a message's whole first paragraph as its subject, so a line right under the
- * first is parted from it by a blank one: the number stays the subject's last word. With no pull
- * request open, or where GitHub cannot be asked, the fold goes ahead without a number and says
- * so: fold again once the pull request is open.
+ * It adds nothing to the subject. A change's pull request is GitHub's to say, not the commit's
+ * (#5552), so opening one is no reason to fold again; a subject that already ends with a number,
+ * ` (#n)`, keeps it.
  *
  * It refuses uncommitted changes, untracked files included; an open merge, rebase, cherry-pick,
  * revert or `git am`, a sequence of cherry-picks or reverts included; a detached HEAD or `main`
@@ -43,9 +35,9 @@
  * than one author, since one commit would credit only one of them. It never fetches or pushes. It moves the branch only if it and the checkout are still
  * as they were read, carries a `pnpm verify` record of the old head to the new one
  * (scripts/verify-record.mjs), and prints the push. A branch that is already one commit on
- * that merge base is left as it is unless `--message` is given or its subject lacks the pull
- * request's number, and its push is printed too. The push goes to the branch of the same name on
- * origin, never to what the branch tracks.
+ * that merge base is left as it is unless `--message` is given, and its push is printed too,
+ * unless origin already has the commit. The push goes to the branch of the same name on origin,
+ * never to what the branch tracks.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -157,21 +149,6 @@ export function foldedMessage(messages) {
 }
 
 /**
- * A message whose subject ends with a pull request's number as a forge writes it, ` (#n)`. A
- * first line that already ends with it is kept; another number there stays, with this one after.
- * Git's subject is the whole first paragraph, so a line right under the first is parted from it
- * by a blank one: what that line ends with would otherwise be the subject's end, and be read as
- * the number.
- */
-export function numberedMessage(message, number) {
-	const [subject, ...rest] = message.split('\n');
-	const bare = subject.replace(/[ \t]+$/, '');
-	const header = new RegExp(`\\(#${number}\\)$`).test(bare) ? bare : `${bare} (#${number})`;
-	const body = rest.length > 0 && rest[0] !== '' ? ['', ...rest] : rest;
-	return [header, ...body].join('\n');
-}
-
-/**
  * The branch's own commits past `base`, oldest first, merges left out. Every field and record ends
  * at a NUL, which no commit message holds, so a message keeps any other character it has.
  */
@@ -181,16 +158,22 @@ function ownCommits(git, base, head) {
 		'-z',
 		'--reverse',
 		'--no-merges',
-		'--format=%H%x00%an%x00%ae%x00%aI%x00%B',
+		'--format=%H%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%B',
 		`${base}..${head}`,
 	]).split('\x00');
 	if (fields.at(-1) === '') fields.pop();
-	if (fields.length % 5 !== 0)
+	if (fields.length % 7 !== 0)
 		throw new Error("git log gave the branch's commits in a form not read here");
 	const commits = [];
-	for (let at = 0; at < fields.length; at += 5) {
-		const [sha, name, email, date, message] = fields.slice(at, at + 5);
-		commits.push({ sha, author: { name, email }, date, message });
+	for (let at = 0; at < fields.length; at += 7) {
+		const [sha, name, email, date, by, address, message] = fields.slice(at, at + 7);
+		commits.push({
+			sha,
+			author: { name, email },
+			committer: { name: by, email: address },
+			date,
+			message,
+		});
 	}
 	return commits;
 }
@@ -205,7 +188,7 @@ function landingProblems(git, rev) {
 /**
  * The push for `branch`: to the branch of the same name on origin, whatever it tracks, since a
  * branch made from origin/main tracks main, and a fold of it is a fast-forward of main. Leased on
- * what origin last had, when it has the branch.
+ * what origin last had, when it has the branch. None when that is the commit the branch is at.
  */
 function pushLine(git, branch) {
 	const ref = `refs/heads/${branch}`;
@@ -213,6 +196,8 @@ function pushLine(git, branch) {
 	try {
 		published = git(['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`]).trim();
 	} catch {}
+	if (published && published === git(['rev-parse', ref]).trim())
+		return `Nothing to push: origin/${branch} has this commit, as last fetched or pushed (git ls-remote origin ${ref} confirms it).`;
 	return published
 		? `Push it: git push --force-with-lease=${ref}:${published} origin ${ref}:${ref}`
 		: `Push it: git push -u origin ${ref}:${ref}`;
@@ -226,11 +211,9 @@ function ident(git, variable) {
 /**
  * Folds the branch checked out at `root`. `git(args, options)` runs git there and throws on a
  * non-zero exit (`options.env` adds variables); `lint(file)` runs commitlint on a message file and
- * throws with its output; `pullRequest(branch)` gives the number of the branch's open pull
- * request, or null for none, and throws when it cannot say. Returns the report's lines, or throws
- * SquashStop with them.
+ * throws with its output. Returns the report's lines, or throws SquashStop with them.
  */
-export function branchSquash({ root, git, lint, messageFile, pullRequest = () => null }) {
+export function branchSquash({ root, git, lint, messageFile }) {
 	for (const [name, what] of Object.entries(OPEN))
 		if (existsSync(resolve(root, git(['rev-parse', '--git-path', name]).trim())))
 			stop(
@@ -276,9 +259,6 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 		.split('\n')
 		.filter(Boolean);
 	const parents = git(['rev-list', '--parents', '-n', '1', head]).trim().split(' ').slice(1);
-	// The pull request's number, for the subject. Not knowing it stops nothing: the first fold
-	// comes before the pull request, and a later one adds it.
-	let number = null;
 	const notes = [];
 	const newer = Number(git(['rev-list', '--count', `${base}..${main}`]));
 	if (newer > 0)
@@ -288,28 +268,13 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 			'(git merge-tree --write-tree origin/main HEAD) or change what it touches or depends on',
 			'(git diff --name-only --no-renames HEAD...origin/main).'
 		);
-	const unnumbered = notes.length;
-	try {
-		number = pullRequest(branch);
-	} catch (error) {
-		notes.push(
-			`GitHub could not be asked for this branch's pull request (${error.message}):`,
-			'the subject gets no number. Fold again once it can be asked, or pass --pr <number>.'
-		);
-	}
-	if (number === null && notes.length === unnumbered)
-		notes.push(
-			`No pull request is open from ${branch} to main: the subject gets no number. Fold again once`,
-			'one is (prepare-pr step 7); a fleet cell leaves that to the lane.'
-		);
-	const numbered = (message) => (number === null ? message : numberedMessage(message, number));
 	const single = range.length === 1 && parents.length === 1 && parents[0] === base;
-	// A branch that is already one commit, with nothing to add to its subject, is left as it is.
-	const kept = !messageFile && single && numbered(own[0].message) === own[0].message;
-	const written = messageFile
+	// A branch that is already one commit is left as it is, whether or not a pull request is open.
+	const kept = !messageFile && single;
+	const message = messageFile
 		? cleanMessage(readFileSync(messageFile, 'utf8'))
 		: foldedMessage(own.map((c) => c.message));
-	if (!kept && written.trim() === '')
+	if (!kept && message.trim() === '')
 		stop(
 			messageFile
 				? `${messageFile} is empty: the commit needs a message.`
@@ -329,6 +294,25 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 						'(git commit --amend), or give the whole message with --message <file>.',
 					])
 		);
+	const authors = new Map(own.map((commit) => [commit.author.email.toLowerCase(), commit.author]));
+	if (authors.size > 1)
+		stop(
+			"The branch's own commits have more than one author, and one commit would credit only one:",
+			...[...authors.values()].map(({ name, email }) => `  ${name} <${email}>`),
+			"Make the owner the author of each commit, or land each author's work in its own pull request."
+		);
+	const author = own[0].author;
+	// A kept commit has its committer already; a folded one gets the current identity.
+	const committer = kept ? own[0].committer : ident(git, 'GIT_COMMITTER_IDENT');
+	const credit = mainProblems({ message, author, committer });
+	if (credit.length > 0)
+		stop(
+			'The folded commit would credit someone other than its author, on main:',
+			...credit.map((problem) => `  ${problem}`),
+			'Replace a co-author line with an email-free "Assisted-by: <agent>" trailer in the',
+			'commit that carries it, or give the whole message with --message <file>.'
+		);
+
 	if (kept) {
 		const found = landingProblems(git, head);
 		if (found.length > 0) refuse(found);
@@ -338,27 +322,6 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 			pushLine(git, branch),
 		];
 	}
-
-	const authors = new Map(own.map((commit) => [commit.author.email.toLowerCase(), commit.author]));
-	if (authors.size > 1)
-		stop(
-			"The branch's own commits have more than one author, and one commit would credit only one:",
-			...[...authors.values()].map(({ name, email }) => `  ${name} <${email}>`),
-			"Make the owner the author of each commit, or land each author's work in its own pull request."
-		);
-	const author = own[0].author;
-	const message = numbered(written);
-	if (message !== written)
-		notes.push(`Its subject now ends with the pull request's number, (#${number}).`);
-	const committer = ident(git, 'GIT_COMMITTER_IDENT');
-	const credit = mainProblems({ message, author, committer });
-	if (credit.length > 0)
-		stop(
-			'The folded commit would credit someone other than its author, on main:',
-			...credit.map((problem) => `  ${problem}`),
-			'Replace a co-author line with an email-free "Assisted-by: <agent>" trailer in the',
-			'commit that carries it, or give the whole message with --message <file>.'
-		);
 
 	const scratch = mkdtempSync(join(tmpdir(), 'afd-branch-squash-'));
 	try {
@@ -381,12 +344,6 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 					.trim()
 					.split('\n')
 					.map((line) => `  ${line}`),
-				...(message === written
-					? []
-					: [
-							`The subject gained " (#${number})", the pull request's number: a subject that is now too`,
-							'long must be shorter by as much.',
-						]),
 				'Give the message with --message <file>.'
 			);
 		}
@@ -445,7 +402,7 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 	}
 }
 
-/** `--message <file>` and `--pr <number>`, each once and in either order; null for anything else. */
+/** `--message <file>`, once; null for anything else. */
 export function parseArguments(argv) {
 	const options = {};
 	for (let at = 0; at < argv.length; at += 2) {
@@ -453,75 +410,16 @@ export function parseArguments(argv) {
 		if (value === undefined) return null;
 		if (flag === '--message' && options.message === undefined && value !== '')
 			options.message = value;
-		else if (flag === '--pr' && options.pr === undefined && /^[1-9]\d{0,8}$/.test(value))
-			options.pr = Number(value);
 		else return null;
 	}
 	return options;
-}
-
-/**
- * The number of the open pull request from `branch` of this repository to main, as `gh` reports
- * it for the repository checked out at `root`; null for none. A pull request from a fork's branch
- * of the same name is another branch, and is left out. Throws, with a line that says why, when
- * gh is missing, is not signed in, does not answer in time, or reports more than one.
- */
-export function openPullRequest(branch, root, run = execFileSync) {
-	let out;
-	try {
-		out = run(
-			'gh',
-			[
-				'pr',
-				'list',
-				'--head',
-				branch,
-				'--base',
-				'main',
-				'--state',
-				'open',
-				'--json',
-				'number,isCrossRepository',
-			],
-			{ cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }
-		);
-	} catch (error) {
-		if (error.code === 'ENOENT') throw new Error('gh is not installed');
-		const said = String(error.stderr ?? '')
-			.trim()
-			.split('\n')[0];
-		throw new Error(said || error.message);
-	}
-	let found;
-	try {
-		found = JSON.parse(out);
-	} catch {
-		throw new Error('gh answered with something that is not a list of pull requests');
-	}
-	const listed =
-		Array.isArray(found) &&
-		found.every(
-			(entry) => Number.isInteger(entry?.number) && typeof entry.isCrossRepository === 'boolean'
-		);
-	if (!listed) throw new Error('gh answered with something that is not a list of pull requests');
-	const own = found.filter((entry) => !entry.isCrossRepository);
-	if (own.length > 1)
-		throw new Error(
-			`${own.length} pull requests are open from ${branch}: ${own.map((entry) => `#${entry.number}`).join(', ')}`
-		);
-	return own.length === 1 ? own[0].number : null;
-}
-
-/** What `branchSquash` asks for a branch's number: the one `--pr` gave, or GitHub's answer. */
-export function pullRequestFor(options, root, ask = openPullRequest) {
-	return (branch) => options.pr ?? ask(branch, root);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 	const options = parseArguments(process.argv.slice(2));
 	if (!options) {
-		console.error('Usage: pnpm branch:squash [--message <file>] [--pr <number>]');
+		console.error('Usage: pnpm branch:squash [--message <file>]');
 		process.exit(2);
 	}
 	const git = (args, options = {}) =>
@@ -537,11 +435,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 			throw new Error('commitlint is not installed here: run pnpm install');
 		execTool(commitlint, ['--edit', file], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
 	};
-	const pullRequest = pullRequestFor(options, root);
 	try {
 		const messageFile = options.message === undefined ? undefined : resolve(options.message);
-		for (const line of branchSquash({ root, git, lint, messageFile, pullRequest }))
-			console.log(line);
+		for (const line of branchSquash({ root, git, lint, messageFile })) console.log(line);
 	} catch (error) {
 		if (!(error instanceof SquashStop)) {
 			console.error(`branch:squash: ${error.message}`);
