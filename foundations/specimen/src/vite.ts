@@ -33,7 +33,6 @@ import {
 	isFileLoadingAllowed,
 	normalizePath,
 	type Plugin,
-	type Rolldown,
 	type ViteDevServer,
 } from 'vite';
 import { inspectBuild, TOTAL_TRIPWIRE } from './build-waste.js';
@@ -46,6 +45,9 @@ import { renderReviewPageHtml } from './review-page.js';
 import { assertRealFileContained, captureSetsDir, SET_ID_PATTERN } from './sets.js';
 import type { SpecimenEntry } from './types.js';
 import { isSafeStaticMount } from './validate.js';
+import { optimizerWrites } from './vite-optimizer-writes.js';
+
+export { optimizerWrites };
 
 /** Verify `target` stays inside `root` without following any symlink outside `root`. */
 function isContained(root: string, target: string): boolean {
@@ -267,83 +269,6 @@ export async function prepareBenchSite(
 				[...config.plugins, ...(config.stories?.preview ? [config.stories.preview] : [])]
 			),
 		dispose: () => rm(root, { recursive: true, force: true }),
-	};
-}
-
-/**
- * Vite's dependency optimizer writes its bundle into `<root>/.vite/deps_temp_*`, and
- * `server.close()` can resolve while that write is still running: cancelling a run stops it only
- * before its write begins, and a run Vite stops tracking at the end of the import crawl is not
- * cancelled at all. Removing the root then fails with ENOTEMPTY, or the write recreates it after
- * removal. Each optimizer build gets its own tracker, from its start to the one hook that ends
- * it, so teardown removes the root once no write is running, and again after any later build.
- */
-export function optimizerWrites(root: string): {
-	plugin: Rolldown.Plugin;
-	dispose(): Promise<void>;
-} {
-	let running = 0;
-	let started = 0;
-	let disposed = false;
-	let idle: PromiseWithResolvers<void> | undefined;
-	// One removal at a time, so a late build's cleanup never races teardown's.
-	let removal: Promise<void> = Promise.resolve();
-	const remove = () => {
-		removal = removal.catch(() => undefined).then(() => rm(root, { recursive: true, force: true }));
-		return removal;
-	};
-	const tracker = (): Rolldown.Plugin => {
-		let state: 'pending' | 'running' | 'ended' = 'pending';
-		const end = async () => {
-			if (state !== 'running') return;
-			state = 'ended';
-			if (--running) return;
-			if (idle) {
-				idle.resolve();
-				idle = undefined;
-			} else if (disposed) {
-				// A build that began after teardown removed the root: nobody awaits this, and
-				// failing here would only fail Vite's own run, which is already discarded.
-				await remove().catch(() => undefined);
-			}
-		};
-		return {
-			name: 'afd-specimen-optimizer-write',
-			buildStart() {
-				state = 'running';
-				running++;
-				started++;
-			},
-			// Exactly one of these ends a build; closeBundle covers a failed write.
-			buildEnd: (error) => (error ? end() : undefined),
-			renderError: end,
-			writeBundle: end,
-			closeBundle: end,
-		};
-	};
-	return {
-		plugin: {
-			name: 'afd-specimen-optimizer-writes',
-			// A fresh tracker per build: Rolldown's hooks do not say which build called them.
-			options: (options) => ({ ...options, plugins: [options.plugins, tracker()] }),
-		},
-		async dispose() {
-			disposed = true;
-			for (;;) {
-				if (running) {
-					idle ??= Promise.withResolvers<void>();
-					await idle.promise;
-				}
-				const before = started;
-				try {
-					await remove();
-					return;
-				} catch (error) {
-					// Only a build that began during the removal may write into it; wait for it.
-					if (started === before) throw error;
-				}
-			}
-		},
 	};
 }
 
@@ -1022,17 +947,24 @@ export async function startBenchServer(
 			},
 		},
 	}).catch(async (error: unknown) => {
-		await projectWatcher?.close();
-		await writes.dispose();
+		try {
+			await projectWatcher?.close();
+		} finally {
+			await writes.dispose();
+		}
 		throw error;
 	});
+	writes.attachServer(server);
 	try {
 		await server.listen();
 		await projectWatched;
 	} catch (error) {
-		await projectWatcher?.close();
-		await server.close();
-		await writes.dispose();
+		try {
+			await projectWatcher?.close();
+			await server.close();
+		} finally {
+			await writes.dispose();
+		}
 		// Vite reports a taken fixed port as a plain error, without Node's EADDRINUSE code.
 		const message = error instanceof Error ? error.message : '';
 		if (port !== 0 && /^Port \d+ is already in use$/.test(message)) throw portInUse(port, error);
@@ -1040,9 +972,12 @@ export async function startBenchServer(
 	}
 	const address = server.httpServer?.address();
 	if (!address || typeof address === 'string') {
-		await projectWatcher?.close();
-		await server.close();
-		await writes.dispose();
+		try {
+			await projectWatcher?.close();
+			await server.close();
+		} finally {
+			await writes.dispose();
+		}
 		throw new Error('Bench server did not bind a TCP port');
 	}
 	return {
