@@ -52,6 +52,8 @@ pub struct State {
     pub writes: Vec<usize>,
     /// Run at the start of each `record_put_many`, to change the store before its batch.
     pub on_put_many: Option<fn(&mut State)>,
+    /// Run at the start of each `record_find`, to change the store mid-export.
+    pub on_find: Option<fn(&mut State, &RecordFind)>,
     /// The put of the next `record_put_many`'s batch at this place is refused with this error
     /// and writes nothing; the puts after it go on, as the host's batch does (#4534). Taken once.
     pub refuse_in_batch: Option<(usize, HostError)>,
@@ -305,7 +307,10 @@ impl RecordServices for Stub {
     }
 
     fn record_find(&self, _space: &str, query: &RecordFind) -> Result<FindPage, HostError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if let Some(hook) = state.on_find {
+            hook(&mut state, query);
+        }
         if query.total
             && query.keys.is_empty()
             && let Some(error) = &state.count_error
@@ -429,6 +434,14 @@ impl Stub {
     /// Call `command` as the space's person at a terminal: the host counts the caller a person.
     pub fn person(&self, command: &str, input: Value) -> Value {
         self.run(self.person_context(command), input)
+    }
+
+    /// Call `command` over CLI as the operator with an explicit output budget.
+    pub fn call_with_budget(&self, command: &str, input: Value, budget: u64) -> Value {
+        let mut call = self.person_context(command);
+        call.person = false;
+        call.output_budget = Some(budget);
+        self.run(call, input)
     }
 
     /// Call `command` as the space's person deciding on the page at `level`, pulling `excluded`

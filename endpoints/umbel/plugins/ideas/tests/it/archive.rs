@@ -17,18 +17,29 @@ const STATEMENTS: [&str; 3] = [
     "A dull spade bruises roots.",
 ];
 
-/// Every page of the operator's export, with `limit`.
-async fn export_all(fx: &Fx, limit: u64) -> (Vec<Value>, Value) {
-    let mut items = Vec::new();
+/// Every page of an `ideas-export` stream with `limit`, returning each page's `data` object.
+async fn export_pages_with<F, Fut>(limit: u64, mut call: F) -> Vec<Value>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Value>,
+{
+    let mut pages = Vec::new();
     let mut after: Option<String> = None;
     loop {
         let mut input = json!({ "limit": limit });
         if let Some(after) = &after {
             input["after"] = json!(after);
         }
-        let page = fx.operator("ideas-export", input).await;
+        let page = call(input).await;
         let d = data(&page).clone();
-        items.extend(d["items"].as_array().unwrap().iter().cloned());
+        let page_items = d["items"].as_array().unwrap();
+        if after.is_some() {
+            assert!(
+                !page_items.is_empty(),
+                "continuation cursor `{}` produced an empty page: {d}",
+                after.as_deref().unwrap_or("")
+            );
+        }
         match d["next"].as_str() {
             Some(next) => {
                 assert!(
@@ -36,10 +47,34 @@ async fn export_all(fx: &Fx, limit: u64) -> (Vec<Value>, Value) {
                     "only the last page has the manifest"
                 );
                 after = Some(next.to_owned());
+                pages.push(d);
             }
-            None => return (items, d["manifest"].clone()),
+            None => {
+                assert!(
+                    d.get("manifest").is_some(),
+                    "the final page must carry the manifest"
+                );
+                pages.push(d);
+                return pages;
+            }
         }
     }
+}
+
+/// Every page of the operator's export, with `limit`, returning each page's `data` object.
+async fn export_pages(fx: &Fx, limit: u64) -> Vec<Value> {
+    export_pages_with(limit, |input| fx.operator("ideas-export", input)).await
+}
+
+/// Every page of the operator's export, with `limit`.
+async fn export_all(fx: &Fx, limit: u64) -> (Vec<Value>, Value) {
+    let pages = export_pages(fx, limit).await;
+    let manifest = pages.last().unwrap()["manifest"].clone();
+    let items = pages
+        .into_iter()
+        .flat_map(|page| page["items"].as_array().unwrap().clone())
+        .collect();
+    (items, manifest)
 }
 
 /// A store with three ideas, the second's wording affirmed by its person.
@@ -298,4 +333,459 @@ async fn an_archive_item_out_of_shape_refuses_the_import() {
         assert_eq!(code(&refused), "VALIDATION_ERROR", "{item}: {refused}");
         assert_eq!(refused["error"]["details"]["field"], field, "{item}");
     }
+}
+
+/// Import exported pages one by one into `fx`, asserting zero differences and manifest match on
+/// the final page.
+async fn import_pages(fx: &Fx, pages: &[Value]) {
+    for page in pages {
+        let mut import_input = json!({ "items": page["items"] });
+        if let Some(manifest) = page.get("manifest") {
+            import_input["manifest"] = manifest.clone();
+        }
+        let imported = fx.person("ideas-import", import_input).await;
+        let d = data(&imported);
+        assert_eq!(d["differs"]["count"], 0);
+        if page.get("manifest").is_some() {
+            assert_eq!(d["matches"], true);
+        }
+    }
+}
+
+/// Build a stub with 1 idea, 1 wording, 1 review, and 1 proposal, then remove `drop_kind`.
+fn stub_without_kind(drop_kind: &str) -> support::stub::Stub {
+    let stub = support::stub::Stub::default();
+    let captured = stub.call(
+        "ideas-capture",
+        json!({ "ideas": [{ "statement": STATEMENTS[0], "type": "principle", "said": "person" }] }),
+    );
+    let idea_id = data(&captured)["ideas"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let staged = stub.call(
+        "ideas-review-stage",
+        json!({
+            "name": "winter tools",
+            "proposals": [{
+                "decide": "affirm",
+                "idea": idea_id,
+                "version": 1,
+                "reason": "The person said it."
+            }]
+        }),
+    );
+    assert_eq!(staged["success"], true, "{staged}");
+    let before = stub.state.lock().unwrap().records.len();
+    stub.state
+        .lock()
+        .unwrap()
+        .records
+        .retain(|(kind, _), _| kind != drop_kind);
+    assert_eq!(stub.state.lock().unwrap().records.len(), before - 1);
+    stub
+}
+
+#[tokio::test]
+async fn explicit_limit_one_ends_on_final_nonempty_page_and_round_trips() {
+    // Reproduction of #5489: one idea, one wording, no reviews or proposals, generous budget,
+    // `limit: 1` on every request.
+    let first = Fx::new();
+    first.capture(&STATEMENTS[..1]).await;
+
+    let (whole, whole_manifest) = export_all(&first, 1000).await;
+    let pages = export_pages(&first, 1).await;
+
+    assert_eq!(
+        pages.len(),
+        2,
+        "expected exactly 2 nonempty pages: {pages:?}"
+    );
+    assert_eq!(pages[0]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pages[0]["items"][0]["kind"], "idea");
+    assert!(pages[0].get("next").and_then(Value::as_str).is_some());
+    assert!(pages[0].get("manifest").is_none());
+
+    assert_eq!(pages[1]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pages[1]["items"][0]["kind"], "wording");
+    assert!(
+        pages[1].get("next").is_none(),
+        "no spurious next on final page: {}",
+        pages[1]
+    );
+    assert_eq!(pages[1]["manifest"], whole_manifest);
+
+    let paged_items: Vec<Value> = pages
+        .iter()
+        .flat_map(|p| p["items"].as_array().unwrap().clone())
+        .collect();
+    assert_eq!(paged_items, whole);
+    assert_eq!(
+        whole_manifest["counts"],
+        json!({ "idea": 1, "wording": 1, "review": 0, "proposal": 0, "affirmed": 0 })
+    );
+
+    // Every exported page can be imported as-is into a fresh store and round-trips to the same digest.
+    let second = Fx::new();
+    import_pages(&second, &pages).await;
+    let (again, again_manifest) = export_all(&second, 1).await;
+    assert_eq!(again, whole);
+    assert_eq!(again_manifest, whole_manifest);
+}
+
+#[tokio::test]
+async fn explicit_limit_reaches_later_nonempty_kinds_in_order() {
+    // All four kinds present: idea, wording, review, proposal.
+    let full = Fx::new();
+    let ids = full.capture(&STATEMENTS[..1]).await;
+    let staged = full
+        .agent(
+            "ideas-review-stage",
+            json!({
+                "name": "winter tools",
+                "proposals": [{
+                    "decide": "affirm",
+                    "idea": ids[0],
+                    "version": 1,
+                    "reason": "The person said it."
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(staged["success"], true, "{staged}");
+
+    let (whole, whole_manifest) = export_all(&full, 1000).await;
+    let pages = export_pages(&full, 1).await;
+    assert_eq!(pages.len(), 4, "expected 4 nonempty pages: {pages:?}");
+    let kinds: Vec<&str> = pages
+        .iter()
+        .map(|p| p["items"][0]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["idea", "wording", "review", "proposal"]);
+    for page in &pages[..3] {
+        assert!(page.get("next").and_then(Value::as_str).is_some());
+        assert!(page.get("manifest").is_none());
+    }
+    assert!(pages[3].get("next").is_none());
+    assert_eq!(pages[3]["manifest"], whole_manifest);
+    let paged_items: Vec<Value> = pages
+        .iter()
+        .flat_map(|p| p["items"].as_array().unwrap().clone())
+        .collect();
+    assert_eq!(paged_items, whole);
+
+    // Page-by-page import of all four kinds into a fresh store restores every record and matches
+    // the original manifest digest on re-export with `limit: 1`.
+    let restored = Fx::new();
+    import_pages(&restored, &pages).await;
+    let restored_pages = export_pages(&restored, 1).await;
+    assert_eq!(restored_pages.len(), 4);
+    let restored_kinds: Vec<&str> = restored_pages
+        .iter()
+        .map(|p| p["items"][0]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(restored_kinds, ["idea", "wording", "review", "proposal"]);
+    assert_eq!(restored_pages[3]["manifest"], whole_manifest);
+    assert_eq!(restored_pages[3]["items"][0]["body"]["state"], "unstaged");
+
+    // Trailing empty proposal kind: idea, wording, review (0 proposals) imported into a fresh store.
+    let no_proposals_items: Vec<Value> = whole
+        .iter()
+        .filter(|item| item["kind"] != "proposal")
+        .cloned()
+        .collect();
+    let three_kinds = Fx::new();
+    let imported = three_kinds
+        .person("ideas-import", json!({ "items": no_proposals_items }))
+        .await;
+    assert_eq!(imported["success"], true, "{imported}");
+    let (three_whole, three_manifest) = export_all(&three_kinds, 1000).await;
+    let three_pages = export_pages(&three_kinds, 1).await;
+    assert_eq!(
+        three_pages.len(),
+        3,
+        "expected 3 nonempty pages: {three_pages:?}"
+    );
+    let three_kinds_order: Vec<&str> = three_pages
+        .iter()
+        .map(|p| p["items"][0]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(three_kinds_order, ["idea", "wording", "review"]);
+    assert!(three_pages[2].get("next").is_none());
+    assert_eq!(three_pages[2]["manifest"], three_manifest);
+    let three_paged: Vec<Value> = three_pages
+        .iter()
+        .flat_map(|p| p["items"].as_array().unwrap().clone())
+        .collect();
+    assert_eq!(three_paged, three_whole);
+
+    // Empty intermediate kind (review absent, proposal present) via Stub: probe skips empty kind
+    // and reaches the later nonempty kind in order without emitting an empty page.
+    let stub = stub_without_kind("review");
+
+    let stub_whole = stub.call("ideas-export", json!({ "limit": 1000 }));
+    let stub_whole_data = data(&stub_whole).clone();
+    let stub_pages = export_pages_with(1, |input| async { stub.call("ideas-export", input) }).await;
+    assert_eq!(
+        stub_pages.len(),
+        3,
+        "expected 3 nonempty pages: {stub_pages:?}"
+    );
+    let stub_kinds: Vec<&str> = stub_pages
+        .iter()
+        .map(|p| p["items"][0]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(stub_kinds, ["idea", "wording", "proposal"]);
+    assert_eq!(stub_pages[2]["manifest"], stub_whole_data["manifest"]);
+}
+
+#[tokio::test]
+async fn empty_archive_returns_zero_manifest_without_next() {
+    let empty = Fx::new();
+    for input in [json!({}), json!({ "limit": 1 })] {
+        let exported = empty.operator("ideas-export", input.clone()).await;
+        let d = data(&exported);
+        assert_eq!(d["items"], json!([]), "{input}: {d}");
+        assert!(d.get("next").is_none(), "{input}: {d}");
+        assert_eq!(d["manifest"]["format"], "ideas-archive/1");
+        assert_eq!(
+            d["manifest"]["counts"],
+            json!({ "idea": 0, "wording": 0, "review": 0, "proposal": 0, "affirmed": 0 })
+        );
+        assert!(
+            d["manifest"]["digest"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
+    }
+}
+
+#[tokio::test]
+async fn tight_budget_export_pages_to_final_nonempty_manifest() {
+    let fx = Fx::new();
+    fx.capture(&STATEMENTS[..1]).await;
+    let (whole, whole_manifest) = export_all(&fx, 1000).await;
+
+    // Measure full 2-item, first 1-item, and final 1-item+manifest responses.
+    let full = fx
+        .operator_with_budget("ideas-export", json!({ "limit": 1000 }), 4_000_000)
+        .await;
+    let full_bytes = full["metadata"]["dev.afd/outputBudget"]["usedBytes"]
+        .as_u64()
+        .unwrap();
+    let first_single = fx
+        .operator_with_budget("ideas-export", json!({ "limit": 1 }), 4_000_000)
+        .await;
+    let first_single_bytes = first_single["metadata"]["dev.afd/outputBudget"]["usedBytes"]
+        .as_u64()
+        .unwrap();
+    let one_with_manifest = fx
+        .operator_with_budget(
+            "ideas-export",
+            json!({ "after": "1:", "limit": 1 }),
+            4_000_000,
+        )
+        .await;
+    let one_bytes = one_with_manifest["metadata"]["dev.afd/outputBudget"]["usedBytes"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        one_bytes < full_bytes,
+        "expected 1 item + manifest ({one_bytes}) < 2 items + manifest ({full_bytes})"
+    );
+    // Budget fits 1 item + manifest (and 1 item + RESULTS_LIMITED + next), but not all 2 items.
+    let tight_budget = full_bytes - 1;
+    assert!(
+        tight_budget >= one_bytes + 128,
+        "tight budget ({tight_budget}) must fit one shortened page ({one_bytes})"
+    );
+
+    let first_page = fx
+        .operator_with_budget("ideas-export", json!({ "limit": 1000 }), tight_budget)
+        .await;
+    let first_data = data(&first_page);
+    assert_eq!(first_data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first_data["items"][0]["kind"], "idea");
+    assert!(first_data.get("manifest").is_none());
+    let limited = warning(&first_page, "RESULTS_LIMITED").expect("RESULTS_LIMITED warning");
+    assert_eq!(limited["details"]["omitted"], 1);
+    let next = first_data["next"]
+        .as_str()
+        .expect("shortened page must carry next");
+
+    let second_page = fx
+        .operator_with_budget(
+            "ideas-export",
+            json!({ "after": next, "limit": 1 }),
+            tight_budget,
+        )
+        .await;
+    let second_data = data(&second_page);
+    assert_eq!(second_data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second_data["items"][0]["kind"], "wording");
+    assert!(
+        second_data.get("next").is_none(),
+        "final page under tight budget must not emit spurious next: {second_data}"
+    );
+    assert_eq!(second_data["manifest"], whole_manifest);
+    assert!(warning(&second_page, "RESULTS_LIMITED").is_none());
+
+    let default_limit_second = fx
+        .operator_with_budget("ideas-export", json!({ "after": next }), tight_budget)
+        .await;
+    assert_eq!(data(&default_limit_second), second_data);
+    assert!(warning(&default_limit_second, "RESULTS_LIMITED").is_none());
+
+    let collected = vec![
+        first_data["items"][0].clone(),
+        second_data["items"][0].clone(),
+    ];
+    assert_eq!(collected, whole);
+
+    // A budget one byte too small for a single record is refused with OUTPUT_BUDGET_EXCEEDED on
+    // both non-final and final explicit-limit pages (never an empty page or broken cursor).
+    let below_first = fx
+        .operator_with_budget(
+            "ideas-export",
+            json!({ "limit": 1 }),
+            first_single_bytes - 1,
+        )
+        .await;
+    assert_eq!(
+        code(&below_first),
+        "OUTPUT_BUDGET_EXCEEDED",
+        "{below_first}"
+    );
+    assert_eq!(
+        below_first["error"]["details"]["limitBytes"],
+        first_single_bytes - 1
+    );
+    assert_eq!(
+        below_first["error"]["details"]["actualBytes"],
+        first_single_bytes
+    );
+
+    let below_final = fx
+        .operator_with_budget(
+            "ideas-export",
+            json!({ "after": next, "limit": 1 }),
+            one_bytes - 1,
+        )
+        .await;
+    assert_eq!(
+        code(&below_final),
+        "OUTPUT_BUDGET_EXCEEDED",
+        "{below_final}"
+    );
+    assert_eq!(below_final["error"]["details"]["limitBytes"], one_bytes - 1);
+    assert_eq!(below_final["error"]["details"]["actualBytes"], one_bytes);
+}
+
+#[test]
+fn shortened_refill_ending_at_last_record_gains_manifest_within_budget() {
+    // Drop the trailing review record once the budget-shortening loop re-calls `fill` with
+    // `limit == 2`, so the shortened page now ends at the final record (wording) and gains the
+    // manifest instead of returning a spurious `"2:"` cursor.
+    let drop_review_on_refill =
+        |state: &mut support::stub::State, query: &umbel_sdk::umbel_store::lane::RecordFind| {
+            if query.kind == "idea" && query.limit == 2 && query.after.is_none() {
+                state.records.retain(|(kind, _), _| kind != "review");
+            }
+        };
+
+    // Measure baseline sizes for 3-record export, 2-record export (with manifest), and 2-record
+    // shortened shape (without manifest) so both subcases hit deterministic byte boundaries.
+    let probe_stub = stub_without_kind("proposal");
+    let three_full = probe_stub.call("ideas-export", json!({ "limit": 500 }));
+    let three_bytes = metadata_free_size(&three_full);
+    let mut two_without_manifest = probe_stub.call("ideas-export", json!({ "limit": 2 }));
+    two_without_manifest["data"]["next"] = json!("");
+    two_without_manifest["warnings"] = json!([{
+        "code": "RESULTS_LIMITED",
+        "message": "1 items were left out to fit the output budget; ask for fewer",
+        "details": { "omitted": 1 }
+    }]);
+    let two_shortened_bytes = metadata_free_size(&two_without_manifest);
+
+    probe_stub
+        .state
+        .lock()
+        .unwrap()
+        .records
+        .retain(|(kind, _), _| kind != "review");
+    let two_full = probe_stub.call("ideas-export", json!({ "limit": 500 }));
+    let two_items = data(&two_full)["items"].as_array().unwrap().clone();
+    let two_manifest = data(&two_full)["manifest"].clone();
+    let two_with_manifest_bytes = metadata_free_size(&two_full);
+    assert!(
+        two_shortened_bytes < two_with_manifest_bytes && two_with_manifest_bytes < three_bytes,
+        "expected {two_shortened_bytes} < {two_with_manifest_bytes} < {three_bytes}"
+    );
+
+    // Subcase 1: the shortened refill (2 records) gains the manifest and still fits the budget
+    // (including 256-byte headroom). It returns all 2 remaining records once with manifest and no
+    // `next`.
+    let fits_stub = stub_without_kind("proposal");
+    fits_stub.state.lock().unwrap().on_find = Some(drop_review_on_refill);
+    let fits_budget = two_with_manifest_bytes + 256;
+    assert!(fits_budget < three_bytes + 256);
+    let fits_page =
+        fits_stub.call_with_budget("ideas-export", json!({ "limit": 500 }), fits_budget);
+    let fits_data = data(&fits_page);
+    assert_eq!(fits_data["items"], json!(two_items));
+    assert!(
+        fits_data.get("next").is_none(),
+        "shortened refill at last record must omit next: {fits_data}"
+    );
+    assert_eq!(fits_data["manifest"], two_manifest);
+    assert!(warning(&fits_page, "RESULTS_LIMITED").is_none());
+    assert!(
+        metadata_free_size(&fits_page) + 256 <= fits_budget,
+        "returned page must fit within budget + headroom"
+    );
+
+    // Subcase 2: gaining the manifest pushes the 2-record refill over budget + headroom, so the
+    // loop steps down to 1 record with a real `next` cursor; following `next` finishes on the
+    // final nonempty page with the manifest once and no records lost or repeated.
+    let step_stub = stub_without_kind("proposal");
+    step_stub.state.lock().unwrap().on_find = Some(drop_review_on_refill);
+    let step_budget = two_with_manifest_bytes + 255;
+    assert!(
+        step_budget >= two_shortened_bytes + 256,
+        "step budget ({step_budget}) must let fit_count pick kept = 2 ({two_shortened_bytes} + 256)"
+    );
+    let page1 = step_stub.call_with_budget("ideas-export", json!({ "limit": 500 }), step_budget);
+    let page1_data = data(&page1);
+    assert_eq!(page1_data["items"], json!([two_items[0].clone()]));
+    assert!(page1_data.get("manifest").is_none());
+    assert!(warning(&page1, "RESULTS_LIMITED").is_some());
+    assert!(
+        metadata_free_size(&page1) + 256 <= step_budget,
+        "stepped-down page 1 must fit within budget + headroom"
+    );
+    let next = page1_data["next"]
+        .as_str()
+        .expect("stepped-down page 1 must carry next");
+
+    let page2 = step_stub.call_with_budget(
+        "ideas-export",
+        json!({ "after": next, "limit": 500 }),
+        step_budget,
+    );
+    let page2_data = data(&page2);
+    assert_eq!(page2_data["items"], json!([two_items[1].clone()]));
+    assert!(page2_data.get("next").is_none());
+    assert_eq!(page2_data["manifest"], two_manifest);
+    assert!(warning(&page2, "RESULTS_LIMITED").is_none());
+    assert!(
+        metadata_free_size(&page2) + 256 <= step_budget,
+        "final page 2 must fit within budget + headroom"
+    );
+
+    let combined = vec![
+        page1_data["items"][0].clone(),
+        page2_data["items"][0].clone(),
+    ];
+    assert_eq!(combined, two_items);
 }
