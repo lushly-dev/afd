@@ -1,6 +1,7 @@
 /**
  * scripts/check-site-width.mjs in Chromium (#4099): fixture sites served and measured as the real
- * one is, plus the real site/'s nav target and header-height invariants (#4100). site.yml runs
+ * one is, plus what the real site/ has to do in a browser: its nav targets and header height
+ * (#4100), its section addresses, and its working screens with and without scripts. site.yml runs
  * this before the width check; it needs Specimen's Playwright Chromium
  * (`pnpm -F @lushly-dev/specimen exec playwright install chromium`).
  */
@@ -10,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { SECTION_ALIASES } from '../site/js/runtime.js';
 import { pageUrl, sitemapUrls } from './check-site.mjs';
 import {
 	attachSiteTabGuards,
@@ -397,4 +399,134 @@ test('every public page nav control is at least 24px tall without growing the he
 		await new Promise((closed) => siteServer.server.close(() => closed()));
 	}
 	assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+/** The real site/ in a browser, on a phone unless told otherwise. */
+async function openSite(t, options = {}) {
+	const server = await startSiteServer(join(REPO_ROOT, 'site'));
+	const browser = await launchSiteBrowser();
+	t.after(async () => {
+		await browser.close();
+		await new Promise((closed) => server.server.close(() => closed()));
+	});
+	const context = await browser.newContext({
+		viewport: { width: 390, height: 844 },
+		reducedMotion: 'reduce',
+		...options,
+	});
+	const fontCache = loadFontCache();
+	return async (path, prepare = () => {}) => {
+		const tab = await context.newPage();
+		const faults = [];
+		tab.on('pageerror', (error) => faults.push(error.message));
+		await attachSiteTabGuards(tab, { siteUrl: server.url, fontCache, faults });
+		await prepare(tab);
+		await tab.goto(`${server.url}${path}`, { waitUntil: 'load' });
+		return { tab, faults };
+	};
+}
+
+test('an older section address reaches its section and stays there while the page loads', async (t) => {
+	const open = await openSite(t);
+	const slowly = (tab) =>
+		tab.route('**/data/agent-test.json', async (route) => {
+			await new Promise((resolve) => setTimeout(resolve, 800));
+			await route.continue();
+		});
+	const addresses = [
+		...Object.entries(SECTION_ALIASES).map(([old, section]) => ['/', old, section]),
+		...[
+			['/design/', ['control', 'patterns', 'role', 'family']],
+			['/design/violet/', ['difference']],
+			['/design/umbel/', ['line']],
+			['/design/specimen/', ['idea', 'line', 'proof', 'stories']],
+		].flatMap(([page, names]) => names.map((name) => [page, name, name])),
+	];
+	const missed = await Promise.all(
+		addresses.map(async ([page, old, section]) => {
+			const { tab, faults } = await open(`${page}#${old}`, slowly);
+			await tab.waitForTimeout(1500);
+			const top = await tab.evaluate(
+				(id) => Math.round(document.getElementById(id)?.getBoundingClientRect().top ?? Number.NaN),
+				section
+			);
+			// Under the header, with the section's own padding above its words.
+			const reached = top >= 0 && top <= 160 && faults.length === 0;
+			return reached ? [] : [`${page}#${old}: #${section} is at ${top}px ${faults.join('; ')}`];
+		})
+	);
+	assert.deepEqual(missed.flat(), []);
+});
+
+test('an address that names nothing leaves the home page working', async (t) => {
+	const open = await openSite(t);
+	const { tab, faults } = await open('/#constructor');
+	assert.equal(await tab.evaluate(() => typeof window.afd), 'object');
+	assert.deepEqual(faults, []);
+});
+
+test('the four moments at the shop say what happened to the person and the agent', async (t) => {
+	const open = await openSite(t, { viewport: { width: 320, height: 568 } });
+	const { tab, faults } = await open('/design/');
+	const answers = [
+		['done', 'Cancel the refund', 'Cancelled the $240 refund'],
+		['approve', 'Approve the refund', 'refund-cancel { "id": "ref-1" }'],
+		['approve', 'Refuse it', 'refund-create needs approval before it runs'],
+		['late', 'Give $18 in store credit', '"amount": 18'],
+	];
+	for (const [moment, answer, expected] of answers) {
+		const article = tab.locator(`[data-moment="${moment}"]`);
+		const reads = article.locator('.moment-reads');
+		const press = async (name) => {
+			await article.getByRole('button', { name }).press('Enter');
+			await tab.waitForTimeout(100);
+		};
+		const focused = (name) =>
+			article.getByRole('button', { name }).evaluate((button) => {
+				const { top, bottom } = button.getBoundingClientRect();
+				return button.matches(':focus') && top >= 0 && bottom <= window.innerHeight;
+			});
+		await article.getByRole('button', { name: answer }).waitFor();
+		const before = await reads.innerText();
+		await press(answer);
+		assert.ok(
+			(await reads.innerText()).includes(expected),
+			`${answer}: ${await reads.innerText()}`
+		);
+		assert.ok(await focused('Start again'), `after "${answer}" the focus is not on Start again`);
+		await press('Start again');
+		assert.equal(await reads.innerText(), before);
+		const [first] = answers.find(([name]) => name === moment).slice(1);
+		assert.ok(await focused(first), `after starting again the focus is not on "${first}"`);
+	}
+	assert.equal(await tab.locator('[data-moment="history"] .entries li').count(), 3);
+	assert.deepEqual(faults, []);
+});
+
+test('without scripts the pages show every screen, and no button that does nothing', async (t) => {
+	const open = await openSite(t, { javaScriptEnabled: false });
+	const [{ tab: design }, { tab: home }] = await Promise.all([open('/design/'), open('/')]);
+	const pictures = design.locator('[data-desk] img, .moment-screen img, [data-look] img');
+	assert.equal(await pictures.count(), 9);
+	for (const picture of await pictures.all()) {
+		await picture.scrollIntoViewIfNeeded();
+		await picture.evaluate((image) => image.decode());
+		assert.ok(await picture.getAttribute('alt'));
+	}
+	assert.equal(await home.locator('[data-way-list] li').filter({ visible: true }).count(), 6);
+	assert.equal(await home.locator('[data-test-play]').isVisible(), false);
+});
+
+test('the recorded runs play from the start and end as the page shows them', async (t) => {
+	const open = await openSite(t);
+	const { tab, faults } = await open('/');
+	const runs = tab.locator('[data-two-ways]');
+	const ended = await runs.innerText();
+	const { height } = await runs.boundingBox();
+	await runs.getByRole('button', { name: 'Play both runs' }).click();
+	await runs.locator('[data-coming]').first().waitFor({ state: 'attached' });
+	assert.equal((await runs.boundingBox()).height, height);
+	await runs.getByRole('button', { name: 'Skip to the end' }).click();
+	assert.equal(await runs.innerText(), ended);
+	assert.deepEqual(faults, []);
 });

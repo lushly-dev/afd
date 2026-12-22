@@ -6,7 +6,7 @@
 		<title>Agent-First Design — the design side of Agent-First Development (AFD)</title>
 		<meta
 			name="description"
-			content="Agent-First Design is the second half of Agent-First Development: patterns, tokens, components and guidance for software that people and agents both use."
+			content="Agent-First Design is the design side of Agent-First Development: how to design what people see, and what AI agents read, when both use the same app."
 		>
 		<meta name="theme-color" content="#a3ebcd">
 		<link rel="icon" href="../svg/favicon.svg" type="image/svg+xml">
@@ -31,8 +31,8 @@
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
 			<nav aria-label="Primary">
-				<a href="#patterns">Patterns</a><a href="#family">The family</a
-				><a href="#alfred">Alfred</a>
+				<a href="#refund">An example</a><a href="#words">The words</a
+				><a href="#tools">The tools</a><a href="#alfred">Alfred</a>
 			</nav>
 			<div class="nav-actions">
 				<nav class="side-switch" aria-label="Side of AFD">
@@ -48,10 +48,6 @@
 				<div class="opening-art" aria-hidden="true">
 					<span class="slash"></span>
 				</div>
-				<span class="crop crop--tl" aria-hidden="true"></span>
-				<span class="crop crop--tr" aria-hidden="true"></span>
-				<span class="crop crop--bl" aria-hidden="true"></span>
-				<span class="crop crop--br" aria-hidden="true"></span>
 				<div class="wrap">
 					<div class="opening-label">
 						<h1>Agent-First Design</h1>
@@ -59,21 +55,23 @@
 					</div>
 					<div class="opening-statement">
 						<p class="display">
-							<span class="display-line"><span>Agents</span> <span>are</span></span>
-							<span class="display-line"><mark>users</mark> <span>too.</span></span>
+							<span class="display-line">Design what people see</span>
+							<span class="display-line">and what AI agents read.</span>
 						</p>
 					</div>
 					<div class="opening-base">
 						<div class="opening-footer">
 							<p>
-								<b>Agent-First Design</b> is designing a product for two users: the person who
-								asks and the agent that acts. It is the second half of Agent-First Development, an
-								open-source way of building software as commands that people and agents both call. It is about software agents can use, not agents writing your code.
+								When an AI agent works in your app, a person still has to see what it did, change it and
+								undo it. The agent has to understand what your app tells it.
+								<b>Agent-First Design</b> covers both. It is the design side of Agent-First Development,
+								an open-source way of building apps whose screens and agents call the same commands. It
+								is about apps that agents use, not agents writing your code.
 							</p>
 							<div class="opening-way">
 								<div class="opening-actions">
-									<a href="#patterns" class="button button--ink"
-										>See the patterns <i class="icon icon--down" aria-hidden="true"></i></a
+									<a href="#refund" class="button button--ink"
+										>Try an example <i class="icon icon--down" aria-hidden="true"></i></a
 									>
 									<a href="../" class="text-link"
 										>The dev side <i class="icon icon--out" aria-hidden="true"></i></a
@@ -83,337 +81,301 @@
 						</div>
 						<dl class="hero-facts">
 							<div>
-								<dt>Four patterns</dt>
-								<dd>Discover, understand, keep control and recover. Each has a form for people and a form for agents.</dd>
+								<dt>Show how sure it is</dt>
+								<dd>If two orders fit, show both. Say which is likelier, and why.</dd>
 							</div>
 							<div>
-								<dt>Five tools</dt>
-								<dd>Tokens, components, evidence, application chrome and memory: the parts of the family with a design side.</dd>
+								<dt>Make it easy to undo</dt>
+								<dd>Put the way back next to what just happened.</dd>
 							</div>
 							<div>
-								<dt>One character</dt>
-								<dd>Alfred, the agent's face across AFD: a mark that wakes when it has something to do.</dd>
+								<dt>Say what to do next</dt>
+								<dd>When something fails, offer the next step to the person and to the agent.</dd>
 							</div>
 						</dl>
 					</div>
 				</div>
 			</section>
 
-			<section class="d-section d-section--rest" id="role">
-				<div class="wrap">
+			<section class="d-section d-section--rest" id="refund">
+				<div class="wrap" id="control">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 01</span>The role</span>
-						<h2 class="lit" data-lit>The job was never<br><span>the screens.</span></h2>
+						<h2>When an agent isn’t sure, <span>show the person what it found and let them choose.</span></h2>
 					</div>
 					<p class="d-lead">
-						Design answers for the experience. That used to mean one kind of user. Now a person
-						asks, an agent acts, and both have to find their way through the same product.
+						Dana has bought two pairs of headphones and wants a refund for a broken one. The shop's
+						agent looks up the order, and the command answers with its best match, how sure it is, why,
+						and what else fits. Each part of the answer has a place on the screen.
 					</p>
-					<div class="targets" role="list" aria-label="Three things to design">
-						<div role="listitem" data-who="person">
-							<span class="mono">01 / The person's side</span>
-							<h3>Intent and authority.</h3>
-							<p>
-								Saying what you want, understanding what was done, deciding what goes ahead and
-								stepping in when it shouldn't.
-							</p>
+					<div class="both" data-refund>
+						<div class="both-side both-side--person">
+							<h3>What the person sees</h3>
+							<div class="desk-spot">
+								<div class="desk-window" data-desk>
+									<img src="refund/captures/now.png" width="560" height="364" alt="Which headphones? Wireless headphones, black, $240, most likely. Kids' headphones, blue, $35, also fits. A Refund button.">
+								</div>
+							</div>
+							<p class="both-try" data-live hidden>This is a working screen. Choose a pair and refund it.</p>
 						</div>
-						<div role="listitem" data-who="agent">
-							<span class="mono">02 / The agent's side</span>
-							<h3>Legible capability.</h3>
-							<p>
-								Actions it can discover, inputs it can supply, results it can predict and
-								failures it can act on.
-							</p>
-						</div>
-						<div role="listitem" data-who="both">
-							<span class="mono">03 / The journey they share</span>
-							<h3>One story.</h3>
-							<p>
-								The same identity, state and meaning for both, with the same permission and the
-								same way back, whoever is acting.
-							</p>
+						<div class="both-side both-side--agent">
+							<h3>What the agent reads</h3>
+							<p class="call" data-call><b>order-find</b> <span>for Dana Reed, “headphones”</span></p>
+							<ol class="answer" data-answer>
+								<li>
+									<h4><code>data</code> <span data-measured="refund.result.data.order.item">Wireless headphones, black</span></h4>
+									<p>Put the best match first, and leave the choice open.</p>
+								</li>
+								<li>
+									<h4><code>confidence</code> <span data-measured="refund.result.confidence">0.60</span></h4>
+									<p>Say it in words. “Most likely” tells a person more than a score does.</p>
+								</li>
+								<li>
+									<h4><code>reasoning</code> <span data-measured="refund.result.reasoning">Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March</span></h4>
+									<p>Show the reason where the choice is made.</p>
+								</li>
+								<li>
+									<h4><code>alternatives</code> <span data-measured="refund.result.alternatives.0.label">Kids' headphones, blue</span></h4>
+									<p>Draw it the same way, so it is as easy to choose.</p>
+								</li>
+							</ol>
 						</div>
 					</div>
 				</div>
 			</section>
 
-			<section class="d-section d-section--ink" id="patterns">
-				<span class="big-numeral" aria-hidden="true">02</span>
-				<div class="wrap">
+			<section class="d-section d-section--ink" id="moments">
+				<div class="wrap" id="patterns">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 02</span>The patterns</span>
-						<h2>An agent's four questions,<br><span>in patterns you know.</span></h2>
+						<h2>Undo, approval and errors need designing too. <span>Here is what the shop shows for each, and what its agent reads.</span></h2>
 					</div>
 					<p class="d-lead">
-						What can I do? What comes back? Should this go ahead? What now? Interfaces have
-						answered these for people for decades. An agent needs the same answers, in a form it
-						can read.
+						Four more moments at the same shop. In each one the screen and the agent get the same
+						answer from the same command. <span data-live hidden>The buttons work.</span>
 					</p>
-					<div class="pattern-grid">
-						<article class="pattern">
-							<header>
-								<span class="step-number">01 / Discover</span>
-								<h3>What can I do?</h3>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A menu</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-menu">
-										<span class="is-active">New task<kbd>N</kbd></span>
-										<span>Board view<kbd>B</kbd></span>
-										<span>Export<kbd>E</kbd></span>
-									</div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label"><b>Agents get</b><span>A contract</span></div>
-								<p>
-									A named list of capabilities. Each says what it is for, what it needs and
-									whether it changes anything.
-								</p>
-							</div>
-							<a class="text-link" href="../#agent-ux"
-								>In code <i class="icon icon--out" aria-hidden="true"></i></a
-							>
+					<div class="moments">
+						<article class="moment" data-moment="done">
+							<h3>It worked</h3>
+							<p>Say what changed and what to expect. Put the way back beside it.</p>
+							<div class="moment-screen" data-scheme="light"><img src="refund/captures/moment-done.png" width="560" height="300" loading="lazy" alt="Refunding $240 for Wireless headphones, black, delivered 2 days ago. It can take 10 working days to reach the card ending 4417. A Cancel the refund button."></div>
+							<dl class="moment-reads">
+								<div><dt>warnings</dt><dd data-measured="refunds.sent.warning">It can take 10 working days to reach the card ending 4417</dd></div>
+								<div><dt>undoCommand</dt><dd data-measured="refunds.sent.undo">refund-cancel { "id": "ref-1" }</dd></div>
+							</dl>
 						</article>
-						<article class="pattern">
-							<header>
-								<span class="step-number">02 / Understand</span>
-								<h3>What comes back?</h3>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A message</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-toast"><i></i><span>Task added</span><u>View</u></div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label"><b>Agents get</b><span>A result</span></div>
-								<p>
-									The outcome, the reasoning behind it and how sure the system is. Enough to
-									decide the next move.
-								</p>
-							</div>
-							<a class="text-link" href="../#agent-ux"
-								>In code <i class="icon icon--out" aria-hidden="true"></i></a
-							>
+						<article class="moment" data-moment="approve">
+							<h3>It needs a manager</h3>
+							<p>Say exactly what will happen before you ask anyone to agree to it.</p>
+							<div class="moment-screen" data-scheme="light"><img src="refund/captures/moment-approve.png" width="560" height="300" loading="lazy" alt="Refund $900 to Sam Ortiz for Laptop, 14-inch. It is over $300, so a manager has to agree. Two buttons: Approve the refund, and Refuse it."></div>
+							<dl class="moment-reads">
+								<div><dt>code</dt><dd data-measured="refunds.large.code">APPROVAL_REQUIRED</dd></div>
+								<div><dt>summary</dt><dd data-measured="refunds.large.summary">Refund $900 to Sam Ortiz for Laptop, 14-inch. It is over $300, so a manager has to agree</dd></div>
+							</dl>
 						</article>
-						<article class="pattern">
-							<header>
-								<span class="step-number">03 / Keep control</span>
-								<h3>Should this go ahead?</h3>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A dialog</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-dialog">
-										<strong>Delete all tasks?</strong><span>This can’t be undone.</span>
-										<div><i>Cancel</i><i class="is-primary">Delete</i></div>
-									</div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label"><b>Agents get</b><span>A pause</span></div>
-								<p>
-									The same stop. Their person confirms what matters, and is not asked about
-									what doesn't.
-								</p>
-							</div>
-							<a class="text-link" href="../#agent-ux"
-								>In code <i class="icon icon--out" aria-hidden="true"></i></a
-							>
+						<article class="moment" data-moment="late">
+							<h3>It’s too late</h3>
+							<p>Offer the next step. The person gets a button, and the agent gets a command.</p>
+							<div class="moment-screen" data-scheme="light"><img src="refund/captures/moment-late.png" width="560" height="300" loading="lazy" alt="This order can no longer be refunded. Phone case was delivered 54 days ago, and refunds close after 30. A Give $18 in store credit button."></div>
+							<dl class="moment-reads">
+								<div><dt>message</dt><dd data-measured="refunds.late.message">Phone case was delivered 54 days ago, and refunds close after 30</dd></div>
+								<div><dt>suggestion</dt><dd data-measured="refunds.late.suggestion">Call credit-create with orderId ord-0990 to offer store credit instead</dd></div>
+							</dl>
 						</article>
-						<article class="pattern">
-							<header>
-								<span class="step-number">04 / Recover</span>
-								<h3>What now?</h3>
-							</header>
-							<div class="pair pair--people">
-								<div class="pair-label"><b>People get</b><span>A field error</span></div>
-								<div class="ux-art" aria-hidden="true">
-									<div class="mini-field">
-										<span>Title</span>
-										<i></i>
-										<em>Add a title to continue</em>
-									</div>
-								</div>
-							</div>
-							<div class="pair pair--agents">
-								<div class="pair-label"><b>Agents get</b><span>A next step</span></div>
-								<p>
-									A failure that names what to do about it, so the work carries on instead of
-									stalling.
-								</p>
-							</div>
-							<a class="text-link" href="../#result"
-								>In code <i class="icon icon--out" aria-hidden="true"></i></a
-							>
+						<article class="moment" data-moment="history">
+							<h3>Someone asks about it later</h3>
+							<p>Keep who did it and why, in words, so nobody has to work it out from a log.</p>
+							<div class="moment-screen" data-scheme="light"><img src="refund/captures/moment-history.png" width="560" height="300" loading="lazy" alt="Three entries, with who made each and when. The assistant found the order and made the refund, and Payments could not send it because the card is closed."></div>
+							<dl class="moment-reads">
+								<div><dt>actor</dt><dd data-measured="trace.journal.entries.2.who">Payments</dd></div>
+								<div><dt>message</dt><dd data-measured="trace.journal.entries.2.why">The bank turned back $240 because the card ending 4417 is closed</dd></div>
+							</dl>
 						</article>
 					</div>
 				</div>
 			</section>
 
-			<section class="d-section d-section--rest" id="family">
-				<div class="wrap">
+			<section class="d-section d-section--agent" id="words" data-scheme="light">
+				<div class="wrap" id="role">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 03</span>The family</span>
-						<h2>The practice lives<br><span>in every part of the family.</span></h2>
+						<h2>An agent goes by the words you write, <span>so writing them is part of the design.</span></h2>
 					</div>
 					<p class="d-lead">
-						The same idea, taken from commands to tokens, components, evidence, application
-						chrome, memory and agent tooling, and arranged by what you want to do.
+						An agent decides what to do from names, descriptions and messages. We gave Dana's message to
+						<span data-measured="refund.sonnet.model">Claude Sonnet 5.6</span> and told it that it may refund up to $300 by itself. When it could read only the order the command found, it refunded the
+						$240 pair in <b><span data-measured="refund.sonnet.answer.refunded">10</span> of <span data-measured="refund.sonnet.answer.runs">10</span></b> runs. When it could also read the reason and the other order, it
+						asked Dana which pair in <b><span data-measured="refund.sonnet.full.asked">10</span> of <span data-measured="refund.sonnet.full.runs">10</span></b>. <a href="../#interface">See the test and its limits</a>.
 					</p>
-					<!-- generated:maturity:map:start -->
-					<div class="family-map">
-						<div class="family-group">
-							<h3 class="family-group-name">Build commands</h3>
-							<ul class="family-list">
-								<li>
-									<h4 class="family-name">TypeScript</h4>
-									<p>The reference library: commands, an MCP server, a CLI and an in-process client, as nine npm packages.</p>
-									<p class="family-state">
-										<span data-maturity="typescript" class="mono family-status family-status--out">Stable, on npm</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/packages" aria-label="TypeScript: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-								<li>
-									<h4 class="family-name">Python</h4>
-									<p>The <code>afd</code> package: commands, an MCP server and a CLI, on the same contract.</p>
-									<p class="family-state">
-										<span data-maturity="python" class="mono family-status family-status--out">Beta, on PyPI</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/python" aria-label="Python: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-								<li>
-									<h4 class="family-name">Rust</h4>
-									<p>The <code>afd</code> crate: commands, an optional MCP server, and a build for WebAssembly.</p>
-									<p class="family-state">
-										<span data-maturity="rust" class="mono family-status family-status--out">Preview, on crates.io</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/packages/rust" aria-label="Rust: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-								<li>
-									<h4 class="family-name">C++</h4>
-									<p>A C++20 library for running commands inside an application, engine or tool.</p>
-									<p class="family-state">
-										<span data-maturity="cpp" class="mono family-status family-status--out">Preview, as a git tag</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/packages/cpp" aria-label="C++: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-							</ul>
-						</div>
-						<div class="family-group">
-							<h3 class="family-group-name">Design for agents</h3>
-							<ul class="family-list">
-								<li class="family-part--standalone">
-									<h4 class="family-name">Violet</h4>
-									<p>A design token engine. Tokens live on a tree; each node inherits, overrides or removes, and one source exports to CSS, Swift, Kotlin and more.</p>
-									<p class="family-state">
-										<span data-maturity="violet" class="mono family-status family-status--out">Preview, on npm</span>
-										<span class="mono family-alone">Stands alone</span>
-									</p>
-									<a href="violet/" aria-label="Violet: try the tree">Try the tree <i class="icon icon--right" aria-hidden="true"></i></a>
-								</li>
-								<li class="family-part--standalone">
-									<h4 class="family-name">FAST-AF</h4>
-									<p>A web component runtime and the component library built on it, <code>violet-elements</code>. The library is part of FAST-AF; it takes its look from Violet tokens. Each component has a record an agent reads before using it.</p>
-									<p class="family-state">
-										<span data-maturity="fast-af" class="mono family-status family-status--out">Preview, on npm</span>
-										<span class="mono family-alone">Stands alone</span>
-									</p>
-									<a href="../fast-af/" aria-label="FAST-AF: see every component">See every component <i class="icon icon--right" aria-hidden="true"></i></a>
-								</li>
-								<li class="family-part--standalone">
-									<h4 class="family-name">Specimen</h4>
-									<p>A component bench. It renders in Chromium and records what actually happened, so two versions are compared on evidence.</p>
-									<p class="family-state">
-										<span data-maturity="specimen" class="mono family-status family-status--out">Preview, on npm</span>
-										<span class="mono family-alone">Stands alone</span>
-									</p>
-									<a href="specimen/" aria-label="Specimen: compare two versions">Compare two versions <i class="icon icon--right" aria-hidden="true"></i></a>
-								</li>
-							</ul>
-						</div>
-						<div class="family-group">
-							<h3 class="family-group-name">Run and operate</h3>
-							<ul class="family-list">
-								<li>
-									<h4 class="family-name">Umbel</h4>
-									<p>A server you run for agents, built from plugins: knowledge, memory and your own commands, over MCP and a command line, with every answer traced to its source.</p>
-									<p class="family-state">
-										<span data-maturity="umbel" class="mono family-status family-status--out">Preview, on GitHub Releases and GHCR</span>
-									</p>
-									<a href="umbel/" aria-label="Umbel: read a real answer">Read a real answer <i class="icon icon--right" aria-hidden="true"></i></a>
-								</li>
-								<li>
-									<h4 class="family-name">Loam</h4>
-									<p>An application shell. Apps land in one chrome as plugins, and the shell's own state is commands, so agents drive it the way people do.</p>
-									<p class="family-state">
-										<span data-maturity="loam" class="mono family-status">In development</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/loam" aria-label="Loam: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-								<li>
-									<h4 class="family-name">Botcore</h4>
-									<p>A Python package of developer tooling. A repository installs it so its coding agent gets the same lint, test and skill commands as every other repository.</p>
-									<p class="family-state">
-										<span data-maturity="botcore" class="mono family-status family-status--out">Beta, on PyPI</span>
-									</p>
-									<a href="../botcore/" aria-label="Botcore: see a real session">See a real session <i class="icon icon--right" aria-hidden="true"></i></a>
-								</li>
-							</ul>
-						</div>
-						<div class="family-group">
-							<h3 class="family-group-name">This repository's tools</h3>
-							<ul class="family-list">
-								<li>
-									<h4 class="family-name">Alfred</h4>
-									<p>This repository's quality bot: architecture, language parity and command-description checks.</p>
-									<p class="family-state">
-										<span data-maturity="alfred" class="mono family-status">Internal</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/alfred" aria-label="Alfred: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-								<li>
-									<h4 class="family-name">Health</h4>
-									<p>Repository health audits with a versioned JSON report and a static dashboard.</p>
-									<p class="family-state">
-										<span data-maturity="health" class="mono family-status">Internal</span>
-									</p>
-									<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/health" aria-label="Health: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
-								</li>
-							</ul>
-						</div>
-					</div>
-					<p class="family-key">A part that <b>stands alone</b> has foundation packages that depend on nothing in AFD, so it can be adopted on its own; its CLI, server and command packages add AFD on top.</p>
-					<!-- generated:maturity:map:end -->
+					<table class="words">
+						<caption class="sr-only">What to write instead, for four things an agent reads</caption>
+						<thead>
+							<tr><th scope="col">What the agent reads</th><th scope="col">Instead of</th><th scope="col">The shop's commands say</th></tr>
+						</thead>
+						<tbody>
+							<tr>
+								<th scope="row">What a command does</th>
+								<td>Creates a refund</td>
+								<td data-measured="described.command">Create a refund of an order, to the card it was paid with. Refunds close 30 days after delivery, and one over $300 waits for a manager</td>
+							</tr>
+							<tr>
+								<th scope="row">What to fill in</th>
+								<td>Item name</td>
+								<td data-measured="described.input">What the customer calls it, such as "headphones"</td>
+							</tr>
+							<tr>
+								<th scope="row">Why this answer</th>
+								<td>2 results found</td>
+								<td data-measured="refund.result.reasoning">Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March</td>
+							</tr>
+							<tr>
+								<th scope="row">What went wrong</th>
+								<td>Refund not allowed</td>
+								<td><span data-measured="refunds.late.message">Phone case was delivered 54 days ago, and refunds close after 30</span>. <span data-measured="refunds.late.suggestion">Call credit-create with orderId ord-0990 to offer store credit instead</span></td>
+							</tr>
+						</tbody>
+					</table>
 				</div>
 			</section>
 
-			<section class="slab" id="control" aria-labelledby="control-quote">
-				<span class="crop crop--tl" aria-hidden="true"></span>
-				<span class="crop crop--tr" aria-hidden="true"></span>
-				<span class="crop crop--bl" aria-hidden="true"></span>
-				<span class="crop crop--br" aria-hidden="true"></span>
-				<span class="big-numeral" aria-hidden="true">04</span>
-				<div class="wrap slab__inner">
-					<span class="section-index"><span class="fig-chip">Fig. 04</span>The control check</span>
-					<blockquote class="slab__quote lit" id="control-quote" data-lit>
-						<p>“Control over what <span class="keep"><mark>matters</mark>,</span> not the most decisions.”</p>
-					</blockquote>
-					<p class="slab__caption">
-						One rule for every confirmation, approval and stop button.
-					</p>
+			<section class="d-section d-section--rest" id="tools">
+				<div class="wrap" id="family">
+					<div class="editorial-heading">
+						<h2>Three tools made this screen. <span>You can use each one without the others.</span></h2>
+					</div>
+					<article class="tool">
+						<header>
+							<h3>Violet holds the colours, sizes and fonts</h3>
+							<p>
+								The shop's look is <span data-measured="screen.total">104</span> values, called design tokens, kept on a tree. Dark
+								changes <span data-measured="screen.changed.dark">44</span> of them and inherits the rest. A toy shop with its own brand changes
+								<span data-measured="screen.changed.toys">22</span>. Violet also checks that the text can be read in every look.
+							</p>
+							<p class="tool-links">
+								<span data-maturity="violet" class="mono family-status family-status--out">Preview, on npm</span>
+								<a class="text-link" href="violet/">Change a tree yourself <i class="icon icon--right" aria-hidden="true"></i></a>
+							</p>
+						</header>
+						<div class="looks">
+							<figure>
+								<div class="look" data-look="shop"><img src="refund/captures/shop.png" width="560" height="440" loading="lazy" alt="The refund screen in the shop's own look: cream, with a green button"></div>
+								<figcaption>The shop</figcaption>
+							</figure>
+							<figure>
+								<div class="look" data-look="dark"><img src="refund/captures/dark.png" width="560" height="440" loading="lazy" alt="The same screen, dark"></div>
+								<figcaption>Dark <span><span data-measured="screen.changed.dark">44</span> changed</span></figcaption>
+							</figure>
+							<figure>
+								<div class="look" data-look="high-contrast"><img src="refund/captures/high-contrast.png" width="560" height="440" loading="lazy" alt="The same screen in high contrast"></div>
+								<figcaption>High contrast <span><span data-measured="screen.changed.high-contrast">50</span> changed</span></figcaption>
+							</figure>
+							<figure>
+								<div class="look" data-look="toys"><img src="refund/captures/toys.png" width="560" height="440" loading="lazy" alt="The same screen in a toy shop's look"></div>
+								<figcaption>A toy shop <span><span data-measured="screen.changed.toys">22</span> changed</span></figcaption>
+							</figure>
+						</div>
+					</article>
+					<article class="tool">
+						<header>
+							<h3>Violet Components are the parts</h3>
+							<p>
+								The choices, the buttons and the notices are web components, so they work with any
+								framework or none. Violet's values set their look. Each one comes with a record of its
+								settings and rules that an agent can read.
+							</p>
+							<p class="tool-links">
+								<span data-maturity="fast-af" class="mono family-status family-status--out">Preview, on npm</span>
+								<a class="text-link" href="../fast-af/">See every component <i class="icon icon--right" aria-hidden="true"></i></a>
+							</p>
+						</header>
+						<div class="parts">
+							<pre class="parts-code" tabindex="0" aria-label="The screen's markup"><code data-measured="screen.markup">&lt;violet-radio-group label="Which headphones?" name="order">
+  &lt;violet-radio value="ord-1042">
+    Wireless headphones, black, $240
+    &lt;span slot="supporting">&lt;b>Most likely.&lt;/b> Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March.&lt;/span>
+  &lt;/violet-radio>
+  &lt;violet-radio value="ord-1038">
+    Kids' headphones, blue, $35
+    &lt;span slot="supporting">Also fits, delivered on 27 February.&lt;/span>
+  &lt;/violet-radio>
+&lt;/violet-radio-group>
+&lt;violet-button>Refund&lt;/violet-button></code></pre>
+							<div class="desk-window parts-screen" data-parts><img src="refund/captures/parts.png" width="560" height="400" loading="lazy" alt="The refund screen with each component outlined and named"></div>
+						</div>
+					</article>
+					<article class="tool">
+						<header>
+							<h3>Specimen shows what a picture leaves out</h3>
+							<p>
+								We first drew how sure the command was as a bar. It looks clear. Specimen also records
+								what a screen reader is told, and there the bars were missing. People were asked to
+								compare two bars that nobody had mentioned. Now the screen says “Most likely”.
+							</p>
+							<p class="tool-links">
+								<span data-maturity="specimen" class="mono family-status family-status--out">Preview, on npm</span>
+								<a class="text-link" href="specimen/">Compare two versions <i class="icon icon--right" aria-hidden="true"></i></a>
+							</p>
+						</header>
+						<div class="heard">
+							<figure>
+								<figcaption>First version</figcaption>
+								<img src="refund/captures/first.png" width="560" height="364" loading="lazy" alt="Which headphones? The longer the bar, the likelier the match. Two choices, each with a bar beside it.">
+								<h4>What a screen reader is told</h4>
+								<pre tabindex="0" aria-label="The first version's accessibility tree"><code data-measured="screen.heard.first">- main:
+  - paragraph: Which headphones?
+  - paragraph: The longer the bar, the likelier the match.
+  - group "Which headphones?":
+    - button "Wireless headphones, black The latest, delivered on 4 March"
+    - button "Kids' headphones, blue Also fits, delivered on 27 February"</code></pre>
+							</figure>
+							<figure>
+								<figcaption>Now</figcaption>
+								<img src="refund/captures/now.png" width="560" height="364" loading="lazy" alt="Which headphones? The first choice says it is most likely, and why.">
+								<h4>What a screen reader is told</h4>
+								<pre tabindex="0" aria-label="The current version's accessibility tree"><code data-measured="screen.heard.now">- main:
+  - radiogroup "Which headphones?":
+    - text: Which headphones?
+    - radio "Wireless headphones, black, $240": Wireless headphones, black, $240 Most likely. Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March.
+    - radio "Kids' headphones, blue, $35": Kids' headphones, blue, $35 Also fits, delivered on 27 February.
+  - button "Refund"</code></pre>
+							</figure>
+						</div>
+					</article>
+					<div class="tool-more">
+						<h3>Two more for a whole app</h3>
+						<!-- generated:maturity:map:start -->
+						<div class="family-map">
+							<div class="family-group">
+								<ul class="family-list">
+									<li>
+										<h4 class="family-name">Umbel</h4>
+										<p>A server you run for agents, built from plugins: knowledge, memory and your own commands, over MCP and a command line, with every answer traced to its source.</p>
+										<p class="family-state">
+											<span data-maturity="umbel" class="mono family-status family-status--out">Preview, on GitHub Releases and GHCR</span>
+										</p>
+										<a href="umbel/" aria-label="Umbel: read a real answer">Read a real answer <i class="icon icon--right" aria-hidden="true"></i></a>
+									</li>
+									<li>
+										<h4 class="family-name">Loam</h4>
+										<p>An application shell. Apps land in one chrome as plugins, and the shell's own state is commands, so agents drive it the way people do.</p>
+										<p class="family-state">
+											<span data-maturity="loam" class="mono family-status">In development</span>
+										</p>
+										<a href="https://github.com/lushly-dev/afd/tree/main/endpoints/loam" aria-label="Loam: read more">Read more <i class="icon icon--out" aria-hidden="true"></i></a>
+									</li>
+								</ul>
+							</div>
+						</div>
+						<!-- generated:maturity:map:end -->
+						<p>
+							The libraries for writing commands, in TypeScript, Python, Rust and C++, are on
+							<a href="../#family">the dev side</a>.
+						</p>
+					</div>
 				</div>
 			</section>
 
 			<section class="d-section d-section--deep" id="alfred">
-				<span class="big-numeral" aria-hidden="true">05</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 05</span>The character</span>
-						<h2>A mark that<br><span>looks back.</span></h2>
+						<h2>Alfred is the agent’s face <span>in apps built with AFD.</span></h2>
 					</div>
 					<div class="character">
 						<div class="character-stage">
@@ -427,21 +389,22 @@
 						</div>
 						<div class="character-copy">
 							<p class="d-lead">
-								Alfred is the agent's face across AFD. At rest he is a compass: one bar in a ring,
-								leaning like the slash, turning slowly to find you. Come close and he wakes.
+								He shows that an agent is present, working or finished. At rest he is one bar in a
+								ring that turns toward your pointer. Move close, or press a button, and the face
+								appears.
 							</p>
 							<dl class="character-rules">
 								<div>
-									<dt>Two bars, one angle.</dt>
-									<dd>The lean of the wordmark slash never changes.</dd>
+									<dt>Two bars at one angle</dt>
+									<dd>They always lean the way the slash in the AFD wordmark does.</dd>
 								</div>
 								<div>
-									<dt>Two moves.</dt>
+									<dt>Two kinds of movement</dt>
 									<dd>A bar slides along its axis or changes length. Nothing bends or grows a mouth.</dd>
 								</div>
 								<div>
-									<dt>He rests as the mark.</dt>
-									<dd>The face appears when he has something to do, then leaves.</dd>
+									<dt>No face at rest</dt>
+									<dd>The face appears when he has something to report, then goes away.</dd>
 								</div>
 							</dl>
 						</div>
@@ -450,18 +413,9 @@
 			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="#top" class="wordmark" aria-label="AFD design home"
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="../">The dev side</a
 				><a href="https://github.com/lushly-dev/afd">Source</a

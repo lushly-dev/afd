@@ -40,7 +40,7 @@ Someone who lands here knows what the tool is before they scroll. In order:
 		<div class="area-hero">
 			<div class="area-hero-text">
 				<h1 class="area-name">Violet</h1>
-				<p class="area-is">A design token engine.<br><span>Every change is a command.</span></p>
+				<p class="area-is">A design token engine.<br><span>People and agents change it with the same commands.</span></p>
 				<p class="area-lead">…15 to 35 words…</p>
 				<div class="opening-actions">…</div>
 				<p class="hero-install"><code>npm install …</code><button type="button" data-copy-inline>Copy</button></p>
@@ -63,11 +63,9 @@ the wide slash.
 
 ```html
 <section class="d-section d-section--ink" id="terminal">
-	<span class="big-numeral" aria-hidden="true">03</span>   <!-- colour fields only -->
 	<div class="wrap">
 		<div class="editorial-heading">
-			<span class="section-index"><span class="fig-chip">Fig. 01</span>The commands</span>
-			<h2>Call it.<br><span>The tree answers.</span></h2>
+			<h2>Run Violet’s commands here <span>and see what each one does to the token tree.</span></h2>
 		</div>
 		<p class="d-lead">…</p>
 		…
@@ -76,8 +74,7 @@ the wide slash.
 ```
 
 `--rest` (cream), `--ink` (demos), `--deep` (packages, the foot) and `--agent` (mint:
-the part about the agent). The salmon slab (`.slab`) is a page's one line, once, at
-least two sections after the hero. Follow the field placement rules in `SKILL.md`.
+the part about the agent). The heading and field placement rules are in `SKILL.md`.
 
 A demo section opens with `p.surface-hint`: "Try it", then one sentence saying what
 to do and what is real.
@@ -140,7 +137,9 @@ The page is not a description of the tool: it runs it.
   writes the temporary directory as `<workspace>`, says so on the page, and changes
   nothing else.
 
-- **FAST-AF** is a component library and its runtime, and all of it runs in a tab.
+- **Violet Components** (`site/fast-af/`) is a component library, and all of it runs in a tab.
+  The page is about the components. FAST-AF, the fork of Microsoft FAST they run on, gets the
+  last section: the two things it adds and where it comes from.
   `scripts/build-site-fast-af.mjs` bundles every component with the runtime calls the
   page makes (`js/vendor/fast-af.js`), bundles Microsoft's own FAST Element from npm at
   the release FAST-AF carries (`js/vendor/ms-fast-element.js`), and writes the
@@ -170,8 +169,7 @@ nothing says it should"); the tool's own word and number come from the data.
 
 ## Words
 
-- Name the kind of thing in the first screen. A heading like "Call it. The tree
-  answers." belongs further down, once the reader knows what "it" is.
+- Name the kind of thing in the first screen, and the tool or the thing in each heading.
 - A status block (`.area-status`) says what is released, what is not, and what the
   tool does not do yet. Keep it current with the tool's README. A tool that is not
   released says so in the hero's corner ("In development, not released") and offers a

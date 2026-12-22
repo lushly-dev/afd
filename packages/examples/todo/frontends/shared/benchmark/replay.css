@@ -1,0 +1,43 @@
+/* Layout for the pictures `--replay` takes. A measured run never loads it: the agent reads the
+   page as text, and the replay checks that this file leaves that text as it was. */
+body {
+	margin: 0;
+	background: #fff;
+	color: #1d2320;
+	font:
+		16px / 1.45 Inter,
+		"Segoe UI",
+		system-ui,
+		sans-serif;
+}
+main {
+	display: grid;
+	align-content: start;
+	gap: 20px;
+	padding: 32px 36px 48px;
+}
+h1 {
+	margin: 0;
+	font-size: 27px;
+	font-weight: 650;
+	letter-spacing: -0.02em;
+}
+ul {
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+}
+/* Not a flex row: that splits the name and role into two texts in the snapshot. */
+li {
+	position: relative;
+	padding: 10px 0;
+	border-bottom: 1px solid #e4e6e2;
+}
+li violet-menu {
+	position: absolute;
+	top: 4px;
+	right: 0;
+}
+.save-settings {
+	justify-self: start;
+}

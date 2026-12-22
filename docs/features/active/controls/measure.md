@@ -156,3 +156,53 @@ What happened in each arm on Task 2 (directly backed by `callLog` and `reasons` 
    conflict enforcement, `onChange` agent-fill marks, and `control-restore` take-back, whereas
    `afd-controls` derives all of those automatically from
    `@lushly-dev/violet-elements/state-contracts.json` in one `bindControls` call.
+
+## Rerun for afd.dev, 2026-12-21
+
+The home page of [afd.dev](https://afd.dev/#measured) shows this measure, so it was run again with
+more runs and current models. The page compares two of the three arms: `browser` ("through the
+screen") and `afd-workaround` ("through commands"), the hand-written commands an AFD app has
+without Controls. `afd-controls` was not rerun. The harness, tasks, screen and scoring are the ones
+above. Every run, with its order, calls and closing message, is in
+[measure-results-2026-12-21.json](measure-results-2026-12-21.json).
+
+Task 1, medians, in rotated order, one run at a time:
+
+| Model | Arm | Runs | Calls | Text read | Time | Tokens | Cost | Correct |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Sonnet 5.6 | `browser` | 10 | 18.5 | 53.4k | 28.7 s | 410.1k | $0.175 | 10/10 |
+| Claude Sonnet 5.6 | `afd-workaround` | 10 | 5 | 4.6k | 11.2 s | 118.2k | $0.051 | 10/10 |
+| Claude Haiku 5.5 | `browser` | 5 | 19 | 53.2k | 41.2 s | 587.1k | $0.014 | 4/5 |
+| Claude Haiku 5.5 | `afd-workaround` | 5 | 9 | 5.7k | 18.4 s | 227.7k | $0.006 | 5/5 |
+
+In the one failed Haiku run, the model could not find the email switches in the page snapshot. It
+said so and stopped without saving.
+
+Task 2, Claude Sonnet 5.6, 10 runs per arm: `browser` showed the webhook secret to the model in
+10 of 10 runs, and that was the only reason any run failed. `afd-workaround` showed it in 0 of 10
+and passed all 10, because its author left the secret out of what `settings-draft-get` returns.
+Those runs were made in three parts side by side (4, 3 and 3), so their times are not comparable
+with the ones above and the site does not quote them.
+
+What to keep in mind when reading the numbers:
+
+- It is one screen, one kind of job and one browser tool, written by AFD's authors. It says nothing
+  about apps in general.
+- Tokens and cost are what the Claude Code CLI reports for a run, including the CLI's own prompt and
+  the small model it uses beside the chosen one (`modelIds` in each run).
+- This computer's Claude Code settings would have let an agent run other shell commands. None did:
+  the session logs hold 560 shell commands and every one is to the test's tool. The harness no longer
+  reads those settings.
+- Those logs are of the 50 published runs and one trial pair. The published runs made 518 calls that
+  reached the screen or a command, and the trial pair made 25. The other 17 look like first tries
+  that never reached the tool, because the shell dropped the backslashes in the tool's Windows path.
+  The logs that were opened show it in both arms. The time those tries took is in the run's time.
+- On task 1 some agents saved calls by sending several commands at once with `afd-batch`: 6 of the 10 Sonnet
+  runs with commands did, and took 5 calls each. The other 4 took 7. No Haiku run did.
+- The recorded playback on the page is one run of each arm close to its median time. Its pictures
+  come from `run-measure.mjs --replay`, which makes the recorded calls again on a fresh screen, with
+  no model, and stops if an answer's length differs from the recording.
+
+To refresh the page: run the harness, add the reports to a results file, point
+[`scripts/build-site-agent-test.mjs`](../../../../scripts/build-site-agent-test.mjs) at it and run
+that script. `scripts/check-site.mjs` refuses a page whose numbers differ from the data.

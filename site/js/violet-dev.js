@@ -1,10 +1,9 @@
 // Violet, on the dev side. The prompt on this page runs real commands on a
 // real in-memory Violet store (the same starting tree as the design side),
-// the two results in Fig. 02 are produced by that store when the page loads,
-// and the validators in Fig. 05 are the ones from @lushly-dev/violet-core/css.
+// the two results in the next section are produced by that store when the page loads,
+// and the validators further down are the ones from @lushly-dev/violet-core/css.
 
 import { escape, jsonHtml } from './cli-format.js';
-import { initStatements } from './statements.js';
 import { initTabs } from './util.js';
 import * as violet from './vendor/violet.js';
 import { call, commandCount, inputSchema, listCommands, read, snapshot, start } from './violet-runtime.js';
@@ -17,7 +16,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 for (const node of $$('[data-command-count]')) node.textContent = String(commandCount);
 
-// ── Fig. 01: a prompt, and the store it talks to ────────────────────────
+// ── a prompt, and the store it talks to ────────────────────────
 
 const tree = $('[data-vtree]');
 const treeView = createTree(tree, {
@@ -58,7 +57,7 @@ const terminal = initVioletTerminal({
 	],
 });
 
-// ── Fig. 02: one result that worked and one that did not ────────────────
+// ── one result that worked and one that did not ────────────────
 
 const RESULTS = {
 	ok: ['violet-token-lineage', { nodeId: 'atlas', tokenId: 'font.size' }],
@@ -74,7 +73,7 @@ async function renderResults() {
 	}
 }
 
-// ── Fig. 04: the code samples ───────────────────────────────────────────
+// ── the code samples ───────────────────────────────────────────
 
 /** Enough highlighting for the samples: comments, strings and a few keywords. */
 function highlight(code) {
@@ -92,7 +91,7 @@ function highlight(code) {
 for (const code of $$('[data-code]')) code.innerHTML = highlight(code.textContent);
 initTabs($('.code-tabs [role="tablist"]'));
 
-// ── Fig. 05: the validators ─────────────────────────────────────────────
+// ── the validators ─────────────────────────────────────────────
 
 const safeForm = $('[data-safe-form]');
 const safeOut = $('[data-safe-out]');
@@ -159,7 +158,7 @@ for (const button of $$('[data-copy-inline]')) {
 	});
 }
 
-// ── Fig. 07: copy an install line ───────────────────────────────────────
+// ── copy an install line ───────────────────────────────────────
 
 for (const button of $$('[data-copy]')) {
 	button.addEventListener('click', async () => {
@@ -189,7 +188,6 @@ async function boot() {
 
 $('[data-reset-tree]').addEventListener('click', boot);
 
-initStatements();
 await boot();
 await renderHero();
 await renderResults();

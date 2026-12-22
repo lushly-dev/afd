@@ -261,10 +261,19 @@ const escapeHtml = (text) =>
 /** A summary's text as HTML: escaped, with `code` spans. */
 const summaryHtml = (text) => escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>');
 
-/** Where the site pages are, and the pages that draw the map: their side and heading levels. */
+/**
+ * The pages that draw the map: their side and heading levels. A page with `parts` lists only
+ * those, without the groups. The design home shows its three design tools at work, so it lists
+ * the two for a whole app.
+ */
 export const SITE_MAP_PAGES = Object.freeze({
-	'site/index.html': { side: 'dev', base: '', group: 'h4', part: 'h5' },
-	'site/design/index.html': { side: 'design', base: 'design/', group: 'h3', part: 'h4' },
+	'site/index.html': { side: 'dev', base: '', group: 'h3', part: 'h4' },
+	'site/design/index.html': {
+		side: 'design',
+		base: 'design/',
+		part: 'h4',
+		parts: ['umbel', 'loam'],
+	},
 });
 
 const GITHUB_TREE = 'https://github.com/lushly-dev/afd/tree/main/';
@@ -274,19 +283,25 @@ const GITHUB_TREE = 'https://github.com/lushly-dev/afd/tree/main/';
  * status label (checked like every other site label) and a link to its page on this side, or
  * to its folder on GitHub. A standalone part says so in words as well as in its outline.
  */
-export function renderSiteMap(map, file) {
-	const page = SITE_MAP_PAGES[file];
+export function renderSiteMap(map, file, page = SITE_MAP_PAGES[file]) {
+	const named = (id) => {
+		const part = map.parts.find((each) => each.id === id);
+		if (!part) throw new Error(`${file}: the inventory's map has no part called ${id}`);
+		return part;
+	};
+	const groups = page.parts ? [{ parts: page.parts.map(named) }] : map.groups;
 	const tabs = (count) => '\t'.repeat(count);
 	const relative = (target) => {
 		if (page.base && target.startsWith(page.base)) return target.slice(page.base.length);
 		return `${'../'.repeat(page.base.split('/').filter(Boolean).length)}${target}`;
 	};
 	const lines = ['<div class="family-map">'];
-	for (const group of map.groups) {
+	for (const group of groups) {
 		lines.push(`${tabs(1)}<div class="family-group">`);
-		lines.push(
-			`${tabs(2)}<${page.group} class="family-group-name">${escapeHtml(group.label)}</${page.group}>`
-		);
+		if (group.label)
+			lines.push(
+				`${tabs(2)}<${page.group} class="family-group-name">${escapeHtml(group.label)}</${page.group}>`
+			);
 		lines.push(`${tabs(2)}<ul class="family-list">`);
 		for (const part of group.parts) {
 			const word = rung(part.maturity);
@@ -315,7 +330,7 @@ export function renderSiteMap(map, file) {
 		lines.push(`${tabs(1)}</div>`);
 	}
 	lines.push('</div>');
-	if (map.parts.some((part) => part.standalone))
+	if (groups.some((group) => group.parts.some((part) => part.standalone)))
 		lines.push(
 			'<p class="family-key">A part that <b>stands alone</b> has foundation packages that depend on nothing in AFD, so it can be adopted on its own; its CLI, server and command packages add AFD on top.</p>'
 		);

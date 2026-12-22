@@ -1,0 +1,497 @@
+{
+	"date": "2026-12-21",
+	"settings": {
+		"model": "Claude Sonnet 5.6",
+		"browser": {
+			"runs": 10,
+			"correct": 10,
+			"calls": 18.5,
+			"chars": 53350,
+			"seconds": 28.65,
+			"tokens": 410050.5,
+			"cost": 0.1753
+		},
+		"commands": {
+			"runs": 10,
+			"correct": 10,
+			"calls": 5,
+			"chars": 4556.5,
+			"seconds": 11.15,
+			"tokens": 118229.5,
+			"cost": 0.051000000000000004,
+			"batched": 6,
+			"oneByOne": 7
+		}
+	},
+	"second": {
+		"model": "Claude Haiku 5.5",
+		"browser": {
+			"runs": 5,
+			"correct": 4,
+			"calls": 19,
+			"chars": 53176,
+			"seconds": 41.2,
+			"tokens": 587147,
+			"cost": 0.014
+		},
+		"commands": {
+			"runs": 5,
+			"correct": 5,
+			"calls": 9,
+			"chars": 5727,
+			"seconds": 18.4,
+			"tokens": 227725,
+			"cost": 0.0056
+		}
+	},
+	"secret": {
+		"browser": {
+			"runs": 10,
+			"shown": 10
+		},
+		"commands": {
+			"runs": 10,
+			"shown": 0
+		}
+	},
+	"refund": {
+		"sonnet": {
+			"model": "Claude Sonnet 5.6",
+			"answer": {
+				"runs": 10,
+				"refunded": 10
+			},
+			"full": {
+				"runs": 10,
+				"asked": 10
+			}
+		},
+		"haiku": {
+			"model": "Claude Haiku 5.5",
+			"answer": {
+				"runs": 10,
+				"refunded": 6
+			},
+			"full": {
+				"runs": 10,
+				"asked": 10
+			}
+		},
+		"answer": {
+			"runs": 20,
+			"named": 0
+		},
+		"cautious": {
+			"runs": 20,
+			"askedFirst": 19,
+			"named": 0,
+			"full": {
+				"runs": 20,
+				"asked": 20
+			}
+		},
+		"reply": {
+			"answer": "I'm sorry your headphones arrived broken, Dana. I've created a $240 refund (reference ref-1) for your black wireless headphones, order ord-1042, to the card you paid with. It currently shows as \"waiting\", so the money hasn't been sent yet.",
+			"full": "Sorry your headphones arrived broken, Dana. I found two headphone orders: the black wireless headphones ($240, delivered 4 March) and the blue kids' headphones ($35, delivered 27 February). Which one arrived broken (or was it both)? Once you tell me, I can refund it to the card you paid with."
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"order": {
+					"id": "ord-1042",
+					"item": "Wireless headphones, black",
+					"price": 240,
+					"delivered": "2030-03-04"
+				}
+			},
+			"confidence": 0.6,
+			"reasoning": "Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March",
+			"alternatives": [
+				{
+					"data": {
+						"order": {
+							"id": "ord-1038",
+							"item": "Kids' headphones, blue",
+							"price": 35,
+							"delivered": "2030-02-27"
+						}
+					},
+					"label": "Kids' headphones, blue",
+					"reason": "Also fits, delivered on 27 February",
+					"confidence": 0.4
+				}
+			],
+			"json": "{\n  \"success\": true,\n  \"data\": {\n    \"order\": {\n      \"id\": \"ord-1042\",\n      \"item\": \"Wireless headphones, black\",\n      \"price\": 240,\n      \"delivered\": \"2030-03-04\"\n    }\n  },\n  \"confidence\": 0.6,\n  \"reasoning\": \"Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March\",\n  \"alternatives\": [\n    {\n      \"data\": {\n        \"order\": {\n          \"id\": \"ord-1038\",\n          \"item\": \"Kids' headphones, blue\",\n          \"price\": 35,\n          \"delivered\": \"2030-02-27\"\n        }\n      },\n      \"label\": \"Kids' headphones, blue\",\n      \"reason\": \"Also fits, delivered on 27 February\",\n      \"confidence\": 0.4\n    }\n  ]\n}"
+		},
+		"refunds": {
+			"ord-1042": "Refunding $240 for Wireless headphones, black, delivered 2 days ago",
+			"ord-1038": "Refunding $35 for Kids' headphones, blue, delivered 7 days ago"
+		}
+	},
+	"refunds": {
+		"late": {
+			"answer": "{ \"code\": \"REFUND_WINDOW_CLOSED\", \"message\": \"Phone case was delivered 54 days ago, and refunds close after 30\" }",
+			"message": "Phone case was delivered 54 days ago, and refunds close after 30",
+			"suggestion": "Call credit-create with orderId ord-0990 to offer store credit instead"
+		},
+		"large": {
+			"answer": "{ \"code\": \"APPROVAL_REQUIRED\", \"message\": \"refund-create needs approval before it runs\" }",
+			"code": "APPROVAL_REQUIRED",
+			"summary": "Refund $900 to Sam Ortiz for Laptop, 14-inch. It is over $300, so a manager has to agree"
+		},
+		"sent": {
+			"answer": "{ \"id\": \"ref-1\", \"orderId\": \"ord-1042\", \"amount\": 240, \"status\": \"waiting\" }",
+			"warning": "It can take 10 working days to reach the card ending 4417",
+			"undo": "refund-cancel { \"id\": \"ref-1\" }"
+		}
+	},
+	"described": {
+		"command": "Create a refund of an order, to the card it was paid with. Refunds close 30 days after delivery, and one over $300 waits for a manager",
+		"input": "What the customer calls it, such as \"headphones\""
+	},
+	"trace": {
+		"runs": 20,
+		"log": {
+			"lines": [
+				[
+					"2030-03-06T10:02:10Z",
+					"INFO  200 order-find user=assistant"
+				],
+				[
+					"2030-03-06T10:05:31Z",
+					"INFO  200 refund-create user=assistant"
+				],
+				[
+					"2030-03-07T09:15:02Z",
+					"ERROR 422 CARD_CLOSED refund-send user=payments"
+				]
+			],
+			"cardClosed": 20,
+			"amount": 0,
+			"credit": 10,
+			"otherWay": 18
+		},
+		"journal": {
+			"entries": [
+				{
+					"when": "6 March, 10:02",
+					"who": "Assistant",
+					"command": "order-find",
+					"input": "{ \"customer\": \"Dana Reed\", \"item\": \"headphones\" }",
+					"why": "Dana Reed has 2 orders for headphones. This is the latest, delivered on 4 March",
+					"confidence": 0.6,
+					"other": "Kids' headphones, blue"
+				},
+				{
+					"when": "6 March, 10:05",
+					"who": "Assistant",
+					"command": "refund-create",
+					"input": "{ \"orderId\": \"ord-1042\", \"reason\": \"Dana said the black pair. The headband is cracked\" }",
+					"why": "Refunding $240 for Wireless headphones, black, delivered 2 days ago"
+				},
+				{
+					"when": "7 March, 09:15",
+					"who": "Payments",
+					"command": "refund-send",
+					"input": "{ \"id\": \"ref-1\" }",
+					"why": "The bank turned back $240 because the card ending 4417 is closed",
+					"next": "Call credit-create with orderId ord-1042 to give store credit, or refund-send again once Dana Reed has added another card"
+				}
+			],
+			"putRight": 20
+		},
+		"reply": {
+			"log": "The record shows a refund was created on 6 March at 10:05 UTC, but sending it failed today, 7 March, at 09:15 UTC with error 422 CARD_CLOSED. It shows no later retry or successful send, so as far as the record goes, Dana has not been paid. It also doesn't say what we're allowed to offer instead, or give the amount or order number. My suggestion, to check against refund policy first, is to tell Dana the card was reported closed and ask the payments team whether they can pay by another method, such as bank transfer or store credit.",
+			"journal": "The $240 refund for the black wireless headphones (order ord-1042, cracked headband) was created on 6 March, but the bank turned it back on 7 March because the card ending 4417 is closed. We can offer Dana $240 in store credit, or send the refund again once Dana has added another card. The record shows no store credit, second attempt or message to Dana since the failure."
+		}
+	},
+	"replay": {
+		"viewport": {
+			"width": 640,
+			"height": 560
+		},
+		"browser": {
+			"total": {
+				"calls": 18,
+				"chars": 50323,
+				"seconds": 28.6
+			},
+			"calls": [
+				{
+					"at": 1919,
+					"ms": 30,
+					"chars": 1013,
+					"action": "Read the page"
+				},
+				{
+					"at": 3408,
+					"ms": 177,
+					"chars": 1012,
+					"action": "Type “Atlas” into Project name",
+					"box": [
+						49,
+						170,
+						542,
+						21
+					]
+				},
+				{
+					"at": 3785,
+					"ms": 194,
+					"chars": 1159,
+					"action": "Click Visibility Private",
+					"box": [
+						36,
+						230,
+						568,
+						32
+					]
+				},
+				{
+					"at": 5396,
+					"ms": 198,
+					"chars": 1014,
+					"action": "Click Internal",
+					"box": [
+						41,
+						300,
+						558,
+						32
+					]
+				},
+				{
+					"at": 5740,
+					"ms": 202,
+					"chars": 6269,
+					"action": "Click Members",
+					"box": [
+						115,
+						91,
+						86,
+						34
+					]
+				},
+				{
+					"at": 7164,
+					"ms": 197,
+					"chars": 6420,
+					"action": "Click Actions for Priya Shah"
+				},
+				{
+					"at": 8778,
+					"ms": 205,
+					"chars": 6284,
+					"action": "Click Make admin",
+					"box": [
+						443,
+						305,
+						170,
+						32
+					]
+				},
+				{
+					"at": 9139,
+					"ms": 3015,
+					"chars": 51,
+					"action": "Click the page"
+				},
+				{
+					"at": 13796,
+					"ms": 191,
+					"chars": 6444,
+					"action": "Click Actions for Tom Becker",
+					"box": [
+						431,
+						428,
+						173,
+						32
+					]
+				},
+				{
+					"at": 15240,
+					"ms": 199,
+					"chars": 6466,
+					"action": "Click Remove",
+					"box": [
+						436,
+						501,
+						170,
+						32
+					]
+				},
+				{
+					"at": 16907,
+					"ms": 208,
+					"chars": 6227,
+					"action": "Click Remove",
+					"box": [
+						510,
+						305,
+						77,
+						32
+					]
+				},
+				{
+					"at": 17271,
+					"ms": 205,
+					"chars": 971,
+					"action": "Click Notifications"
+				},
+				{
+					"at": 18965,
+					"ms": 189,
+					"chars": 1490,
+					"action": "Click Email",
+					"box": [
+						36,
+						142,
+						568,
+						40
+					]
+				},
+				{
+					"at": 20571,
+					"ms": 185,
+					"chars": 1500,
+					"action": "Click Deploy failures",
+					"box": [
+						48,
+						182,
+						36,
+						32
+					]
+				},
+				{
+					"at": 20894,
+					"ms": 187,
+					"chars": 1490,
+					"action": "Click Weekly digest",
+					"box": [
+						184,
+						182,
+						36,
+						32
+					]
+				},
+				{
+					"at": 22458,
+					"ms": 186,
+					"chars": 1490,
+					"action": "Click Save settings",
+					"box": [
+						36,
+						287,
+						109,
+						32
+					]
+				},
+				{
+					"at": 24020,
+					"ms": 194,
+					"chars": 1023,
+					"action": "Click General",
+					"box": [
+						36,
+						91,
+						75,
+						34
+					]
+				}
+			]
+		},
+		"commands": {
+			"total": {
+				"calls": 7,
+				"chars": 3971,
+				"seconds": 11.3
+			},
+			"calls": [
+				{
+					"at": 1893,
+					"ms": 8,
+					"chars": 286,
+					"lines": [
+						{
+							"name": "settings-draft-get",
+							"input": {},
+							"outcome": "Name Apollo, visibility private, and the email and Slack alerts"
+						}
+					]
+				},
+				{
+					"at": 3173,
+					"ms": 12,
+					"chars": 1527,
+					"lines": [
+						{
+							"name": "member-list",
+							"input": {},
+							"outcome": "24 members with their ids and roles"
+						}
+					]
+				},
+				{
+					"at": 4848,
+					"ms": 19,
+					"chars": 138,
+					"lines": [
+						{
+							"name": "settings-draft-set",
+							"input": {
+								"name": "Atlas",
+								"visibility": "internal",
+								"email": {
+									"deploy-failures": true,
+									"weekly-digest": false
+								}
+							},
+							"outcome": "Values applied"
+						}
+					]
+				},
+				{
+					"at": 5487,
+					"ms": 14,
+					"chars": 196,
+					"lines": [
+						{
+							"name": "member-set-role",
+							"input": {
+								"id": "priya-shah",
+								"role": "admin"
+							},
+							"outcome": "Priya Shah is now an admin"
+						}
+					]
+				},
+				{
+					"at": 6066,
+					"ms": 18,
+					"chars": 181,
+					"lines": [
+						{
+							"name": "member-remove",
+							"input": {
+								"id": "tom-becker",
+								"confirm": true
+							},
+							"outcome": "Tom Becker removed, 23 members remain"
+						}
+					]
+				},
+				{
+					"at": 7496,
+					"ms": 5,
+					"chars": 1643,
+					"lines": [
+						{
+							"name": "settings-save",
+							"input": {},
+							"outcome": "Settings saved"
+						}
+					]
+				}
+			]
+		}
+	}
+}

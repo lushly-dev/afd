@@ -1,0 +1,70 @@
+{
+	"specimens": [
+		{
+			"id": "first",
+			"title": "Which headphones/As first drawn",
+			"module": "./choice.specimens.js",
+			"exportName": "First"
+		},
+		{
+			"id": "now",
+			"title": "Which headphones/Now",
+			"module": "./choice.specimens.js",
+			"exportName": "Now"
+		},
+		{
+			"id": "shop",
+			"title": "Which headphones/The shop",
+			"module": "./choice.specimens.js",
+			"exportName": "Shop"
+		},
+		{
+			"id": "dark",
+			"title": "Which headphones/Dark",
+			"module": "./choice.specimens.js",
+			"exportName": "Dark"
+		},
+		{
+			"id": "high-contrast",
+			"title": "Which headphones/High contrast",
+			"module": "./choice.specimens.js",
+			"exportName": "HighContrast"
+		},
+		{
+			"id": "toys",
+			"title": "Which headphones/A toy shop",
+			"module": "./choice.specimens.js",
+			"exportName": "Toys"
+		},
+		{
+			"id": "parts",
+			"title": "Which headphones/Its parts",
+			"module": "./choice.specimens.js",
+			"exportName": "Parts"
+		},
+		{
+			"id": "moment-done",
+			"title": "Moments/It worked",
+			"module": "./choice.specimens.js",
+			"exportName": "MomentDone"
+		},
+		{
+			"id": "moment-approve",
+			"title": "Moments/It needs a manager",
+			"module": "./choice.specimens.js",
+			"exportName": "MomentApprove"
+		},
+		{
+			"id": "moment-late",
+			"title": "Moments/It’s too late",
+			"module": "./choice.specimens.js",
+			"exportName": "MomentLate"
+		},
+		{
+			"id": "moment-history",
+			"title": "Moments/Someone asks about it later",
+			"module": "./choice.specimens.js",
+			"exportName": "MomentHistory"
+		}
+	]
+}

@@ -4,7 +4,6 @@
 // comparison further down read the same tree.
 
 import { createAlfred } from './alfred.js';
-import { initStatements } from './statements.js';
 import { reducedMotion } from './util.js';
 import { call, onCommand, read, snapshot, start } from './violet-runtime.js';
 import { LEDGER_DARK } from './violet-seed.js';
@@ -515,7 +514,7 @@ agentArea.addEventListener('focusout', () => {
 	alfred.engaged = false;
 });
 
-// ── Fig. 04: the rules, checked against every node ──────────────────────
+// ── the rules, checked against every node ──────────────────────
 
 const ruleMatrix = $('[data-rule-matrix]');
 const ruleSummary = $('[data-rule-summary]');
@@ -607,7 +606,7 @@ ruleFailures.addEventListener('click', (event) => {
 	$(`[data-node="${button.dataset.showNode}"]`, tree)?.focus({ preventScroll: true });
 });
 
-// ── Fig. 05: the same node, written nine ways ───────────────────────────
+// ── the same node, written nine ways ───────────────────────────
 
 const FORMATS = [
 	['css', 'CSS'],
@@ -671,7 +670,7 @@ exportFormats.addEventListener('click', (event) => {
 	renderExport();
 });
 
-// ── Fig. 06: two nodes, and only what differs ───────────────────────────
+// ── two nodes, and only what differs ───────────────────────────
 
 const selectA = $('[data-compare-a]');
 const selectB = $('[data-compare-b]');
@@ -804,6 +803,5 @@ function renderHero(snap) {
 	$('[data-hero-used]').textContent = String(used);
 }
 
-initStatements();
 await boot();
 renderHero(await snapshot());

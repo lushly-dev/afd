@@ -18,7 +18,7 @@
 	white-space: pre-wrap;
 }
 
-/* ── Fig. 01: the brief, and what to notice in it ────────────── */
+/* ── The brief, and what to notice in it ────────────── */
 
 .ubrief {
 	display: grid;
@@ -114,7 +114,7 @@
 	text-underline-offset: 3px;
 }
 
-/* ── Fig. 03: the guessed tag ────────────────────────────────── */
+/* ── The guessed tag ────────────────────────────────── */
 
 .uguess {
 	display: grid;
@@ -178,7 +178,7 @@
 	font: var(--weight-medium) 0.9em var(--mono);
 }
 
-/* ── Fig. 04: the note under the steps ───────────────────────── */
+/* ── The note under the steps ───────────────────────── */
 
 .usteps-note {
 	max-width: 760px;
@@ -194,7 +194,7 @@
 	font: 0.9em var(--mono);
 }
 
-/* ── Fig. 05: two stores, and the step between them ──────────── */
+/* ── Two stores, and the step between them ──────────── */
 
 .ustores {
 	display: grid;

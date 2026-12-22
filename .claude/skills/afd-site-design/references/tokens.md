@@ -30,9 +30,9 @@ Source of truth: `site/css/tokens-m2.css`. Rendered live at `site/styleguide.htm
 | `--accent-agent` / `--accent-agent-text` | mint / mint-ink | Agents; mint-coloured text on light |
 | `--color-code-bg` / `--color-code-text` | ink / paper | Code and terminal panels |
 
-## Fields and numerals
+## Fields
 
-| Field | Primitive | Numeral / slash fill |
+| Field | Primitive | Slash fill |
 |-------|-----------|----------------------|
 | `--field-signal` | red `#f74431` | `--numeral-on-signal` red-700 |
 | `--field-rule` | salmon `#f96e5b` | `--numeral-on-rule` salmon-700 |
@@ -41,9 +41,8 @@ Source of truth: `site/css/tokens-m2.css`. Rendered live at `site/styleguide.htm
 | `--field-ink` | ink `#181b1a` | `--numeral-on-ink` ink-raised |
 | `--field-rest` | paper `#f4f0ea` | none |
 
-Set a section's numeral fill with `--numeral-fill: var(--numeral-on-*)` on the section.
-A `d-section` modifier (`--ink`, `--deep`, `--agent`) sets it, and sets `--muted`, the
-colour of a statement's thin line, for that field.
+A `d-section` modifier (`--ink`, `--deep`, `--agent`) sets the field and `--muted`, the
+colour of a heading's thin clause on it.
 
 ## Type
 
@@ -58,6 +57,8 @@ colour of a statement's thin line, for that field.
 | `--t-body` | 17px |
 | `--t-lead` | 19 → 23px |
 | `--t-title` | 26 → 40px |
+| `--t-sentence` | 32 → 64px (section headings) |
+| `--t-opening` | 34 → 78px (a home page's opening sentence) |
 | `--t-statement` | 34 → 96px |
 | `--t-display` | 40 → 150px (fixed breakpoint sizes) |
 | `--t-honesty` | 30 → 118px (fixed breakpoint sizes) |
@@ -70,7 +71,6 @@ Sizes between steps are fractions of a step, so they follow the breakpoints:
 
 | Where | Size |
 |-------|------|
-| A home page's poster line, above 850px | `calc(var(--t-display) * 0.8)` |
 | A tool's name of eight letters or more | `calc(var(--t-display) * 0.82)` |
 | A large number in a stats row | `calc(var(--t-statement) * 0.6)` |
 
@@ -79,8 +79,8 @@ Sizes between steps are fractions of a step, so they follow the breakpoints:
 | Token | Value |
 |-------|-------|
 | `--space-1` … `--space-9` | 4, 8, 12, 16, 24, 32, 48, 64, 96px |
-| `--section-pad` | 64 → 112px (supporting sections) |
-| `--statement-pad` | 96 → 144px (major story beats) |
+| `--section-pad` | 64 → 112px (the dev home's sections) |
+| `--statement-pad` | 96 → 144px (a `d-section`) |
 | `--heading-gap` | 24 → 64px |
 | `--wrap-max` | 1280px |
 | `--rule-thin` / `--rule` / `--rule-heavy` | 1 / 2 / 3px |

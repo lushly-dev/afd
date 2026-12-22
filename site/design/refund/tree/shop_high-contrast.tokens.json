@@ -1,0 +1,197 @@
+{
+  "$extensions": {
+    "dev.lushly.violet": {
+      "node": "shop/high-contrast",
+      "parent": "shop",
+      "type": "theme"
+    }
+  },
+  "color": {
+    "accent": {
+      "background": {
+        "$value": "#ffffff"
+      },
+      "text": {
+        "$value": "#004A80"
+      }
+    },
+    "action": {
+      "danger": {
+        "background": {
+          "$value": "#A30000"
+        },
+        "hover": {
+          "$value": "#8A0000"
+        },
+        "pressed": {
+          "$value": "#700000"
+        }
+      },
+      "primary": {
+        "background": {
+          "$value": "#000000"
+        },
+        "hover": {
+          "$value": "#333333"
+        },
+        "pressed": {
+          "$value": "#4D4D4D"
+        },
+        "text": {
+          "$value": "#ffffff"
+        }
+      },
+      "secondary": {
+        "background": {
+          "$value": "#ffffff"
+        },
+        "border": {
+          "$value": "#000000"
+        },
+        "hover": {
+          "$value": "#E6E6E6"
+        },
+        "pressed": {
+          "$value": "#CCCCCC"
+        },
+        "text": {
+          "$value": "#000000"
+        }
+      }
+    },
+    "border": {
+      "strong": {
+        "$value": "#000000"
+      },
+      "subtle": {
+        "$value": "#595959"
+      }
+    },
+    "control": {
+      "selected": {
+        "background": {
+          "$value": "#E0E0E0"
+        },
+        "border": {
+          "$value": "#000000"
+        },
+        "foreground": {
+          "$value": "#000000"
+        }
+      }
+    },
+    "field": {
+      "background": {
+        "readonly": {
+          "$value": "#F2F2F2"
+        }
+      },
+      "border": {
+        "$value": "#595959"
+      },
+      "border.focus": {
+        "$value": "#000000"
+      },
+      "border.hover": {
+        "$value": "#000000"
+      },
+      "border.invalid": {
+        "$value": "#A30000"
+      },
+      "placeholder": {
+        "$value": "#3D3D3D"
+      },
+      "text": {
+        "$value": "#000000"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "#000000"
+      }
+    },
+    "state": {
+      "danger": {
+        "background": {
+          "$value": "#ffffff"
+        },
+        "border": {
+          "$value": "#A30000"
+        },
+        "foreground": {
+          "$value": "#A30000"
+        },
+        "text": {
+          "$value": "#A30000"
+        }
+      },
+      "success": {
+        "background": {
+          "$value": "#ffffff"
+        },
+        "border": {
+          "$value": "#0B5A1E"
+        },
+        "foreground": {
+          "$value": "#0B5A1E"
+        },
+        "text": {
+          "$value": "#0B5A1E"
+        }
+      },
+      "warning": {
+        "background": {
+          "$value": "#ffffff"
+        },
+        "border": {
+          "$value": "#6B3200"
+        },
+        "text": {
+          "$value": "#6B3200"
+        }
+      }
+    },
+    "surface": {
+      "card": {
+        "$value": "#ffffff"
+      },
+      "page": {
+        "$value": "#ffffff"
+      },
+      "pressed": {
+        "$value": "#E6E6E6"
+      },
+      "selected": {
+        "$value": "#E0E0E0"
+      },
+      "subtle": {
+        "$value": "#F2F2F2"
+      }
+    },
+    "text": {
+      "muted": {
+        "$value": "#3D3D3D"
+      },
+      "primary": {
+        "$value": "#000000"
+      },
+      "secondary": {
+        "$value": "#1F1F1F"
+      }
+    }
+  },
+  "shadow": {
+    "card": {
+      "$value": "0 0 0 1px #000000"
+    },
+    "control": {
+      "$value": "0 0 0 1px #000000"
+    },
+    "floating": {
+      "$value": "0 0 0 2px #000000"
+    },
+    "well": {
+      "$value": "inset 0 0 0 0 #000000"
+    }
+  }
+}

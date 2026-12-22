@@ -62,7 +62,7 @@
 						<div class="area-hero-text">
 							<h1 class="area-name area-name--long">Specimen</h1>
 							<p class="area-is">
-								A test bench for components.<br><span>Every run leaves evidence.</span>
+								A test bench for components.<br><span>It records what the browser rendered.</span>
 							</p>
 							<p class="area-lead">
 								Specimen renders a component in real Chromium and writes down its markup, layout,
@@ -119,8 +119,7 @@
 			<section class="d-section d-section--ink" id="terminal">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 01</span>The commands</span>
-						<h2>Two captures in.<br><span>What changed, out.</span></h2>
+						<h2>Compare two captures here <span>with Specimen’s own commands.</span></h2>
 					</div>
 					<p class="surface-hint">
 						<b>Try it</b
@@ -159,7 +158,7 @@
 							<div class="sread-bar">
 								<span class="mono">The last result, read out</span>
 							</div>
-							<div class="sread-body" data-read aria-live="polite">
+							<div class="sread-body" data-read aria-live="polite" tabindex="0" role="group" aria-label="The result in words">
 								<p class="sread-wait">Loading the captures…<noscript> It needs JavaScript to run.</noscript></p>
 							</div>
 							<p class="sread-note">
@@ -174,8 +173,7 @@
 			<section class="d-section d-section--rest" id="capture">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 02</span>The capture</span>
-						<h2 class="lit" data-lit>A capture says what it saw<br><span>and what it didn't.</span></h2>
+						<h2>What is in a capture file <span>and how complete it is.</span></h2>
 					</div>
 					<p class="d-lead">
 						One capture is one JSON file. It carries where it came from and how complete each
@@ -214,11 +212,9 @@
 			</section>
 
 			<section class="d-section d-section--deep" id="packages">
-				<span class="big-numeral" aria-hidden="true">03</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 03</span>The layers</span>
-						<h2>Which layer do you need?<br><span>There are three.</span></h2>
+						<h2>Specimen is split into packages <span>so you install only the ones you use.</span></h2>
 					</div>
 					<p class="d-lead">
 						The bench knows nothing about AFD and needs none of it. The command layer sits on the
@@ -255,7 +251,8 @@
 							<article>
 								<h3>specimen-fast-af</h3>
 								<p>
-									A plugin for FAST-AF components: their schema, their commands and their themes.
+									A plugin for components built on FAST-AF, as Violet Components are: their schema,
+									their commands and their themes.
 								</p>
 							</article>
 						</div>
@@ -280,8 +277,7 @@
 			<section class="d-section d-section--rest" id="code">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 04</span>The code</span>
-						<h2>However you reach it,<br><span>it is one bench.</span></h2>
+						<h2>Five ways to use it <span>from your code, your stories, CI or an agent.</span></h2>
 					</div>
 					<div class="code-tabs">
 						<div class="chips chips--light" role="tablist" aria-label="Ways to use Specimen">
@@ -386,11 +382,9 @@ const commands = createSpecimenCommands(bench);
 			</section>
 
 			<section class="d-section d-section--ink" id="stories">
-				<span class="big-numeral" aria-hidden="true">05</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 05</span>The stories</span>
-						<h2>Your stories.<br><span>No Storybook.</span></h2>
+						<h2>Run your Storybook stories <span>without installing Storybook.</span></h2>
 					</div>
 					<p class="d-lead">
 						Specimen runs a story the way Storybook's test runner does: compose the annotations,
@@ -400,7 +394,7 @@ const commands = createSpecimenCommands(bench);
 					<dl class="stats">
 						<div>
 							<dt>407</dt>
-							<dd>stories in FAST-AF's suite, which now runs on Specimen alone.</dd>
+							<dd>stories in the Violet Components suite when we compared the two. It has grown since, and now runs on Specimen alone.</dd>
 						</div>
 						<div>
 							<dt>0</dt>
@@ -419,11 +413,9 @@ const commands = createSpecimenCommands(bench);
 			</section>
 
 			<section class="d-section d-section--agent" id="pack">
-				<span class="big-numeral" aria-hidden="true">06</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 06</span>The pack</span>
-						<h2>What the runs learned.<br><span>Written for an agent.</span></h2>
+						<h2>Turn test runs into component docs <span>that an agent can read.</span></h2>
 					</div>
 					<p class="d-lead">
 						A component pack is one JSON file for each component and one for the library's
@@ -471,8 +463,7 @@ const commands = createSpecimenCommands(bench);
 			<section class="d-section d-section--rest" id="commands">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 07</span>The list</span>
-						<h2>One list holds<br><span>all <span data-command-count>19</span> commands.</span></h2>
+						<h2>All <b data-command-count>19</b> commands <span>grouped by what they do.</span></h2>
 					</div>
 					<div class="command-groups" data-command-groups></div>
 					<p class="result-live">The names come from the command definitions loaded on this page.</p>
@@ -480,11 +471,9 @@ const commands = createSpecimenCommands(bench);
 			</section>
 
 			<section class="d-section d-section--deep" id="start">
-				<span class="big-numeral" aria-hidden="true">08</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 08</span>The start</span>
-						<h2>Install the layer<br><span>you'll stand on.</span></h2>
+						<h2>Install Specimen <span>and the browser it drives.</span></h2>
 					</div>
 					<div class="installs">
 						<div>
@@ -530,8 +519,7 @@ const commands = createSpecimenCommands(bench);
 							<span class="mono">Status</span>
 							<p>
 								<strong data-maturity="specimen">Preview.</strong> On npm under the <code>preview</code> tag, with prebuilt
-								hosts for macOS and for Linux on glibc. On Windows the host builds from source
-								until its package is released. It runs in Chromium only. A diff compares
+								hosts for macOS, Windows on x64 and Linux on glibc. It runs in Chromium only. A diff compares
 								structure, and pixel comparison exists only in the theme audit. The first render
 								that cannot find the browser names the version to install.
 							</p>
@@ -563,18 +551,9 @@ const commands = createSpecimenCommands(bench);
 			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="../" class="wordmark" aria-label="AFD home"
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="../">Agent-First Development</a
 				><a href="../design/specimen/">The design side</a

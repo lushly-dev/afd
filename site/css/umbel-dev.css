@@ -9,7 +9,7 @@
    Tokens only: no hex values, no px font sizes.
    ============================================================ */
 
-/* ── Fig. 02: the repo's own commands, as a plugin ───────────── */
+/* ── The repo's own commands, as a plugin ───────────── */
 
 .uyours {
 	display: grid;
@@ -110,7 +110,7 @@
 	letter-spacing: 0;
 }
 
-/* ── Fig. 04: the four kinds, and one plugin's grants ────────── */
+/* ── The four kinds, and one plugin's grants ────────── */
 
 .ukinds {
 	margin: var(--space-8) 0 0;
@@ -195,7 +195,7 @@
 	color: var(--color-text-muted);
 }
 
-/* ── Fig. 03: what the host owns, and what it won't ──────────── */
+/* ── What the host owns, and what it won't ──────────── */
 
 .uhost {
 	display: grid;
@@ -235,7 +235,7 @@
 	font-weight: var(--weight-strong);
 }
 
-/* ── Fig. 05: the plugins that ship with it, on the agent's field ── */
+/* ── The plugins that ship with it, on the agent's field ── */
 
 .uplugins {
 	columns: 2;

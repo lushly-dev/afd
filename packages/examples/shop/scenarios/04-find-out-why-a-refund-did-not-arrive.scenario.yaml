@@ -1,0 +1,35 @@
+# JTBD scenario for the shop, run by src/shop.test.ts. The data is invented.
+name: Find out why a refund did not arrive
+description: >-
+  When a customer says a refund never came, I want to see what happened to it and what to do now,
+  so that I can put it right in one reply.
+job: find-out-why-a-refund-did-not-arrive
+tags: [refunds]
+steps:
+  - description: The refund was made
+    command: refund-create
+    input: { orderId: ord-1042, reason: The headband arrived cracked }
+    expect: { success: true }
+  - description: The bank turned it back
+    command: refund-send
+    input: { id: ref-1 }
+    expect:
+      success: false
+      error:
+        code: CARD_CLOSED
+        suggestion: { contains: credit-create }
+  - description: Looking the refund up says the same, and what to do
+    command: refund-list
+    input: { customer: Dana Reed }
+    expect:
+      success: true
+      data:
+        total: 1
+        refunds:
+          - { id: ref-1, status: returned, note: { contains: card ending 4417 is closed } }
+  - description: Store credit settles it, and closes the refund
+    command: credit-create
+    input: { orderId: ord-1042, reason: The card for the refund is closed }
+    expect:
+      success: true
+      data: { amount: 240 }

@@ -1,0 +1,175 @@
+{
+  "$extensions": {
+    "dev.lushly.violet": {
+      "node": "shop/dark",
+      "parent": "shop",
+      "type": "theme"
+    }
+  },
+  "color": {
+    "accent": {
+      "background": {
+        "$value": "#20352c"
+      },
+      "text": {
+        "$value": "#a3ebcd"
+      }
+    },
+    "action": {
+      "primary": {
+        "background": {
+          "$value": "#f4f0ea"
+        },
+        "hover": {
+          "$value": "#d8dcd6"
+        },
+        "pressed": {
+          "$value": "#bec6bd"
+        },
+        "text": {
+          "$value": "#181b1a"
+        }
+      },
+      "secondary": {
+        "background": {
+          "$value": "rgba(244, 240, 234, 0.09)"
+        },
+        "hover": {
+          "$value": "rgba(244, 240, 234, 0.13)"
+        },
+        "pressed": {
+          "$value": "rgba(244, 240, 234, 0.17)"
+        },
+        "text": {
+          "$value": "#f4f0ea"
+        }
+      }
+    },
+    "border": {
+      "subtle": {
+        "$value": "rgba(244, 240, 234, 0.10)"
+      }
+    },
+    "control": {
+      "selected": {
+        "background": {
+          "$value": "#20352c"
+        },
+        "border": {
+          "$value": "rgba(163, 235, 205, 0.45)"
+        },
+        "foreground": {
+          "$value": "#a3ebcd"
+        }
+      }
+    },
+    "field": {
+      "background": {
+        "$value": "rgba(0, 0, 0, 0.26)"
+      },
+      "background.readonly": {
+        "$value": "rgba(244, 240, 234, 0.06)"
+      },
+      "border": {
+        "$value": "#6b7d6e"
+      },
+      "border.focus": {
+        "$value": "#a3ebcd"
+      },
+      "border.hover": {
+        "$value": "#adb6ab"
+      },
+      "border.invalid": {
+        "$value": "#ff897a"
+      },
+      "placeholder": {
+        "$value": "#adb6ab"
+      },
+      "text": {
+        "$value": "#f4f0ea"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "#a3ebcd"
+      }
+    },
+    "state": {
+      "danger": {
+        "background": {
+          "$value": "#3d211d"
+        },
+        "foreground": {
+          "$value": "#ff897a"
+        },
+        "text": {
+          "$value": "#ffab99"
+        }
+      },
+      "success": {
+        "background": {
+          "$value": "#20352c"
+        },
+        "text": {
+          "$value": "#a3ebcd"
+        }
+      },
+      "warning": {
+        "background": {
+          "$value": "#3a2b18"
+        },
+        "text": {
+          "$value": "#f3d6a3"
+        }
+      }
+    },
+    "surface": {
+      "card": {
+        "$value": "#222824"
+      },
+      "floating": {
+        "$value": "#252e29"
+      },
+      "highlight": {
+        "$value": "#4d5b50"
+      },
+      "page": {
+        "$value": "#181b1a"
+      },
+      "pressed": {
+        "$value": "rgba(244, 240, 234, 0.14)"
+      },
+      "selected": {
+        "$value": "#20352c"
+      },
+      "subtle": {
+        "$value": "#2e3a33"
+      }
+    },
+    "text": {
+      "muted": {
+        "$value": "#adb6ab"
+      },
+      "primary": {
+        "$value": "#f4f0ea"
+      },
+      "secondary": {
+        "$value": "#bdcfc1"
+      }
+    }
+  },
+  "shadow": {
+    "card": {
+      "$value": "0 0 0 1px rgba(244, 240, 234, 0.07), 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 14px -2px rgba(0, 0, 0, 0.30)"
+    },
+    "control": {
+      "$value": "0 0 0 1px rgba(244, 240, 234, 0.07), 0 1px 2px rgba(0, 0, 0, 0.40)"
+    },
+    "floating": {
+      "$value": "0 0 0 1px rgba(244, 240, 234, 0.13), 0 6px 16px -2px rgba(0, 0, 0, 0.45), 0 22px 48px -8px rgba(0, 0, 0, 0.60)"
+    },
+    "well": {
+      "$value": "inset 0 2px 3px -1px rgba(0, 0, 0, 0.28)"
+    }
+  }
+}

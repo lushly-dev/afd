@@ -1,11 +1,11 @@
 {
-	"recorded": "2026-11-17T09:17:35.567Z",
+	"recorded": "2026-12-21T23:21:14.364Z",
 	"botcore": {
-		"version": "0.7.0",
+		"version": "0.26.0",
 		"platform": "win32"
 	},
 	"source": {
-		"revision": "25814dd6e287439d2b2a2598d7f03fb2cd2303e0",
+		"revision": "d41ccbd577c78018fc3486ad6e38c4d9cd6e1078",
 		"dirty": true
 	},
 	"project": {
@@ -28,7 +28,7 @@
 				"status": "success",
 				"config_path": "<workspace>\\botcore.toml",
 				"language": "python",
-				"skills_seeded": 10,
+				"skills_seeded": 12,
 				"extensions_selected": [],
 				"extensions_available": {
 					"agents": "pip install lushly-botcore-agents",
@@ -90,7 +90,7 @@
 			},
 			{
 				"name": "botcore-docs",
-				"description": "Reference docs by topic (changeset, dev, docs, info, skill, spec, undo)",
+				"description": "Reference docs by topic (cdp, changeset, dev, disk, docs, failing-tests, gate-outcome, info, pr, skill, spec, undo)",
 				"inputSchema": {
 					"properties": {
 						"topic": {
@@ -127,14 +127,14 @@
 				"tool": "botcore-start",
 				"arguments": {},
 				"isError": false,
-				"text": "{\n  \"name\": \"botcore\",\n  \"version\": \"0.7.0\",\n  \"description\": \"botcore bot \\u2014 built on botcore\",\n  \"available_functions\": [\n    \"changeset_consume\",\n    \"changeset_create\",\n    \"changeset_delete\",\n    \"changeset_status\",\n    \"dev_build\",\n    \"dev_check_coverage\",\n    \"dev_check_deps\",\n    \"dev_check_paths\",\n    \"dev_check_size\",\n    \"dev_circular_imports\",\n    \"dev_dead_code\",\n    \"dev_dep_graph\",\n    \"dev_lint\",\n    \"dev_skill_lint\",\n    \"dev_test\",\n    \"dev_unused_deps\",\n    \"docs_check_agents\",\n    \"docs_check_changelog\",\n    \"docs_lint\",\n    \"docs_preflight\",\n    \"info_env\",\n    \"info_scripts\",\n    \"info_workspace\",\n    \"research_query\",\n    \"research_stream\",\n    \"skill_adopt\",\n    \"skill_index\",\n    \"skill_lint\",\n    \"skill_lint_spec\",\n    \"skill_list\",\n    \"skill_seed\",\n    \"skill_status\",\n    \"skill_unadopt\",\n    \"spec_create\",\n    \"spec_delete\",\n    \"spec_status\",\n    \"spec_validate\",\n    \"undo_clear\",\n    \"undo_status\"\n  ],\n  \"topics\": [\n    \"changeset\",\n    \"dev\",\n    \"docs\",\n    \"info\",\n    \"skill\",\n    \"spec\",\n    \"undo\"\n  ]\n}"
+				"text": "{\n  \"name\": \"botcore\",\n  \"version\": \"0.26.0\",\n  \"description\": \"botcore bot \\u2014 built on botcore\",\n  \"available_functions\": [\n    \"cdp_attach\",\n    \"cdp_click\",\n    \"cdp_close\",\n    \"cdp_close_page\",\n    \"cdp_console\",\n    \"cdp_drag\",\n    \"cdp_emulate\",\n    \"cdp_eval\",\n    \"cdp_fill\",\n    \"cdp_fill_form\",\n    \"cdp_get_console_message\",\n    \"cdp_get_network\",\n    \"cdp_handle_dialog\",\n    \"cdp_hover\",\n    \"cdp_inspect\",\n    \"cdp_launch\",\n    \"cdp_list_network\",\n    \"cdp_list_pages\",\n    \"cdp_navigate\",\n    \"cdp_new_page\",\n    \"cdp_press\",\n    \"cdp_query\",\n    \"cdp_resize\",\n    \"cdp_screenshot\",\n    \"cdp_scroll\",\n    \"cdp_select_page\",\n    \"cdp_snapshot\",\n    \"cdp_trace_capture\",\n    \"cdp_trace_query\",\n    \"cdp_trace_summary\",\n    \"cdp_type\",\n    \"cdp_upload\",\n    \"cdp_wait\",\n    \"changeset_consume\",\n    \"changeset_create\",\n    \"changeset_delete\",\n    \"changeset_status\",\n    \"dev_build\",\n    \"dev_check_coverage\",\n    \"dev_check_deps\",\n    \"dev_check_paths\",\n    \"dev_check_size\",\n    \"dev_circular_imports\",\n    \"dev_dead_code\",\n    \"dev_dep_graph\",\n    \"dev_lint\",\n    \"dev_skill_lint\",\n    \"dev_snapshot\",\n    \"dev_test\",\n    \"dev_unused_deps\",\n    \"disk_keep\",\n    \"disk_reclaim\",\n    \"disk_remove_proof\",\n    \"disk_report\",\n    \"disk_restore\",\n    \"disk_run\",\n    \"disk_setup\",\n    \"disk_status\",\n    \"disk_unkeep\",\n    \"docs_check_agents\",\n    \"docs_check_changelog\",\n    \"docs_lint\",\n    \"docs_preflight\",\n    \"failing_tests_read\",\n    \"gate_outcome_collect\",\n    \"gate_outcome_replay\",\n    \"gate_outcome_report\",\n    \"info_env\",\n    \"info_scripts\",\n    \"info_workspace\",\n    \"pr_drift\",\n    \"pr_status\",\n    \"pr_wait\",\n    \"research_query\",\n    \"research_stream\",\n    \"skill_adopt\",\n    \"skill_index\",\n    \"skill_lint\",\n    \"skill_lint_spec\",\n    \"skill_list\",\n    \"skill_seed\",\n    \"skill_status\",\n    \"skill_unadopt\",\n    \"skill_usage_collect\",\n    \"skill_usage_effect\",\n    \"skill_usage_report\",\n    \"skill_usage_triggers\",\n    \"spec_create\",\n    \"spec_delete\",\n    \"spec_status\",\n    \"spec_validate\",\n    \"undo_clear\",\n    \"undo_status\"\n  ],\n  \"topics\": [\n    \"cdp\",\n    \"changeset\",\n    \"dev\",\n    \"disk\",\n    \"docs\",\n    \"failing-tests\",\n    \"gate-outcome\",\n    \"info\",\n    \"pr\",\n    \"skill\",\n    \"spec\",\n    \"undo\"\n  ]\n}"
 			},
 			{
 				"id": "topics",
 				"tool": "botcore-docs",
 				"arguments": {},
 				"isError": false,
-				"text": "# botcore — Topics\n\n- **changeset**: # Changeset Commands\n- **dev**: # Dev Commands\n- **docs**: # Docs Commands\n- **info**: # Info Commands\n- **skill**: # Skill Registry Commands\n- **spec**: # Spec Commands\n- **undo**: # Undo Commands"
+				"text": "# botcore — Topics\n\n- **cdp**: # CDP Browser Automation Commands\n- **changeset**: # Changeset Commands\n- **dev**: # Dev Commands\n- **disk**: # Disk Commands\n- **docs**: # Docs Commands\n- **failing-tests**: # Failing Test Commands\n- **gate-outcome**: # Gate Outcome Commands\n- **info**: # Info Commands\n- **pr**: # PR Inspection Commands (read-only by default)\n- **skill**: # Skill Commands: registry, lint and usage\n- **spec**: # Spec Commands\n- **undo**: # Undo Commands"
 			},
 			{
 				"id": "docs-dev",
@@ -143,7 +143,7 @@
 					"topic": "dev"
 				},
 				"isError": false,
-				"text": "# Dev Commands\n\n## dev_lint(package=None, fix=False)\nRun linter (ruff for Python, biome for TypeScript).\n\n## dev_test(package=None, coverage=False)\nRun tests (pytest for Python, vitest for TypeScript).\n\n## dev_build(package=None)\nBuild package.\n\n## dev_check_size(paths=None)\nCheck file sizes against thresholds (warn: 500, error: 1000 lines).\n\n## dev_check_coverage(paths=None)\nCheck test coverage against threshold.\n\n## dev_check_deps()\nCheck dependency freshness.\n\n## dev_dead_code()\nFind unused code.\n\n## dev_circular_imports()\nDetect circular import chains.\n\n## dev_unused_deps()\nFind declared but unused dependencies.\n\n## dev_dep_graph(format=None)\nVisualize module dependency graph.\n\n## dev_check_paths()\nDetect hardcoded/non-portable paths.\n\n## dev_skill_lint()\nRun skill_lint over the configured skills directory.\n"
+				"text": "# Dev Commands\n\n## dev_lint(package=None, fix=False)\nRun linter (ruff for Python, biome for TypeScript).\n\n## dev_test(package=None, coverage=False)\nRun tests (pytest for Python, vitest for TypeScript).\n\n## dev_build(package=None)\nBuild package.\n\n## dev_check_size(paths=None)\nCheck file sizes against thresholds (warn: 500, error: 1000 lines).\n\n## dev_check_coverage(paths=None)\nCheck test coverage against threshold.\n\n## dev_check_deps()\nCheck dependency freshness.\n\n## dev_dead_code()\nFind unused code.\n\n## dev_circular_imports()\nDetect circular import chains.\n\n## dev_unused_deps()\nFind declared but unused dependencies.\n\n## dev_dep_graph(format=None)\nVisualize module dependency graph.\n\n## dev_check_paths()\nDetect hardcoded/non-portable paths.\n\n## dev_skill_lint()\nRun skill_lint over the configured skills directory.\n\n## dev_snapshot(base=None, compare_to=None, exclude_ref_prefixes=None, path=None)\nRead-only. Capture a checkout integrity snapshot (HEAD, refs excluding `refs/t3/`, stash,\nporcelain status, working-tree diff, untracked file hashes, and `diff_stat` against `base`).\nPass `compare_to` (prior snapshot dict, JSON string, or 64-char digest) to verify nothing\nchanged during a delegated review and measure diff-size deltas across rounds.\n"
 			},
 			{
 				"id": "lint",
@@ -170,7 +170,7 @@
 					"code": "result = await dev_test()\nreturn result.model_dump(exclude_none=True)"
 				},
 				"isError": false,
-				"text": "{\n  \"success\": true,\n  \"data\": {\n    \"success\": true,\n    \"output\": \"============================= test session starts =============================\\r\\nplatform win32 -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0\\r\\nrootdir: <workspace>\\r\\nconfigfile: pyproject.toml\\r\\nplugins: anyio-4.15.1, asyncio-1.4.1.post1, cov-7.1.0\\r\\nasyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function\\r\\ncollected 2 items\\r\\n\\r\\ntests\\\\test_totals.py ..                                                  [100%]\\r\\n\\r\\n============================== 2 passed in 0.02s ==============================\\r\\n\",\n    \"error\": null,\n    \"truncated\": false\n  },\n  \"reasoning\": \"[python] All tests passed\"\n}"
+				"text": "{\n  \"success\": true,\n  \"data\": {\n    \"success\": true,\n    \"output\": \"============================= test session starts =============================\\r\\nplatform win32 -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0\\r\\nrootdir: <workspace>\\r\\nconfigfile: pyproject.toml\\r\\nplugins: anyio-4.15.1, asyncio-1.4.1.post1, cov-7.1.0\\r\\nasyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function\\r\\ncollected 2 items\\r\\n\\r\\ntests\\\\test_totals.py ..                                                  [100%]\\r\\n\\r\\n============================== 2 passed in 0.01s ==============================\\r\\n\",\n    \"error\": null,\n    \"truncated\": false\n  },\n  \"reasoning\": \"[python] All tests passed\"\n}"
 			},
 			{
 				"id": "no-topic",
@@ -179,30 +179,50 @@
 					"topic": "deploy"
 				},
 				"isError": false,
-				"text": "Unknown topic: 'deploy'. Available: overview, changeset, dev, docs, info, skill, spec, undo"
+				"text": "Unknown topic: 'deploy'. Available: overview, cdp, changeset, dev, disk, docs, failing-tests, gate-outcome, info, pr, skill, spec, undo"
 			}
 		]
 	},
 	"reference": [
+		{
+			"topic": "cdp",
+			"text": "# CDP Browser Automation Commands\n\nRequires `lushly-botcore[cdp]` (`playwright`, `httpx`, `perfetto`) and\n`playwright install chromium`.\nExposed in `botcore.commands`, `botcore cdp <subcommand>`, and `CDP_POLICIES` for `build_host`.\n\n## Session\n`cdp_launch`, `cdp_attach`, `cdp_close`\n\n## Navigation and input\n`cdp_navigate`, `cdp_wait`, `cdp_click`, `cdp_hover`, `cdp_scroll`, `cdp_drag`,\n`cdp_type`, `cdp_press`\n\n## Inspection, forms and tabs\n`cdp_inspect`, `cdp_query`, `cdp_snapshot`, `cdp_fill`, `cdp_fill_form`, `cdp_upload`,\n`cdp_handle_dialog`, `cdp_list_pages`, `cdp_select_page`, `cdp_new_page`, `cdp_close_page`,\n`cdp_resize`\n\n## Diagnostics and traces\n`cdp_screenshot`, `cdp_console`, `cdp_get_console_message`, `cdp_eval`, `cdp_list_network`,\n`cdp_get_network`, `cdp_emulate`, `cdp_trace_capture`, `cdp_trace_summary`, `cdp_trace_query`\n"
+		},
 		{
 			"topic": "changeset",
 			"text": "# Changeset Commands\n\n## changeset_create(change_type, description)\nCreate a changeset file for the next release.\n\n## changeset_delete(path)\nDelete a pending changeset file.\n\n## changeset_status()\nShow pending changeset files.\n\n## changeset_consume(version=None)\nConsume pending changesets into CHANGELOG.md.\n"
 		},
 		{
 			"topic": "dev",
-			"text": "# Dev Commands\n\n## dev_lint(package=None, fix=False)\nRun linter (ruff for Python, biome for TypeScript).\n\n## dev_test(package=None, coverage=False)\nRun tests (pytest for Python, vitest for TypeScript).\n\n## dev_build(package=None)\nBuild package.\n\n## dev_check_size(paths=None)\nCheck file sizes against thresholds (warn: 500, error: 1000 lines).\n\n## dev_check_coverage(paths=None)\nCheck test coverage against threshold.\n\n## dev_check_deps()\nCheck dependency freshness.\n\n## dev_dead_code()\nFind unused code.\n\n## dev_circular_imports()\nDetect circular import chains.\n\n## dev_unused_deps()\nFind declared but unused dependencies.\n\n## dev_dep_graph(format=None)\nVisualize module dependency graph.\n\n## dev_check_paths()\nDetect hardcoded/non-portable paths.\n\n## dev_skill_lint()\nRun skill_lint over the configured skills directory.\n"
+			"text": "# Dev Commands\n\n## dev_lint(package=None, fix=False)\nRun linter (ruff for Python, biome for TypeScript).\n\n## dev_test(package=None, coverage=False)\nRun tests (pytest for Python, vitest for TypeScript).\n\n## dev_build(package=None)\nBuild package.\n\n## dev_check_size(paths=None)\nCheck file sizes against thresholds (warn: 500, error: 1000 lines).\n\n## dev_check_coverage(paths=None)\nCheck test coverage against threshold.\n\n## dev_check_deps()\nCheck dependency freshness.\n\n## dev_dead_code()\nFind unused code.\n\n## dev_circular_imports()\nDetect circular import chains.\n\n## dev_unused_deps()\nFind declared but unused dependencies.\n\n## dev_dep_graph(format=None)\nVisualize module dependency graph.\n\n## dev_check_paths()\nDetect hardcoded/non-portable paths.\n\n## dev_skill_lint()\nRun skill_lint over the configured skills directory.\n\n## dev_snapshot(base=None, compare_to=None, exclude_ref_prefixes=None, path=None)\nRead-only. Capture a checkout integrity snapshot (HEAD, refs excluding `refs/t3/`, stash,\nporcelain status, working-tree diff, untracked file hashes, and `diff_stat` against `base`).\nPass `compare_to` (prior snapshot dict, JSON string, or 64-char digest) to verify nothing\nchanged during a delegated review and measure diff-size deltas across rounds.\n"
+		},
+		{
+			"topic": "disk",
+			"text": "# Disk Commands\n\nKeep development machines from filling up with worktree build output and caches. Use these\ncommands instead of freeing space by hand: never `rm -rf` a worktree or run\n`git worktree prune` yourself.\n\n## disk_report(repo=None, unclassified=False, budget_seconds=180)\nRead-only. Every worktree of every registered repository (machine settings `repos`, or the\nrepository holding the working directory) with its tier, idle days, whether a process uses it,\nand the build output its `[disk].regenerable` patterns name. Also watched volumes, tool caches\nand aged cache folders. `unclassified=True` lists ignored paths no pattern covers (collapsing\neach uncovered ignored folder to one entry, and marking truncated or incomplete scans with\n`unclassified_truncated`, `unclassified_omitted` and `unclassified_incomplete`); the CLI's\nplain-text form prints a grouped summary across worktrees and lists incomplete scans.\n\nTiers: 0 tool caches and aged folders; 1 build output in an idle worktree; 2 a finished\nworktree; 3 report only (missing worktrees, orphan folders). Worktrees under T3 Code's worktree\nfolders that one of its threads records (its store, `statev2.sqlite` beside its settings) are\nmarked `managed_by: \"t3-code\"` (T3 Code's storage cleanup removes them); one added there by hand\nis not. While the threads cannot be read or none names a worktree (`t3_code_threads_read:\nfalse`) every worktree under those folders counts as T3 Code's. Botcore Factory's lane slots\n(`<repository>.factory-slots/`) are `managed_by: \"factory\"`, and a worktree the\ntest-effectiveness proof marked is `managed_by: \"proof\"` with `proof` (`pid`, `started`,\n`running`); tier 2 never removes any of them. Each\nrepository's `idle_worktrees` counts linked worktrees idle `strip_after_days` or longer (kept\nones and Factory's slots aside; `complete` is false when time ran out first); past the machine's\n`idle_worktree_limit` (20; 0 turns it off) it gets a `warning`, also listed in `warnings`. A\nrepository whose `[disk]` cannot be read is not counted.\n\n## disk_reclaim(tier=1, apply=False, repo=None, pressure=False, include_restorable=False)\nA dry run unless `apply=True`. Tier 0 prunes tool caches with their own commands (`uv cache\nprune`; `pnpm store prune` only where pnpm uses hard links, since with clones it would empty the\nstore) and clears aged cache folders from the machine settings (an entry's age is its newest\ntime up to three folders down). Tier 1 also strips the build\noutput disk_report marks ready in idle worktrees, removing file candidates (such as build info)\nbefore folder candidates in the same worktree and skipping a folder if build info in its folder\nor an ancestor could not be removed. Before each deletion it checks again that the\nworktree is idle and unused and the path is still ignored and untracked. When a watched volume\nis below its threshold (or `pressure=True`) it also strips `when = \"pressure\"` patterns and\nlowers the idle threshold to 1 day, then 6 hours. Never follows links or junctions. One run per\nmachine; every run writes a receipt (the response's `receipt`) and updates status.json in the\nstate folder (`BOTCORE_DISK_STATE` overrides it). A receipt says what started the run\n(`trigger`: `scheduled` for the job's daily run, `low` when the hourly job saw a volume newly\nbelow its threshold or one still below it lose another gigabyte, `forced` for\n`disk-run --force`, `manual` for disk_reclaim itself; status's `last_apply` carries it too),\nthe volumes below threshold when it started (`low_before`) and free space before and after\n(`free_before`, `volumes_before`, `free_after`, `volumes_after`).\nOlder receipts lack the before fields and `trigger`. Tier 2 also removes worktrees T3 Code\ndoes not manage that hold nothing unique and whose work has landed (`git worktree remove`,\nbranch kept, commits pinned under refs/botcore/removed/ first, after the same just-before rechecks);\ninclude_restorable also removes those that hold nothing unique but have not landed. Tier 2 is\noff while T3 Code's settings cannot be read. The hourly job uses tier 2 only after\n`disk_setup(remove_landed=True)`. A folder holding `.git` is never deleted through: inside an\naged folder it is `kept`, an outcome of its own that is not a failure, and the receipt's\n`kept` lists each such action; inside a strip it leaves the strip `partial`. Every tier also\nremoves a worktree the proof marked whose run was cut off (action `proof`; see\ndisk_remove_proof).\n\n## disk_setup(uninstall=False, repos=None, install_schedule=True)\nRegisters the repository holding the working directory (and `repos`) in the machine settings,\nrecords each volume holding their worktrees or T3 Code's worktree folders with its identifier\nand a low-space threshold, and installs the hourly job: a LaunchAgent on macOS, a Task\nScheduler task on Windows, a systemd user timer (or crontab) on Linux. Needs botcore installed\nas a tool (`uv tool install lushly-botcore==<version>`), not run through uvx. Safe to run\nagain: existing usable `[tools]` entries are kept instead of overwritten by the shell's PATH,\nand any entry added, replaced or removed is reported in `changed_tools`. `uninstall=True`\nremoves the job and keeps settings and receipts. Its `cargo` says where\nCargo puts build output for the registered worktrees, reading Cargo's config files as Cargo\ndoes (each `.cargo/config` or `config.toml` from the worktree up, then `$CARGO_HOME`'s, with\ntheir includes) and this process's `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR` and\n`CARGO_BUILD_BUILD_DIR`. Inside each worktree is the default. Output moved out of them needs an\n`[[aged]]` folder that clears it: one per workspace (`{workspace-path-hash}`) under a folder\nthat holds only Cargo output gets the exact entry to add; one folder shared by every workspace\nneeds a `max_gb` cap.\n\n## disk_status()\nThe job's state, the last applied run and its age, free space on watched volumes, and\n`problems` (stale for over 48 hours, failures, low or unverified volumes, skill usage or gate\noutcomes whose collection has failed for over a day). `healthy` is true when there are none.\nSession preflights read this. `warnings` do not affect `healthy`: each registered repository's\nidle-worktree warning from the last reclaim that counted it fully (older than 48 hours, it\nsays when) and Cargo output no `[[aged]]` folder clears, both of which Botcore Factory's\n`lane_status` shows to the foreman as `diskWarnings`; and a skill usage collection that has\nfailed for less than a day; and the git checkouts the last applied run kept inside aged\nfolders (`last_apply.kept`, the first ten, and `kept_count`). `skill_usage` is the job's last\ncollection: `ok`, `ok_at`, and\nwhen it failed `error` and `failing_since`. `disk_work` is the same for the disk work, with\n`waiting_on` (`what`, `path`) when it never came back: that is a problem at once, since only\nthe owner's answer or the drive will change it; a disk step that came back failed is a\nwarning. So is an installed job with no check on record, or none for three hours.\n`gate_outcome` is the job's last gate outcome collection, as `skill_usage` is, with\n`checkouts` (each checkout's `fetch`, `repository`, `sources`, `requests_used`, `folded`, or\nthe `error` it was refused with); null when the machine names no checkout. A refusal for any\ncheckout makes it not `ok`: a warning, and a problem after a day.\n\nEverything the status reads has 20 seconds in all: the settings and what the job wrote\nfirst, then the scheduler, the volumes and Cargo's settings as they are now. When the\nmachine does not answer, `problems` says what the status was reading, `schedule` is null and\n`volumes` empty, and the rest is what the job last wrote, the idle-worktree warnings\nincluded. The read is left where it waits, and a status asked again waits for that one.\nWhen the job's own files do not answer the error is `DISK_STATE_UNANSWERED`.\n\n## disk_keep(path, until=None, reason=\"\") / disk_unkeep(path)\nProtect a linked worktree from every disk action with a `git worktree lock` whose reason starts\n`botcore-keep until=<date>` (14 days by default). Past its date a keep still protects and the\nreport lists it. disk_unkeep releases only a botcore keep, never another tool's lock.\n\n## disk_restore(path)\nRecreate a worktree a tier 2 reclaim removed, at the same path and commit: on its branch if the\nbranch still points there, on a recreated branch if it was deleted, else detached.\n\n## disk_remove_proof(path=None, repo=None)\nRemove a worktree the test-effectiveness proof (`findings.mjs prove`) made on a commit no branch\nholds, which tier 2 keeps as work. The proof marks it in the command that creates it: `git\nworktree add --detach --lock --reason \"botcore-proof pid=<pid> started=<seconds>\" <path>\n<commit>`, where `pid` is the process running the proof for its whole run and `started` its\nstart in whole seconds since the epoch (Node: `Math.round(Date.now() / 1000 -\nprocess.uptime())`), both plain decimal integers. Other `key=value` words may follow (a key of\nlower-case letters and underscores, a value without spaces); a key given twice or any other word\nmeans the lock is not a proof's. The run holds the worktree while that pid runs, unless the\nprocess with it started more than five minutes after `started` (a later process given the same\npid); any doubt counts as running. With `path`, removes that worktree when the run is gone, or\nwhen the mark's process is this call or one of the processes that started it (the proof removing\nits own); `repo` names the repository when the folder is already gone, and git's record of a\nmissing folder is removed only then, when its parent folder is there. Without `path`, removes\nevery marked worktree of `repo` (else the working directory's repository) whose run is gone:\nruns that were cut off, never a run still going, the caller's own included. An applied\ndisk_reclaim does the same at every tier, for folders that are there, so the hourly job does\nwhen it applies a reclaim (once a day, or when space is low).\n\nOne removal at a time per machine. Just before deleting it reads again the watched volumes, that\ngit lists the worktree with the same mark (git's absolute path is used from then on), that the\nrun is gone or is the caller, that the folder is a real folder and the checkout git records, and\nthat no process works in it and none but the caller and the processes that started it names it\non its command line (a process listing that cannot be read whole counts as busy). Everything but\nthe `.git` file then goes as tier 1 deletes, each entry only on the folder's own volume (no link\nfollowed, no other volume crossed, a nested checkout left whole). Once only `.git` is left in\nthe same folder under the same mark, `git worktree remove --force --force` removes it with its\nlock in one step, so the mark lasts until git's record is gone. Nothing is kept, pinned or\nrecorded for disk_restore. A worktree without the mark is never touched. Answers `removed` and\n`kept` (each `path`, `pid`, `freed_bytes`, and for kept `why`). Errors: `DISK_NOT_A_WORKTREE`,\n`DISK_NOT_A_PROOF` (no mark), `DISK_PROOF_RUNNING` (its run is another process's),\n`DISK_PROOF_NOT_REMOVED` (it stays marked; `details.left` lists what could not go).\n\nThe proof calls it from the checkout's own Botcore, not an installed release, from the\nrepository's root: `uv run --project endpoints/botcore botcore disk-remove-proof <path> --json`\nwhen it ends, and `uv run --project endpoints/botcore botcore disk-remove-proof --repo . --json`\nbefore it starts, for runs that were cut off. The JSON is the result above; the exit code is 0\nonly on success. `uv` stands between the proof and this call, and as a process that started it\ncounts as the caller too.\n\n## disk_run(force=False, own_process=False)\nWhat the job runs: checks free space and exits, unless a watched volume is low or the last\napplied run is a day old; then disk_reclaim(apply=True). Notifies once a day while space stays\nlow. After the disk work it collects skill usage (`skill_usage_collect`), then gate outcomes\nfor the checkouts `gate_outcome_checkouts` names (none by default; `botcore docs\ngate-outcome`). In the scheduler's run the disk work and each collection are waited for while\nthey report progress, and left only once they have said nothing for five minutes; the gate\noutcome step is also left after 40 minutes in all, and the next hour's collection goes on from\nwhere it got. A failure, a refusal, a wrong machine name or a collection that stops answering\nnever fails or holds the job or the other steps: each has its own line in the answer and in\ncheck.json. `skill_usage_collect = false` in the machine settings turns skill usage off.\n\nThe scheduler's run (`botcore disk-run`, which passes `own_process=True`) always ends. The\ndisk work and the collection are steps that say what they are doing. Each is waited\nfor while it works, however long, and is never cut short; once it has said nothing for five\nminutes beyond a command's own timeout it is waiting, and the run leaves it. A step that is\nleft starts nothing more: it stops at its next word, or when the system lets go of the read\nit waits in, and the next hour's run starts again. `disk-status` then names what the disk\nwork was doing (`disk_work.waiting_on`) as a problem. A disk step that came back failed is a\nwarning; failures in a reclaim's receipt are the problem the receipt already raises. Errors:\n`DISK_RUN_STALLED` (the disk work only waits), `DISK_RUN_FAILED` (it raised),\n`DISK_STATE_UNANSWERED` (the job's own settings or state file did not answer in 30 seconds,\nor could not be written).\n\nCalled with `own_process=False`, from a program that lives on, it waits for its steps however\nlong they take and records what they wait for meanwhile. If that call is cancelled or fails,\nits steps are told to stop and given ten seconds. A command already under way (a `git`\ncall, a cache prune) runs to its end, and a step the system holds in a read stays there\nuntil it is let go; either then stops before it removes anything more, and before a\nreclaim's receipt or a collection's record is written.\n\nOn macOS a read that waits is most often the system asking the owner: a scheduled program is\nasked at the screen before it reads an external or network volume, files a cloud drive's app\nmanages, or Desktop, Documents and Downloads, and the read is held for the answer. Allow the\nprogram the message names when asked. It is the Python botcore runs on, which other tools may\nshare, so Full Disk Access for it reaches further than the one question. On macOS each run\nreads the folders the disk work will need before anything else, so that the question comes\nup in the run `disk-setup` starts.\n\nSettings: the repository's `[disk]` in botcore.toml, read from a landing branch (origin's HEAD,\norigin/main, then main; never a worktree's branch or the main checkout's HEAD), and the\nmachine's disk.toml (`BOTCORE_DISK_SETTINGS` overrides its path).\n"
 		},
 		{
 			"topic": "docs",
-			"text": "# Docs Commands\n\n## docs_lint(path=None)\nCheck markdown under `path` (default `docs/`) for broken internal links and anchors;\nmissing frontmatter on specs and proposals is a warning. External URLs are skipped.\n\n## docs_check_changelog()\nFlag staged source changes that have no CHANGELOG.md update or pending changeset.\n\n## docs_check_agents()\nFlag staged structural changes (commands, package `__init__.py`) that may need an\nAGENTS.md update.\n\n## docs_preflight()\nRun changelog and AGENTS.md checks together via a DirectClient pipeline.\n"
+			"text": "# Docs Commands\n\n## docs_lint(path=None)\nCheck markdown under `path` (default `docs/`) for broken internal links and anchors;\nmissing frontmatter on specs and proposals is a warning. External URLs are skipped.\n\n## docs_check_changelog()\nFlag staged source changes that have no CHANGELOG.md update or pending changeset.\n\n## docs_check_agents()\nFlag what AGENTS.md owns when it is not staged: a new top-level directory it does not\nname, and a path or name it cites that the change removes or renames. New commands,\npackages, skills and workflows are reported as advice, not required.\n\n## docs_preflight()\nRun changelog and AGENTS.md checks together via a DirectClient pipeline.\n"
+		},
+		{
+			"topic": "failing-tests",
+			"text": "# Failing Test Commands\n\nOne reader of a run's log, shared by botcore-factory's lane, these commands and the proof a\nfinding's check needs, which runs it as `botcore failing-tests-read`. Read-only.\n\n## failing_tests_read(text=None, path=None, exit_code=None)\nReads one run's whole log, given as `text` or the file at `path` (the command line reads\nstandard input without `--file`). The log is one stream, stdout and stderr together\n(`2>&1`): `pnpm verify` writes its `[verify]` lines to stderr and its steps write to stdout.\nBytes that are not UTF-8 are replaced, not refused. A default managed host does not serve\nit; one that admits it with a policy naming `path` confines the file to the selected target.\n- `tests`: each failing test the runners named, in order and once each. cargo\n  (`<binary> <source>: <name>`, or `<crate> doc-tests: ...`), Vitest (`<file> > <name>`, with\n  `pnpm -r`'s package folder before it and `[<project>]` after; `<file> (the file failed to\n  run)`), pytest (the short summary's `FAILED` and `ERROR` node ids), node's runner\n  (`<location>: <name>` from its failing-tests list, else its `✖` leaves), TAP (`not ok`\n  without `TODO` or `SKIP`), CTest (`ctest: <name>`) and Playwright (`[<project>] › ...`).\n  `count` is how many.\n- `reasons`: why else the run failed, in order: the disk was full (its line); a `pnpm verify`\n  step that the last summary lists as `FAIL` and whose output, from its `[verify]` line to the\n  next step's in that run, named no failing test (a lint, a type check, a build; two steps of\n  one name read as one); and, with `exit_code` not 0, that the run named nothing at all.\n  `other_failure` is whether there is any. With `exit_code` 0 there is none, whatever the log\n  says. A step that named a failing test and also failed otherwise reads as tests only.\n- Errors: `INVALID_INPUT` (neither or both of `text` and `path`), `FILE_NOT_FOUND`,\n  `FILE_UNREADABLE`, `PATH_OUTSIDE_TARGET`.\n"
+		},
+		{
+			"topic": "gate-outcome",
+			"text": "# Gate Outcome Commands\n\nWhat each workflow's runs, and each check, observed and what they cost, read from GitHub into\na record every machine shares; the fix commits on the default branch with the escapes they\nclose; and the review findings of merged pull requests, with the checks on the state each was\nmade on, the proof of a check added for it and what was decided. Both commands work on the\nrepository of the checkout they are called from (`owner/name` from its `origin`); two\nrepositories' records are never mixed. Design:\n`docs/features/complete/test-effectiveness/` in lushly-dev/afd.\n\n## gate_outcome_collect(since_days=7, sources=[\"ci\"], requests=1000, rebuild=False)\nReads, through `gh api`, the Actions runs created in the last `since_days` whole UTC days\n(today included), then the earlier attempts of each run that has more than one, then the jobs\nand steps of each attempt, newest first within each group: those that did not pass, then the\nfailed jobs' logs for their test names, then the attempts that ended `startup_failure` (they\nran no tests) and those that passed (#4472, #4799). An attempt that ended `action_required` or\n`skipped` ran no step, and its jobs are not asked for.\nWhere a hook group step failed (a step whose command comes down, through the root\n`package.json` scripts, to `lefthook run <group>`), that job's log is read once, with its jobs,\nfor Lefthook's closing summary; last of all, the logs of jobs whose group step passed, newest\nfirst, as the limit permits. Each log read is one counted request.\n- The run lists are read with no event filter, so every event is kept. A span whose count is\n  over one page (100 runs) is split in two until one page holds each part, so a part listed\n  whole by its one page is kept when a later page fails, and a collection within the hour does\n  not ask for it again (after that, as below, only a settled part is not listed again). A page\n  that splits its part is read for its count, so a busy day costs about two and a half times\n  the list requests of reading it page by page. Only a one-second span with more runs is read\n  page by page, up to the 1,000 GitHub gives for one query. A request that gets no answer (a\n  timeout or a dropped connection) is asked once more before the source stops.\n- A pull request run's number. GitHub stops giving a run its pull request once the pull\n  request's branch is gone, so a run listed again keeps the number (and base) the record\n  already has for it, and an earlier attempt takes its run's number (its base stays its\n  own). A `pull_request` run still without one is looked up as soon as the part of the list\n  holding it is listed whole, before the next part, and an earlier attempt's after the\n  attempts: one request for each head branch (`pulls?state=all&head=<owner>:<branch>`), and\n  the pull request opened before the run and not closed before it is taken, its base left\n  unknown; with none, more than one, or an answer GitHub will not give, the run stays without\n  a number. The branch is used during the collection only, never kept, so a collection that\n  stops before looking up every such run drops every span holding one of those left from this\n  machine's listed spans (while listing, at most the part being looked up), and the next\n  collection lists them again; an earlier attempt left so is looked up again by a rebuild\n  only, as a listing reads a run's latest attempt and never an earlier one on record again.\n  Likewise, a run's latest attempt whose branch had no single pull request, or that is on\n  record without a number from before this lookup existed, is looked up when its span is\n  listed again (until it settles) or by a rebuild; an earlier attempt, by a rebuild. The\n  first collection after it also asks GitHub once for each closed pull request a pair needs,\n  as the runs now carry their numbers.\n- It goes on from what every machine's record holds (this machine's, and each copy in the\n  shared folder): a span listed within the last hour, or listed two days or more after it ended\n  with every run in it finished, is not listed again, and an attempt or its steps on record are\n  not asked for again. So collecting the same window again adds nothing, here or on another\n  machine. A run rerun more than two days after its day ended is seen by a rebuild only.\n- It stops at `requests` (counting every `gh api` call, the allowance checks too) or when the\n  account's core allowance (`gh api rate_limit`, checked before the first request and every\n  100) is at half or less, whichever comes first. The source is then `partly`, and the next\n  collection goes on from there.\n- `since_days`: 1 to 365. `sources`: `ci`, `main`, `reviews` and `runs` (default `ci`), read in\n  the order `main`, `reviews`, `runs`, `ci`. `requests`: 1 to 5000. `rebuild`: ask\n  GitHub again for everything in the window; what GitHub no longer has (a deleted run) keeps\n  what was read before and is marked `unreadable`. A rebuild cut short goes on at the next\n  collection, over the window it was asked for.\n- The `main` source. The default branch is fetched (`git fetch origin <branch>`) and its tip\n  read through git, never the working tree; a fetch that fails reads the ref as it was last\n  fetched and says so (`partly`). Every commit but merges that landed in the window (by its\n  committer time; a commit a merge brought in goes by its own) is counted for its UTC day; of\n  those, every fix commit (subject `fix:` or `fix(<scope>):`, either with `!`) and every revert\n  (subject beginning `Revert \"`) is read once into a `commit` line. Its area: the unit whose\n  manifest's folder holds each file, the deepest one, where the units are the repository's list\n  read at the tip: every unit `architecture.json` lists and every manifest (`package.json`,\n  `pyproject.toml`, `Cargo.toml`, a `CMakeLists.txt` that declares a project `VERSION`) under\n  its `discoveryRoots`, outside `exclude`, `quarantine` and build folders (`node_modules`,\n  `dist`, `build`, `target` and the like); without that file, the nearest folder below the top\n  that holds a manifest. Changelogs (`CHANGELOG`, `CHANGELOG.md`/`.txt`/`.rst`), changeset\n  fragments (`.changeset/*.md`), provenance records (any file under a `provenance/` folder),\n  status and other prose files (`.md`, `.mdx`, `.txt` except `CMakeLists.txt`, `.rst`) and\n  lockfiles (`pnpm-lock.yaml`, `package-lock.json`, `*.lock`) are records, not source or test\n  code. A commit's units and the lines whose last edit is read come from its non-record files,\n  with those holding most files first; a commit whose files are all records is counted by where\n  those records sit and marked `records_only`. A commit whose files no unit holds is\n  `repository`. A test path: a `tests`, `test` or\n  `__tests__` folder on it; `.test.`, `.spec.` or `.scenario.` in its name; a Python or C-style\n  test file (`test_<name>` or `<name>_test` with `.py`, `.c`, `.cc`, `.cpp` or `.cxx`, or\n  `<name>_test.h`/`.hpp`); or a Rust file whose changed lines, on either side of the change, sit\n  inside a test module: a `mod <name> { ... }` marked `#[cfg(test)]` (or `cfg(all(test, ...))`,\n  `cfg(any(test, ...))`), its end found by matching braces with comments, strings and character\n  literals skipped (`mod tests;` in another file is not seen). The issues its message closes:\n  GitHub's closing words (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`,\n  `resolves`, `resolved`, an optional colon) before `#N`, `<owner>/<name>#N` or the issue's\n  address, this repository's only. Its `Found-by:` lines (`Found-by: <channel> <class>\n  [#issue]`, channel one of `review`, `check`, `daily`, `use`, `sweep`, `unknown`, class one of\n  `logic`, `contract`, `parity`, `claim`, `security`, `concurrency`, `interface`, `other`):\n  read, not required; a commit without one is `absent`, and one off the lists is counted as\n  unread. The age of its last edit: the lines it removes are blamed at its parent and the newest\n  committer time kept (`no-lines` when it only adds, `too-many-files` when it replaces lines in\n  more than 20 non-record files, `no-parent`, `unreadable`). Then GitHub, through its GraphQL\n  API, up to 40 numbers to a request, each request counted against `requests` and held to the\n  account's GraphQL allowance as `ci` is to its core one: the issues the pull request its subject\n  ends with (`(#N)`) closes, or, for a subject with no number, the pull request GitHub says the\n  commit merged; and the state and labels of every issue it closes. Without GitHub the commits\n  are read and the source is `partly`, its `why` beginning `gh`; a later collection with GitHub\n  reads only GitHub for them. An answer without the repository, or without a commit's pull\n  request or commit, leaves those commits unread, never read as closing nothing. An issue's\n  state and labels are read once, with its commit; a label added later is seen by a rebuild. A\n  commit git cannot read leaves its day unlisted.\n- The `reviews` source. Closed pull requests are listed through GitHub's REST API by when they\n  were last updated, newest first, until a page holds none updated in the window; each merged in\n  the window has its body read as `scripts/findings.mjs check-body` reads it\n  (docs/operations/findings-block.md, version 1): the Review section's one `afd-findings`\n  block, kept as a `review` line. A body with no Review section is `unreviewed` (a release's, a\n  dependency update's) and counted in the coverage; a block that does not parse, or of a version\n  this botcore does not read, is `unreadable` with why (`no-block`, `several-blocks`,\n  `several-sections`, `fence`, `not-closed`, `not-json`, `header`, `version`, `finding`,\n  `counts`). A long review's header has `\"parts\": N` and its findings are in N\n  `afd-findings-part` comments: those of the pull request's author alone are read, a page of 100\n  at a time and only for such a body, and joined as `check-body` joins them (`parts-unread`,\n  `part-missing`, `part-twice`, `part-count`, `part-unreadable`, and `part-digest` for parts whose\n  findings do not match the header's `digest`). Each pull request's comments are read whole in\n  one collection, from a fresh body and the first page, with no cost estimated ahead; a read a\n  limit or an error stops records nothing and counts as an attempt, and the third makes it\n  `parts-failed`. Those left and the listing take turns to go first, so each is read or\n  `parts-failed` within a few collections at any limit. One already on record with the same\n  header is not asked again, since the header's digest binds its parts. The block is kept as\n  first read after the\n  merge: a later read that finds another block marks the line `edited` and keeps the first (a\n  warning in the report), and of two\n  machines' lines the one read first, then the one that knows of an edit, wins. A body the\n  record cannot hold whole (a line over 2 MiB, over 100 test files to one) is `unreadable`,\n  `too-large`. A reviewer or effort that is not a plain name is kept as `unnamed`, and a proof\n  whose run is not a UUID as `run: null`, which no proof record can answer. A rebuild does\n  not read a block again. Then this machine's proof record (docs/operations/findings-proof.md:\n  `proofs.jsonl` in `<state>/<owner>/<name>/`, `<state>` being `BOTCORE_PROOF_STATE` or botcore's\n  state folder's `proofs`), each run once into a `proof` line, so a proof one machine ran reaches\n  every machine through the shared folder; then, through GraphQL, the state of every issue a\n  deferred finding names (in a block or a decision file), a newer `issue` line when it changed.\n  A limit reached while listing still reads the pull requests listed, saves a local-only\n  continuation cursor (cleared on completion, `rebuild: true`, or a wider `since_days`), and\n  gives `reached` (`phase` `tail` or `head`, `page` next unread page, `pages` read in this\n  collection, `pull_requests` merged in the window read in this collection). A resumed listing\n  finishes the `tail` and then sweeps `head` from page 1 down to the previous sweep's start\n  (repeating until a head sweep from page 1 finishes uninterrupted) before recording the span\n  complete. Its entry: `found` (pull requests merged in the window), `added` (review lines\n  written),\n  `proofs` (`status`, `found`, `added`, `unreadable`), `issues` (`found`, `added`), `edited`\n  (pull requests whose block changed after it was first read) and `why`. Without `gh` it is\n  `absent` (with only `reviews` asked for, `SERVICE_UNAVAILABLE`); a limit reached is `partly`.\n- The `runs` source: this machine's local `pnpm verify` runs (scripts/verify-runs.mjs:\n  `runs.jsonl` in `<state>/afd/verify-runs/<owner>/<name>/`, `<state>` being\n  `AFD_VERIFY_RUNS_STATE`, else `%LOCALAPPDATA%`, `$XDG_STATE_HOME` or `~/.local/state`), each\n  run that started in the window into a `verify` line, again when it changed (its end read\n  later). A failed step's `retry` line (`--retry-failed`) gives its result: one whose retry\n  passed passed, as a flake. `absent`, with why, on a machine with no record; `unreadable`\n  counts lines of another version or that do not parse.\n- Result: `machine`, `repository`, `state_dir`, `window` (`since_days`, `first_day`,\n  `last_day`), `sources` (for `main`: `status` `read`, `partly` or `absent`, `found` (fix\n  commits and reverts in the window), `added` (lines written) and `why`; for `ci`:\n  `source: ci`, `status` `read` or `partly`, `found` (runs in\n  the window), `added` (lines written), `still_going` (runs not finished when listed), and when\n  `partly`, `why` (begins `requests`, `allowance` or `github`) and `reached`: `step` (`lists`,\n  `attempts`, `prs`, `jobs` or `logs`), `window_listed` (share of the window listed), `runs`,\n  `attempts_left`, `prs_left`, `steps_left`, `failed_summaries_left`,\n  `passed_summaries_left`; a share reads 1.0 only when whole), `requests_used`, `allowance`\n  (`remaining`, `limit`, as last seen),\n  `allowance_graphql` (the GraphQL allowance as last seen), `folded` when the fold did or held\n  back anything (below: `folded` (the days folded, as `{first, last}` runs of days),\n  `lines_before`, `lines_after`, `bytes_before`, `bytes_after`, `error` when the folded record\n  could not be written, and `not_folded`, each `why` with its `days` and a `suggestion`) and,\n  with a shared folder, `shared` (`path`, `written`, `error`) and `warnings` (the checks known\n  could not be read, so no summary was). `read` means the window is all listed, every pull\n  request run listed without its number has been looked up, every finished attempt that ran\n  has its steps, or is on record as one GitHub no longer gives, every failed\n  group step's summary was asked for, and the collection did not stop at a limit; a run still\n  going does not keep it from `read`. A collection that stops at a limit while reading passed\n  group steps' logs is `partly`, though the report's `coverage.sources.ci`, which rests on runs\n  and steps only, is `read`. With `main` also asked for, a `ci` that GitHub could not be asked\n  for at all is `absent` with why (`added: 0`) instead of a refusal.\n- The record (`record.jsonl` in `<state>/<owner>/<name>/`, where `<state>` is botcore's state\n  folder's `gate-outcome`, or `BOTCORE_GATE_OUTCOME_STATE`) is appended to, and only the fold\n  rewrites it; each line has an `id`, `kind`, the rules' version `v` and when it was written\n  `at`, and a newer line for an id wins. `run` lines (`run:<run id>:<attempt>`): `workflow` (its\n  file), `name`, `event`, `status`, `conclusion`, `head` (the revision tested), `base` (its\n  base, from the pull request or the queue group), `pr`, `created`, `started`, `updated`.\n  `shape` lines (`shape:<digest>`): a workflow's job and step names, once for each version of\n  them. `steps` lines (`steps:<run id>:<attempt>`): the `shape`, the `seconds` of each job and\n  step, their `conclusions` for an attempt that did not pass or where any job or step did not\n  succeed (one skipped included), `groups` (each job with a group step: its place and\n  GitHub's job id), `failed_jobs` (each failed job's place and id, for failing-test log\n  extraction), `job_ids` (each job's GitHub id) and `runners` (16-hex digests of each job's\n  requested runner labels, never raw labels).\n  `group` lines (`group:<run id>:<attempt>`): for each group step whose log\n  was read, `[job, step, how the read ended (read, no-summary, mismatch, log-gone, unreadable),\n  commands not kept, [[command, passed or failed, seconds], ...]]`; a command is kept only when\n  its group has it at the default branch's tip. `tests` lines (`tests:<run id>:<attempt>`): for\n  each failed CI job whose log was read, `[job, status (read, none, log-gone, unreadable), total,\n  [test name, ...]]` (bounded structured test identities from `botcore.failures.failing_tests`,\n  with any unverified free text digested and never raw log output), optional `images` (16-hex\n  digests of each job's observed runner OS/image from its `Set up job` header) and optional\n  `unreadable_jobs` (when a later rebuild sees an expired or unreadable log while keeping the\n  previously read names). `paths` lines (`paths:<base>:<head>`): the sorted, bounded (at most\n  300) relative repository paths changed between `base` and `head` from GitHub's compare API\n  (never file contents or diff hunks), with `status` (`read`, `gone`, `unreadable`) and\n  optional `truncated: true`. `commit` lines (`commit:<revision>`, made by the\n  main source's rules, `v` 2): `sha`, `landed`, `type` (`fix` or `revert`), `pr`, `files` (how\n  many), `units`, `records_only`, `test_paths` (at most 100) and `tests` (how many), `closes`\n  (by its message), `found_by` (`[channel, class, issue or null]`), `found_by_unread`,\n  `last_edit` and `last_edit_status`, and, once GitHub is read, `pr_closes` and `issues`\n  (`[number, open or closed, [label, ...]]`; both null until then). Nothing else: no line of a\n  log, no output, title, branch name, actor, file contents, commit subject, message or diff\n  text. Lines carry the rules' version; a steps line made by older rules is read again.\n  `review` lines (`review:<pull request>`): `pr`, `merged`, `first_read`, `status`, `why`,\n  `block` (a digest of its lines), `edited`, `passes` (`[pass, tree, reviewer, effort]`) and\n  `findings`, each with the block's keys but a declined finding's `reason`, which is prose;\n  `added.command` and `covered_by` are kept when they resolve to a known check, command or\n  repository test path and replaced with `digest:<16hex>` otherwise.\n  `proof` lines (`proof:<run>`): `run`, `started`, `tree`, `commit`, `source`, `check`, `steps`\n  (the commands it ran) and `items` (`finding`, `kind`, `tests` or `command`, `covered`,\n  `result`), never its `why` or cases, with unresolved `check`, `steps` and `command` values\n  kept as digests. `verify` lines (`verify:<run>`): `run`, `started`, `tree`,\n  `tree_at_end`, `head`, optional `base`, optional `scope_id` (16-hex digest of the local\n  worktree/branch so separate worktrees on the same commit stay apart), `clean`, `node`, `status`\n  (null until its end is read), `steps` (`[workflow, job, leg, step, name, result, cwd,\n  commands]`: the origin's job, leg and step, null for a step of its own, and `passed`, `failed`,\n  `stopped`, `skipped` or null where it did not run, with unresolved step names kept as digests),\n  optional `seconds` and optional `failures` (bounded structured failing test identities from\n  `runs.jsonl` `failures` lines, with unverified text digested). `issue` lines\n  (`issue:<number>`): `number`, `state`, `labels`. `pair` lines (`pair:<source>:<digest>`):\n  one failure-to-pass streak (`source`, `check`, `workflow`, `where`, `pr`, `failed_run`,\n  `failed_attempt`, `failed_at`, `attempts`, `failed_head`, `failed_tree`, `passed_run`,\n  `passed_attempt`, `passed_at`, `passed_head`, `passed_tree`, `label` from `confirmed-catch`,\n  `likely-catch`, `tests-changed`, `tests-weakened`, `repeat-passed`, `base-moved`, `mixed`,\n  `unresolved`, `superseded`, `skipped`, `facts`, `tests_failed`, `tests_passed_later`,\n  `test_changes`, `changed_files`, `diff_status`). `gate-outcome-collect` returns `pairs`,\n  `unresolved` and `superseded` counts across the collected window whenever `ci` or `runs` is\n  collected. None of these is folded.\n  `state.json` beside it holds the spans listed, the commits that landed each day (`main.days`),\n  the spans `reviews` and `runs` read whole (`spans`), a local-only `reviews_continuation`\n  cursor when a pull request listing stopped at a limit, a local-only `reviews_parts` cursor\n  (the pull requests whose parts are left, each with its merge time and the reads of it tried,\n  and whether they go before the next listing; no body or comment, and no span is recorded\n  while one is left), local-only `pr_states` and\n  `pair_retries` caches, and how the last collection ended.\n- The fold. At the end of each collection, under its lock, every whole UTC day more than 180\n  days before today that is wholly collected (every moment of it listed, every earlier attempt\n  on record, every attempt that ran with its steps or on record as one GitHub no longer gives)\n  has its runs, with their attempts' steps and summaries, put in `folded-workflow` lines (one\n  for each workflow and event: `name`, `counts` of each end, `later` (passes after a failed,\n  cancelled or unknown attempt), `wall` seconds, the queue's `heads` and `failed_heads`, runs\n  still `going`, `left_out` (an event the report gives no rows), `ran`, `with_steps`,\n  `unreadable_steps`, and `checks`: `ran`, `read`, `jobs_seen`, `jobs_skipped`, `summaries`) and\n  `folded-check` lines (one for each check and event: `check`, `job`, `step`, `command`,\n  `counts`, `unknown`, `seconds`, `timed`, `later`, and `examples`, the attempts it failed in as\n  `[run, attempt, latest, created]`). Ids name the day (`folded-workflow:<day>:<digest>`). The\n  new file is written beside the old one and put in its place in one move, so a fold cut short\n  leaves the old record whole; lines it cannot read, lines of other kinds, every shape and every\n  line of a day it does not fold stay byte for byte. Checks keep the names the checks known gave\n  them when the day was folded. A folded day is never asked of GitHub again, by a rebuild\n  either, so what GitHub no longer has stays as folded. Nothing is folded while every machine's\n  record was not read (the shared folder away, a copy part way through a sync, a line of another\n  machine's that could not be read), while the checks known cannot be read, or for a day a line\n  of which could not be made; `not_folded` says which days and why. A machine's runs of a day\n  another machine folded are left out of every read and, at its next collection, replaced in its\n  record by that machine's folded lines.\n- Several machines: a machine that names a shared folder (`skill_usage_shared`, as skill usage\n  does; `BOTCORE_SKILL_USAGE_SHARED` overrides it) also writes its record to\n  `<shared>/<machine>/gate-outcome/<owner>/<name>/`, and both commands read every machine's.\n  A copy whose state does not name its record's digest is not read (a sync part way through).\n- The hourly job (`disk_run`, see `botcore docs disk`) collects for each checkout the machine\n  settings name in `gate_outcome_checkouts`, and for none by default: GitHub's allowance is the\n  account's, so the owner chooses which machine reads it. For each, it fetches origin's default\n  branch into `refs/botcore/gate-outcome/default` (no branch, remote-tracking branch, tag,\n  index, working tree or `FETCH_HEAD` changes) and collects the last seven days with every\n  source this botcore collects, at the default `requests`. The checks known are read from that\n  ref when it holds the checkout's own landing branch and is newer. A fetch that fails is\n  reported, and what the checkout has is read: its landing branch, or an earlier fetch of the\n  job's ref where that is newer.\n- Errors: `VALIDATION_ERROR` (a value outside its list or range; the suggestion gives it),\n  `NO_WORKSPACE` (not in a checkout whose origin names a GitHub repository),\n  `SERVICE_UNAVAILABLE` (`gh` missing or not signed in, or GitHub not answering, before anything\n  was read, with only `ci` asked for; retryable), `SOURCE_UNREADABLE` (GitHub will not give the\n  runs, or, with only `main` asked for, the checkout has no default branch), `CONFLICT`\n  (another collection is running on this machine), `RECORD_UNAVAILABLE`,\n  `MACHINE_SETTINGS_INVALID`. GitHub failing after some was read gives `partly` instead.\n\n## gate_outcome_report(days=7, ending_days_ago=0, compare_ending_days_ago=None, by=\"workflow\",\n##   where=None, workflow=None, check=None, area=None, finding_class=None, decision=None,\n##   pull_request=None, due=None, sort=\"minutes\", limit=25)\nRead-only. For the window of `days` whole UTC days whose last is `ending_days_ago` days before\ntoday (today 25 Nov, `days: 7, ending_days_ago: 2` is 17 to 23 Nov), one row for each workflow,\nor each check, and event, a run counted once as its latest attempt, by its creation time.\nWhen `compare_ending_days_ago` is passed (0 to 365), evaluates a second window of the same length\nside by side and attaches `compare` (its `window`, `totals`, `rows`, `examples`/`not_observed`,\n`coverage`, `warnings`, `more`, plus `compare.mix` with `now` and `before` work mixes: `changes`,\n`by_type` where GitHub merge-commit subjects such as `Merge pull request #N from ...` are typed\n`other`, and `by_unit` where a change counts once in each unit it touches so values can sum to\nmore than `changes`) and authoring-model attribution (`coverage.attributed_share`, `null` when a\nwindow has no changes, and `coverage.models`). A change attributes to one model only when tied to\na single authoring session in the skill-usage record (`opened: true` on pull-request links, or\n`Factory-session:` commit trailers), excluding `delegate` reviewer sessions that loaded\n`review-code` (not editing its skill file) and repair/merge sessions whose link is not\n`opened: true`; otherwise it is `mixed` or `unknown`. Overlapping comparison windows emit a\nwarning. With `by: decision`, decision rows reflect standing decision files at the default\nbranch tip as of today in both windows rather than historical snapshots.\n- `by`: `workflow`, `check`, `area`, `class` or `decision`. `where`: one of `pull_request`,\n  `merge_group`, `schedule`, `push`, `workflow_dispatch`, or `local` (with `by: check`, from\n  the `runs` source; refused with `by: workflow`); left out, every CI event (and `local` rows\n  with `by: check` when `runs` is collected).\n  `workflow`: a workflow by its name or its file. `check`: a check by its id.\n  `sort`: `minutes` (wall time by workflow, step time by check; the default),\n  `failed` or `runs`, largest first. `limit`: 1 to 75, for each list; `more` says how many each\n  left out.\n- Filters go with groupings: `where` and `workflow` with `workflow`; `where`, `workflow` and\n  `check` with `check`; `area` with `area`; `finding_class`, `area`, `check`,\n  `decision` and `pull_request` with `class`; `check`, `area` and `due` with `decision`. One that\n  does not go with `by` is `INVALID_INPUT`, with those that do.\n- A row: `workflow` (its name), `file`, `where`, `runs` (finished runs), `passed`, `failed`\n  (GitHub's `failure`, `timed_out` and `startup_failure`), `cancelled`, `action_required`,\n  `skipped` and, when any, `other` (any other conclusion), each counted apart;\n  `passed_on_later_attempt` (passed on attempt 2 or later after an earlier one failed or was\n  cancelled, or one not read yet), split in `passed_after` (`failed`, `cancelled`,\n  `unknown`); `wall_hours` (creation to last update, at most six hours a\n  run, so queue time is in and it is not billed minutes); for `merge_group`, `groups` (head\n  revisions) and `groups_failed` (those with a failed run); `rates`: `given` with\n  `failed_per_100_completed` (failed per 100 runs that passed or failed) on 20 such runs or\n  more, else `too-few`.\n- `totals`: the same over every row in scope, shown or not, and, where the queue is in scope,\n  its `groups` and `groups_failed`; `null` when nothing of the window was collected. By check,\n  `totals` are the runs' (every run, whether its steps are on record or not).\n- Verdict workflows: a workflow that judges the others fails whenever another did, so a\n  repository names its verdicts in botcore.toml (`[gate_outcome] verdict_workflows = [\"ci-ok.yml\"]`,\n  by file or name, read from the top of the checkout). A named one keeps its row, marked\n  `verdict: true`; `totals` and the queue's `groups_failed` leave it out and name it in\n  `totals.verdicts_left_out`. With none named, it is counted like any other. A setting this\n  botcore cannot read, or a name the record does not hold, is in `warnings`.\n- By check. A check is `<workflow file> / <job as GitHub names it> / <step>`, and ` / <command>`\n  inside a step that runs a hook group (the step itself is then not a check: its commands are).\n  The checks known are read through git from the default branch's tip (origin's HEAD, else\n  origin/main or main, or the hourly job's own fetch of it when that is newer), never from\n  the working tree: every workflow's jobs and steps, a job\n  that calls a workflow named `<caller> / <called job>`, a matrix leg as GitHub names it (where\n  an expression decides the matrix, the legs the record has seen, else the name as written),\n  and a group's commands from `lefthook.yml`. A row: `check`, `workflow` (the file), `job`,\n  `step`, `command` (in a group), `where`, `runs` (passed, failed and cancelled), `changes`\n  (distinct changes that ran it: PR number, else head SHA, else run id; for local, scope id or\n  branch; `null` only when a legacy folded day predates change tracking), `passed`,\n  `failed`, `cancelled`, `not-run` (GitHub skipped it or it never started: not a run; a check\n  seen only as not run has a row with `runs: 0`), `other` (when any: another step conclusion),\n  `result_unknown` (a command whose failed group step's summary could not be read: never\n  guessed), `passed_on_later_attempt` and `passed_after`, `minutes` (step time; a command's\n  only from a summary that was read), `timed` (runs whose time is known), `quiet` (it passed\n  and never failed), `local` (on CI rows: `absent` when `runs` is absent, `not-observed`, or a\n  local count summary; local-only rows carry `where: local`), `known` (at the tip), `failures`\n  (deduplicated failure streaks in the window), `labels` (counts across all ten failure-to-pass\n  labels when `failures > 0`, `{}` when `failures == 0`: `confirmed-catch`, `likely-catch`,\n  `tests-changed`, `tests-weakened`, `repeat-passed`, `base-moved`, `mixed`, `unresolved`,\n  `superseded`, `skipped`), `catches` (`{confirmed, likely}`), `catches_per_100_changes`\n  (confirmed + likely catches per 100 changes on 20 changes or more, else omitted), and `rates`\n  as above. When\n  `reviews` is collected, each row also carries `findings_passed` (per-check count of valid\n  findings in the window whose reviewed state the check ran on and passed — shared across `where`\n  rows of the same check, and `null` when `runs` is absent), `review` (`review-reported`,\n  `review-missed`, `not-reviewed`, plus `unknown` when unreadable or truncated, over confirmed\n  and likely catches on states a review pass read or a later tree differing in no file the check\n  covers), `review_by_model` (top 5 `[{model, read, reported}]`, with `review_by_model_more`\n  when truncated), and `review_rates` (`given` with `review_reported_per_100` on 10 reviewed\n  catches or more, else `too-few`). Local-only steps from generated suites (`local / <name>`) are\n  in the inventory for `where: local` and unfiltered `by: check`, never listed as not observed by\n  CI events. A check's rows come only from runs whose steps are on record\n  (`coverage.steps_share`), and local rows from finished `verify` runs;\n  `coverage.named_tests_share` gives the share of failure streaks per `where` that name failing\n  tests, and `coverage.review_unreadable` counts catches whose review comparison could not be\n  read. `not_observed`: each known check with no row, with `why` (ci or runs absent, no run of\n  its workflow, its job skipped or not run, its steps not read yet, a name the file cannot\n  evaluate), never a row of zeros. With `check`, `examples` lists the check's failure-to-pass\n  pairs newest first (`pull_request`, `failed_run`, `passed_run`, `label`, `tests_failed` capped\n  at 5 with `tests_failed_more`, `tests_passed_later` when checked, `facts`, plus `review`,\n  `reviewed_tree` and `finding` on catches when `reviews` is collected), merged newest first with\n  any genuinely unpaired failed attempts. A check that is\n  not known or on record is `INVALID_INPUT` with the closest ids and how many are known.\n- By area (from the `main` source; a commit is in the window by when it landed). One row for\n  each unit (or `repository`) with fix commits, most first, then by name; a commit that touches\n  more than one unit counts in each of them: `area` (a unit's folder or `repository`),\n  `fix_commits`, `also_other_units` (those that also touch another unit), `records_only` (those\n  that change records only), `reverts` (counted apart; they close no escape),\n  `escapes` (closed issues with a bug label, one named `bug` or `security` or ending `:bug` or\n  `:security`, that its fix commits close, each counted once), `unconfirmed` (fix commits that\n  close no issue, whatever its state now: a bug, a planned change or the answer to a check that\n  worked),\n  `with_test_path`, `last_edit` (`read`, `of` and `median_days`: the median time from the\n  newest replaced non-record line landing to the fix landing, over the commits it could be read\n  for; not the age of the bug), `rates` (`too-few` under 20 fix commits, else\n  `given` with `with_test_path_per_100` and `unconfirmed_per_100`). A `sort` other than the\n  default does not go with it (`INVALID_INPUT`). Where GitHub was not read\n  for a commit, its row's `escapes` and `unconfirmed` are null and `github_unread` says how\n  many: no count is given for what was not read. `totals`: `merged` (every commit but merges\n  that landed in the window; null unless every day of it was listed), the same counts with each\n  commit and escape counted once (`multi_unit` and `records_only` included), `escapes_found_by`\n  (by channel, and `absent` where the commit has no line naming the\n  issue or none naming no issue), `escapes_by_class`, `found_by_absent` and\n  `found_by_unreadable` (fix commits), `github_unread`. With `area`, `examples` are its commits,\n  newest first: `commit`, `landed`, `type`, `pull_request`, `closes` (every issue it closes, null\n  without GitHub), `escapes` (`issue`, `found_by`, `class`), `found_by` (the channel its lines\n  name, `several`, `unreadable` or `absent`), `found_by_lines`, `test_paths` (how many),\n  `last_edit` and `last_edit_days`, `records_only`, and `units` when a commit touches more than\n  one unit. An area that is not known is `INVALID_INPUT` with the closest names and\n  how many are known. `coverage` gives `sources.main` (`read` when every day of the window was\n  listed and every commit has GitHub's answer, `absent` when nothing was, else `partly`),\n  `collected.main`, `days_listed`, `github_read`, `last_edit_read`, `found_by_share`, `units`\n  (`source`: `architecture.json`, `manifests` or `none`, and `count`) and `not_seen` (fixes\n  inside a commit of another type). Warnings: main absent, days not listed, commits without\n  GitHub's answer.\n- By class (from the `reviews`, `runs` and `main` sources and the decision files). The\n  population is merged, reviewed pull requests, by when they merged: a finding on a change that\n  was abandoned is in no count. A finding's decision is its block's or, where a decision file at\n  the default branch's tip settles it, that file's (`settled_by`, a declined blocker included).\n  The checks on its state: a local `pnpm verify` run on exactly the tree its\n  reviewer read answers for every check it planned (a step's origin is the CI check\n  `<workflow> / <leg> / <step>`, and a hook group step's commands each `... / <command>` as its\n  summary gave them; a matrix job's leg is its one leg, or the one the file or the record has\n  seen that names the run's Node major version, else the job as written; a step with none is\n  `local / <name>`, as the generated local suites at the tip name it): `unknown` where its tree\n  at the end is another, a step was stopped or a summary was not read, `failed` where a step\n  failed, `not-run` where one did not run (`unknown` while the run has no end), else `passed`.\n  Only the checks for the finding's file answer for it: a step run from a folder is for that\n  folder's files, any other for the files its workflow's pull request path filters (`paths`,\n  `paths-ignore`, at the tip) select, every file where it has none. A proof recorded on that\n  tree with an item for the finding answers for its check (by its last command where a known\n  step runs it): `failed` for a `covered` check that failed as expected, else `unknown`, since a\n  proof names only the finding's own failing cases and `passed-without-the-change` allows\n  others to fail. `failed` wins over `passed`, `unknown` and `not-run`; a finding with no answer\n  is `not-run`. A `check-added` counts only with a `recorded` proof\n  `failed-as-expected`: a proof line, on some machine's record, of the run the block cites, on\n  the reviewed tree, holding an item for the finding with that result; else `check-unproven`,\n  and a citation no line answers is `claimed`. An escape is as by area, its class from its\n  `Found-by:` line (as a `found-by` decision corrects it) or from the deferred finding whose issue\n  it is, with which it counts once. A row (one for each class; with `finding_class`, one for each\n  area of that class): `class`, `area`, `findings` (every disposition), `valid`,\n  `dispositions`, `checks_on_state` (`passed`, `failed`, `not-run`, `unknown`, over valid\n  findings), `findings_passed`, `escapes` (null where `main` is absent for the window),\n  `got_through` (findings passed and escapes, once each; rows come most first), `decisions`\n  (`check-added`, `check-unproven`, `no-check`, `deferred`, `open`), `proofs` (by result),\n  `proof_runs` (`recorded`, `claimed`), `later` (the row's findings and escapes after its first\n  check added, null with none) and `rates` (`too-few` under 10 valid findings, else\n  `passed_per_100_valid`). `totals`: `pull_requests`, `findings`, each disposition,\n  `missing-test` (requests for a test, never a class), `findings_passed`, `escapes`,\n  `got_through`, `decisions`, `escapes_unclassed`. With any filter, `examples`: the valid\n  findings and the escapes, what got through first, newest first; with `decision` or\n  `pull_request` also, after them, the earlier answers of that kind however old (`days` bounds\n  the counts, not the decisions). A finding: `kind`, `pull_request`, `finding`, `class`, `area`,\n  `files`, `url`, `merged`, `age_days`, `tree`, `label`, `disposition`, `checks_on_state`\n  (`check`, `result`), `state`, `decision`, and where they apply `added`, `reason`,\n  `covered_by`, `issue` and `issue_state`, `proof` and `proof_run`, `settled_by`, `escape`. An\n  escape: `kind`, `issue`, `class`, `found_by`, `pull_request`, `commit`, `landed`, `areas`,\n  `finding`. `decision` and `check` narrow to findings, so no escape is listed with them;\n  `pull_request` keeps the escapes its fix closed or its deferred finding was, and a deferred\n  finding's escape is listed once, as that finding (`escape`). `finding_class` and `decision`\n  outside their lists are `VALIDATION_ERROR`; an area or check not known or named is\n  `INVALID_INPUT`. `coverage`: `population`, `sources`\n  (`reviews` and `runs`: `read` when one machine read the window whole, up to the last hour;\n  `main` as by area), `pull_requests_merged`, `reviewed`, `unreviewed`, `unreadable`,\n  `edited_after_merge` (at most `limit`; `more.edited_after_merge`), `proofs` (`cited`,\n  `recorded`, `claimed`, `recorded_share`), `verify_runs`, `found_by_absent`, `fix_commits`,\n  `decisions` (`ref`, `read`, `left_out`), `deferred_closed` (deferred findings whose issue is\n  closed) and `deferred_closed_by_a_fix` (those a fix commit in the window closed, the ones\n  counted as escapes), `not_seen`.\n- By decision: every decision file at the default branch's tip (`scripts/policy/gate-decisions/`,\n  formats 1 and 2, as `scripts/gate-decisions.mjs` writes them), newest first, whatever its date;\n  a file of a newer format, of another kind or without the script's stamp is left out and warned\n  of. A row: `decision` (its id), `kind`, `date`, `days_since`, `target`, `files`, `look_again`,\n  `due` (its day to look again has come), `state` (`holding`, `kept`, `contradicted`, or\n  `superseded` with `superseded_by` / `replaced_by`), `replaces` (and `supersedes` when set);\n  for `check-added`, `added`, `examples`, `proofs` (by result, and `none`), `proof_runs` and\n  `later` (the findings and escapes of its class in its area from the day after it, whatever the\n  window); for `finding`, `sets`, `proof_run`, `on_record`; for `found-by`, `lines`, `on_record`;\n  for workflow/check kinds (`trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, `retired`),\n  `schedule`, `approved`, and `replay` where present, plus `scheduled_failures` and\n  `contradicted_by` on `moved-to-daily` (when a scheduled run fails and does not pass on another\n  attempt at the same commit), `since` (`{runs_skipped, minutes}`) on narrowing kinds, and\n  `failures_elsewhere` on `trigger-narrowed`. Top-level `undecided` lists workflow narrowings\n  landed on the default branch in the window without a covering narrowing decision entry; an\n  archived feature's dropped `active/<name>/scenarios/**` glob is left out when git proves its\n  whole move, and an unproved one says why. Filters: `area`, `check`, `due`. `totals`:\n  `decisions`, `kinds`, `holding`, `kept`, `contradicted`, `superseded`, `due`, `undecided`.\n- `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:\n  `sources.ci` (`read` when every moment of the window was listed and every run that ran has\n  its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`\n  collection and its `age_hours`), `events`, `other_events_left_out` (runs of other events, by\n  event), `window_listed` (the share of the window any machine listed; the time since a\n  collection within the hour that listed up to the moment it began counts as listed),\n  `listed_until` (where the newest listing ends), `steps_share` (the share\n  of runs that ran whose steps are on record), `steps_unreadable` (runs whose jobs GitHub no\n  longer gives), `folded` (the window's folded days, as `{first, last}` runs of days, whose\n  figures come from the fold's lines and are the figures their runs gave) and `not_seen`;\n  by check also `commands_share` (the share of group steps that\n  ran whose summary was read), `summaries_unreadable` (by why) and `known` (`ref`, `commit`,\n  `checks`, `problems`, and `error` when they could not be read); `sources` gives `ci`, `main`\n  (as by area), `reviews` and `runs` (as by class); `machines` (each\n  machine's `collected_at`, `ci` and `main` status, `why` and `main_why`); `warnings` (ci\n  absent, with the days not all listed; runs still going, in no count; days not all listed; a\n  machine whose collection is over a day old; a shared copy not read; lines that could not be\n  read; runs of other events left out; the verdict setting; checks that could not be known);\n  `more`.\n- Errors: `VALIDATION_ERROR` (a value outside its list or range, with the list),\n  `INVALID_INPUT` (a workflow the record does not know, or a check or an area, with the closest\n  names and how many are known; a filter that does not go with `by`), `NOT_COLLECTED` (no machine's\n  record holds this repository), `NO_WORKSPACE`,\n  `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`.\n\n## gate_outcome_replay(workflow, days=60, job=None, paths=None, events=None, from_branch=False,\n##   decision_out=None)\nReplays a proposed workflow path filter, event change, or working-tree workflow diff over the\ncollected CI and local history before deciding. Reads the record and working-tree YAML, runs git,\nand with `decision_out` runs the repository's `scripts/gate-decisions.mjs`.\n- Inputs: `workflow` (file such as `shed.yml` or display name), `days` (1 to 365, default 60),\n  optional `job` (job id or name; not combined with `paths`, which skips the whole workflow), and\n  exactly one proposal of `paths` (patterns supporting only `*`, `**` and a leading `!`, as the\n  merge queue job reads), `events` (drawn from `pull_request`, `merge_group`, `schedule`, `push`,\n  `workflow_dispatch`), or `from_branch: true` (reads the proposed path/event change from the\n  working tree's `.github/workflows/<workflow>` compared with the merge base of HEAD and the\n  default branch). Optional `decision_out` writes a draft format-2 gate decision JSON file inside\n  `scripts/policy/gate-decisions/` (through `scripts/gate-decisions.mjs` when present).\n- Result: `proposed`, `runs_considered`, `runs_skipped`, `minutes` (whole minutes), `failures`\n  (delayed failure streaks grouped by pair label, with `also_failed_elsewhere` on catches),\n  `still_ran` (other non-verdict workflows that ran on the skipped changes; job-level proposals do\n  not list sibling jobs of the same workflow here, though `also_failed_elsewhere` counts them),\n  `not_replayed`\n  (when more than 10% of runs could not be replayed, totals are omitted and `rates` is `too-few`),\n  `local` (`{runs, failed}` from `pnpm verify`, or `absent`, with a warning when quiet in CI and\n  failing locally), `decisions` (standing decisions on the target), `warnings`, `rates` (`given`\n  with `skipped_per_100_runs` on 20 replayed runs or more, else `too-few`), and `written` when\n  `decision_out` is given.\n- Errors: `VALIDATION_ERROR`, `INVALID_INPUT` (unknown workflow/job with closest names,\n  unsupported queue glob syntax, multiple or missing proposals, no branch diff, invalid or\n  existing `decision_out`), `NOT_COLLECTED`, `NO_WORKSPACE`, `RECORD_UNAVAILABLE`,\n  `MACHINE_SETTINGS_INVALID`.\n"
 		},
 		{
 			"topic": "info",
 			"text": "# Info Commands\n\n## info_workspace()\nShow workspace metadata (root, packages, config).\n\n## info_env()\nShow environment info (Python version, platform, installed tools).\n\n## info_scripts()\nList available scripts from pyproject.toml / package.json.\n"
 		},
 		{
+			"topic": "pr",
+			"text": "# PR Inspection Commands (read-only by default)\n\nSettings live under `[pr]` in `botcore.toml` (`gating_bots`, `advisory_bots`, `status_bots`,\n`state_dir`, `stale_state_seconds`, `default_interval`).\n\n## pr_status(pr=None, repo=None)\nRead-only. Inspect a PR's state, checks (collapsed to worst bucket), gating/advisory bots,\nunresolved review threads, merge-queue status, base-branch file overlap, and readiness.\nUses GraphQL via `gh` and automatically falls back to REST when GraphQL rate limits expire.\n\n## pr_drift(pr=None, repo=None, fetch=False, after_rebase_from=None, scan_overlapping_prs=10)\nRead-only by default (`fetch=False`). Gather base commits since divergence, PR files deleted\nor renamed on base, recent open/merged PRs touching overlapping files, original commit authors\nand attribution trailers, and optional `git range-diff` summary (`after_rebase_from`).\n\n## pr_wait(pr=None, repo=None, until=\"ready\", interval=None, timeout_seconds=1800,\n##   max_polls=None, persist_state=False)\nRead-only by default (`persist_state=False`). Wait for PR events (`ready`, `green`, or\n`any-change`), filtering noisy deploy/status bots and reporting base-branch file overlap.\nSet `persist_state=True` to hold a cross-platform single-instance lock and save event\nwatermarks so restarts never miss events.\n"
+		},
+		{
 			"topic": "skill",
-			"text": "# Skill Registry Commands\n\nOwnership lives in the frontmatter's `metadata:` map (`metadata.source`,\n`metadata.version`, `metadata.portable`). A skill without a source is locally owned;\na top-level `source:`, `version:` or `portable:` (older copies) is still read.\n\n## skill_list(show_source=False, plugin_dirs=None)\nList available and installed skills with version and source info.\n\n## skill_seed(update=False, dry_run=False, plugin_dirs=None)\nCopy skills from botcore/plugin sources into project's .claude/skills/.\nSets `metadata.source` for ownership tracking, moving any top-level ownership fields\nunder `metadata:`.\nSkills installed under a retired name (e.g. `manage-documentation`, renamed to\n`docs-manager` in 0.4.0) are migrated when botcore owns them; otherwise they are\nleft in place, listed in `renamed_locally_owned`, and the new name is not seeded.\nSkills botcore retired (`RETIRED_SKILLS`) are removed when botcore owns them, no\n`include` list is set and `skip` doesn't name them; other copies are kept and listed\nin `retired_locally_owned`. Both lists are in the result as `retired` and\n`retired_locally_owned`.\n- `update`: Also update stale skills (default: only new)\n- `dry_run`: Preview changes without writing\n\n## skill_status(plugin_dirs=None)\nDetect version drift between installed and available skills.\nReports: ok, stale, missing, unmanaged, conflict, renamed, retired.\n\n## skill_lint(path=None, strict=False)\nLint skills in the configured skills directory. `botcore skill-lint [path]`\n(`skill_lint_spec`) runs the same rules over any directory.\n- Errors: SK001 no SKILL.md or frontmatter, SK002 no `name`, SK003 no `description`,\n  SK004 name not kebab-case, over 64 characters or unlike its directory, SK005\n  description over 1,024 characters, SK008 missing `references/` file, SK015\n  duplicate name.\n- Warnings: SK009 body over 500 lines, SK010 placeholder text (TODO, FIXME, TBD,\n  Lorem ipsum), SK012 `skill.md` instead of `SKILL.md`, SK014 orphan reference file,\n  SK016 description over 300 characters, SK017 `triggers` field or \"Triggers:\" list,\n  SK018 field outside the open standard and Claude Code (top-level `source`, `version`\n  or `portable` belongs under `metadata:`), SK019 listing over `[skills]\n  listing_budget` (default 8000: description plus `when_to_use`, skipping\n  `disable-model-invocation: true`).\n- Result: per-skill violations plus `listing: {characters, budget}`.\n- `path`: Lint a specific skill path (default: all in skills dir)\n- `strict`: Report every warning as an error\n\n## skill_adopt(name, source=\"local\")\nClaim an unmanaged skill by setting `metadata.source`. A skill already owned by\n`source` with top-level ownership fields has them moved under `metadata:`.\n\n## skill_unadopt(name)\nRemove `metadata.source` (or a top-level `source:`) from a skill.\n\n## skill_index(write=True)\nGenerate `_index.md` table of all installed skills.\n- `write`: Write file (default: True). False for preview.\n"
+			"text": "# Skill Commands: registry, lint and usage\n\nOwnership lives in the frontmatter's `metadata:` map (`metadata.source`,\n`metadata.version`, `metadata.portable`). A skill without a source is locally owned;\na top-level `source:`, `version:` or `portable:` (older copies) is still read.\n\n## skill_list(show_source=False, plugin_dirs=None)\nList available and installed skills with version and source info.\n\n## skill_seed(update=False, dry_run=False, plugin_dirs=None)\nCopy skills from botcore/plugin sources into project's .claude/skills/.\nSets `metadata.source` for ownership tracking, moving any top-level ownership fields\nunder `metadata:`.\nSkills installed under a retired name (e.g. `manage-documentation`, renamed to\n`docs-manager` in 0.4.0) are migrated when botcore owns them; otherwise they are\nleft in place, listed in `renamed_locally_owned`, and the new name is not seeded.\nSkills botcore retired (`RETIRED_SKILLS`) are removed when botcore owns them, no\n`include` list is set and `skip` doesn't name them; other copies are kept and listed\nin `retired_locally_owned`. Both lists are in the result as `retired` and\n`retired_locally_owned`.\n- `update`: Also update stale skills (default: only new)\n- `dry_run`: Preview changes without writing\n\n## skill_status(plugin_dirs=None)\nDetect version drift between installed and available skills.\nReports: ok, stale, missing, unmanaged, conflict, renamed, retired.\n\n## skill_lint(path=None, strict=False)\nLint skills in the configured skills directory. `botcore skill-lint [path]`\n(`skill_lint_spec`) runs the same rules over any directory.\n- Errors: SK001 no SKILL.md or frontmatter, SK002 no `name`, SK003 no `description`,\n  SK004 name not kebab-case, over 64 characters or unlike its directory, SK005\n  description over 1,024 characters, SK008 missing `references/` file, SK015\n  duplicate name, SK020 invalid `agents/openai.yaml` (malformed YAML, missing `interface`,\n  non-string keys, or empty text fields).\n- Warnings: SK009 body over 500 lines, SK010 placeholder text (TODO, FIXME, TBD,\n  Lorem ipsum), SK012 `skill.md` instead of `SKILL.md`, SK014 orphan reference file,\n  SK016 description over 300 characters, SK017 `triggers` field or \"Triggers:\" list,\n  SK018 field outside the open standard and Claude Code (top-level `source`, `version`\n  or `portable` belongs under `metadata:`), SK019 listing over `[skills]\n  listing_budget` (default 8000: description plus `when_to_use`, skipping\n  `disable-model-invocation: true`), SK020 unknown keys or overlong/missing summary\n  fields in `agents/openai.yaml`.\n- Result: per-skill violations plus `listing: {characters, budget}`.\n- `path`: Lint a specific skill path (default: all in skills dir)\n- `strict`: Report every warning as an error\n\n## skill_adopt(name, source=\"local\")\nClaim an unmanaged skill by setting `metadata.source`. A skill already owned by\n`source` with top-level ownership fields has them moved under `metadata:`.\n\n## skill_unadopt(name)\nRemove `metadata.source` (or a top-level `source:`) from a skill.\n\n## skill_index(write=True)\nGenerate `_index.md` table of all installed skills.\n- `write`: Write file (default: True). False for preview.\n\n## skill_usage_collect(since_days=None, t3_store=None, machine=None, rebuild=False)\nAdd the skill loads recorded since the last collection to this machine's skill usage record.\nNothing is added to a skill and no agent reports anything: the loads are read, read-only,\nfrom T3 Code's store (one snapshot, its Claude and Codex threads alike) and, for sessions T3\nCode did not run, from Claude Code's transcripts (`~/.claude/projects`, or\n`BOTCORE_SKILL_USAGE_CLAUDE_DIR`; empty turns it off). A tool call T3 Code ran is left to its\nstore, so a load both show is one load; only a transcript that changed is read again. A load\nleaves the record only when its call is read again and is no longer one; what Claude Code\nhas cleared keeps what was collected of it. A session outside any repository is filed as\n`unknown`. `sources` says what each source did (for the transcripts: how many were\n`read`, `unchanged` or `not_read` because a file could not be opened, and `removed`); a\nmachine with neither source succeeds with nothing read.\n- A load is: the Skill tool; a file tool that reads `…/skills/<name>/SKILL.md`; a shell command\n  that shows the agent that file (`cat`, `sed`, `head`, `tail`, `nl`, `less`, `more`, `bat`,\n  `awk`, `type`, `Get-Content`, `git show <revision>:<path>`); or a message the person wrote\n  that opens by naming a skill (`$name` in T3 Code, a `/name` command in Claude Code). Only\n  completed calls count. A search, diff, listing or edit that names the file is not a load,\n  nor a read sent to a file, a count or a search.\n- It also records each session, whether or not it loaded a skill, with the session it came\n  from (the one that delegated it, or the one it was forked from) and the pull requests T3\n  Code linked to it or its subagents: when, and whether it opened each or attached itself to\n  one that existed; and each change a session made to a skill's files (`loads_added` and\n  `edits_added` count the two kinds of event). No title and no branch name is kept.\n- The record (`events.jsonl` and `sessions.json` in botcore's state folder) holds the skill,\n  time, harness, model, project (`owner/name` from the checkout's origin), session and agent.\n  It never holds a prompt, a command, arguments, a title or file contents.\n- Of T3 Code's store it continues from the last collection and reads everything again once\n  a week; of the transcripts it opens those that changed. The hourly job `disk-setup`\n  installs runs it, so it is run by hand only for a first collection.\n- Several machines: each names itself and one shared folder in its machine settings\n  (`disk.toml`: `skill_usage_machine = \"<name>\"`, its hostname when left out, and\n  `skill_usage_shared = \"<folder every machine can see>\"`; `BOTCORE_SKILL_USAGE_MACHINE` and\n  `BOTCORE_SKILL_USAGE_SHARED` override them). `skill_usage_dirs` (full paths without `..`)\n  adds external skill folders alongside personal skill folders (`~/.claude/skills`,\n  `~/.agents/skills`, `~/.codex/skills`); `BOTCORE_SKILL_USAGE_USER_DIRS` overrides both the\n  personal folders and `skill_usage_dirs`, and `\"\"` turns all of them off. Collection also\n  records locally where any loaded `SKILL.md` outside a project's configured skill folders\n  lives so its size and listing characters are measured and shared (never its path); use\n  `--rebuild` to backfill file locations from already-collected historical logs. Collection\n  then also writes this machine's\n  record to `<shared>/<machine>/`, and the reports read every machine's. `shared` in the\n  result says whether the folder `exists` and was `written`; a folder that is not there, or\n  a machine's folder that holds another record of the same name (`error`), does not undo the\n  collection, and botcore never creates or syncs the shared folder. What is shared is what\n  was read, with this module's fields only: session ids, project names and pull request\n  numbers, and for each project its renamed skills and the skills it holds (their names,\n  sizes and listing characters, and the commit they were read from with its time); never a\n  folder of the machine or a line it could not read. Keep it private. A name is lower case\n  and fit for a folder on any system; the shared folder is a full path. The hourly job must\n  be able to read it: on macOS, a\n  folder in a cloud drive that fetches files on demand needs the owner's consent for the\n  job's program, once, at the screen (`disk-status` says so while the job waits, and that\n  the record itself was collected); a folder the drive keeps local copies of needs none.\n- `since_days`: re-read that many days of T3 Code's store instead\n- `t3_store`, `machine`: read a store copied from another machine, named by `machine`\n- `rebuild`: read everything and replace what an older botcore recognised, or the name a\n  machine had before it was renamed\n- Errors: `SOURCE_SCHEMA_CHANGED` (this botcore cannot read this T3 Code release's store;\n  nothing collected before is lost), `SOURCE_UNREADABLE`, `SOURCE_NOT_FOUND`,\n  `RECORD_UNAVAILABLE`, `COLLECT_RUNNING`, `MACHINE_SETTINGS_INVALID`, `INVALID_INPUT` (also a\n  machine's name that cannot name a folder). A machine with no T3 Code store succeeds with\n  `status: absent`.\n\n## skill_usage_report(days=30, project=None, harness=None, ending_days_ago=0, skill=None,\n##   agent=None, limit=50)\nRead-only. Skill use over `days` days from this machine's record and, where its settings name\na shared folder, every other machine's, each session once; run `skill_usage_collect` first\n(`NOT_COLLECTED` otherwise). `record.collected` says when each machine last collected.\n- Per skill: `sessions` that used it, `of_sessions` the project had and the `share`; `loads`;\n  `typed_sessions` (the person asked for it); `harnesses`, `models`, `machines` (sessions by\n  each); `agents` and `paths` (loads by `main`, `delegate` or `subagent`, and by `skill_tool`,\n  `file_read`, `shell_read` or `typed`); `last_used`; `also_loaded_as` (earlier names);\n  `size_bytes`, `max_context_bytes` (size times loads: a ceiling, since a skill read in parts\n  counts whole) and `listing_chars` (what it adds to every session's skill listing).\n- A session is a thread a person started or a task delegated to its own agent; a subagent's\n  load counts under the session it works for. A skill read three times in one session is one\n  use. A typed request is a load unless a tool then loads the skill within ten minutes.\n- Not counted as use: a session that changed the skill's files (`authoring_sessions`), and an\n  audit, which is one session loading two thirds or more of the skills the project holds (and\n  at least 12 of them) within 30 minutes (`totals.audit_sessions`). Only skills the project\n  holds count toward that; a project that holds fewer than 12, or that no machine has a\n  folder of, never has an audit, and an audit that takes longer than about 45 minutes is not\n  seen as one.\n- `quiet`: skills a project holds (`.claude/skills`, `.agents/skills`, `.codex/skills`, plus\n  any `[skills].extra_dirs` or custom `source_dir` declared in `botcore.toml` /\n  `pyproject.toml`, with `[skills.aliases]` folded into their target names) that nothing used\n  in the window; when no `project` filter is given, unused skills in personal/configured\n  external skill folders also appear under `project: \"external\"`. Loaded skills kept outside\n  a project's configured skill folders (plugins, unconfigured folders) get `size_bytes`,\n  `max_context_bytes` and `listing_chars` from the recorded file location.\n- What a project holds, with sizes and names, is what the tip of its default branch has, as\n  a collection read it from git on a machine that has the project, and never the files as a\n  folder lies: the report reads no checkout, and says the same on every machine once each\n  runs this botcore and their records have synced. Of several machines' accounts the one\n  read from the newest commit is used, by the commit's time. A skill on a branch not yet\n  merged, or kept out of git, is counted with no size and is not in `quiet`. A folder that\n  is no repository is read as it lies, files not in git and all. So is a repository git\n  could not read and that has no commit on record: one git refuses for good (another\n  account owns it), or a first collection that timed out, until git answers. A commit on\n  record is kept through a failed read.\n- `project`: `owner/name` or the name alone. `harness`: `claude` or `codex`. `agent`: `main`,\n  `delegate` or `subagent`. `skill`: one skill. `ending_days_ago`: move the window back, to\n  compare two periods. `limit`: skills listed, most used first; `more` counts the rest.\n- A project, harness or skill the record has never seen is `INVALID_INPUT` with the known\n  values, not an empty report. `warnings` says when a machine's record is over a day old,\n  when lines of one could not be read, when a folder in the shared one is not a whole copy\n  of a machine's record and was not read (a sync part way through, or not a machine's), when\n  the shared folder was not there, when an older botcore recognised events, and when no\n  machine's record says what a project holds (one an earlier botcore wrote). Also\n  `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`.\n\n## skill_usage_triggers(days=30, repo=None)\nRead-only. For each skill a repository requires, the changes merged to its default branch in\nthe last `days` days that touched the skill's paths, and whether the session that opened each\none's pull request had loaded the skill by then. A repository declares them in its botcore\nconfiguration: `[[skills.required]]` with `skill = \"<name>\"` and `paths = [\"<glob>\", ...]`\n(repository-relative, as git writes them, matched by case; `*` stays in one folder, `**` spans\nfolders); several tables for one skill are one rule. Nothing is collected for it: a rule\ndeclared today judges the record as it stands.\n- It uses three things: which merged changes touched those paths (git); which session opened\n  each change's pull request and when (the harness says which, and the record keeps it); and\n  when that session loaded the skill, itself or through a subagent (the record). A session\n  that attached itself to a pull request to repair, review or merge it is not judged, and\n  neither a session's turns nor its branch tie it to a change.\n- A fleet's merge lane opens its cells' pull requests itself. The commit it folds a cell's\n  branch into names each thread that worked on the cell, `Factory-session: sha256:<24 hex>`\n  (the first 24 hex digits of the thread id's SHA-256), and reaches the default branch as\n  written where the merge queue rebases; a queue that writes its own squash message drops it,\n  and the change stays unknown. A change with such trailers and no session linked as its\n  opener is judged by the sessions they name, as of the commit's author time (when the lane\n  squash-merges itself, the landed commit's, a later moment). Trailers that name no session\n  on record make it `no_session`, and while any one of them is unheld it is never a miss\n  (`incomplete_record`), though a load by another stands. Such a miss also has\n  `commit` (12 hex digits), and its `change` is null when the subject names no pull request.\n- Per rule: `changes`; `loaded` (the session that opened the pull request had loaded the\n  skill by then), of which `loaded_by_subagent` only through a subagent, which may be a\n  reviewer; `missed` (that session never loaded the skill before the change merged), with\n  `misses` naming each change's pull request and that session; `rate` (loaded out of loaded\n  and missed); and `unknown`, with `unknown_why`: `no_pull_request` (the change names none,\n  or names one another change on the branch names too), `no_session` (none on a collected\n  machine is linked to it), `opened_elsewhere` (no session linked to it is known to have\n  opened it: a script, a person or a machine not collected did, or its link does not say),\n  `no_link_time` (the record does not place the opening before the merge), `after_opening`\n  (the skill was loaded only after the pull request was opened: at review, or for a later\n  push), `possibly_loaded` (the opener never loaded it, but a task it delegated or a session\n  it was forked from did, or the record holds an event of a kind this botcore does not know)\n  and `incomplete_record` (nothing on record says the opener loaded it, but the record does\n  not reach the merge on every machine: one last collected before it, a copy in the shared\n  folder is not whole, or the shared folder was not there; collect, or wait for the sync). A\n  load up to five minutes after the merge is no ground for a miss: two clocks. A miss says\n  the opener never loaded the skill: an opener that only published another session's work is\n  judged all the same.\n- `merged`: the branch that was read and its newest change; fetch the checkout when that is\n  old. `warnings` says when links in the record do not say who opened them (collect again)\n  and when an older botcore recognised its events (rebuild).\n- `repo`: the repository's checkout; the one holding the working directory when left out.\n- It reads every machine's record, as the usage report does, so a change opened on another\n  machine is judged here. A machine's copy that is not whole is not read, and is named in\n  `warnings`; while one is, no change is `missed`. Every machine with a record is waited for,\n  however long silent, and `warnings` names those a change waits for; a machine the owner\n  knows is switched off is named in `skill_usage_away` in this machine's settings\n  (`BOTCORE_SKILL_USAGE_AWAY`, comma-separated, overrides it) and is then not waited for.\n  This machine always is.\n- Errors: `NO_REQUIRED_SKILLS`, `NOT_COLLECTED`, `NO_WORKSPACE`, `CONFIG_INVALID`,\n  `GIT_FAILED` (also when the checkout does not say which branch is the default),\n  `RECORD_DAMAGED` (a line of a machine's record cannot be read: rebuild on that machine, or\n  wait for its copy to finish syncing), `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`,\n  `INVALID_INPUT`.\n\n## skill_usage_effect(days=30, repo=None)\nRead-only. Whether a loaded skill prevents the mistakes it names. A repository names each\ncheckable mistake in its botcore configuration, `[[skills.traps]]`: `id`, `skill`, `paths`\n(globs as `[[skills.required]]` writes them), and `added_pattern` (a Python regular\nexpression over the lines a change adds to files matching `paths`), `commit_pattern` (one over\nits commit message, matched with no flags: write `(?m)` for `^` to start each line) or both;\na change makes the mistake when either matches. `unless_paths` exempts a change that also\ntouches one of its globs: it did the thing the right way, such as a skipped test registered\nin a quarantine file. Nothing in the repository is run; the patterns come from the checkout's\nown configuration and run on its history, so keep them linear (a line over 10,000 characters\nis not checked, and `warnings` counts them).\n- Each merged change to a trap's paths is judged as `skill_usage_triggers` judges it:\n  `loaded`, `missed` or unknown with the same reasons, fleet cells included. Per trap:\n  `changes`, `exempt`, `loaded` and `missed` (`changes`, `hits`, `rate`), `unknown`\n  (`changes`, `hits`) with `unknown_why`, `delta` (the missed arm's rate less the loaded\n  arm's, once each arm has twenty judged changes; null before, with a warning) and `examples`\n  (up to 20 changes that made the mistake, newest first: `change`, `commit`, `arm`,\n  `sessions`). No matched line is reported. `warnings` also says when a trap's skill is one\n  the project neither holds nor any session loaded, when neither arm made the mistake, when\n  more changes cannot be judged than can, and when the checkout is shallow (its oldest\n  commit reads as adding everything).\n- A change's added lines are read against its first parent, with renames found whatever\n  git's settings say: a file moved into a trap's paths adds only what the move changed. On a\n  history of merge commits, the message read is the merge's, not those of the commits it\n  merged.\n- It sees only what reached the default branch: a mistake that review or a check caught\n  before the merge is never counted, so the rates are of mistakes that escaped.\n- Errors: `NO_TRAPS`, `NOT_COLLECTED`, `NO_WORKSPACE`, `CONFIG_INVALID` (also a pattern that\n  is not a regular expression, a trap that checks nothing, or an `id` given twice),\n  `GIT_FAILED`, `RECORD_DAMAGED`, `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`,\n  `INVALID_INPUT`.\n"
 		},
 		{
 			"topic": "spec",
@@ -220,7 +240,9 @@
 			"botcore-config",
 			"browser-automation",
 			"code-reviewer",
+			"disk-hygiene",
 			"docs-manager",
+			"gate-discipline",
 			"mcp-builder",
 			"plugin-builder",
 			"security-auditor",
@@ -228,7 +250,7 @@
 		],
 		"stale": {
 			"name": "code-reviewer",
-			"from": "2.0.0",
+			"from": "2.4.0",
 			"to": "1.0.0",
 			"restored": true
 		},
@@ -246,37 +268,37 @@
 				"id": "status-seeded",
 				"line": "botcore --json skill-status",
 				"exit": 0,
-				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"skills\": [\r\n      {\r\n        \"name\": \"agent-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"bloat-sweeper\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.0.0\",\r\n        \"local_version\": \"1.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"botcore-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.3.0\",\r\n        \"local_version\": \"2.3.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"browser-automation\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"code-reviewer\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"docs-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.2.0\",\r\n        \"local_version\": \"2.2.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"mcp-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"plugin-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"security-auditor\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"skill-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"4.1.1\",\r\n        \"local_version\": \"4.1.1\",\r\n        \"status\": \"ok\"\r\n      }\r\n    ],\r\n    \"summary\": {\r\n      \"ok\": 10,\r\n      \"stale\": 0,\r\n      \"unmanaged\": 0,\r\n      \"missing\": 0,\r\n      \"conflict\": 0,\r\n      \"renamed\": 0,\r\n      \"retired\": 0\r\n    }\r\n  }\r\n}\r\n"
+				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"skills\": [\r\n      {\r\n        \"name\": \"agent-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"bloat-sweeper\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.4.2\",\r\n        \"local_version\": \"1.4.2\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"botcore-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.4.0\",\r\n        \"local_version\": \"2.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"browser-automation\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"code-reviewer\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.4.0\",\r\n        \"local_version\": \"2.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"disk-hygiene\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.4.0\",\r\n        \"local_version\": \"1.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"docs-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.2.0\",\r\n        \"local_version\": \"2.2.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"gate-discipline\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.8.2\",\r\n        \"local_version\": \"1.8.2\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"mcp-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.3.0\",\r\n        \"local_version\": \"2.3.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"plugin-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.5.0\",\r\n        \"local_version\": \"2.5.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"security-auditor\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"skill-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"4.1.1\",\r\n        \"local_version\": \"4.1.1\",\r\n        \"status\": \"ok\"\r\n      }\r\n    ],\r\n    \"summary\": {\r\n      \"ok\": 12,\r\n      \"stale\": 0,\r\n      \"unmanaged\": 0,\r\n      \"missing\": 0,\r\n      \"conflict\": 0,\r\n      \"renamed\": 0,\r\n      \"retired\": 0\r\n    }\r\n  }\r\n}\r\n"
 			},
 			{
 				"id": "status-drifted",
 				"line": "botcore --json skill-status",
 				"exit": 0,
-				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"skills\": [\r\n      {\r\n        \"name\": \"agent-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"bloat-sweeper\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.0.0\",\r\n        \"local_version\": \"1.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"botcore-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.3.0\",\r\n        \"local_version\": \"2.3.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"browser-automation\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"code-reviewer\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"1.0.0\",\r\n        \"status\": \"stale\"\r\n      },\r\n      {\r\n        \"name\": \"docs-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.2.0\",\r\n        \"local_version\": \"2.2.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"mcp-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"plugin-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"security-auditor\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"skill-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"4.1.1\",\r\n        \"local_version\": \"4.1.1\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"ledger-rules\",\r\n        \"source\": null,\r\n        \"source_version\": null,\r\n        \"local_version\": \"0.0.0\",\r\n        \"status\": \"unmanaged\"\r\n      }\r\n    ],\r\n    \"summary\": {\r\n      \"ok\": 9,\r\n      \"stale\": 1,\r\n      \"unmanaged\": 1,\r\n      \"missing\": 0,\r\n      \"conflict\": 0,\r\n      \"renamed\": 0,\r\n      \"retired\": 0\r\n    }\r\n  }\r\n}\r\n"
+				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"skills\": [\r\n      {\r\n        \"name\": \"agent-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"bloat-sweeper\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.4.2\",\r\n        \"local_version\": \"1.4.2\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"botcore-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.4.0\",\r\n        \"local_version\": \"2.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"browser-automation\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"code-reviewer\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.4.0\",\r\n        \"local_version\": \"1.0.0\",\r\n        \"status\": \"stale\"\r\n      },\r\n      {\r\n        \"name\": \"disk-hygiene\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.4.0\",\r\n        \"local_version\": \"1.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"docs-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.2.0\",\r\n        \"local_version\": \"2.2.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"gate-discipline\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.8.2\",\r\n        \"local_version\": \"1.8.2\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"mcp-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.3.0\",\r\n        \"local_version\": \"2.3.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"plugin-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.5.0\",\r\n        \"local_version\": \"2.5.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"security-auditor\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"skill-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"4.1.1\",\r\n        \"local_version\": \"4.1.1\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"ledger-rules\",\r\n        \"source\": null,\r\n        \"source_version\": null,\r\n        \"local_version\": \"0.0.0\",\r\n        \"status\": \"unmanaged\"\r\n      }\r\n    ],\r\n    \"summary\": {\r\n      \"ok\": 11,\r\n      \"stale\": 1,\r\n      \"unmanaged\": 1,\r\n      \"missing\": 0,\r\n      \"conflict\": 0,\r\n      \"renamed\": 0,\r\n      \"retired\": 0\r\n    }\r\n  }\r\n}\r\n"
 			},
 			{
 				"id": "seed-update",
 				"line": "botcore --json skill-seed --update",
 				"exit": 0,
-				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"seeded\": [],\r\n    \"updated\": [\r\n      \"agent-config\",\r\n      \"bloat-sweeper\",\r\n      \"botcore-config\",\r\n      \"browser-automation\",\r\n      \"code-reviewer\",\r\n      \"docs-manager\",\r\n      \"mcp-builder\",\r\n      \"plugin-builder\",\r\n      \"security-auditor\",\r\n      \"skill-manager\"\r\n    ],\r\n    \"skipped\": [],\r\n    \"migrated\": [],\r\n    \"renamed_locally_owned\": [],\r\n    \"retired\": [],\r\n    \"retired_locally_owned\": [],\r\n    \"agent_mirrored\": 0,\r\n    \"dry_run\": false\r\n  }\r\n}\r\n"
+				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"seeded\": [],\r\n    \"updated\": [\r\n      \"agent-config\",\r\n      \"bloat-sweeper\",\r\n      \"botcore-config\",\r\n      \"browser-automation\",\r\n      \"code-reviewer\",\r\n      \"disk-hygiene\",\r\n      \"docs-manager\",\r\n      \"gate-discipline\",\r\n      \"mcp-builder\",\r\n      \"plugin-builder\",\r\n      \"security-auditor\",\r\n      \"skill-manager\"\r\n    ],\r\n    \"skipped\": [],\r\n    \"migrated\": [],\r\n    \"renamed_locally_owned\": [],\r\n    \"retired\": [],\r\n    \"retired_locally_owned\": [],\r\n    \"agent_mirrored\": 0,\r\n    \"dry_run\": false\r\n  }\r\n}\r\n"
 			},
 			{
 				"id": "status-updated",
 				"line": "botcore --json skill-status",
 				"exit": 0,
-				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"skills\": [\r\n      {\r\n        \"name\": \"agent-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"bloat-sweeper\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.0.0\",\r\n        \"local_version\": \"1.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"botcore-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.3.0\",\r\n        \"local_version\": \"2.3.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"browser-automation\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"code-reviewer\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"docs-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.2.0\",\r\n        \"local_version\": \"2.2.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"mcp-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"plugin-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"security-auditor\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"skill-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"4.1.1\",\r\n        \"local_version\": \"4.1.1\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"ledger-rules\",\r\n        \"source\": null,\r\n        \"source_version\": null,\r\n        \"local_version\": \"0.0.0\",\r\n        \"status\": \"unmanaged\"\r\n      }\r\n    ],\r\n    \"summary\": {\r\n      \"ok\": 10,\r\n      \"stale\": 0,\r\n      \"unmanaged\": 1,\r\n      \"missing\": 0,\r\n      \"conflict\": 0,\r\n      \"renamed\": 0,\r\n      \"retired\": 0\r\n    }\r\n  }\r\n}\r\n"
+				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"skills\": [\r\n      {\r\n        \"name\": \"agent-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"bloat-sweeper\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.4.2\",\r\n        \"local_version\": \"1.4.2\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"botcore-config\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.4.0\",\r\n        \"local_version\": \"2.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"browser-automation\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.0.0\",\r\n        \"local_version\": \"2.0.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"code-reviewer\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.4.0\",\r\n        \"local_version\": \"2.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"disk-hygiene\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.4.0\",\r\n        \"local_version\": \"1.4.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"docs-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.2.0\",\r\n        \"local_version\": \"2.2.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"gate-discipline\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"1.8.2\",\r\n        \"local_version\": \"1.8.2\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"mcp-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.3.0\",\r\n        \"local_version\": \"2.3.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"plugin-builder\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.5.0\",\r\n        \"local_version\": \"2.5.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"security-auditor\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"2.1.0\",\r\n        \"local_version\": \"2.1.0\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"skill-manager\",\r\n        \"source\": \"botcore\",\r\n        \"source_version\": \"4.1.1\",\r\n        \"local_version\": \"4.1.1\",\r\n        \"status\": \"ok\"\r\n      },\r\n      {\r\n        \"name\": \"ledger-rules\",\r\n        \"source\": null,\r\n        \"source_version\": null,\r\n        \"local_version\": \"0.0.0\",\r\n        \"status\": \"unmanaged\"\r\n      }\r\n    ],\r\n    \"summary\": {\r\n      \"ok\": 12,\r\n      \"stale\": 0,\r\n      \"unmanaged\": 1,\r\n      \"missing\": 0,\r\n      \"conflict\": 0,\r\n      \"renamed\": 0,\r\n      \"retired\": 0\r\n    }\r\n  }\r\n}\r\n"
 			},
 			{
 				"id": "skill-lint",
 				"line": "botcore --json skill-lint",
 				"exit": 0,
-				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"path\": \"<workspace>\",\r\n    \"total\": 11,\r\n    \"passed\": 11,\r\n    \"errors\": 0,\r\n    \"warnings\": 0,\r\n    \"skills\": [\r\n      {\r\n        \"skill\": \"agent-config\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\agent-config\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"bloat-sweeper\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\bloat-sweeper\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"botcore-config\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\botcore-config\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"browser-automation\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\browser-automation\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"code-reviewer\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\code-reviewer\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"docs-manager\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\docs-manager\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"ledger-rules\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\ledger-rules\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"mcp-builder\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\mcp-builder\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"plugin-builder\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\plugin-builder\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"security-auditor\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\security-auditor\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"skill-manager\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\skill-manager\",\r\n        \"issues\": []\r\n      }\r\n    ],\r\n    \"listing\": {\r\n      \"characters\": 2496,\r\n      \"budget\": 8000\r\n    },\r\n    \"success\": true\r\n  },\r\n  \"suggestions\": [\r\n    \"All skills pass the skill lint rules\"\r\n  ]\r\n}\r\n"
+				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"path\": \"<workspace>\",\r\n    \"total\": 13,\r\n    \"passed\": 13,\r\n    \"errors\": 0,\r\n    \"warnings\": 0,\r\n    \"skills\": [\r\n      {\r\n        \"skill\": \"agent-config\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\agent-config\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"bloat-sweeper\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\bloat-sweeper\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"botcore-config\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\botcore-config\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"browser-automation\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\browser-automation\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"code-reviewer\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\code-reviewer\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"disk-hygiene\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\disk-hygiene\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"docs-manager\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\docs-manager\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"gate-discipline\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\gate-discipline\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"ledger-rules\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\ledger-rules\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"mcp-builder\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\mcp-builder\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"plugin-builder\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\plugin-builder\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"security-auditor\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\security-auditor\",\r\n        \"issues\": []\r\n      },\r\n      {\r\n        \"skill\": \"skill-manager\",\r\n        \"path\": \"<workspace>\\\\.claude\\\\skills\\\\skill-manager\",\r\n        \"issues\": []\r\n      }\r\n    ],\r\n    \"listing\": {\r\n      \"characters\": 2930,\r\n      \"budget\": 8000\r\n    },\r\n    \"success\": true\r\n  },\r\n  \"suggestions\": [\r\n    \"All skills pass the skill lint rules\"\r\n  ]\r\n}\r\n"
 			},
 			{
 				"id": "seed-skip",
 				"line": "botcore --json skill-seed --update",
 				"exit": 0,
-				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"seeded\": [],\r\n    \"updated\": [\r\n      \"agent-config\",\r\n      \"bloat-sweeper\",\r\n      \"botcore-config\",\r\n      \"browser-automation\",\r\n      \"docs-manager\",\r\n      \"mcp-builder\",\r\n      \"plugin-builder\",\r\n      \"security-auditor\",\r\n      \"skill-manager\"\r\n    ],\r\n    \"skipped\": [],\r\n    \"migrated\": [],\r\n    \"renamed_locally_owned\": [],\r\n    \"retired\": [],\r\n    \"retired_locally_owned\": [],\r\n    \"agent_mirrored\": 0,\r\n    \"dry_run\": false\r\n  }\r\n}\r\n"
+				"stdout": "{\r\n  \"success\": true,\r\n  \"data\": {\r\n    \"seeded\": [],\r\n    \"updated\": [\r\n      \"agent-config\",\r\n      \"bloat-sweeper\",\r\n      \"botcore-config\",\r\n      \"browser-automation\",\r\n      \"disk-hygiene\",\r\n      \"docs-manager\",\r\n      \"gate-discipline\",\r\n      \"mcp-builder\",\r\n      \"plugin-builder\",\r\n      \"security-auditor\",\r\n      \"skill-manager\"\r\n    ],\r\n    \"skipped\": [],\r\n    \"migrated\": [],\r\n    \"renamed_locally_owned\": [],\r\n    \"retired\": [],\r\n    \"retired_locally_owned\": [],\r\n    \"agent_mirrored\": 0,\r\n    \"dry_run\": false\r\n  }\r\n}\r\n"
 			}
 		]
 	},
@@ -305,7 +327,7 @@
 				},
 				{
 					"name": "botcore-docs",
-					"description": "Reference docs by topic (changeset, dev, docs, info, ledger, skill, spec, undo)",
+					"description": "Reference docs by topic (cdp, changeset, dev, disk, docs, failing-tests, gate-outcome, info, ledger, pr, skill, spec, undo)",
 					"inputSchema": {
 						"properties": {
 							"topic": {
@@ -342,7 +364,7 @@
 					"tool": "botcore-start",
 					"arguments": {},
 					"isError": false,
-					"text": "{\n  \"name\": \"botcore\",\n  \"version\": \"0.7.0\",\n  \"description\": \"botcore bot \\u2014 built on botcore\",\n  \"available_functions\": [\n    \"changeset_consume\",\n    \"changeset_create\",\n    \"changeset_delete\",\n    \"changeset_status\",\n    \"dev_build\",\n    \"dev_check_coverage\",\n    \"dev_check_deps\",\n    \"dev_check_paths\",\n    \"dev_check_size\",\n    \"dev_circular_imports\",\n    \"dev_dead_code\",\n    \"dev_dep_graph\",\n    \"dev_lint\",\n    \"dev_skill_lint\",\n    \"dev_test\",\n    \"dev_unused_deps\",\n    \"docs_check_agents\",\n    \"docs_check_changelog\",\n    \"docs_lint\",\n    \"docs_preflight\",\n    \"info_env\",\n    \"info_scripts\",\n    \"info_workspace\",\n    \"ledger_balance\",\n    \"research_query\",\n    \"research_stream\",\n    \"skill_adopt\",\n    \"skill_index\",\n    \"skill_lint\",\n    \"skill_lint_spec\",\n    \"skill_list\",\n    \"skill_seed\",\n    \"skill_status\",\n    \"skill_unadopt\",\n    \"spec_create\",\n    \"spec_delete\",\n    \"spec_status\",\n    \"spec_validate\",\n    \"undo_clear\",\n    \"undo_status\"\n  ],\n  \"topics\": [\n    \"changeset\",\n    \"dev\",\n    \"docs\",\n    \"info\",\n    \"ledger\",\n    \"skill\",\n    \"spec\",\n    \"undo\"\n  ]\n}"
+					"text": "{\n  \"name\": \"botcore\",\n  \"version\": \"0.25.0\",\n  \"description\": \"botcore bot \\u2014 built on botcore\",\n  \"available_functions\": [\n    \"cdp_attach\",\n    \"cdp_click\",\n    \"cdp_close\",\n    \"cdp_close_page\",\n    \"cdp_console\",\n    \"cdp_drag\",\n    \"cdp_emulate\",\n    \"cdp_eval\",\n    \"cdp_fill\",\n    \"cdp_fill_form\",\n    \"cdp_get_console_message\",\n    \"cdp_get_network\",\n    \"cdp_handle_dialog\",\n    \"cdp_hover\",\n    \"cdp_inspect\",\n    \"cdp_launch\",\n    \"cdp_list_network\",\n    \"cdp_list_pages\",\n    \"cdp_navigate\",\n    \"cdp_new_page\",\n    \"cdp_press\",\n    \"cdp_query\",\n    \"cdp_resize\",\n    \"cdp_screenshot\",\n    \"cdp_scroll\",\n    \"cdp_select_page\",\n    \"cdp_snapshot\",\n    \"cdp_trace_capture\",\n    \"cdp_trace_query\",\n    \"cdp_trace_summary\",\n    \"cdp_type\",\n    \"cdp_upload\",\n    \"cdp_wait\",\n    \"changeset_consume\",\n    \"changeset_create\",\n    \"changeset_delete\",\n    \"changeset_status\",\n    \"dev_build\",\n    \"dev_check_coverage\",\n    \"dev_check_deps\",\n    \"dev_check_paths\",\n    \"dev_check_size\",\n    \"dev_circular_imports\",\n    \"dev_dead_code\",\n    \"dev_dep_graph\",\n    \"dev_lint\",\n    \"dev_skill_lint\",\n    \"dev_snapshot\",\n    \"dev_test\",\n    \"dev_unused_deps\",\n    \"disk_keep\",\n    \"disk_reclaim\",\n    \"disk_remove_proof\",\n    \"disk_report\",\n    \"disk_restore\",\n    \"disk_run\",\n    \"disk_setup\",\n    \"disk_status\",\n    \"disk_unkeep\",\n    \"docs_check_agents\",\n    \"docs_check_changelog\",\n    \"docs_lint\",\n    \"docs_preflight\",\n    \"failing_tests_read\",\n    \"gate_outcome_collect\",\n    \"gate_outcome_replay\",\n    \"gate_outcome_report\",\n    \"info_env\",\n    \"info_scripts\",\n    \"info_workspace\",\n    \"ledger_balance\",\n    \"pr_drift\",\n    \"pr_status\",\n    \"pr_wait\",\n    \"research_query\",\n    \"research_stream\",\n    \"skill_adopt\",\n    \"skill_index\",\n    \"skill_lint\",\n    \"skill_lint_spec\",\n    \"skill_list\",\n    \"skill_seed\",\n    \"skill_status\",\n    \"skill_unadopt\",\n    \"skill_usage_collect\",\n    \"skill_usage_effect\",\n    \"skill_usage_report\",\n    \"skill_usage_triggers\",\n    \"spec_create\",\n    \"spec_delete\",\n    \"spec_status\",\n    \"spec_validate\",\n    \"undo_clear\",\n    \"undo_status\"\n  ],\n  \"topics\": [\n    \"cdp\",\n    \"changeset\",\n    \"dev\",\n    \"disk\",\n    \"docs\",\n    \"failing-tests\",\n    \"gate-outcome\",\n    \"info\",\n    \"ledger\",\n    \"pr\",\n    \"skill\",\n    \"spec\",\n    \"undo\"\n  ]\n}"
 				},
 				{
 					"id": "balance",
@@ -367,9 +389,1137 @@
 	},
 	"flat": {
 		"skipped": [
-			"skill_lint"
+			"pr_wait"
 		],
 		"tools": [
+			{
+				"name": "cdp_attach",
+				"description": "Attach to an existing CDP endpoint.",
+				"inputSchema": {
+					"properties": {
+						"endpoint": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Endpoint"
+						},
+						"port": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Port"
+						},
+						"profile_dir": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Profile Dir"
+						},
+						"force": {
+							"default": false,
+							"title": "Force",
+							"type": "boolean"
+						}
+					},
+					"title": "cdp_attachArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_click",
+				"description": "Click an element with extended options.\n\nSupports button (left/right/middle), double-click, modifier keys,\nand deep shadow DOM traversal.\n",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"x": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "X"
+						},
+						"y": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Y"
+						},
+						"button": {
+							"default": "left",
+							"title": "Button",
+							"type": "string"
+						},
+						"double": {
+							"default": false,
+							"title": "Double",
+							"type": "boolean"
+						},
+						"ctrl": {
+							"default": false,
+							"title": "Ctrl",
+							"type": "boolean"
+						},
+						"shift": {
+							"default": false,
+							"title": "Shift",
+							"type": "boolean"
+						},
+						"alt": {
+							"default": false,
+							"title": "Alt",
+							"type": "boolean"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"selector"
+					],
+					"title": "cdp_clickArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_close",
+				"description": "Close the active CDP session.",
+				"inputSchema": {
+					"properties": {},
+					"title": "cdp_closeArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_close_page",
+				"description": "Close a page by index.",
+				"inputSchema": {
+					"properties": {
+						"index": {
+							"default": 0,
+							"title": "Index",
+							"type": "integer"
+						}
+					},
+					"title": "cdp_close_pageArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_console",
+				"description": "Show captured console log entries with optional filtering.",
+				"inputSchema": {
+					"properties": {
+						"tail": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Tail"
+						},
+						"level": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Level"
+						},
+						"grep": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Grep"
+						},
+						"clear": {
+							"default": false,
+							"title": "Clear",
+							"type": "boolean"
+						}
+					},
+					"title": "cdp_consoleArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_drag",
+				"description": "Drag an element to a target selector or by offsets.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"to": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "To"
+						},
+						"dx": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Dx"
+						},
+						"dy": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Dy"
+						}
+					},
+					"required": [
+						"selector"
+					],
+					"title": "cdp_dragArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_emulate",
+				"description": "Emulate device/browser features and persist them across session commands.",
+				"inputSchema": {
+					"properties": {
+						"color_scheme": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Color Scheme"
+						},
+						"viewport": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Viewport"
+						},
+						"user_agent": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "User Agent"
+						},
+						"offline": {
+							"default": false,
+							"title": "Offline",
+							"type": "boolean"
+						},
+						"cpu_throttle": {
+							"anyOf": [
+								{
+									"type": "number"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Cpu Throttle"
+						},
+						"reset": {
+							"default": false,
+							"title": "Reset",
+							"type": "boolean"
+						}
+					},
+					"title": "cdp_emulateArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_eval",
+				"description": "Evaluate a JavaScript expression in the current page.",
+				"inputSchema": {
+					"properties": {
+						"expression": {
+							"title": "Expression",
+							"type": "string"
+						}
+					},
+					"required": [
+						"expression"
+					],
+					"title": "cdp_evalArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_fill",
+				"description": "Fill an input, textarea, or select element with a value.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"value": {
+							"title": "Value",
+							"type": "string"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"selector",
+						"value"
+					],
+					"title": "cdp_fillArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_fill_form",
+				"description": "Fill multiple form fields at once.",
+				"inputSchema": {
+					"properties": {
+						"fields": {
+							"additionalProperties": {
+								"type": "string"
+							},
+							"title": "Fields",
+							"type": "object"
+						}
+					},
+					"required": [
+						"fields"
+					],
+					"title": "cdp_fill_formArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_get_console_message",
+				"description": "Get a specific console message by index.",
+				"inputSchema": {
+					"properties": {
+						"index": {
+							"title": "Index",
+							"type": "integer"
+						}
+					},
+					"required": [
+						"index"
+					],
+					"title": "cdp_get_console_messageArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_get_network",
+				"description": "Get details of network requests matching a URL regex pattern.",
+				"inputSchema": {
+					"properties": {
+						"url_pattern": {
+							"title": "Url Pattern",
+							"type": "string"
+						}
+					},
+					"required": [
+						"url_pattern"
+					],
+					"title": "cdp_get_networkArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_handle_dialog",
+				"description": "Handle browser dialogs (alert, confirm, prompt).\n\nMust be called before triggering the dialog.\n",
+				"inputSchema": {
+					"properties": {
+						"action": {
+							"default": "accept",
+							"title": "Action",
+							"type": "string"
+						},
+						"prompt_text": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Prompt Text"
+						}
+					},
+					"title": "cdp_handle_dialogArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_hover",
+				"description": "Hover over an element to trigger hover states, tooltips, or menus.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"selector"
+					],
+					"title": "cdp_hoverArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_inspect",
+				"description": "Inspect element properties, attributes, styles, and state.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"prop": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Prop"
+						},
+						"attr": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Attr"
+						},
+						"style": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Style"
+						},
+						"text": {
+							"default": false,
+							"title": "Text",
+							"type": "boolean"
+						},
+						"visible": {
+							"default": false,
+							"title": "Visible",
+							"type": "boolean"
+						},
+						"enabled": {
+							"default": false,
+							"title": "Enabled",
+							"type": "boolean"
+						},
+						"focused": {
+							"default": false,
+							"title": "Focused",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"selector"
+					],
+					"title": "cdp_inspectArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_launch",
+				"description": "Launch Chromium with CDP enabled.",
+				"inputSchema": {
+					"properties": {
+						"url": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Url"
+						},
+						"headless": {
+							"default": false,
+							"title": "Headless",
+							"type": "boolean"
+						},
+						"port": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Port"
+						},
+						"profile_dir": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Profile Dir"
+						},
+						"force": {
+							"default": false,
+							"title": "Force",
+							"type": "boolean"
+						}
+					},
+					"title": "cdp_launchArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_list_network",
+				"description": "List network requests recorded by the page's Performance Resource Timing API.",
+				"inputSchema": {
+					"properties": {
+						"resource_type": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Resource Type"
+						},
+						"limit": {
+							"default": 50,
+							"title": "Limit",
+							"type": "integer"
+						}
+					},
+					"title": "cdp_list_networkArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_list_pages",
+				"description": "List all open pages/tabs in the browser.",
+				"inputSchema": {
+					"properties": {},
+					"title": "cdp_list_pagesArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_navigate",
+				"description": "Navigate the page to the given URL.",
+				"inputSchema": {
+					"properties": {
+						"url": {
+							"title": "Url",
+							"type": "string"
+						},
+						"wait_until": {
+							"default": "load",
+							"title": "Wait Until",
+							"type": "string"
+						}
+					},
+					"required": [
+						"url"
+					],
+					"title": "cdp_navigateArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_new_page",
+				"description": "Open a new page/tab in the browser.",
+				"inputSchema": {
+					"properties": {
+						"url": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Url"
+						}
+					},
+					"title": "cdp_new_pageArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_press",
+				"description": "Press a key or key combination (e.g. Enter, Control+a, Alt+Tab).",
+				"inputSchema": {
+					"properties": {
+						"key": {
+							"title": "Key",
+							"type": "string"
+						},
+						"selector": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Selector"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"key"
+					],
+					"title": "cdp_pressArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_query",
+				"description": "Query for elements with automatic shadow DOM traversal.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"deep": {
+							"default": true,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"selector"
+					],
+					"title": "cdp_queryArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_resize",
+				"description": "Resize the viewport to specified dimensions and persist it in the session.",
+				"inputSchema": {
+					"properties": {
+						"width": {
+							"title": "Width",
+							"type": "integer"
+						},
+						"height": {
+							"title": "Height",
+							"type": "integer"
+						}
+					},
+					"required": [
+						"width",
+						"height"
+					],
+					"title": "cdp_resizeArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_screenshot",
+				"description": "Capture a screenshot of the current page.",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Path"
+						},
+						"full_page": {
+							"default": false,
+							"title": "Full Page",
+							"type": "boolean"
+						}
+					},
+					"title": "cdp_screenshotArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_scroll",
+				"description": "Scroll an element into view or scroll the page by offset.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Selector"
+						},
+						"x": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "X"
+						},
+						"y": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Y"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"title": "cdp_scrollArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_select_page",
+				"description": "Select a page by index for subsequent commands.",
+				"inputSchema": {
+					"properties": {
+						"index": {
+							"title": "Index",
+							"type": "integer"
+						}
+					},
+					"required": [
+						"index"
+					],
+					"title": "cdp_select_pageArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_snapshot",
+				"description": "Take an accessibility tree snapshot of the page.",
+				"inputSchema": {
+					"properties": {
+						"root_selector": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Root Selector"
+						}
+					},
+					"title": "cdp_snapshotArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_trace_capture",
+				"description": "Capture a real Chrome DevTools performance trace for the current page or a navigated URL.",
+				"inputSchema": {
+					"properties": {
+						"url": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Url"
+						},
+						"path": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Path"
+						},
+						"name": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Name"
+						},
+						"wait_until": {
+							"default": "load",
+							"title": "Wait Until",
+							"type": "string"
+						},
+						"settle_ms": {
+							"default": 0,
+							"title": "Settle Ms",
+							"type": "integer"
+						},
+						"categories": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Categories"
+						},
+						"stream_format": {
+							"default": "json",
+							"title": "Stream Format",
+							"type": "string"
+						},
+						"stream_compression": {
+							"default": "none",
+							"title": "Stream Compression",
+							"type": "string"
+						},
+						"timeout_ms": {
+							"default": 30000,
+							"title": "Timeout Ms",
+							"type": "integer"
+						}
+					},
+					"title": "cdp_trace_captureArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_trace_query",
+				"description": "Run a PerfettoSQL query against a captured Chrome trace and return a compact row set.",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"title": "Path",
+							"type": "string"
+						},
+						"sql": {
+							"title": "Sql",
+							"type": "string"
+						},
+						"limit": {
+							"default": 100,
+							"title": "Limit",
+							"type": "integer"
+						}
+					},
+					"required": [
+						"path",
+						"sql"
+					],
+					"title": "cdp_trace_queryArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_trace_summary",
+				"description": "Summarize a captured Chrome trace into a stable, automation-friendly structure.",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"title": "Path",
+							"type": "string"
+						},
+						"top_slices_limit": {
+							"default": 10,
+							"title": "Top Slices Limit",
+							"type": "integer"
+						},
+						"long_task_threshold_ms": {
+							"default": 50,
+							"title": "Long Task Threshold Ms",
+							"type": "number"
+						}
+					},
+					"required": [
+						"path"
+					],
+					"title": "cdp_trace_summaryArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_type",
+				"description": "Type text into the focused element or a specific element.",
+				"inputSchema": {
+					"properties": {
+						"text": {
+							"title": "Text",
+							"type": "string"
+						},
+						"selector": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Selector"
+						},
+						"delay_ms": {
+							"default": 0,
+							"title": "Delay Ms",
+							"type": "integer"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"text"
+					],
+					"title": "cdp_typeArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_upload",
+				"description": "Upload a file through a file input element.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"title": "Selector",
+							"type": "string"
+						},
+						"file_path": {
+							"title": "File Path",
+							"type": "string"
+						},
+						"deep": {
+							"default": false,
+							"title": "Deep",
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"selector",
+						"file_path"
+					],
+					"title": "cdp_uploadArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "cdp_wait",
+				"description": "Wait for a selector, text, or timeout.",
+				"inputSchema": {
+					"properties": {
+						"selector": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Selector"
+						},
+						"ms": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Ms"
+						},
+						"hidden": {
+							"default": false,
+							"title": "Hidden",
+							"type": "boolean"
+						},
+						"text": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Text"
+						},
+						"timeout_ms": {
+							"default": 30000,
+							"title": "Timeout Ms",
+							"type": "integer"
+						}
+					},
+					"title": "cdp_waitArguments",
+					"type": "object"
+				}
+			},
 			{
 				"name": "changeset_consume",
 				"description": "Consume changeset files and update CHANGELOG.md.\n\nReads all pending changesets, groups by type, generates a changelog\nsection, inserts it into CHANGELOG.md, and deletes consumed files.\n\nArgs:\n    version: Version string (e.g. \"1.2.0\"). If None, uses [Unreleased].\n",
@@ -537,7 +1687,7 @@
 			},
 			{
 				"name": "dev_check_paths",
-				"description": "Scan for hardcoded paths that break cross-platform portability.\n\nDetects:\n- Windows absolute paths (drive-letter paths)\n- Unix/Mac absolute paths (home-directory paths)\n- Hardcoded localhost URLs with ports\n\nArgs:\n    path: Directory to scan (defaults to workspace src/)\n    include_warnings: Include warning-level issues (localhost URLs)\n",
+				"description": "Scan for hardcoded paths that break cross-platform portability.\n\nDetects:\n- Windows drive-letter paths, such as a path on drive C or D\n- Unix and macOS home-directory paths, under /home or /Users\n- Hardcoded localhost URLs with ports\n\nArgs:\n    path: Directory to scan (defaults to workspace src/)\n    include_warnings: Include warning-level issues (localhost URLs)\n",
 				"inputSchema": {
 					"properties": {
 						"path": {
@@ -798,6 +1948,71 @@
 				}
 			},
 			{
+				"name": "dev_snapshot",
+				"description": "Capture a read-only checkout integrity snapshot and optional diff-size comparison.\n\nArgs:\n    base: Git ref or SHA for diff-size statistics (default: HEAD).\n    compare_to: Prior dev_snapshot dict, JSON string, or 64-char sha256 digest to compare.\n    exclude_ref_prefixes: Ref prefixes to ignore (default: [\"refs/t3/\"]).\n    path: Directory inside the target git checkout (default: current workspace).\n",
+				"inputSchema": {
+					"properties": {
+						"base": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Base"
+						},
+						"compare_to": {
+							"anyOf": [
+								{
+									"additionalProperties": true,
+									"type": "object"
+								},
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Compare To"
+						},
+						"exclude_ref_prefixes": {
+							"anyOf": [
+								{
+									"items": {
+										"type": "string"
+									},
+									"type": "array"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Exclude Ref Prefixes"
+						},
+						"path": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Path"
+						}
+					},
+					"title": "dev_snapshotArguments",
+					"type": "object"
+				}
+			},
+			{
 				"name": "dev_test",
 				"description": "Run tests using the configured test runner.\n\nDispatches to pytest (Python), vitest (TypeScript), or cargo test (Rust).\nWhen multiple languages are configured and no --language is given,\nruns all sequentially.\n",
 				"inputSchema": {
@@ -871,8 +2086,265 @@
 				}
 			},
 			{
+				"name": "disk_keep",
+				"description": "Protect a worktree from every disk-* action until a date (14 days by default).",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"title": "Path",
+							"type": "string"
+						},
+						"until": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Until"
+						},
+						"reason": {
+							"default": "",
+							"title": "Reason",
+							"type": "string"
+						}
+					},
+					"required": [
+						"path"
+					],
+					"title": "disk_keepArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_reclaim",
+				"description": "Prune caches and aged folders (tier 0), strip idle build output (tier 1), and remove\nfinished worktrees (tier 2).\n\nA dry run unless apply=True (a dry run still writes a receipt). When a watched volume is\nbelow its threshold, or pressure=True, aged folders and tier 1 lower their idle thresholds\nin steps (1 day, then 6 hours; on still-low volumes, oldest-first down to 1 hour for aged\nfolders and largest-first down to 1 hour for >= 5 GiB idle tier-1 build directories) and\ntier 1 also strips `when = \"pressure\"` patterns until the volume recovers; with\npressure=True every threshold step runs. Every tier removes a worktree the\ntest-effectiveness proof marked whose run was cut off (its process gone). Tier 2 removes\nworktrees T3 Code does not manage that hold nothing unique and whose work has landed;\ninclude_restorable also removes those that hold nothing unique but have not landed.\nBranches are kept; disk_restore brings one back.\n",
+				"inputSchema": {
+					"properties": {
+						"tier": {
+							"default": 1,
+							"title": "Tier",
+							"type": "integer"
+						},
+						"apply": {
+							"default": false,
+							"title": "Apply",
+							"type": "boolean"
+						},
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						},
+						"pressure": {
+							"default": false,
+							"title": "Pressure",
+							"type": "boolean"
+						},
+						"budget_seconds": {
+							"default": 300,
+							"title": "Budget Seconds",
+							"type": "number"
+						},
+						"include_restorable": {
+							"default": false,
+							"title": "Include Restorable",
+							"type": "boolean"
+						}
+					},
+					"title": "disk_reclaimArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_remove_proof",
+				"description": "Remove a worktree the test-effectiveness proof made and marked with its lock.\n\nWith path: that worktree, when its proof's run is gone or is this call (the proof asking,\ndirectly or through the processes it started); repo names the repository when the folder\nis already gone. Without: every marked worktree of the repository (repo, else the current\nfolder's) whose run is gone, a run that was cut off. Another worktree is never touched.\n",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Path"
+						},
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						}
+					},
+					"title": "disk_remove_proofArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_report",
+				"description": "Report every worktree, cache and watched volume, and what each tier would reclaim.\n\nRead-only. Without machine settings it reports the repository holding the working\ndirectory. `unclassified` also lists ignored paths in each worktree that no [disk] pattern\nor declared copy covers, which is how a repository's list is finished.\n",
+				"inputSchema": {
+					"properties": {
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						},
+						"unclassified": {
+							"default": false,
+							"title": "Unclassified",
+							"type": "boolean"
+						},
+						"budget_seconds": {
+							"default": 180,
+							"title": "Budget Seconds",
+							"type": "number"
+						}
+					},
+					"title": "disk_reportArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_restore",
+				"description": "Recreate a worktree a tier 2 run removed, at the same path and commit.",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"title": "Path",
+							"type": "string"
+						}
+					},
+					"required": [
+						"path"
+					],
+					"title": "disk_restoreArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_run",
+				"description": "What the schedule runs: a free-space check, a reclaim when it is due or space is low,\nand then the hourly collections of skill usage and, for the checkouts the machine names, of\ngate outcomes.\n\n`own_process` says this process exists for the run and ends with it, as the scheduler's\ndoes. Such a run always ends. Both the disk work and the skill usage collection are\nwaited for while they report progress; once a step has said nothing for `QUIET_SECONDS`\n(or `USAGE_SECONDS` for collection) it is waiting, for a drive or for the owner's answer\nto the operating system, and the run leaves it. A step that is left starts nothing more:\nit stops at its next word, and the status says what it was doing.\n\nIn a process that lives on (a host, a caller's own program) a step left in a read would\nstay there, holding its lock. So there the call waits for its steps however long they\ntake, as it did before, and records what they wait for meanwhile. A call that is\ncancelled, or fails, tells its steps to stop and gives them `LEAVE_SECONDS`.\n",
+				"inputSchema": {
+					"properties": {
+						"force": {
+							"default": false,
+							"title": "Force",
+							"type": "boolean"
+						},
+						"own_process": {
+							"default": false,
+							"title": "Own Process",
+							"type": "boolean"
+						}
+					},
+					"title": "disk_runArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_setup",
+				"description": "Register this repository (and `repos`), record watched volumes, install the schedule.\n\nSafe to run again: it adds what is missing and never removes a repository or volume.\n`uninstall` removes the schedule only; settings and receipts stay where `disk-status` says.\n",
+				"inputSchema": {
+					"properties": {
+						"uninstall": {
+							"default": false,
+							"title": "Uninstall",
+							"type": "boolean"
+						},
+						"repos": {
+							"anyOf": [
+								{
+									"items": {
+										"type": "string"
+									},
+									"type": "array"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repos"
+						},
+						"install_schedule": {
+							"default": true,
+							"title": "Install Schedule",
+							"type": "boolean"
+						},
+						"remove_landed": {
+							"anyOf": [
+								{
+									"type": "boolean"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Remove Landed"
+						}
+					},
+					"title": "disk_setupArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_status",
+				"description": "The schedule, the last runs, free space on watched volumes, and whether anything is\nstale.\n\nNothing here can wait at the folder it is asked about. Everything read, the job's own\nfiles first and then the machine as it is now, has `STATUS_SECONDS` in all. When the\nmachine does not answer, the status says what it was reading and gives what the job\nlast wrote. The reader is left where it waits; it only reads.\n",
+				"inputSchema": {
+					"properties": {},
+					"title": "disk_statusArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "disk_unkeep",
+				"description": "Release a keep that disk-keep made. Another tool's lock is left alone.",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"title": "Path",
+							"type": "string"
+						}
+					},
+					"required": [
+						"path"
+					],
+					"title": "disk_unkeepArguments",
+					"type": "object"
+				}
+			},
+			{
 				"name": "docs_check_agents",
-				"description": "Check if AGENTS.md needs updating based on structural changes.",
+				"description": "Check whether AGENTS.md needs updating for what it owns: the top-level layout and the\npaths it names. Other structural changes are reported, not required.",
 				"inputSchema": {
 					"properties": {},
 					"title": "docs_check_agentsArguments",
@@ -912,10 +2384,320 @@
 			},
 			{
 				"name": "docs_preflight",
-				"description": "Run docs release-readiness checks via an AFD DirectClient pipeline.",
+				"description": "Run docs release-readiness checks via an AFD DirectClient pipeline.\n\nUnder a managed host the pipeline runs through that host, so its policy and middleware\nsee each check and the host must serve docs_check_changelog and docs_check_agents too;\noutside one it runs through the global registry.\n",
 				"inputSchema": {
 					"properties": {},
 					"title": "docs_preflightArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "failing_tests_read",
+				"description": "Read one run's whole log, given as ``text`` or the file at ``path``.\n\n``exit_code`` is the run's, when the caller has it: 0 says the run passed, so no other\nreason is given, and any other value with nothing named says it failed for a reason the log\ndoes not show.\n",
+				"inputSchema": {
+					"properties": {
+						"text": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Text"
+						},
+						"path": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Path"
+						},
+						"exit_code": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Exit Code"
+						}
+					},
+					"title": "failing_tests_readArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "gate_outcome_collect",
+				"description": "Read the repository's workflow runs, their attempts, jobs and steps from GitHub into\nthis machine's gate outcome record, going on from what every machine's record holds.\n\nArgs:\n    since_days: Whole UTC days to collect, today included: 1 to 365 (default 7).\n    sources: What to read: `ci` (the Actions runs), `main` (the fix commits and\n        reverts on the default branch, and the issues they close), `reviews` (the\n        findings blocks of pull requests merged in the window, this machine's proof runs\n        and the issues deferred findings name) and `runs` (this machine's local `pnpm\n        verify` runs). Default: `ci`.\n    requests: The most GitHub requests this collection makes: 1 to 5000 (default 1000).\n        It also stops when the account's hourly allowance is down to half.\n    rebuild: Ask GitHub again for everything in the window, whatever the record holds.\n",
+				"inputSchema": {
+					"properties": {
+						"since_days": {
+							"default": 7,
+							"title": "Since Days",
+							"type": "integer"
+						},
+						"sources": {
+							"anyOf": [
+								{
+									"items": {
+										"type": "string"
+									},
+									"type": "array"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Sources"
+						},
+						"requests": {
+							"default": 1000,
+							"title": "Requests",
+							"type": "integer"
+						},
+						"rebuild": {
+							"default": false,
+							"title": "Rebuild",
+							"type": "boolean"
+						}
+					},
+					"title": "gate_outcome_collectArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "gate_outcome_replay",
+				"description": "Replay a proposed workflow path filter, event change, or branch workflow diff over the\ncollected CI and local history before deciding.\n\nArgs:\n    workflow: Workflow file (such as `shed.yml`) or display name.\n    days: Whole UTC days to replay, ending today: 1 to 365 (default 60).\n    job: Optional job id or name in the workflow to narrow the replay to.\n    paths: Proposed `pull_request.paths` glob filters (only `*`, `**`, and leading `!`).\n    events: Proposed trigger events (`pull_request`, `merge_group`, `schedule`, `push`,\n        `workflow_dispatch`).\n    from_branch: Read the proposed trigger/event change from the working tree's workflow file\n        compared with the default branch's tip.\n    decision_out: Optional path inside the repository to draft a format-2 gate decision JSON\n        file with the replay's inputs and figures.\n",
+				"inputSchema": {
+					"properties": {
+						"workflow": {
+							"title": "Workflow",
+							"type": "string"
+						},
+						"days": {
+							"default": 60,
+							"title": "Days",
+							"type": "integer"
+						},
+						"job": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Job"
+						},
+						"paths": {
+							"anyOf": [
+								{
+									"items": {
+										"type": "string"
+									},
+									"type": "array"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Paths"
+						},
+						"events": {
+							"anyOf": [
+								{
+									"items": {
+										"type": "string"
+									},
+									"type": "array"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Events"
+						},
+						"from_branch": {
+							"default": false,
+							"title": "From Branch",
+							"type": "boolean"
+						},
+						"decision_out": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Decision Out"
+						}
+					},
+					"required": [
+						"workflow"
+					],
+					"title": "gate_outcome_replayArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "gate_outcome_report",
+				"description": "Report, for the repository of this checkout, each workflow's or each check's runs in\neach event over a window of whole UTC days: how they ended, counted apart, what they cost\nand, for the merge queue, its groups and how many had a failure. Read-only.\n\nArgs:\n    days: Whole UTC days in the window: 1 to 365 (default 7).\n    ending_days_ago: The window's last day is this many days before today: 0 to 365.\n    compare_ending_days_ago: Optional second window of the same length (`days`) whose last\n        day is this many days before today: 0 to 365. Adds `compare` (including `mix`: work\n        mix by commit type and unit) and authoring-model attribution (`attributed_share`,\n        `models`) on both windows' `coverage`.\n    by: `workflow`, `check` (a step of a job, or a command of a hook group step),\n        `area` (the fix commits on the default branch by the unit that holds their files,\n        and the escapes they close), `class` (review findings of merged pull requests and\n        escapes, by the class of defect: what got through, most first) or `decision` (the\n        decision files at the default branch's tip, newest first, with what came after).\n    where: Only runs of this event: `pull_request`, `merge_group`, `schedule`, `push`,\n        `workflow_dispatch`, or `local` (with `by: check`, from the `runs` source). Left out,\n        every CI event (and `local` rows with `by: check` when `runs` is collected).\n    workflow: Only this workflow, by its name (`CI`) or its file (`ci.yml`). Goes with\n        both groupings.\n    check: Only this check, written as its id (`ci.yml / TypeScript (Node 26.x) / Quality\n        gate / lint`). Goes with `by: check`, `class` (findings whose state it ran on, or\n        that added it or are covered by it) and `decision` (decisions that add it).\n    area: Only this area: a unit's folder (`packages/core`) or `repository`. With\n        `by: area` (or `several`) its commits are listed in `examples`; with `class`, its\n        findings and escapes; with `decision`, the decisions about it.\n    finding_class: With `by: class`, one class (`logic`, `contract`, `parity`, `claim`,\n        `security`, `concurrency`, `interface`, `other`): its rows are then by area.\n    decision: With `by: class`, the findings of one decision: `check-added`,\n        `check-unproven`, `no-check`, `deferred` or `open`, however old.\n    pull_request: With `by: class`, the findings of one pull request.\n    due: With `by: decision`, only the decisions whose day to look again has come (true)\n        or has not (false).\n    sort: `minutes` (the default), `failed` or `runs`; largest first.\n    limit: Rows to give, and entries of each other list: 1 to 75 (default 25); `more`\n        says how many each list left out.\n",
+				"inputSchema": {
+					"properties": {
+						"days": {
+							"default": 7,
+							"title": "Days",
+							"type": "integer"
+						},
+						"ending_days_ago": {
+							"default": 0,
+							"title": "Ending Days Ago",
+							"type": "integer"
+						},
+						"compare_ending_days_ago": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Compare Ending Days Ago"
+						},
+						"by": {
+							"default": "workflow",
+							"title": "By",
+							"type": "string"
+						},
+						"where": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Where"
+						},
+						"workflow": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Workflow"
+						},
+						"check": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Check"
+						},
+						"area": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Area"
+						},
+						"finding_class": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Finding Class"
+						},
+						"decision": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Decision"
+						},
+						"pull_request": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Pull Request"
+						},
+						"due": {
+							"anyOf": [
+								{
+									"type": "boolean"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Due"
+						},
+						"sort": {
+							"default": "minutes",
+							"title": "Sort",
+							"type": "string"
+						},
+						"limit": {
+							"default": 25,
+							"title": "Limit",
+							"type": "integer"
+						}
+					},
+					"title": "gate_outcome_reportArguments",
 					"type": "object"
 				}
 			},
@@ -943,6 +2725,102 @@
 				"inputSchema": {
 					"properties": {},
 					"title": "info_workspaceArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "pr_drift",
+				"description": "Gather PR staleness, base-branch drift, overlapping PRs, and author credits.\n\nRead-only by default (``fetch=False`` makes no local git ref changes).\n\nArgs:\n    pr: Pull request number, URL, or None for the current branch's PR.\n    repo: Repository slug (owner/name); inferred from PR URL or git origin when omitted.\n    fetch: When True, run ``git fetch --no-tags origin`` for the base ref before analysis.\n    after_rebase_from: Prior pre-rebase head SHA to summarize with ``git range-diff``.\n    scan_overlapping_prs: Number of recent open/merged PRs to check for file overlap (0 skips).\n",
+				"inputSchema": {
+					"properties": {
+						"pr": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Pr"
+						},
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						},
+						"fetch": {
+							"default": false,
+							"title": "Fetch",
+							"type": "boolean"
+						},
+						"after_rebase_from": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "After Rebase From"
+						},
+						"scan_overlapping_prs": {
+							"default": 10,
+							"title": "Scan Overlapping Prs",
+							"type": "integer"
+						}
+					},
+					"title": "pr_driftArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "pr_status",
+				"description": "Inspect a pull request's checks, bots, merge queue, and readiness. Read-only.\n\nArgs:\n    pr: Pull request number, URL, or None for the current branch's PR.\n    repo: Repository slug (owner/name); inferred from PR URL or git origin when omitted.\n",
+				"inputSchema": {
+					"properties": {
+						"pr": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Pr"
+						},
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						}
+					},
+					"title": "pr_statusArguments",
 					"type": "object"
 				}
 			},
@@ -1038,8 +2916,35 @@
 				}
 			},
 			{
+				"name": "skill_lint",
+				"description": "Lint the workspace's skills with rules SK001-SK020.\n\nArgs:\n    path: A skill under the configured skills directory, or an absolute skill\n        directory. None lints every skill in the skills directory.\n    strict: If True, every warning is reported as an error.\n",
+				"inputSchema": {
+					"properties": {
+						"path": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Path"
+						},
+						"strict": {
+							"default": false,
+							"title": "Strict",
+							"type": "boolean"
+						}
+					},
+					"title": "skill_lintArguments",
+					"type": "object"
+				}
+			},
+			{
 				"name": "skill_lint_spec",
-				"description": "Lint SKILL.md files under a path with the shared skill rules (SK001-SK019).\n\nArgs:\n    path: Directory containing skills (or a single skill directory).\n          Defaults to current working directory.\n",
+				"description": "Lint SKILL.md files under a path with the shared skill rules (SK001-SK020).\n\nArgs:\n    path: Directory containing skills (or a single skill directory).\n          Defaults to the host's target, or the current working directory outside one.\n",
 				"inputSchema": {
 					"properties": {
 						"path": {
@@ -1166,6 +3071,184 @@
 						"name"
 					],
 					"title": "skill_unadoptArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "skill_usage_collect",
+				"description": "Add the skill loads recorded since the last collection to this machine's record.\n\nReads T3 Code's store (Claude and Codex threads alike) and, for the sessions T3 Code did\nnot run, Claude Code's transcripts; both read-only. It continues from the last\ncollection of the store and reads everything again once a week, since a thread moved to\nthis machine can be older than the last collection; of the transcripts it opens only\nthose that changed.\n\nArgs:\n    since_days: Re-read this many days of T3 Code's store instead of continuing from the\n        last collection of it.\n    t3_store: Read this T3 Code store instead of this machine's; needs `machine`.\n    machine: The machine a store named with `t3_store` came from.\n    rebuild: Read everything and replace what was recognised before in items the store\n        still holds, after an upgrade changed what counts as a load. Events whose items\n        the store no longer holds are kept.\n",
+				"inputSchema": {
+					"properties": {
+						"since_days": {
+							"anyOf": [
+								{
+									"type": "integer"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Since Days"
+						},
+						"t3_store": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "T3 Store"
+						},
+						"machine": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Machine"
+						},
+						"rebuild": {
+							"default": false,
+							"title": "Rebuild",
+							"type": "boolean"
+						}
+					},
+					"title": "skill_usage_collectArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "skill_usage_effect",
+				"description": "For each mistake a repository names (`[[skills.traps]]`), how often its merged changes\nmade it when their session had loaded the skill that names it, and when it had not.\n\nEach change to a trap's paths is judged as `skill-usage-triggers` judges it: `loaded`,\n`missed` or `unknown` with the reason. The trap's check says whether the change made the\nmistake. Per trap: `changes`, `exempt` (it also touched an `unless_paths` glob), each arm's\n`changes`, `hits` and `rate`, the unknown changes, `delta` (the missed arm's rate less the\nloaded arm's, once each arm has twenty judged changes; null before) and `examples`, the\nchanges that made the mistake, newest first. Only what reached the default branch is seen.\n\nArgs:\n    days: Length of the window in days.\n    repo: The repository's checkout; the one holding the working directory when left out.\n",
+				"inputSchema": {
+					"properties": {
+						"days": {
+							"default": 30,
+							"title": "Days",
+							"type": "integer"
+						},
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						}
+					},
+					"title": "skill_usage_effectArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "skill_usage_report",
+				"description": "Report skill use over `days` days from this machine's record.\n\nPer skill: the sessions that used it, out of how many sessions the project had; loads;\nwhich harness, model, machine and agent loaded it and how; the sessions where the person\nasked for it; the most context it can have cost (SKILL.md size times loads) and what it\nadds to every session's skill listing. `quiet` lists skills a project's checkout holds\nthat nothing used in the window.\n\nArgs:\n    days: Length of the window in days.\n    project: Only this project: `owner/name`, or the name alone.\n    harness: Only loads by this harness, as the record names it (`claude`, `codex`).\n    ending_days_ago: End the window this many days ago, to compare two periods.\n    skill: Only this skill, by its current name or one it was loaded as.\n    agent: Only loads by this agent: `main`, `delegate` or `subagent`.\n    limit: At most this many skills, most used first; `more` says how many were cut.\n",
+				"inputSchema": {
+					"properties": {
+						"days": {
+							"default": 30,
+							"title": "Days",
+							"type": "integer"
+						},
+						"project": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Project"
+						},
+						"harness": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Harness"
+						},
+						"ending_days_ago": {
+							"default": 0,
+							"title": "Ending Days Ago",
+							"type": "integer"
+						},
+						"skill": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Skill"
+						},
+						"agent": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Agent"
+						},
+						"limit": {
+							"default": 50,
+							"title": "Limit",
+							"type": "integer"
+						}
+					},
+					"title": "skill_usage_reportArguments",
+					"type": "object"
+				}
+			},
+			{
+				"name": "skill_usage_triggers",
+				"description": "For each skill a repository requires, the merged changes to its paths and whether the\nsession that opened each one's pull request had loaded the skill by then.\n\nA change is `loaded` when that session had loaded the skill, itself or through a\nsubagent, by the time it opened the pull request. A fleet cell's change, whose pull\nrequest the merge lane opened, is judged by the sessions its commit's `Factory-session:`\ntrailers name, as of the commit's author time. It is `missed` when that session never\nloaded it before the change merged, and names the session. Everything else is `unknown`,\nand `unknown_why` gives the reason: the change has no pull request of its own, no session\nin the record is linked to it, no session linked to it is known to have opened it, the\nrecord does not place the opening before the merge, the session loaded the skill only\nafter opening it, the skill may have been loaded where the record cannot be sure, or the\nrecord does not yet reach the change's merge on every machine.\n\nArgs:\n    days: Length of the window in days.\n    repo: The repository's checkout; the one holding the working directory when left out.\n",
+				"inputSchema": {
+					"properties": {
+						"days": {
+							"default": 30,
+							"title": "Days",
+							"type": "integer"
+						},
+						"repo": {
+							"anyOf": [
+								{
+									"type": "string"
+								},
+								{
+									"type": "null"
+								}
+							],
+							"default": null,
+							"title": "Repo"
+						}
+					},
+					"title": "skill_usage_triggersArguments",
 					"type": "object"
 				}
 			},

@@ -21,11 +21,15 @@
  * Usage:
  *   node packages/examples/todo/frontends/shared/benchmark/run-measure.mjs --smoke
  *   node packages/examples/todo/frontends/shared/benchmark/run-measure.mjs --task all --runs 3 --model sonnet --out /tmp/controls-measure
+ *   node packages/examples/todo/frontends/shared/benchmark/run-measure.mjs --replay /tmp/controls-measure/settings/run-1/browser --arms browser --task settings --out /tmp/frames
+ *
+ * `--replay` makes a finished run's recorded calls again, with no model, on a fresh screen. It saves
+ * a picture after each call and stops if an answer's length shows that the screen has changed.
  */
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createServer as createNetServer } from 'node:net';
@@ -38,7 +42,8 @@ import { PERSON_CONCURRENT_NAME, scoreGuardrails, scoreSettingsTask } from './se
 
 const BENCH_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SHARED_ROOT = path.resolve(BENCH_DIR, '..');
-const TOOL_PATH = path.join(BENCH_DIR, 'tool.mjs');
+// With forward slashes on Windows too: Bash would drop the others, and the allow rule has to match.
+const TOOL_PATH = path.join(BENCH_DIR, 'tool.mjs').replaceAll('\\', '/');
 
 const requireLocal = createRequire(import.meta.url);
 const ZOD_MINI_ENTRY = requireLocal.resolve('zod/mini').replace(/\.cjs$/, '.js');
@@ -184,9 +189,21 @@ function createAgentTools(page, tools) {
 	return Object.fromEntries(tools.map((t) => [t.name, call(t.name)]));
 }
 
-async function openArmScreen({ appUrl, browser, mode, scenario, token, dir }) {
+async function openArmScreen({
+	appUrl,
+	browser,
+	mode,
+	scenario,
+	token,
+	dir,
+	viewport = { width: 960, height: 900 },
+	scale = 1,
+}) {
 	mkdirSync(dir, { recursive: true });
-	const context = await browser.newContext({ viewport: { width: 960, height: 900 } });
+	const context = await browser.newContext({
+		viewport,
+		deviceScaleFactor: scale,
+	});
 	const page = await context.newPage();
 	const pageErrors = [];
 	page.on('pageerror', (err) => {
@@ -357,6 +374,9 @@ async function runArm({ appUrl, browser, arm, task, round, order, model, token, 
 			'--strict-mcp-config',
 			'--allowedTools',
 			`Bash(node ${TOOL_PATH}:*)`,
+			// Without this computer's settings, which can allow more of the shell than the one tool.
+			'--setting-sources',
+			'project',
 		],
 		{
 			model,
@@ -414,6 +434,8 @@ async function runArm({ appUrl, browser, arm, task, round, order, model, token, 
 		correct,
 		wrongFills,
 		reasons,
+		// The alias in `--model` moves between releases; the CLI reports the model that answered.
+		modelIds: Object.keys(result.modelUsage ?? {}),
 		callLog: screen.stats.callLog,
 		pageErrors: screen.stats.pageErrors,
 		message: finalMessage,
@@ -530,6 +552,85 @@ async function runSmoke(appUrl, browser, outDir) {
 	);
 }
 
+// ── Replay (no model calls) ──────────────────────────────────────────────────
+
+const REPLAY_VIEWPORT = { width: 640, height: 560 };
+
+/** What a snapshot calls the element at `ref`, as `{ role, name }`. */
+function describeRef(snapshot, ref) {
+	const line = snapshot.split('\n').find((candidate) => candidate.includes(`[ref=${ref}]`));
+	const match = line?.match(/^\s*- '?([\w-]+)(?: "((?:[^"\\]|\\.)*)")?/);
+	return match ? { role: match[1], name: match[2] ?? '' } : null;
+}
+
+async function replayRun({ appUrl, browser, arm, scenario, runDir, outDir }) {
+	const calls = readFileSync(path.join(runDir, 'calls.jsonl'), 'utf8')
+		.split('\n')
+		.filter(Boolean)
+		.map((line) => JSON.parse(line));
+	const screen = await openArmScreen({
+		appUrl,
+		browser,
+		mode: arm,
+		scenario,
+		token: randomUUID(),
+		dir: outDir,
+		viewport: REPLAY_VIEWPORT,
+		scale: 2,
+	});
+	const { page } = screen;
+	await page.addStyleTag({ path: path.join(BENCH_DIR, 'replay.css') });
+	const tools = screen.tools ? createAgentTools(page, screen.tools) : createBrowserTools(page);
+	const frames = [];
+	let lastSnapshot = '';
+	const shoot = async (index) => {
+		const file = `${String(index).padStart(2, '0')}.png`;
+		await page.screenshot({ path: path.join(outDir, file), animations: 'disabled' });
+		return file;
+	};
+	const opening = await shoot(0);
+	for (const [index, call] of calls.entries()) {
+		const ref = arm === 'browser' && /^e\d+$/.test(call.args[0] ?? '') ? call.args[0] : null;
+		const box = ref
+			? await page
+					.locator(`aria-ref=${ref}`)
+					.boundingBox({ timeout: 1000 })
+					.catch(() => null)
+			: null;
+		let result;
+		try {
+			result = await tools[call.tool](...call.args);
+		} catch (error) {
+			result = { error: String(error?.message ?? error).split('\n')[0] };
+		}
+		const text = typeof result === 'string' ? result : JSON.stringify(result);
+		// A snapshot must match to the character. A command's result also carries durations, whose
+		// digits vary between runs.
+		const slack = typeof result === 'string' ? 0 : 16;
+		if (Math.abs(text.length - call.chars) > slack) {
+			throw new Error(
+				`Call ${index + 1} (${call.tool} ${call.args.join(' ')}) answered ${text.length} characters, but the run recorded ${call.chars}. The screen has changed since the run.`
+			);
+		}
+		frames.push({
+			...call,
+			target: ref ? describeRef(lastSnapshot, ref) : null,
+			box,
+			failed: typeof result === 'object' && result !== null && 'error' in result,
+			answer: text,
+			frame: await shoot(index + 1),
+		});
+		if (typeof result === 'string') lastSnapshot = result;
+	}
+	const saved = await page.evaluate(() => window.__saved ?? []);
+	await screen.close();
+	writeFileSync(
+		path.join(outDir, 'replay.json'),
+		`${JSON.stringify({ arm, scenario, round: Number(/run-(\d+)/.exec(runDir)?.[1]), viewport: REPLAY_VIEWPORT, opening, saved: saved.length, frames }, null, 2)}\n`
+	);
+	console.log(`Replayed ${calls.length} calls. Every answer matches the recorded length.`);
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 const { values: flags } = parseArgs({
@@ -540,6 +641,7 @@ const { values: flags } = parseArgs({
 		runs: { type: 'string', default: '3' },
 		model: { type: 'string', default: 'sonnet' },
 		out: { type: 'string' },
+		replay: { type: 'string' },
 	},
 });
 
@@ -552,6 +654,15 @@ const browser = await chromium.launch({ headless: true });
 try {
 	if (flags.smoke) {
 		await runSmoke(app.url, browser, outDir);
+	} else if (flags.replay) {
+		await replayRun({
+			appUrl: app.url,
+			browser,
+			arm: flags.arms,
+			scenario: flags.task === 'all' ? 'settings' : flags.task,
+			runDir: flags.replay,
+			outDir,
+		});
 	} else {
 		const tasks = flags.task === 'all' ? ['settings', 'guardrails'] : [flags.task];
 		const arms = flags.arms

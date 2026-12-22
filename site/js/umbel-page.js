@@ -3,7 +3,6 @@
 // runs here is the check on the brief's source: the page recomputes the pack's
 // digest from the pack's files and compares it with the one Umbel printed.
 
-import { initStatements } from './statements.js';
 import { day, loadRuns, recomputeDigest } from './umbel-runtime.js';
 import './widows.js';
 
@@ -21,7 +20,7 @@ const recorded = await loadRuns();
 const brief = recorded.run('brief').result.data;
 const lines = brief.text.trimEnd().split('\n');
 
-// ── Fig. 01: the brief, line by line ────────────────────────────────────
+// ── the brief, line by line ────────────────────────────────────
 
 /** Which of the notes beside the brief a line belongs to. */
 function noteOf(line, index) {
@@ -57,7 +56,7 @@ for (const item of $$('[data-notes] li')) {
 	for (const type of ['pointerleave', 'blur']) item.addEventListener(type, () => point(null));
 }
 
-// ── Hero and Fig. 01: is the digest Umbel printed the digest of these files? ──
+// ── Hero and brief: is the digest Umbel printed the digest of these files? ──
 
 $('[data-hero-brief]').textContent = lines.slice(0, 2).join('\n');
 
@@ -86,7 +85,7 @@ async function checkSource() {
 	document.documentElement.dataset.digest = matches ? 'matches' : 'unchecked';
 }
 
-// ── Fig. 03: the guessed tag ────────────────────────────────────────────
+// ── the guessed tag ────────────────────────────────────────────
 
 function renderGuess() {
 	const run = recorded.run('brief-source');
@@ -108,7 +107,6 @@ function renderGuess() {
 	$('[data-guess-reasoning]').textContent = reasoning;
 }
 
-initStatements();
 renderGuess();
 await checkSource();
 document.documentElement.dataset.umbel = 'ready';

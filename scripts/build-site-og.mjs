@@ -2,9 +2,9 @@
 /**
  * The home page's social preview image, site/og.png (1200 by 630).
  *
- * It is drawn as a page and captured in Chromium: the hero's statement over
+ * It is drawn as a page and captured in Chromium: the hero's sentence over
  * the red field, the /AFD wordmark from site/svg/wordmark.svg, and the hero's
- * slashes at the wordmark's 20 degree lean. Every colour is read by name from
+ * slash at the wordmark's 20 degree lean. Every colour is read by name from
  * site/css/tokens-m2.css.
  *
  *   node scripts/build-site-og.mjs
@@ -31,7 +31,6 @@ function token(name) {
 }
 const red = token('afd-red');
 const redDeep = token('afd-red-700');
-const redInk = token('afd-red-ink');
 const ink = token('afd-ink');
 const paper = token('afd-paper');
 
@@ -58,26 +57,18 @@ const html = `<!doctype html><html><head><meta charset="utf-8">
 body { position: relative; width: ${W}px; height: ${H}px; overflow: hidden; background: ${red}; color: ${ink}; font-family: 'IBM Plex Mono', monospace; }
 .band { position: absolute; inset: 0; }
 .wide { background: ${redDeep}; clip-path: ${band(860, 320)}; }
-.thin { background: ${redInk}; clip-path: ${band(1270, 14)}; }
-.crop { position: absolute; width: 22px; height: 22px; border: 0 solid ${ink}; }
-.tl { top: 18px; left: 18px; border-top-width: 3px; border-left-width: 3px; }
-.tr { top: 18px; right: 18px; border-top-width: 3px; border-right-width: 3px; }
-.bl { bottom: 18px; left: 18px; border-bottom-width: 3px; border-left-width: 3px; }
-.br { bottom: 18px; right: 18px; border-bottom-width: 3px; border-right-width: 3px; }
 .mark { position: absolute; left: 64px; top: 62px; height: 38px; }
 .mark svg { display: block; width: auto; height: 100%; }
 .mark .slash { fill: ${paper}; }
-.label { position: absolute; right: 64px; top: 70px; font-weight: 600; font-size: 19px; letter-spacing: 0.06em; text-transform: uppercase; }
-h1 { position: absolute; left: 60px; top: 318px; font: 400 112px/0.86 'Archivo Black', sans-serif; letter-spacing: -0.01em; text-transform: uppercase; }
-h1 em { font-style: normal; color: ${paper}; }
-.foot { position: absolute; left: 64px; bottom: 56px; font-weight: 500; font-size: 21px; }
+.label { position: absolute; right: 64px; top: 70px; font-weight: 600; font-size: 22px; }
+h1 { position: absolute; left: 60px; top: 196px; font: 400 84px/1.06 'Archivo Black', sans-serif; letter-spacing: -0.02em; }
+.foot { position: absolute; left: 64px; bottom: 56px; font-weight: 500; font-size: 23px; }
 </style></head><body>
-<div class="band wide"></div><div class="band thin"></div>
-<span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
+<div class="band wide"></div>
 <div class="mark">${wordmark}</div>
-<p class="label">Agent-first development</p>
-<h1>Commands are<br>the <em>product.</em></h1>
-<p class="foot">Libraries for TypeScript, Python, Rust and C++.</p>
+<p class="label">Agent-First Development</p>
+<h1>Give your app<br>an interface made<br>for AI agents.</h1>
+<p class="foot">Open source, for TypeScript, Python, Rust and C++.</p>
 </body></html>`;
 
 const browser = await chromium.launch();

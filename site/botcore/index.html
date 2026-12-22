@@ -59,7 +59,7 @@
 						<div class="area-hero-text">
 							<h1 class="area-name">Botcore</h1>
 							<p class="area-is">
-								Coding-agent tooling, as one package.<br><span>The same in every repo.</span>
+								Commands for coding agents.<br><span>Lint, test and skills in one Python package.</span>
 							</p>
 							<p class="area-lead">
 								Botcore is a Python package a repository installs so the agents coding in it share
@@ -88,7 +88,7 @@
 								</div>
 								<div>
 									<dt><code>botcore-docs</code></dt>
-									<dd>Reference docs by topic (changeset, dev, docs, info, skill, spec, undo)</dd>
+									<dd>Reference docs by topic (cdp, changeset, dev, disk, docs, failing-tests, gate-outcome, info, pr, skill, spec, undo)</dd>
 								</div>
 								<div>
 									<dt><code>botcore-run</code></dt>
@@ -97,13 +97,13 @@
 							</dl>
 							<p class="hero-answer">
 								<span class="mono">Behind them</span>
-								<span data-hero-answer>39 commands and 7 pages of reference, each asked for by name. The whole list above is 646 bytes.</span>
+								<span data-hero-answer>93 commands and 12 pages of reference, each asked for by name. The whole list above is 690 bytes.</span>
 							</p>
 						</figure>
 					</div>
 					<dl class="hero-facts">
 						<div>
-							<dt><span data-tool-count>3</span> tools, <span data-command-count>39</span> commands</dt>
+							<dt><span data-tool-count>3</span> tools, <span data-command-count>93</span> commands</dt>
 							<dd>An agent's tool list stays the same size however many commands sit behind it.</dd>
 						</div>
 						<div>
@@ -111,7 +111,7 @@
 							<dd>ruff, biome or clippy. pytest, vitest or cargo test. Botcore reads the project and chooses.</dd>
 						</div>
 						<div>
-							<dt><span data-skill-count>10</span> skills to start with</dt>
+							<dt><span data-skill-count>12</span> skills to start with</dt>
 							<dd>An update rewrites the ones Botcore owns and leaves the ones your repo wrote.</dd>
 						</div>
 					</dl>
@@ -121,8 +121,7 @@
 			<section class="d-section d-section--ink" id="session">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 01</span>The session</span>
-						<h2>Ask, read, run.<br><span>One real session.</span></h2>
+						<h2>A recorded session <span>between an agent and Botcore.</span></h2>
 					</div>
 					<p class="surface-hint">
 						<b>Pick a step</b
@@ -154,8 +153,7 @@
 			<section class="d-section d-section--rest" id="cost">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 02</span>The cost</span>
-						<h2 class="lit" data-lit>Three tools carry<br><span>however many commands.</span></h2>
+						<h2>An agent sees three tools <span>however many commands there are.</span></h2>
 					</div>
 					<p class="d-lead">
 						A server that lists one tool for each command hands an agent every name, description
@@ -166,13 +164,13 @@
 						<div class="bc-cost-row">
 							<div class="bc-cost-label">
 								<span class="mono">One tool for each command</span>
-								<p data-flat-note>38 tools, all listed before the agent has done anything.</p>
+								<p data-flat-note>92 tools, all listed before the agent has done anything.</p>
 							</div>
 							<div class="bc-measure">
 								<div class="bc-bar" data-flat-bar role="img" aria-label="The size of a tool list with one tool for each command"></div>
 								<p class="bc-key" data-flat-key></p>
 							</div>
-							<output class="bc-cost-total" data-flat-total>16,401 bytes</output>
+							<output class="bc-cost-total" data-flat-total>52,633 bytes</output>
 						</div>
 						<div class="bc-cost-row">
 							<div class="bc-cost-label">
@@ -184,7 +182,7 @@
 								<div class="bc-bar" data-meta-bar role="img" aria-label="The size of what an agent has read from Botcore"></div>
 								<p class="bc-key" data-meta-key aria-live="polite"></p>
 							</div>
-							<output class="bc-cost-total" data-meta-total>2,528 bytes</output>
+							<output class="bc-cost-total" data-meta-total>4,195 bytes</output>
 						</div>
 					</div>
 					<p class="bc-verdict" data-cost-verdict aria-live="polite"></p>
@@ -194,11 +192,9 @@
 			</section>
 
 			<section class="d-section d-section--deep" id="language">
-				<span class="big-numeral" aria-hidden="true">03</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 03</span>The language</span>
-						<h2>It reads the project.<br><span>Then picks the tool.</span></h2>
+						<h2>It works out which tools your project uses <span>and runs those.</span></h2>
 					</div>
 					<p class="d-lead">
 						The same line, <code>botcore init</code>, in three projects. Botcore finds the file
@@ -225,7 +221,7 @@
 							<pre tabindex="0"><code data-config></code></pre>
 						</figure>
 						<div>
-							<h3>Change any line.</h3>
+							<h3>You can change any line</h3>
 							<p>
 								The file is yours once it is written. Set a different linter, raise a threshold,
 								or name a language for each directory of a monorepo. A project with no file at
@@ -240,8 +236,7 @@
 			<section class="d-section d-section--rest" id="plugins">
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 04</span>The plugin</span>
-						<h2>Add your own command.<br><span>The tool list stays put.</span></h2>
+						<h2>Add your own commands <span>with a small Python plugin.</span></h2>
 					</div>
 					<p class="d-lead">
 						A plugin is a Python class with one method, named in your package's entry points.
@@ -282,15 +277,13 @@
 			</section>
 
 			<section class="d-section d-section--agent" id="skills">
-				<span class="big-numeral" aria-hidden="true">05</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 05</span>The skills</span>
-						<h2>Skills that stay current.<br><span>Yours stay yours.</span></h2>
+						<h2>It keeps its own skills up to date <span>and leaves yours alone.</span></h2>
 					</div>
 					<p class="d-lead">
 						A skill is a folder of guidance an agent loads when a task calls for it. Botcore
-						ships <span data-skill-count>10</span> and copies them into the repo. Each copy says
+						ships <span data-skill-count>12</span> and copies them into the repo. Each copy says
 						who owns it, so an update knows what it may rewrite.
 					</p>
 					<div class="bc-scroll">
@@ -328,11 +321,9 @@
 			</section>
 
 			<section class="d-section d-section--ink" id="start">
-				<span class="big-numeral" aria-hidden="true">06</span>
 				<div class="wrap">
 					<div class="editorial-heading">
-						<span class="section-index"><span class="fig-chip">Fig. 06</span>The start</span>
-						<h2>Install it.<br><span>Then one line per repo.</span></h2>
+						<h2>Install it <span>and set up a repository.</span></h2>
 					</div>
 					<div class="installs">
 						<div>
@@ -378,7 +369,8 @@
 							<span class="mono">Status</span>
 							<p>
 								<strong data-maturity="botcore">Beta, on PyPI.</strong> <code>lushly-botcore</code>
-								<span data-version>0.7.0</span> needs Python 3.11 or later. The
+								needs Python 3.11 or later. This page was recorded from the
+								repository at version <span data-version>0.26.0</span>. The
 								<code>botcore-run</code> tool runs the Python it is sent, with your permissions,
 								so it is for a local agent you trust. The command line covers setup, skills and
 								changesets; the lint, test and quality commands are reached over MCP. Linting and
@@ -412,18 +404,9 @@
 			</section>
 		</main>
 		<footer class="footer wrap">
-			<div class="founder-note">
-				<span class="section-index">A designer's perspective</span>
-				<p>
-					AFD grew out of thirty years of building interfaces, and the realization that the most
-					durable layer isn't the UI. <strong>It's the commands underneath.</strong>
-				</p>
-				<a href="https://github.com/Falkicon">Jason Falk / Creator of AFD</a>
-			</div>
 			<a href="../" class="wordmark" aria-label="AFD home"
 				><svg viewBox="0 0 2409 688" aria-hidden="true" focusable="false"><path class="wordmark-slash" fill="#f74431" d="M0 688 L251 0 L416 0 L165 688 Z"/><path fill="currentColor" d="M790 688 761 591H520L491 688H265L516 0H773L1024 688ZM566 437H715L643 192H639Z M1095 0H1651V165H1316V283H1604V441H1316V688H1095Z M2409 344Q2409 688 2048 688H1750V0H2048Q2409 0 2409 344ZM1971 523H2044Q2183 523 2183 374V314Q2183 165 2044 165H1971Z"/></svg></a
 			>
-			<p>For people.<br>And the agents working with them.</p>
 			<nav aria-label="Footer">
 				<a href="../">Agent-First Development</a
 				><a href="../design/">Agent-First Design</a

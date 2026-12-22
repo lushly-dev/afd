@@ -1,4 +1,4 @@
-// FAST-AF's page. FAST-AF is a component library and its runtime, and both run
+// The page for Violet Components. They and FAST-AF, the runtime under them, both run
 // in a tab, so this page runs them: vendor/fast-af.js is every component in
 // @lushly-dev/violet-elements on @lushly-dev/fast-element, bundled by
 // scripts/build-site-fast-af.mjs. The facts beside each component come from
@@ -6,9 +6,8 @@
 // on the page is counted here from those two, or from a test the page runs.
 
 import { jsonHtml } from './cli-format.js';
-import { example, fa, library, mount, stage, theme } from './fast-af-stage.js';
+import { example, fa, library, mount, stage, theme, themeFile } from './fast-af-stage.js';
 import { call, getTodos, onCommand } from './runtime.js';
-import { initStatements } from './statements.js';
 import { initTabs } from './util.js';
 import './widows.js';
 
@@ -28,7 +27,6 @@ const count = (number, word, plural = `${word}s`) => `${fmt(number)} ${number ==
 const sum = (numbers) => numbers.reduce((total, number) => total + number, 0);
 const day = (iso) =>
 	new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
 const records = library.records;
 const ruleText = new Map(library.rules.map((rule) => [rule.id, rule]));
@@ -40,7 +38,6 @@ const commands = sum(records.map((record) => record.api.commands.length));
 const examples = sum(records.map((record) => record.examples.length));
 for (const node of $$('[data-component-count]')) node.textContent = defined;
 for (const node of $$('[data-command-count]')) node.textContent = commands;
-for (const node of $$('[data-microsoft-version]')) node.textContent = library.microsoft.version;
 
 // ── Hero: a few of them, live ───────────────────────────────────────────
 
@@ -60,7 +57,7 @@ mount(
 $('[data-hero-answer]').textContent =
 	`${count(defined, 'component')} are registered in this tab, and ${count(examples, 'example')} from their stories mount here. These are the components themselves: type in the field, flip the switch.`;
 
-// ── Fig. 01: every component ────────────────────────────────────────────
+// ── every component ────────────────────────────────────────────
 
 const listNode = $('[data-component-list]');
 const cardRoot = stage($('[data-stage]'));
@@ -72,6 +69,9 @@ let heard = [];
 let stopListening = () => {};
 
 const short = (tag) => tag.replace(/^violet-/, '');
+/** The page is built from the source, which can be ahead of npm: components each release lacks. */
+const COMING = { '0.2.0-preview.8': ['violet-plan-steps', 'violet-task-status'] };
+const coming = COMING[library.library.version] ?? [];
 const storyName = (from) => {
 	const words = from.split('--')[1].replaceAll('-', ' ');
 	return words[0].toUpperCase() + words.slice(1);
@@ -183,6 +183,7 @@ function show(record) {
 	const summary = $('[data-card-summary]');
 	summary.textContent = record.summary ?? 'No summary has been written for this one yet. The rest of its record comes from its stories and its manifest.';
 	summary.toggleAttribute('data-missing', !record.summary);
+	if (coming.includes(record.tag)) summary.append(` It is not on npm yet. It comes after ${library.library.version}.`);
 
 	$('[data-examples]').replaceChildren(
 		...record.examples.map((item, index) => {
@@ -296,10 +297,10 @@ $('[data-library-foot]').replaceChildren(
 	`${library.library.name} ${library.library.version} on ${library.runtime.name} ${library.runtime.version}, bundled on ${day(library.built)} from ${library.source.revision}${library.source.dirty ? ' with local changes' : ''}. `,
 	el('a', { href: 'library.json' }, `Every record, as Specimen wrote it (${fmt(library.pack.bytes)} bytes)`),
 	` Drawn in AFD's theme, Refined: ${count(Object.keys(theme.palette.site).length, 'colour')} from this site and ${fmt(Object.keys(theme.palette.added).length)} it lacked, with ${count(theme.contrast.length, 'colour pair')} measured for contrast. `,
-	el('a', { href: 'afd-theme.json' }, 'The theme, as data')
+	el('a', { href: themeFile }, 'The theme, as data')
 );
 
-// ── Fig. 03 (part): ask a running component what it is ──────────────────
+// ── ask a running component what it is ──────────────────
 
 function showSchema(tag) {
 	$('[data-schema-call]').textContent = `getSchema('${tag}')`;
@@ -314,11 +315,11 @@ const agreeing = records.filter((record) => {
 }).length;
 const schemaAttributes = sum([...schemas.values()].map((schema) => schema.properties.filter((property) => property.attribute).length));
 $('[data-schema-agree]').textContent =
-	`Checked in this tab: the runtime names ${count(schemaAttributes, 'attribute')} across ${count(schemas.size, 'component')}. The pack, which a different tool built from the stories and the manifest, names the same attributes for ${agreeing} of ${records.length}. The schema follows whichever component you picked in Fig. 01.`;
+	`Checked in this tab: the runtime names ${count(schemaAttributes, 'attribute')} across ${count(schemas.size, 'component')}. The pack, which a different tool built from the stories and the manifest, names the same attributes for ${agreeing} of ${records.length}. The schema follows whichever component you picked at the top of the page.`;
 
 show(records.find((record) => record.tag === 'violet-slider') ?? records[0]);
 
-// ── Fig. 02: events in, commands out ────────────────────────────────────
+// ── events in, commands out ────────────────────────────────────
 
 const appRoot = stage(
 	$('[data-app-stage]'),
@@ -412,118 +413,7 @@ wire(appRoot, call, draw);
 draw();
 $('[data-wiring]').textContent = wire.toString().replaceAll('\t', '  ');
 
-// ── Fig. 03: what FAST gives a component ────────────────────────────────
-
-/**
- * A component in plain FAST: a class, its attributes and a template. Shown on
- * the page as it is. `count` is read from its attribute and not written back,
- * so a change to it shows up only where the template uses it.
- */
-async function defineTally({ FASTElement, html }, name, styles) {
-	class Tally extends FASTElement {
-		add() {
-			this.count = Number(this.count) + 1;
-		}
-	}
-
-	await FASTElement.define(Tally, {
-		name,
-		attributes: ['label', { property: 'count', mode: 'fromView' }],
-		styles,
-		template: html`
-			<p>${(x) => x.label}</p>
-			<output>${(x) => x.count}</output>
-			<button @click=${(x) => x.add()}>Add one</button>
-		`,
-	});
-}
-
-// The site's tokens reach into a shadow root, so the component is styled with them.
-const TALLY_CSS = `
-	:host {
-		display: grid;
-		gap: var(--space-3);
-		justify-items: start;
-		color: var(--color-on-dark);
-	}
-	p {
-		margin: 0;
-		color: var(--color-on-dark-muted);
-		font: var(--t-label) / 1.5 var(--font-mono);
-		letter-spacing: var(--tracking-label);
-		text-transform: uppercase;
-	}
-	output {
-		font: var(--weight-strong) var(--t-statement) / 1 var(--font-display);
-	}
-	/* A Refined key (refined.css): a tint on the dark field, no outline. */
-	button {
-		min-height: var(--control);
-		padding: 0 var(--space-4);
-		border: var(--rule-thin) solid transparent;
-		border-radius: var(--radius-control); /* violet-prefix: keep (site token from refined.css) */
-		background: var(--key-on-dark);
-		color: inherit;
-		font: var(--weight-medium) var(--t-small) / 1 var(--font-ui);
-		cursor: pointer;
-	}
-	button:hover {
-		background: var(--key-on-dark-hover);
-	}
-	button:active {
-		transform: translateY(1px);
-		box-shadow: var(--shadow-key-pressed);
-	}
-	@media (forced-colors: active) {
-		button {
-			border-color: ButtonText;
-		}
-	}
-	button:focus-visible {
-		outline: var(--rule-heavy) solid var(--accent-agent);
-		outline-offset: var(--space-1);
-	}
-`;
-
-await defineTally(fa, 'page-tally', TALLY_CSS);
-const tallyHost = $('[data-fast-live]');
-const tallyElement = el('page-tally', { label: 'Tasks done', count: '2' });
-tallyHost.replaceChildren(tallyElement);
-await frame();
-$('[data-fast-live-source]').textContent = defineTally.toString().replaceAll('\t', '  ');
-
-// What FAST wrote to the page, as the browser reports it.
-const changes = $('[data-fast-changes]');
-let presses = 0;
-const watcher = new MutationObserver((list) => {
-	presses += 1;
-	const text = list.filter((record) => record.type === 'characterData').length;
-	const attributes = list.filter((record) => record.type === 'attributes').length;
-	const added = sum(list.map((record) => record.addedNodes.length));
-	const removed = sum(list.map((record) => record.removedNodes.length));
-	const parts = [
-		text && `changed the text of ${count(text, 'node')}`,
-		attributes && `set ${count(attributes, 'attribute')}`,
-		added && `added ${count(added, 'node')}`,
-		removed && `removed ${count(removed, 'node')}`,
-	].filter(Boolean);
-	const only = text === 1 && parts.length === 1;
-	changes.textContent = only
-		? `Press ${fmt(presses)}: FAST changed the text of one node, and nothing else. No element was created, removed or rendered again.`
-		: `Press ${fmt(presses)}: FAST ${parts.join(', ')}.`;
-	changes.dataset.text = String(text);
-	changes.dataset.other = String(attributes + added + removed);
-	changes.dataset.presses = String(presses);
-});
-watcher.observe(tallyElement.shadowRoot, { attributes: true, characterData: true, childList: true, subtree: true });
-watcher.observe(tallyElement, { attributes: true });
-
-$('[data-fast-tags]').textContent =
-	`This page has no framework: its ${count(defined, 'component tag')} are defined with the browser's own customElements.`;
-$('[data-fast-size]').textContent =
-	`FAST Element ${library.microsoft.version} with its templates, as this page loads it for the test below, is ${(library.microsoftBundle.gzip / 1024).toFixed(1)} KB compressed.`;
-
-// ── Fig. 03: one test, two runtimes ─────────────────────────────────────
+// ── one test, two runtimes ─────────────────────────────────────
 
 /**
  * A host with a registry of its own renders a child only that registry
@@ -607,22 +497,13 @@ async function compare() {
 $('[data-compare-run]').addEventListener('click', compare);
 await compare();
 
-// ── Fig. 03: where it comes from, and how it keeps up ───────────────────
+// ── where it comes from, and how it keeps up ───────────────────
 
 const ms = library.microsoft;
 $('[data-fast-history]').textContent =
-	`FAST-AF's runtime started from FAST Element ${ms.forkedFrom} and now carries ${ms.version}.`;
-$('[data-fast-keeps]').textContent =
-	`A fork that stops following its source goes stale. On ${day(ms.taken)} FAST-AF took every FAST Element release from ${ms.forkedFrom} to ${ms.version}, ${count(ms.commits, 'commit')}, as a three-way merge: FAST's fixes arrive, and what FAST-AF added stays. The next release is taken the same way.`;
-$('[data-fast-numbers]').replaceChildren(
-	...[
-		[ms.version, "Microsoft's release it carries"],
-		[fmt(ms.commits), 'commits taken in the last merge'],
-		[fmt(library.runtime.exports), "import paths: FAST's, and FAST-AF's own"],
-	].map(([number, label]) => el('div', {}, el('dt', {}, number), el('dd', {}, label)))
-);
+	`The fork started from FAST Element ${ms.forkedFrom} and now carries ${ms.version}. On ${day(ms.taken)} it took every release in between, ${count(ms.commits, 'commit')}, as a three-way merge that keeps its own changes. Later releases are taken the same way.`;
 
-// ── Fig. 04: what an agent is told, and how it is known ─────────────────
+// ── what an agent is told, and how it is known ─────────────────
 
 const bases = { verified: 0, observed: 0, declared: 0, authored: 0 };
 (function walk(value) {
@@ -671,7 +552,7 @@ $('[data-gaps]').replaceChildren(
 	].map(([kind, words]) => el('li', {}, el('b', {}, String(lacking(kind))), el('span', {}, words)))
 );
 
-// ── Fig. 05: status ─────────────────────────────────────────────────────
+// ── status ─────────────────────────────────────────────────────
 
 $('[data-preset-names]').textContent = presets.join(', ');
 // The lead keeps the static label, whose word `pnpm check:maturity` checks against the inventory.
@@ -685,7 +566,8 @@ $('[data-status]').replaceChildren(
 	code('preview'),
 	' tag, never ',
 	code('latest'),
-	`. The runtime carries Microsoft FAST Element ${ms.version}. Despite the package's name, the components do not depend on Violet's token engine: they take a theme as data. This page gives them AFD's, Refined, built from this site's colours; it becomes the package's own default in the next preview, in place of the palette the components were first drawn in. ${records.length - withSummary} of ${records.length} components have no written guide yet. Not here yet: anything that turns a component's events into commands for you. Earlier previews let a component declare commands of its own. That has been removed in the source and leaves with the next preview, because commands belong to the application.`
+	`. The runtime carries Microsoft FAST Element ${ms.version}. The components take a theme as data, so you do not need Violet's token engine to use them. This page gives them AFD's, Refined, built from this site's colours. With no theme they use the copy of Refined in the package. ${records.length - withSummary} of ${records.length} components have no written guide yet. Not here yet: anything that turns a component's events into commands for you. `,
+	...(coming.length ? ['This page is built from the source, which has components that are not on npm yet: ', ...coming.flatMap((tag, index) => [index ? ' and ' : '', code(tag)]), '.'] : [])
 );
 
 // ── Copy a line ─────────────────────────────────────────────────────────
@@ -716,5 +598,4 @@ for (const button of $$('[data-copy]')) {
 }
 
 initTabs($('.code-tabs [role="tablist"]'));
-initStatements();
 document.documentElement.dataset.fastAf = 'ready';

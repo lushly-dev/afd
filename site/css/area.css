@@ -58,6 +58,11 @@
 	font-size: calc(var(--t-display) * 0.82);
 }
 
+/* A name of two words takes two lines, and the longer word has to fit. */
+.area-name--two {
+	font-size: calc(var(--t-display) * 0.6);
+}
+
 /* What kind of thing it is: the heavy line, then the thin one. */
 .area-is {
 	margin-top: var(--space-4);
@@ -171,17 +176,6 @@
 .d-section--ink :focus-visible,
 .d-section--deep :focus-visible {
 	outline-color: var(--accent-agent);
-}
-
-.d-section--ink .fig-chip,
-.d-section--deep .fig-chip {
-	background: var(--accent-agent);
-	color: var(--color-on-accent);
-}
-
-.d-section--ink .section-index,
-.d-section--deep .section-index {
-	color: var(--color-on-dark-muted);
 }
 
 .d-section--ink h2 > span:not(.lit-word),

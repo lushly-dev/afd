@@ -50,7 +50,7 @@
 	font-weight: var(--weight-medium);
 }
 
-/* ── Fig. 01: the prompt, and the result read out ────────────── */
+/* ── The prompt, and the result read out ────────────── */
 
 .sterm-stage {
 	display: grid;
@@ -216,7 +216,7 @@
 	text-underline-offset: 3px;
 }
 
-/* ── Fig. 02: one capture's record ───────────────────────────── */
+/* ── One capture's record ───────────────────────────── */
 
 .capture {
 	display: grid;
@@ -318,7 +318,7 @@
 	font: var(--t-label) / 1.5 var(--mono);
 }
 
-/* ── Fig. 06: the pack ───────────────────────────────────────── */
+/* ── The pack ───────────────────────────────────────── */
 
 .pack {
 	display: grid;
@@ -367,7 +367,7 @@
 	text-underline-offset: 3px;
 }
 
-/* ── Fig. 07: every command ──────────────────────────────────── */
+/* ── Every command ──────────────────────────────────── */
 
 /* Two columns that fill top to bottom, so five groups of uneven length sit level. */
 .command-groups {

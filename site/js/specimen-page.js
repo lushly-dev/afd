@@ -6,7 +6,6 @@
 import { BASES, basisCounts, facts, loadBrief, renderBrief } from './specimen-brief.js';
 import { SCENARIOS, diff, observation, reading, start, themeShot, themes } from './specimen-runtime.js';
 import { createFrame, el, renderDifferences, renderTally, stateName, touched } from './specimen-view.js';
-import { initStatements } from './statements.js';
 import './widows.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -50,25 +49,7 @@ async function renderHero() {
 		`${inDom} button${inDom === 1 ? ' is' : 's are'} disabled. ${announced} ${announced === 1 ? 'is' : 'are'} announced as disabled.`;
 }
 
-// ── Fig. 01: a value for each reading, from the Save button ─────────────
-
-async function renderReadings() {
-	const ready = await observation('bar');
-	const save = ready.channels.elements.find((item) => item.attributes.class === 'keep');
-	const round = (value) => String(Math.round(value * 100) / 100);
-	const samples = {
-		// Cut from the markup the capture recorded, not rebuilt.
-		dom: /<button class="keep"[^>]*>[^<]*<\/button>/.exec(ready.channels.dom.raw)[0],
-		layout: `${round(save.box.width)} × ${round(save.box.height)} at ${round(save.box.x)}, ${round(save.box.y)}`,
-		styles: `padding ${save.styles['padding-top']} ${save.styles['padding-left']} · ${save.styles['background-color']}`,
-		state: `disabled ${save.state.disabled} · focused ${save.state.focused}`,
-		a11y: `${save.accessibility.role} "${save.accessibility.name}"`,
-	};
-	for (const [key, text] of Object.entries(samples)) $(`[data-sample="${key}"]`).textContent = text;
-	$('[data-style-count]').textContent = String(Object.keys(save.styles).length);
-}
-
-// ── Fig. 02: pick a change, compare the two captures ────────────────────
+// ── pick a change, compare the two captures ────────────────────
 
 const frames = { left: createFrame('left'), right: createFrame('right') };
 $('[data-frames]').append(frames.left.node, frames.right.node);
@@ -111,7 +92,7 @@ $('[data-scenarios]').append(
 	})
 );
 
-// ── Fig. 05: the brief an agent gets, and where each fact came from ─────
+// ── the brief an agent gets, and where each fact came from ─────
 
 async function renderBriefFigure() {
 	const brief = await loadBrief('change-bar');
@@ -133,6 +114,7 @@ async function renderBriefFigure() {
 			if (show) doc.dataset.show = show;
 			else delete doc.dataset.show;
 			for (const other of buttons) other.setAttribute('aria-pressed', String(other.dataset.basis === show));
+			doc.scrollTop = 0;
 		});
 		return button;
 	});
@@ -140,7 +122,7 @@ async function renderBriefFigure() {
 	$('[data-brief-built]').textContent = `Built by specimen pack from ${entries.length} cases, each run twice.`;
 }
 
-// ── Fig. 06: the theme audit ─────────────────────────────────────────────
+// ── the theme audit ─────────────────────────────────────────────
 
 const THEME_NAMES = { light: 'Light', dark: 'Dark', 'high-contrast': 'High contrast' };
 /** One state of the bar stands for the others, which the summary counts. */
@@ -235,7 +217,7 @@ async function renderThemes() {
 	);
 }
 
-// ── Fig. 04: the bug in our own bar, before and after ───────────────────
+// ── the bug in our own bar, before and after ───────────────────
 
 async function renderFound() {
 	for (const figure of $$('[data-found]')) {
@@ -246,7 +228,7 @@ async function renderFound() {
 	}
 }
 
-// ── Fig. 09: copy the install line ───────────────────────────────────────
+// ── copy the install line ───────────────────────────────────────
 
 $('[data-copy-install]').addEventListener('click', async () => {
 	const status = $('[data-copy-status]');
@@ -258,6 +240,7 @@ $('[data-copy-install]').addEventListener('click', async () => {
 	}
 });
 
-initStatements();
-await Promise.all([renderHero(), renderReadings(), compare(SCENARIOS[0]), renderThemes(), renderFound(), renderBriefFigure()]);
+// Start with a change no picture shows.
+const LOST_NAME = SCENARIOS.find((scenario) => scenario.id === 'name');
+await Promise.all([renderHero(), compare(LOST_NAME), renderThemes(), renderFound(), renderBriefFigure()]);
 document.documentElement.dataset.specimen = 'ready';

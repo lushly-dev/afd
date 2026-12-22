@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
+import { missingQuotes, recordedValues, stampPage } from './build-site-agent-test.mjs';
 import { checkSite, isIndexable, noindex, pageUrl } from './check-site.mjs';
 
 const temps = [];
@@ -65,6 +66,56 @@ test('a conformance count without its marker is refused, not passed', () => {
 	assert.equal(problems.length, 2);
 	assert.match(problems[0], /no data-conformance-cases element/);
 	assert.match(problems[1], /llms\.txt: no "N-case conformance suite"/);
+});
+
+test('a measured number must be the one the recorded test holds', () => {
+	const way = { runs: 3, correct: 3, calls: 5, chars: 4000, seconds: 11, tokens: 9000, cost: 0.05 };
+	const data = { settings: { model: 'A model', browser: { ...way, calls: 18 }, commands: way } };
+	const html = stampPage(
+		page(
+			`<span data-conformance-cases>50</span><b data-measured="settings.commands.calls"></b>
+<!-- generated:agent-test:start -->
+<!-- generated:agent-test:end -->`
+		),
+		data
+	);
+	const check = (files) => checkSite({ siteDir: site({ ...complete, ...files }), caseCount: 50 });
+	const recorded = { 'data/agent-test.json': JSON.stringify(data) };
+
+	assert.deepEqual(check({ 'index.html': html, ...recorded }), []);
+
+	const [edited, ...rest] = check({ 'index.html': html.replace('>5</b>', '>2</b>'), ...recorded });
+	assert.deepEqual(rest, []);
+	assert.match(edited, /measured number differs.*build-site-agent-test\.mjs/);
+
+	assert.match(check({ 'index.html': html })[0], /agent-test\.json is missing/);
+});
+
+test('the recorded data must be what the reports say', () => {
+	const files = {
+		...complete,
+		'index.html': page(
+			'<span data-conformance-cases>50</span><b data-measured="refund.runs">20</b>'
+		),
+	};
+	const check = (data, reported) =>
+		checkSite({
+			siteDir: site({ ...files, 'data/agent-test.json': JSON.stringify(data) }),
+			caseCount: 50,
+			reported,
+		});
+	const stale = check({ refund: { runs: 20 }, replay: {} }, { refund: { runs: 19 } });
+	assert.match(stale[0], /agent-test\.json differs from the committed reports/);
+});
+
+test('README.md must quote the shop word for word', () => {
+	const values = recordedValues();
+	const { suggestion } = values.refunds.late;
+	const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+	assert.deepEqual(missingQuotes(readme, values), []);
+	assert.deepEqual(missingQuotes(readme.replaceAll(suggestion, 'Offer credit'), values), [
+		suggestion,
+	]);
 });
 
 test('the sitemap must list every indexable page and nothing else', () => {
