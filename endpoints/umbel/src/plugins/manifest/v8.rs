@@ -4,8 +4,8 @@
 //! gated command does (AFD's `tasks` profile 1.1). Versions 5 to 7 refuse the pair, naming
 //! version 8.
 //!
-//! Only `optional`: a host whose task store keeps no input (a shared deployment's PostgreSQL
-//! `@state`, a `tasks` 1.0 store) serves the command inline, which [`CommandDecl::served_task`]
+//! Only `optional`: a host whose task store keeps no input (`TaskStore::keeps_input() == false`,
+//! a `tasks` 1.0 store) serves the command inline, which [`CommandDecl::served_task`]
 //! decides at load. `required` stays refused beside a gate, as do `confirm = "require-human"`
 //! (the person page's relay), `authority_prompt` (a person at a terminal), a mounted tool and a
 //! component command. A pipeline's step is a task only on its own ([`CommandDecl::step_task`]), so

@@ -49,9 +49,7 @@ async fn finish_dead_leases_tx(
         .map_err(|e| map_pg_error(&e))?;
     for r in rows {
         let (id_lk, _ow_lk, mut rec) = open_task_row(ctx, &r)?;
-        if rec.status == TaskStatus::Working
-            && rec.lease.as_ref().is_some_and(|l| l.until_ms <= now_ms)
-        {
+        if !rec.status.is_terminal() && rec.lease.as_ref().is_some_and(|l| l.until_ms <= now_ms) {
             apply_task_lost(&mut rec, now_ms);
             write_task_tx(tx, ctx, epoch, &id_lk, &rec, false).await?;
         }
@@ -133,7 +131,10 @@ pub(super) async fn make_room_tx(
     let s = ctx.schema().as_str();
     let per_owner = to_i64(limits.max_per_owner);
     let total_limit = to_i64(limits.max_total);
-    let working_cands = epoch_status_lookups(ctx, &head.live_epochs, TaskStatus::Working)?;
+    let mut unfinished_cands = Vec::new();
+    for status in [TaskStatus::Working, TaskStatus::InputRequired] {
+        unfinished_cands.extend(epoch_status_lookups(ctx, &head.live_epochs, status)?);
+    }
     // Only a finished task is evicted, as on the embedded backend: not one waiting for input.
     let mut finished_cands = Vec::new();
     for status in [
@@ -152,7 +153,7 @@ pub(super) async fn make_room_tx(
         .get(0);
 
     if owned >= per_owner || total >= total_limit {
-        finish_dead_leases_tx(tx, ctx, head.current_epoch, &working_cands, now_ms).await?;
+        finish_dead_leases_tx(tx, ctx, head.current_epoch, &unfinished_cands, now_ms).await?;
     }
 
     #[cfg(feature = "testkit")]

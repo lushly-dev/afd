@@ -1738,7 +1738,7 @@ export const SUITES = [
 					"softhsm2-util"
 				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: backup:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify::",
+				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: backup:: moves:: keyring_ops:: keyring_ops_hardening:: keyring_ops_scheduler:: keyring_ops_root_verify:: deployment::shared_deployment_keeps_task_input_and_advertises_tasks_1_1 deployment::store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_shared",
 				"origin": {
 					"job": "Umbel ${{ matrix.slice == 'release' && 'backends release' || 'backends' }} (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,

@@ -942,6 +942,21 @@ pub(crate) fn decision_digest_value(d: &umbel_store::state::Decision) -> Value {
 
 #[cfg(feature = "auth")]
 pub(crate) fn task_digest_value(t: &umbel_store::state::TaskRecord) -> Value {
+    let mut input = json!({
+        "handlerStarted": t.input.handler_started,
+        "snapshot": t.input.snapshot,
+        "question": t.input.question,
+        "answer": t.input.answer,
+        "approvalRefusal": t.input.approval_refusal,
+    });
+    // Preserve the pre-#4544 digest shape for absent and non-null snapshots so an interrupted
+    // `store-move --state` cleanup resumes cleanly across upgrades; add the discriminator only
+    // for an explicit JSON `null` snapshot (`Some(Value::Null)`).
+    if matches!(t.input.snapshot, Some(Value::Null))
+        && let Some(object) = input.as_object_mut()
+    {
+        object.insert("snapshotPresent".to_owned(), Value::Bool(true));
+    }
     json!({
         "id": t.id,
         "ownerDigest": t.owner_digest,
@@ -961,7 +976,7 @@ pub(crate) fn task_digest_value(t: &umbel_store::state::TaskRecord) -> Value {
         "lease": t.lease.as_ref().map(|l| json!({"process": l.process, "untilMs": l.until_ms})),
         "result": t.result,
         "error": t.error,
-        "input": t.input,
+        "input": input,
     })
 }
 
@@ -1063,5 +1078,174 @@ mod tests {
         assert_eq!(verified["level"], json!("verified"));
         assert!(verified.get("evidence").is_none());
         assert_ne!(verified, legacy);
+    }
+
+    fn sample_task(
+        id: &str,
+        input: umbel_store::state::TaskInput,
+    ) -> umbel_store::state::TaskRecord {
+        umbel_store::state::TaskRecord {
+            id: id.to_owned(),
+            owner_digest: "owner-1".to_owned(),
+            owner: json!({ "effectivePrincipal": "human:ada" }),
+            command: "sources-sync".to_owned(),
+            space: "main".to_owned(),
+            readers: vec!["r1".to_owned()],
+            mutation: false,
+            status: umbel_store::state::TaskStatus::Working,
+            status_message: None,
+            created_ms: 1_000,
+            updated_ms: 1_000,
+            ttl_ms: 60_000,
+            expires_ms: 61_000,
+            poll_interval_ms: 1_000,
+            cancel_requested: false,
+            lease: Some(umbel_store::state::TaskLease {
+                process: "runner-1".to_owned(),
+                until_ms: 31_000,
+            }),
+            result: None,
+            error: None,
+            input,
+        }
+    }
+
+    #[test]
+    fn task_digest_value_distinguishes_absent_snapshot_from_json_null_snapshot() {
+        let make = |snapshot: Option<serde_json::Value>| {
+            sample_task(
+                "task-digest-snap-000000000",
+                umbel_store::state::TaskInput {
+                    handler_started: Some(false),
+                    snapshot,
+                    ..umbel_store::state::TaskInput::default()
+                },
+            )
+        };
+        let absent = super::task_digest_value(&make(None));
+        let non_null = super::task_digest_value(&make(Some(json!({ "space": "main" }))));
+        let json_null = super::task_digest_value(&make(Some(serde_json::Value::Null)));
+
+        // Legacy receipt compatibility: absent and non-null snapshots keep the pre-#4544 key set
+        // with no `snapshotPresent` field so an interrupted `store-move --state` cleanup resumes.
+        assert!(
+            absent["input"].get("snapshotPresent").is_none(),
+            "absent snapshot must omit snapshotPresent to preserve legacy task digests"
+        );
+        assert_eq!(
+            absent["input"],
+            json!({
+                "handlerStarted": false,
+                "snapshot": serde_json::Value::Null,
+                "question": serde_json::Value::Null,
+                "answer": serde_json::Value::Null,
+                "approvalRefusal": false,
+            })
+        );
+        assert!(
+            non_null["input"].get("snapshotPresent").is_none(),
+            "non-null snapshot must omit snapshotPresent to preserve legacy task digests"
+        );
+        assert_eq!(
+            non_null["input"],
+            json!({
+                "handlerStarted": false,
+                "snapshot": { "space": "main" },
+                "question": serde_json::Value::Null,
+                "answer": serde_json::Value::Null,
+                "approvalRefusal": false,
+            })
+        );
+
+        // Explicit JSON-null snapshot adds the discriminator and digests distinctly from `None`.
+        assert_eq!(json_null["input"]["snapshotPresent"], json!(true));
+        assert_eq!(json_null["input"]["snapshot"], serde_json::Value::Null);
+        assert_ne!(
+            absent, json_null,
+            "migration task digest must distinguish None from Some(Value::Null)"
+        );
+        assert_ne!(non_null, absent);
+        assert_ne!(non_null, json_null);
+    }
+
+    #[test]
+    fn sqlite_task_digest_matches_pre_4544_cleanup_receipt_and_distinguishes_all_three_snapshot_states()
+     {
+        use umbel_store::state::{TaskInput, TaskLimits, TaskStore as _};
+        use umbel_store_embedded::state::SqliteTasks;
+
+        let limits = TaskLimits {
+            max_per_owner: 16,
+            max_total: 64,
+        };
+        let export_digest = |input: TaskInput| {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SqliteTasks::new(&dir.path().join("tasks.sqlite3"), 5_000);
+            store
+                .create(
+                    &sample_task("task-single-000000000000", input),
+                    limits,
+                    &|| 1_000,
+                )
+                .unwrap();
+            let rows = store.export_all().unwrap();
+            assert_eq!(rows.len(), 1);
+            (
+                rows[0].clone(),
+                super::digest_json(&serde_json::Value::Array(
+                    rows.iter().map(super::task_digest_value).collect(),
+                )),
+            )
+        };
+
+        // 1. Interrupted cleanup compatibility: a surviving SQLite task store whose receipt was
+        //    written before #4544 (when `import_task` admitted only `TaskInput::default()`)
+        //    recomputes the exact pre-#4544 SHA-256 `tasks` digest from the literal pre-#4544
+        //    JSON shape (without `snapshotPresent`).
+        let (_, current_cleanup_digest) = export_digest(TaskInput::default());
+        let pre_4544_literal = json!([{
+            "id": "task-single-000000000000",
+            "ownerDigest": "owner-1",
+            "owner": { "effectivePrincipal": "human:ada" },
+            "command": "sources-sync",
+            "space": "main",
+            "readers": ["r1"],
+            "mutation": false,
+            "status": "working",
+            "statusMessage": serde_json::Value::Null,
+            "createdMs": 1_000,
+            "updatedMs": 1_000,
+            "ttlMs": 60_000,
+            "expiresMs": 61_000,
+            "pollIntervalMs": 1_000,
+            "cancelRequested": false,
+            "lease": { "process": "runner-1", "untilMs": 31_000 },
+            "result": serde_json::Value::Null,
+            "error": serde_json::Value::Null,
+            "input": {
+                "handlerStarted": serde_json::Value::Null,
+                "snapshot": serde_json::Value::Null,
+                "question": serde_json::Value::Null,
+                "answer": serde_json::Value::Null,
+                "approvalRefusal": false,
+            },
+        }]);
+        let pre_4544_receipt_digest = super::digest_json(&pre_4544_literal);
+        assert_eq!(current_cleanup_digest, pre_4544_receipt_digest);
+
+        // 2. All three snapshot states (`None`, `Some(Value::Null)`, `Some(non-null)`) export from
+        //    SQLite with distinct canonical SHA-256 digests so migration verification and resumed
+        //    cleanup cannot confuse explicit JSON `null` with an absent snapshot.
+        let with_snap = |snapshot: Option<serde_json::Value>| TaskInput {
+            handler_started: Some(false),
+            snapshot,
+            ..TaskInput::default()
+        };
+        let (_, d_none) = export_digest(with_snap(None));
+        let (_, d_null) = export_digest(with_snap(Some(serde_json::Value::Null)));
+        let (_, d_obj) = export_digest(with_snap(Some(json!({ "space": "main" }))));
+        assert_ne!(d_none, d_null);
+        assert_ne!(d_none, d_obj);
+        assert_ne!(d_null, d_obj);
     }
 }

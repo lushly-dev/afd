@@ -8,7 +8,7 @@
 			"methods": [],
 			"answers": {
 				"embedded": { "supports": true },
-				"postgres": { "supports": false, "issue": 4544 }
+				"postgres": { "supports": true }
 			}
 		},
 		{

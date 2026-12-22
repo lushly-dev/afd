@@ -648,7 +648,8 @@ impl HostBuilder {
             register(&registry, &workspace, pending)?;
         }
         // A gated plugin task is served inline where the hosted surfaces' task store keeps no
-        // input, as a shared deployment's PostgreSQL `@state` does (D241): AFD would refuse it.
+        // input (a `tasks` 1.0 store, D241): AFD would refuse it. Both in-tree backends keep input
+        // (#3990, #4544), so a custom embedder store returning `false` still gets inline fallback.
         #[cfg(feature = "auth")]
         let tasks_keep_input = state_overrides
             .tasks()

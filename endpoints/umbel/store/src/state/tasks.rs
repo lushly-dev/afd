@@ -550,9 +550,8 @@ pub type TaskAccessCheck<'a> = &'a dyn Fn(&str, &[String]) -> bool;
 /// handler never starts after a cancel was recorded (AFD's `tasks` profile 1.1, which the host's
 /// adapter then claims for it).
 ///
-/// A backend that returns `false` from [`TaskStore::keeps_input`] (a `tasks` 1.0 store, as
-/// `PgTaskStore` is until #4544) holds [`TaskInput::default`] on every record, refuses a new task
-/// that carries input, refuses [`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`],
+/// A backend that returns `false` from [`TaskStore::keeps_input`] (a `tasks` 1.0 store) holds
+/// [`TaskInput::default`] on every record, refuses a new task that carries input, refuses [`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`],
 /// [`TaskUpdate::Working`] and [`TaskUpdate::HandlerStarted`] (a host on it never sends them),
 /// keeps a [`TaskUpdate::Progress`] message that names a command only when it names the task's
 /// own, and keeps `result` or `mutation_result` of a [`TaskUpdate::Completed`]: no record of its

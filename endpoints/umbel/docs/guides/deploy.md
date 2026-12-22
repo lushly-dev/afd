@@ -55,7 +55,7 @@ Local workspaces default to `auth.mode = "none"` (stdio or loopback HTTP with a 
 - **`auth.mode = "oauth"`:** Verifies OAuth 2.1 JWT access tokens against configured `[auth.issuers.<alias>]` providers (`preset = "better-auth"` or `preset = "entra"`, or explicit RFC 9068 rules) and serves person confirmations over TLS on the person page.
 - **`auth.mode = "gateway"`:** Accepts signed assertions from a trusted gateway on `[http]` while serving person confirmations directly on `[http.person]` with its own TLS certificate and origin.
 - **No stdio mounts in hosted modes:** Both `oauth` and `gateway` refuse stdio mounted plugins at load with `PLUGIN_MOUNT_UNSANDBOXED` (D262). Use Streamable HTTP mounts (`transport = "http"`) or sandboxed WebAssembly components instead.
-- **PostgreSQL backends:** Linux and macOS release binaries include `store-postgres` (Windows archives ship embedded stores only). Run `store certify` before opening a PostgreSQL backend in production (`STORE_BACKEND_UNCERTIFIED`).
+- **PostgreSQL backends:** Linux and macOS release binaries include `store-postgres` (Windows archives ship embedded stores only). Run `store certify` before opening a PostgreSQL backend in production (`STORE_BACKEND_UNCERTIFIED`). Upgrading a shared deployment to a release that bumps the `umbel-store-postgres` crate version or peer config digest (such as `tasks` 1.1 in `#4544`) fails closed across mixed peers (`deployment.config`) and stale certificates (`STORE_BACKEND_UNCERTIFIED`): drain and stop existing instances before starting upgraded peers, and rerun `store certify` against the backend.
 
 ## Public discovery (`[discovery]`)
 
