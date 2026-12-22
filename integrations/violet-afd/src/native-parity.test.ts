@@ -13,6 +13,7 @@ import {
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { CommandContext } from './commands/registry.js';
 import { seedRealisticSystem } from './demo/realistic-system.js';
+import { DEMO_SEED_TIMEOUT } from './demo/realistic-system.test-support.js';
 import { initializeCore, registry } from './index.js';
 
 /** Swift, Kotlin, Dart and Tailwind headers stamp the generation time */
@@ -21,7 +22,7 @@ const stable = (result: unknown) => {
 	return { ...value, content: value.content.replace(/Generated: \S+/g, 'Generated: <time>') };
 };
 
-// Seeding the demo system and exporting every node run long beside the other suites
+// Resolving and exporting every node run long beside the other suites
 const SLOW = 60_000;
 
 describe('AFD commands agree with the native token API', () => {
@@ -34,7 +35,7 @@ describe('AFD commands agree with the native token API', () => {
 		await seedRealisticSystem(context, { checks: false, history: false });
 		nodes = (await context.db.listNodes()).map((node) => node.id);
 		expect(nodes.length).toBeGreaterThan(5);
-	}, SLOW);
+	}, DEMO_SEED_TIMEOUT);
 
 	it(
 		'violet-token-resolve returns the native resolution for every node',
