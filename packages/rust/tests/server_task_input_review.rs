@@ -2677,3 +2677,561 @@ async fn inline_gated_tasks_serve_a_gated_optional_command_inline_over_a_one_zer
         .validate()
         .is_err());
 }
+
+struct SpaceScopeResolver;
+
+impl afd::server::auth::ScopeResolver for SpaceScopeResolver {
+    fn resolve(
+        &self,
+        _command: &str,
+        input: &Value,
+        credentials: &Credentials,
+    ) -> afd::server::auth::ScopeDecision {
+        if let Some(space) = input.get("space").and_then(Value::as_str) {
+            let needed = format!("space:{space}");
+            if !credentials.scopes.iter().any(|s| s == &needed) {
+                return afd::server::auth::ScopeDecision::Missing(vec![needed]);
+            }
+        }
+        afd::server::auth::ScopeDecision::Allowed
+    }
+
+    fn visible(&self, _command: &str, _credentials: &Credentials) -> bool {
+        true
+    }
+}
+
+/// #3949: mixed `tasks` 1.0 / 1.1 processes sharing one `TaskStore` provide safe, compatible
+/// reads on `tasks/get` and explicitly refuse `tasks/update` answers that would silently drop
+/// pending input on the 1.0 peer.
+#[tokio::test]
+async fn mixed_1_0_and_1_1_shared_store_reads_safely_and_refuses_dropped_updates() {
+    struct TrackingStore {
+        inner: Arc<InMemoryTaskStore>,
+        changes: Mutex<Vec<&'static str>>,
+    }
+    impl TrackingStore {
+        fn change_kind(change: &TaskChange) -> &'static str {
+            match change {
+                TaskChange::Progress { .. } => "progress",
+                TaskChange::InputRequested { .. } => "input-requested",
+                TaskChange::InputAnswered { .. } => "input-answered",
+                TaskChange::Working { .. } => "working",
+                TaskChange::HandlerStarted { .. } => "handler-started",
+                TaskChange::CancelRequested => "cancel-requested",
+                TaskChange::Completed { .. } | TaskChange::CompletedApprovalRefusal { .. } => {
+                    "completed"
+                }
+                TaskChange::Failed { .. } => "failed",
+                TaskChange::Cancelled { .. } => "cancelled",
+                _ => "other",
+            }
+        }
+    }
+    #[async_trait]
+    impl TaskStore for TrackingStore {
+        fn keeps_input(&self) -> bool {
+            true
+        }
+        async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
+            self.inner.create(record).await
+        }
+        async fn get(
+            &self,
+            id: &str,
+            owner: &TaskOwner,
+        ) -> Result<Option<TaskRecord>, TaskStoreError> {
+            self.inner.get(id, owner).await
+        }
+        async fn update(
+            &self,
+            id: &str,
+            owner: &TaskOwner,
+            change: TaskChange,
+        ) -> Result<(), TaskStoreError> {
+            self.changes
+                .lock()
+                .unwrap()
+                .push(Self::change_kind(&change));
+            self.inner.update(id, owner, change).await
+        }
+        async fn apply_update(
+            &self,
+            id: &str,
+            owner: &TaskOwner,
+            change: TaskChange,
+        ) -> Result<Option<bool>, TaskStoreError> {
+            self.changes
+                .lock()
+                .unwrap()
+                .push(Self::change_kind(&change));
+            self.inner.apply_update(id, owner, change).await
+        }
+        async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
+            self.inner.expire(now).await
+        }
+    }
+
+    let clock11 = fixed_clock(NOW_MS);
+    let clock10 = fixed_clock(NOW_MS);
+    let base_store = Arc::new(InMemoryTaskStore::new());
+    let peer10_store = Arc::new(TrackingStore {
+        inner: Arc::clone(&base_store),
+        changes: Mutex::new(Vec::new()),
+    });
+    let runs = Arc::new(AtomicUsize::new(0));
+
+    let reg = Arc::new(CommandRegistry::new());
+    reg.set_allow_task_input(true);
+    reg.register(exposed(
+        CommandDefinition::new(
+            "mixed-delete",
+            "Gated delete command",
+            vec![CommandParameter::required_string("space", "Space name")],
+            CountHandler(Arc::clone(&runs)),
+        )
+        .with_confirm_prompt("Delete item?")
+        .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+    reg.register(exposed(
+        CommandDefinition::new(
+            "mixed-plain",
+            "Plain task",
+            vec![],
+            CountHandler(Arc::clone(&runs)),
+        )
+        .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+
+    let auth = authorization().with_resolver(SpaceScopeResolver);
+    let full = Credentials::new(ISSUER, "alice", "cli", RESOURCE, NOW - 10, NOW + 300)
+        .with_scopes(["space:alpha"]);
+    let narrowed = Credentials::new(ISSUER, "alice", "cli", RESOURCE, NOW - 10, NOW + 300);
+
+    let srv11 = McpServer::new(Arc::clone(&reg), "srv-11", "1.0.0")
+        .with_confirmations(ConfirmationMode::RequireHuman)
+        .with_authorization(auth.clone())
+        .with_task_store(Arc::clone(&base_store))
+        .with_clock(clock11)
+        .with_task_options(
+            TaskOptions::new()
+                .with_check_interval_ms(2)
+                .with_max_run_ms(10_000)
+                .with_ttl_ms(60_000)
+                .with_allow_input(true),
+        );
+    // On the 1.0 peer, `mixed-delete` is served inline (`with_inline_gated_tasks`) alongside
+    // `mixed-plain` so the peer serves `tasks` 1.0 over the same shared store.
+    let srv10 = McpServer::new(Arc::clone(&reg), "srv-10", "1.0.0")
+        .with_confirmations(ConfirmationMode::RequireHuman)
+        .with_authorization(auth.clone())
+        .with_task_store(Arc::clone(&peer10_store))
+        .with_inline_gated_tasks(["mixed-delete"])
+        .with_clock(clock10.clone())
+        .with_task_options(
+            TaskOptions::new()
+                .with_check_interval_ms(2)
+                .with_max_run_ms(10_000)
+                .with_ttl_ms(60_000)
+                .with_allow_input(false),
+        );
+    srv11.validate().unwrap();
+    srv10.validate().unwrap();
+
+    let created = send_http(
+        &srv11,
+        Some((&auth, full.clone())),
+        "tools/call",
+        json!({ "name": "mixed-delete", "arguments": { "space": "alpha" } }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    let id = created["result"]["taskId"].as_str().unwrap().to_owned();
+    let key = wait_question(
+        &srv11,
+        Some((&auth, full.clone())),
+        &id,
+        Caps::TASKS_FORM,
+        None,
+    )
+    .await;
+
+    // 1. Compatible read on 1.0 peer: returns input_required + inputRequests with form cap.
+    let get10 = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/get",
+        json!({ "taskId": id }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert!(get10.get("error").is_none(), "{get10}");
+    assert_eq!(get10["result"]["status"], "input_required", "{get10}");
+    assert!(
+        get10["result"]["inputRequests"].get(&key).is_some(),
+        "{get10}"
+    );
+
+    // 2. Compatible read still enforces elicitation capability (-32021) and input scope.
+    let get_no_form = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/get",
+        json!({ "taskId": id }),
+        Caps::TASKS_ONLY,
+        &[],
+    )
+    .await;
+    assert_eq!(get_no_form["error"]["code"], -32021, "{get_no_form}");
+
+    let get_narrowed = send_http(
+        &srv10,
+        Some((&auth, narrowed.clone())),
+        "tasks/get",
+        json!({ "taskId": id }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert_eq!(get_narrowed["error"]["code"], -32600, "{get_narrowed}");
+    assert_eq!(
+        get_narrowed["error"]["data"]["code"],
+        error_codes::INSUFFICIENT_SCOPE,
+        "{get_narrowed}"
+    );
+
+    // 3. Input-specific scope check runs BEFORE the 1.0 allow_input refusal on tasks/update.
+    let upd_narrowed = send_http(
+        &srv10,
+        Some((&auth, narrowed.clone())),
+        "tasks/update",
+        json!({
+            "taskId": id,
+            "inputResponses": { &key: { "action": "accept", "content": { "confirm": true } } }
+        }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert_eq!(upd_narrowed["error"]["code"], -32600, "{upd_narrowed}");
+    assert_eq!(
+        upd_narrowed["error"]["data"]["code"],
+        error_codes::INSUFFICIENT_SCOPE,
+        "{upd_narrowed}"
+    );
+
+    // 4. Empty, wrong-key, and malformed responses (including extra form fields) still
+    // acknowledge with {}.
+    for payload in [
+        json!({}),
+        json!({ "confirm-other": { "action": "accept", "content": { "confirm": true } } }),
+        json!({ &key: { "action": "accept", "content": { "confirm": "yes" } } }),
+        json!({ &key: { "action": "accept", "content": { "confirm": true, "extra": "x" } } }),
+    ] {
+        let noop = send_http(
+            &srv10,
+            Some((&auth, full.clone())),
+            "tasks/update",
+            json!({ "taskId": id, "inputResponses": payload }),
+            Caps::TASKS_FORM,
+            &[],
+        )
+        .await;
+        assert!(noop.get("error").is_none(), "{noop}");
+    }
+
+    // 5. Valid answer (accept or decline) sent to the 1.0 peer is explicitly refused, writes
+    // nothing to the store, and leaves the question outstanding.
+    let upd_accept_10 = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/update",
+        json!({
+            "taskId": id,
+            "inputResponses": { &key: { "action": "accept", "content": { "confirm": true } } }
+        }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert_eq!(upd_accept_10["error"]["code"], -32600, "{upd_accept_10}");
+    assert_eq!(
+        upd_accept_10["error"]["data"]["code"],
+        error_codes::UNSUPPORTED_OPTION,
+        "{upd_accept_10}"
+    );
+    assert_eq!(
+        upd_accept_10["error"]["data"]["retryable"],
+        json!(false),
+        "{upd_accept_10}"
+    );
+    assert!(
+        upd_accept_10["error"]["data"]["suggestion"]
+            .as_str()
+            .unwrap_or("")
+            .contains("TaskOptions::with_allow_input"),
+        "{upd_accept_10}"
+    );
+
+    let upd_decline_10 = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/update",
+        json!({ "taskId": id, "inputResponses": { &key: { "action": "decline" } } }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert_eq!(upd_decline_10["error"]["code"], -32600, "{upd_decline_10}");
+    assert_eq!(
+        upd_decline_10["error"]["data"]["code"],
+        error_codes::UNSUPPORTED_OPTION,
+        "{upd_decline_10}"
+    );
+    assert!(peer10_store.changes.lock().unwrap().is_empty());
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+
+    // 6. The question is still outstanding and completes when answered on the 1.1 peer.
+    let upd_accept_11 = send_http(
+        &srv11,
+        Some((&auth, full.clone())),
+        "tasks/update",
+        json!({
+            "taskId": id,
+            "inputResponses": { &key: { "action": "accept", "content": { "confirm": true } } }
+        }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert!(upd_accept_11.get("error").is_none(), "{upd_accept_11}");
+
+    let done = wait_terminal(&srv10, Some((&auth, full.clone())), &id, Caps::TASKS_FORM).await;
+    assert_eq!(done["result"]["status"], "completed", "{done}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // 7. Once terminal, a late update to the 1.0 peer still returns {}.
+    let upd_late_10 = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/update",
+        json!({
+            "taskId": id,
+            "inputResponses": { &key: { "action": "accept", "content": { "confirm": true } } }
+        }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert!(upd_late_10.get("error").is_none(), "{upd_late_10}");
+
+    // 8. At the exact question expiry boundary (while the task TTL is still live), the 1.0 peer
+    // still enforces input scope and acknowledges a valid answer with {} instead of refusing with
+    // UNSUPPORTED_OPTION; cancelling via the 1.0 peer still cancels cleanly.
+    let created2 = send_http(
+        &srv11,
+        Some((&auth, full.clone())),
+        "tools/call",
+        json!({ "name": "mixed-delete", "arguments": { "space": "alpha" } }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    let id2 = created2["result"]["taskId"].as_str().unwrap().to_owned();
+    let key2 = wait_question(
+        &srv11,
+        Some((&auth, full.clone())),
+        &id2,
+        Caps::TASKS_FORM,
+        None,
+    )
+    .await;
+    clock10.advance(10_000);
+    let upd_expired_narrowed = send_http(
+        &srv10,
+        Some((&auth, narrowed)),
+        "tasks/update",
+        json!({
+            "taskId": id2,
+            "inputResponses": { &key2: { "action": "accept", "content": { "confirm": true } } }
+        }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        upd_expired_narrowed["error"]["code"], -32600,
+        "{upd_expired_narrowed}"
+    );
+    assert_eq!(
+        upd_expired_narrowed["error"]["data"]["code"],
+        error_codes::INSUFFICIENT_SCOPE,
+        "{upd_expired_narrowed}"
+    );
+
+    let upd_expired_10 = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/update",
+        json!({
+            "taskId": id2,
+            "inputResponses": { &key2: { "action": "accept", "content": { "confirm": true } } }
+        }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert!(upd_expired_10.get("error").is_none(), "{upd_expired_10}");
+    assert!(peer10_store.changes.lock().unwrap().is_empty());
+
+    let cancel10 = send_http(
+        &srv10,
+        Some((&auth, full.clone())),
+        "tasks/cancel",
+        json!({ "taskId": id2 }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert!(cancel10.get("error").is_none(), "{cancel10}");
+    let cancelled =
+        wait_terminal(&srv10, Some((&auth, full.clone())), &id2, Caps::TASKS_FORM).await;
+    assert_eq!(cancelled["result"]["status"], "cancelled", "{cancelled}");
+    assert_eq!(
+        *peer10_store.changes.lock().unwrap(),
+        vec!["cancel-requested"]
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+/// #3949: a `tasks` 1.0 peer reading a completed approval refusal from a shared store still
+/// enforces input-specific scopes and strips `approvalToken` for non-approvers.
+#[tokio::test]
+async fn mixed_1_0_peer_enforces_scope_and_strips_approval_token_on_completed_refusal() {
+    let clock = fixed_clock(NOW_MS);
+    let shared_store = Arc::new(InMemoryTaskStore::new());
+    let runs = Arc::new(AtomicUsize::new(0));
+
+    let reg = Arc::new(CommandRegistry::new());
+    reg.set_allow_task_input(true);
+    let opts = ApprovalMiddlewareOptions::from_secret(APPROVAL_SECRET)
+        .with_relay(ApprovalRelay::McpElicitation)
+        .with_clock(clock.clone());
+    reg.add_middleware(create_approval_middleware(opts).unwrap());
+    reg.register(exposed(
+        CommandDefinition::new(
+            "mixed-approve",
+            "Approval-gated task",
+            vec![CommandParameter::required_string("space", "Space name")],
+            CountHandler(Arc::clone(&runs)),
+        )
+        .with_approval(ApprovalPolicy::Required)
+        .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+    reg.register(exposed(
+        CommandDefinition::new(
+            "mixed-plain-two",
+            "Plain task",
+            vec![],
+            CountHandler(Arc::clone(&runs)),
+        )
+        .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+
+    let auth = authorization().with_resolver(SpaceScopeResolver);
+    let approver = Credentials::new(ISSUER, "alice", "cli", RESOURCE, NOW - 10, NOW + 300)
+        .with_scopes(["space:alpha", "approver"]);
+    let reader = Credentials::new(ISSUER, "alice", "cli", RESOURCE, NOW - 10, NOW + 300)
+        .with_scopes(["space:alpha"]);
+    let narrowed = Credentials::new(ISSUER, "alice", "cli", RESOURCE, NOW - 10, NOW + 300);
+
+    let srv11 = McpServer::new(Arc::clone(&reg), "srv-app-11", "1.0.0")
+        .with_authorization(auth.clone())
+        .with_approver(|ctx| {
+            ctx.credentials
+                .as_ref()
+                .is_some_and(|c| c.scopes.iter().any(|s| s == "approver"))
+        })
+        .with_task_store(Arc::clone(&shared_store))
+        .with_clock(clock.clone())
+        .with_task_options(
+            TaskOptions::new()
+                .with_check_interval_ms(2)
+                .with_allow_input(true),
+        );
+    let srv10 = McpServer::new(Arc::clone(&reg), "srv-app-10", "1.0.0")
+        .with_authorization(auth.clone())
+        .with_task_store(Arc::clone(&shared_store))
+        .with_inline_gated_tasks(["mixed-approve"])
+        .with_clock(clock)
+        .with_task_options(
+            TaskOptions::new()
+                .with_check_interval_ms(2)
+                .with_allow_input(false),
+        );
+    srv11.validate().unwrap();
+    srv10.validate().unwrap();
+
+    let created = send_http(
+        &srv11,
+        Some((&auth, approver.clone())),
+        "tools/call",
+        json!({ "name": "mixed-approve", "arguments": { "space": "alpha" } }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    let id = created["result"]["taskId"].as_str().unwrap().to_owned();
+    let approver_done = wait_terminal(&srv11, Some((&auth, approver)), &id, Caps::TASKS_FORM).await;
+    let token = approver_done["result"]["result"]["structuredContent"]["error"]["details"]
+        ["approvalToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!token.is_empty());
+
+    // Narrowed reader on 1.0 peer is refused with INSUFFICIENT_SCOPE.
+    let narrowed_get = send_http(
+        &srv10,
+        Some((&auth, narrowed)),
+        "tasks/get",
+        json!({ "taskId": id }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert_eq!(narrowed_get["error"]["code"], -32600, "{narrowed_get}");
+    assert_eq!(
+        narrowed_get["error"]["data"]["code"],
+        error_codes::INSUFFICIENT_SCOPE,
+        "{narrowed_get}"
+    );
+
+    // Non-approver authorized reader on 1.0 peer gets the completed refusal with token stripped.
+    let reader_get = send_http(
+        &srv10,
+        Some((&auth, reader)),
+        "tasks/get",
+        json!({ "taskId": id }),
+        Caps::TASKS_FORM,
+        &[],
+    )
+    .await;
+    assert!(reader_get.get("error").is_none(), "{reader_get}");
+    assert_eq!(reader_get["result"]["status"], "completed", "{reader_get}");
+    assert!(
+        !reader_get.to_string().contains(&token),
+        "approvalToken must be stripped by 1.0 peer: {reader_get}"
+    );
+    assert_eq!(
+        reader_get["result"]["result"]["structuredContent"]["error"]["code"],
+        error_codes::APPROVAL_REQUIRED,
+        "{reader_get}"
+    );
+}

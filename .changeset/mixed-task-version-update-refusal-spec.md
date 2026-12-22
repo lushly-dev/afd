@@ -1,0 +1,5 @@
+---
+"afd-spec": patch
+---
+
+Tasks (`spec/tasks.md`, `spec/error-codes.md`): defined how a `tasks` 1.0 server process handles `tasks` 1.1 records in a shared `TaskStore` ([#3949](https://github.com/lushly-dev/afd/issues/3949)). A 1.0 peer still provides safe, compatible reads of `input_required` records and `completed` approval refusals on `tasks/get` (applying the same owner, TTL, command-scope, input-specific scope, elicitation-capability `-32021`, and approver token-stripping checks as 1.1) and records `cancel-requested` on `tasks/cancel`. On `tasks/update`, rather than silently acknowledging and dropping an answer, a 1.0 peer refuses a valid answer to an unanswered, unexpired question (after input-specific scope checks) with JSON-RPC `-32600`, `data.code: "UNSUPPORTED_OPTION"`, `data.retryable: false`, and a suggestion naming the server option (`TaskOptions.allowInput` / `TaskOptions.allow_input` / `TaskOptions::with_allow_input`). Updates for expired questions, non-outstanding keys, or invalid responses (including form `accept` content with extra fields beyond the form's single boolean) still return an empty result.

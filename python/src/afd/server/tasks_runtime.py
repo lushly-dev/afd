@@ -118,6 +118,7 @@ from afd.server.tasks_wire import (
     _internal_rpc_error,
     _method_not_found,
     _request_client_capabilities,
+    _task_input_disabled_rpc_error,
     _task_not_found,
     _TaskCallSlot,
     _wire_create_task,
@@ -1294,8 +1295,7 @@ class TaskRuntime:
             owner, view, params.task_id, needs_command=True, caller=caller
         )
         if (
-            not self.options.allow_input
-            or is_terminal_task_status(record.status)
+            is_terminal_task_status(record.status)
             or record.cancel_requested
             or record.pending_input is None
             or record.pending_input.answered
@@ -1313,6 +1313,10 @@ class TaskRuntime:
         if validated is None:
             return EmptyResult()
         now = int(self._clock.now())
+        if not self.options.allow_input:
+            if now >= record.pending_input.expires_at:
+                return EmptyResult()
+            raise _task_input_disabled_rpc_error()
         try:
             res = await self.store.update(
                 record.id,

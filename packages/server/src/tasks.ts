@@ -677,6 +677,8 @@ export interface TaskOptions {
 	 * ({@link TaskStore.keepsInput}, which {@link InMemoryTaskStore} sets), so the default server
 	 * asks and a custom 1.0 store keeps 1.0 behavior. `true` with a store that does not say so
 	 * vouches that it does. The server advertises `tasks` at 1.1 when this is on and 1.0 when off.
+	 * Processes sharing a {@link TaskStore} should use the same setting; a process with it off
+	 * refuses valid `tasks/update` answers with `UNSUPPORTED_OPTION`.
 	 */
 	allowInput?: boolean;
 }

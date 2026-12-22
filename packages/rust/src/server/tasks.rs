@@ -47,9 +47,9 @@
 //!   "Task not found", so an id reveals nothing. On an authorized server the owner must also
 //!   still hold what the task's command needs (its `scopes`, or the resolver's `visible`) to read
 //!   or update it, else `-32600` with `data.code` `INSUFFICIENT_SCOPE`; cancelling only takes
-//!   authority away, so `tasks/cancel` does not ask that. `tasks/update` finds no task waiting for
-//!   input and acknowledges, ignoring every `inputResponses` key, as the extension says for keys
-//!   that are not outstanding. `tasks/cancel` asks for cancellation and acknowledges; a finished
+//!   authority away, so `tasks/cancel` does not ask that. `tasks/update` answers an outstanding
+//!   question when `allow_input` is on, ignores non-answers, and on a `tasks` 1.0 process refuses
+//!   a valid answer to an unexpired question with `-32600` (`UNSUPPORTED_OPTION`). `tasks/cancel` asks for cancellation and acknowledges; a finished
 //!   task is unchanged. On Streamable HTTP, `rmcp` checks that `Mcp-Name` carries the task id.
 //!
 //! The default store, [`InMemoryTaskStore`], serves one process and is bounded: at most
@@ -1320,13 +1320,11 @@ impl TaskOptions {
     /// `CommandConfirmationMode::HostVerified`) run as MCP tasks and ask a person through
     /// `input_required` and `tasks/update`.
     ///
-    /// Unset (the default), the server asks when its task store keeps a task's input
-    /// ([`TaskStore::keeps_input`], which [`InMemoryTaskStore`] returns `true`), so a server with
-    /// the default store asks and one with a custom 1.0 store keeps 1.0 behaviour. `true` with a
-    /// store that does not say so vouches that it keeps what the trait's requirements list;
-    /// `false` turns asking off whatever the store. The server advertises `tasks` in
-    /// `_meta["dev.afd/contract"]` at 1.1 when it asks and at 1.0 when it does not, and refuses to
-    /// serve a gated task command when it does not.
+    /// Unset (the default), the server asks when [`TaskStore::keeps_input`] is `true` (as
+    /// [`InMemoryTaskStore`] does); `true` vouches for a store that does not say so, and `false`
+    /// keeps 1.0 behaviour. The server advertises `tasks` at 1.1 when it asks and 1.0 when it does
+    /// not, and refuses gated task commands when off. Processes sharing a [`TaskStore`] should use
+    /// the same setting; a 1.0 peer refuses valid `tasks/update` answers with `UNSUPPORTED_OPTION`.
     pub fn with_allow_input(mut self, allow: bool) -> Self {
         self.allow_input = Some(allow);
         self
