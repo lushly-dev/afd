@@ -399,18 +399,20 @@ export function composerBodyIs(body: unknown, context: UnitContextV1): boolean {
 		if (!Array.isArray(content)) return undefined;
 		let text = '';
 		for (const part of content) {
-			if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string')
-				return undefined;
+			// `input_text` is the Responses API's name for a person's text.
+			if (!isRecord(part) || (part.type !== 'text' && part.type !== 'input_text')) return undefined;
+			if (typeof part.text !== 'string') return undefined;
 			text += part.text;
 		}
 		return text;
 	};
 	if (Array.isArray(body.tools) ? body.tools.length > 0 : body.tools !== undefined) return false;
 	if (body.tool_choice !== undefined || body.functions !== undefined) return false;
-	const messages = Array.isArray(body.messages) ? body.messages : [];
+	const messages = [body.messages, body.input].flatMap((list) => (Array.isArray(list) ? list : []));
 	const systems: string[] = [];
-	if (body.system !== undefined) {
-		const text = textOf(body.system);
+	for (const system of [body.system, body.instructions]) {
+		if (system === undefined) continue;
+		const text = textOf(system);
 		if (text === undefined) return false;
 		systems.push(text);
 	}

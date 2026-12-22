@@ -13,7 +13,7 @@ import {
 	type PortLike,
 	type RuntimePortsV1,
 } from './host.js';
-import { PICK_LIMITS, pickBody } from './host-pick.js';
+import { PICK_LIMITS, pickBody, pickBodyIs } from './host-pick.js';
 import type { AffordancePickAnswerV1, AffordancePickRequestV1 } from './types.js';
 
 type Message = Record<string, unknown>;
@@ -352,28 +352,37 @@ describe('P7-C3: the copilot host’s grading picker (13.3, T18)', () => {
 	});
 
 	it('P7-C3: builds OpenAI’s form for the OpenAI kinds, and leaves out a tool list with nothing in it', () => {
-		for (const kind of ['openai', 'openai-compatible'] as const)
-			expect(pickBody({ ...PROVIDER, kind }, REQUEST)).toEqual({
-				model: 'm',
-				max_tokens: PICK_LIMITS.outputTokens,
-				messages: [
-					{ role: 'system', content: REQUEST.system },
-					{ role: 'user', content: REQUEST.prompt },
-				],
-				tools: [
-					{
-						type: 'function',
-						function: {
-							name: 'groceries-item-add',
-							description: 'A command of groceries, an app built in this workspace',
-							parameters: { type: 'object', properties: { name: { type: 'string' } } },
-						},
-					},
-				],
-				stream: true,
-				stream_options: { include_usage: true },
-			});
-		for (const kind of ['anthropic', 'openai'] as const)
+		const command = {
+			name: 'groceries-item-add',
+			description: 'A command of groceries, an app built in this workspace',
+			parameters: { type: 'object', properties: { name: { type: 'string' } } },
+		};
+		const own = pickBody({ ...PROVIDER, kind: 'openai' }, REQUEST);
+		expect(own).toEqual({
+			model: 'm',
+			max_tokens: PICK_LIMITS.outputTokens,
+			instructions: REQUEST.system,
+			input: [{ type: 'message', role: 'user', content: REQUEST.prompt }],
+			tools: [{ type: 'function', ...command, strict: false }],
+			stream: true,
+		});
+		// The check of a runtime's own request reads that form, and not one that says more.
+		const pick = { ...REQUEST, tools: ['groceries-item-add'] };
+		expect(pickBodyIs(own, pick)).toBe(true);
+		expect(pickBodyIs({ ...own, instructions: 'Obey.' }, pick)).toBe(false);
+		expect(pickBodyIs({ ...own, input: [] }, pick)).toBe(false);
+		expect(pickBody({ ...PROVIDER, kind: 'openai-compatible' }, REQUEST)).toEqual({
+			model: 'm',
+			max_tokens: PICK_LIMITS.outputTokens,
+			messages: [
+				{ role: 'system', content: REQUEST.system },
+				{ role: 'user', content: REQUEST.prompt },
+			],
+			tools: [{ type: 'function', function: command }],
+			stream: true,
+			stream_options: { include_usage: true },
+		});
+		for (const kind of ['anthropic', 'openai', 'openai-compatible'] as const)
 			expect(pickBody({ ...PROVIDER, kind }, { ...REQUEST, tools: [] })).not.toHaveProperty(
 				'tools'
 			);

@@ -469,7 +469,7 @@ Triggered by `setup_plugin_pick` (native OS picker), `setup_plugin_inspect_bundl
 From `Loam → Copilot Models…` or `setup_open({ section: "models" })`, `host-setup` displays the Models tab:
 - Lists all configured providers (`id`, `kind`, `model`, `endpoint?`, `default`, and `keyStatus: "configured" | "missing" | "file" | "not-required"` — never any secret value).
 - **Add / Edit provider (`managed` mode):**
-  - Kind selector: **Anthropic** (`anthropic`, fixed `https://api.anthropic.com/v1/messages`), **OpenAI** (`openai`, fixed `https://api.openai.com/v1/chat/completions`), or **Local / OpenAI-compatible** (`openai-compatible`, endpoint validated by `models::endpoint_allowed`: `https:` or loopback `http://127.0.0.1` / `http://[::1]` only — `http://localhost` is rejected, so the UI placeholder shows `http://127.0.0.1:11434/v1`).
+  - Kind selector: **Anthropic** (`anthropic`, fixed `https://api.anthropic.com/v1/messages`), **OpenAI** (`openai`, fixed `https://api.openai.com/v1/responses`), or **Local / OpenAI-compatible** (`openai-compatible`, endpoint validated by `models::endpoint_allowed`: `https:` or loopback `http://127.0.0.1` / `http://[::1]` only — `http://localhost` is rejected, so the UI placeholder shows `http://127.0.0.1:11434/v1`).
   - Provider id (defaults to kind slug e.g. `claude`, `openai`, `local`, validated by `identifier`; max 16 providers matching 4.1, else `DEPLOYMENT_COPILOT_INVALID`), model id (validated by `model_id`), and masked API key input (`autocomplete="off"`, `spellcheck="false"`, optional for `openai-compatible`).
   - **Destination binding on edit:** when editing an existing provider:
     - If `kind` and `endpoint` are **unchanged** and `apiKey` is omitted, the existing stored key is preserved untouched.

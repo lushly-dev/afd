@@ -44,6 +44,19 @@ fn openai() -> Value {
     })
 }
 
+fn responses() -> Value {
+    // As TanStack's Responses adapter sends it, for OpenAI's own endpoint (#5447).
+    json!({
+        "prompt_cache_key": "cps_0123456789abcdef",
+        "max_tokens": 100,
+        "model": "m-1",
+        "instructions": "SYS",
+        "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }],
+        "tools": [{ "type": "function", "name": "note-list", "parameters": { "type": "object" }, "strict": true }],
+        "stream": true
+    })
+}
+
 fn sent(kind: Kind, body: Value) -> Result<Value, &'static str> {
     checked_body(kind, "configured-model", body)
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
@@ -54,8 +67,11 @@ fn p5_a3_the_adapters_bodies_pass_with_the_configured_model_set() {
     let body = sent(Kind::Anthropic, anthropic()).unwrap();
     assert_eq!(body["model"], "configured-model");
     assert_eq!(body["messages"], anthropic()["messages"]);
-    for kind in [Kind::Openai, Kind::OpenaiCompatible] {
-        assert_eq!(sent(kind, openai()).unwrap()["model"], "configured-model");
+    for (kind, body) in [
+        (Kind::Openai, responses()),
+        (Kind::OpenaiCompatible, openai()),
+    ] {
+        assert_eq!(sent(kind, body).unwrap()["model"], "configured-model");
     }
     // A body naming another model, or none, gets the configured one.
     let mut other = anthropic();
@@ -67,14 +83,30 @@ fn p5_a3_the_adapters_bodies_pass_with_the_configured_model_set() {
 }
 
 #[test]
-fn p5_a3_openai_gets_max_completion_tokens_and_a_compatible_server_max_tokens() {
-    // OpenAI's own endpoint refuses `max_tokens` for its current models; a compatible server may know only it.
-    let own = sent(Kind::Openai, openai()).unwrap();
-    assert_eq!(own["max_completion_tokens"], 100);
+fn p5_a3_openai_gets_the_responses_body_and_a_compatible_server_chat_completions() {
+    let own = sent(Kind::Openai, responses()).unwrap();
+    assert_eq!(own["max_output_tokens"], 100);
+    assert_eq!(own["store"], false);
     assert!(own.get("max_tokens").is_none());
+    assert!(own.get("stream_options").is_none());
     let compatible = sent(Kind::OpenaiCompatible, openai()).unwrap();
     assert_eq!(compatible["max_tokens"], 100);
-    assert!(compatible.get("max_completion_tokens").is_none());
+    assert_eq!(compatible["stream_options"]["include_usage"], true);
+    assert!(compatible.get("store").is_none());
+    // Neither kind takes the other's body.
+    assert_eq!(sent(Kind::Openai, openai()).err(), Some(BODY_REFUSED));
+    assert_eq!(
+        sent(Kind::OpenaiCompatible, responses()).err(),
+        Some(BODY_REFUSED)
+    );
+    assert_eq!(
+        sent(
+            Kind::Openai,
+            with(responses(), "/prompt_cache_key", json!("x".repeat(65)))
+        )
+        .err(),
+        Some(BODY_REFUSED)
+    );
 }
 
 fn with(mut body: Value, pointer: &str, value: Value) -> Value {
@@ -259,7 +291,7 @@ fn p5_a3_chat_completions_refuses_web_search_audio_files_and_unlisted_keys() {
     ];
     for body in refused {
         assert_eq!(
-            sent(Kind::Openai, body.clone()).err(),
+            sent(Kind::OpenaiCompatible, body.clone()).err(),
             Some(BODY_REFUSED),
             "{body}"
         );

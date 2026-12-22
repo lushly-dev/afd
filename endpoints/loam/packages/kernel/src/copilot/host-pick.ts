@@ -36,8 +36,10 @@ const textOfContent = (content: unknown): string | undefined => {
 	if (!Array.isArray(content)) return undefined;
 	let text = '';
 	for (const part of content) {
-		if (!isPlainRecord(part) || part.type !== 'text' || typeof part.text !== 'string')
+		// `input_text` is the Responses API's name for a person's text.
+		if (!isPlainRecord(part) || (part.type !== 'text' && part.type !== 'input_text'))
 			return undefined;
+		if (typeof part.text !== 'string') return undefined;
 		text += part.text;
 	}
 	return text;
@@ -67,13 +69,16 @@ export function pickBodyIs(
 	if (given.length !== wanted.length || given.some((name, index) => name !== wanted[index]))
 		return false;
 	const systems: string[] = [];
-	if (body.system !== undefined) {
-		const text = textOfContent(body.system);
+	for (const system of [body.system, body.instructions]) {
+		if (system === undefined) continue;
+		const text = textOfContent(system);
 		if (text === undefined) return false;
 		systems.push(text);
 	}
 	const users: string[] = [];
-	for (const message of Array.isArray(body.messages) ? body.messages : []) {
+	for (const message of [body.messages, body.input].flatMap((list) =>
+		Array.isArray(list) ? list : []
+	)) {
 		if (!isPlainRecord(message)) return false;
 		const text = textOfContent(message.content);
 		if (text === undefined) return false;
@@ -92,15 +97,34 @@ export function pickBodyIs(
 /**
  * The body the host sends for a pick (13.3), built from the pick alone: the fixed system line, the prompt as the one
  * user message, and each shown command with the description and schema the kernel gave it, in the provider's wire form
- * (Anthropic's Messages, which the test provider reads too, or OpenAI's chat completions). Nothing the runtime chose is
- * sent: it only asks, and reads the answer's stream.
+ * (Anthropic's Messages, which the test provider reads too, OpenAI's Responses, or a compatible server's chat
+ * completions). Nothing the runtime chose is sent: it only asks, and reads the answer's stream.
  */
 export function pickBody(
 	provider: CopilotProviderV1,
 	pick: Pick<AffordancePickRequestV1, 'system' | 'prompt' | 'tools'>
 ): Record<string, unknown> {
 	const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-	if (provider.kind === 'openai' || provider.kind === 'openai-compatible')
+	if (provider.kind === 'openai')
+		return {
+			model: provider.model,
+			max_tokens: PICK_LIMITS.outputTokens,
+			instructions: pick.system,
+			input: [{ type: 'message', role: 'user', content: pick.prompt }],
+			...(pick.tools.length > 0
+				? {
+						tools: pick.tools.map((tool) => ({
+							type: 'function',
+							name: tool.name,
+							description: tool.description,
+							parameters: copy(tool.inputSchema),
+							strict: false,
+						})),
+					}
+				: {}),
+			stream: true,
+		};
+	if (provider.kind === 'openai-compatible')
 		return {
 			model: provider.model,
 			max_tokens: PICK_LIMITS.outputTokens,

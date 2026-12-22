@@ -4,14 +4,17 @@
 //!
 //! When a provider key is configured, raw SSE frames are held in a FIFO queue until every channel they
 //! contributed to (raw wire, raw JSON-unescaped wire, decoded SSE comments, per-block / per-choice / per-tool
-//! decoded deltas, consumer-aligned index-agnostic Anthropic and `choices[0]` OpenAI channels, incrementally
+//! decoded deltas, consumer-aligned index-agnostic Anthropic and `choices[0]` OpenAI channels, the Responses channels
+//! its event grammar (`model_stream_guard/responses.rs`) names, incrementally
 //! unescaped tool JSON deltas, and cross-field `all_deltas`) has advanced at least `key.chars - 1` Unicode
 //! scalar values past the frame's end offset (including any pending `\uXXXX` escape length up to 5) or is
-//! closed with no live key prefix. Terminal completion frames (`[DONE]`, `message_stop`) stay held until
-//! guarded EOF. On any match or uninspectable JSON `data:` payload, the entire held queue is dropped and the
+//! closed with no live key prefix. Terminal completion frames (`[DONE]`, `message_stop`, `response.completed`) stay
+//! held until guarded EOF. On any match or uninspectable JSON `data:` payload, the entire held queue is dropped and the
 //! stream fails closed with `MODEL_STREAM_REFUSED`, guaranteeing zero prefix leakage. Exceeding the
 //! incremental `1 MiB` hold-back byte cap, `4,096` queued-frame cap, `1,024` tracked-state cap, or `64`-level
 //! JSON depth cap fails closed with `MODEL_STREAM_LIMIT`. Keyless providers pass through verbatim.
+
+mod responses;
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -369,6 +372,8 @@ pub struct ModelStreamGuard {
     closed_blocks: HashSet<String>,
     closed_choices: HashSet<String>,
     closed_metadata: HashSet<String>,
+    /// The Responses event grammar a stream's `response.` events must follow.
+    responses: responses::ResponsesGrammar,
     last_tool_by_choice: HashMap<String, String>,
     last_pos0_tool: Option<String>,
     queue: VecDeque<QueuedFrame>,
@@ -467,6 +472,7 @@ impl ModelStreamGuard {
             closed_blocks: HashSet::new(),
             closed_choices: HashSet::new(),
             closed_metadata: HashSet::new(),
+            responses: responses::ResponsesGrammar::default(),
             last_tool_by_choice: HashMap::new(),
             last_pos0_tool: None,
             queue: VecDeque::new(),
@@ -693,6 +699,7 @@ impl ModelStreamGuard {
             + self.closed_choices.len()
             + self.closed_metadata.len()
             + self.last_tool_by_choice.len()
+            + self.responses.size()
     }
 
     fn register_prefix(&mut self, name: &str) {
@@ -788,7 +795,9 @@ impl ModelStreamGuard {
                     kmp_state: 0,
                     offset: 0,
                     closed: false,
-                    clear_when_idle: name.starts_with("anth:all:") || name.starts_with("oai:pos0:"),
+                    clear_when_idle: ["anth:all:", "oai:pos0:", "resp:"]
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix)),
                     unescaper: if unescaped {
                         Some(JsonEscapeDecoder::default())
                     } else {
@@ -1120,6 +1129,30 @@ impl ModelStreamGuard {
                 }
             }
             _ => {}
+        }
+
+        // OpenAI Responses API events, each named `response.…`.
+        if let Some(kind) = obj.get("type").and_then(Value::as_str)
+            && kind.starts_with("response.")
+        {
+            if matches!(
+                kind,
+                "response.completed" | "response.incomplete" | "response.failed"
+            ) {
+                hold_until_eof = true;
+            }
+            let room = MAX_CHANNELS.saturating_sub(self.state_budget_count());
+            match self.responses.event(kind, obj, room) {
+                Err(outcome) => return (outcome, false),
+                Ok(feeds) => {
+                    for (name, text) in feeds {
+                        let res = self.feed_pair(&name, &text, deps);
+                        if res != IngestOutcome::Ok {
+                            return (res, false);
+                        }
+                    }
+                }
+            }
         }
 
         // Generic top-level string `delta` (e.g. OpenAI Responses API or custom SSE deltas).

@@ -236,7 +236,8 @@ function openaiContent(value: unknown, nullable: boolean): void {
 	}
 }
 
-function openaiBody(body: Json): void {
+/** The Chat Completions API, for `openai-compatible`, as TanStack's adapter sends it. */
+function chatBody(body: Json): void {
 	only(body, [
 		'model',
 		'messages',
@@ -264,9 +265,7 @@ function openaiBody(body: Json): void {
 		only(options, ['include_usage']);
 		optional(options, 'include_usage', boolean);
 	});
-	optional(body, 'prompt_cache_key', (key) => {
-		if (typeof key !== 'string' || Buffer.byteLength(key, 'utf8') > 64) refuse();
-	});
+	optional(body, 'prompt_cache_key', promptCacheKey);
 	for (const value of array(required(body, 'messages'), 100_000)) {
 		const message = object(value);
 		switch (message.role) {
@@ -329,13 +328,136 @@ function openaiBody(body: Json): void {
 	});
 }
 
+/** Refuses a cache hint that is not a string of at most 64 bytes: the session's id, which the provider may see. */
+function promptCacheKey(key: unknown): void {
+	if (typeof key !== 'string' || Buffer.byteLength(key, 'utf8') > 64) refuse();
+}
+
+/** A Responses message's content: a string, or parts of `type` alone (no image, file or audio part). */
+function responsesContent(value: unknown, type: 'input_text' | 'output_text'): void {
+	if (typeof value === 'string') return;
+	for (const item of array(value, 10_000)) {
+		const part = object(item);
+		if (part.type !== type) refuse();
+		only(part, type === 'output_text' ? ['type', 'text', 'annotations'] : ['type', 'text']);
+		string(part.text);
+		// An annotation names a URL or a file, so the list a returned text carries goes back empty.
+		optional(part, 'annotations', (annotations) => void array(annotations, 0));
+	}
+}
+
+/**
+ * One item of a Responses `input`: a person's text, the model's text, its function calls, their results, and the
+ * reasoning it returned, passed back encrypted as it came. No system message (`instructions` holds it), stored item
+ * (`item_reference`), compaction or provider-side tool's call.
+ */
+function responsesItem(value: unknown): void {
+	const item = object(value);
+	switch (item.type) {
+		case 'message':
+			if (item.role === 'user') {
+				only(item, ['type', 'role', 'content']);
+				responsesContent(required(item, 'content'), 'input_text');
+				return;
+			}
+			if (item.role !== 'assistant') refuse();
+			only(item, ['type', 'role', 'content', 'id', 'status', 'phase']);
+			responsesContent(required(item, 'content'), 'output_text');
+			optional(item, 'id', string);
+			optional(item, 'status', (status) => {
+				if (status !== 'completed') refuse();
+			});
+			optional(item, 'phase', (phase) => {
+				if (phase !== 'commentary' && phase !== 'final_answer') refuse();
+			});
+			return;
+		case 'function_call':
+			only(item, ['type', 'id', 'call_id', 'name', 'arguments']);
+			optional(item, 'id', string);
+			string(item.call_id);
+			string(item.name);
+			string(item.arguments);
+			return;
+		case 'function_call_output':
+			only(item, ['type', 'call_id', 'output']);
+			string(item.call_id);
+			responsesContent(required(item, 'output'), 'input_text');
+			return;
+		case 'reasoning':
+			only(item, ['type', 'id', 'encrypted_content', 'summary']);
+			string(item.id);
+			string(item.encrypted_content);
+			for (const entry of array(required(item, 'summary'), 10_000)) {
+				const part = object(entry);
+				only(part, ['type', 'text']);
+				if (part.type !== 'summary_text') refuse();
+				string(part.text);
+			}
+			return;
+		default:
+			refuse();
+	}
+}
+
+/**
+ * OpenAI's own Responses API, for `openai`, as TanStack's adapter sends it, with `max_tokens` as every kind's body
+ * names it here. Nothing of the server's own state (`store`, `previous_response_id`, `conversation`, `prompt`), no
+ * `reasoning` setting, and `include` only for the encrypted reasoning.
+ */
+function responsesBody(body: Json): void {
+	only(body, [
+		'model',
+		'instructions',
+		'input',
+		'max_tokens',
+		'temperature',
+		'top_p',
+		'stream',
+		'include',
+		'tools',
+		'tool_choice',
+		'parallel_tool_calls',
+		'prompt_cache_key',
+	]);
+	maxTokens(body);
+	optional(body, 'instructions', string);
+	optional(body, 'temperature', number);
+	optional(body, 'top_p', number);
+	optional(body, 'stream', boolean);
+	optional(body, 'parallel_tool_calls', boolean);
+	optional(body, 'prompt_cache_key', promptCacheKey);
+	optional(body, 'include', (include) => {
+		const items = array(include, 1);
+		if (items.length !== 1 || items[0] !== 'reasoning.encrypted_content') refuse();
+	});
+	for (const item of array(required(body, 'input'), 100_000)) responsesItem(item);
+	// Function tools alone: a provider-side tool (web search, file search, a computer, remote MCP) has another `type`.
+	optional(body, 'tools', (tools) => {
+		for (const value of array(tools, 512)) {
+			const tool = object(value);
+			only(tool, ['type', 'name', 'description', 'parameters', 'strict']);
+			if (tool.type !== 'function') refuse();
+			string(tool.name);
+			optional(tool, 'description', string);
+			optional(tool, 'parameters', object);
+			optional(tool, 'strict', boolean);
+		}
+	});
+	optional(body, 'tool_choice', (choice) => {
+		if (choice === 'auto' || choice === 'none' || choice === 'required') return;
+		const map = object(choice);
+		only(map, ['type', 'name']);
+		if (map.type !== 'function') refuse();
+		string(map.name);
+	});
+}
+
 /**
  * The body to send for `kind`, as `models.rs`' `checked_body`: checked whole against the kind's allow-list, then
  * `max_tokens` capped at the hosted turn's budget, `model` set to the configured one and `stream` on, with usage for
- * the Chat Completions kinds. For `openai` alone the cap travels as `max_completion_tokens`: OpenAI's own endpoint
- * refuses `max_tokens` for its current models (`unsupported_parameter`) and takes `max_completion_tokens` for every
- * model, while an `openai-compatible` server may know only `max_tokens`. `undefined` when it is refused; the caller
- * answers `MODEL_BODY_REFUSED`.
+ * Chat Completions, whose stream leaves it out unasked. For `openai` the cap travels as `max_output_tokens`, the
+ * Responses API's name for it, and `store` is off, since that API keeps every response unless told not to.
+ * `undefined` when it is refused; the caller answers `MODEL_BODY_REFUSED`.
  */
 export function checkedModelBody(
 	kind: ModelKind,
@@ -348,15 +470,17 @@ export function checkedModelBody(
 		if (kind === 'anthropic') {
 			dropNullCacheControl(map);
 			anthropicBody(map);
-		} else openaiBody(map);
+		} else if (kind === 'openai') responsesBody(map);
+		else chatBody(map);
 		map.max_tokens = Math.min(map.max_tokens as number, HOSTED_OUTPUT_TOKENS);
 		if (kind === 'openai') {
-			map.max_completion_tokens = map.max_tokens;
+			map.max_output_tokens = map.max_tokens;
 			delete map.max_tokens;
+			map.store = false;
 		}
 		map.model = model;
 		map.stream = true;
-		if (kind !== 'anthropic') map.stream_options = { include_usage: true };
+		if (kind === 'openai-compatible') map.stream_options = { include_usage: true };
 		return map;
 	} catch (cause) {
 		if (cause === REFUSED) return undefined;

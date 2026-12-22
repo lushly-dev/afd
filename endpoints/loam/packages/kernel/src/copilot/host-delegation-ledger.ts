@@ -5,6 +5,11 @@
  * assistant/tool-result transcripts on `childModelPort`.
  */
 
+import {
+	type ObservedMessage,
+	type ObservedReasoning,
+	ResponsesObserver,
+} from './responses-stream.js';
 import type { CopilotProviderKindV1, ToolDescriptorV1 } from './types.js';
 
 /** Host-owned `confirmation-get` tool descriptor matching `@lushly-dev/loam-copilot`. */
@@ -22,6 +27,8 @@ export const HOST_CONFIRMATION_TOOL: Readonly<ToolDescriptorV1> = Object.freeze(
 
 export interface ObservedToolCall {
 	id: string;
+	/** The Responses API's own id for the call's item, apart from the call's. */
+	itemId?: string;
 	name: string;
 	rawArgs: string;
 	parsedArgs: unknown;
@@ -30,6 +37,10 @@ export interface ObservedToolCall {
 export interface ObservedRound {
 	text: string;
 	toolCalls: ObservedToolCall[];
+	/** The reasoning a Responses round returned, which its next request passes back. */
+	reasoning?: ObservedReasoning[];
+	/** The messages a Responses round returned, by the provider's own ids. */
+	messages?: ObservedMessage[];
 }
 
 export interface ObservedToolResult {
@@ -176,6 +187,17 @@ export function buildHostSpecialistTools(
 			cache_control: null,
 		}));
 	}
+	if (kind === 'openai') {
+		return all.map((tool) => ({
+			type: 'function',
+			name: tool.name,
+			description: tool.claim
+				? hostServerClaimBlock(tool.claim.source, tool.description, nonce)
+				: tool.description,
+			parameters: structuredClone(tool.inputSchema),
+			strict: false,
+		}));
+	}
 	return all.map((tool) => ({
 		type: 'function',
 		function: {
@@ -213,8 +235,9 @@ export function checkSpecialistToolChoice(
 		}
 		return { ok: true };
 	}
-	if (toolChoice.type === 'function' && isPlainRecord(toolChoice.function)) {
-		const name = toolChoice.function.name;
+	if (toolChoice.type === 'function') {
+		// Chat Completions names the tool in `function`, the Responses API beside `type`.
+		const name = isPlainRecord(toolChoice.function) ? toolChoice.function.name : toolChoice.name;
 		return typeof name === 'string' && allowed.has(name)
 			? { ok: true }
 			: { ok: false, reason: 'Specialist tool_choice references an unadmitted tool' };
@@ -231,7 +254,7 @@ function safeParseJsonObject(raw: string, fallback: unknown = {}): unknown {
 	}
 }
 
-function tryParseJsonStrict(raw: string): { ok: true; value: unknown } | { ok: false } {
+export function tryParseJsonStrict(raw: string): { ok: true; value: unknown } | { ok: false } {
 	try {
 		return { ok: true, value: JSON.parse(raw) };
 	} catch {
@@ -254,6 +277,7 @@ export class AssistantStreamObserver {
 	#openAiText = '';
 	readonly #openAiTools = new Map<number, { id: string; name: string; rawArgs: string }>();
 	#latestOpenAiTool?: { index: number; id: string; name: string };
+	readonly #responses = new ResponsesObserver();
 
 	constructor(readonly kind: CopilotProviderKindV1) {}
 
@@ -288,6 +312,20 @@ export class AssistantStreamObserver {
 				}
 			}
 			return { text, toolCalls };
+		}
+		if (this.kind === 'openai') {
+			return {
+				text: this.#responses.text,
+				toolCalls: this.#responses.calls.map(({ callId, itemId, name, rawArgs }) => ({
+					id: callId,
+					...(itemId !== undefined ? { itemId } : {}),
+					name,
+					rawArgs,
+					parsedArgs: safeParseJsonObject(rawArgs, {}),
+				})),
+				reasoning: this.#responses.reasoning,
+				messages: this.#responses.messages,
+			};
 		}
 		const indices = [...this.#openAiTools.keys()].sort((a, b) => a - b);
 		const toolCalls: ObservedToolCall[] = [];
@@ -356,6 +394,10 @@ export class AssistantStreamObserver {
 			}
 			return;
 		}
+		if (this.kind === 'openai') {
+			this.#responses.event(data);
+			return;
+		}
 		const choices = Array.isArray(data.choices) ? data.choices : [];
 		const first = isPlainRecord(choices[0]) ? choices[0] : undefined;
 		const delta = first && isPlainRecord(first.delta) ? first.delta : undefined;
@@ -402,7 +444,7 @@ export class AssistantStreamObserver {
 	}
 }
 
-function deepEqualJson(a: unknown, b: unknown): boolean {
+export function deepEqualJson(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
 	if (typeof a !== typeof b || a === null || b === null) return false;
 	if (Array.isArray(a) || Array.isArray(b)) {
@@ -449,6 +491,25 @@ function looksLikeToolExchange(msg: Record<string, unknown>, isAnthropic: boolea
 	);
 }
 
+/** Matches a tool's result text to one the host observed for the same call, each observed result once. */
+export function observedResultMatcher(
+	ledger: ChildExchangeLedger
+): (toolName: string, canonicalInput: string, actualText: string) => boolean {
+	const used = new Set<number>();
+	return (toolName, canonicalInput, actualText) => {
+		const index = ledger.observedToolResults.findIndex(
+			(candidate, at) =>
+				!used.has(at) &&
+				candidate.name === toolName &&
+				candidate.canonicalInput === canonicalInput &&
+				candidate.resultText === actualText
+		);
+		if (index < 0) return false;
+		used.add(index);
+		return true;
+	};
+}
+
 /**
  * Verify that all messages after the host-owned initial input (and optional continuation) prefix
  * match the host-observed child exchange ledger (assistant turns + host-observed tool results).
@@ -473,27 +534,7 @@ export function verifyChildExchangeTail(
 		};
 	}
 
-	const usedResultIdx = new Set<number>();
-	const matchObservedResult = (
-		toolName: string,
-		canonicalInput: string,
-		actualText: string
-	): boolean => {
-		for (let i = 0; i < ledger.observedToolResults.length; i += 1) {
-			if (usedResultIdx.has(i)) continue;
-			const candidate = ledger.observedToolResults[i];
-			if (
-				candidate &&
-				candidate.name === toolName &&
-				candidate.canonicalInput === canonicalInput &&
-				candidate.resultText === actualText
-			) {
-				usedResultIdx.add(i);
-				return true;
-			}
-		}
-		return false;
-	};
+	const matchObservedResult = observedResultMatcher(ledger);
 
 	let cursor = 0;
 	for (const expectedRound of rounds) {

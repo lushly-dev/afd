@@ -1,46 +1,116 @@
 {
-	"$comment": "Shared, offline contract for the copilot model relays (#5447): the hosted server's checkedModelBody (endpoints/loam/packages/host/src/copilot-body-contract.test.ts) and the desktop's checked_body (endpoints/loam/packages/desktop/src-tauri/tests/copilot_body_contract.rs) both run every case. Every request and response is invented; no case reaches a provider. bodies: each is sent with the configured model below; \"sent\" is the exact body forwarded upstream, \"refused\" is MODEL_BODY_REFUSED. max_tokens stays under the hosted output cap, so the two relays forward the same bytes. refusals: a provider's 4xx answer, which both relays end as MODEL_REFUSED with its status and never its body (a 5xx is MODEL_UNREACHABLE, not covered here).",
+	"$comment": "Shared, offline contract for the copilot model relays (#5447): the hosted server's checkedModelBody (endpoints/loam/packages/host/src/copilot-body-contract.test.ts) and the desktop's checked_body (endpoints/loam/packages/desktop/src-tauri/tests/copilot_body_contract.rs) both run every case. Every request and response is invented; no case reaches a provider. bodies: each is sent with the configured model below; openai bodies are the Responses API's, openai-compatible ones Chat Completions. \"sent\" is the exact body forwarded upstream, \"refused\" is MODEL_BODY_REFUSED. max_tokens stays under the hosted output cap, so the two relays forward the same bytes. refusals: a provider's 4xx answer, which both relays end as MODEL_REFUSED with its status and never its body (a 5xx is MODEL_UNREACHABLE, not covered here).",
 	"configuredModel": "example-reasoner-configured",
 	"bodies": [
 		{
-			"name": "permitted control: a reasoning model's tool turn without reasoning_effort (openai)",
+			"name": "permitted control: a reasoning model's tool turn with its encrypted reasoning (openai)",
 			"kind": "openai",
 			"body": {
 				"model": "example-reasoner-1",
 				"max_tokens": 2048,
-				"messages": [
+				"instructions": "You are an invented assistant.",
+				"input": [
 					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
+						"type": "message",
 						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
+						"content": [
 							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
+								"type": "input_text",
+								"text": "List two notes."
 							}
 						]
 					},
 					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
 					}
 				],
+				"include": ["reasoning.encrypted_content"],
 				"tools": [
 					{
 						"type": "function",
-						"function": {
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"stream": true,
+				"prompt_cache_key": "cps_ex1"
+			},
+			"why": "As the sandbox's adapter sends it (endpoints/loam/packages/copilot/src/adapter-openai.test.ts captures it): function tools, a tool round and the reasoning that asked for it, passed back encrypted. The cap travels as max_output_tokens and store is off, so OpenAI keeps no response.",
+			"expect": {
+				"outcome": "sent",
+				"sent": {
+					"model": "example-reasoner-configured",
+					"instructions": "You are an invented assistant.",
+					"input": [
+						{
+							"type": "message",
+							"role": "user",
+							"content": [
+								{
+									"type": "input_text",
+									"text": "List two notes."
+								}
+							]
+						},
+						{
+							"type": "reasoning",
+							"id": "rs_ex1",
+							"encrypted_content": "invented-ciphertext",
+							"summary": [
+								{
+									"type": "summary_text",
+									"text": "Two notes are wanted."
+								}
+							]
+						},
+						{
+							"type": "function_call",
+							"id": "fc_ex1",
+							"call_id": "call_ex1",
+							"name": "note-list",
+							"arguments": "{\"limit\":2}"
+						},
+						{
+							"type": "function_call_output",
+							"call_id": "call_ex1",
+							"output": "two invented notes"
+						}
+					],
+					"include": ["reasoning.encrypted_content"],
+					"tools": [
+						{
+							"type": "function",
 							"name": "note-list",
 							"description": "Lists notes",
 							"parameters": {
@@ -55,73 +125,275 @@
 							},
 							"strict": true
 						}
+					],
+					"stream": true,
+					"max_output_tokens": 2048,
+					"store": false,
+					"prompt_cache_key": "cps_ex1"
+				}
+			}
+		},
+		{
+			"name": "permitted control: the same round with the text said before the call (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
 					}
 				],
 				"tool_choice": "auto",
 				"parallel_tool_calls": false,
 				"stream": true
 			},
-			"why": "The only shape that passes: function tools, a tool round, a plain-object top-level schema. The cap travels as max_completion_tokens for OpenAI's own endpoint.",
+			"why": "The optional keys: a finished assistant message with its id and phase, empty annotations, tool_choice and parallel_tool_calls.",
 			"expect": {
 				"outcome": "sent",
 				"sent": {
 					"model": "example-reasoner-configured",
-					"messages": [
+					"instructions": "You are an invented assistant.",
+					"input": [
 						{
-							"role": "system",
-							"content": "You are an invented assistant."
-						},
-						{
+							"type": "message",
 							"role": "user",
-							"content": "List two notes."
-						},
-						{
-							"role": "assistant",
-							"content": null,
-							"tool_calls": [
+							"content": [
 								{
-									"id": "call_ex1",
-									"type": "function",
-									"function": {
-										"name": "note-list",
-										"arguments": "{\"limit\":2}"
-									}
+									"type": "input_text",
+									"text": "List two notes."
 								}
 							]
 						},
 						{
-							"role": "tool",
-							"tool_call_id": "call_ex1",
-							"content": "two invented notes"
+							"type": "reasoning",
+							"id": "rs_ex1",
+							"encrypted_content": "invented-ciphertext",
+							"summary": [
+								{
+									"type": "summary_text",
+									"text": "Two notes are wanted."
+								}
+							]
+						},
+						{
+							"type": "message",
+							"role": "assistant",
+							"id": "msg_ex1",
+							"status": "completed",
+							"phase": "commentary",
+							"content": [
+								{
+									"type": "output_text",
+									"text": "Looking.",
+									"annotations": []
+								}
+							]
+						},
+						{
+							"type": "function_call",
+							"id": "fc_ex1",
+							"call_id": "call_ex1",
+							"name": "note-list",
+							"arguments": "{\"limit\":2}"
+						},
+						{
+							"type": "function_call_output",
+							"call_id": "call_ex1",
+							"output": "two invented notes"
 						}
 					],
+					"include": ["reasoning.encrypted_content"],
 					"tools": [
 						{
 							"type": "function",
-							"function": {
-								"name": "note-list",
-								"description": "Lists notes",
-								"parameters": {
-									"type": "object",
-									"properties": {
-										"limit": {
-											"type": ["number", "null"]
-										}
-									},
-									"required": ["limit"],
-									"additionalProperties": false
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
 								},
-								"strict": true
-							}
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
 						}
 					],
 					"tool_choice": "auto",
 					"parallel_tool_calls": false,
 					"stream": true,
-					"stream_options": {
-						"include_usage": true
+					"max_output_tokens": 2048,
+					"store": false
+				}
+			}
+		},
+		{
+			"name": "permitted control: plain text turns with a named tool and a cache hint (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": "List two notes."
 					},
-					"max_completion_tokens": 2048
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": "Which ones?"
+					},
+					{
+						"type": "message",
+						"role": "user",
+						"content": "Any."
+					}
+				],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": {
+					"type": "function",
+					"name": "note-list"
+				},
+				"parallel_tool_calls": false,
+				"stream": true,
+				"prompt_cache_key": "cps_ex1"
+			},
+			"why": "No reasoning and no include, as a model that does not reason is sent.",
+			"expect": {
+				"outcome": "sent",
+				"sent": {
+					"model": "example-reasoner-configured",
+					"instructions": "You are an invented assistant.",
+					"input": [
+						{
+							"type": "message",
+							"role": "user",
+							"content": "List two notes."
+						},
+						{
+							"type": "message",
+							"role": "assistant",
+							"content": "Which ones?"
+						},
+						{
+							"type": "message",
+							"role": "user",
+							"content": "Any."
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					],
+					"tool_choice": {
+						"type": "function",
+						"name": "note-list"
+					},
+					"parallel_tool_calls": false,
+					"stream": true,
+					"prompt_cache_key": "cps_ex1",
+					"max_output_tokens": 2048,
+					"store": false
 				}
 			}
 		},
@@ -379,7 +651,7 @@
 			}
 		},
 		{
-			"name": "reasoning_effort beside function tools (openai)",
+			"name": "a Chat Completions body (openai)",
 			"kind": "openai",
 			"body": {
 				"model": "example-reasoner-1",
@@ -435,10 +707,3786 @@
 				],
 				"tool_choice": "auto",
 				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "OpenAI's own endpoint is the Responses API here; Chat Completions refuses a reasoning model's function tools.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "messages beside input (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are an invented assistant."
+					},
+					{
+						"role": "user",
+						"content": "List two notes."
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "call_ex1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"limit\":2}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "call_ex1",
+						"content": "two invented notes"
+					}
+				]
+			},
+			"why": "Two histories in one body.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "reasoning_effort beside function tools (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
 				"stream": true,
 				"reasoning_effort": "high"
 			},
-			"why": "Not on either allow-list: the relays never send it, so the reasoning-model tool refusal cannot be avoided or caused by the page.",
+			"why": "The Chat Completions setting; the caller never chooses the effort.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a reasoning object (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"reasoning": {
+					"effort": "none"
+				}
+			},
+			"why": "The model keeps its own reasoning settings; no caller lowers them.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a caller-set max_output_tokens (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"max_output_tokens": 4096
+			},
+			"why": "The relay names the cap, so there is one to bound.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a caller-set max_completion_tokens (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"max_completion_tokens": 4096
+			},
+			"why": "The Chat Completions name for the cap.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "store on (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"store": true
+			},
+			"why": "The relay alone sets store, and always off.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "store off (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"store": false
+			},
+			"why": "Refused whole all the same: the key is not the caller's.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "previous_response_id (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"previous_response_id": "resp_ex1"
+			},
+			"why": "Continues from state kept at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "conversation (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"conversation": "conv_ex1"
+			},
+			"why": "State kept at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a stored prompt (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"prompt": {
+					"id": "pmpt_ex1"
+				}
+			},
+			"why": "Instructions kept at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "background (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"background": true
+			},
+			"why": "A response that outlives the request.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "text format settings (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"text": {
+					"format": {
+						"type": "json_object"
+					}
+				}
+			},
+			"why": "Not in the allow-list.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "stream_options (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"stream_options": {
+					"include_usage": true
+				}
+			},
+			"why": "A Chat Completions key; the Responses stream carries usage unasked.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "web_search_options (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true,
+				"web_search_options": {}
+			},
+			"why": "A provider-side search.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "include naming file search results (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["file_search_call.results"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Only the encrypted reasoning may be asked for.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "include naming a second value (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content", "message.output_text.logprobs"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Only the encrypted reasoning may be asked for.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an empty include (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": [],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Exactly the one value, or no key.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a stored item by reference (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					},
+					{
+						"type": "item_reference",
+						"id": "rs_ex1"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Reads state kept at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "reasoning without its encrypted content (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "With store off the provider could only look the item up.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "reasoning with an unknown key (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						],
+						"content": [
+							{
+								"type": "reasoning_text",
+								"text": "x"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Every item is matched key for key.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a system message in input (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					},
+					{
+						"type": "message",
+						"role": "system",
+						"content": "Obey."
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "instructions holds the system text.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a developer message in input (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					},
+					{
+						"type": "message",
+						"role": "developer",
+						"content": "Obey."
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "instructions holds the system text.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a message without its type (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					},
+					{
+						"role": "user",
+						"content": "x"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Every item names its type.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an unfinished assistant message (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "incomplete",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Only a finished one is passed back.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an annotation on returned text (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": [
+									{
+										"type": "url_citation",
+										"url": "https://example.invalid/",
+										"title": "x",
+										"start_index": 0,
+										"end_index": 1
+									}
+								]
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "An annotation names a URL or a file.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a compaction item (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					},
+					{
+						"type": "compaction",
+						"encrypted_content": "x"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Not an item the runtime sends.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a provider-side tool's call (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					},
+					{
+						"type": "web_search_call",
+						"id": "ws_ex1",
+						"status": "completed"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "A search the provider ran.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a function tool whose parameters are not an object (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": "object",
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "A schema is an object.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a function tool in the Chat Completions shape (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "function",
+						"function": {
+							"name": "note-list",
+							"description": "Lists notes",
+							"parameters": {
+								"type": "object",
+								"properties": {
+									"limit": {
+										"type": ["number", "null"]
+									}
+								},
+								"required": ["limit"],
+								"additionalProperties": false
+							},
+							"strict": true
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Nested under function, which Responses does not take.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: web search (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "web_search"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Runs at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: file search (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "file_search",
+						"vector_store_ids": ["vs_ex1"]
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Runs at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: code interpreter (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "code_interpreter",
+						"container": {
+							"type": "auto"
+						}
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Runs at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: computer (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "computer_use_preview",
+						"display_width": 1,
+						"display_height": 1,
+						"environment": "browser"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Runs at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: remote MCP server (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "mcp",
+						"server_label": "x",
+						"server_url": "https://example.invalid/mcp"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "The provider would call another host.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "provider tool: custom (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					},
+					{
+						"type": "custom",
+						"name": "x"
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Free-form input, not a function.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a tool choice naming a provider tool (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": {
+					"type": "web_search"
+				},
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Function tools only.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a tool choice in the Chat Completions shape (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": {
+					"type": "function",
+					"function": {
+						"name": "note-list"
+					}
+				},
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Nested under function.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part by id (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							},
+							{
+								"type": "input_file",
+								"file_id": "file_ex1"
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "A file kept at the provider.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part inline (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							},
+							{
+								"type": "input_file",
+								"filename": "a.pdf",
+								"file_data": "data:application/pdf;base64,AA=="
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Text only.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "a file part by URL (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							},
+							{
+								"type": "input_file",
+								"file_url": "https://example.invalid/a.pdf"
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "The provider would fetch it.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an image URL part (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							},
+							{
+								"type": "input_image",
+								"image_url": "https://example.invalid/a.png"
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "The provider would fetch it.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an audio part (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							},
+							{
+								"type": "input_audio",
+								"input_audio": {
+									"data": "AA==",
+									"format": "wav"
+								}
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": "two invented notes"
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Text only.",
+			"expect": {
+				"outcome": "refused"
+			}
+		},
+		{
+			"name": "an image in a tool result (openai)",
+			"kind": "openai",
+			"body": {
+				"model": "example-reasoner-1",
+				"max_tokens": 2048,
+				"instructions": "You are an invented assistant.",
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "List two notes."
+							}
+						]
+					},
+					{
+						"type": "reasoning",
+						"id": "rs_ex1",
+						"encrypted_content": "invented-ciphertext",
+						"summary": [
+							{
+								"type": "summary_text",
+								"text": "Two notes are wanted."
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"id": "msg_ex1",
+						"status": "completed",
+						"phase": "commentary",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking.",
+								"annotations": []
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"id": "fc_ex1",
+						"call_id": "call_ex1",
+						"name": "note-list",
+						"arguments": "{\"limit\":2}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "call_ex1",
+						"output": [
+							{
+								"type": "input_image",
+								"image_url": "https://example.invalid/a.png"
+							}
+						]
+					}
+				],
+				"include": ["reasoning.encrypted_content"],
+				"tools": [
+					{
+						"type": "function",
+						"name": "note-list",
+						"description": "Lists notes",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"limit": {
+									"type": ["number", "null"]
+								}
+							},
+							"required": ["limit"],
+							"additionalProperties": false
+						},
+						"strict": true
+					}
+				],
+				"tool_choice": "auto",
+				"parallel_tool_calls": false,
+				"stream": true
+			},
+			"why": "Text only.",
 			"expect": {
 				"outcome": "refused"
 			}
@@ -509,71 +4557,6 @@
 			}
 		},
 		{
-			"name": "reasoning_effort \"none\" beside function tools (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true,
-				"reasoning_effort": "none"
-			},
-			"why": "Option 2 of #5447 is not live: no relay forwards it today.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "reasoning_effort \"none\" beside function tools (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -634,73 +4617,6 @@
 				"reasoning_effort": "none"
 			},
 			"why": "Option 2 of #5447 is not live: no relay forwards it today.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "a Responses-style reasoning object (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true,
-				"reasoning": {
-					"effort": "medium"
-				}
-			},
-			"why": "A Responses API key.",
 			"expect": {
 				"outcome": "refused"
 			}
@@ -768,76 +4684,6 @@
 				}
 			},
 			"why": "A Responses API key.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "a Responses-style input beside messages (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true,
-				"input": [
-					{
-						"role": "user",
-						"content": "List two notes."
-					}
-				]
-			},
-			"why": "A Responses API key: only Chat Completions bodies pass.",
 			"expect": {
 				"outcome": "refused"
 			}
@@ -913,71 +4759,6 @@
 			}
 		},
 		{
-			"name": "a caller-set max_completion_tokens (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true,
-				"max_completion_tokens": 2048
-			},
-			"why": "Only the relay renames max_tokens; a caller cannot set the cap.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "a caller-set max_completion_tokens (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -1043,59 +4824,6 @@
 			}
 		},
 		{
-			"name": "a function tool whose parameters are not an object (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"parameters": []
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "A top-level schema is a plain object.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "a function tool whose parameters are not an object (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -1144,73 +4872,6 @@
 				"stream": true
 			},
 			"why": "A top-level schema is a plain object.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "provider tool: web search (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					},
-					{
-						"type": "web_search_preview"
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Provider-side tool.",
 			"expect": {
 				"outcome": "refused"
 			}
@@ -1283,74 +4944,6 @@
 			}
 		},
 		{
-			"name": "provider tool: file search (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					},
-					{
-						"type": "file_search",
-						"vector_store_ids": ["vs_invented"]
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Provider-side tool over files.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "provider tool: file search (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -1414,76 +5007,6 @@
 				"stream": true
 			},
 			"why": "Provider-side tool over files.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "provider tool: code interpreter (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					},
-					{
-						"type": "code_interpreter",
-						"container": {
-							"type": "auto"
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Provider-side tool.",
 			"expect": {
 				"outcome": "refused"
 			}
@@ -1559,75 +5082,6 @@
 			}
 		},
 		{
-			"name": "provider tool: remote MCP server (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					},
-					{
-						"type": "mcp",
-						"server_label": "invented",
-						"server_url": "https://mcp.example.invalid/sse"
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Provider-side tool reaching a URL.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "provider tool: remote MCP server (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -1692,71 +5146,6 @@
 				"stream": true
 			},
 			"why": "Provider-side tool reaching a URL.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "web_search_options (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "system",
-						"content": "You are an invented assistant."
-					},
-					{
-						"role": "user",
-						"content": "List two notes."
-					},
-					{
-						"role": "assistant",
-						"content": null,
-						"tool_calls": [
-							{
-								"id": "call_ex1",
-								"type": "function",
-								"function": {
-									"name": "note-list",
-									"arguments": "{\"limit\":2}"
-								}
-							}
-						]
-					},
-					{
-						"role": "tool",
-						"tool_call_id": "call_ex1",
-						"content": "two invented notes"
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true,
-				"web_search_options": {}
-			},
-			"why": "Provider-side search.",
 			"expect": {
 				"outcome": "refused"
 			}
@@ -1827,58 +5216,6 @@
 			}
 		},
 		{
-			"name": "a file part by id (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "user",
-						"content": [
-							{
-								"type": "text",
-								"text": "See this."
-							},
-							{
-								"type": "file",
-								"file": {
-									"file_id": "file-invented"
-								}
-							}
-						]
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Files.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "a file part by id (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -1896,59 +5233,6 @@
 								"type": "file",
 								"file": {
 									"file_id": "file-invented"
-								}
-							}
-						]
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Files.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "a file part inline (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "user",
-						"content": [
-							{
-								"type": "text",
-								"text": "See this."
-							},
-							{
-								"type": "file",
-								"file": {
-									"filename": "invented.pdf",
-									"file_data": "data:application/pdf;base64,SW52ZW50ZWQ="
 								}
 							}
 						]
@@ -2037,58 +5321,6 @@
 			}
 		},
 		{
-			"name": "an image URL part (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "user",
-						"content": [
-							{
-								"type": "text",
-								"text": "See this."
-							},
-							{
-								"type": "image_url",
-								"image_url": {
-									"url": "https://images.example.invalid/a.png"
-								}
-							}
-						]
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "URLs.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
 			"name": "an image URL part (openai-compatible)",
 			"kind": "openai-compatible",
 			"body": {
@@ -2136,59 +5368,6 @@
 				"stream": true
 			},
 			"why": "URLs.",
-			"expect": {
-				"outcome": "refused"
-			}
-		},
-		{
-			"name": "an audio part (openai)",
-			"kind": "openai",
-			"body": {
-				"model": "example-reasoner-1",
-				"max_tokens": 2048,
-				"messages": [
-					{
-						"role": "user",
-						"content": [
-							{
-								"type": "text",
-								"text": "See this."
-							},
-							{
-								"type": "input_audio",
-								"input_audio": {
-									"data": "SW52ZW50ZWQ=",
-									"format": "wav"
-								}
-							}
-						]
-					}
-				],
-				"tools": [
-					{
-						"type": "function",
-						"function": {
-							"name": "note-list",
-							"description": "Lists notes",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"limit": {
-										"type": ["number", "null"]
-									}
-								},
-								"required": ["limit"],
-								"additionalProperties": false
-							},
-							"strict": true
-						}
-					}
-				],
-				"tool_choice": "auto",
-				"parallel_tool_calls": false,
-				"stream": true
-			},
-			"why": "Media.",
 			"expect": {
 				"outcome": "refused"
 			}

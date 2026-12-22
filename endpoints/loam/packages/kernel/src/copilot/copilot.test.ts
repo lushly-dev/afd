@@ -1164,7 +1164,7 @@ describe('the pure parts', () => {
 		expect(panelEvent('RUN_FINISHED')).toBeUndefined();
 	});
 
-	it('counts tokens from Anthropic’s and Chat Completions’ streams, across chunk boundaries', () => {
+	it('counts tokens from Anthropic’s, Chat Completions’ and the Responses API’s streams, across chunk boundaries', () => {
 		const encode = (text: string) => new TextEncoder().encode(text);
 		const anthropic = new UsageReader('anthropic');
 		const start = `data: ${JSON.stringify({ type: 'message_start', message: { usage: { input_tokens: 12, output_tokens: 1 } } })}\n`;
@@ -1174,13 +1174,40 @@ describe('the pure parts', () => {
 			encode(`data: ${JSON.stringify({ type: 'message_delta', usage: { output_tokens: 7 } })}\n`)
 		);
 		expect([anthropic.input, anthropic.output]).toEqual([12, 7]);
-		const openai = new UsageReader('openai');
-		openai.read(
+		const compatible = new UsageReader('openai-compatible');
+		compatible.read(
 			encode(
 				`data: ${JSON.stringify({ usage: { prompt_tokens: 4, completion_tokens: 3 } })}\ndata: [DONE]\n`
 			)
 		);
-		expect([openai.input, openai.output]).toEqual([4, 3]);
+		expect([compatible.input, compatible.output]).toEqual([4, 3]);
+		const openai = new UsageReader('openai');
+		const end = `data: ${JSON.stringify({ type: 'response.completed', response: { usage: { input_tokens: 5, output_tokens: 9, output_tokens_details: { reasoning_tokens: 6 } } } })}\n`;
+		openai.read(encode(end.slice(0, 60)));
+		openai.read(encode(end.slice(60)));
+		expect([openai.input, openai.output]).toEqual([5, 9]);
+	});
+
+	it('estimates a Responses stream’s output from what its events add, never from what they repeat (#5447)', () => {
+		const encode = (text: string) => new TextEncoder().encode(text);
+		const line = (event: Record<string, unknown>) => `data: ${JSON.stringify(event)}\n`;
+		const reader = new UsageReader('openai');
+		// The first event repeats the request's instructions and tools; none of it is the model's output.
+		const created = line({
+			type: 'response.created',
+			response: { instructions: 'x'.repeat(4_000), tools: [] },
+		});
+		reader.read(encode(created.slice(0, 2_000)));
+		expect(reader.streamedOutputBytes).toBe(0);
+		reader.read(encode(created.slice(2_000)));
+		expect(reader.streamedOutputBytes).toBe(0);
+		reader.read(encode(line({ type: 'response.output_text.delta', delta: 'hello' })));
+		reader.read(encode(line({ type: 'response.reasoning_summary_text.delta', delta: 'why' })));
+		reader.read(encode(line({ type: 'response.output_text.done', text: 'hello' })));
+		expect(reader.streamedOutputBytes).toBe(8);
+		// An unfinished delta counts before its line ends, as the other kinds' do.
+		reader.read(encode('data: {"type":"response.output_text.delta","delta":"more'));
+		expect(reader.streamedOutputBytes).toBeGreaterThan(8);
 	});
 
 	it('keeps the shell automation-* commands visible past the 128-tool cap (#4720)', () => {
