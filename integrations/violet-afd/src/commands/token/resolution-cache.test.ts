@@ -10,6 +10,7 @@ import {
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { seedRealisticSystem } from '../../demo/realistic-system.js';
+import { DEMO_SEED_TIMEOUT } from '../../demo/realistic-system.test-support.js';
 import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
 import { tokenAddCommand } from './add.js';
@@ -63,7 +64,7 @@ describe('resolution cache on the realistic demo system', () => {
 		db = createMemoryDatabase();
 		await seedRealisticSystem({ db, actor: 'demo', traceId: 'demo' });
 		nodeIds = (await db.listNodes()).map((node) => node.id);
-	}, 60_000);
+	}, DEMO_SEED_TIMEOUT);
 
 	it(
 		'resolves every node to the same tokens and lineage',

@@ -4,6 +4,7 @@
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import type { CommandContext } from '../registry.js';
 import { nodeCreateCommand } from './create.js';
 import { nodeGetCommand } from './get.js';
@@ -208,7 +209,6 @@ describe('violet-node-update command', () => {
 	});
 
 	it('does not leak stored out-of-branch replacedBy when bound caller updates an unrelated field', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {

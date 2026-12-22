@@ -1,5 +1,6 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import type { CommandContext } from '../registry.js';
 import { nodeCreateCommand } from './create.js';
 
@@ -138,7 +139,6 @@ describe('violet-node-create command', () => {
 	});
 
 	it('rejects empty string node references in bound violet-node-create and violet-webhook-register/update', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const rootCtx: CommandContext = {
 			db,
@@ -240,7 +240,6 @@ describe('violet-node-create command', () => {
 	});
 
 	it('serializes violet-node-create and violet-import-tree under lockTree: true (#3633)', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const lockCalls: Array<{ lockTree?: boolean }> = [];
 		const origTx = db.transaction.bind(db);

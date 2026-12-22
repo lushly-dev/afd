@@ -1,5 +1,6 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { initializeCore, registry } from '../../index.js';
 import type { CommandContext } from '../registry.js';
 import { webhooksGetCommand } from './get.js';
 import { webhooksRegisterCommand } from './register.js';
@@ -198,7 +199,6 @@ describe('violet-webhook-update command', () => {
 	});
 
 	it('scopes webhook audit events by recorded nodeFilter rather than node-ID namespace', async () => {
-		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();
 		const localDb = createMemoryDatabase();
 		const rootCtx: CommandContext = {
