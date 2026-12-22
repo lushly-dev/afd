@@ -1154,9 +1154,9 @@ TOOL_POLICIES = {
     # The usage record lives in the user's home; collect runs git on the projects it finds.
     "skill_usage_collect": CommandPolicy(("subprocess", "history-write"), _SUBPROCESS),
     "skill_usage_report": CommandPolicy(),
-    # read-only git, and GitHub as gate_outcome_report's comparison asks it
+    # read-only git, and both ask GitHub as gate_outcome_report's comparison does
     "skill_usage_triggers": CommandPolicy(("subprocess", "service", "artifact-write"), _SUBPROCESS),
-    "skill_usage_effect": CommandPolicy(_SUBPROCESS, _SUBPROCESS),
+    "skill_usage_effect": CommandPolicy(("subprocess", "service", "artifact-write"), _SUBPROCESS),
     "undo_status": CommandPolicy(),
     "undo_clear": CommandPolicy(("history-write",)),  # deletes the undo history file
 }

@@ -6,9 +6,11 @@ merged change to those paths, `skill-usage-triggers`' rules say whether the sess
 it had loaded the skill (`loaded`), had not (`missed`) or cannot be told (`unknown`), and the
 trap's check says whether the change made the mistake. The report compares the two arms.
 
-Read-only, and it sees only what reached the default branch: a mistake that review or a
-check caught before the merge is never counted. Nothing of what a session said or ran is
-read, and no matched line is reported, only the change it is in (lushly-dev/afd#1829).
+A change whose subject has no pull request number is looked up on GitHub, as
+`skill-usage-triggers` does it, and the numbers found are kept. Otherwise read-only. It sees
+only what reached the default branch: a mistake that review or a check caught before the
+merge is never counted. Nothing of what a session said or ran is read, and no matched line
+is reported, only the change it is in (lushly-dev/afd#1829).
 
 The history is read in a few batched `git log` calls, whatever the machine's git settings
 say: renames are found explicitly, so a file moved into a trap's paths adds only the lines
@@ -36,6 +38,7 @@ from botcore.commands.skill_usage.triggers import (
     Judging,
     _fail,
     _matcher,
+    _number_changes,
     checkout_root,
     config_refused,
     prepare_judging,
@@ -196,6 +199,7 @@ class _Check:
 
     trap: SkillTrap
     paths: list[re.Pattern[str]]
+    unless: list[re.Pattern[str]]
     added: re.Pattern[str] | None
     message: re.Pattern[str] | None
 
@@ -204,13 +208,22 @@ class _Check:
         return cls(
             trap,
             [_matcher(path) for path in trap.paths],
+            [_matcher(path) for path in trap.unless_paths],
             re.compile(trap.added_pattern) if trap.added_pattern else None,
             re.compile(trap.commit_pattern) if trap.commit_pattern else None,
         )
 
+    def exempts(self, change: Change) -> bool:
+        return any(pattern.match(name) for name in change.files for pattern in self.unless)
+
+    def judges(self, change: Change) -> bool:
+        """Whether a change is in one of the trap's arms, or would be if its session were known."""
+        touched = any(pattern.match(name) for name in change.files for pattern in self.paths)
+        return touched and not self.exempts(change)
+
     def makes_mistake(self, change: Change, history: _History) -> bool | None:
         """Whether a change made the trap's mistake; None when it is exempt."""
-        if self.trap.unless_paths and touching([change], self.trap.unless_paths):
+        if self.exempts(change):
             return None
         if self.message and self.message.search(history.messages.get(change.commit, "")):
             return True
@@ -337,12 +350,14 @@ async def skill_usage_effect(days: int = 30, repo: str | None = None) -> Command
     made it when their session had loaded the skill that names it, and when it had not.
 
     Each change to a trap's paths is judged as `skill-usage-triggers` judges it: `loaded`,
-    `missed` or `unknown` with the reason, but GitHub is not asked for the pull request of a
-    change whose subject has no number. The trap's check says whether the change made the
-    mistake. Per trap: `changes`, `exempt` (it also touched an `unless_paths` glob), each arm's
-    `changes`, `hits` and `rate`, the unknown changes, `delta` (the missed arm's rate less the
-    loaded arm's, once each arm has twenty judged changes; null before) and `examples`, the
-    changes that made the mistake, newest first. Only what reached the default branch is seen.
+    `missed` or `unknown` with the reason. One whose subject has no pull request number is looked
+    up on GitHub by its commit, unless a `Factory-session:` trailer names its sessions or every
+    trap it touches exempts it, and `without_number` counts those found and, by reason, those
+    not. The trap's check says whether the change made the mistake. Per trap: `changes`,
+    `exempt` (it also touched an `unless_paths` glob), each arm's `changes`, `hits` and `rate`,
+    the unknown changes, `delta` (the missed arm's rate less the loaded arm's, once each arm
+    has twenty judged changes; null before) and `examples`, the changes that made the mistake,
+    newest first. Only what reached the default branch is seen.
 
     Args:
         days: Length of the window in days.
@@ -384,8 +399,13 @@ def _skill_usage_effect_sync(days: int, repo: str | None) -> CommandResult[dict]
             f"git could not read the changes merged in {root}: {exc}",
             "Check that the checkout's default branch is fetched and readable, and run it again",
         )
-    rows = [_row(trap, *_tally(judging, _Check.of(trap), history)) for trap in traps]
-    warnings = judging.warnings()
+    checks = [_Check.of(trap) for trap in traps]
+    judged_changes = [
+        change for change in judging.merged.changes if any(check.judges(change) for check in checks)
+    ]
+    without_number, unnumbered = _number_changes(judging, judged_changes)
+    rows = [_row(check.trap, *_tally(judging, check, history)) for check in checks]
+    warnings = [*judging.warnings(), *unnumbered]
     for row in rows:
         warnings.extend(_row_warnings(row, judging))
     if history.long_lines:
@@ -407,6 +427,7 @@ def _skill_usage_effect_sync(days: int, repo: str | None) -> CommandResult[dict]
             "window": frame["window"],
             "merged": frame["merged"],
             "traps": rows,
+            "without_number": without_number,
             "record": frame["record"],
             "warnings": warnings,
         },

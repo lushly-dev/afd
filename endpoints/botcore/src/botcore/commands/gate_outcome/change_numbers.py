@@ -1,11 +1,12 @@
-"""The pull request of a merged change whose commit subject names none (lushly-dev/afd#5553).
+"""The pull request of a merged change whose commit subject names none (lushly-dev/afd#5553, #5582).
 
 A squash merge ends a commit's subject with ` (#n)`; a queue that rebases lands the commit as
-written, often with no number. Two reports link a merged change to its session by that number:
-`skill-usage-triggers` and the comparison of `gate-outcome-report`. For the commits of their
-windows without one, they ask GitHub here, with the `main` source's own batched query (main.py),
-and take only the pull request whose merge commit is that very commit: one that mentions the
-commit, or holds it among its own, is not its pull request.
+written, often with no number. Three reports link a merged change to its session by that
+number: `skill-usage-triggers`, `skill-usage-effect` and the comparison of
+`gate-outcome-report`. For the commits of their windows without one, they ask GitHub here, with
+the `main` source's own batched query (main.py), and take only the pull request whose merge
+commit is that very commit: one that mentions the commit, or holds it among its own, is not its
+pull request.
 
 What is found does not change, so it is kept in `merged-by.json` in the repository's gate
 outcome folder on this machine and not asked for again. What is not found is asked for the next
