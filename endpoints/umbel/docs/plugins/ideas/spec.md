@@ -197,6 +197,19 @@ puts several declared records in one transaction.
 | W-3 | What a failure leaves | On the embedded store, a failure of the batch as a whole (busy, input-output, corrupt, or a refused write gate) leaves nothing of the batch written. Everything else may leave part of the call written, as any failure part way did before: a put the store refuses for itself, such as the record quota (7.5a), leaves the batch's other puts written, those after it as well as those before; a failed sighting retry follows a committed batch; and on PostgreSQL each put commits alone, so a failure leaves the puts that passed. The call answers the failure, and the same key finishes it (step 4's replay); the quota's message says that the records the call wrote, other than the refused one, stay. A wording's access target is its idea, earlier in the same batch: the store checks targets inside the transaction, so it sees the idea |
 | W-4 | Tests | `tests/it/capture.rs`, on the stub, which now counts each call that writes, answers a match with identical wordings, checks a put's expectation before its access targets as the store does, and can refuse one put of a batch: two new ideas are one call of four puts, then a sighting with a new idea one of three; a sighting another writer moved between the read and the batch is counted on what that writer left, with one put more; a keyed twin that wrote first makes the item a replay, writing nothing; two items sighting one idea answer one after the other, under a key and without; and a quota refusal of the first item's idea leaves the second item written, and the same key finishes the call. The one transaction is the host's, tested there (M5). Not timed: the sync a put saved depends on the disk |
 
+### Amendments from #5555, pages that need each other
+
+`ideas-import` put parents before children only within one call, and stopped at the first record whose parent the
+store refused. Two reworded ideas exported in two pages could then never be restored: each page held a record the
+other needed first ([#5555](https://github.com/lushly-dev/afd/issues/5555)).
+
+| # | Point | Decision |
+| --- | --- | --- |
+| P-1 | A record whose parent is missing or not readable | It is left out, the import goes on, and it is counted in `waiting` (`{ ids, count }`, at most 100 ids). The store decides, inside the put's own transaction, so a record is never written without its parents, and the child of a waiting record waits too. A record about more parents than a put can name (16) is not put at all while one is missing. Any other refusal still stops the import, a parent id the store cannot accept included, though the host gives it the same code (`parent_missing`, `src/archive.rs`) |
+| P-2 | What the person is told | Success, with a `RECORDS_WAITING` warning: import the remaining pages, then this one again. When the call added nothing, it says instead that the parents are not in the pages imported so far or cannot be read. One message covers a missing and an unreadable parent, so #3417's rule holds: whether a parent exists is not told to someone who may not read it. An item whose own id is taken by a record the caller may not read is `differs`, as before, since the store says an id is taken; with more parents than a put can name it waits instead until all of them can be read |
+| P-3 | What does not change | `matches`, which is false on the last page while records of another page wait; `unaffirmed`, which does not list a waiting wording, since nothing was written: it is affirmed by the import that writes it |
+| P-4 | Tests | `tests/it/archive.rs`, on fixed ids: two pages restored in rounds to the same digest and counts; a parent that never arrives; a missing and an unreadable parent answered alike; a malformed parent id still refused; the cap of 100 ids; no put that names only some parents, a record already stored still compared, and a malformed id among many still refused. `tests/it/review_stage.rs`: an orphan is never written |
+
 ## What this plugin serves
 
 The goal, from the plan, cut to version 1: a person's ideas, said in any conversation with an agent, land at once
@@ -1020,9 +1033,9 @@ export's, 1 to 1000), `manifest` (on the last page), `verify` (bool). For each i
 the archive's body, to which a wording the archive marks affirmed (and whose body has no `restored` yet) adds
 `restored: { "affirmedAt", "level" }` from the archive; that wording is then affirmed with `record_decide(Affirm)`
 inside this gated call, **only when the import wrote that wording, or the wording it finds carries the same `restored`**, which only an import writes (amended by C1-17). An existing record whose body equals the item's, both without `restored`, is `same`; another
-is `differs`, and is not overwritten. With `manifest`, the store's own digest over the archive's ids
+is `differs`, and is not overwritten. A record whose parent is missing or not readable is not written and is `waiting`; importing the remaining pages and then this one again adds it (amended by P-1). With `manifest`, the store's own digest over the archive's ids
 is compared and returned as `matches`. Output: `added`, `same`, `differs` (ids, at most 100, and a count), `affirmed`,
-`matches`, `pending`. An import confirmed by no person (`--yes`, an agent variable) is refused by the host
+`unaffirmed` and `waiting` (each as `differs`), `matches`, `pending`. An import confirmed by no person (`--yes`, an agent variable) is refused by the host
 (`RECORD_DECISION_NOT_GATED` on the first affirmation, mapped to `FORBIDDEN`, suggestion "Run ideas-import at a
 terminal as the space's person"). **Such a refusal leaves the records written before it, unaffirmed**: step B3's
 review made a terminal with an agent variable give no proof (the records host specification's A37). Running the import again as the person adds nothing and makes the affirmations, since an existing equal record is `same` and carries the `restored` the refused run wrote. A wording the import did not write and that carries no such `restored`, a seed already in the store or one that `differs`, is never affirmed by an archive: it is listed in `unaffirmed`.
@@ -1139,6 +1152,7 @@ and enums only.
 | --- | --- | --- |
 | `MATCH_UNAVAILABLE` | 7.1, step 3 | `host` (the host's code) |
 | `CONTENT_FLAGGED` | A returned wording or a staged reason is flagged | `count` |
+| `RECORDS_WAITING` | Section 10: an import left out records whose parent is missing or not readable, without saying which (P-2) | `count` |
 
 `CONFIRMATION_REQUIRED`, `CONFIRMATION_DECLINED` and `PERSON_DECISION_EXPIRED` are the host's, before the handler runs.
 
@@ -1171,7 +1185,7 @@ and enums only.
 | `tests/review_apply.rs` | 8.5 to 8.7 at a terminal (`TestHost::cli`, with the test environment's human-present mark, `src/cli/test_env.rs:17`): each `decide`; skipped reasons; undo of each and of an undo; a whole review undone; a changed digest refused; **the handler affirms nothing a part does not name**: a stub reads every `record_decide` the call makes |
 | `tests/review_page.rs` | With the review host specification's H3: begin over stdio, decide on the local page with two items pulled out, resume; the two are `pulled`, the rest applied at level `local`. The paging of a part of 500 on the stub (C4-7) |
 | `tests/report.rs` | 8.8's figures on a fixture of 60 proposals with known outcomes |
-| `tests/archive.rs` | Section 10: export in pages; import into an empty second host restores every record and affirmation, `restored` added; the second host's export has the same manifest digest and counts; import again adds nothing; an import refused at its first affirmation leaves records unaffirmed, and run again as the person adds nothing and affirms |
+| `tests/archive.rs` | Section 10: export in pages; import into an empty second host restores every record and affirmation, `restored` added; the second host's export has the same manifest digest and counts; import again adds nothing; an import refused at its first affirmation leaves records unaffirmed, and run again as the person adds nothing and affirms; pages that need each other restore in rounds (P-4) |
 | `tests/journal.rs` | No statement, reason or question in the journal of any command, nor in an event |
 | `tests/instructions.rs` | 11.2's paragraph starts with AFD's default for the hybrid strategy; the README holds it, and 11.4's settings (C5-2, C5-5) |
 | `tests/hosted.rs` | Section 9's hosted row in mode `oauth`, over real sockets with `umbel-testkit-idp`, before a cloud host is chosen (#2007): a call with no token gets the challenge naming the protected-resource metadata, which names the authorization server; a signed-in harness gets 11.2's paragraph and the first-class tools; two OAuth clients capture and ask against one instance over stateless MCP, each in one call; a review of 150 in three groups staged with no login and confirmed on the person page, one login a group, after D181's passkey login (`acr` `phr`, `amr` `mfa`), applied at level `verified`; a password or unverified-key login refused with `PERSON_VERIFICATION_INSUFFICIENT` and nothing applied; a client without URL-mode elicitation refused with `url-elicitation-required`, and with `person.pending_list` told the decision and the list and applied once after the person approves (D219) |

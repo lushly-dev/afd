@@ -953,7 +953,7 @@ async fn staging_into_a_private_review_stays_private_after_default_access_turns_
 
 /// #3417 hardening: under `default_access = "space"`, capturing a match against a private wording
 /// keeps `offered` private, folding a space-readable idea into a private `keep` idea is refused,
-/// and `ideas-import` orders child-before-parent items and fails closed on missing parents.
+/// and `ideas-import` orders child-before-parent items and never writes one whose parent is missing.
 #[tokio::test]
 async fn capture_duplicate_and_import_never_leak_private_access_under_space_default() {
     let mut fx = Fx::with(&config_with(""));
@@ -1050,7 +1050,7 @@ async fn capture_duplicate_and_import_never_leak_private_access_under_space_defa
 
     // 5. Export ada's private records, reverse the order (child before parent), re-import into a
     //    fresh space-default workspace as ada, and confirm bo still sees none of them; importing
-    //    an orphan child whose parent is absent fails closed instead of defaulting to `space`.
+    //    an orphan child whose parent is absent is left out instead of defaulting to `space`.
     let ada_export = fx.person("ideas-export", json!({})).await;
     assert_eq!(ada_export["success"], true, "{ada_export}");
     let mut items: Vec<Value> = data(&ada_export)["items"]
@@ -1108,7 +1108,7 @@ async fn capture_duplicate_and_import_never_leak_private_access_under_space_defa
         "imported child wording must inherit parent's private access: {bo_after_imp}"
     );
 
-    // Orphan child wording whose parent idea is missing must fail closed (never default to space).
+    // Orphan child wording whose parent idea is missing is never written (never defaults to space).
     let orphan = fx2
         .person(
             "ideas-import",
@@ -1118,8 +1118,16 @@ async fn capture_duplicate_and_import_never_leak_private_access_under_space_defa
         )
         .await;
     assert_eq!(
-        orphan["success"], false,
-        "importing a child with a missing parent must fail closed: {orphan}"
+        data(&orphan)["waiting"],
+        json!({ "ids": [format!("{private_id}.1")], "count": 1 }),
+        "importing a child with a missing parent must leave it waiting: {orphan}"
+    );
+    assert_eq!(data(&orphan)["added"]["wording"], 0, "{orphan}");
+    let orphan_store = fx2.person("ideas-export", json!({})).await;
+    assert_eq!(
+        data(&orphan_store)["items"],
+        json!([]),
+        "a child with a missing parent must never be written: {orphan_store}"
     );
 
     // A crafted 2-item cycle pairing an existing private idea (unreadable by bo) with a new idea

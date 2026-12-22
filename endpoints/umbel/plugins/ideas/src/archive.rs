@@ -4,7 +4,9 @@
 //! reviews and proposals) and answers them in pages; the last page holds a manifest whose digest
 //! is over the canonical JSON of every item's `[kind, id, body, affirmed != null]`, with the body's
 //! `restored` member left out. The import puts each item with `Expect::Absent`, never overwrites,
-//! and affirms again, inside its own gated call, every wording the archive marks affirmed.
+//! and affirms again, inside its own gated call, every wording the archive marks affirmed. A record
+//! whose parent is missing or not readable is never written: it waits, and the import goes on, so
+//! pages whose records need each other restore in rounds (#5555).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,7 +31,7 @@ const FORMAT: &str = "ideas-archive/1";
 /// Items a page: default and most.
 const DEFAULT_LIMIT: u64 = 500;
 const MAX_LIMIT: u64 = 1000;
-/// The most ids `differs` lists.
+/// The most ids each of `differs`, `unaffirmed` and `waiting` lists.
 const DIFFERS_MAX: usize = 100;
 
 /// `{ "at", "level" }` of an affirmed wording's label, else `null`.
@@ -404,6 +406,33 @@ fn bump(map: &mut Map<String, Value>, kind: &str) {
     map.insert(kind.to_owned(), json!(n + 1));
 }
 
+/// Whether the host refused a put because a record it is about is missing or not readable by the
+/// writer: one answer for both (#3417). The host's code also covers a target it cannot accept at
+/// all, which no later page mends, so the rule is read from its message, as `fail::no_token` does.
+fn parent_missing(error: &HostError) -> bool {
+    matches!(error, HostError::Invalid(message)
+        if message.starts_with("RECORD_ACCESS_TARGET_INVALID") && message.contains("does not exist"))
+}
+
+/// Adds `RECORDS_WAITING` when `count` records were left out for a parent. One message covers a
+/// missing and an unreadable parent (#3417). With nothing `added` it says why they
+/// wait, since another import of the same page alone cannot help.
+fn warn_waiting(outcome: Outcome, count: u64, added: bool) -> Outcome {
+    if count == 0 {
+        return outcome;
+    }
+    let message = if added {
+        format!(
+            "{count} record(s) wait for a parent and were not written: import the remaining pages, then this one again"
+        )
+    } else {
+        format!(
+            "{count} record(s) wait and nothing new was added: their parents are not in the pages imported so far or cannot be read; import any page not imported yet, and stop once a whole round of pages adds nothing"
+        )
+    };
+    outcome.with_warning_details("RECORDS_WAITING", &message, json!({ "count": count }))
+}
+
 /// `ideas-import`.
 pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcome> {
     let pack = Pack::read(cx)?;
@@ -444,6 +473,8 @@ pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     let mut affirmed = 0u64;
     let mut unaffirmed: Vec<String> = Vec::new();
     let mut unaffirmed_count = 0u64;
+    let mut waiting: Vec<String> = Vec::new();
+    let mut waiting_count = 0u64;
     let raw_targets: Vec<Vec<RecordRef>> = items
         .iter()
         .map(|item| {
@@ -483,17 +514,34 @@ pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
             Origin::UserStated
         };
         let targets = reduce_import_targets(cx, call, raw_targets[idx].clone(), &mut access_cache)?;
-        let wrote = put_absent_about(
-            cx,
-            call,
-            item.kind,
-            &item.id,
-            body,
-            origin,
-            &observed_at,
-            targets,
-        )
-        .map_err(host)?;
+        let wrote = match targets {
+            Some(targets) => match put_absent_about(
+                cx,
+                call,
+                item.kind,
+                &item.id,
+                body,
+                origin,
+                &observed_at,
+                targets,
+            ) {
+                Ok(wrote) => Some(wrote),
+                Err(error) if parent_missing(&error) => None,
+                Err(error) => return Err(host(error)),
+            },
+            // Too many parents to name in one put, and one of them is not there: nothing is put.
+            None => read(cx, call, item.kind, &item.id)
+                .map_err(host)?
+                .map(|_| false),
+        };
+        let Some(wrote) = wrote else {
+            // Nothing was written. A child of this record waits the same way in its turn.
+            waiting_count += 1;
+            if waiting.len() < DIFFERS_MAX {
+                waiting.push(item.id.clone());
+            }
+            continue;
+        };
         if wrote {
             access_cache.remove(&RecordRef::new(item.kind, &item.id));
         }
@@ -544,20 +592,23 @@ pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     cx.log(
         Level::Info,
         &format!(
-            "ideas-import: {} item(s), {differs_count} differ, {affirmed} affirmed",
+            "ideas-import: {} item(s), {differs_count} differ, {affirmed} affirmed, {waiting_count} waiting",
             items.len()
         ),
     );
     let pending = pending(cx, call).map_err(host)?;
-    Ok(success(json!({
+    let any_added = added.values().any(|n| n.as_u64() != Some(0));
+    let outcome = success(json!({
         "added": added,
         "same": same,
         "differs": { "ids": differs, "count": differs_count },
         "affirmed": affirmed,
         "unaffirmed": { "ids": unaffirmed, "count": unaffirmed_count },
+        "waiting": { "ids": waiting, "count": waiting_count },
         "matches": matches,
         "pending": pending,
-    })))
+    }));
+    Ok(warn_waiting(outcome, waiting_count, any_added))
 }
 
 /// All parent records that an imported item is about (D169, #3417), passed directly to the host's
@@ -722,16 +773,21 @@ fn read_cached_access(
 }
 
 /// Keep all targets when `targets.len() <= MAX_ACCESS_REFS`; otherwise compute an exact minimal
-/// narrowing subset over the targets' stored access sets (preserving any missing/unreadable target
-/// so the host fails closed with `RECORD_ACCESS_TARGET_INVALID`).
+/// narrowing subset over the targets' stored access sets. `None` when a target is missing or not
+/// readable: the record waits, and is never put naming only some of its parents, since the rest
+/// would then go unchecked if the missing one arrived before the put.
 fn reduce_import_targets(
     cx: &Cx,
     call: &Call,
     targets: Vec<RecordRef>,
     cache: &mut BTreeMap<RecordRef, Option<Vec<String>>>,
-) -> Result<Vec<RecordRef>, Outcome> {
+) -> Result<Option<Vec<RecordRef>>, Outcome> {
     if targets.len() <= umbel_store::lane::MAX_ACCESS_REFS {
-        return Ok(targets);
+        return Ok(Some(targets));
+    }
+    // An id the host cannot accept is put alone, for the host to refuse: no later page mends it.
+    if let Some(malformed) = targets.iter().find(|target| target.check().is_err()) {
+        return Ok(Some(vec![malformed.clone()]));
     }
     let mut private: Vec<(Vec<String>, RecordRef)> = Vec::new();
     let mut first_space: Option<RecordRef> = None;
@@ -740,9 +796,7 @@ fn reduce_import_targets(
         let Some(access) =
             read_cached_access(cx, call, &target, cache).map_err(|e| fail::host(&e))?
         else {
-            // Missing or unreadable target: hand it directly to `put_absent_about` so the host
-            // fails closed uniformly with `RECORD_ACCESS_TARGET_INVALID`.
-            return Ok(vec![target]);
+            return Ok(None);
         };
         if !seen.insert(access.clone()) {
             continue;
@@ -758,7 +812,7 @@ fn reduce_import_targets(
     private.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
     let mut iter = private.into_iter();
     let Some((mut running, first)) = iter.next() else {
-        return Ok(first_space.into_iter().collect());
+        return Ok(Some(first_space.into_iter().collect()));
     };
     let mut chosen = vec![first];
     for (access, target) in iter {
@@ -777,5 +831,5 @@ fn reduce_import_targets(
             "references more narrowing access sets than a single imported record can inherit",
         ));
     }
-    Ok(chosen)
+    Ok(Some(chosen))
 }
