@@ -735,8 +735,16 @@ export class EditorController implements FrameListener {
 		} else {
 			// Focus stays on the tab, and follows it into its new group, from wherever the menu was opened.
 			this.#keepFocus(action.group, tab);
-			if (act === 'new-group') await kernel.call('editor-move', { tab, group: 'new' });
-			else await kernel.call('editor-pin', { tab, pinned: act === 'pin' });
+			if (act === 'new-group') {
+				// From the editor too, as its tab's menu by the pointer leaves it there.
+				const held = this.#focus || this.#frames.get(tab)?.matches(':focus-within');
+				const { data } = await kernel.call<{ tab: string }>('editor-move', { tab, group: 'new' });
+				// A tab of the same document there is the one that stays (5.2; #5558).
+				if (held && data && data.tab !== tab) {
+					this.#focus = { tab: data.tab, editor: false };
+					await this.sync();
+				}
+			} else await kernel.call('editor-pin', { tab, pinned: act === 'pin' });
 		}
 	}
 

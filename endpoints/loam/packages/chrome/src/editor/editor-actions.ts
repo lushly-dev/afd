@@ -10,6 +10,7 @@ import type { LoamShell } from '../elements/shell.js';
 import { LoamEditorFrame } from './editor-frame.js';
 import type { LoamEditorGroup } from './editor-group.js';
 import { focusMain } from './editor-parts.js';
+import { deepFocus } from './group-order.js';
 
 type EditorGroupsState = {
 	activeGroup: string;
@@ -73,8 +74,9 @@ export function announce(shell: LoamShell, frame: LoamEditorFrame): void {
 
 /**
  * Focus after a render (5.8): into the editor or onto the tab a person's action asked for; else, when what had
- * it went, as another's close or move takes a tab, to that tab in the group it moved to, or its group's active
- * tab, or main.
+ * it went or was hidden, as another's close, move or open takes a tab or its place, to the active tab of the group it
+ * moved to, or of its own, or of the one that shows when the compact class hid those, or main (#5558).
+ * Before the browser paints, which is when it would drop focus from a hidden element to the page.
  */
 export function settleFocus(
 	shell: LoamShell,
@@ -87,16 +89,15 @@ export function settleFocus(
 ): void {
 	const groupOf = (tab?: string) =>
 		groups.find((each) => each.tabs.some((held) => held.id === tab));
-	const doc = shell.ownerDocument;
 	if (focus) {
 		if (focus.editor) frame?.focusEditor();
 		else groupOf(focus.tab)?.tabButton(focus.tab)?.focus();
-	} else if (had && doc.activeElement === doc.body) {
-		const holder = groupOf(was);
-		const to =
-			holder && holder !== had
-				? holder.tabButton(was as string)
-				: had.isConnected && had.activeTab && had.tabButton(had.activeTab.id);
+	} else if (had && !deepFocus(shell.ownerDocument)?.checkVisibility()) {
+		const tab = [groupOf(was), had, ...(had.hidden ? groups : [])].find(
+			(group) => group && !group.hidden
+		)?.activeTab?.id;
+		// A group that has gone is none of `groups`, so its tab is in none: main.
+		const to = groupOf(tab)?.tabButton(tab as string);
 		if (to) to.focus();
 		else if (main) focusMain(shell, main);
 	}

@@ -616,7 +616,7 @@ export interface EditorStateV1 {
 - **Invariants** `validateEditorState` holds: a group's `active` is one of its tabs, or null when it has none; at most one `preview` tab per group; a `pinned` tab is not `preview`; pinned tabs lead; at most one tab per document per group; a group with no tabs is removed unless it is the only one. A persisted record that fails is ignored, as an invalid layout is, and an empty state replaces it.
 - **Dirty** is not here. It is per tab, in memory, in the kernel: `DirtyTabsV1`, a `Map`, read by `editor-get`, lost on reload as an unsaved change is ([5.5](#55-saving)), and cleared by `resetSession`, so `EDITOR_TAB_DIRTY` replays the same across a reload. So nothing persists a claim that cannot be true.
 - **Splits are columns, of equal width, up to three.** Enough for "side by side". Sizes, rows and drag are follow-ups.
-- **The compact class** shows only the active group, and its tab strip scrolls. The chrome hides `Open beside` there. An agent's `group: 'beside'` still changes the state, which stays valid, and a wider window shows it.
+- **The compact class** shows only the active group, and its tab strip scrolls. The chrome hides `Open beside` there. An agent's `group: 'beside'` still changes the state, which stays valid, and a wider window shows it. A resize across the class's edge changes both at once: which groups show, and whether the tab's and the sidebar row's menus offer `Open beside` (amended 2026-12-22, [#5558](https://github.com/lushly-dev/afd/issues/5558)).
 
 ### 5.3 Preview and pinned
 
@@ -724,6 +724,8 @@ Each under the checklist, with a `design.md` line and a Specimen fixture.
 | `loam-documents-section` | [Section 8](#8-the-documents-section) |
 
 **A deep DOM's focus.** A tab's activation moves focus to the editor's element when the person pressed in the strip with Enter, and leaves it in the strip for arrows, as a tablist has it; for a view type's tab, Enter focuses its sandboxed frame, cross-origin, which hands focus to its own document (recorded by step 12's review, A-N1). Tab from the strip enters the panel. Closing the active tab, when it holds focus, focuses the next tab, or main. The person's close moves focus only when the closed tab or its editor held it, or when focus fell to the page meanwhile, so closing another tab leaves the caret in the note being edited (amended 2026-12-22, [#5557](https://github.com/lushly-dev/afd/issues/5557)). Focus enters a view's frame only by the person's own action, Enter on its tab or an open from the inspector: where an agent's or a server's call takes away what held focus, focus goes to a native editor, else main, never into a view's frame, where the shell's chords do not reach (amended 2026-11-09 before the exit, [#849](https://github.com/lushly-dev/afd/pull/849)).
+
+**Focus is never left on something hidden or gone** (amended 2026-12-22, [#5558](https://github.com/lushly-dev/afd/issues/5558)). When a render hides the group or the editor that holds focus, as a narrower window or an agent's open does, focus goes to the active tab of the group that shows; so it does when a drawer closes back to an editor that the render then hides. When a sidebar's or inspector's drawer closes and what opened it has gone or is hidden, focus goes to the active editor, else main. A tab moved to a group that already holds its document closes, and focus goes to the tab that stays. A tab the person pins stays in the strip's view.
 
 ## 6. Restore after reload
 

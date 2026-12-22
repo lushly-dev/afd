@@ -12,7 +12,7 @@ import { css, type FASTElement, Updates } from '@lushly-dev/fast-element';
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type { LoamShell } from '../elements/shell.js';
 import type { LoamTitlebar } from '../elements/titlebar.js';
-import { syncInspector } from './documents-inspector.js';
+import { focusEditor, syncInspector } from './documents-inspector.js';
 import { documentsSectionDefinition, LoamDocumentsSection } from './documents-section.js';
 import { documentsSidebarDefinition, LoamDocumentsSidebar } from './documents-sidebar.js';
 import { defineTree } from './tree.js';
@@ -122,7 +122,6 @@ async function sync(shell: LoamShell): Promise<void> {
 		sidebar.host = shell;
 		part.prepend(sidebar);
 	}
-	sidebar.compact = shell.presentation.layoutClass === 'compact';
 	part.setAttribute('heading', state.project?.name ?? 'Documents');
 	if (empty) {
 		empty.hidden = true;
@@ -145,7 +144,10 @@ async function sync(shell: LoamShell): Promise<void> {
 	const tabs = editor.data?.groups.some((group) => group.tabs.length > 0) ?? false;
 	markToggles(shell, true, await syncInspector(shell, tabs, () => void syncDocuments(shell)));
 	if (tabs) {
+		// Focus on the list, as when a drawer closes back to one of its rows, goes to the editor in its place (5.8; #5558).
+		const hadFocus = held?.matches(':focus-within');
 		held?.remove();
+		if (hadFocus) focusEditor(shell);
 	} else {
 		let section = held;
 		if (!section) {

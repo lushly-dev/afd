@@ -54,3 +54,10 @@ export function placeGroup(
 		area.insertBefore(before, group.nextSibling);
 	}
 }
+
+/** The deepest focused element, through shadow roots, or null on the page itself. */
+export function deepFocus(document: Document): HTMLElement | null {
+	let active = document.activeElement;
+	while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+	return active === document.body ? null : (active as HTMLElement | null);
+}

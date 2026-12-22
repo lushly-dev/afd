@@ -16,6 +16,7 @@
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 
 import { quietButton } from '../elements/styles.js';
+import { deepFocus } from './group-order.js';
 
 /** One tab as the strip shows it. */
 export interface EditorTabView {
@@ -39,13 +40,6 @@ export interface EditorGroupAction {
 }
 
 export const EDITOR_GROUP_EVENT = 'loam-editor-group-action';
-
-/** The deepest focused element, through shadow roots, or null on the page itself. */
-function deepFocus(document: Document): HTMLElement | null {
-	let active = document.activeElement;
-	while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-	return active === document.body ? null : (active as HTMLElement | null);
-}
 
 /** A tab's accessible name: its title, then what its look says (5.3, 5.8). */
 export const tabName = (tab: EditorTabView): string =>
@@ -247,6 +241,8 @@ export class LoamEditorGroup extends FASTElement {
 	#menuFor: string | null = null;
 	/** Where focus goes when the menu closes: the element that had it when a pointer opened it, or the tab. */
 	#returnTo: HTMLElement | null = null;
+	/** The tab whose menu's action the next render shows: a pin moves it, and it stays in view (#5558). */
+	#chosen: string | null = null;
 
 	constructor() {
 		super();
@@ -279,15 +275,15 @@ export class LoamEditorGroup extends FASTElement {
 		return strip.scrollLeft === before;
 	}
 
-	/** Reveal the whole item, including its close and menu actions, without moving the editor. */
-	#reveal(): void {
-		const item = this.shadowRoot?.querySelector('.tab[aria-selected="true"]')?.parentElement;
-		const strip = item?.parentElement?.parentElement;
-		if (!item || !strip || strip.scrollWidth <= strip.clientWidth) return;
+	/** Reveal the whole item, the active tab's by default, with its close and menu actions, without moving the editor. */
+	#reveal(
+		item = this.shadowRoot?.querySelector('.tab[aria-selected="true"]')?.parentElement
+	): void {
+		const strip = item?.closest('.strip');
+		if (!strip) return;
 		const view = strip.getBoundingClientRect();
-		const tab = item.getBoundingClientRect();
-		if (tab.left < view.left) strip.scrollLeft += tab.left - view.left;
-		else if (tab.right > view.right) strip.scrollLeft += tab.right - view.right;
+		const tab = (item as Element).getBoundingClientRect();
+		strip.scrollLeft += Math.min(0, tab.left - view.left) || Math.max(0, tab.right - view.right);
 	}
 
 	override connectedCallback(): void {
@@ -429,7 +425,11 @@ export class LoamEditorGroup extends FASTElement {
 			if (at === item) return;
 			if (existing && move) move.call(list, item, at);
 			else list.insertBefore(item, at);
+			// Moved, as a pin moves it: the active tab stays in view, and so does one the person pinned from its menu,
+			// which they had scrolled to (#5558). Another's pin of an inactive tab scrolls nothing.
+			if (tab.active || tab.id === this.#chosen) this.#reveal(item);
 		});
+		this.#chosen = null;
 		if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
 			focused.focus({ preventScroll: true });
 		}
@@ -467,11 +467,11 @@ export class LoamEditorGroup extends FASTElement {
 		};
 		switch (event.key) {
 			case 'ArrowRight':
-				step(index + (getComputedStyle(this).direction === 'rtl' ? -1 : 1));
+			case 'ArrowLeft': {
+				const back = event.key === 'ArrowLeft';
+				step(index + ((getComputedStyle(this).direction === 'rtl') === back ? 1 : -1));
 				return false;
-			case 'ArrowLeft':
-				step(index + (getComputedStyle(this).direction === 'rtl' ? 1 : -1));
-				return false;
+			}
 			case 'Home':
 				step(0);
 				return false;
@@ -483,21 +483,13 @@ export class LoamEditorGroup extends FASTElement {
 				this.press({ action: 'activate', tab: tab.id, focus: true });
 				return false;
 			case 'Backspace':
-				if (!this.mac) return true;
-				this.press({ action: 'close', tab: tab.id });
-				return false;
 			case 'Delete':
+				if (event.key === 'Backspace' && !this.mac) return true;
 				this.press({ action: 'close', tab: tab.id });
 				return false;
 			case 'ContextMenu':
-				this.openMenu(tab, event);
-				return false;
 			case 'F10':
-				if (event.shiftKey) {
-					this.openMenu(tab, event);
-					return false;
-				}
-				return true;
+				return (event.key === 'F10' && !event.shiftKey) || this.openMenu(tab, event);
 			default:
 				return true;
 		}
@@ -506,9 +498,7 @@ export class LoamEditorGroup extends FASTElement {
 	/** The tab's menu, anchored to it by CSS anchor positioning, set through CSSOM (design.md). */
 	openMenu(tab: EditorTabView, event: Event): boolean {
 		event.preventDefault();
-		const item = this.shadowRoot?.querySelector<HTMLElement>(
-			`.item[data-tab="${CSS.escape(tab.id)}"]`
-		);
+		const item = this.tabButton(tab.id)?.parentElement;
 		if (!item) return false;
 		for (const each of this.shadowRoot?.querySelectorAll<HTMLElement>('.item') ?? []) {
 			each.style.removeProperty('anchor-name');
@@ -550,9 +540,9 @@ export class LoamEditorGroup extends FASTElement {
 			this.#menuFor = null;
 			this.#returnTo = null;
 			this.menu.hidePopover();
-			const frame = [...this.children].find(
-				(child) => child.localName === 'loam-editor-frame' && !(child as HTMLElement).hidden
-			) as (HTMLElement & { focusEditor(): void }) | undefined;
+			const frame = this.querySelector<HTMLElement & { focusEditor(): void }>(
+				'loam-editor-frame:not([hidden])'
+			);
 			if (!event.shiftKey && frame) frame.focusEditor();
 			else if (tab !== null) this.tabButton(tab)?.focus();
 		} else return true;
@@ -563,6 +553,7 @@ export class LoamEditorGroup extends FASTElement {
 		const tab = this.menuTab;
 		this.#closeMenu();
 		if (!tab) return;
+		this.#chosen = tab.id;
 		this.press({ action: action === 'pin' && tab.pinned ? 'unpin' : action, tab: tab.id });
 	}
 }
