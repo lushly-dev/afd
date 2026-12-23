@@ -7,8 +7,8 @@
  *
  * These are the pure checks of that import, held by fixtures before any route, fetch or policy uses them: the URL, the
  * address its host resolves to (checked on every connection, redirects included, so a DNS answer cannot move the
- * fetch inside), and the bytes. Each refusal names why, so the import can log it; what the person sees is their
- * initials, which `chrome/src/identity/avatar.ts` derives.
+ * fetch inside), and the bytes. Address diagnostics stay in the server log. Members see a general fetch error
+ * or a specific reason for a disallowed input URL or invalid image.
  *
  * [#2774]: https://github.com/lushly-dev/afd/issues/2774
  */
@@ -161,7 +161,7 @@ export function avatarAddressCheck(
 			const parsed = parseIpv6Prefix(raw);
 			if (!parsed) return refuse(`blocked prefix ${raw} is invalid`);
 			if (bits >> parsed.shift === parsed.network)
-				// The reason reaches the person: the prefix, and an address that shows it, are the deployer's.
+				// Keep the configured prefix and addresses that reveal it out of the diagnostic.
 				return refuse('its address is in a range this deployment blocks');
 		}
 	}
