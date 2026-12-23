@@ -283,7 +283,11 @@ function recordingSources(
 }
 
 /**
- * Create a middleware that appends a `JournalEntry` to `sink` for each command call.
+ * Create a middleware that appends a `JournalEntry` to `sink` for successful calls by default.
+ *
+ * Set `recordFailures: true` to diagnose failures from the handler or later middleware.
+ * Leave it `false` when recording successful calls to rebuild state. Calls rejected by
+ * input validation or earlier middleware never reach the journal.
  *
  * Each entry holds the command, its validated input, the actor, the trace ID, a context
  * digest (a hash plus the interface; no other context value), the result and the duration.
@@ -313,7 +317,10 @@ function recordingSources(
  *   name: 'todo',
  *   version: '1.0.0',
  *   commands,
- *   middleware: [createAuthMiddleware(auth), createJournalMiddleware(journal)],
+ *   middleware: [
+ *     createAuthMiddleware(auth),
+ *     createJournalMiddleware(journal, { recordFailures: true }),
+ *   ],
  * });
  * ```
  */

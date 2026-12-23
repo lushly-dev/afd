@@ -39,7 +39,13 @@ function isMissingFile(error: unknown): boolean {
  * import { FileJournalSink } from '@lushly-dev/afd-core/journal-file';
  *
  * const sink = new FileJournalSink('./journal.jsonl');
- * const server = createMcpServer({ commands, middleware: [createJournalMiddleware(sink)] });
+ * // Record handler failures for diagnosis.
+ * const server = createMcpServer({
+ *   name: 'todo',
+ *   version: '1.0.0',
+ *   commands,
+ *   middleware: [createJournalMiddleware(sink, { recordFailures: true })],
+ * });
  * ```
  */
 export class FileJournalSink implements JournalSink {
