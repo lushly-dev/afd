@@ -45612,6 +45612,16 @@
             },
             {
               "kind": "field",
+              "name": "#pending",
+              "privacy": "private",
+              "type": {
+                "text": "{ again: boolean } | null"
+              },
+              "default": "null",
+              "description": "The scheduled pass, or null. `again` asks for one more pass after it."
+            },
+            {
+              "kind": "field",
               "name": "#resolveCaption",
               "privacy": "private",
               "type": {
@@ -45629,15 +45639,6 @@
               },
               "readonly": true,
               "default": "resolveControls"
-            },
-            {
-              "kind": "field",
-              "name": "#scheduled",
-              "privacy": "private",
-              "type": {
-                "text": "boolean"
-              },
-              "default": "false"
             },
             {
               "kind": "method",
@@ -45668,7 +45669,7 @@
                   "text": "void"
                 }
               },
-              "description": "The caption elements render on the next update batch, so the control's description is\nre-synced once that batch has landed."
+              "description": "The caption elements render on the next update batch, so the control's description is\nre-synced once that batch has landed. A call while a pass is pending may come from a caption\nthat renders behind that pass, so any number of them add one more pass after it."
             },
             {
               "kind": "method",
