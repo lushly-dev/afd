@@ -922,12 +922,16 @@ describe('start (3.1, 3.3): its own refusals', () => {
 		try {
 			const refused = await attempt('\n[avatar]\nblocked_prefixes = ["2607:f8b0:4005:80b::/96"]\n');
 			expect(refused).toMatchObject({ status: 400, connections: 0 });
-			// The person is told why, and never the deployer's configuration.
+			// The connection count distinguishes the paths. The member must not be able to.
+			expect(JSON.parse(refused.text)).toEqual({
+				code: 'VALIDATION_ERROR',
+				message: "Loam couldn't fetch a picture from that address. Try another picture.",
+			});
 			expect(refused.text).not.toContain('2607:');
 			for (const toml of ['', '\n[avatar]\nblocked_prefixes = []\n']) {
 				const allowed = await attempt(toml);
 				expect(allowed).toMatchObject({ status: 400, connections: 1 });
-				expect(allowed.text).toContain('stubbed connection');
+				expect(allowed.text).toBe(refused.text);
 			}
 		} finally {
 			vi.restoreAllMocks();

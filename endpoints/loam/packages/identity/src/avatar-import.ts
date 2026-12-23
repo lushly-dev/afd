@@ -124,7 +124,8 @@ export type AvatarImportResult =
 			bytes: Uint8Array;
 			hash: string;
 	  }
-	| { ok: false; reason: string };
+	// Only checked image errors may reach a member. Untagged diagnostics stay in the log.
+	| { ok: false; reason: string; kind?: 'image' };
 
 /** Pluggable importer used by the provider (defaults to {@link importRemoteAvatar}). */
 export type AvatarImporter = (url: string) => Promise<AvatarImportResult>;
@@ -242,6 +243,7 @@ function defaultDnsLookup(
 type HopOutcome =
 	| { kind: 'redirect'; location: string }
 	| { kind: 'body'; bytes: Uint8Array; contentType: string | null }
+	| { kind: 'too-large'; reason: string }
 	| { kind: 'refused'; reason: string };
 
 /** Execute one HTTPS GET hop pinned to `addresses`, enforcing byte cap and total abort signal. */
@@ -326,9 +328,9 @@ function fetchOneHop(
 				const declaredLength = res.headers['content-length'];
 				if (typeof declaredLength === 'string' && /^\d+$/.test(declaredLength.trim())) {
 					if (Number(declaredLength.trim()) > AVATAR_BYTES_MAX) {
+						finish({ kind: 'too-large', reason: `it is more than ${AVATAR_BYTES_MAX} bytes` });
 						res.destroy();
 						req?.destroy();
-						finish({ kind: 'refused', reason: `it is more than ${AVATAR_BYTES_MAX} bytes` });
 						return;
 					}
 				}
@@ -338,9 +340,9 @@ function fetchOneHop(
 					if (settled) return;
 					total += chunk.byteLength;
 					if (total > AVATAR_BYTES_MAX) {
+						finish({ kind: 'too-large', reason: `it is more than ${AVATAR_BYTES_MAX} bytes` });
 						res.destroy();
 						req?.destroy();
-						finish({ kind: 'refused', reason: `it is more than ${AVATAR_BYTES_MAX} bytes` });
 						return;
 					}
 					chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -444,6 +446,7 @@ export async function importRemoteAvatar(
 				controller.signal,
 				options?.connect
 			);
+			if (outcome.kind === 'too-large') return { ok: false, kind: 'image', reason: outcome.reason };
 			if (outcome.kind === 'refused') return { ok: false, reason: outcome.reason };
 			if (outcome.kind === 'redirect') {
 				if (hop >= maxRedirects) {
@@ -457,7 +460,7 @@ export async function importRemoteAvatar(
 				continue;
 			}
 			const checkedBytes = avatarBytesCheck(outcome.bytes, outcome.contentType);
-			if (!checkedBytes.ok) return checkedBytes;
+			if (!checkedBytes.ok) return { ...checkedBytes, kind: 'image' };
 			return {
 				ok: true,
 				sourceUrl: rawUrl,
@@ -863,7 +866,10 @@ export async function applyUserAvatarUpdate(options: {
 				ok: false,
 				status: 'BAD_REQUEST',
 				code: 'VALIDATION_ERROR',
-				message: `Avatar could not be imported: ${imported.reason}`,
+				message:
+					imported.kind === 'image'
+						? `Avatar could not be imported: ${imported.reason}`
+						: "Loam couldn't fetch a picture from that address. Try another picture.",
 			};
 		}
 		// Re-verify user and membership still exist after the network fetch so a concurrent removal

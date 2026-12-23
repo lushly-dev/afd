@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { connect as tlsConnect } from 'node:tls';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AVATAR_BYTES_MAX } from './avatar.js';
 import {
 	AVATAR_CACHE_CONTROL,
@@ -84,6 +84,10 @@ async function startAvatarFixtureServer(): Promise<AvatarFixtureServer> {
 	const server: HttpsServer = createSecureServer({ cert, key }, (req, res) => {
 		const path = req.url ?? '/';
 		requests.push(`${req.headers.host ?? ''}${path}`);
+		if (path === '/disconnect') {
+			req.socket.destroy();
+			return;
+		}
 		if (path === '/good.png') {
 			res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(PNG_ONE.length) });
 			res.end(PNG_ONE);
@@ -278,6 +282,7 @@ describe('#2774 A6: remote avatar import and serving route against a local HTTPS
 					importRemoteAvatar(rawUrl, {
 						timeoutMs: 250,
 						lookup: async (hostname) => {
+							if (hostname === 'missing.example') throw new Error('ENOTFOUND missing.example');
 							if (hostname === 'rebind.example') {
 								return rebindAnswers.shift() ?? [{ address: '10.0.0.1', family: 4 }];
 							}
@@ -384,6 +389,48 @@ describe('#2774 A6: remote avatar import and serving route against a local HTTPS
 			'WORKSPACE_NOT_MEMBER',
 		]);
 		expect(fixture.requests).toEqual([]);
+	});
+
+	it.each([
+		['rebind.example/good.png', '10.0.0.1 is not a public address'],
+		['missing.example/good.png', 'resolving its host failed: ENOTFOUND missing.example'],
+		['avatars.example/disconnect', 'fetching it failed: socket hang up'],
+		['avatars.example/missing', 'its server answered HTTP 404'],
+		['avatars.example/redirect-loopback', 'its host is an address, not a name'],
+	])('keeps network detail in the log for %s', async (target, reason) => {
+		const cookie = await signIn('cy@example.com');
+		const warn = vi.spyOn((await provider.auth.$context).logger, 'warn');
+		try {
+			const res = await call('/update-user', { cookie, body: { image: `https://${target}` } });
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason));
+			expect(res.status).toBe(400);
+			expect(res.body).toEqual({
+				code: 'VALIDATION_ERROR',
+				message: "Loam couldn't fetch a picture from that address. Try another picture.",
+			});
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it.each([
+		['http://avatars.example/a', 'Avatar URL is not allowed: its scheme is http:, not https:'],
+		[
+			'https://avatars.example/large.png',
+			`Avatar could not be imported: it is more than ${AVATAR_BYTES_MAX} bytes`,
+		],
+		[
+			'https://avatars.example/large-declared.png',
+			`Avatar could not be imported: it is more than ${AVATAR_BYTES_MAX} bytes`,
+		],
+		[
+			'https://avatars.example/svg',
+			'Avatar could not be imported: its bytes are not a PNG, JPEG, GIF or WebP (declared image/svg+xml)',
+		],
+	])('keeps actionable errors specific for %s', async (image, message) => {
+		const cookie = await signIn('cy@example.com');
+		const res = await call('/update-user', { cookie, body: { image } });
+		expect(res.body).toMatchObject({ code: 'VALIDATION_ERROR', message });
 	});
 
 	it('follows valid redirects up to 3 hops, and refuses redirects to 127.0.0.1, DNS rebinding, redirect loops, slow bodies, large bodies, and non-raster bytes', async () => {
@@ -499,7 +546,7 @@ describe('#2774 A6: remote avatar import and serving route against a local HTTPS
 				'https://avatars.example/good.png'
 			);
 			expect(refused.ok).toBe(false);
-			// The reason reaches the person who set the picture; the configuration is the deployer's.
+			// Keep the configured prefix out of the diagnostic too.
 			if (!refused.ok) expect(refused.reason).not.toContain('2607:');
 		}
 		expect(fixture.requests).toEqual([]);
@@ -758,6 +805,9 @@ describe('#2774 A6: remote avatar import and serving route against a local HTTPS
 			const r3 = await req('/update-user', cookie, { image: 'https://avatars.example/good.png' });
 			expect(r3.status).toBe(429);
 			expect(r3.body?.code).toBe('AVATAR_RATE_LIMITED');
+			expect(r3.body?.message).toBe(
+				`Too many avatar changes; try again in ${r3.headers.get('x-retry-after')} seconds`
+			);
 			expect(Number(r3.headers.get('x-retry-after'))).toBeGreaterThan(0);
 
 			// Final `user.image` matches the stored `loam_avatar` row hash, and stale `?v=` returns 404 `no-store`.

@@ -29,7 +29,7 @@ function fixtureAvatarImporter(
 		const entry = fixtures[rawUrl] as TestAvatarFixtureV1;
 		const bytes = Buffer.from(entry.bodyBase64, 'base64');
 		const checkedBytes = avatarBytesCheck(bytes, entry.contentType);
-		if (!checkedBytes.ok) return checkedBytes;
+		if (!checkedBytes.ok) return { ...checkedBytes, kind: 'image' };
 		return {
 			ok: true,
 			sourceUrl: rawUrl,
