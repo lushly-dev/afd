@@ -3,7 +3,10 @@
 // taxonomy, lists uses that a `doNotUseFor` entry rules out. Blind: the reviewer sees a random
 // directory name and the file as `page.ts`. Throwaway.
 //
-//   node review.mjs <results dir> <attribute-taxonomy.jsonc> <scratch dir> [--slots 5]
+//   node review.mjs <results dir> <attribute-taxonomy.jsonc> <scratch dir> --cap <dollars> [--slots 5]
+//
+// A review starts only when what this run has spent, plus the most each running review may spend,
+// stays under `--cap`. A page came to about 18 cents on 2026-12-22.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -12,6 +15,11 @@ import { join, resolve } from 'node:path';
 const [results, taxonomy, scratch] = process.argv.slice(2, 5).map((path) => resolve(path));
 const slotsAt = process.argv.indexOf('--slots');
 const slots = slotsAt < 0 ? 5 : Number(process.argv[slotsAt + 1]);
+const capAt = process.argv.indexOf('--cap');
+const cap = capAt < 0 ? 0 : Number(process.argv[capAt + 1]);
+if (!(cap > 0)) throw new Error('--cap is what this run may spend, in dollars');
+/** The most one review may spend; the CLI stops it there. */
+const EACH = 0.5;
 
 const PROMPT = `Two files are in this directory: page.ts, a page built with a web component library, and attribute-taxonomy.jsonc, the library's rules for what each shared attribute name means.
 
@@ -54,6 +62,8 @@ function review(directory) {
 			'--output-format',
 			'json',
 			'--no-session-persistence',
+			'--max-budget-usd',
+			String(EACH),
 		],
 		...['--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read'],
 		...['--disallowedTools', 'Agent', 'Task', 'WebFetch', 'WebSearch', 'Bash', 'Write', 'Edit'],
@@ -84,15 +94,22 @@ function review(directory) {
 			console.log(
 				`${directory.split('/').slice(-3).join(':')} ${verdict.error ? 'ERROR' : verdict.violations.length}`
 			);
-			done();
+			done(costUsd ?? EACH);
 		});
 	});
 }
 
 let next = 0;
+let spent = 0;
+let running = 0;
 await Promise.all(
 	Array.from({ length: Math.min(slots, jobs.length) }, async () => {
-		while (next < jobs.length) await review(jobs[next++]);
+		while (next < jobs.length && spent + (running + 1) * EACH <= cap) {
+			running += 1;
+			const cost = await review(jobs[next++]);
+			running -= 1;
+			spent += cost;
+		}
 	})
 );
-console.log('done');
+console.log(`${jobs.length - next} pages left, $${spent.toFixed(2)} of $${cap} spent`);

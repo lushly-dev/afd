@@ -7,13 +7,13 @@
  *
  *   node run.mjs --repo <snapshot repo> --base <commit> --work <dir with w1..wN> --out <dir>
  *                --renderer <built violet-elements checkout> --tool <dir holding check-page.mjs>
- *                --model <id> --cap <dollars> [--slots 5] [--runs 5] [--arms none,brief,check]
+ *                --model <id> --cap <dollars> [--slots 5] [--runs 5] [--arms none,brief,told,check]
  *                [--only t2:check:1,...]
  *
  * A session starts only when what everything under `--out` has cost, plus the most each running
- * session may spend, stays under `--cap`. That does not stop ../prototype/review.mjs, which runs
- * afterwards and has no cap: leave room for it (18 cents a page on 2026-12-22). A job whose
- * meta.json exists is skipped, so a stopped run resumes.
+ * session may spend, stays under `--cap`. ../prototype/review.mjs runs afterwards with a cap of its
+ * own: leave room for it (18 cents a page on 2026-12-22). A job whose meta.json exists is skipped,
+ * so a stopped run resumes.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
