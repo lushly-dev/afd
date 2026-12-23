@@ -205,6 +205,93 @@ describe("violet-tree", () => {
   });
 });
 
+describe("violet-tree value and items (#5602)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const selected = (tree: VioletTree) =>
+    [...tree.querySelectorAll("violet-tree-item")]
+      .filter((item) => item.getAttribute("aria-selected") === "true")
+      .map((item) => item.getAttribute("value"));
+
+  const item = (value: string) => {
+    const element = document.createElement("violet-tree-item");
+    element.setAttribute("value", value);
+    element.textContent = value;
+    return element;
+  };
+
+  it.each(["docs", "app"])("selects the item that value names in markup: %s", async (value) => {
+    const tree = await renderTree(`
+            <violet-tree value="${value}">
+                <violet-tree-item value="src" expanded>
+                    src
+                    <violet-tree-item value="app">app.ts</violet-tree-item>
+                </violet-tree-item>
+                <violet-tree-item value="docs">docs</violet-tree-item>
+            </violet-tree>
+        `);
+
+    expect(tree.value).toBe(value);
+    expect(selected(tree)).toEqual([value]);
+  });
+
+  it("keeps the item that value names selected while it is disabled", async () => {
+    const tree = await renderTree(`
+            <violet-tree value="docs">
+                <violet-tree-item value="src">src</violet-tree-item>
+                <violet-tree-item value="docs" disabled>docs</violet-tree-item>
+            </violet-tree>
+        `);
+    expect(selected(tree)).toEqual(["docs"]);
+
+    tree.querySelector("violet-tree-item")?.append(item("app"));
+    await nextFrame();
+    expect(tree.value).toBe("docs");
+    expect(selected(tree)).toEqual(["docs"]);
+  });
+
+  it("keeps a value no item has yet and selects the item when it arrives, at the root or in a branch", async () => {
+    const tree = await renderTree('<violet-tree value="docs"></violet-tree>');
+    const changes: Event[] = [];
+    tree.addEventListener("change", (event) => changes.push(event));
+
+    const src = item("src");
+    tree.append(src);
+    await nextFrame();
+    expect(tree.value).toBe("docs");
+    expect(selected(tree)).toEqual([]);
+
+    tree.append(item("docs"));
+    await nextFrame();
+    expect(selected(tree)).toEqual(["docs"]);
+
+    tree.value = "app";
+    expect(tree.value).toBe("app");
+    expect(selected(tree)).toEqual([]);
+
+    const app = item("app");
+    src.append(app);
+    await nextFrame();
+    expect(tree.value).toBe("app");
+    expect(selected(tree)).toEqual(["app"]);
+    expect(app.getAttribute("aria-level")).toBe("2");
+
+    // The value outlives its item, but not an item that arrives marked selected.
+    app.remove();
+    await nextFrame();
+    expect(tree.value).toBe("app");
+    const marked = item("notes");
+    marked.setAttribute("selected", "");
+    tree.append(marked);
+    await nextFrame();
+    expect(tree.value).toBe("notes");
+    expect(selected(tree)).toEqual(["notes"]);
+    expect(changes).toEqual([]);
+  });
+});
+
 describe("violet-tree construction", () => {
   it("can be created with document.createElement", () => {
     expect(() => document.createElement("violet-tree")).not.toThrow();

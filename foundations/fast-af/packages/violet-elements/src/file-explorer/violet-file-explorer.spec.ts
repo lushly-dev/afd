@@ -296,6 +296,24 @@ describe("violet-file-explorer", () => {
     expect(explorer.selectedIds).toEqual(["docs", "readme"]);
   });
 
+  it("returns the tree to the current folder when the host refuses the one picked", async () => {
+    const explorer = await mount();
+    explorer.addEventListener("folder-change", () => {
+      explorer.currentFolderId = "";
+    });
+
+    treeItem(explorer, "docs")
+      .shadowRoot?.querySelector("[part='row']")
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    await settle();
+
+    expect(explorer.currentFolderId).toBe("");
+    expect(treeItem(explorer, "docs").getAttribute("aria-selected")).toBe("false");
+    expect(treeItem(explorer, "__violet-file-explorer-root__").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
   it("activates on single click and omits aria-selected when selection-mode is none", async () => {
     const explorer = await mount(sampleItems(), (element) => {
       element.selectionMode = "none";

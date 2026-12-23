@@ -15,7 +15,7 @@
     },
     {
       "id": "tree.value",
-      "text": "value selects the item whose value matches, or whose label text matches when the item has no value. With no tree value, an item marked selected is used.",
+      "text": "value selects the item whose value matches, or whose label text matches when the item has no value. A value that matches no item is kept until its item is added, unless an item is marked selected: its value then replaces it.",
       "members": ["value"]
     },
     {

@@ -16,7 +16,7 @@
  * `TREE_ACTION_EVENT`. Its chunk is the `documents` chunk's, which an app's tree sidebar loads too.
  */
 
-import { attr, css, FASTElement, html, observable, Updates } from '@lushly-dev/fast-element';
+import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 import { edgeMark } from '../elements/edge-mark.js';
 import '@lushly-dev/violet-elements/tree/define';
 import type { VioletTree } from '@lushly-dev/violet-elements/tree';
@@ -439,7 +439,6 @@ export class LoamTree extends FASTElement {
 		} finally {
 			this.#rendering = false;
 		}
-		void Updates.next().then(() => this.tree.handleSlotChange());
 	}
 
 	/** The rows reachable now: every row whose branches above it are open, in order. */
