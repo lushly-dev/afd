@@ -39,12 +39,7 @@ export function localWorkspaceBackup(
 ): LocalWorkspaceBackup {
 	return {
 		persistence: requestPersistence(ports.storage ?? globalThis.navigator?.storage),
-		async export() {
-			const filename = 'loam-workspace.json';
-			const records = await store.snapshot();
-			const contents = JSON.stringify({ format: 'loam-workspace', version: 1, records });
-			await (ports.saveFile ?? downloadFile)(filename, contents);
-			return { filename, records: records.length };
-		},
+		snapshot: () => store.snapshot(),
+		save: ports.saveFile ?? downloadFile,
 	};
 }

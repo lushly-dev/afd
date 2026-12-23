@@ -243,6 +243,7 @@ interface HarnessOptions {
 	labels?: 'whole' | 'per-part';
 	approvals?: 'none' | 'shell';
 	projects?: string[];
+	callerIdentity?: string[];
 	space?: Record<string, string>;
 	protocolVersion?: string;
 	plainMcp?: boolean;
@@ -447,6 +448,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 				approvals: opts.approvals ?? 'none',
 				...(opts.tasksFlag !== false ? { tasks: true } : {}),
 				...(opts.projects ? { projects: opts.projects } : {}),
+				...(opts.callerIdentity ? { caller_identity: opts.callerIdentity } : {}),
 				...(opts.space ? { space: opts.space } : {}),
 				expose: { agent: true, palette: true },
 				commands: commandsOverride,
@@ -588,6 +590,33 @@ async function bootHarness(opts: HarnessOptions = {}) {
 }
 
 describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
+	it('#5639: a task start says who is calling to an engine that declares it; polling and an undeclared engine get nothing new', async () => {
+		const start = async (h: Awaited<ReturnType<typeof bootHarness>>) => {
+			const ran = await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 1 },
+			});
+			expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+			h.advance(10_000);
+			await h.kernel.call('task-get', { task: ran.data?.task.id });
+			return h.fixture.log;
+		};
+		const told = await start(await bootHarness({ callerIdentity: ['account', 'calling-app'] }));
+		const meta = told.find((entry) => entry.kind === 'callToolAsTask')?.meta;
+		expect(meta?.['dev.loam/account']).toEqual({
+			state: 'signed-in',
+			id: expect.stringMatching(/^acct_[0-9a-f]{32}$/),
+			source: 'local',
+		});
+		expect(meta?.['dev.loam/callingApp']).toEqual({ kind: 'shell' });
+		const polls = told.filter((entry) => entry.kind === 'getTask');
+		expect(polls.length).toBeGreaterThan(0);
+		expect(JSON.stringify(polls)).not.toContain('dev.loam/');
+		expect(JSON.stringify(await start(await bootHarness()))).not.toMatch(
+			/dev\.loam\/(account|callingApp)/
+		);
+	});
+
 	it('T-K1: decision order, named-command autonomy vs shell/*, destructive confirmation, no confirm/request on ineligible', async () => {
 		const h = await bootHarness({
 			projects: ['atlas'],

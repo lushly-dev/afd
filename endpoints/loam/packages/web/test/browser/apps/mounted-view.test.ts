@@ -504,6 +504,20 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		await opened.context.close();
 	});
 
+	it('#5639: refuses a subscription that says who is calling, and opens nothing', async () => {
+		const opened = await openView();
+		const { inner } = await slotFrames(opened.page);
+		// The address is one the instance lets this view watch, so only the claim can refuse it.
+		const uri = 'probe://state/workspace';
+		for (const key of ['dev.loam/account', 'dev.loam/callingApp']) {
+			const claimed = await ask(inner, 'resources/subscribe', { uri, _meta: { [key]: {} } });
+			expect(claimed.error?.data?.code, key).toBe('VIEW_CALL_REFUSED');
+		}
+		expect(fixture.activeSubscriptions()).toBe(0);
+		expect((await ask(inner, 'resources/subscribe', { uri })).result).toEqual({});
+		await opened.context.close();
+	});
+
 	it('#4861 Step 2a: hears an external server mutation without reload (mount-notified), refuses cross-project & skill:// watches, and cancels on slot close', async () => {
 		const opened = await openView();
 		const { page } = opened;

@@ -33,6 +33,7 @@ import type { AppPort, CommandSummary, FrameAdmit, HandlerFrame, KernelPorts } f
 import { type AppEventRatesV1, appEventsLocal, lazyAppEvents } from './app-event-port.js';
 import { defineAppCommand, type ManifestCommand } from './definitions.js';
 import { createDocumentCallController } from './document-calls.js';
+import { createEngineIdentity } from './engine-account.js';
 import {
 	baseRecord,
 	DomainHolders,
@@ -394,6 +395,15 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 				commands,
 				owners,
 				relayed: deployment.host?.kind === 'hosted',
+				identity: createEngineIdentity({
+					entry: entry as { caller_identity?: unknown; plugin?: unknown },
+					record,
+					store: host.store,
+					workspace: deployment.workspace.id,
+					source: deployment.identity?.mode === 'provider' ? 'provider' : 'local',
+					relayed: deployment.host?.kind === 'hosted',
+					appOf: (instance) => records.get(instance)?.app,
+				}),
 			});
 			hosts.push(record.mounted);
 			records.set(record.instance, record);

@@ -160,8 +160,41 @@ pub struct Mount {
     pub views: Option<bool>,
     /// Whether this instance's commands may run as MCP tasks (Mail F8, spec §7.4).
     pub tasks: Option<bool>,
+    /// Which facts about each call Loam tells the engine (#5639), as the manifest lists them.
+    pub caller_identity: Option<Vec<CallerIdentity>>,
     pub expose: Option<MountExpose>,
     pub commands: Option<BTreeMap<String, CommandOverride>>,
+}
+
+/// One fact about a call (#5639). The variants' order is the one Loam writes and shows.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallerIdentity {
+    Account,
+    CallingApp,
+}
+
+impl CallerIdentity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::CallingApp => "calling-app",
+        }
+    }
+}
+
+impl Mount {
+    /// `caller_identity` in its one order, so a reordered list is the same policy. Empty: the engine is told neither.
+    pub fn caller_identity(&self) -> Vec<CallerIdentity> {
+        let mut named = self.caller_identity.clone().unwrap_or_default();
+        named.sort_unstable();
+        named
+    }
+}
+
+/// At least one value, none twice; serde has refused an unknown one.
+fn caller_identity_valid(named: &[CallerIdentity]) -> bool {
+    matches!(named, [_]) || matches!(named, [a, b] if a != b)
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,6 +429,11 @@ pub fn read(bytes: &[u8]) -> Option<(PluginManifest, Json)> {
                 .as_ref()
                 .and_then(|mount| mount.commands.as_ref())
                 .is_none_or(commands_valid)
+            && engine
+                .mount
+                .as_ref()
+                .and_then(|mount| mount.caller_identity.as_deref())
+                .is_none_or(caller_identity_valid)
     });
     (manifest.plugin_manifest_version == 1
         && plugin_id(&manifest.plugin.id)
@@ -586,6 +624,32 @@ mod tests {
             read(shared_case("refused", "a views opt-in that is not a boolean").as_bytes())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn reads_caller_identity_in_one_order_and_refuses_every_other_list() {
+        let (manifest, _) = read(
+            shared_case(
+                "valid",
+                "an engine told the account and the calling app (#5639)",
+            )
+            .as_bytes(),
+        )
+        .expect("the accepted case");
+        assert_eq!(
+            manifest.engine.unwrap().mount.unwrap().caller_identity(),
+            [CallerIdentity::Account, CallerIdentity::CallingApp]
+        );
+        for name in [
+            "an empty caller identity (#5639)",
+            "a caller identity named twice (#5639)",
+            "an unknown caller identity (#5639)",
+        ] {
+            assert!(
+                read(shared_case("refused", name).as_bytes()).is_none(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

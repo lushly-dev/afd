@@ -10,6 +10,7 @@ export type MountFailureCode = Extract<
 	LoamKernelErrorCode,
 	| 'MOUNT_UNREACHABLE'
 	| 'MOUNT_UNAUTHORIZED'
+	| 'MOUNT_ACCOUNT_UNAVAILABLE'
 	| 'MOUNT_KEYCHAIN_MISSING'
 	| 'MOUNT_NOT_AFD'
 	| 'MOUNT_TIMEOUT'
@@ -58,6 +59,13 @@ export const MOUNT_FAILURES: Readonly<
 		message: 'The instance refused its credential',
 		suggestion: "Check the deployment's credential reference; the token itself is never shown.",
 		retryable: false,
+	},
+	MOUNT_ACCOUNT_UNAVAILABLE: {
+		message:
+			'Loam could not get the private ID that tells the engine which account is asking, so nothing was sent',
+		suggestion:
+			'Run it again. If it keeps failing, restart Loam. If it still fails, report the problem.',
+		retryable: true,
 	},
 	MOUNT_KEYCHAIN_MISSING: {
 		message: "The instance's keychain token is missing",

@@ -295,6 +295,8 @@
 	// Amendment 7.2 in Loam's own words, the same as `loam-desktop plugin install` prints (plugins_cli.rs).
 	const VIEWS_NOTICE =
 		"This engine's own pages may open inside Loam, in a sandbox that can read its own pages but cannot run its commands.";
+	const ACCOUNT_NOTICE =
+		'The engine gets the same private ID each time this account uses it, so it can keep records for the account. An agent working for you uses your ID. The ID does not contain your name or email address, and another engine gets a different one. The engine is also told when no one is signed in.';
 	const POLICY_CHANGES = 'Changes from the installed version:';
 	const POLICY_UNCHANGED = "The engine's policy is unchanged from the installed version.";
 	const NO_PREVIOUS_ENGINE = 'The installed version has no engine: this upgrade adds one.';
@@ -302,6 +304,16 @@
 
 	function viewsText(views) {
 		return views ? 'allowed' : 'not allowed';
+	}
+
+	// What the engine learns about who is calling (`caller_text` in plugins_policy.rs; #5639).
+	function callerText(named) {
+		const account = Boolean(named?.includes('account'));
+		const app = Boolean(named?.includes('calling-app'));
+		if (account && app)
+			return 'told a private ID for the signed-in account, and which app is asking';
+		if (account) return 'told a private ID for the signed-in account, but not which app is asking';
+		return app ? 'told which app is asking, but not which account' : 'not told either one';
 	}
 
 	// How the exposure of commands the policy does not list reads (`defaults_text` in plugins_policy.rs).
@@ -344,6 +356,7 @@
 			['Approvals', prev.approvals, next.approvals],
 			['Engine pages inside Loam', viewsText(prev.views), viewsText(next.views)],
 			['Background tasks', viewsText(Boolean(prev.tasks)), viewsText(Boolean(next.tasks))],
+			['Account and app', callerText(prev.callerIdentity), callerText(next.callerIdentity)],
 			['Commands it does not list', defaultsText(prev.expose), defaultsText(next.expose)],
 		];
 		const prevCommands = prev.commands || [];
@@ -527,7 +540,9 @@
 				el('dt', { text: 'Engine pages inside Loam' }),
 				el('dd', { text: viewsText(eng.views) }),
 				el('dt', { text: 'Background tasks' }),
-				el('dd', { text: viewsText(Boolean(eng.tasks)) })
+				el('dd', { text: viewsText(Boolean(eng.tasks)) }),
+				el('dt', { text: 'Account and app' }),
+				el('dd', { text: callerText(eng.callerIdentity) })
 			);
 			body.appendChild(el('div', {}, el('strong', { text: 'Local Engine Service' }), engDl));
 
@@ -541,6 +556,17 @@
 						{ class: 'callout callout-info', 'data-disclosure': 'engine-views' },
 						el('strong', { text: 'Engine pages inside Loam (views = true)' }),
 						el('p', { text: VIEWS_NOTICE })
+					)
+				);
+			}
+
+			if (eng.callerIdentity?.includes('account')) {
+				body.appendChild(
+					el(
+						'div',
+						{ class: 'callout callout-info', 'data-disclosure': 'caller-account' },
+						el('strong', { text: 'This engine can tell accounts apart' }),
+						el('p', { text: ACCOUNT_NOTICE })
 					)
 				);
 			}

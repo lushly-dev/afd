@@ -564,6 +564,29 @@ describe('readProjection', () => {
 		expect(readProjection(grant('../other')).ok).toBe(false);
 	});
 
+	it('accepts caller_identity on a desktop projection of either version, and never on a hosted one (#5639)', () => {
+		const told = (version: number, kind: string, caller_identity: unknown, plugin?: unknown) =>
+			readProjection({
+				...EMPTY,
+				deployment_version: version,
+				host: { kind },
+				...(version === 5 ? { identity: { mode: 'local' } } : {}),
+				apps: [
+					{ ...PROJECTION.apps[1], caller_identity, ...(plugin === undefined ? {} : { plugin }) },
+				],
+			});
+		for (const version of [4, 5])
+			expect(told(version, 'desktop', ['account', 'calling-app']).ok, `${version}`).toBe(true);
+		// The plugin the desktop writes beside it is only ever beside it, and an id.
+		expect(told(4, 'desktop', ['account'], 'mail-pro').ok).toBe(true);
+		expect(told(4, 'desktop', ['account'], 'a~b').ok).toBe(false);
+		expect(told(4, 'desktop', undefined, 'mail-pro').ok).toBe(false);
+		expect(told(4, 'static', ['account']).ok).toBe(false);
+		expect(told(5, 'hosted', ['account']).ok).toBe(false);
+		for (const list of [[], ['account', 'account'], ['email'], 'account'])
+			expect(told(5, 'desktop', list).ok, JSON.stringify(list)).toBe(false);
+	});
+
 	it('reads no version 1 projection: dist and its projection are written together', () => {
 		const read = readProjection({ deployment_version: 1, sandbox_origin: null, apps: [] });
 		expect(read.ok).toBe(false);

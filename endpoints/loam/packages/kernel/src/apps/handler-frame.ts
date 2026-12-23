@@ -12,6 +12,7 @@ import { kernelFailure, LoamKernelError, PAGE_DECIDED } from '../errors.js';
 import type { FrameAdmit, HandlerFrame, KernelPorts, McpToolCallResult } from '../types.js';
 import { type AppEventCallV1, type AppEventsV1, commitEvents } from './app-event-port.js';
 import { visibilityOf } from './definitions.js';
+import { claimsIdentity, refuseIdentityClaim } from './engine-account.js';
 import { createLimitGuard } from './limit-guard.js';
 import type { AppRecord } from './operations.js';
 import { createAppStore } from './store.js';
@@ -322,12 +323,16 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		}
 	}
 
-	function handleRequest(
+	async function handleRequest(
 		bound: InFlightCall | undefined,
 		method: string,
 		params: unknown
 	): Promise<unknown> {
 		const fields = (params ?? {}) as Record<string, unknown>;
+		if (claimsIdentity(fields)) {
+			if (method === 'tools/call') guard.charge();
+			throw refuseIdentityClaim();
+		}
 		if (method === 'tools/call') return toolsCall(bound, fields);
 		if (method === 'dev.loam/store') return storeRequest(bound, fields);
 		if (method === 'dev.loam/event') return eventRequest(bound, fields);

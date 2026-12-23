@@ -124,6 +124,13 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 			scope,
 			[VIEW_TASK]: 'plain',
 		});
+		// Loam alone says who is calling: a page that sets either value reaches nothing (#5639).
+		const before = runAs.mock.calls.length;
+		for (const key of ['dev.loam/account', 'dev.loam/callingApp'])
+			await expect(
+				call({ name: 'say', _meta: { [key]: { state: 'signed-out' } } }, scope)
+			).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+		expect(runAs.mock.calls.length).toBe(before);
 		data = { ...data, structuredContent: { id: 'img_1' } };
 		expect(await call({ name: 'say' }, scope)).toEqual({ ...data, isError: false });
 		// One the server answered as a `CommandResult` of its own keeps every field.

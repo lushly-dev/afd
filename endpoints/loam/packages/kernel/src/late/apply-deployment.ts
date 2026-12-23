@@ -35,7 +35,8 @@ export async function applyDeployment(
 		generation: projection.generation,
 		workspace: projection.workspace,
 		entries: projection.apps.map((entry) => {
-			const { boot: _boot, ...kept } = entry as { boot?: unknown };
+			// Neither is a deployer's: `boot` is stage A's, and `plugin` keys an engine's account IDs alone (#5639).
+			const { boot: _boot, plugin: _plugin, ...kept } = entry as Record<string, unknown>;
 			return kept;
 		}),
 		// The kind alone, journaled with the entries, so a replay reads it from this entry (phase 6's 3.3, A5).

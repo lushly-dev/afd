@@ -7,7 +7,7 @@
  */
 
 import { optionalRefusals } from './approvals-rules.js';
-import { isWorkspaceFolder } from './naming.js';
+import { callerIdentityOf, isWorkspaceFolder } from './naming.js';
 import { keyOf } from './pointers.js';
 import { PACK_ID_PATTERN, PACK_SEMVER_PATTERN } from './read-pack.js';
 import type { DeploymentRefusal, ProjectionRead, ProjectionV5 } from './types.js';
@@ -64,6 +64,8 @@ function hostAdmitted(value: unknown): boolean {
 	return (kind === 'static' || kind === 'desktop') && kernel === undefined;
 }
 
+/** `pluginId` in `loam-plugin.v1.json`. */
+const PLUGIN_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
 const PROVIDER_KINDS: ReadonlyArray<unknown> = ['anthropic', 'openai', 'openai-compatible', 'test'];
@@ -165,6 +167,24 @@ function refusedAt(key: 'identity' | 'host' | 'copilot' | 'packs'): ProjectionSc
 }
 
 /**
+ * `apps` with each mounted entry's valid `caller_identity`, and the `plugin` written with it, removed; any other stays,
+ * for the validator to refuse.
+ */
+function withoutCallerIdentity(apps: unknown): unknown {
+	if (!Array.isArray(apps)) return apps;
+	return apps.map((app) => {
+		if (!app || typeof app !== 'object' || !Object.hasOwn(app, 'caller_identity')) return app;
+		const { caller_identity, plugin, ...base } = app;
+		return callerIdentityOf(caller_identity) &&
+			(plugin === undefined || (typeof plugin === 'string' && PLUGIN_ID.test(plugin))) &&
+			base.transport &&
+			(base.boot === undefined || base.boot?.kind === 'mounted')
+			? base
+			: app;
+	});
+}
+
+/**
  * Checks versions 2 to 5. The generated validator is version 2's; a version 3 projection adds `identity`,
  * version 4 adds `host` and `copilot`, and version 5 adds lightweight `packs` index rows (phase 5 specification, 9.6).
  */
@@ -210,6 +230,11 @@ export function checkProjection(json: unknown): ProjectionRead | ProjectionSchem
 					: app;
 			});
 		}
+		// Nor of caller identity (#5639): on a mounted entry, in version 4 on the desktop alone, whose own materializer
+		// writes it (a hand-written file takes it from version 5), and never on a hosted deployment.
+		const kind = (host as { kind?: unknown } | undefined)?.kind;
+		if ((version === 5 ? kind !== 'hosted' : version === 4 && kind === 'desktop') && rest.apps)
+			rest.apps = withoutCallerIdentity(rest.apps);
 		checked = { ...rest, deployment_version: 2 };
 		if (
 			rest.sandbox_origin === 'loam-sandbox://localhost' &&

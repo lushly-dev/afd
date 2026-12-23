@@ -96,6 +96,7 @@ export const KERNEL_ANSWERS: ReadonlySet<KernelAnswerCode> = new Set<KernelAnswe
 	'COMMAND_NOT_FOUND',
 	'COMMAND_NOT_EXPOSED',
 	'MOUNT_UNREACHABLE',
+	'MOUNT_ACCOUNT_UNAVAILABLE',
 	// The shell's own refusal of a held command it cannot release, before or in place of the server's answer (7.2).
 	'MOUNT_APPROVAL_UNAVAILABLE',
 	// The kernel's own answer to an instance's 401 or 403, in its words alone (phase 6's step 6 follow-up, #2137).

@@ -17,6 +17,7 @@ import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ENGINE_ACCOUNT_TABLE } from '../apps/engine-account.js';
 import { createPagehideSaves, type PagehideSyncStorageV1 } from '../late/pagehide-saves.js';
 import type { MemberRoleV1, MembershipV1 } from '../scope/access.js';
 import { createScopedWorkspace, scopedDeployment, scopedPorts } from '../scope/fixtures.js';
@@ -140,6 +141,19 @@ describe('D184: purgePersonStore and collectPersonExport', () => {
 		expect(project?.memberEpoch).toBe(3);
 		expect(project?.createdBy).toBe(BEA);
 		expect(project?.updatedBy).toBe(BEA);
+	});
+
+	it("purges the private IDs engines knew the person by, and keeps another person's (#5639)", async () => {
+		const store = new MemoryAdapter();
+		for (const person of [BEA, OLU])
+			await store.create(ENGINE_ACCOUNT_TABLE, {
+				id: `acme~~jobs~jobs~${person}`,
+				account: 'acct_1',
+			});
+		await purgePersonStore(store, BEA, { workspace: 'acme', stripProjectAccess: false });
+		expect((await store.list<{ id: string }>(ENGINE_ACCOUNT_TABLE)).data.map((r) => r.id)).toEqual([
+			`acme~~jobs~jobs~${OLU}`,
+		]);
 	});
 
 	it('D220: purges personal app artifacts, self versions and artifact store namespaces while retaining team versions and others data', async () => {

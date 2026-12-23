@@ -66,6 +66,8 @@ describe('the browser host kernel', () => {
 			{ table: 'app-notes', row: { id: 'draft', body: 'The draft text' } },
 		];
 		for (const { table, row } of rows) await source.create<Record<string, unknown>>(table, row);
+		// An engine's private ID for an account belongs to this computer, so it stays out of the file (#5639).
+		await source.create('engine-account', { id: 'personal~jobs~jobs~ada', account: 'acct_1' });
 		let file: { name: string; contents: string } | undefined;
 		const host = await createHostKernel({
 			environment,
@@ -93,7 +95,9 @@ describe('the browser host kernel', () => {
 			expect(backup).toMatchObject({ format: 'loam-workspace', version: 1 });
 			expect(backup.records.length).toBeGreaterThanOrEqual(rows.length);
 			for (const { table, row } of backup.records) await restored.create(table, row);
-			expect(await restored.snapshot()).toEqual(await source.snapshot());
+			expect(file?.contents).not.toContain('acct_1');
+			const kept = (await source.snapshot()).filter(({ table }) => table !== 'engine-account');
+			expect(await restored.snapshot()).toEqual(kept);
 		} finally {
 			await host.kernel.dispose();
 			await host.journal.close();

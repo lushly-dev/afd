@@ -152,6 +152,14 @@ export class ViewHost {
 
 	async #request(method: string, params: unknown): Promise<unknown> {
 		const { broker, hostVersion, context } = this.#options;
+		// Loam alone says who is calling (#5639): refused for every request, whatever its broker reads of it.
+		const meta = (params as { _meta?: object | null } | null | undefined)?._meta;
+		if (meta && ('dev.loam/account' in Object(meta) || 'dev.loam/callingApp' in Object(meta)))
+			throw refusal(
+				-32602,
+				'Loam alone says which account and app a request is from',
+				'Leave dev.loam/account and dev.loam/callingApp out of `_meta`'
+			);
 		switch (method) {
 			case 'ui/initialize':
 				this.#changed = {};

@@ -886,6 +886,17 @@ pub fn project_with_fallbacks(
                 if typed.and_then(|mount| mount.tasks) == Some(true) {
                     entry.push(("tasks".to_owned(), Json::Bool(true)));
                 }
+                // Which facts about each call the engine is told (#5639), written only when the manifest names one, so
+                // an undeclared engine's entry and the generation stay as they were.
+                let identity = typed
+                    .map(|mount| mount.caller_identity())
+                    .unwrap_or_default();
+                if !identity.is_empty() {
+                    let named = identity.iter().map(|each| Json::str(each.as_str()));
+                    entry.push(("caller_identity".to_owned(), Json::Arr(named.collect())));
+                    // Whose engine it is, so an account's ID made for one plugin is never another's.
+                    entry.push(("plugin".to_owned(), Json::str(&plugin.id)));
+                }
                 for key in ["expose", "commands"] {
                     if let Some(value) = policy.and_then(|policy| policy.get_present(key)) {
                         entry.push((key.to_owned(), value.clone()));

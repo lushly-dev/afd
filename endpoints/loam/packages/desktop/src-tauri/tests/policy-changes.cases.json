@@ -486,5 +486,114 @@
 			"Background tasks: not allowed → allowed",
 			"Command mail-sync: not listed → exposed to agent, palette; task state mail-status"
 		]
+	},
+	{
+		"name": "an upgrade that asks who is calling (#5639)",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["account", "calling-app"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Account and app: not told either one → told a private ID for the signed-in account, and which app is asking"
+		]
+	},
+	{
+		"name": "an upgrade that adds the calling app to the account",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["account"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["account", "calling-app"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Account and app: told a private ID for the signed-in account, but not which app is asking → told a private ID for the signed-in account, and which app is asking"
+		]
+	},
+	{
+		"name": "an upgrade that stops asking for the account",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["account", "calling-app"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["calling-app"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Account and app: told a private ID for the signed-in account, and which app is asking → told which app is asking, but not which account"
+		]
+	},
+	{
+		"name": "a reordered list, which is no change",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["calling-app", "account"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"callerIdentity": ["account", "calling-app"],
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": []
 	}
 ]

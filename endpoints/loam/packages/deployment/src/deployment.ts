@@ -26,7 +26,11 @@ import type {
 	ProjectionPackV5,
 	ProjectionV5,
 } from '@lushly-dev/loam-manifest';
-import { DEFAULT_WORKSPACE_V2, readProjection } from '@lushly-dev/loam-manifest/validate';
+import {
+	callerIdentityOf,
+	DEFAULT_WORKSPACE_V2,
+	readProjection,
+} from '@lushly-dev/loam-manifest/validate';
 import {
 	analyzeDeployment,
 	appKey,
@@ -233,7 +237,8 @@ export function projectionOf(
 	packs: readonly ResolvedPackEffect[] = []
 ): ProjectionV5 {
 	const apps: Array<
-		ProjectionAppV2 & Pick<ProjectionAppV4, 'labels' | 'approvals' | 'views' | 'tasks'>
+		ProjectionAppV2 &
+			Pick<ProjectionAppV4, 'labels' | 'approvals' | 'views' | 'tasks' | 'caller_identity'>
 	> = instances.map((effect) => {
 		const { id, entry, mounted, prefix, transport } = effect;
 		return {
@@ -270,6 +275,10 @@ export function projectionOf(
 			...(mounted && 'views' in entry && entry.views === true ? { views: true } : {}),
 			// Whether Loam may start and read MCP Tasks on this instance (Mail step F8, 7.4): the deployer's opt-in.
 			...(mounted && 'tasks' in entry && entry.tasks === true ? { tasks: true } : {}),
+			// Which facts about each call the engine is told (#5639), in one order, so a reordered list changes nothing.
+			...(mounted && 'caller_identity' in entry && callerIdentityOf(entry.caller_identity)
+				? { caller_identity: callerIdentityOf(entry.caller_identity) }
+				: {}),
 			...(entry.expose !== undefined ? { expose: entry.expose } : {}),
 			...(entry.commands !== undefined ? { commands: entry.commands } : {}),
 			boot: bootRecordOf(effect, findings),

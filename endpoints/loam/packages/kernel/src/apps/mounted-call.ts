@@ -17,6 +17,7 @@ import type { LoamKernelErrorCode } from '../errors.js';
 import { measureJson } from '../limits.js';
 import type { McpToolCallResult } from '../types.js';
 import { takeCall } from './call-rate.js';
+import { claimsIdentity, refuseIdentityClaim } from './engine-account.js';
 import { toolCallResult } from './handler-frame.js';
 import { createLimitGuard } from './limit-guard.js';
 import type { CatalogCommandV1 } from './mounted.js';
@@ -157,6 +158,7 @@ export function createViewCaller(options: ViewCallerOptions) {
 			return toolCallResult(
 				await guard.refuse(label, 'callsPerSecond', callsPerSecond, { retryAfterMs: wait })
 			);
+		if (claimsIdentity(params)) throw refuseIdentityClaim();
 		if (!command)
 			throw refused(
 				"A mounted view calls only its own instance's tools",

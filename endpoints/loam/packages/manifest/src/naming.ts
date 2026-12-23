@@ -47,6 +47,22 @@ export function mountCommandName(
 	return COMMAND_NAME.test(command) ? command : { unnameable: tool };
 }
 
+/** What an entry's `caller_identity` may name (#5639), in the one order Loam writes them. */
+const CALLER_IDENTITY = ['account', 'calling-app'] as const;
+type Named = (typeof CALLER_IDENTITY)[number];
+/** One or both, as the schemas' types have the list. */
+export type CallerIdentityV1 = [Named] | [Named, Named];
+
+/**
+ * An entry's `caller_identity` in its one order, so a reordered list is the same list; undefined for anything but a
+ * list of one or both known values, each once.
+ */
+export function callerIdentityOf(value: unknown): CallerIdentityV1 | undefined {
+	if (!Array.isArray(value) || value.length === 0) return undefined;
+	const named = CALLER_IDENTITY.filter((each) => value.includes(each));
+	return named.length === value.length ? (named as CallerIdentityV1) : undefined;
+}
+
 /** A portable relative directory below the mounted server's root, never a path supplied by a call. */
 export function isWorkspaceFolder(value: unknown): value is string {
 	return (

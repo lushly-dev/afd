@@ -172,6 +172,21 @@ export function previewSource(
 }
 
 /**
+ * Why a preview's read failed. Only a kernel code is quoted in the kernel's words (#2137): a code the server answered is
+ * its choice, so it is named only as the server's refusal. An account ID that could not be read (#5639) is refused as the
+ * send would refuse it, since it is Loam's own and can be tried again.
+ */
+export function previewRefused(result: CommandResult<never>): {
+	ok: false;
+	code: string;
+	result?: CommandResult<never>;
+} {
+	if (result.metadata?.['dev.loam/trust'] === 'untrusted') return { ok: false, code: 'server' };
+	const code = result.error?.code ?? 'MOUNT_RESULT_INVALID';
+	return { ok: false, code, ...(code === 'MOUNT_ACCOUNT_UNAVAILABLE' ? { result } : {}) };
+}
+
+/**
  * The held call's input narrowed to the preview's keys, or undefined when it lacks a required one. A key the entry marks
  * optional (N6) that the call leaves out is left out of the preview's input too.
  */

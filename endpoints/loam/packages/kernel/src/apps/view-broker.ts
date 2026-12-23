@@ -10,6 +10,7 @@ import type { LoamClientV1, OverlayResultV1, ScopeV1 } from '@lushly-dev/loam-sd
 import { LoamKernelError } from '../errors.js';
 import { LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import type { LinkedCall, ViewBroker } from '../types.js';
+import { claimsIdentity, refuseIdentityClaim } from './engine-account.js';
 import { toolCallResult, visibleToApp } from './handler-frame.js';
 import type { LimitGuard } from './limit-guard.js';
 import { asJson, refuseRequest } from './support.js';
@@ -109,6 +110,7 @@ export function createViewBroker({ manifest, sandboxOrigin, guard }: ViewBrokerO
 				if (typeof name !== 'string') {
 					throw refuseCall('A tool name is a string', 'Pass the command name as `name`');
 				}
+				if (claimsIdentity(params)) throw refuseIdentityClaim();
 				if (own.has(name) && !visibleToApp(manifest, name)) {
 					throw refuseCall(
 						`The command '${name}' is not visible to the app`,

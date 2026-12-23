@@ -8,8 +8,8 @@ use crate::connection;
 use crate::keychain;
 use crate::materialize::SHELL_BUILD_ID;
 use crate::plugins::{
-    PendingInstallStore, PluginHost, PluginInstallProposalV1, ServiceAction, cancel, command_text,
-    confirm, defaults_text, inspect, list_installed, policy_changes, preview_keys,
+    PendingInstallStore, PluginHost, PluginInstallProposalV1, ServiceAction, caller_text, cancel,
+    command_text, confirm, defaults_text, inspect, list_installed, policy_changes, preview_keys,
     retry_revocation, rotate_token, service_action, uninstall,
 };
 use crate::plugins_error::PluginError;
@@ -143,6 +143,9 @@ fn emit_ok<T: serde::Serialize>(data: &T, json_out: bool, human: impl FnOnce()) 
 /// 7.2's notice for `engine.mount.views = true` (D169), in Loam's own fixed words.
 pub const VIEWS_NOTICE: &str = "This engine's own pages may open inside Loam, in a sandbox that can read its own pages but cannot run its commands.";
 
+/// The notice for `account` in `engine.mount.caller_identity` (#5639), in Loam's own fixed words.
+pub const ACCOUNT_NOTICE: &str = "The engine gets the same private ID each time this account uses it, so it can keep records for the account. An agent working for you uses your ID. The ID does not contain your name or email address, and another engine gets a different one. The engine is also told when no one is signed in.";
+
 /// An upgrade's policy changes, in Loam's own words (7.2; #2965). `host-setup` shows the same words.
 pub const POLICY_CHANGES: &str = "Changes from the installed version:";
 pub const POLICY_UNCHANGED: &str = "The engine's policy is unchanged from the installed version.";
@@ -217,6 +220,13 @@ fn proposal_text(proposal: &PluginInstallProposalV1) -> String {
             say!("  {VIEWS_NOTICE}");
         }
         say!("  Background tasks: {}", views_text(policy.tasks));
+        say!(
+            "  Account and app: {}",
+            caller_text(&policy.caller_identity)
+        );
+        if policy.caller_identity.iter().any(|each| each == "account") {
+            say!("  {ACCOUNT_NOTICE}");
+        }
         say!(
             "  Commands it does not list: {}",
             defaults_text(&policy.expose)
@@ -462,6 +472,7 @@ mod tests {
             approvals: "none".into(),
             views,
             tasks: false,
+            caller_identity: Vec::new(),
             expose: vec!["agent".into(), "palette".into()],
             commands: Vec::new(),
             previews: Vec::new(),
@@ -517,6 +528,44 @@ mod tests {
         );
         assert!(!proposal_text(&proposal(false)).contains(VIEWS_NOTICE));
         assert!(!proposal_text(&proposal(false)).contains("pages may open inside Loam"));
+    }
+
+    #[test]
+    fn the_consent_says_who_the_engine_is_told_is_calling_at_install_and_on_an_upgrade() {
+        // #5639: before consent, at install and on an update that adds or removes a value.
+        assert!(
+            proposal_text(&proposal(false)).contains("  Account and app: not told either one\n")
+        );
+        assert!(!proposal_text(&proposal(false)).contains(ACCOUNT_NOTICE));
+        let telling = |mut proposal: PluginInstallProposalV1, named: &[&str]| {
+            let mount = &mut proposal.engine.as_mut().expect("an engine").mount;
+            mount.caller_identity = named.iter().map(|&each| each.into()).collect();
+            proposal_text(&proposal)
+        };
+        let install = telling(proposal(false), &["account", "calling-app"]);
+        assert!(install.contains("  Account and app: told a private ID for the signed-in account, and which app is asking\n"), "{install}");
+        assert_eq!(install.matches(ACCOUNT_NOTICE).count(), 1);
+        let app = telling(proposal(false), &["calling-app"]);
+        assert!(
+            app.contains("  Account and app: told which app is asking, but not which account\n")
+                && !app.contains(ACCOUNT_NOTICE)
+        );
+        let added = telling(upgrade(Some(policy(false)), false), &["account"]);
+        assert!(
+            added.contains(
+                "    Account and app: not told either one → told a private ID for the signed-in account, but not which app is asking\n"
+            ),
+            "{added}"
+        );
+        let mut told = policy(false);
+        told.caller_identity = vec!["account".into()];
+        let removed = telling(upgrade(Some(told), false), &[]);
+        assert!(
+            removed.contains(
+                "    Account and app: told a private ID for the signed-in account, but not which app is asking → not told either one\n"
+            ),
+            "{removed}"
+        );
     }
 
     #[test]

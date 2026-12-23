@@ -176,6 +176,16 @@
 			}
 		},
 		{
+			"name": "an engine told the account and the calling app (#5639)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"caller_identity": ["calling-app", "account"]
+					}
+				}
+			}
+		},
+		{
 			"name": "a preview with a key a call may leave out (N6)",
 			"patch": {
 				"engine": {
@@ -193,6 +203,54 @@
 		}
 	],
 	"refused": [
+		{
+			"name": "an empty caller identity (#5639)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"caller_identity": []
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.caller_identity"
+				}
+			]
+		},
+		{
+			"name": "a caller identity named twice (#5639)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"caller_identity": ["account", "account"]
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.caller_identity"
+				}
+			]
+		},
+		{
+			"name": "an unknown caller identity (#5639)",
+			"patch": {
+				"engine": {
+					"mount": {
+						"caller_identity": ["email"]
+					}
+				}
+			},
+			"refusals": [
+				{
+					"code": "PLUGIN_MANIFEST_INVALID",
+					"key": "engine.mount.caller_identity[0]"
+				}
+			]
+		},
 		{
 			"name": "a views opt-in that is not a boolean",
 			"patch": {
