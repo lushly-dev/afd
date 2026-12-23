@@ -71,6 +71,19 @@ impl Renders {
         let rest = path.strip_prefix("/r/")?;
         let (token, file) = rest.split_once('/')?;
         let file = file.split(['?', '#']).next().unwrap_or(file);
+        // Decode only the bundle key, never the render token. Reject embedded
+        // separators and a second layer of escapes before consulting the map.
+        let decoded = percent_decode_strict(file)?;
+        if decoded.matches('/').count() != file.matches('/').count()
+            || decoded
+                .as_bytes()
+                .windows(3)
+                .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit())
+        {
+            return None;
+        }
+        validated_relative_segments(&decoded)?;
+        let file = decoded.as_str();
         let mut renders = self.slots.lock().unwrap();
         let slot = renders.get_mut(token)?;
         let served = slot.generation.files.get(file)?.clone();
@@ -310,6 +323,62 @@ mod tests {
         .expect("the server closes a proxied request's connection")
         .unwrap();
         reply
+    }
+
+    #[tokio::test]
+    async fn spaced_story_location() {
+        let root = temp_dir("space");
+        let story = root.join("a b.stories.ts");
+        let runtime = root.join("runtime.js");
+        std::fs::write(&story, "export const Example = { title: 'example' };").unwrap();
+        std::fs::write(
+            &runtime,
+            "export function installRuntime(x){ window.loaders=x } export function installPage(){}",
+        )
+        .unwrap();
+        let mut generation = crate::bundle::build(&crate::bundle::BenchSource {
+            root: root.clone(),
+            runtime: runtime.display().to_string(),
+            modules: vec![("draft".into(), story.display().to_string())],
+            entries: serde_json::json!([]),
+            defaults: serde_json::json!({}),
+            work: root.join("work"),
+        })
+        .await
+        .unwrap();
+        let chunk = generation
+            .files
+            .keys()
+            .find(|key| key.contains("a b.stories"))
+            .unwrap()
+            .clone();
+        // Even an exact bundle key must not make an invalid URL serveable.
+        let invalid = ["%2e%2e/x", "sub%2Fx", "sub%5cx", "%252e%252e/x", "x%00"];
+        for key in invalid
+            .into_iter()
+            .chain(["../x", "sub/x", "sub\\x", "x\0"])
+        {
+            generation
+                .files
+                .insert(key.into(), crate::bundle::served(vec![], key));
+        }
+        let renders = Renders::default();
+        renders.begin("run", Arc::new(generation));
+        let origin = start(renders.clone()).await.unwrap();
+        let encoded = chunk.replace(' ', "%20");
+        let response = exchange(
+            &origin,
+            &format!("GET /r/run/{encoded}?v=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        for key in invalid {
+            assert!(renders.lookup(&format!("/r/run/{key}")).is_none(), "{key}");
+        }
+        let (loaded, sources) = renders.end("run");
+        assert!(loaded[0].starts_with(&format!("{chunk}:")));
+        assert!(sources.iter().any(|path| path.ends_with("a b.stories.ts")));
     }
 
     #[tokio::test]
