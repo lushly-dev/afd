@@ -20,6 +20,7 @@ import {
 	kernelCall,
 	launchForDevHost,
 	measureFirstPaint,
+	monogramOf,
 	openShell,
 	packApp,
 	providerDeployment,
@@ -491,7 +492,7 @@ describe('P3-E2: the persona switch in the account menu (6.3, 14)', () => {
 				document.querySelector('loam-shell')?.shadowRoot?.querySelector('.announce')
 					?.textContent === 'Persona: Reviewer'
 		);
-		expect((await button.textContent())?.trim()).toBe('B');
+		expect(await monogramOf(button)).toBe('B');
 		expect(await button.getAttribute('aria-label')).toBe('Account: Bea · Reviewer');
 		expect((await focused(page.page)).label).toBe('Account: Bea · Reviewer');
 		const listed = (await kernelCall(page.page, 'persona-list')) as { data: { active: string } };

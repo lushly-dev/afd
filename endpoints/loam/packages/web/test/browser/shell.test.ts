@@ -5,7 +5,16 @@
  */
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { agentCall, journal, kernelCall, layoutOf, openShell, serveDist, settle } from './harness';
+import {
+	agentCall,
+	journal,
+	kernelCall,
+	layoutOf,
+	monogramOf,
+	openShell,
+	serveDist,
+	settle,
+} from './harness';
 
 let browser: Browser;
 let site: Awaited<ReturnType<typeof serveDist>>;
@@ -41,7 +50,7 @@ describe('P2-E13: E6: sign-in through the Mock adapter', () => {
 		expect(await page.locator('loam-statusbar').textContent()).not.toContain('Signed in');
 		const persona = page.locator('loam-rail .account');
 		await expect.poll(() => persona.getAttribute('aria-label')).toBe('Account: person');
-		await expect.poll(async () => (await persona.textContent())?.trim()).toBe('P');
+		await expect.poll(() => monogramOf(persona)).toBe('P');
 
 		const added = (await journal(page)).slice(before);
 		const signIn = added.findIndex((entry) => entry.command === 'auth-sign-in');

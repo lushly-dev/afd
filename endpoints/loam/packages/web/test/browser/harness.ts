@@ -36,6 +36,7 @@ import {
 	type Frame,
 	firefox,
 	type LaunchOptions,
+	type Locator,
 	type Page,
 	webkit,
 } from 'playwright';
@@ -924,6 +925,17 @@ export async function axe(page: Page | Frame, except: string[] = []): Promise<Ax
 		}));
 	}, except);
 }
+
+/**
+ * The initials an account button draws, as text or as generated content, or '' when it draws none. They are generated
+ * content, since text in the button would be a label its accessible name lacks (#5591).
+ */
+export const monogramOf = (button: Locator): Promise<string> =>
+	button.locator('.persona').evaluate((el) => {
+		const { content, display, visibility } = getComputedStyle(el, '::before');
+		if (display === 'none' || visibility !== 'visible') return '';
+		return `${el.textContent?.trim() ?? ''}${/^"(.*)"$/.exec(content)?.[1] ?? ''}`;
+	});
 
 /** The deepest focused element, through shadow roots: its tag, its host's tag and its role. */
 export function focused(page: Page) {

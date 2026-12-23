@@ -39,7 +39,7 @@ function lead(word: string): string {
  * A person's initials: the first letter of the first and the last word of their name, or the first letter of their
  * email's local part when the name gives none, or `?`.
  */
-export function avatarInitials(name: string | undefined, email: string | undefined): string {
+export function avatarInitials(name: string | undefined, email?: string): string {
 	// `/update-user` checks no type, so a stored name may be anything: only a string is read.
 	const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 	const words = text(name)
