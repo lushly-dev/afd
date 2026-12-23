@@ -1,3 +1,4 @@
+import { Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cdp, server, userEvent } from "vitest/browser";
 
@@ -279,6 +280,26 @@ describe("violet-date-picker", () => {
           axMatcher: (node) => node.role?.value === "Date" && node.name?.value === "Planting date",
         },
       );
+    });
+
+    it("links a caption that appears while an update is pending, without moving focus", async () => {
+      const picker = await renderDatePicker((el) => {
+        el.supportingText = "";
+      });
+      const input = getInput(picker);
+      input.focus();
+
+      picker.value = "2026-04-01";
+      // Runs in the batch that syncs the value change, before that sync.
+      Updates.enqueue(() => {
+        picker.supportingText = "This date is in the future.";
+      });
+      await nextFrame();
+
+      const caption = picker.shadowRoot?.querySelector('[part="supporting-text"]');
+      expect(caption?.textContent).toBe("This date is in the future.");
+      expect(picker.shadowRoot?.activeElement).toBe(input);
+      expect(Array.from(input.ariaDescribedByElements ?? [])).toEqual([caption]);
     });
 
     it("wires the toggle button to the popup panel", async () => {

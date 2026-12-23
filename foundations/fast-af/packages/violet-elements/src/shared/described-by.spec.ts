@@ -1,4 +1,4 @@
-import type { FASTElement } from "@lushly-dev/fast-element";
+import { type FASTElement, Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostDescribedByController, syncHostDescribedBy } from "./described-by";
 
@@ -6,6 +6,42 @@ function twoFrames(): Promise<void> {
   return new Promise((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
   );
+}
+
+/** A connected controller whose caption is absent until `renderCaption` runs. `passes` counts syncs. */
+function createController() {
+  const host = Object.assign(document.createElement("div"), {
+    $fastController: { isConnected: true },
+  });
+  const shadow = host.attachShadow({ mode: "open" });
+  const control = document.createElement("button");
+  const caption = document.createElement("p");
+  shadow.append(control);
+  document.body.append(host);
+  const state = { passes: 0 };
+  const controller = new HostDescribedByController(
+    host as unknown as FASTElement,
+    () => {
+      state.passes += 1;
+      return control;
+    },
+    () => (caption.isConnected ? caption : null),
+  );
+  return {
+    controller,
+    caption,
+    state,
+    renderCaption: () => shadow.append(caption),
+    described: () => Array.from(control.ariaDescribedByElements ?? []),
+    connect: () => {
+      host.$fastController.isConnected = true;
+      controller.connect();
+    },
+    disconnect: () => {
+      controller.disconnect();
+      host.$fastController.isConnected = false;
+    },
+  };
 }
 
 describe("syncHostDescribedBy", () => {
@@ -116,5 +152,82 @@ describe("syncHostDescribedBy", () => {
     await twoFrames();
 
     expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([lateTarget, caption]);
+  });
+});
+
+describe("HostDescribedByController scheduling", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("links a caption that renders after the pending sync", async () => {
+    const { controller, caption, renderCaption, described, connect } = createController();
+    connect();
+    // Runs between the two queued steps, so the caption renders behind the pending sync.
+    Updates.enqueue(() => {
+      controller.schedule();
+      Updates.enqueue(renderCaption);
+    });
+    await twoFrames();
+
+    expect(described()).toEqual([caption]);
+  });
+
+  it("adds one pass for any number of calls while one is pending", async () => {
+    const { controller, state, connect } = createController();
+    connect();
+    await twoFrames();
+    state.passes = 0;
+
+    controller.schedule();
+    await twoFrames();
+    expect(state.passes).toBe(1);
+
+    state.passes = 0;
+    controller.schedule();
+    controller.schedule();
+    Updates.enqueue(() => {
+      for (let call = 0; call < 20; call++) {
+        controller.schedule();
+      }
+    });
+    await twoFrames();
+    await twoFrames();
+    expect(state.passes).toBe(2);
+  });
+
+  it("drops pending passes on disconnect and links the caption after reconnecting", async () => {
+    const { controller, caption, state, renderCaption, described, connect, disconnect } =
+      createController();
+    connect();
+    controller.schedule();
+    disconnect();
+    state.passes = 0;
+    renderCaption();
+    await twoFrames();
+    expect(state.passes).toBe(0);
+    expect(described()).toEqual([]);
+
+    connect();
+    await twoFrames();
+    expect(described()).toEqual([caption]);
+  });
+
+  it("links a late caption when reconnected while a pass is pending", async () => {
+    const { controller, caption, state, renderCaption, described, connect, disconnect } =
+      createController();
+    connect();
+    Updates.enqueue(() => {
+      controller.schedule();
+      disconnect();
+      state.passes = 0;
+      connect();
+      Updates.enqueue(renderCaption);
+    });
+    await twoFrames();
+
+    expect(described()).toEqual([caption]);
+    // The reconnect's own sync and its scheduled pass; the abandoned pass never runs.
+    expect(state.passes).toBe(2);
   });
 });

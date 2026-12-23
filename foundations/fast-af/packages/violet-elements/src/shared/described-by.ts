@@ -25,17 +25,7 @@ export function syncHostDescribedBy(
     }
   }
 
-  const captions: Element[] = [];
-  if (Array.isArray(caption)) {
-    for (const item of caption) {
-      if (item && !captions.includes(item)) {
-        captions.push(item);
-      }
-    }
-  } else if (caption) {
-    captions.push(caption as Element);
-  }
-
+  const captions = [...new Set([caption].flat())].filter((item) => item !== null);
   for (const item of captions) {
     if (!targets.includes(item)) {
       targets.push(item);
@@ -92,7 +82,8 @@ export class HostDescribedByController {
   readonly #resolveCaption: () => Element | readonly (Element | null)[] | null;
   readonly #observer: MutationObserver;
   readonly #handleFocusIn: () => void;
-  #scheduled = false;
+  /** The scheduled pass, or null. `again` asks for one more pass after it. */
+  #pending: { again: boolean } | null = null;
 
   public constructor(
     host: FASTElement,
@@ -119,26 +110,36 @@ export class HostDescribedByController {
   public disconnect(): void {
     this.#observer.disconnect();
     this.#host.removeEventListener("focusin", this.#handleFocusIn);
-    this.#scheduled = false;
+    this.#pending = null;
   }
 
   /**
    * The caption elements render on the next update batch, so the control's description is
-   * re-synced once that batch has landed.
+   * re-synced once that batch has landed. A call while a pass is pending may come from a caption
+   * that renders behind that pass, so any number of them add one more pass after it.
    */
   public schedule(): void {
-    if (this.#scheduled || !this.#host.$fastController.isConnected) {
+    if (!this.#host.$fastController.isConnected) {
+      return;
+    }
+    if (this.#pending) {
+      this.#pending.again = true;
       return;
     }
 
-    this.#scheduled = true;
+    const pass = { again: false };
+    this.#pending = pass;
     Updates.enqueue(() => {
       Updates.enqueue(() => {
-        this.#scheduled = false;
-        if (!this.#host.$fastController.isConnected) {
+        // A disconnect abandons this pass, even when the host has reconnected since.
+        if (this.#pending !== pass) {
           return;
         }
+        this.#pending = null;
         this.sync();
+        if (pass.again) {
+          this.schedule();
+        }
       });
     });
   }
