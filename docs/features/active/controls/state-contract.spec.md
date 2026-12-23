@@ -317,9 +317,10 @@ The schema change is to `foundations/specimen/src/guide-schema.ts` and the commi
 ### 4.1 Evidence from a play
 
 A play shows each rule through two helpers exported beside `claim()` from
-`@lushly-dev/specimen/evidence`, the browser-safe entry a story already imports. They do
-nothing outside Specimen beyond running what they are given, so a story still runs under
-Storybook.
+`@lushly-dev/specimen/evidence`, the browser-safe entry a story already imports. Without a
+state recorder (such as under `specimen run` or Storybook), they run what they are given and
+wait two animation frames for the component to draw, so a story still runs outside a contract
+run.
 
 ```ts
 import { claim, person, script } from '@lushly-dev/specimen/evidence';
@@ -477,7 +478,8 @@ and a follow-up issue filed with C6.
 ## 7. Tests and exit
 
 - C1: per code, a failing fixture and the passing one; the guide checks of section 3, each with
-  a failing guide; `person` and `script` outside Specimen run their argument and record nothing.
+  a failing guide; `person` and `script` without a state recorder run their argument, wait two
+  animation frames when `requestAnimationFrame` is present, and record nothing.
 - C2 to C5: each changed component's stories use `person` and `script` for every declared
   property; each fix has a story that failed before it.
 - C6: the drift check fails on a hand-edited `state-contracts.json`; in a Chromium test, every

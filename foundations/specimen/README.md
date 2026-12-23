@@ -366,7 +366,7 @@ A project with guide files is also held to `component-state@1`, the rules of [Co
 - **`lifecycle` and `reasons`:** an overlay's `open`, whose script write echoes `event` once with no `reason`, and whose every other change carries one of `reasons`.
 - **`personMethods`:** public methods that act for a person and may announce; any other method is a script's write.
 
-`specimen-validate` checks each property, event and method against the manifest. A play shows the rules with two helpers beside `claim()`, which outside Specimen only run what they are given:
+`specimen-validate` checks each property, event and method against the manifest. A play shows the rules with two helpers beside `claim()`, which without a state recorder (such as under `specimen run` or Storybook) run what they are given and wait two animation frames for the component to draw. Use `waitFor` inside a claim's check for anything a component draws later than two frames (such as on a timer), since a contract run also waits 100 ms for events while a single run does not:
 
 ```ts
 import { claim, person, script } from '@lushly-dev/specimen/evidence';

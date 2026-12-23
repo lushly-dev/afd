@@ -69,9 +69,33 @@ describe('claim()', () => {
 
 describe('person() and script()', () => {
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		delete global.__specimenState;
 		delete global.__specimenClaim;
 	});
+
+	const flushMicrotasks = async () => {
+		for (let i = 0; i < 6; i += 1) await Promise.resolve();
+	};
+
+	const stubFrames = () => {
+		let queue: FrameRequestCallback[] = [];
+		const raf = vi.fn((callback: FrameRequestCallback) => {
+			queue.push(callback);
+			return queue.length;
+		});
+		vi.stubGlobal('requestAnimationFrame', raf);
+		const flushFrame = async () => {
+			const batch = queue;
+			queue = [];
+			for (const callback of batch) {
+				callback(0);
+				// Browsers perform a microtask checkpoint after each animation frame callback.
+				await flushMicrotasks();
+			}
+		};
+		return { raf, flushFrame };
+	};
 
 	it('run their argument and record nothing outside Specimen', async () => {
 		const element = { value: 'a' } as unknown as Element & { value: string };
@@ -83,6 +107,98 @@ describe('person() and script()', () => {
 		expect(element.value).toBe('b');
 		await script(element, 'value', 'c');
 		expect(element.value).toBe('c');
+	});
+
+	it('waits two animation frames after script() when no recorder is installed', async () => {
+		const { raf, flushFrame } = stubFrames();
+		let current = 'a';
+		let drawn = 'a';
+		const element = {
+			get value() {
+				return current;
+			},
+			set value(next: string) {
+				current = next;
+				queueMicrotask(() => {
+					requestAnimationFrame(() => {
+						requestAnimationFrame(() => {
+							drawn = current;
+						});
+					});
+				});
+			},
+		} as unknown as Element & { value: string };
+
+		let drawnAtResolve = '';
+		let settled = false;
+		const pending = script(element, 'value', 'b').then(() => {
+			settled = true;
+			drawnAtResolve = drawn;
+		});
+		await flushMicrotasks();
+		expect(element.value).toBe('b');
+		expect(drawn).toBe('a');
+		expect(settled).toBe(false);
+
+		await flushFrame();
+		expect(drawn).toBe('a');
+		expect(settled).toBe(false);
+
+		await flushFrame();
+		await pending;
+		expect(settled).toBe(true);
+		expect(drawnAtResolve).toBe('b');
+
+		raf.mockClear();
+		const throwing = {
+			set value(_next: string) {
+				throw new Error('Read-only.');
+			},
+		} as unknown as Element;
+		await expect(script(throwing, 'value', 'c')).rejects.toThrow('Read-only.');
+		expect(raf).not.toHaveBeenCalled();
+	});
+
+	it('waits two animation frames after person() when no recorder is installed', async () => {
+		const { raf, flushFrame } = stubFrames();
+		let drawn = 'a';
+		let finishAct = () => {};
+		let settled = false;
+		const pending = person(target, 'value', async () => {
+			await new Promise<void>((resolve) => {
+				finishAct = resolve;
+			});
+			requestAnimationFrame(() => {
+				drawn = 'b';
+			});
+		}).then(() => {
+			settled = true;
+		});
+
+		await flushMicrotasks();
+		expect(raf).not.toHaveBeenCalled();
+		expect(settled).toBe(false);
+
+		finishAct();
+		await flushMicrotasks();
+		expect(drawn).toBe('a');
+		expect(settled).toBe(false);
+
+		await flushFrame();
+		expect(drawn).toBe('b');
+		expect(settled).toBe(false);
+
+		await flushFrame();
+		await pending;
+		expect(settled).toBe(true);
+
+		raf.mockClear();
+		await expect(
+			person(target, 'value', async () => {
+				throw new Error('Act failed.');
+			})
+		).rejects.toThrow('Act failed.');
+		expect(raf).not.toHaveBeenCalled();
 	});
 
 	it('rethrow what the act throws', async () => {

@@ -8,6 +8,24 @@ interface StateHook {
 }
 const stateHook = () => (globalThis as { __specimenState?: StateHook }).__specimenState;
 
+const frame = () =>
+	new Promise<void>((resolve) => {
+		requestAnimationFrame(() => resolve());
+	});
+
+/**
+ * Wait for a component's queued render to draw when no state recorder is installed: yield one
+ * microtask turn so a frame requested from a microtask is queued first, then wait two animation
+ * frames (matching `browser/state.ts`'s frame settle) so a `claim()` right after `person()` or
+ * `script()` sees the drawn DOM under `specimen run`, `page-check` and Storybook alike.
+ */
+const settleRender = async (): Promise<void> => {
+	if (typeof requestAnimationFrame !== 'function') return;
+	await Promise.resolve();
+	await frame();
+	await frame();
+};
+
 /**
  * For a retained story's play: link an assertion to the obligation it proves, so coverage can
  * count it. Call this after the assertion, since a failed assertion throws first and never
@@ -63,7 +81,8 @@ export function claim(
  *
  *     await person(select, 'value', () => userEvent.click(secondOption));
  *
- * Outside Specimen it only runs `act`, so a story that uses it still runs under Storybook.
+ * Without a state recorder (such as under `specimen run` or Storybook), it runs `act` and waits
+ * two animation frames for the component to draw.
  */
 export async function person(
 	element: Element,
@@ -73,6 +92,7 @@ export async function person(
 	const recorder = stateHook();
 	if (!recorder) {
 		await act();
+		await settleRender();
 		return;
 	}
 	await recorder.person(element, property, act);
@@ -88,12 +108,14 @@ export async function person(
  *     await script(select, 'value', 'b');
  *     await claim(select, 'state:value', 'shows-b', () => expect(trigger).toHaveTextContent('B'));
  *
- * Outside Specimen it only assigns the value.
+ * Without a state recorder (such as under `specimen run` or Storybook), it assigns the value and
+ * waits two animation frames for the component to draw.
  */
 export async function script(element: Element, property: string, value: unknown): Promise<void> {
 	const recorder = stateHook();
 	if (!recorder) {
 		Reflect.set(element, property, value);
+		await settleRender();
 		return;
 	}
 	await recorder.script(element, property, value);
