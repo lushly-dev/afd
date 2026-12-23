@@ -407,6 +407,25 @@ client_origins = ["https://client.example.net", "http://localhost:6274"]
   a `127.x.x.x` address or `[::1]`; at most 16; never the server's own host and port or the
   sandbox's, by either scheme (`HOST_CONFIG_INVALID`). An unlisted origin is refused with 403, as before.
 
+### Networks with their own NAT64 prefix (`[avatar]`)
+
+The server imports a person's remote picture once, and connects only to public addresses. On an IPv6
+network that reaches IPv4 through NAT64 with a prefix of its own (RFC 6052), a private IPv4 address
+can look public inside that prefix. Name the prefix in `loam.server.toml` so the import refuses it:
+
+```toml
+[avatar]
+blocked_prefixes = ["2001:db8:64::/96"]   # your network's NAT64 prefix; default: none
+```
+
+- **You don't need this** for the well-known prefix `64:ff9b::/96`, or a prefix outside `2000::/3`:
+  those are always refused. The list only adds refusals and never allows an address.
+- **Pictures on IPv4-only hosts stop importing** when they resolve through the prefix. The person
+  keeps the picture they had, or initials. Someone setting their own picture is told it could not be
+  imported, without the prefix; a single sign-on picture is skipped with only a line in the server's log.
+- **Rules:** each entry is an IPv6 CIDR prefix; at most 16, and the same text not twice
+  (`HOST_CONFIG_INVALID`).
+
 ### Discovery documents (`[discovery]`)
 
 Control public MCP discovery in `loam.server.toml`:

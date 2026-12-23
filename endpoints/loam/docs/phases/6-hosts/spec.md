@@ -455,6 +455,9 @@ relay_session_idle_ms = 900000
 [mcp]                                  # 3.6; none by default
 client_origins = ["https://client.example.net", "http://localhost:6274"]
 
+[avatar]                               # #5592; none by default
+blocked_prefixes = ["2001:db8:64::/96"]  # the network's own NAT64 prefixes, which the avatar import never connects to
+
 [discovery]                            # Q2; defaults shown
 server_card = true
 ai_catalog = false
@@ -477,6 +480,7 @@ keep = 7                               # 1 to 365
 | `[sandbox] origin` present and different from the deployment's, not `https:`, or **the same site** as `origin` (the same registrable domain, or the same host for an IP address or `localhost`) | `HOST_SANDBOX_INVALID` |
 | An `oidc:<id>` method with no `[oidc.<id>]`, or a table no method names | `HOST_OIDC_INVALID` |
 | A `[mcp] client_origins` entry that is not an origin in its canonical form, is `http:` off a loopback host, or is `origin` or `[sandbox] origin`; more than 16, or one twice | `HOST_CONFIG_INVALID` |
+| An `[avatar] blocked_prefixes` entry that is not an IPv6 CIDR prefix (`<address>/<0 to 128>`, no zone id); more than 16, or the same text twice (two spellings of one prefix are accepted, and harmless). The value is never quoted | `HOST_CONFIG_INVALID` |
 | `[mail] transport = "sink"` with an `origin` whose host is not `localhost` | `HOST_MAIL_SINK_EXPOSED`: a sink keeps join and recovery links in a file, which only the development profile may do |
 
 **The origin is configured, never derived.** No `X-Forwarded-*` header is read, ever. Every request's `Host` must be `origin`'s host and port, or `[sandbox] origin`'s; any other is `421 Misdirected Request` with nothing run (`HOST_MISDIRECTED`). Better Auth's `baseURL`, the passkey `rpID` and `origin`, the MCP resource, AFD's `allowedHosts` and `allowedOrigins`, and the server card's URL all come from `origin` and `base_path`.
