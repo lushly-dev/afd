@@ -41,7 +41,7 @@ of that gap is the trial's own doing: its checkouts were not fully built, and it
 commands. The spending cap stopped the group at 8 of its 15 sessions, so its rule cannot be applied
 ([the follow-up](#the-follow-up-is-the-sentence-enough)).
 
-The owner decides whether to build the command.
+The owner decided on 2026-12-22 to build it: [`specimen page-check`](../../../../foundations/specimen/README.md#check-a-page-you-just-wrote).
 
 ## Results
 

@@ -1,0 +1,28 @@
+# The project is empty but for `src/`. A file of another project lies beside it.
+name: Be refused a file the project does not hold
+description: >-
+  When I name a file that is missing or belongs to another project, I want the command to fail and say
+  which root it looked in, so that I correct the path and do not read the failure as a clean page.
+job: name-the-right-file
+tags: [page-check]
+
+steps:
+  - description: A missing file fails
+    command: specimen-page-check
+    input:
+      file: src/nowhere.stories.ts
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion: { contains: root }
+
+  - description: A file outside the project fails the same way, without being opened
+    command: specimen-page-check
+    input:
+      file: ../other/page.stories.ts
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        message: outside

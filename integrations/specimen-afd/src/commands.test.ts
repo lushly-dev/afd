@@ -908,6 +908,7 @@ describe('specimen commands', () => {
 			'decision-discard',
 			'decision-restore',
 			'specimen-brief',
+			'specimen-page-check',
 		]);
 		for (const command of commands) {
 			expect(command.expose).toEqual({ mcp: true, cli: true });

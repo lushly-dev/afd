@@ -1,0 +1,43 @@
+# The project holds one draft, `src/draft.stories.ts`, and no Specimen configuration. The draft names an
+# element nothing defines, has a field without a label and logs an error. Before step 2 its author fixes
+# all three.
+name: Check a page I just wrote, and fix what it names
+description: >-
+  When I have written a page, I want to open it once and be told what is wrong with it, with a picture of
+  it, so that I fix it before I hand it over instead of writing my own browser script.
+job: check-a-draft-page
+tags: [page-check]
+
+steps:
+  - description: The first check names each fault, where it is, and where the picture is
+    command: specimen-page-check
+    input:
+      file: src/draft.stories.ts
+    expect:
+      success: true
+      reasoning: 1 of 1 needs a fix
+      data:
+        valid: false
+        stories:
+          length: 1
+        stories.0.story: Page
+        stories.0.undefinedElements: [demo-buton]
+        stories.0.errors.0.kind: console
+        stories.0.errors.0.message: { contains: no settings }
+        stories.0.accessibility.checked: true
+        stories.0.accessibility.violations.0.rule: label
+        stories.0.accessibility.violations.0.targets.0: { contains: input }
+        stories.0.screenshot: { contains: .specimen }
+
+  - description: The same call after the fixes finds nothing
+    command: specimen-page-check
+    input:
+      file: src/draft.stories.ts
+    expect:
+      success: true
+      reasoning: Nothing wrong was found
+      data:
+        valid: true
+        stories.0.errors: []
+        stories.0.undefinedElements: []
+        stories.0.accessibility.violations: []

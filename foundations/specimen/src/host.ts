@@ -379,6 +379,11 @@ export class HostProcess {
 			});
 	}
 
+	/** Throw what ended the host, if anything has. */
+	assertRunning(): void {
+		if (this.failure) throw this.failure;
+	}
+
 	private fail(error: Error): void {
 		this.failure ??= error;
 		for (const request of this.pending.values()) request.reject(this.failure);

@@ -11,6 +11,7 @@ import {
 	executeSpecimenBrief,
 	executeSpecimenCommand,
 	executeSpecimenDiff,
+	executeSpecimenPageCheck,
 	observationSchema,
 	type SpecimenCommandBench,
 } from '@lushly-dev/specimen-afd';
@@ -115,6 +116,7 @@ const SINGLE_REQUIRED_POSITIONAL: Record<string, string> = {
 	render: 'id',
 	inspect: 'id',
 	matrix: 'id',
+	'page-check': 'file',
 	build: 'outDir',
 	'pack-export': 'directory',
 	'point-check': 'id',
@@ -757,6 +759,13 @@ export async function runCli(args: string[], io: CliIO = {}): Promise<number> {
 				root,
 				configFile: parsed.options.get('config'),
 				anyPack: true,
+			});
+		} else if (parsed.action === 'page-check') {
+			const input = buildInputFromOptions(parsed, spec);
+			applyCommandPositionalsAndPaths(parsed, input, root);
+			result = await executeSpecimenPageCheck(input, {
+				root,
+				configFile: parsed.options.get('config'),
 			});
 		} else {
 			bench = await (io.createBench ?? createSpecimenBench)({

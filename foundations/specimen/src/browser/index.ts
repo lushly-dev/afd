@@ -14,6 +14,7 @@ import type {
 	SpecimenModule,
 	Target,
 } from '../types.js';
+import { undefinedElement } from '../undefined-elements.js';
 import { captureDocument, colorSchemeOf, contextMismatches, customElementsIn } from './capture.js';
 import { type EventRecorder, recordEvents } from './events.js';
 import { installInstrumentation } from './instrumentation.js';
@@ -317,7 +318,8 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 	async function settle(options: { tolerateUndefined?: boolean } = {}): Promise<void> {
 		// Each element's own registry: a name defined only in a scoped one never reaches the global
 		// registry, so waiting there would hold the story to its deadline (#707).
-		const found = [...customElementsIn(mountRoot)];
+		// A story's dialog or toast is often appended to the body, beside its root.
+		const found = [...customElementsIn(story ? document.body : mountRoot)];
 		const defined = Promise.all(
 			found.flatMap(([registry, tags]) => [...tags].map((tag) => registry.whenDefined(tag)))
 		);
@@ -737,8 +739,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 			if (extract && regions)
 				observation.region = regions.extractRegion(mountRoot, extract, ledger);
 			observation.limitations.push(...instrumentation.limitations);
-			for (const tag of undefinedTags)
-				observation.limitations.push(`Custom element <${tag}> was still undefined when captured.`);
+			for (const tag of undefinedTags) observation.limitations.push(undefinedElement(tag));
 			if (requested)
 				observation.limitations.push(...contextMismatches(requested, observation.viewport));
 			if (story) observation.limitations.push(...story.prepared.mismatches);

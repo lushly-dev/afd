@@ -46,6 +46,7 @@ import {
 	writePackIndex,
 } from './pack-files.js';
 import { checkFingerprints, parsePackCheckRequest } from './pack-fingerprints.js';
+import { checkPage } from './page-check.js';
 import { runPanelCalibrate } from './panel-calibrate.js';
 import { runPanelReview } from './panel-review.js';
 import { type RunPanelWalkOptions, runPanelWalk } from './panel-walk.js';
@@ -151,6 +152,8 @@ import type {
 	PackFingerprintCheckRun,
 	PackRequest,
 	PackRun,
+	PageCheckRequest,
+	PageCheckResult,
 	PanelCalibrateRequest,
 	PanelCalibrateResult,
 	PanelReviewRequest,
@@ -441,6 +444,8 @@ export interface SpecimenBench {
 	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
 	/** Brief a page's components from the component packs the project can use. Runs no browser. */
 	brief?(request: BriefRequest): Promise<BriefResult>;
+	/** Open a story file the project need not list, once, and say what is wrong with its pages. */
+	pageCheck?(request: PageCheckRequest): Promise<PageCheckResult>;
 	build(
 		outDir: string
 	): Promise<{ directory: string; shellBytes: number; budget: number; files: string[] }>;
@@ -479,6 +484,7 @@ export type BenchRuntime = Omit<
 	| 'patternMerge'
 	| 'patternSave'
 	| 'brief'
+	| 'pageCheck'
 > & {
 	/** One render for `specimen-pattern-save`: resolve a target, extract a region, or remount a copy. */
 	copyRender(request: CopyRenderRequest): Promise<CopyRenderResult>;
@@ -1352,6 +1358,10 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 		},
 		async brief(request) {
 			return briefComponents(request, { root: ensureOpen().root, configFile: options.configFile });
+		},
+		async pageCheck(request) {
+			ensureOpen();
+			return enqueueLocal(() => checkPage(request, options));
 		},
 		async designStates(rawRequest = {}) {
 			ensureOpen();

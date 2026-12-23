@@ -1735,6 +1735,46 @@ export interface PackRun extends PackReport {
 	written: string[];
 	removed: string[];
 }
+export interface PageCheckError {
+	kind: 'render' | 'play' | 'file' | 'page' | 'console' | 'accessibility';
+	message: string;
+	suggestion?: string;
+}
+export interface PageCheckOptions {
+	root: string;
+	configFile?: string;
+	executablePath?: string;
+}
+export interface PageCheckPage {
+	story: string;
+	id: string;
+	valid: boolean;
+	errors: PageCheckError[];
+	moreErrors?: number;
+	undefinedElements: string[];
+	notChecked: string[];
+	accessibility: { checked: boolean; reason?: string; violations: PageCheckRule[]; undecided: PageCheckRule[]; };
+	screenshot: string | null;
+}
+export interface PageCheckRequest {
+	file: string;
+	context?: Partial<SpecimenContext>;
+	timeoutMs?: number;
+}
+export interface PageCheckResult {
+	file: string;
+	valid: boolean;
+	errors: PageCheckError[];
+	stories: PageCheckPage[];
+}
+export interface PageCheckRule {
+	rule: string;
+	impact: string | null;
+	help: string;
+	targets: string[];
+	more?: number;
+	detail?: string;
+}
 export interface PanelCalibrateEvidence {
 	visual?: string;
 	walk?: string;
@@ -2571,6 +2611,7 @@ export interface SpecimenBench {
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
 	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
 	brief?(request: BriefRequest): Promise<BriefResult>;
+	pageCheck?(request: PageCheckRequest): Promise<PageCheckResult>;
 	build(outDir: string): Promise<{ directory: string; shellBytes: number; budget: number; files: string[]; }>;
 	close(): Promise<void>;
 }
@@ -3014,6 +3055,7 @@ export function cardNotFoundError(cardId: string): SpecimenHostError;
 export function cardsDir(root: string): string;
 export function checkDecisions(root: string, rawRequest?: DecisionCheckRequest): Promise<DecisionCheckResult>;
 export function checkImplementationContexts(effective: SpecimenContext, contextsList: readonly ImplementationContexts[]): string | undefined;
+export function checkPage(request: PageCheckRequest, options: PageCheckOptions): Promise<PageCheckResult>;
 export function climbElement(hit: Element, root: Element, options?: ClimbOptions): { element: Element; accessible?: { role?: string; name?: string; from: Element; }; };
 export function climbObservation(elements: readonly ElementObservation[], ref: string, options?: ClimbOptions): { element: ElementObservation; accessible?: { role?: string; name?: string; from: ElementObservation; }; } | null;
 export function climbSelection<T>(hit: ClimbNode<T>, options?: ClimbOptions): ClimbResult<T>;
@@ -3562,6 +3604,8 @@ export const packExportRunSchema: z.ZodObject<{ library: z.ZodString; directory:
 export const packFingerprintCheckRunSchema: z.ZodObject<{ valid: z.ZodBoolean; stale: z.ZodArray<z.ZodObject<{ file: z.ZodString; pattern: z.ZodString; name: z.ZodString; reason: z.ZodLiteral<'fingerprint'>; tags: z.ZodArray<z.ZodString>; origin: z.ZodObject<{ id: z.ZodString; checkpoint: z.ZodOptional<z.ZodString>; context: z.ZodOptional<z.ZodObject<{ viewport: z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodNumber; }, z.core.$strict>>; container: z.ZodOptional<z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>>>; theme: z.ZodOptional<z.ZodEnum<{ light: 'light'; dark: 'dark'; "high-contrast": 'high-contrast'; }>>; reducedMotion: z.ZodOptional<z.ZodEnum<{ "no-preference": 'no-preference'; reduce: 'reduce'; }>>; motion: z.ZodOptional<z.ZodEnum<{ natural: 'natural'; settled: 'settled'; }>>; themeMedia: z.ZodOptional<z.ZodOptional<z.ZodLiteral<'browser-default'>>>; locale: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; target: z.ZodOptional<z.ZodObject<{ role: z.ZodUnion<readonly [z.ZodString, z.ZodArray<z.ZodString>]>; name: z.ZodOptional<z.ZodString>; nameStartsWith: z.ZodOptional<z.ZodString>; nameContains: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; }, z.core.$strict>; }, z.core.$strict>>; changedTags: z.ZodArray<z.ZodString>; elapsedMs: z.ZodNumber; }, z.core.$strict>;
 export const packRequestSchema: z.ZodObject<{ component: z.ZodOptional<z.ZodString>; timeoutMs: z.ZodOptional<z.ZodNumber>; workers: z.ZodOptional<z.ZodNumber>; allowFailed: z.ZodOptional<z.ZodArray<z.ZodString>>; reusePass: z.ZodOptional<z.ZodBoolean>; }, z.core.$strict>;
 export const packRunSchema: z.ZodObject<{ written: z.ZodArray<z.ZodString>; removed: z.ZodArray<z.ZodString>; library: z.ZodString; directory: z.ZodString; problems: z.ZodArray<z.ZodObject<{ code: z.ZodString; path: z.ZodString; at: z.ZodOptional<z.ZodString>; message: z.ZodString; }, z.core.$strict>>; components: z.ZodArray<z.ZodObject<{ tag: z.ZodString; gaps: z.ZodArray<z.ZodObject<{ kind: z.ZodString; section: z.ZodOptional<z.ZodString>; name: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; }, z.core.$strict>>; omitted: z.ZodArray<z.ZodObject<{ tag: z.ZodString; field: z.ZodString; reason: z.ZodString; }, z.core.$strict>>; guides: z.ZodObject<{ verified: z.ZodNumber; authored: z.ZodNumber; invalidClaims: z.ZodArray<z.ZodObject<{ specimen: z.ZodString; target: z.ZodString; obligation: z.ZodString; reason: z.ZodString; }, z.core.$strict>>; claimed: z.ZodNumber; }, z.core.$strict>; examples: z.ZodObject<{ kept: z.ZodNumber; leftOut: z.ZodArray<z.ZodObject<{ tag: z.ZodString; from: z.ZodString; reason: z.ZodString; }, z.core.$strict>>; }, z.core.$strict>; selection: z.ZodObject<{ component: z.ZodNullable<z.ZodString>; complete: z.ZodBoolean; reason: z.ZodString; }, z.core.$strict>; firstPass: z.ZodOptional<z.ZodObject<{ reused: z.ZodBoolean; reason: z.ZodString; }, z.core.$strict>>; cases: z.ZodObject<{ total: z.ZodNumber; passed: z.ZodNumber; failed: z.ZodArray<z.ZodObject<{ id: z.ZodString; message: z.ZodString; }, z.core.$strict>>; retried: z.ZodArray<z.ZodString>; unstable: z.ZodArray<z.ZodString>; skipped: z.ZodNumber; }, z.core.$strict>; elapsedMs: z.ZodNumber; }, z.core.$strict>;
+export const pageCheckRequestSchema: z.ZodObject<{ file: z.ZodString; context: z.ZodOptional<z.ZodObject<{ viewport: z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodNumber; }, z.core.$strict>>; container: z.ZodOptional<z.ZodOptional<z.ZodObject<{ width: z.ZodNumber; height: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>>>; theme: z.ZodOptional<z.ZodEnum<{ light: 'light'; dark: 'dark'; "high-contrast": 'high-contrast'; }>>; reducedMotion: z.ZodOptional<z.ZodEnum<{ "no-preference": 'no-preference'; reduce: 'reduce'; }>>; motion: z.ZodOptional<z.ZodEnum<{ natural: 'natural'; settled: 'settled'; }>>; themeMedia: z.ZodOptional<z.ZodOptional<z.ZodLiteral<'browser-default'>>>; locale: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; timeoutMs: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>;
+export const pageCheckResultSchema: z.ZodObject<{ file: z.ZodString; valid: z.ZodBoolean; errors: z.ZodArray<z.ZodObject<{ kind: z.ZodEnum<{ render: 'render'; play: 'play'; file: 'file'; page: 'page'; console: 'console'; accessibility: 'accessibility'; }>; message: z.ZodString; suggestion: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; stories: z.ZodArray<z.ZodObject<{ story: z.ZodString; id: z.ZodString; valid: z.ZodBoolean; errors: z.ZodArray<z.ZodObject<{ kind: z.ZodEnum<{ render: 'render'; play: 'play'; file: 'file'; page: 'page'; console: 'console'; accessibility: 'accessibility'; }>; message: z.ZodString; suggestion: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; moreErrors: z.ZodOptional<z.ZodNumber>; undefinedElements: z.ZodArray<z.ZodString>; notChecked: z.ZodArray<z.ZodString>; accessibility: z.ZodObject<{ checked: z.ZodBoolean; reason: z.ZodOptional<z.ZodString>; violations: z.ZodArray<z.ZodObject<{ rule: z.ZodString; impact: z.ZodNullable<z.ZodString>; help: z.ZodString; targets: z.ZodArray<z.ZodString>; more: z.ZodOptional<z.ZodNumber>; detail: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; undecided: z.ZodArray<z.ZodObject<{ rule: z.ZodString; impact: z.ZodNullable<z.ZodString>; help: z.ZodString; targets: z.ZodArray<z.ZodString>; more: z.ZodOptional<z.ZodNumber>; detail: z.ZodOptional<z.ZodString>; }, z.core.$strict>>; }, z.core.$strict>; screenshot: z.ZodNullable<z.ZodString>; }, z.core.$strict>>; }, z.core.$strict>;
 export const panelCalibrateEvidenceSchema: z.ZodObject<{ visual: z.ZodOptional<z.ZodString>; walk: z.ZodOptional<z.ZodString>; }, z.core.$strict>;
 export const panelCalibrateItemSchema: z.ZodObject<{ item: z.ZodString; summary: z.ZodString; evidence: z.ZodObject<{ visual: z.ZodOptional<z.ZodString>; walk: z.ZodOptional<z.ZodString>; }, z.core.$strict>; panelVerdict: z.ZodOptional<z.ZodEnum<{ accept: 'accept'; reject: 'reject'; }>>; }, z.core.$strict>;
 export const panelCalibrateJudgementSchema: z.ZodObject<{ item: z.ZodString; verdict: z.ZodEnum<{ accept: 'accept'; reject: 'reject'; }>; reason: z.ZodOptional<z.ZodString>; }, z.core.$strict>;
@@ -5156,6 +5200,46 @@ export interface PackRequest {
 export interface PackRun extends PackReport {
 	written: string[];
 	removed: string[];
+}
+export interface PageCheckError {
+	kind: 'render' | 'play' | 'file' | 'page' | 'console' | 'accessibility';
+	message: string;
+	suggestion?: string;
+}
+export interface PageCheckOptions {
+	root: string;
+	configFile?: string;
+	executablePath?: string;
+}
+export interface PageCheckPage {
+	story: string;
+	id: string;
+	valid: boolean;
+	errors: PageCheckError[];
+	moreErrors?: number;
+	undefinedElements: string[];
+	notChecked: string[];
+	accessibility: { checked: boolean; reason?: string; violations: PageCheckRule[]; undecided: PageCheckRule[]; };
+	screenshot: string | null;
+}
+export interface PageCheckRequest {
+	file: string;
+	context?: Partial<SpecimenContext>;
+	timeoutMs?: number;
+}
+export interface PageCheckResult {
+	file: string;
+	valid: boolean;
+	errors: PageCheckError[];
+	stories: PageCheckPage[];
+}
+export interface PageCheckRule {
+	rule: string;
+	impact: string | null;
+	help: string;
+	targets: string[];
+	more?: number;
+	detail?: string;
 }
 export interface PanelCalibrateEvidence {
 	visual?: string;

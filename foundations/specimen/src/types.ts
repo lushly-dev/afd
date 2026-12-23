@@ -251,6 +251,7 @@ export type {
 	ResolvedJobCapture,
 } from './job-types.js';
 
+export type * from './page-check-types.js';
 export type * from './panel-types.js';
 export type * from './pattern-fork-types.js';
 export type * from './pattern-save-types.js';

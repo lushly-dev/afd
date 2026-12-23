@@ -544,6 +544,36 @@ specimen brief dialog --detail full          # what a short brief leaves out, fo
 
 `briefComponents(request, { root })` is the same answer as a function, and `bench.brief?.(request)` in a bench.
 
+### Check a page you just wrote
+
+`specimen page-check FILE` (`specimen-page-check` as an AFD command) opens a draft once in a browser and says what is wrong with it, in about a second. The draft is a story file inside the project: it need not match the configuration's `stories`, and nothing else in the project is read as a story. The CLI and `checkPage` work in a project with no Specimen configuration; where there is one, the draft opens with its `preview`, `plugins`, `staticDirs` and `network`.
+
+```ts
+// src/draft.stories.ts
+import './button.js';
+export default { title: 'Draft' };
+export const Page = { render: () => Object.assign(document.createElement('main'), { innerHTML: '…' }) };
+```
+
+```sh
+specimen page-check src/draft.stories.ts
+specimen page-check src/draft.stories.ts --viewport 375x812
+```
+
+Each story in the file is a page, checked whatever its test tags say, and gets:
+
+- **`errors`**: the page did not `render`, its `play` failed, an uncaught `page` error, or an error it logged to the `console`. A browser's own message for a file it could not load does not say which file ([#5630](https://github.com/lushly-dev/afd/issues/5630)).
+- **`undefinedElements`**: custom elements nothing defines, which are misspelt tags or missing imports.
+- **`accessibility`**: the axe rules it breaks, with the elements concerned, and `undecided` ones to look at. `checked: false` says why the check did not run or finish. The project's and the story's `parameters.a11y` apply, and `region`, which asks for landmarks, is always off.
+- **`notChecked`**: what the check could not look at, such as content in a closed shadow root or a theme the project's preview does not apply. A command that finds nothing wrong warns about each, so a gap does not pass for a clean page.
+- **`screenshot`**: the path of a picture under `.specimen/pages/`, or `null` when the page did not draw. The check does not judge how a page looks.
+
+A page is looked at once, as soon as it settles after its `play`: what it adds later is not seen, so wait for it in a `play`.
+
+`data.valid` is whether it found nothing wrong, and the CLI exits 1 when it is `false`. A page with faults, or a file that does not parse or exports no story, is still a successful command; a missing file, or a missing browser, is a failed one. Plain HTML pages, an application's own pages and native specimen modules are not checked.
+
+`checkPage(request, { root })` is the same answer as a function, and `bench.pageCheck?.(request)` in a bench.
+
 ## Use programmatically
 
 ```ts
