@@ -181,7 +181,9 @@ export class VioletDataGrid extends FASTElement {
   declare public density: VioletDataGridDensity;
 
   /**
-   * Keyboard navigation mode for the grid surface.
+   * With `cell`, arrow keys move between cells and `editable` cells open an editor. With `row`, the
+   * default, they move only between selection controls and editable checkboxes, which still toggle,
+   * and no cell opens an editor.
    */
   declare public focusMode: VioletDataGridFocusMode;
 
@@ -207,7 +209,9 @@ export class VioletDataGrid extends FASTElement {
   declare public rows: VioletDataGridRow[];
 
   /**
-   * Enables the built-in filter field in the toolbar.
+   * Shows a filter field in the toolbar. The grid does not filter: when the text changes it
+   * emits `filter-change` with the text as `query`, and the application sets `rows` to the ones that
+   * match.
    */
   declare public showFilter: boolean;
 

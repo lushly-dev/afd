@@ -26236,7 +26236,7 @@
                 "text": "\"row\" | \"cell\""
               },
               "privacy": "public",
-              "description": "Keyboard navigation mode for the grid surface.",
+              "description": "With `cell`, arrow keys move between cells and `editable` cells open an editor. With `row`, the\ndefault, they move only between selection controls and editable checkboxes, which still toggle,\nand no cell opens an editor.",
               "default": "\"row\"",
               "attribute": "focus-mode",
               "reflects": true
@@ -27616,7 +27616,7 @@
                 "text": "boolean"
               },
               "privacy": "public",
-              "description": "Enables the built-in filter field in the toolbar.",
+              "description": "Shows a filter field in the toolbar. The grid does not filter: when the text changes it\nemits `filter-change` with the text as `query`, and the application sets `rows` to the ones that\nmatch.",
               "default": "false",
               "attribute": "show-filter",
               "reflects": true
@@ -27932,7 +27932,7 @@
             },
             {
               "name": "show-filter",
-              "description": "Enables the built-in filter field in the toolbar.",
+              "description": "Shows a filter field in the toolbar. The grid does not filter: when the text changes it\nemits `filter-change` with the text as `query`, and the application sets `rows` to the ones that\nmatch.",
               "type": {
                 "text": "boolean"
               },
@@ -27950,7 +27950,7 @@
             },
             {
               "name": "focus-mode",
-              "description": "Keyboard navigation mode for the grid surface.",
+              "description": "With `cell`, arrow keys move between cells and `editable` cells open an editor. With `row`, the\ndefault, they move only between selection controls and editable checkboxes, which still toggle,\nand no cell opens an editor.",
               "type": {
                 "text": "\"row\" | \"cell\""
               },

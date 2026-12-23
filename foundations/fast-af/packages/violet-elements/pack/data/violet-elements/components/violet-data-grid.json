@@ -49,7 +49,7 @@
 			{
 				"basis": "observed",
 				"default": "row",
-				"description": "Keyboard navigation mode for the grid surface.",
+				"description": "With `cell`, arrow keys move between cells and `editable` cells open an editor. With `row`, the default, they move only between selection controls and editable checkboxes, which still toggle, and no cell opens an editor.",
 				"name": "focus-mode",
 				"property": "focusMode",
 				"rules": [
@@ -105,7 +105,7 @@
 			{
 				"basis": "observed",
 				"default": false,
-				"description": "Enables the built-in filter field in the toolbar.",
+				"description": "Shows a filter field in the toolbar. The grid does not filter: when the text changes it emits `filter-change` with the text as `query`, and the application sets `rows` to the ones that match.",
 				"name": "show-filter",
 				"property": "showFilter",
 				"rules": [

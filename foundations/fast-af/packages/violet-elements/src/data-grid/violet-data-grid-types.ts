@@ -52,14 +52,35 @@ export interface VioletDataGridColumn<RowData = unknown> {
   id: string;
   label: string;
   sortable?: boolean;
+  /**
+   * @deprecated Has no effect: the grid never reads it. To filter, change `rows` when
+   * `filter-change` fires.
+   */
   filterable?: boolean;
+  /**
+   * Lets people edit this column's cells. A cell opens an editor only when the grid has
+   * `focus-mode="cell"`; with the default, `row`, it never opens. Cells with
+   * `editor: "checkbox"` toggle in place instead, in both modes.
+   */
   editable?: boolean;
   editor?: VioletDataGridEditor;
   width?: string;
   align?: VioletDataGridAlignment;
   cellPart?: string;
   headerPart?: string;
+  /**
+   * The cell's value, when it is not the row data's field named by `id`. Used only when there is no
+   * `render`, or `render` returns `null` or `undefined`. If this returns `null` or `undefined` too,
+   * that field is used.
+   */
   value?: (row: RowData) => unknown;
+  /**
+   * The cell's value, taken before `value` unless it is `null` or `undefined`. It is more than
+   * display text: `serialize` receives it, local sorting orders by it, an editor starts from it, a
+   * fill copies it and a checkbox shows it. To format a number or date, return it from `value` and
+   * format it in `serialize`. If the column is editable, add a `parse` that also reads the formatted
+   * text, because people can copy it and paste it back.
+   */
   render?: (row: RowData) => unknown;
   cellTemplate?: VioletDataGridCellTemplate<RowData>;
   editorTemplate?: VioletDataGridCellEditorTemplate<RowData>;
@@ -75,6 +96,12 @@ export interface VioletDataGridColumn<RowData = unknown> {
    * It never enters the serialized value that copy, paste and autosize read.
    */
   describe?: (row: RowData) => string | undefined;
+  /**
+   * Turns the cell's value into the text that is copied, and shown unless the cell is a checkbox or
+   * has a `cellTemplate`. `value` here is what `render` returned; the column's `value`, then the row
+   * data's field named by `id`, are used only when that is `null` or `undefined`. Sorting does not
+   * use the text.
+   */
   serialize?: (value: unknown, row: RowData) => string;
   parse?: (value: unknown, row: RowData) => unknown;
 }
