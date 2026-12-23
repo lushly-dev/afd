@@ -12,6 +12,7 @@ import {
 	kernelCall,
 	type Layout,
 	layoutOf,
+	monogramOf,
 	openShell,
 	type PartBox,
 	parts,
@@ -471,9 +472,7 @@ describe('P2-E13: E5: the layout classes', () => {
 					name: account ? /long account/ : 'Account, signed out',
 				});
 				await button.waitFor();
-				await expect
-					.poll(async () => (await button.textContent())?.trim())
-					.toBe(account ? 'AW' : '');
+				await expect.poll(() => monogramOf(button)).toBe(account ? 'AW' : '');
 				for (const item of [
 					button,
 					nav.getByRole('button', { name: 'New app' }),
