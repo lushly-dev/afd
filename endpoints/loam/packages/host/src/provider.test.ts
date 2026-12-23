@@ -6,8 +6,12 @@
  * provider's answers are `no-store`. Bootstrap and `start`'s refusals are here too (3.1, 3.7, D95).
  */
 
+import dns from 'node:dns/promises';
+import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -15,15 +19,18 @@ import {
 	AVATAR_CORP,
 	AVATAR_CSP,
 	LOAM_DISABLED_PATHS,
+	parseIpv6Prefix,
 } from '@lushly-dev/loam-identity';
 import { seedTestPeople, TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readServerConfig } from '@lushly-dev/loam-manifest/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	runBootstrap as rawRunBootstrap,
 	withBootstrapProvider as rawWithBootstrapProvider,
 } from './bootstrap.js';
 import { environmentFindings } from './check.js';
 import { runHostCli as rawRunHostCli } from './cli.js';
+import { loadServerConfig } from './config.js';
 import { type DevProfile, runDev as rawRunDev } from './dev.js';
 import { DEV_PORT_MAX, DEV_PORT_MIN } from './dev-files.js';
 import { CLIENT_ADDRESS_HEADER, setClientAddress } from './gate.js';
@@ -841,6 +848,141 @@ describe('start (3.1, 3.3): its own refusals', () => {
 			})
 		).toBe(0);
 		expect(JSON.parse(text).data.origin).toBe(`https://localhost:${port}`);
+	});
+
+	it('passes `[avatar] blocked_prefixes` to the avatar import: a host resolving inside one is refused before any connection, and with none it is not (#5592)', async () => {
+		const { root, deployment, dist, data } = await setup();
+		await bootstrapped(deployment);
+		const port = (JSON.parse(readFileSync(join(data, 'dev.json'), 'utf8')) as { port: number })
+			.port;
+		const file = await serverFile(root, data, port);
+		const base = readFileSync(file, 'utf8');
+		// Stubs for the resolver and the HTTPS client, so nothing leaves this machine.
+		const lookup = vi
+			.spyOn(dns, 'lookup')
+			.mockResolvedValue([{ address: '2607:f8b0:4005:80b::a9fe:a9fe', family: 6 }] as never);
+		const request = vi.spyOn(https, 'request').mockImplementation((() => {
+			const stub = Object.assign(new EventEmitter(), { end() {}, destroy() {} });
+			queueMicrotask(() => stub.emit('error', new Error('stubbed connection')));
+			return stub;
+		}) as never);
+		syncBuiltinESMExports();
+		const attempt = async (toml: string) => {
+			request.mockClear();
+			lookup.mockClear();
+			await writeFile(file, `${base}${toml}`);
+			const loaded = await loadServerConfig(file);
+			if (!loaded.ok) throw new Error(JSON.stringify(loaded.refusals));
+			const host = await tracker.run(() =>
+				createLoamHost({
+					server: loaded.server,
+					deployment,
+					dist,
+					[HOST_INTERNALS]: { start: true, rateLimit: TEST_RATE_LIMIT },
+				})
+			);
+			try {
+				const handler = providerOf(host).auth.handler;
+				const post = (path: string, body: unknown, cookie = '') =>
+					handler(
+						new Request(`https://localhost:${port}/api/auth${path}`, {
+							method: 'POST',
+							headers: {
+								'content-type': 'application/json',
+								origin: `https://localhost:${port}`,
+								...(cookie ? { cookie } : {}),
+							},
+							body: JSON.stringify(body),
+						})
+					);
+				const signedIn = await post('/sign-in/email', {
+					email: 'bea@acme.example',
+					password: PASSWORD,
+				});
+				expect(signedIn.status).toBe(200);
+				const cookie = signedIn.headers
+					.getSetCookie()
+					.map((one) => one.split(';')[0])
+					.join('; ');
+				const answer = await post(
+					'/update-user',
+					{ image: 'https://avatars.example/bea.png' },
+					cookie
+				);
+				expect(lookup).toHaveBeenCalledTimes(1);
+				return {
+					status: answer.status,
+					text: await answer.text(),
+					connections: request.mock.calls.length,
+				};
+			} finally {
+				await host.close();
+			}
+		};
+		try {
+			const refused = await attempt('\n[avatar]\nblocked_prefixes = ["2607:f8b0:4005:80b::/96"]\n');
+			expect(refused).toMatchObject({ status: 400, connections: 0 });
+			// The person is told why, and never the deployer's configuration.
+			expect(refused.text).not.toContain('2607:');
+			for (const toml of ['', '\n[avatar]\nblocked_prefixes = []\n']) {
+				const allowed = await attempt(toml);
+				expect(allowed).toMatchObject({ status: 400, connections: 1 });
+				expect(allowed.text).toContain('stubbed connection');
+			}
+		} finally {
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it('refuses an invalid `[avatar] blocked_prefixes` at start, naming its key (#5592)', async () => {
+		const { root, deployment, dist, data } = await setup();
+		await bootstrapped(deployment);
+		const port = (JSON.parse(readFileSync(join(data, 'dev.json'), 'utf8')) as { port: number })
+			.port;
+		const file = await serverFile(root, data, port);
+		await writeFile(
+			file,
+			`${readFileSync(file, 'utf8')}\n[avatar]\nblocked_prefixes = ["2607:f8b0:4005:80b::/129"]\n`
+		);
+		let text = '';
+		const code = await runHostCli(
+			['start', '--server', file, '--deployment', deployment, '--dist', dist],
+			{ stdout: (chunk) => (text += chunk), untilStopped: async () => {} }
+		);
+		expect(code).toBe(1);
+		expect(JSON.parse(text).error.code).toBe('HOST_CONFIG_INVALID');
+		expect(text).toContain('avatar.blocked_prefixes[0]');
+	});
+
+	it('reads a blocked prefix as the avatar import does, so none passes the file and is refused or ignored later (#5592)', () => {
+		for (const prefix of [
+			'2607:f8b0:4005:80b::/96',
+			'2607:f8b0:4005:80b::1/064',
+			'2607:f8b0:4005:80b::10.0.0.0/120',
+			'1:2:3:4:5:6:7::/112',
+			'1::2:3:4:5:6:7:8/128',
+			'1:2:3:4:5:6:7:8:9/64',
+			'::1.2.3/64',
+			'::01.2.3.4/64',
+			'::256.0.0.1/64',
+			'1:2:3:4:5:6:7:1.2.3.4/64',
+			':::/64',
+			':1::/64',
+			'::/0',
+			'::/0000',
+			'::/1e1',
+			'/64',
+		]) {
+			const read = readServerConfig({
+				server_version: 1,
+				origin: 'https://localhost:8443',
+				listen: '127.0.0.1:8443',
+				data: '/data',
+				avatar: { blocked_prefixes: [prefix] },
+			});
+			expect(read.ok, prefix).toBe(parseIpv6Prefix(prefix) !== undefined);
+		}
 	});
 
 	it('refuses a provider deployment with a stdio instance (D95), however the file reached it, before taking the lock', async () => {

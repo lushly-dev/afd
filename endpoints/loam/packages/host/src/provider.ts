@@ -185,6 +185,19 @@ function oidcProviders(
 }
 
 /**
+ * The avatar import's settings with `[avatar] blocked_prefixes` added, so every opener of the provider refuses them;
+ * a caller's own prefixes are kept. With neither, nothing is passed and the import keeps its defaults.
+ */
+function avatarConfig(
+	server: ServerConfigV1,
+	avatar: LoamAvatarConfig | undefined
+): LoamAvatarConfig | undefined {
+	const configured = server.avatar?.blocked_prefixes ?? [];
+	if (configured.length === 0) return avatar;
+	return { ...avatar, blockedPrefixes: [...configured, ...(avatar?.blockedPrefixes ?? [])] };
+}
+
+/**
  * Opens the provider on the data directory: `auth.sqlite`, created 0600 so its journal files are too, migrated to
  * Better Auth's and `loamServerPlugin`'s tables, behind `createLoamAuthOptions`. The caller holds the lock.
  */
@@ -199,7 +212,7 @@ export async function openProvider(options: {
 	rateLimit?: { window: number; max: number };
 	/** Tests only: {@link TestOAuthV1}. */
 	testOAuth?: TestOAuthV1;
-	/** Optional remote avatar import settings (e.g. deployment RFC 6052 NAT64 `blockedPrefixes`). */
+	/** Optional remote avatar import settings; `server`'s `[avatar] blocked_prefixes` are added to its `blockedPrefixes`. */
 	avatar?: LoamAvatarConfig;
 }): Promise<HostProvider> {
 	const { server, secrets, identity, workspace, basePath } = options;
@@ -224,6 +237,7 @@ export async function openProvider(options: {
 		database.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 		const shell = `${server.origin}${basePath}`;
 		const oidc = oidcProviders(server, secrets);
+		const avatar = avatarConfig(server, options.avatar);
 		let removals: ((event: MemberRemovedV1) => Promise<void>) | undefined;
 		let accountDeleted: ((event: AccountDeletedV1) => Promise<void>) | undefined;
 		let accountExport: ((userId: string) => Promise<ServerAccountExportSliceV1>) | undefined;
@@ -258,7 +272,7 @@ export async function openProvider(options: {
 			shell,
 			...(oidc ? { oidc } : {}),
 			...(options.rateLimit ? { rateLimit: options.rateLimit } : {}),
-			...(options.avatar ? { avatar: options.avatar } : {}),
+			...(avatar ? { avatar } : {}),
 			...(oauth ? { oauth } : {}),
 		});
 		await (await getMigrations(authOptions)).runMigrations();

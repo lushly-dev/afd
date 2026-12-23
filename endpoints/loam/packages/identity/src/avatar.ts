@@ -161,7 +161,8 @@ export function avatarAddressCheck(
 			const parsed = parseIpv6Prefix(raw);
 			if (!parsed) return refuse(`blocked prefix ${raw} is invalid`);
 			if (bits >> parsed.shift === parsed.network)
-				return refuse(`${address} is in blocked prefix ${raw}`);
+				// The reason reaches the person: the prefix, and an address that shows it, are the deployer's.
+				return refuse('its address is in a range this deployment blocks');
 		}
 	}
 	return { ok: true, value: address };

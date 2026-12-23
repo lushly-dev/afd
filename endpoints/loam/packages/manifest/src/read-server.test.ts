@@ -306,6 +306,65 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 			expect(codes({ ...BASE, mcp }), JSON.stringify(mcp)).toEqual([`HOST_CONFIG_INVALID ${key}`]);
 	});
 
+	it('#5592: reads `[avatar] blocked_prefixes`, IPv6 CIDR prefixes, and adds nothing when it is absent', () => {
+		const blocked_prefixes = [
+			'2607:f8b0:4005:80b::/96',
+			'2607:F8B0:4005:80C::/64',
+			'2607:f8b0:4005:80d::10.0.0.0/120',
+			'2607:f8b0:4005:80e::1/128',
+			'::/0',
+		];
+		const read = readServerConfig({ ...BASE, avatar: { blocked_prefixes } });
+		expect(read.ok && read.server.avatar?.blocked_prefixes).toEqual(blocked_prefixes);
+		expect(codes({ ...BASE, avatar: {} })).toEqual([]);
+		expect(codes({ ...BASE, avatar: { blocked_prefixes: [] } })).toEqual([]);
+		const absent = readServerConfig(BASE);
+		expect(absent.ok && 'avatar' in absent.server).toBe(false);
+	});
+
+	it.each([
+		['text', 'not-a-cidr'],
+		['no length', '2607:f8b0:4005:80b::'],
+		['an empty length', '2607:f8b0:4005:80b::/'],
+		['a length past 128', '2607:f8b0:4005:80b::/129'],
+		['a signed length', '2607:f8b0:4005:80b::/-1'],
+		['two lengths', '2607:f8b0:4005:80b::/64/64'],
+		['an IPv4 prefix', '10.0.0.0/8'],
+		['a zone id', 'fe80::1%eth0/64'],
+		['brackets', '[2607:f8b0:4005:80b::]/64'],
+		['a space', ' 2607:f8b0:4005:80b::/64'],
+		['a line break', '2607:f8b0:4005:80b::/64\n'],
+		['a group too long', '2607:f8b0:40050:80b::/64'],
+		['two compressions', '2607::f8b0::/64'],
+		['a malformed dotted tail', '2607:f8b0:4005:80b::10.0.0/120'],
+	])('#5592: refuses a blocked prefix that is %s, never quoting it', (_name, prefix) => {
+		const read = readServerConfig({
+			...BASE,
+			avatar: { blocked_prefixes: ['2607:f8b0:4005:80c::/96', prefix] },
+		});
+		expect(read.ok ? [] : read.refusals).toMatchObject([
+			{ code: 'HOST_CONFIG_INVALID', key: 'avatar.blocked_prefixes[1]' },
+		]);
+		if (!read.ok) expect(read.refusals[0]?.message).not.toContain(prefix);
+	});
+
+	it('#5592: refuses a wrong type, an empty or repeated prefix, more than 16, and an unknown key under [avatar]', () => {
+		const one = '2607:f8b0:4005:80b::/96';
+		const many = Array.from({ length: 17 }, (_, n) => `2607:f8b0:4005:${n + 1}::/96`);
+		for (const [avatar, key] of [
+			[{ blocked_prefixes: one }, 'avatar.blocked_prefixes'],
+			[{ blocked_prefixes: [64] }, 'avatar.blocked_prefixes[0]'],
+			[{ blocked_prefixes: [''] }, 'avatar.blocked_prefixes[0]'],
+			[{ blocked_prefixes: [one, one] }, 'avatar.blocked_prefixes'],
+			[{ blocked_prefixes: many }, 'avatar.blocked_prefixes'],
+			[{ blockedPrefixes: [one] }, 'avatar.blockedPrefixes'],
+		] as const)
+			expect(codes({ ...BASE, avatar }), JSON.stringify(avatar)).toEqual([
+				`HOST_CONFIG_INVALID ${key}`,
+			]);
+		expect(codes({ ...BASE, avatar: { blocked_prefixes: many.slice(1) } })).toEqual([]);
+	});
+
 	it.each([
 		['http:', 'http://loam-sandbox.example.net'],
 		['with a path', 'https://loam-sandbox.example.net/sandbox'],

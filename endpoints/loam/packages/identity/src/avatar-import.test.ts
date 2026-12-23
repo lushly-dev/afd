@@ -471,6 +471,50 @@ describe('#2774 A6: remote avatar import and serving route against a local HTTPS
 		expect(fixture.requests).toEqual(['rebind.example/redirect-rebind']);
 	});
 
+	it('refuses a host that resolves inside a configured blocked prefix before any connection, naming no prefix (#5592)', async () => {
+		const blockedPrefixes = ['2607:f8b0:4005:80b::/96'];
+		// What a NAT64 resolver answers for the metadata service, 169.254.169.254.
+		const translated: AvatarLookupAddress = { address: '2607:f8b0:4005:80b::a9fe:a9fe', family: 6 };
+		const open: AvatarLookupAddress = { address: FIXTURE_PUBLIC_IP, family: 4 };
+		const runtime = (config: { blockedPrefixes?: string[] }, answer: AvatarLookupAddress[]) =>
+			createAvatarRuntime({
+				basePath: '/api/auth',
+				workspace: 'acme',
+				config: {
+					...config,
+					importer: (url) =>
+						importRemoteAvatar(url, {
+							...config,
+							timeoutMs: 1_000,
+							lookup: async () => answer,
+							connect: fixtureConnect(fixture),
+						}),
+				},
+			});
+
+		fixture.reset();
+		// Refused whichever answer is blocked, since the connection may pick any of them.
+		for (const answer of [[translated], [open, translated]]) {
+			const refused = await runtime({ blockedPrefixes }, answer).importer(
+				'https://avatars.example/good.png'
+			);
+			expect(refused.ok).toBe(false);
+			// The reason reaches the person who set the picture; the configuration is the deployer's.
+			if (!refused.ok) expect(refused.reason).not.toContain('2607:');
+		}
+		expect(fixture.requests).toEqual([]);
+
+		// A name outside the prefix still imports.
+		expect(
+			await runtime({ blockedPrefixes }, [open]).importer('https://avatars.example/good.png')
+		).toMatchObject({ ok: true, hash: HASH_ONE });
+		expect(fixture.requests).toEqual(['avatars.example/good.png']);
+		// With no prefix configured the same address passes the check and reaches the connection, which the fixture stops.
+		await expect(
+			runtime({}, [translated]).importer('https://avatars.example/good.png')
+		).rejects.toThrow('Unexpected address passed to connect: 2607:f8b0:4005:80b::a9fe:a9fe');
+	});
+
 	it('imports OIDC picture on sign-in, refreshes when changed, keeps existing copy on failure, and respects user overrides (Q3)', async () => {
 		/** Run a full OIDC sign-in round-trip against the local test OIDC provider. */
 		const signInWithOidc = async (picture: string | undefined) => {

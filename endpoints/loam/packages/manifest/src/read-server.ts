@@ -92,6 +92,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 		'copilot',
 		'limits',
 		'mcp',
+		'avatar',
 		'discovery',
 		'backups',
 		'skills',
@@ -104,6 +105,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/copilot/*': ['key_file', 'key_env', 'endpoint'],
 	'/limits': Object.keys(SERVER_LIMITS_V1),
 	'/mcp': ['client_origins'],
+	'/avatar': ['blocked_prefixes'],
 	'/discovery': Object.keys(SERVER_DISCOVERY_V1),
 	'/backups': [...Object.keys(SERVER_BACKUPS_V1), 'directory'],
 	'/skills': Object.keys(SERVER_SKILLS_V1),
@@ -329,6 +331,29 @@ function clientOriginRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
 	return refusals;
 }
 
+/** `value` is `<ipv6>/<0..128>`, exactly as the import's `parseIpv6Prefix` (`@lushly-dev/loam-identity`) reads one. */
+function isIpv6Prefix(value: string): boolean {
+	const [, address, length] = /^([0-9A-Fa-f:.]+)\/(\d{1,3})$/.exec(value) ?? [];
+	return address !== undefined && Number(length) <= 128 && URL.canParse(`http://[${address}]/`);
+}
+
+/** `[avatar] blocked_prefixes`: each an IPv6 CIDR prefix; the value is not quoted, as no other is. */
+function blockedPrefixRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
+	return (server.avatar?.blocked_prefixes ?? []).flatMap((value, index) =>
+		isIpv6Prefix(value)
+			? []
+			: [
+					{
+						code: 'HOST_CONFIG_INVALID' as const,
+						key: `avatar.blocked_prefixes[${index}]`,
+						message: 'A blocked prefix is an IPv6 address, `/` and a length from 0 to 128.',
+						suggestion:
+							"Write the deployment's NAT64 prefix as an IPv6 CIDR prefix, such as `2001:db8:64::/96`.",
+					},
+				]
+	);
+}
+
 function listenRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
 	const refusals: ServerConfigRefusal[] = [];
 	for (const [key, listen] of [
@@ -457,6 +482,7 @@ export function readServerConfig(json: unknown): ServerConfigRead {
 	const refusals = [
 		...originRefusals(server),
 		...clientOriginRefusals(server),
+		...blockedPrefixRefusals(server),
 		...listenRefusals(server),
 		...secretRefusals(server),
 		...sinkRefusals(server),

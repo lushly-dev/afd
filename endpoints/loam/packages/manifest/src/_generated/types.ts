@@ -4515,6 +4515,104 @@ export interface ServerConfigV1 {
 					string
 			  ];
 	};
+	avatar?: {
+		/**
+		 * @maxItems 16
+		 */
+		blocked_prefixes?:
+			| []
+			| [string]
+			| [string, string]
+			| [string, string, string]
+			| [string, string, string, string]
+			| [string, string, string, string, string]
+			| [string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string, string, string]
+			| [string, string, string, string, string, string, string, string, string, string, string]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ]
+			| [
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string,
+					string
+			  ];
+	};
 	discovery?: {
 		server_card?: boolean;
 		ai_catalog?: boolean;
