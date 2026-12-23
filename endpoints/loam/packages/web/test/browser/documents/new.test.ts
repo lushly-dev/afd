@@ -931,6 +931,103 @@ describe('P2-D8: the reviews of step 11', () => {
 		await opened.context.close();
 	});
 
+	it('#5651: focus follows a title through a rename, then its place when it leaves', async () => {
+		const { page, context, errors } = await openShell(browser, site.root);
+		try {
+			await surfacesIdle(page);
+			const first = await createNote(page, 'First');
+			const second = await createNote(page, 'Second');
+			const third = await createNote(page, 'Third');
+			await documentsSection(page);
+			const links = page.locator('loam-main loam-documents-section tbody a');
+			await expect.poll(() => links.allTextContents()).toEqual(['Third', 'Second', 'First']);
+			await links.nth(1).focus();
+			await kernelCall(page, 'document-rename', { document: third, title: 'Three' });
+			await links.filter({ hasText: 'Three' }).waitFor();
+			expect((await deepFocus(page)).label).toBe('Second');
+			await kernelCall(page, 'document-rename', { document: first, title: 'One' });
+			await expect.poll(() => links.allTextContents()).toEqual(['One', 'Three', 'Second']);
+			expect((await deepFocus(page)).label).toBe('Second');
+
+			await kernelCall(page, 'document-rename', { document: second, title: 'Two' });
+			await links.filter({ hasText: 'Two' }).waitFor();
+			expect(
+				await links
+					.filter({ hasText: 'Two' })
+					.evaluate((link) => link.matches(':focus') && link.getAttribute('data-document'))
+			).toBe(second);
+
+			await focusNewRow(page, `recent:${second}`);
+			await kernelCall(page, 'document-rename', { document: first, title: 'Uno' });
+			await links.filter({ hasText: 'Uno' }).waitFor();
+			expect((await deepFocus(page)).id).toBe(`recent:${second}`);
+
+			for (const [index, document, next, remaining] of [
+				[1, second, 'Three', 2],
+				[1, third, 'Uno', 1],
+				[0, first, 'Documents', 0],
+			] as const) {
+				await links.nth(index).focus();
+				await kernelCall(page, 'document-trash', { document });
+				await expect.poll(() => links.count()).toBe(remaining);
+				expect((await deepFocus(page)).label).toBe(next);
+			}
+			expect(errors).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+
+	it('#5651: a read keeps focus without scrolling back to a title the reader scrolled past', async () => {
+		const { page, context, errors } = await openShell(browser, site.root);
+		try {
+			await surfacesIdle(page);
+			for (let n = 0; n < 40; n++) await createNote(page, `Draft ${n}`);
+			await documentsSection(page);
+			const section = page.locator('loam-main loam-documents-section');
+			const first = section.locator('tbody a').first();
+			await first.focus();
+			await section.evaluate(async (host) => {
+				host.scrollTop = 400;
+				await (host as HTMLElement & { read(): Promise<void> }).read();
+			});
+			expect(await section.evaluate((host) => host.scrollTop)).toBe(400);
+			expect(await first.evaluate((link) => link.matches(':focus'))).toBe(true);
+			expect(errors).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+
+	it('#5651: a read keeps the focused inline New or Restore button', async () => {
+		const { page, context, errors } = await openShell(browser, site.root);
+		try {
+			await surfacesIdle(page);
+			await documentsSection(page);
+			const section = page.locator('loam-main loam-documents-section');
+			const button = section.locator('.new button').last();
+			await button.focus();
+			const title = await button.textContent();
+			await section.evaluate((host) => (host as HTMLElement & { read(): Promise<void> }).read());
+			expect((await deepFocus(page)).label).toBe(title);
+
+			const id = await createNote(page, 'Keep');
+			await section.locator('tbody a').waitFor();
+			expect((await deepFocus(page)).label).toBe('Documents');
+			await kernelCall(page, 'document-trash', { document: id });
+			const other = await createNote(page, 'Other');
+			await chooseStatus(section, 'trashed');
+			const restore = section.getByRole('button', { name: 'Restore Keep' });
+			await restore.focus();
+			await kernelCall(page, 'document-trash', { document: other });
+			await section.getByRole('button', { name: 'Restore Other' }).waitFor();
+			expect((await deepFocus(page)).label).toBe('Restore Keep');
+			expect(errors).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+
 	it('A-B2: a trashed or restored row hands focus to the next row, and says what happened', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
