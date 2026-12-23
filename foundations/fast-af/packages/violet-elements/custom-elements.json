@@ -56295,7 +56295,8 @@
                     "text": "VioletTreeItem | null"
                   }
                 }
-              ]
+              ],
+              "description": "Selects `item` alone. With no item the value is kept, since its item may still be on the way."
             },
             {
               "kind": "field",
@@ -56355,6 +56356,17 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "field",
+              "name": "#itemObserver",
+              "privacy": "private",
+              "type": {
+                "text": "MutationObserver"
+              },
+              "readonly": true,
+              "description": "Items at any depth: a branch's join and leave without a `slotchange` here.",
+              "default": "new MutationObserver(() => this.handleSlotChange())"
             },
             {
               "kind": "method",
@@ -56612,7 +56624,8 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "description": "Reads the items again: their levels, their positions and the one `value` names."
             },
             {
               "kind": "method",

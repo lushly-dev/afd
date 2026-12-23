@@ -982,14 +982,13 @@ export class VioletFileExplorer extends FASTElement {
     this.folderTree = [build("", this.rootLabel || "Files")];
     this.treeValue = folderId === "" ? ROOT_VALUE : folderId;
 
-    // Nested items are added after the tree's own slotchange, so ask it to re-measure levels, sets and selection
-    // once the new items have rendered. The tree may not exist yet on the very first rebuild.
+    // A pick selects the folder in the tree at once. When the host refuses it, `treeValue` has not changed and
+    // its binding writes nothing, so the current folder is set again here. The tree may not exist yet on the very
+    // first rebuild.
     void Updates.next().then(() => {
       const tree = this.shadowRoot?.querySelector("violet-tree") as VioletTree | null;
       if (tree) {
-        // The tree clears `value` when it has no matching item yet, so (re)assert the current folder.
         tree.value = this.treeValue;
-        tree.handleSlotChange();
       }
     });
   }

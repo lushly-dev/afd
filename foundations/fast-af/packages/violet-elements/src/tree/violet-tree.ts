@@ -118,7 +118,6 @@ const template = html<VioletTree>`
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
             >
                 <slot
-                    @slotchange="${(x) => x.handleSlotChange()}"
                     @select-request="${(x, c) => x.handleSelectRequest(c.event as CustomEvent<{ value: string }>)}"
                     @toggle-request="${(x, c) => x.handleToggleRequest(c.event as CustomEvent<{ expanded: boolean }>)}"
                 ></slot>
@@ -175,6 +174,8 @@ export class VioletTree extends FASTElement {
   #searchBuffer = "";
   #searchTimer = 0;
   #syncingValue = false;
+  /** Items at any depth: a branch's join and leave without a `slotchange` here. */
+  readonly #itemObserver: MutationObserver;
   readonly #describedBy = new HostDescribedByController(
     this,
     () => this.shadowRoot?.querySelector('[role="tree"]') as HTMLElement | null,
@@ -193,6 +194,7 @@ export class VioletTree extends FASTElement {
     this.value = "";
     this.ariaLabel = "Tree";
     this.appearance = "plain";
+    this.#itemObserver = new MutationObserver(() => this.handleSlotChange());
   }
 
   public get labelId(): string {
@@ -225,6 +227,7 @@ export class VioletTree extends FASTElement {
     super.connectedCallback();
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.addEventListener("focusin", this.handleFocusIn as EventListener);
+    this.#itemObserver.observe(this, { childList: true, subtree: true });
     queueMicrotask(() => {
       this.handleSlotChange();
     });
@@ -233,6 +236,7 @@ export class VioletTree extends FASTElement {
 
   public disconnectedCallback(): void {
     this.#describedBy.disconnect();
+    this.#itemObserver.disconnect();
     this.removeEventListener("keydown", this.handleKeydown as EventListener);
     this.removeEventListener("focusin", this.handleFocusIn as EventListener);
     window.clearTimeout(this.#searchTimer);
@@ -261,6 +265,7 @@ export class VioletTree extends FASTElement {
     this.#describedBy.schedule();
   }
 
+  /** Reads the items again: their levels, their positions and the one `value` names. */
   public handleSlotChange(): void {
     this.rootItems = this.#ownedRootItems();
 
@@ -269,16 +274,8 @@ export class VioletTree extends FASTElement {
     }
 
     const allItems = this.#allItems();
-    const selectedItem = this.value
-      ? (allItems.find((item) => item.resolvedValue === this.value) ?? null)
-      : (allItems.find((item) => item.selected) ?? null);
-
-    if (selectedItem) {
-      this.#applySelection(selectedItem);
-    } else if (allItems.length > 0) {
-      this.#applySelection(null);
-    }
-
+    const match = this.value && allItems.find((item) => item.resolvedValue === this.value);
+    this.#applySelection(match || (allItems.find((item) => item.selected) ?? null));
     this.#syncTreeState();
   }
 
@@ -531,17 +528,17 @@ export class VioletTree extends FASTElement {
     }
   }
 
+  /** Selects `item` alone. With no item the value is kept, since its item may still be on the way. */
   #applySelection(item: VioletTreeItem | null): void {
-    const allItems = this.#allItems();
-    const selectedItem = item && !item.disabled ? item : null;
-
-    for (const candidate of allItems) {
-      candidate.selected = candidate === selectedItem;
+    for (const candidate of this.#allItems()) {
+      candidate.selected = candidate === item;
     }
 
-    this.#syncingValue = true;
-    this.value = selectedItem?.resolvedValue ?? "";
-    this.#syncingValue = false;
+    if (item) {
+      this.#syncingValue = true;
+      this.value = item.resolvedValue;
+      this.#syncingValue = false;
+    }
   }
 
   #itemFromEvent(event: Event): VioletTreeItem | null {
