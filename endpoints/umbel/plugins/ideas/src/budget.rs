@@ -8,7 +8,7 @@ use umbel_sdk::Outcome;
 
 /// The bytes AFD measures: the UTF-8 length of the result's JSON without its `metadata`, with a
 /// float that has no fraction written as an integer, as JavaScript writes it.
-fn size(outcome: &Outcome) -> u64 {
+pub(crate) fn size(outcome: &Outcome) -> u64 {
     let mut value = outcome.as_value().clone();
     if let Some(map) = value.as_object_mut() {
         map.remove("metadata");

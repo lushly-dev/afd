@@ -891,3 +891,159 @@ async fn export_last_page_preserves_manifest_and_refuses_below_single_item_size(
     assert_eq!(below_prop["error"]["details"]["limitBytes"], prop_size - 1);
     assert_eq!(below_prop["error"]["details"]["actualBytes"], prop_size);
 }
+
+#[tokio::test]
+async fn find_two_short_items_at_exact_budget_returns_full_page() {
+    let fx = Fx::new();
+    fx.capture(&["Mulch.", "Prune."]).await;
+
+    let full = fx.agent_with_budget("ideas-find", json!({}), 64_000).await;
+    let expected_ids = ids(&full);
+    assert_eq!(expected_ids.len(), 2, "{full}");
+    assert!(data(&full)["next"].is_null(), "{full}");
+    assert!(warning(&full, "RESULTS_LIMITED").is_none(), "{full}");
+    let full_size = metadata_free_size(&full);
+    assert_eq!(
+        full["metadata"]["dev.afd/outputBudget"]["usedBytes"],
+        full_size
+    );
+
+    // Confirm the shortened one-item page (with its cursor and RESULTS_LIMITED warning) is at
+    // least as large as the full two-item page, so shortening makes the response bigger.
+    let one = fx.agent("ideas-find", json!({ "limit": 1 })).await;
+    let mut one_shortened = one.clone();
+    one_shortened["warnings"] = json!([{
+        "code": "RESULTS_LIMITED",
+        "message": "1 ideas were left out to fit the output budget; ask for fewer",
+        "details": { "omitted": 1 }
+    }]);
+    let short_size = metadata_free_size(&one_shortened);
+    assert!(
+        short_size >= full_size,
+        "expected shortened 1-item page ({short_size} B) >= full 2-item page ({full_size} B)"
+    );
+
+    // Budget equal to S returns both items with no warning; S - 1 is refused.
+    let exact = fx
+        .agent_with_budget("ideas-find", json!({}), full_size)
+        .await;
+    assert_eq!(ids(&exact), expected_ids, "{exact}");
+    assert!(data(&exact)["next"].is_null(), "{exact}");
+    assert!(warning(&exact, "RESULTS_LIMITED").is_none(), "{exact}");
+
+    let below = fx
+        .agent_with_budget("ideas-find", json!({}), full_size - 1)
+        .await;
+    assert_eq!(code(&below), "OUTPUT_BUDGET_EXCEEDED", "{below}");
+    assert_eq!(below["error"]["details"]["limitBytes"], full_size - 1);
+    assert_eq!(below["error"]["details"]["actualBytes"], full_size);
+}
+
+#[tokio::test]
+async fn export_two_short_items_at_exact_budget_returns_full_page() {
+    let fx = Fx::new();
+    let captured = fx.capture(&["Mulch.", "Prune."]).await;
+    for (idx, idea) in captured.iter().enumerate() {
+        let staged = fx
+            .agent(
+                "ideas-review-stage",
+                json!({
+                    "review": "new",
+                    "proposals": [{
+                        "decide": "affirm",
+                        "idea": idea,
+                        "version": 1,
+                        "reason": format!("Review {idx}.")
+                    }]
+                }),
+            )
+            .await;
+        assert_eq!(data(&staged)["staged"], 1, "{staged}");
+    }
+
+    // Kind 2 (`review`) holds two short review records followed by kind 3 (`proposal`), so the
+    // full two-item page carries `next: "3:"` while shortening to one item replaces it with a
+    // base64 cursor and adds `RESULTS_LIMITED`, making the shortened page larger than the full one.
+    let query = json!({ "after": "2:", "limit": 2 });
+    let full = fx
+        .operator_with_budget("ideas-export", query.clone(), 64_000)
+        .await;
+    let full_items = data(&full)["items"].as_array().unwrap().clone();
+    assert_eq!(full_items.len(), 2, "{full}");
+    assert!(full_items.iter().all(|item| item["kind"] == "review"));
+    assert_eq!(data(&full)["next"], "3:", "{full}");
+    assert!(data(&full).get("manifest").is_none(), "{full}");
+    assert!(warning(&full, "RESULTS_LIMITED").is_none(), "{full}");
+    let full_size = metadata_free_size(&full);
+    assert_eq!(
+        full["metadata"]["dev.afd/outputBudget"]["usedBytes"],
+        full_size
+    );
+
+    let one = fx
+        .operator("ideas-export", json!({ "after": "2:", "limit": 1 }))
+        .await;
+    let mut one_shortened = one.clone();
+    one_shortened["warnings"] = json!([{
+        "code": "RESULTS_LIMITED",
+        "message": "1 items were left out to fit the output budget; ask for fewer",
+        "details": { "omitted": 1 }
+    }]);
+    let short_size = metadata_free_size(&one_shortened);
+    assert!(
+        short_size >= full_size,
+        "expected shortened 1-item export ({short_size} B) >= full 2-item export ({full_size} B)"
+    );
+
+    // Budget equal to S returns both items with no warning; S - 1 is refused.
+    let exact = fx
+        .operator_with_budget("ideas-export", query.clone(), full_size)
+        .await;
+    assert_eq!(data(&exact)["items"], json!(full_items), "{exact}");
+    assert_eq!(data(&exact)["next"], "3:", "{exact}");
+    assert!(warning(&exact, "RESULTS_LIMITED").is_none(), "{exact}");
+
+    let below = fx
+        .operator_with_budget("ideas-export", query.clone(), full_size - 1)
+        .await;
+    assert_eq!(code(&below), "OUTPUT_BUDGET_EXCEEDED", "{below}");
+    assert_eq!(below["error"]["details"]["limitBytes"], full_size - 1);
+    assert_eq!(below["error"]["details"]["actualBytes"], full_size);
+
+    // Confirm the fallback logs the returned full page's count and last-page flag, not the
+    // discarded one-item refill.
+    let stub = support::stub::Stub::default();
+    {
+        let mut state = stub.state.lock().unwrap();
+        for id in [
+            "rev-000000000000000000000001",
+            "rev-000000000000000000000002",
+        ] {
+            state.records.insert(
+                ("review".to_owned(), id.to_owned()),
+                json!({ "id": id, "state": "open", "by": "a" }),
+            );
+        }
+        state.records.insert(
+            (
+                "proposal".to_owned(),
+                "prp-000000000000000000000001".to_owned(),
+            ),
+            json!({
+                "id": "prp-000000000000000000000001",
+                "review": "rev-000000000000000000000001",
+                "state": "staged",
+                "decide": "affirm"
+            }),
+        );
+    }
+    let stub_full = stub.call_with_budget("ideas-export", query.clone(), 64_000);
+    let stub_full_size = metadata_free_size(&stub_full);
+    let stub_exact = stub.call_with_budget("ideas-export", query, stub_full_size);
+    assert_eq!(data(&stub_exact)["items"].as_array().unwrap().len(), 2);
+    assert!(warning(&stub_exact, "RESULTS_LIMITED").is_none());
+    assert_eq!(
+        stub.state.lock().unwrap().logs.last().map(String::as_str),
+        Some("ideas-export: 2 item(s), last page false")
+    );
+}

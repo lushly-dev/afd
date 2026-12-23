@@ -1108,3 +1108,162 @@ async fn a_malformed_parent_among_many_still_stops_the_import() {
         "RECORD_ACCESS_TARGET_INVALID"
     );
 }
+
+#[tokio::test]
+async fn export_rejects_malformed_after_cursors_as_validation_error() {
+    let fx = Fx::new();
+    fx.capture(&["Mulch.", "Prune."]).await;
+
+    // A cursor from a different find order (`recent`) is not valid for export's `id` order.
+    let recent_page = fx
+        .agent("ideas-find", json!({ "order": "recent", "limit": 1 }))
+        .await;
+    let wrong_order_cursor = format!("1:{}", data(&recent_page)["next"].as_str().unwrap());
+
+    for bad in ["1:zzz", "9:", "x", wrong_order_cursor.as_str()] {
+        let refused = fx.operator("ideas-export", json!({ "after": bad })).await;
+        assert_eq!(code(&refused), "VALIDATION_ERROR", "after={bad}: {refused}");
+        assert_eq!(
+            refused["error"]["details"]["field"], "after",
+            "after={bad}: {refused}"
+        );
+    }
+
+    // Empty space also validates the inner cursor rather than reporting a service fault.
+    let empty = Fx::new();
+    let refused = empty
+        .operator("ideas-export", json!({ "after": "1:zzz" }))
+        .await;
+    assert_eq!(code(&refused), "VALIDATION_ERROR", "{refused}");
+    assert_eq!(refused["error"]["details"]["field"], "after", "{refused}");
+}
+
+#[test]
+fn export_maps_only_invalid_cursor_host_errors_and_preserves_service_faults() {
+    use umbel_sdk::umbel_store::lane::{
+        FindPage, LaneRecord, MatchPage, RecordFind, RecordMatch, Standing,
+    };
+    use umbel_sdk::{
+        CallContext, ClockServices, ConfigServices, ContentServices, ContentWriteServices, Cx,
+        DeriveServices, DocumentServices, DocumentWriteServices, EventServices, GraphServices,
+        GraphWriteServices, HostError, IndexServices, IndexWriteServices, LogServices,
+        MaintenanceServices, MemoryServices, MemoryWriteServices, PackServices, Plugin,
+        RandomServices, ReaderServices, RecordServices, RecordWriteServices,
+    };
+
+    struct FailFind(HostError);
+    impl ConfigServices for FailFind {}
+    impl LogServices for FailFind {}
+    impl PackServices for FailFind {}
+    impl EventServices for FailFind {}
+    impl ClockServices for FailFind {}
+    impl RandomServices for FailFind {}
+    impl ContentServices for FailFind {}
+    impl ContentWriteServices for FailFind {}
+    impl DeriveServices for FailFind {}
+    impl DocumentServices for FailFind {}
+    impl DocumentWriteServices for FailFind {}
+    impl GraphServices for FailFind {}
+    impl GraphWriteServices for FailFind {}
+    impl IndexServices for FailFind {}
+    impl IndexWriteServices for FailFind {}
+    impl MaintenanceServices for FailFind {}
+    impl MemoryServices for FailFind {}
+    impl MemoryWriteServices for FailFind {}
+    impl ReaderServices for FailFind {}
+    impl RecordWriteServices for FailFind {}
+    impl RecordServices for FailFind {
+        fn record_read(
+            &self,
+            _space: &str,
+            _kind: &str,
+            _id: &str,
+            _standings: &[Standing],
+            _verified_only: bool,
+        ) -> Result<Option<LaneRecord>, HostError> {
+            Err(self.0.clone())
+        }
+
+        fn record_find(&self, _space: &str, _query: &RecordFind) -> Result<FindPage, HostError> {
+            Err(self.0.clone())
+        }
+
+        fn record_match(&self, _space: &str, _query: &RecordMatch) -> Result<MatchPage, HostError> {
+            Err(self.0.clone())
+        }
+    }
+
+    let call = |error: HostError, input: Value| {
+        let mut cx = Cx::new(
+            CallContext {
+                command: "ideas-export".to_owned(),
+                trace_id: "t".to_owned(),
+                space: Some("main".to_owned()),
+                spaces: vec!["main".to_owned()],
+                actor_kind: "human".to_owned(),
+                actor_id: Some("ada".to_owned()),
+                on_behalf_of: Some("ada".to_owned()),
+                interface: "cli".to_owned(),
+                ..CallContext::default()
+            },
+            FailFind(error),
+        );
+        umbel_plugin_ideas::plugin()
+            .handle("ideas-export", input, &mut cx)
+            .into_value()
+    };
+
+    let bad_cursor = HostError::Invalid(
+        "RECORD_QUERY_INVALID: after is not a cursor this query's order gave".to_owned(),
+    );
+    let mapped = call(bad_cursor.clone(), json!({ "after": "1:zzz" }));
+    assert_eq!(code(&mapped), "VALIDATION_ERROR", "{mapped}");
+    assert_eq!(mapped["error"]["details"]["field"], "after", "{mapped}");
+
+    // Without a caller-supplied inner cursor, even a cursor-worded host refusal stays a service fault.
+    let no_inner = call(bad_cursor, json!({ "after": "1:" }));
+    assert_eq!(code(&no_inner), "SERVICE_UNAVAILABLE", "{no_inner}");
+    assert_eq!(
+        no_inner["error"]["details"]["host"], "RECORD_QUERY_INVALID",
+        "{no_inner}"
+    );
+
+    let other_query = call(
+        HostError::Invalid("RECORD_QUERY_INVALID: limit must be 1 to 200".to_owned()),
+        json!({ "after": "1:zzz" }),
+    );
+    assert_eq!(code(&other_query), "SERVICE_UNAVAILABLE", "{other_query}");
+    assert_eq!(
+        other_query["error"]["details"]["host"], "RECORD_QUERY_INVALID",
+        "{other_query}"
+    );
+
+    let stale = call(
+        HostError::Invalid("RECORD_LANE_STALE: rebuilding".to_owned()),
+        json!({ "after": "1:zzz" }),
+    );
+    assert_eq!(code(&stale), "SERVICE_UNAVAILABLE", "{stale}");
+    assert_eq!(
+        stale["error"]["details"]["host"], "RECORD_LANE_STALE",
+        "{stale}"
+    );
+    assert_eq!(stale["error"]["retryable"], true, "{stale}");
+
+    let busy = call(
+        HostError::Busy("store locked".to_owned()),
+        json!({ "after": "1:zzz" }),
+    );
+    assert_eq!(code(&busy), "SERVICE_UNAVAILABLE", "{busy}");
+    assert_eq!(busy["error"]["details"]["host"], "STORE_BUSY", "{busy}");
+    assert_eq!(busy["error"]["retryable"], true, "{busy}");
+
+    let denied = call(
+        HostError::NotGranted("missing grant".to_owned()),
+        json!({ "after": "1:zzz" }),
+    );
+    assert_eq!(code(&denied), "FORBIDDEN", "{denied}");
+    assert_eq!(
+        denied["error"]["details"]["host"], "NOT_GRANTED",
+        "{denied}"
+    );
+}
