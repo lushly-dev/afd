@@ -372,3 +372,12 @@ pub(crate) fn match_too_large(inputs: usize, fit: usize, budget: Option<u64>) ->
     )
     .with_error_details(json!({ "inputs": inputs, "fit": fit, "limitBytes": budget }))
 }
+
+/// An unfinished affirmation must be confirmed separately before mixing kinds.
+pub(crate) fn unfinished_group() -> Outcome {
+    failure(
+        "CONFLICT",
+        "This group has unfinished affirmations",
+        "Call ideas-review-show, then confirm the unfinished group by name before changing it",
+    )
+}

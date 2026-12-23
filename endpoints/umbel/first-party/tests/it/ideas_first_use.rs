@@ -9,8 +9,8 @@
 //! The owner's own first use, on his own content and his own instance, is the other half of the
 //! step's exit and happens outside this repository. This test shows the README's steps work as
 //! written. A second test times staging 500 and applying 250 on the page, the figures the
-//! specification's follow-ups ask for at the first use: run it in a release build with
-//! `--nocapture` to read them.
+//! specification's follow-ups ask for at the first use. Direct stderr output keeps the timing
+//! visible in a passing Windows job.
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -540,6 +540,22 @@ async fn the_readme_local_instance_walks_from_capture_to_the_report() {
     assert_eq!(report["rewords"]["count"], 1);
 }
 
+// Log each phase before checking its answer, including on unwind or future cancellation.
+// The plugin's internal store calls are not visible to this client.
+struct ReviewPhase(&'static str, Instant);
+
+impl Drop for ReviewPhase {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "Ideas review: {} in {:?}",
+            self.0,
+            self.1.elapsed()
+        );
+    }
+}
+
 #[tokio::test]
 async fn staging_500_and_applying_250_on_the_page_are_timed() {
     // The specification's follow-ups: staging 500 took 3.4 s and applying 250 about 5 s in a
@@ -565,7 +581,7 @@ async fn staging_500_and_applying_250_on_the_page_are_timed() {
     // `plugins/ideas/tests/it/review_apply.rs` covers 500 (`stage_max`) in one call.
     let mut review = None;
     let mut staged = Value::Null;
-    let started = Instant::now();
+    let staging = ReviewPhase("stage 500 in 5 calls of 100", Instant::now());
     for chunk in proposals.chunks(100) {
         let mut input = json!({ "proposals": chunk });
         if let Some(review) = &review {
@@ -574,7 +590,7 @@ async fn staging_500_and_applying_250_on_the_page_are_timed() {
         staged = data(&garden.call("ideas-review-stage", input).await).clone();
         review = Some(staged["review"].clone());
     }
-    let staging = started.elapsed();
+    drop(staging);
     assert_eq!(staged["staged"], 500);
     let east = staged["parts"]
         .as_array()
@@ -584,17 +600,18 @@ async fn staging_500_and_applying_250_on_the_page_are_timed() {
         .unwrap()
         .clone();
     let input = json!({ "review": staged["review"], "part": "east", "digest": east["digest"] });
+    let request = ReviewPhase("request confirmation", Instant::now());
     let decision = decision_of(&garden.apply(&input).await, garden.bind);
+    drop(request);
     // 13 pages: inside the page's 30 requests a minute for a decision (C4-7).
+    let approval = ReviewPhase("read and approve 13 pages", Instant::now());
     let pages = garden.read_and_approve(&decision, &[]).await;
+    drop(approval);
     assert_eq!(pages.len(), 13);
-    let started = Instant::now();
+    let applying = ReviewPhase("apply 250 in one decision", Instant::now());
     let applied = garden.apply(&input).await;
-    let applying = started.elapsed();
+    drop(applying);
     assert_eq!(data(&applied)["applied"]["affirm"], 250, "{applied}");
-    eprintln!(
-        "staged 500 in 5 calls of 100 in {staging:?}; applied 250 in one decision in {applying:?}"
-    );
 }
 
 /// The README's "Reading the page from another computer" (host-review A46 to A50): its

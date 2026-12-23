@@ -70,8 +70,13 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
             targets
         }
     };
+    let mut unfinished = Vec::new();
     let mut unstaged = 0u64;
     for stored in &targets {
+        if stored.plan.is_some() {
+            unfinished.push(&stored.proposal.id);
+            continue;
+        }
         let mut proposal = stored.proposal.clone();
         proposal.state = "unstaged".to_owned();
         proposal.decided_at = Some(observed_at.clone());
@@ -102,12 +107,16 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         ),
     );
     let pending = pending(cx, call).map_err(host)?;
-    Ok(success(json!({
+    let mut out = json!({
         "review": review.id,
         "unstaged": unstaged,
         "staged": staged_count,
         "parts": parts,
         "digest": whole,
         "pending": pending,
-    })))
+    });
+    if !unfinished.is_empty() {
+        out["unfinished"] = json!(unfinished);
+    }
+    Ok(success(out))
 }

@@ -877,6 +877,11 @@ the reword's `statement`, the kept idea's `statement` for a duplicate, the targe
 proposal becomes `unstaged`. Output: `unstaged`, `staged`, `parts`, `digest`, `pending`. Taking a proposal out is
 "not now": the idea stays as it was and can be proposed again.
 
+A proposal with an unfinished plan shows `unfinished: true`. Unstage lists its id in
+`unfinished` and leaves it staged. Finish that group by name before replacing its proposals
+or adding another kind to it. For a whole review with other kinds in separate groups, confirm
+the unfinished group first.
+
 ### 8.3 Parts and the digest
 
 A **part** is a group: the review's staged proposals with one `group` value. Order inside a part: `duplicate`,
@@ -893,6 +898,13 @@ staged elsewhere, does not, so a half-read sitting and its pull-outs survive the
 headings on its pages. It is capped like a part: a review of more than `limits.part_max` staged proposals is confirmed
 a group at a time, and `ideas-review-apply` with `"*"` on a larger one is `QUOTA_EXCEEDED`. At 20 items a page, 500
 proposals are at most 25 pages, inside the host's 200 (review host specification, 2).
+
+An interrupted all-`affirm` part can also be previewed with its original digest. The remaining
+plans must match the part, digest, caller, page settings, proposals and named ideas. The only
+permitted standing change is to affirmed on a wording included in the decision. If the plan
+writes themselves stopped, restoring their original proposal hashes must reproduce the digest
+before any unplanned item can join the call. A new digest from `ideas-review-show` lets a
+person inspect and confirm the current state instead.
 
 ### 8.4 The preview
 
@@ -920,7 +932,9 @@ section 2), it answers page `n` in the paged shape:
 With `preview_page` `None`, as at the CLI, in the host's own check before a decision is begun, and everywhere before
 step H2, it answers **exactly `{ "preview": <text> }`**, the only shape the CLI and the page accept today
 (`src/cli/preview.rs:88` to `:97`, `src/person/service.rs:747`): the heading and every item's text, one block after
-another. There is nothing to pull out at a terminal; the person tells the agent, which unstages.
+another. At a terminal the agent can unstage proposals before any plan is written. A stopped
+affirmation is labelled `FINISH` with its current standing. The person can pull pending items
+out on the page. A completed affirmation needs a separate undo.
 
 ### 8.5 Applying
 
@@ -928,7 +942,7 @@ another. There is nothing to pull out at a terminal; the person tells the agent,
 confirmed this command with this input, on the page (`verified` or `local`) or at a terminal (`terminal`). The
 handler:
 
-1. Recomputes the part's digest; a different one is `CONFLICT`, suggestion "The review changed after it was shown:
+1. Recomputes the part's digest. Outside the recovery rule in 8.3 a different one is `CONFLICT`, suggestion "The review changed after it was shown:
    call ideas-review-show for the new digest and ask the person again".
 2. Reads `excluded` from `CallContext.person_decision` (empty at a terminal). Each id must be a proposal of the part,
    else `VALIDATION_ERROR` (a host fault, logged).
@@ -950,9 +964,23 @@ handler:
 
 Output: `review`, `part`, `applied` (counts by `decide`), `pulled` (`[{ proposal, idea, decide }]`, so the agent can ask
 the person about each), `skipped` (`[{ proposal, reason }]`), `level`, `pending`. **Apply is not one transaction**: the
-store has none across records. Each proposal is applied and marked in turn. A failure part way stops the call with the
+store has none across records. For mixed parts and parts containing any decision other than `affirm`, each proposal is applied and marked in turn. A failure part way stops the call with the
 host's code, and what was applied stays applied, marked, and can be undone; the part's digest has changed, so what
 remains is confirmed again.
+
+**Parts containing only affirmations.** Before deciding any wording, write a plan in each
+staged proposal's `effect.plan` by compare-and-set on its confirmed hash. The plan records the
+part and digest, caller, proof level, time, stager, original hash, proposal and page checks,
+prior idea and wording state, and exclusion. The proposal stays staged and shows as unfinished.
+Unstage leaves it in place and staging cannot replace it. The host still requires the person's
+confirmation on every attempt. A fresh confirmation can take over an unfinished part.
+
+Decide in part order. When a planned, included wording was unaffirmed and now reads affirmed,
+its decision is complete even if the person has since pulled it out. A pending item pulled out
+on the new confirmation becomes `pulled`. Write final marks in batches, replacing each plan
+with the ordinary effect for undo. Both write passes use `record_put_many` in batches of at
+most 256. A retry processes and counts only unfinished proposals. A completed part no longer
+accepts the old digest. Other decision kinds and mixed parts do not yet support this recovery.
 
 **What the handler may affirm** (records host specification, 6.1, which leaves it to this document): only wordings
 named by the confirmed part's `affirm` proposals and the wordings its `reword` proposals write, and in an `undo` only
@@ -963,6 +991,9 @@ what 8.7 restores. `tests/review_apply.rs` holds it.
 A proposal is `skipped`, not applied, with `skippedFor`: `idea-changed` (the idea is no longer `live`, or its held `n`
 is not the proposal's `version`); `already` (affirm on an affirmed wording); `keep-changed` (the kept idea is not
 `live`); `target-changed` (8.7); `not-readable` (the person may not read a record it names). The rest apply.
+
+An affirmation whose proposal changed before its plan or decision is reported individually as
+`proposal-changed`. The changed record stays with its writer and the other proposals proceed.
 
 ### 8.7 Undo
 

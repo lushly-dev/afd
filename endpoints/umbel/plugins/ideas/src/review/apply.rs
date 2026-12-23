@@ -285,7 +285,7 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         .unwrap_or_default();
     let pack = Pack::read(cx)?;
     let (review, part, digest) = decision_input(input)?;
-    let items = confirmed(cx, call, &review, &part, &digest, &pack.limits)?;
+    let (items, ideas) = confirmed(cx, call, &review, &part, &digest, &pack.limits)?;
     if let Some(stray) = excluded
         .iter()
         .find(|id| !items.iter().any(|s| &s.proposal.id == *id))
@@ -312,21 +312,40 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
     let mut applied = Vec::new();
     let mut pulled = Vec::new();
     let mut skipped = Vec::new();
-    for stored in &items {
-        let p = &stored.proposal;
-        if excluded.contains(&p.id) {
-            mark(cx, call, stored, "pulled", &level, &at, None, None).map_err(host)?;
-            pulled.push(json!({ "proposal": p.id, "idea": p.idea, "decide": p.decide }));
-            continue;
+    if items.iter().all(|s| s.proposal.decide == "affirm") {
+        let result = super::affirm::Batch {
+            cx,
+            call,
+            level: &level,
+            at: &at,
+            part: &part,
+            digest: &digest,
+            excluded: &excluded,
         }
-        match apply_one(cx, call, p, &level, &at).map_err(host)? {
-            Ok(effect) => {
-                mark(cx, call, stored, "applied", &level, &at, Some(effect), None).map_err(host)?;
-                applied.push(p.decide.clone());
+        .run(items, &ideas)
+        .map_err(host)?;
+        applied = result.applied;
+        pulled = result.pulled;
+        skipped = result.skipped;
+    } else {
+        for stored in &items {
+            let p = &stored.proposal;
+            if excluded.contains(&p.id) {
+                mark(cx, call, stored, "pulled", &level, &at, None, None).map_err(host)?;
+                pulled.push(json!({ "proposal": p.id, "idea": p.idea, "decide": p.decide }));
+                continue;
             }
-            Err(reason) => {
-                mark(cx, call, stored, "skipped", &level, &at, None, Some(reason)).map_err(host)?;
-                skipped.push(json!({ "proposal": p.id, "reason": reason }));
+            match apply_one(cx, call, p, &level, &at).map_err(host)? {
+                Ok(effect) => {
+                    mark(cx, call, stored, "applied", &level, &at, Some(effect), None)
+                        .map_err(host)?;
+                    applied.push(p.decide.clone());
+                }
+                Err(reason) => {
+                    mark(cx, call, stored, "skipped", &level, &at, None, Some(reason))
+                        .map_err(host)?;
+                    skipped.push(json!({ "proposal": p.id, "reason": reason }));
+                }
             }
         }
     }

@@ -142,6 +142,9 @@ pub(crate) fn view(cx: &Cx, call: &Call, stored: &Stored) -> Result<Value, HostE
         "stagedAt": p.staged_at,
         "stagedBy": stored.by,
     });
+    if stored.plan.is_some() {
+        out["unfinished"] = json!(true);
+    }
     if let Some(idea) = &p.idea {
         out["held"] = held(cx, call, idea)?.unwrap_or(Value::Null);
     }

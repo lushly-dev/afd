@@ -12,6 +12,7 @@
 //! This module holds what they share: the `review` and `proposal` bodies, their reads and
 //! compare-and-set writes, and the writes of an idea's state and a wording's role.
 
+mod affirm;
 pub(crate) mod apply;
 pub(crate) mod parts;
 pub(crate) mod preview;
@@ -148,6 +149,7 @@ impl Proposal {
 #[derive(Debug, Clone)]
 pub(crate) struct Stored {
     pub(crate) proposal: Proposal,
+    plan: Option<affirm::Plan>,
     pub(crate) hash: ContentHash,
     pub(crate) by: Value,
     pub(crate) access: Vec<String>,
@@ -156,15 +158,24 @@ pub(crate) struct Stored {
 impl Stored {
     fn of(record: &LaneRecord) -> Option<Self> {
         let envelope = &record.record.envelope;
+        let proposal = Proposal::parse(&record.record.body)?;
+        let plan = affirm::Plan::read(&proposal);
+        let staged_by = plan
+            .as_ref()
+            .map(|p| p.staged_by.clone())
+            .or_else(|| proposal.effect.as_ref()?.get("stagedBy").cloned());
         Some(Self {
-            proposal: Proposal::parse(&record.record.body)?,
+            proposal,
+            plan,
             hash: record.record.content_hash.clone(),
-            by: json!({
-                "principal": envelope.principal,
-                "agent": envelope
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| serde_json::to_value(agent).ok()),
+            by: staged_by.unwrap_or_else(|| {
+                json!({
+                    "principal": envelope.principal,
+                    "agent": envelope
+                        .agent
+                        .as_ref()
+                        .and_then(|agent| serde_json::to_value(agent).ok()),
+                })
             }),
             access: envelope.access.clone(),
         })

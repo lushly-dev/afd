@@ -878,3 +878,453 @@ async fn an_imported_chain_of_decisions_affirms_nothing() {
     let again = fx.person("ideas-import", json!({ "items": items })).await;
     assert_eq!(data(&again)["same"]["proposal"], 3, "{again}");
 }
+
+fn stage_affirmations(count: usize) -> (Stub, Value) {
+    let stub = Stub::default();
+    let mut proposals = Vec::new();
+    for chunk in (0..count).collect::<Vec<_>>().chunks(50) {
+        let ideas: Vec<_> = chunk.iter().map(|i| json!({
+            "statement": format!("Bed {i} wants {i} barrows of leaf mould."), "type": "principle"
+        })).collect();
+        let captured = stub.call("ideas-capture", json!({"ideas":ideas}));
+        proposals.extend(
+            data(&captured)["ideas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| affirm(i["id"].as_str().unwrap())),
+        );
+    }
+    if count == 500 {
+        for (i, p) in proposals.iter_mut().enumerate() {
+            p["group"] = json!(if i < 250 { "east" } else { "west" });
+        }
+        let mut staged = Value::Null;
+        for chunk in proposals.chunks(100) {
+            let mut input = json!({"proposals": chunk});
+            if !staged.is_null() {
+                input["review"] = staged["review"].clone();
+            }
+            staged = data(&stub.call("ideas-review-stage", input)).clone();
+        }
+        assert_eq!(staged["staged"], 500);
+        let east = staged["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["part"] == "east")
+            .unwrap();
+        stub.state.lock().unwrap().writes.clear();
+        return (
+            stub,
+            json!({"review":staged["review"],"part":"east","digest":east["digest"]}),
+        );
+    }
+    let stage = stub.call("ideas-review-stage", json!({"proposals": proposals}));
+    let input = json!({"review":data(&stage)["review"],"part":"*","digest":data(&stage)["digest"]});
+    stub.state.lock().unwrap().writes.clear();
+    (stub, input)
+}
+
+#[test]
+fn a_page_of_250_batches_proposal_writes() {
+    let (stub, input) = stage_affirmations(500);
+    let start = Instant::now();
+    let out = stub.page("ideas-review-apply", input, "local", &[]);
+    let elapsed = start.elapsed();
+    assert_eq!(data(&out)["applied"]["affirm"], 250);
+    let state = stub.state.lock().unwrap();
+    eprintln!(
+        "250 elapsed={elapsed:?} decisions={} put_transactions={} records_written={}",
+        state.decides.len(),
+        state.writes.len(),
+        state.writes.iter().sum::<usize>()
+    );
+    assert_eq!(state.affirmed.len(), 250);
+    assert_eq!(state.decides.len(), 250);
+    assert_eq!(state.writes, [250, 250]);
+}
+
+#[test]
+fn a_lost_mark_resumes_without_deciding_twice() {
+    let (stub, input) = stage_affirmations(3);
+    stub.state.lock().unwrap().fail_mark = Some(3);
+    let out = stub.page("ideas-review-apply", input.clone(), "local", &[]);
+    assert_eq!(out["success"], false);
+    assert!(!stub.decided().is_empty());
+
+    let retry = stub.page("ideas-review-apply", input, "local", &[]);
+    assert_eq!(stub.decided().len(), 3);
+    // Only the failed row remains staged. Its siblings committed in the same batch.
+    assert_eq!(data(&retry)["applied"]["affirm"], 1);
+    assert_eq!(data(&retry)["pending"]["staged"], 0);
+    assert_eq!(
+        stub.state
+            .lock()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|((k, _), v)| k == "proposal"
+                && v["state"] == "applied"
+                && v["decided"]["level"] == "local")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn a_changed_proposal_is_refused_individually() {
+    let (stub, input) = stage_affirmations(3);
+    stub.state.lock().unwrap().on_decide = Some(|state| {
+        state.on_decide = None;
+        let (_, p) = state
+            .records
+            .iter_mut()
+            .filter(|((kind, _), _)| kind == "proposal")
+            .max_by_key(|(_, v)| v["idea"].as_str().unwrap().to_owned())
+            .unwrap();
+        p["reason"] = json!("Changed after approval");
+    });
+    let out = stub.page("ideas-review-apply", input, "local", &[]);
+    assert_eq!(data(&out)["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(stub.decided().len(), 2);
+}
+
+#[test]
+fn stopped_affirmations_resume_in_order_after_a_new_confirmation() {
+    for stop in [0, 2, 4] {
+        let (stub, input) = stage_affirmations(4);
+        {
+            let mut state = stub.state.lock().unwrap();
+            if stop == 4 {
+                state.fail_batch = Some(1);
+            } else {
+                state.fail_decision = Some(stop);
+            }
+        }
+        let failed = stub.page("ideas-review-apply", input.clone(), "local", &[]);
+        assert_eq!(failed["success"], false);
+        assert_eq!(stub.decided().len(), stop);
+        let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+        let rows = data(&shown)["proposals"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row["unfinished"] == true));
+        let order: Vec<_> = rows
+            .iter()
+            .map(|row| (format!("{}.1", row["idea"].as_str().unwrap()), "affirm"))
+            .collect();
+        let preview = stub.paged("ideas-review-preview", input.clone(), 1);
+        assert_eq!(data(&preview)["items"].as_array().unwrap().len(), 4);
+        let unstage = stub.call(
+            "ideas-review-unstage",
+            json!({"review":input["review"],"all":true}),
+        );
+        assert_eq!(data(&unstage)["unstaged"], 0);
+        let retried = stub.page("ideas-review-apply", input, "local", &[]);
+        assert_eq!(data(&retried)["applied"]["affirm"], 4);
+        assert_eq!(stub.decided(), order);
+    }
+}
+
+#[test]
+fn reapproval_preserves_completed_affirmations_and_pulls_only_pending_ones() {
+    let (stub, input) = stage_affirmations(3);
+    stub.state.lock().unwrap().fail_decision = Some(1);
+    let failed = stub.page("ideas-review-apply", input.clone(), "local", &[]);
+    assert_eq!(failed["success"], false);
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let rows = data(&shown)["proposals"].as_array().unwrap();
+    // The same person affirmed the second wording elsewhere during the stop.
+    stub.state
+        .lock()
+        .unwrap()
+        .affirmed
+        .insert(format!("{}.1", rows[1]["idea"].as_str().unwrap()));
+    let excluded: Vec<_> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    let out = stub.page("ideas-review-apply", input, "local", &excluded);
+    assert_eq!(data(&out)["applied"]["affirm"], 2);
+    assert_eq!(data(&out)["pulled"][0]["proposal"], rows[2]["id"]);
+    assert_eq!(stub.decided().len(), 1);
+}
+
+#[test]
+fn an_interruption_between_batches_resumes_only_unfinished_rows() {
+    for batch in [1, 3] {
+        let (stub, input) = stage_affirmations(257);
+        stub.state.lock().unwrap().fail_batch = Some(batch);
+        let failed = stub.page("ideas-review-apply", input.clone(), "local", &[]);
+        assert_eq!(failed["success"], false);
+        assert_eq!(stub.decided().len(), if batch == 1 { 0 } else { 257 });
+        let out = stub.page("ideas-review-apply", input, "local", &[]);
+        assert_eq!(data(&out)["pending"]["staged"], 0);
+        assert_eq!(stub.decided().len(), 257);
+        assert_eq!(stub.state.lock().unwrap().affirmed.len(), 257);
+    }
+}
+
+#[test]
+fn fresh_confirmation_after_page_resize_keeps_the_completed_effect() {
+    let (stub, input) = stage_affirmations(4);
+    stub.state.lock().unwrap().fail_decision = Some(2);
+    assert_eq!(
+        stub.page("ideas-review-apply", input.clone(), "local", &[])["success"],
+        false
+    );
+    let mut other = stub.person_context("ideas-review-apply");
+    other.on_behalf_of = Some("ben".into());
+    assert_eq!(code(&stub.run(other, input.clone())), "CONFLICT");
+    stub.state.lock().unwrap().smaller_pages = true;
+    assert_eq!(
+        code(&stub.paged("ideas-review-preview", input.clone(), 1)),
+        "CONFLICT"
+    );
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let fresh = json!({"review":input["review"],"part":"*","digest":data(&shown)["digest"]});
+    let out = stub.person("ideas-review-apply", fresh);
+    assert_eq!(data(&out)["applied"]["affirm"], 4);
+    assert_eq!(stub.decided().len(), 4);
+    for (i, row) in data(&shown)["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let saved = stub.body("proposal", row["id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            saved["decided"]["level"],
+            if i < 2 { "local" } else { "terminal" }
+        );
+        assert_eq!(
+            saved["effect"]["wording"],
+            format!("{}.1", row["idea"].as_str().unwrap())
+        );
+    }
+}
+
+#[test]
+fn unfinished_groups_cannot_be_replaced_or_mixed() {
+    let (stub, input) = stage_affirmations(2);
+    stub.state.lock().unwrap().fail_decision = Some(0);
+    assert_eq!(
+        stub.person("ideas-review-apply", input.clone())["success"],
+        false
+    );
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let rows = &data(&shown)["proposals"];
+    let captured = stub.call(
+        "ideas-capture",
+        json!({"ideas":[{"statement":BEDS[0],"type":"principle"}]}),
+    );
+    let extra = &data(&captured)["ideas"][0]["id"];
+    for id in [&rows[0]["idea"], extra] {
+        let refused=stub.call("ideas-review-stage",json!({"review":input["review"],"proposals":[{"idea":id,"version":1,"decide":"decline","reason":"No.","group":"affirm"}]}));
+        assert_eq!(code(&refused), "CONFLICT");
+    }
+    let unstage = stub.call(
+        "ideas-review-unstage",
+        json!({"review":input["review"],"all":true}),
+    );
+    assert_eq!(data(&unstage)["unfinished"].as_array().unwrap().len(), 2);
+    let staged = stub.call(
+        "ideas-review-stage",
+        json!({"review":input["review"],"proposals":[decline(extra.as_str().unwrap())]}),
+    );
+    let whole = json!({"review":input["review"],"part":"*","digest":data(&staged)["digest"]});
+    assert_eq!(code(&stub.person("ideas-review-apply", whole)), "CONFLICT");
+    let group = &data(&staged)["parts"][0];
+    let out = stub.person(
+        "ideas-review-apply",
+        json!({"review":input["review"],"part":"affirm","digest":group["digest"]}),
+    );
+    assert_eq!(data(&out)["applied"]["affirm"], 2);
+}
+
+#[test]
+fn pulling_an_unreadable_proposal_records_the_disagreement() {
+    let (stub, input) = stage_affirmations(1);
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let row = &data(&shown)["proposals"][0];
+    stub.state
+        .lock()
+        .unwrap()
+        .records
+        .remove(&("idea".into(), row["idea"].as_str().unwrap().into()));
+    let fresh = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let out = stub.page(
+        "ideas-review-apply",
+        json!({"review":input["review"],"part":"*","digest":data(&fresh)["digest"]}),
+        "local",
+        &[row["id"].as_str().unwrap()],
+    );
+    assert_eq!(data(&out)["pulled"][0]["proposal"], row["id"]);
+    assert!(stub.decided().is_empty());
+}
+
+#[test]
+fn an_interrupted_terminal_preview_still_fits_the_same_budget() {
+    let (stub, input) = stage_affirmations(48);
+    let chars = || {
+        data(&stub.call("ideas-review-preview", input.clone()))["preview"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .filter(|c| *c != '\n')
+            .count()
+    };
+    let before = chars();
+    assert!(before <= 6000);
+    stub.state.lock().unwrap().fail_batch = Some(1);
+    assert_eq!(
+        stub.person("ideas-review-apply", input.clone())["success"],
+        false
+    );
+    assert_eq!(stub.decided().len(), 48);
+    assert!(chars() <= before);
+    assert_eq!(
+        data(&stub.person("ideas-review-apply", input))["applied"]["affirm"],
+        48
+    );
+}
+
+#[test]
+fn a_refused_first_decision_leaves_no_lock_on_the_group() {
+    let (stub, input) = stage_affirmations(3);
+    stub.state.lock().unwrap().refuse_decision = true;
+    assert_eq!(
+        stub.person("ideas-review-apply", input.clone())["success"],
+        false
+    );
+    let unstage = stub.call(
+        "ideas-review-unstage",
+        json!({"review":input["review"],"all":true}),
+    );
+    assert_eq!(data(&unstage)["unstaged"], 3);
+}
+
+#[test]
+fn a_plan_conflict_preserves_the_skip_order() {
+    let (stub, input) = stage_affirmations(3);
+    let show = || stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let shown = show();
+    let rows = &data(&shown)["proposals"];
+    {
+        let mut state = stub.state.lock().unwrap();
+        state
+            .affirmed
+            .insert(format!("{}.1", rows[0]["idea"].as_str().unwrap()));
+        state.refuse_in_batch = Some((1, umbel_sdk::HostError::Conflict { current: None }));
+    }
+    let fresh = show();
+    let out = stub.person(
+        "ideas-review-apply",
+        json!({"review":input["review"],"part":"*","digest":data(&fresh)["digest"]}),
+    );
+    assert_eq!(
+        data(&out)["skipped"],
+        json!([
+            {"proposal":rows[0]["id"],"reason":"already"},
+            {"proposal":rows[1]["id"],"reason":"proposal-changed"}
+        ])
+    );
+    assert_eq!(stub.decided().len(), 1);
+}
+
+#[test]
+fn an_agent_can_identify_the_items_it_could_not_unstage() {
+    let (stub, input) = stage_affirmations(1);
+    stub.state.lock().unwrap().fail_decision = Some(0);
+    assert_eq!(
+        stub.person("ideas-review-apply", input.clone())["success"],
+        false
+    );
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let id = &data(&shown)["proposals"][0]["id"];
+    let out = stub.call(
+        "ideas-review-unstage",
+        json!({"review":input["review"],"proposals":[id]}),
+    );
+    assert_eq!(data(&out)["unfinished"], json!([id]));
+}
+
+#[test]
+fn replacement_conflict_explains_how_to_finish_the_group() {
+    let (stub, input) = stage_affirmations(1);
+    stub.state.lock().unwrap().fail_decision = Some(0);
+    assert_eq!(
+        stub.person("ideas-review-apply", input.clone())["success"],
+        false
+    );
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let idea = data(&shown)["proposals"][0]["idea"].as_str().unwrap();
+    let out = stub.call(
+        "ideas-review-stage",
+        json!({"review":input["review"],"proposals":[decline(idea)]}),
+    );
+    assert_eq!(code(&out), "CONFLICT");
+    assert!(
+        out["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("group")
+    );
+    assert_ne!(out["error"]["details"]["field"], "digest");
+}
+
+#[test]
+fn takeover_preserves_a_completed_decisions_proof() {
+    let (stub, input) = stage_affirmations(3);
+    stub.state.lock().unwrap().fail_decision = Some(2);
+    assert_eq!(
+        stub.page("ideas-review-apply", input.clone(), "local", &[])["success"],
+        false
+    );
+    let at = "2026-06-14T07:00:00Z";
+    {
+        let mut state = stub.state.lock().unwrap();
+        let id = state.decides[1].0.clone();
+        state.proofs.insert(
+            id,
+            umbel_sdk::umbel_store::lane::Affirmation {
+                level: "verified".into(),
+                at: at.into(),
+                seen: None,
+            },
+        );
+    }
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let mut other = stub.person_context("ideas-review-apply");
+    other.on_behalf_of = Some("ben".into());
+    let out = stub.run(
+        other,
+        json!({"review":input["review"],"part":"*","digest":data(&shown)["digest"]}),
+    );
+    assert_eq!(data(&out)["applied"]["affirm"], 3);
+    let first = &data(&shown)["proposals"][0];
+    assert_eq!(
+        stub.body("proposal", first["id"].as_str().unwrap())
+            .unwrap()["decided"]["level"],
+        "local"
+    );
+    let second = &data(&shown)["proposals"][1];
+    let marked = stub
+        .body("proposal", second["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(marked["decided"]["level"], "verified");
+    assert_eq!(marked["decidedAt"], at);
+}
+
+#[test]
+fn refused_decision_does_not_change_staged_by() {
+    let (stub, input) = stage_affirmations(2);
+    let show = || stub.call("ideas-review-show", json!({"review":input["review"]}));
+    let before = show();
+    stub.state.lock().unwrap().refuse_decision = true;
+    assert_eq!(
+        stub.person("ideas-review-apply", input.clone())["success"],
+        false
+    );
+    stub.state.lock().unwrap().proposal_writer = Some("human:other".into());
+    assert_eq!(
+        data(&show())["proposals"][0]["stagedBy"],
+        data(&before)["proposals"][0]["stagedBy"]
+    );
+}

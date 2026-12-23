@@ -39,8 +39,8 @@ pub(crate) struct Part {
 /// call: its entry, `[id, state, held, standing, flags]`, with `null`s for what cannot be read.
 #[derive(Debug)]
 pub(crate) struct Ideas {
-    page: Value,
-    seen: BTreeMap<String, Value>,
+    pub(super) page: Value,
+    pub(super) seen: BTreeMap<String, Value>,
 }
 
 impl Ideas {
@@ -237,7 +237,7 @@ pub(crate) fn confirmed(
     part: &str,
     digest_given: &str,
     limits: &Limits,
-) -> Result<Vec<Stored>, Outcome> {
+) -> Result<(Vec<Stored>, Ideas), Outcome> {
     let part_max = limits.part_max;
     let host = |error: HostError| fail::host(&error);
     let readable = crate::ids::is_id(review, crate::records::REVIEW_PREFIX)
@@ -254,9 +254,35 @@ pub(crate) fn confirmed(
         return Err(fail::whole_too_large(items.len(), part_max));
     }
     let refs: Vec<&Stored> = items.iter().collect();
-    let found = digest(cx, call, &refs, &mut Ideas::of(limits)).map_err(host)?;
-    if found != digest_given {
-        return Err(fail::part_changed());
+    let mut ideas = Ideas::of(limits);
+    super::stage::prefetch_digest(cx, call, &items, &mut ideas).map_err(host)?;
+    let found = digest(cx, call, &refs, &mut ideas).map_err(host)?;
+    if items.iter().any(|s| s.plan.is_some()) && items.iter().any(|s| s.proposal.decide != "affirm")
+    {
+        return Err(fail::unfinished_group());
     }
-    Ok(items)
+    if found != digest_given {
+        // A partial plan batch can leave unplanned rows. Those are eligible only
+        // if restoring the confirmed hashes reproduces the entire original part.
+        let mut original = items.clone();
+        let mut planned = 0;
+        for item in &mut original {
+            if let Some(plan) = &item.plan {
+                if !plan.matches(call, part, digest_given) || !plan.accepts(item, &ideas) {
+                    return Err(fail::part_changed());
+                }
+                item.hash = plan.original.clone();
+                planned += 1;
+            }
+        }
+        if planned == 0
+            || (planned != items.len()
+                && digest(cx, call, &original.iter().collect::<Vec<_>>(), &mut ideas)
+                    .map_err(host)?
+                    != digest_given)
+        {
+            return Err(fail::part_changed());
+        }
+    }
+    Ok((items, ideas))
 }

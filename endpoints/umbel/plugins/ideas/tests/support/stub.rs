@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use umbel_sdk::umbel_store::lane::{
-    Decision, FindPage, LaneRecord, MatchHit, MatchPage, MatchResult, MeaningState, RecordFind,
-    RecordMatch, Standing, StandingLabel,
+    Affirmation, Decision, FindPage, LaneRecord, MatchHit, MatchPage, MatchResult, MeaningState,
+    RecordFind, RecordMatch, Standing, StandingLabel,
 };
 use umbel_sdk::umbel_store::{ContentHash, Envelope, Expect, Record, RecordMeta};
 use umbel_sdk::{
@@ -42,6 +42,8 @@ pub struct State {
     pub draws: u64,
     /// The wordings that read affirmed.
     pub affirmed: BTreeSet<String>,
+    /// Optional standing proof returned by a wording read after a decision.
+    pub proofs: BTreeMap<String, Affirmation>,
     /// Every `record_decide` the plugin made, in order: the wording's id and the decision.
     pub decides: Vec<(String, Decision)>,
     /// Run inside each `record_decide`, to change the store in the middle of a call.
@@ -50,6 +52,16 @@ pub struct State {
     /// `record_put_with`, the batch's length for `record_put_many`, which the host commits as
     /// one transaction (#4534).
     pub writes: Vec<usize>,
+    /// Interrupt a final proposal write after this many recorded decisions.
+    pub fail_mark: Option<usize>,
+    /// Stop before this zero-based decision or put batch, once.
+    pub fail_decision: Option<usize>,
+    pub fail_batch: Option<usize>,
+    /// Simulate a page-size update between confirmations.
+    pub smaller_pages: bool,
+    pub refuse_decision: bool,
+    /// Principal on the last write, for tests of host-sealed attribution.
+    pub proposal_writer: Option<String>,
     /// Run at the start of each `record_put_many`, to change the store before its batch.
     pub on_put_many: Option<fn(&mut State)>,
     /// Run at the start of each `record_find`, to change the store mid-export.
@@ -120,6 +132,12 @@ impl PackServices for Stub {
             .join("packs")
             .join(pack)
             .join(path);
+        if path.ends_with("limits.toml") && self.state.lock().unwrap().smaller_pages {
+            return Ok(std::fs::read_to_string(file)
+                .unwrap()
+                .replace("page_items = 20", "page_items = 19")
+                .into_bytes());
+        }
         std::fs::read(file).map_err(|error| HostError::NotFound(error.to_string()))
     }
 }
@@ -160,6 +178,13 @@ impl Stub {
         options: &RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
         let mut state = self.state.lock().unwrap();
+        if kind == "proposal"
+            && body["state"] == "applied"
+            && state.fail_mark == Some(state.decides.len())
+        {
+            state.fail_mark = None;
+            return Err(HostError::Busy("interrupted".into()));
+        }
         // The expectation first, then the access targets, as the embedded store checks them.
         let key = (kind.to_owned(), id.to_owned());
         match &expect {
@@ -238,6 +263,10 @@ impl RecordWriteServices for Stub {
     ) -> Result<Vec<Result<RecordMeta, HostError>>, HostError> {
         let refused = {
             let mut state = self.state.lock().unwrap();
+            if state.fail_batch == Some(state.writes.len()) {
+                state.fail_batch = None;
+                return Err(HostError::Busy("stopped before batch".into()));
+            }
             state.writes.push(puts.len());
             if let Some(hook) = state.on_put_many {
                 hook(&mut state);
@@ -267,6 +296,15 @@ impl RecordWriteServices for Stub {
             .contains_key(&(kind.to_owned(), id.to_owned()))
         {
             return Err(HostError::NotFound(id.to_owned()));
+        }
+        if state.refuse_decision {
+            return Err(HostError::NotGranted(
+                "RECORD_DECISION_NOT_THE_PERSON".into(),
+            ));
+        }
+        if state.fail_decision == Some(state.decides.len()) {
+            state.fail_decision = None;
+            return Err(HostError::Busy("stopped before decision".into()));
         }
         state.decides.push((id.to_owned(), decision));
         if let Some(hook) = state.on_decide {
@@ -303,7 +341,13 @@ impl RecordServices for Stub {
         Ok(state
             .records
             .get(&(kind.to_owned(), id.to_owned()))
-            .map(|body| lane(kind, id, body, state.affirmed.contains(id))))
+            .map(|body| {
+                let mut row = lane(kind, id, body, state.affirmed.contains(id));
+                if let Some(label) = &mut row.label {
+                    label.affirmed = state.proofs.get(id).cloned();
+                }
+                row
+            }))
     }
 
     fn record_find(&self, _space: &str, query: &RecordFind) -> Result<FindPage, HostError> {
@@ -334,7 +378,15 @@ impl RecordServices for Stub {
             .records
             .iter()
             .filter(|((kind, _), body)| *kind == query.kind && passes(body))
-            .map(|((kind, id), body)| lane(kind, id, body, state.affirmed.contains(id)))
+            .map(|((kind, id), body)| {
+                let mut row = lane(kind, id, body, state.affirmed.contains(id));
+                if kind == "proposal"
+                    && let Some(writer) = &state.proposal_writer
+                {
+                    row.record.envelope.principal = Some(writer.clone());
+                }
+                row
+            })
             .collect();
         let total = items.len() as u64;
         // In id order, from after the cursor, which is the last id of the page before.
@@ -477,7 +529,7 @@ impl Stub {
         self.run(call, input)
     }
 
-    fn person_context(&self, command: &str) -> CallContext {
+    pub fn person_context(&self, command: &str) -> CallContext {
         CallContext {
             command: command.to_owned(),
             trace_id: "t".to_owned(),
@@ -492,7 +544,7 @@ impl Stub {
         }
     }
 
-    fn run(&self, call: CallContext, input: Value) -> Value {
+    pub fn run(&self, call: CallContext, input: Value) -> Value {
         let command = call.command.clone();
         let mut cx = Cx::new(call, self.clone());
         umbel_plugin_ideas::plugin()
