@@ -73,8 +73,9 @@ export function memberInfo(line) {
 export const memberKey = (line) => memberInfo(line).key;
 
 /**
- * @returns {{ format: string | null, entries: Map<string, { kind: string, text: string }> }}
- *   keys are `<subpath>`, `<subpath> <export>` and `<subpath> <export>.<member>`
+ * @returns {{ format: string | null, entries: Map<string, { kind: string, text: string, at: string[] }> }}
+ *   keys are `<subpath>`, `<subpath> <export>` and `<subpath> <export>.<member>`; `at` holds the
+ *   same parts apart, because a subpath can hold dots and spaces of its own
  */
 export function parseReport(text) {
 	const lines = text.replace(/\r\n/g, '\n').split('\n');
@@ -93,12 +94,12 @@ export function parseReport(text) {
 		const heading = line.match(/^## `(.+)`$/);
 		if (heading) {
 			subpath = heading[1];
-			add(subpath, { kind: 'entry', text: '' });
+			add(subpath, { kind: 'entry', text: '', at: [subpath] });
 			continue;
 		}
 		if (subpath === null) continue;
 		if (!inFence && line.startsWith('File: ')) {
-			add(subpath, { kind: 'entry', text: line });
+			add(subpath, { kind: 'entry', text: line, at: [subpath] });
 			continue;
 		}
 		if (line === '```ts') {
@@ -121,6 +122,7 @@ export function parseReport(text) {
 				optional: info.optional,
 				abstract: info.abstract,
 				text: member,
+				at: [...current.at, info.key],
 			});
 			continue;
 		}
@@ -128,8 +130,8 @@ export function parseReport(text) {
 		const kind = match?.[1] ?? 'unknown';
 		const name = match?.[2] ?? line;
 		const header = line.replace(/ \{\}?$/, '');
-		current = { key: `${subpath} ${name}`, kind };
-		add(current.key, { kind, text: header });
+		current = { key: `${subpath} ${name}`, kind, at: [subpath, name] };
+		add(current.key, { kind, text: header, at: current.at });
 	}
 	return { format, entries };
 }
@@ -564,6 +566,10 @@ const REQUIRED_MEMBER_CONTAINERS = new Set(['interface', 'type']);
 
 /** Whether `key` names an export of the entry point, or a member of the export, `parent` names. */
 const within = (key, parent) => key.startsWith(`${parent} `) || key.startsWith(`${parent}.`);
+/** The same, decided by a change's place in the report rather than by the text of its key. */
+const placeOf = ({ before, after }) => (before ?? after).at;
+export const inside = (at, parent) =>
+	at.length > parent.length && parent.every((part, i) => at[i] === part);
 
 const noun = (what) => (what === 'member' ? 'member' : what === 'entry' ? 'entry point' : 'export');
 
@@ -588,9 +594,26 @@ function literalValues(entry) {
 }
 
 /** The bump a set of report changes needs, with one reason per change that sets it. */
-export function requiredBumps(changes, { packageName } = {}) {
+export function requiredBumps(changes, options) {
+	const { major, minor } = classifyChanges(changes, options);
+	const reasons = (found) => found.map(({ reason }) => reason);
+	if (major.length) return { level: 'major', reasons: reasons(major) };
+	if (minor.length) return { level: 'minor', reasons: reasons(minor) };
+	return { level: null, reasons: [] };
+}
+
+/**
+ * Each change as `{ item, reason }`: `major` and `minor` hold those that need that bump, and `other`
+ * the unexported declarations that joined or left, which need none by themselves. A change inside
+ * something that is itself new or gone is left out. `exact` finds that by place: the text of the
+ * keys also takes `./theme.css` for a part of `./theme`, which `requiredBumps` still does.
+ */
+export function classifyChanges(changes, { packageName, exact = false } = {}) {
+	const partOf = (item, other) =>
+		exact ? inside(placeOf(item), placeOf(other)) : within(item.key, other.key);
 	const major = [];
 	const minor = [];
+	const other = [];
 	for (const item of changes) {
 		const label = item.key.replace(/^(\S+|\(not exported\)) /, (_, sub) =>
 			sub === '.' ? '' : `${sub} `
@@ -599,13 +622,16 @@ export function requiredBumps(changes, { packageName } = {}) {
 		// A declaration joining or leaving the unexported section changes nothing a caller names.
 		const unexported = item.key === NOT_EXPORTED || item.key.startsWith(`${NOT_EXPORTED} `);
 		const isContainer = what !== 'member';
-		if (unexported && isContainer && item.change !== 'changed') continue;
+		if (unexported && isContainer && item.change !== 'changed') {
+			if (item.key !== NOT_EXPORTED) other.push({ item, reason: `${item.change} ${label}` });
+			continue;
+		}
 		if (item.change === 'removed') {
 			// An export or entry point whose members all go is reported once, at its own key.
 			const parent = changes.some(
-				(other) => other.change === 'removed' && other !== item && within(item.key, other.key)
+				(other) => other.change === 'removed' && other !== item && partOf(item, other)
 			);
-			if (!parent) major.push(`removed ${noun(what)} ${label}`);
+			if (!parent) major.push({ item, reason: `removed ${noun(what)} ${label}` });
 		} else if (item.change === 'changed') {
 			if (packageName === VIOLET_PACKAGE) {
 				const old = literalValues(item.before);
@@ -613,23 +639,24 @@ export function requiredBumps(changes, { packageName } = {}) {
 				if (old && now) {
 					const removed = old.difference(now);
 					if (removed.size)
-						major.push(
-							`changed export ${label}: removed ${[...removed].map((value) => JSON.stringify(value)).join(', ')}`
-						);
-					else if (now.size > old.size) minor.push(`added literal values to ${label}`);
+						major.push({
+							item,
+							reason: `changed export ${label}: removed ${[...removed].map((value) => JSON.stringify(value)).join(', ')}`,
+						});
+					else if (now.size > old.size)
+						minor.push({ item, reason: `added literal values to ${label}` });
 					continue;
 				}
 			}
 			const compatible = compatibleChange(item.before, item.after, item.key, packageName);
-			if (compatible) minor.push(`${compatible} to ${label}`);
+			if (compatible) minor.push({ item, reason: `${compatible} to ${label}` });
 			else
-				major.push(
-					`changed ${noun(what)} ${label}: \`${item.before.text}\` is now \`${item.after.text}\``
-				);
+				major.push({
+					item,
+					reason: `changed ${noun(what)} ${label}: \`${item.before.text}\` is now \`${item.after.text}\``,
+				});
 		} else if (
-			changes.some(
-				(other) => other.change === 'added' && other !== item && within(item.key, other.key)
-			)
+			changes.some((other) => other.change === 'added' && other !== item && partOf(item, other))
 		) {
 			// Part of an export or entry point that is itself new.
 		} else if (
@@ -637,10 +664,11 @@ export function requiredBumps(changes, { packageName } = {}) {
 			((REQUIRED_MEMBER_CONTAINERS.has(item.after.container) && !item.after.optional) ||
 				(item.after.container === 'class' && item.after.abstract))
 		) {
-			major.push(`new ${item.after.abstract ? 'abstract' : 'required'} member ${label}`);
-		} else minor.push(`added ${noun(what)} ${label}`);
+			major.push({
+				item,
+				reason: `new ${item.after.abstract ? 'abstract' : 'required'} member ${label}`,
+			});
+		} else minor.push({ item, reason: `added ${noun(what)} ${label}` });
 	}
-	if (major.length) return { level: 'major', reasons: major };
-	if (minor.length) return { level: 'minor', reasons: minor };
-	return { level: null, reasons: [] };
+	return { major, minor, other };
 }

@@ -63,6 +63,7 @@ export const testFiles = [
 	'scripts/loam-exit-check.test.mjs',
 	'scripts/release-control.test.mjs',
 	'scripts/release-prerelease.test.mjs',
+	'scripts/release-paired-preview.test.mjs',
 	'scripts/release-track.test.mjs',
 	'scripts/release/api-report.test.mjs',
 	'scripts/release/changeset.test.mjs',

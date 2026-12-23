@@ -1,0 +1,130 @@
+name: Paired preview PR
+
+# Opens the one release pull request for exactly @lushly-dev/violet-elements and
+# @lushly-dev/fast-element, from a list the owner approved (#5321). Nobody starts it before the
+# owner approves that exact list: docs/operations/platform-releases.md, "Paired preview".
+#
+# It publishes nothing. release.yml publishes, unchanged, once the pull request's release intent
+# reaches main. The pull request has a branch of its own, so the two that release.yml refreshes
+# (changeset-release/npm-main and changeset-release/npm-prerelease) are never read as this one's
+# or written.
+on:
+  workflow_dispatch:
+    inputs:
+      approved_list:
+        description: The approved list, the one line `release-paired-preview.mjs propose` printed
+        required: true
+        type: string
+
+# Each job names what it reads. Only the release App's token writes, and only the last step of the
+# second job has it.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  LEFTHOOK: '0'
+
+jobs:
+  # Rebuilds the whole proposal and compares it to the approved list. It runs installed packages
+  # (Changesets, the formatter, the TypeScript compiler), so it never holds the App's key.
+  check:
+    name: Check the approved list
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      # A failed run, not a skipped one, so a start from another branch reads as refused. The
+      # script refuses it again.
+      - name: Refuse a start from any branch but main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::This workflow starts only from main, not $GITHUB_REF."
+          exit 1
+
+      # main's tip, also on a rerun: a rerun keeps the first attempt's commit, and the list must
+      # be reviewed again once main has moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js and pnpm
+        uses: ./.github/actions/setup-node-pnpm
+
+      # The list reaches the script as an environment variable, never as shell text.
+      - name: Rebuild the proposal and compare it with the approved list
+        run: node scripts/release-paired-preview.mjs check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PAIRED_PREVIEW_LIST: ${{ inputs.approved_list }}
+          PAIRED_PREVIEW_BUNDLE: ${{ runner.temp }}/paired-preview.bundle
+
+      # The name holds the attempt, so rerunning only the second job finds nothing to push: every
+      # attempt checks again.
+      - name: Keep the approved commit for the next job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paired-preview.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  # A runner of its own that installs no packages. It pushes the commit whose id the list names.
+  open:
+    name: Open the approved pull request
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Get the approved commit of this attempt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paired-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paired-preview
+
+      # Before the App's token exists: the bundle comes from a runner that ran installed packages.
+      - name: Read the commit and refuse any but the approved one
+        run: node scripts/release-paired-open.mjs receive
+        env:
+          PAIRED_PREVIEW_LIST: ${{ inputs.approved_list }}
+          PAIRED_PREVIEW_BUNDLE: ${{ runner.temp }}/paired-preview/paired-preview.bundle
+
+      # The App and the two permissions release.yml's version pull requests use. A pull request
+      # GITHUB_TOKEN opens starts no checks, so there is no fallback to it.
+      - name: Create release pull request token
+        id: pr-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_TAG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_TAG_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pull request with the approved commit
+        run: node scripts/release-paired-open.mjs open
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TOKEN: ${{ steps.pr-token.outputs.token }}
+          APP_SLUG: ${{ steps.pr-token.outputs.app-slug }}
+          PAIRED_PREVIEW_LIST: ${{ inputs.approved_list }}
