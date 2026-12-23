@@ -16,7 +16,7 @@ export {
 	type PanelEventV1,
 	PICK_LIMITS,
 	type PortLike,
-	panelEvent,
+	panelEvents,
 	pickBody,
 	pickBodyIs,
 	type RuntimeLauncherV1,

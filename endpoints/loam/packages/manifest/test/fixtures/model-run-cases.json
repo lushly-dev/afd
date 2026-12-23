@@ -1,0 +1,2583 @@
+{
+	"description": "Shared cross-language cases for what Loam's ModelStreamGuard joins beyond one tool call or one request (phase 5 spec 4.2, #5545): each `body` is a request a run sends after earlier rounds, and `chunks` is its answer. `passed` is how many whole chunks reach the page before a refusal; a stream that is not refused passes whole.",
+	"cases": [
+		{
+			"name": "anthropic-text-split-after-an-earlier-request-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "Look sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" and a long enough rest of it\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-text-split-in-single-characters-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "Look sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"2\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"3\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"4\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"5\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"6\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"7\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"8\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"9\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"b\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"c\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"d\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"e\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"f\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-text-split-across-three-requests-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "sk-r"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "un-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c2",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c2",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-text-escaped-split-after-an-earlier-request-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "sk-run-01\\u00"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"323456789abcdef\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-text-after-an-earlier-key-prefix-passes",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "It starts sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" and goes on, \"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"well past the length of the key\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "anthropic-text-after-no-earlier-reply-passes",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" and a long enough rest of it\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "anthropic-text-after-a-persons-and-a-results-key-prefix-passes",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "sk-run-01"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "Looking. "
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "sk-run-01"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" and a long enough rest of it\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "anthropic-text-after-an-earlier-whole-key-passes",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "It is sk-run-0123456789abcdef"
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": "again"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"No, \"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"it is not shown again\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "anthropic-text-without-a-key-passes",
+			"kind": "anthropic",
+			"key": null,
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "Look sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-text-split-after-an-earlier-request-refused",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Look sk-run-01"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"23456789abcdef\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\" and a long enough rest of it\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef and a long enough rest of it\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef and a long enough rest of it\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 2
+			}
+		},
+		{
+			"name": "openai-text-split-in-single-characters-refused",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Look sk-run-01"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"2\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"3\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"4\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"5\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"6\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"7\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"8\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"9\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"a\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"b\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"c\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"d\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"e\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"f\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 3
+			}
+		},
+		{
+			"name": "openai-text-split-across-three-requests-refused",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "sk-r"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "un-01"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c2",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c2",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"23456789abcdef\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 2
+			}
+		},
+		{
+			"name": "openai-text-escaped-split-after-an-earlier-request-refused",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "sk-run-01\\u00"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"323456789abcdef\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"323456789abcdef\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"323456789abcdef\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 2
+			}
+		},
+		{
+			"name": "openai-text-after-an-earlier-key-prefix-passes",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "It starts sk-run-01"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\" and goes on, \"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"well past the length of the key\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\" and goes on, well past the length of the key\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\" and goes on, well past the length of the key\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-text-after-no-earlier-reply-passes",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"23456789abcdef\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\" and a long enough rest of it\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef and a long enough rest of it\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef and a long enough rest of it\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-text-after-a-persons-and-a-results-key-prefix-passes",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "sk-run-01"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Looking. "
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "sk-run-01"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"23456789abcdef\"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\" and a long enough rest of it\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef and a long enough rest of it\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef and a long enough rest of it\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-text-after-an-earlier-whole-key-passes",
+			"kind": "openai",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "It is sk-run-0123456789abcdef"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "again"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"No, \"}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"it is not shown again\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"No, it is not shown again\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"No, it is not shown again\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-text-without-a-key-passes",
+			"kind": "openai",
+			"key": null,
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"input": [
+					{
+						"type": "message",
+						"role": "user",
+						"content": [
+							{
+								"type": "input_text",
+								"text": "go"
+							}
+						]
+					},
+					{
+						"type": "message",
+						"role": "assistant",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Look sk-run-01"
+							}
+						]
+					},
+					{
+						"type": "function_call",
+						"call_id": "c1",
+						"name": "note-list",
+						"arguments": "{\"q\": \"x\"}"
+					},
+					{
+						"type": "function_call_output",
+						"call_id": "c1",
+						"output": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n",
+				"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[]}}\n\n",
+				"data: {\"type\":\"response.content_part.added\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"23456789abcdef\"}\n\n",
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef\"}]}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg\",\"content\":[{\"type\":\"output_text\",\"text\":\"23456789abcdef\"}]}]}}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-split-after-an-earlier-request-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "Look sk-run-01",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" and a long enough rest of it\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-text-split-in-single-characters-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "Look sk-run-01",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"2\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"3\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"4\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"5\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"6\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"7\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"8\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"9\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"b\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"c\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"d\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"e\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"f\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-text-split-across-three-requests-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "sk-r",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					},
+					{
+						"role": "assistant",
+						"content": "un-01",
+						"tool_calls": [
+							{
+								"id": "c2",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c2",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-text-escaped-split-after-an-earlier-request-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "sk-run-01\\u00",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"323456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-text-after-an-earlier-key-prefix-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "It starts sk-run-01",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" and goes on, \"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"well past the length of the key\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-after-no-earlier-reply-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" and a long enough rest of it\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-after-a-persons-and-a-results-key-prefix-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "sk-run-01"
+					},
+					{
+						"role": "assistant",
+						"content": "Looking. ",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "sk-run-01"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" and a long enough rest of it\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-after-an-earlier-whole-key-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "It is sk-run-0123456789abcdef"
+					},
+					{
+						"role": "user",
+						"content": "again"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"No, \"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"it is not shown again\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-without-a-key-passes",
+			"kind": "openai-compatible",
+			"key": null,
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": "Look sk-run-01",
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-split-between-calls-sharing-an-id-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-escaped-split-between-calls-sharing-an-id-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\\\\u00\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"323456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-split-around-another-call-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"another\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-split-after-a-call-with-no-index-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"c2\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-split-before-their-call-is-named-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"c2\",\"function\":{\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"note-list\",\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-split-around-a-call-never-named-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-calls-sharing-an-id-without-the-key-pass",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"more\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-key-halves-in-two-calls-pass",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"note-list\",\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-split-after-an-index-below-zero-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":-1,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":-1,\"function\":{\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-arguments-in-a-list-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{\\\"q\\\":\\\"sk-run-01\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":[\"23456789abcdef\\\"}\"]}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-call-id-of-another-type-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":7,\"function\":{\"name\":\"note-list\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-call-name-of-another-type-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":[\"note-list\"],\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-call-entry-of-another-type-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[\"call\"]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-calls-not-in-a-list-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":{\"0\":{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{}\"}}}},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-choices-not-in-a-list-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-run-01\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":{\"0\":{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}}}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-finish-reason-of-another-type-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":1}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-call-that-changes-its-id-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": null,
+						"tool_calls": [
+							{
+								"id": "c1",
+								"type": "function",
+								"function": {
+									"name": "note-list",
+									"arguments": "{\"q\": \"x\"}"
+								}
+							}
+						]
+					},
+					{
+						"role": "tool",
+						"tool_call_id": "c1",
+						"content": "ok"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"note-list\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"arguments\":\"23456789abcdef\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-call-that-gets-its-id-late-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"note-list\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-nothing-in-place-of-lists-and-texts-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":null}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\",\"tool_calls\":null},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":null}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":null,\"function\":{\"name\":null,\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":null}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-of-an-event-of-any-name-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: message\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-run-01\"},\"finish_reason\":null}]}\n\n",
+				"event: thread.note\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"zz\"},\"finish_reason\":null}]}\n\n",
+				"event: message\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef and a long enough rest\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-done-after-a-byte-order-mark-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+				"data: ﻿[DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-one-byte-order-mark-passes",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"﻿data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "openai-compatible-text-behind-two-byte-order-marks-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"﻿﻿data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-run-01\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"23456789abcdef\"},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "openai-compatible-call-behind-two-byte-order-marks-refused",
+			"kind": "openai-compatible",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"﻿﻿data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"note-list\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-one-byte-order-mark-passes",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"﻿event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "anthropic-event-behind-two-byte-order-marks-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"﻿﻿event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-text-split-by-the-text-a-block-opens-with-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-run-01\"}}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"zz\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-text-split-between-requests-by-the-text-a-block-opens-with-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"zz\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-text-split-by-another-kind-of-piece-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-run-01\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"text\":\"zz\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-text-split-between-requests-by-another-kind-of-piece-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"text\":\"zz\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-text-split-by-an-event-with-no-name-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-run-01\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"zz\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-text-split-between-requests-by-an-event-with-no-name-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"zz\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-event-under-another-name-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: note\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"zz\"}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-text-of-another-type-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":[\"zz\"]}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-arguments-split-around-another-call-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"sk-run-01\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"23456789abcdef\\\"}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-arguments-escaped-split-around-another-call-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"sk-run-01\\\\u00\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"323456789abcdef\\\"}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-arguments-split-by-a-server-call-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"sk-run-01\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"s1\",\"name\":\"web_search\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"23456789abcdef\\\"}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 1
+			}
+		},
+		{
+			"name": "anthropic-arguments-in-a-list-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"sk-run-01\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":[\"23456789abcdef\\\"}\"]}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-call-id-of-another-type-refused",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":7,\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"passed": 0
+			}
+		},
+		{
+			"name": "anthropic-calls-with-the-key-halves-pass",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"sk-run-01\\\"}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"note-list\",\"input\":{}}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"23456789abcdef\\\"}\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		},
+		{
+			"name": "anthropic-text-a-block-opens-with-passes",
+			"kind": "anthropic",
+			"key": "sk-run-0123456789abcdef",
+			"body": {
+				"model": "m",
+				"max_tokens": 100,
+				"messages": [
+					{
+						"role": "user",
+						"content": "go"
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "sk-run-01"
+							},
+							{
+								"type": "tool_use",
+								"id": "c1",
+								"name": "note-list",
+								"input": {
+									"q": "x"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "tool_result",
+								"tool_use_id": "c1",
+								"content": "ok"
+							}
+						]
+					}
+				]
+			},
+			"chunks": [
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"23456789abcdef\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" and a long enough rest of it\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok"
+			}
+		}
+	]
+}

@@ -7,7 +7,7 @@
 //!
 //! **A key never leaves this module**: not in a result, an event, an error or a log. Every refusal is a bare code;
 //! nothing a provider or the body holds is logged, so model traffic never reaches the app's stderr (#1448).
-use crate::model_stream_guard::{ModelStreamGuard, StreamGuardStep};
+use crate::model_stream_guard::{ModelStreamGuard, StreamGuardStep, earlier_reply};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -921,6 +921,7 @@ impl Models {
         if serde_json::to_vec(&body).map_or(true, |bytes| bytes.len() > BODY_MAX) {
             return Err(BODY_REFUSED);
         }
+        let earlier = earlier_reply(provider.kind, &body);
         let encoded = checked_body(provider.kind, &provider.model, body)?;
         if stream == 0 || stream > STREAM_ID_MAX {
             return Err(BODY_REFUSED);
@@ -991,7 +992,7 @@ impl Models {
             }
         });
         let task = tokio::spawn(async move {
-            run(stream, request, &emit, secret.as_deref()).await;
+            run(stream, request, &emit, secret.as_deref(), &earlier).await;
             held.lock().await.remove(&stream);
         });
         streams.insert(stream, Slot::Running(task.abort_handle()));
@@ -1058,7 +1059,14 @@ fn emit_text(stream: u64, text: &str, emit: &Emit) {
 /// `{ stream, done, status, code? }` at its end. A refusal (`4xx`, `5xx`) ends with its status and code alone.
 /// A `200` stream is guarded by `ModelStreamGuard`: held raw SSE frames are dropped and the stream aborts with
 /// `502 MODEL_STREAM_REFUSED` if the configured key is detected raw, JSON-escaped, or split across deltas.
-async fn run(stream: u64, request: reqwest::RequestBuilder, emit: &Emit, key: Option<&str>) {
+/// `earlier` is the model's text already in the request, which the answer's text follows in the run's reply (#5545).
+async fn run(
+    stream: u64,
+    request: reqwest::RequestBuilder,
+    emit: &Emit,
+    key: Option<&str>,
+    earlier: &str,
+) {
     let done = |status: u16, code: Option<&str>| {
         let mut detail = json!({ "stream": stream, "done": true, "status": status });
         if let Some(code) = code {
@@ -1087,7 +1095,7 @@ async fn run(stream: u64, request: reqwest::RequestBuilder, emit: &Emit, key: Op
         let mut body = response.bytes_stream();
         let mut total = 0usize;
         let mut pending = Vec::new();
-        let mut guard = ModelStreamGuard::new(key);
+        let mut guard = ModelStreamGuard::after(key, earlier);
         while let Some(chunk) = body.next().await {
             let Ok(chunk) = chunk else {
                 return (status, Some(UNREACHABLE));

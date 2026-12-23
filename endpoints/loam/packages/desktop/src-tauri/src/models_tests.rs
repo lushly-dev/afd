@@ -1029,7 +1029,7 @@ async fn p5_a3_run_refuses_a_quoted_or_split_key_with_model_stream_refused() {
         let emit: Emit = Arc::new(move |event| seen.lock().unwrap().push(event));
         let request =
             reqwest::Client::new().post(format!("http://127.0.0.1:{port}/v1/chat/completions"));
-        run(3, request, &emit, Some(key)).await;
+        run(3, request, &emit, Some(key), "").await;
         let events = events.lock().unwrap();
         let chunks: Vec<&str> = events
             .iter()
@@ -1320,4 +1320,165 @@ async fn p5_a3_a_page_load_start_silences_and_then_cancels_the_pages_streams() {
         .expect("cancelling closed the provider's connection")
         .unwrap();
     assert!(events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn p5_a3_a_runs_joined_text_and_calls_match_the_shared_cross_language_fixture() {
+    #[derive(Deserialize)]
+    struct Expected {
+        outcome: String,
+        passed: Option<usize>,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        kind: Kind,
+        key: Option<String>,
+        body: Value,
+        chunks: Vec<String>,
+        expect: Expected,
+    }
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../manifest/test/fixtures/model-run-cases.json");
+    let raw = std::fs::read_to_string(&path).expect("read model-run-cases.json");
+    let fixture: Fixture = serde_json::from_str(&raw).expect("parse model-run-cases.json");
+    assert!(!fixture.cases.is_empty());
+
+    let mut wrong = Vec::new();
+    for case in fixture.cases {
+        assert!(
+            checked_body(case.kind, "m", case.body.clone()).is_ok(),
+            "case {}: the body is one the relay sends",
+            case.name
+        );
+        let mut guard =
+            ModelStreamGuard::after(case.key.as_deref(), &earlier_reply(case.kind, &case.body));
+        let mut emitted = String::new();
+        let mut outcome = "ok";
+        for step in 0..=case.chunks.len() {
+            let answer = match case.chunks.get(step) {
+                Some(chunk) => guard.take(chunk),
+                None => guard.finish(""),
+            };
+            match answer {
+                StreamGuardStep::Emit(text) => emitted.push_str(&text),
+                StreamGuardStep::Refused => outcome = "refused",
+                StreamGuardStep::Limit => outcome = "limit",
+            }
+            if outcome != "ok" {
+                break;
+            }
+        }
+        let passed = case.expect.passed.unwrap_or(case.chunks.len());
+        if outcome != case.expect.outcome || emitted != case.chunks[..passed].concat() {
+            wrong.push(format!("{}: {outcome}, emitted {emitted:?}", case.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn p5_a3_the_call_ids_a_stream_makes_the_guard_keep_have_a_cap() {
+    let args = "x".repeat(40);
+    let limited = |anthropic: bool, ids: &[&str]| {
+        let mut guard = ModelStreamGuard::new(Some("sk-run-0123456789abcdef"));
+        ids.iter().enumerate().any(|(index, id)| {
+            let id = id.repeat(400_000);
+            let events = if anthropic {
+                [
+                    json!({ "type": "content_block_start", "index": index,
+                        "content_block": { "type": "tool_use", "id": id, "name": "note-list" } }),
+                    json!({ "type": "content_block_delta", "index": index,
+                        "delta": { "type": "input_json_delta", "partial_json": args } }),
+                    json!({ "type": "content_block_stop", "index": index }),
+                ]
+            } else {
+                let choice = |delta: Value, reason: Option<&str>| json!({ "choices": [{ "index": index, "delta": delta, "finish_reason": reason }] });
+                [
+                    choice(json!({ "tool_calls": [{ "index": index, "id": id, "function": { "name": "note-list" } }] }), None),
+                    choice(json!({ "tool_calls": [{ "index": index, "function": { "arguments": args } }] }), None),
+                    choice(json!({}), Some("tool_calls")),
+                ]
+            };
+            // Each call's frames are let go before the next one's, so only its id is kept.
+            events.iter().any(|event| {
+                let name = event["type"].as_str().unwrap_or("message");
+                guard.take(&format!("event: {name}\ndata: {event}\n\n")) == StreamGuardStep::Limit
+            })
+        })
+    };
+    for anthropic in [true, false] {
+        assert!(!limited(anthropic, &["a", "b", "b", "a", "a"]));
+        assert!(limited(anthropic, &["a", "b", "c"]));
+    }
+}
+
+#[test]
+fn p5_a3_no_call_counts_toward_the_tracked_state_cap_that_did_not_count_before() {
+    let limited = |count: usize| {
+        let mut guard = ModelStreamGuard::new(Some("sk-run-0123456789abcdef"));
+        (0..count).any(|index| {
+            let event = json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [
+                { "index": index, "id": format!("c{index}"), "function": { "name": "note-list", "arguments": "{}" } }
+            ] } }] });
+            guard.take(&format!("data: {event}\n\n")) == StreamGuardStep::Limit
+        })
+    };
+    assert!(!limited(84));
+    assert!(limited(85));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn p5_a3_a_key_split_between_two_requests_of_a_run_ends_the_second() {
+    use std::os::unix::fs::PermissionsExt;
+    let key = "sk-run-0123456789abcdef";
+    let dir = crate::test_dir();
+    let file = dir.path().join("a.key");
+    std::fs::write(&file, key).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let answer = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\ndata: [DONE]\n\n",
+        &key[9..]
+    );
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{answer}",
+        answer.len()
+    );
+    let port = provider_answering(Box::leak(response.into_boxed_str())).await;
+    let models = Models::new(Ok(vec![Provider {
+        id: "local".into(),
+        kind: Kind::OpenaiCompatible,
+        model: "m".into(),
+        endpoint: Some(format!("http://127.0.0.1:{port}/v1")),
+        key: Some(KeyRef::File(FileRef { file })),
+    }]));
+    // The same answer passes after no reply, and is refused after one that ends with the key's start.
+    for (earlier, code) in [("Look", None), ("Look sk-run-01", Some(STREAM_REFUSED))] {
+        let mut body = openai();
+        body["messages"][2]["content"] = json!(earlier);
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let emit: Emit = Arc::new(move |event| sender.send(event).unwrap());
+        models.send("local", body, 41, emit).await.unwrap();
+        let mut text = String::new();
+        let done = loop {
+            let event = events.recv().await.unwrap();
+            if let Some(chunk) = event["chunk"].as_str() {
+                text.push_str(chunk);
+            }
+            if event["done"] == true {
+                break event;
+            }
+        };
+        assert_eq!(done["code"].as_str(), code, "after {earlier:?}");
+        assert_eq!(text, if code.is_none() { answer.as_str() } else { "" });
+        while !models.streams.lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    }
 }
