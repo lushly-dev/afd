@@ -234,40 +234,36 @@ export class LoamDocumentsSection extends FASTElement {
 		void this.read(true);
 	}
 
+	#reset(): void {
+		this.#shown = null;
+		this.#limit = PAGE;
+		void this.read(true);
+	}
+
 	setQuery(value: string): void {
 		clearTimeout(this.#timer);
 		this.#timer = setTimeout(() => {
 			this.#query = value.trim().slice(0, 200);
-			this.#shown = null;
-			this.#limit = PAGE;
-			void this.read(true);
+			this.#reset();
 		}, 300);
 	}
 	setType(value: string): void {
 		this.#type = value;
-		this.#shown = null;
-		this.#limit = PAGE;
-		void this.read(true);
+		this.#reset();
 	}
 	setTag(value: string): void {
 		this.#tag = value;
-		this.#shown = null;
-		this.#limit = PAGE;
-		void this.read(true);
+		this.#reset();
 	}
 	setStatus(value: Status): void {
 		this.status = value;
 		// A Restore's or a Show more's focus belongs to the view it was pressed in, never to the next.
 		this.#refocus = null;
-		this.#shown = null;
-		this.#limit = PAGE;
-		void this.read(true);
+		this.#reset();
 	}
 	setAll(value: boolean): void {
 		this.all = value;
-		this.#shown = null;
-		this.#limit = PAGE;
-		void this.read(true);
+		this.#reset();
 	}
 
 	/** Read the types and the rows again; a later read wins. With `say`, the count is said once it ends. */
@@ -319,26 +315,17 @@ export class LoamDocumentsSection extends FASTElement {
 		await this.#paint();
 	}
 
-	#urlOf(record: DocumentRecordV1): string {
-		const project =
-			record.scope.project === undefined ? undefined : this.projects.get(record.scope.project);
+	#urlOf(id: string, project?: string): string {
 		return formatRoute(
 			{
 				kind: 'section',
 				workspace: this.workspace,
-				...(project ? { project: project.slug } : {}),
+				...(project ? { project } : {}),
 				section: 'documents',
-				rest: [record.id],
+				rest: [id],
 			},
 			this.base
 		);
-	}
-
-	/** A press opens it as a preview; a second press on the same keeps it (5.3). */
-	async #open(record: DocumentRecordV1): Promise<void> {
-		const preview = this.#pressed !== record.id;
-		this.#pressed = record.id;
-		await this.kernel?.call('document-open', { document: record.id, preview });
 	}
 
 	async #paint(): Promise<void> {
@@ -349,8 +336,9 @@ export class LoamDocumentsSection extends FASTElement {
 		this.#ref('head')?.replaceChildren(
 			el('tr', {}, ...columns.map((column) => el('th', { scope: 'col' }, column)))
 		);
-		this.#ref('rows')?.replaceChildren(
-			...this.documents.map((record) => {
+		this.#replace(
+			this.#ref('rows'),
+			this.documents.map((record, index) => {
 				const project =
 					record.scope.project === undefined ? undefined : this.projects.get(record.scope.project);
 				let title: HTMLElement;
@@ -358,7 +346,11 @@ export class LoamDocumentsSection extends FASTElement {
 				else {
 					title = el(
 						'a',
-						{ href: this.#urlOf(record), dir: 'auto', 'data-document': record.id },
+						{
+							href: this.#urlOf(record.id, project?.slug),
+							dir: 'auto',
+							'data-document': record.id,
+						},
 						record.title
 					);
 					title.addEventListener('click', (event) => {
@@ -371,7 +363,10 @@ export class LoamDocumentsSection extends FASTElement {
 						)
 							return;
 						event.preventDefault();
-						void this.#open(record);
+						// A second press on the same preview keeps it (5.3).
+						const preview = this.#pressed !== record.id;
+						this.#pressed = record.id;
+						void this.kernel?.call('document-open', { document: record.id, preview });
 					});
 				}
 				const cells: Array<Node | string> = [
@@ -390,38 +385,59 @@ export class LoamDocumentsSection extends FASTElement {
 							`Trashed ${dateOf(at)}, kept until ${dateOf(at + this.#trashDays * DAY_MS)}`
 						)
 					);
-					const restore = el('button', { type: 'button', class: 'button' }, 'Restore');
-					restore.setAttribute('aria-label', `Restore ${record.title}`);
-					restore.addEventListener('click', () => void this.#restore(record));
+					const restore = el(
+						'button',
+						{
+							type: 'button',
+							class: 'button',
+							'data-document': record.id,
+							'aria-label': `Restore ${record.title}`,
+						},
+						'Restore'
+					);
+					restore.addEventListener('click', () => void this.#restore(record, index));
 					cells.push(el('td', {}, restore));
 				}
 				return el('tr', {}, ...cells);
-			})
+			}),
+			this.#refocus,
+			this.#shown
 		);
-		// A restored row has left: focus goes to the next row's Restore, else the last one's, else the heading.
-		if (this.#refocus !== null && trash) {
-			const buttons = [...(this.#ref('rows')?.querySelectorAll<HTMLElement>('button') ?? [])];
-			const to = buttons[Math.min(this.#refocus, buttons.length - 1)];
-			this.#refocus = null;
-			if (to) to.focus();
-			else this.focusHeading();
-		}
-		if (this.#shown !== null) {
-			const rows = this.#ref('rows')?.querySelectorAll<HTMLElement>('tr');
-			const row = rows?.[this.#shown];
-			this.#shown = null;
-			const target = row?.querySelector<HTMLElement>('a, button');
-			// No row came, as when the list changed meanwhile: focus goes to the heading, never the page.
-			if (target) target.focus();
-			else this.focusHeading();
-		}
+		this.#refocus = this.#shown = null;
 		this.#paintFilters();
 		await this.#paintNew();
 	}
 
-	async #restore(record: DocumentRecordV1): Promise<void> {
+	/** Read focus immediately before replacing controls, including after an asynchronous New read.
+	 * Explicit actions take precedence. Only a missing row falls back to its former position. */
+	#replace(
+		holder: HTMLElement | null,
+		children: HTMLElement[],
+		restore?: number | null,
+		shown?: number | null
+	): void {
+		if (!holder) return;
+		// An inactive window keeps its active element but has no :focus match.
+		const active = this.shadowRoot?.activeElement ?? null;
+		const focused = holder.contains(active) ? (active as HTMLElement | null) : null;
+		const at = restore ?? focused?.closest('tr')?.sectionRowIndex;
+		holder.replaceChildren(...children);
+		if (!focused && restore == null && shown == null) return;
+		const controls = [...holder.querySelectorAll<HTMLElement>('a,button')];
+		const key = (control: HTMLElement) => control.dataset.document ?? control.dataset.key;
+		let target: HTMLElement | undefined;
+		if (shown != null) target = controls[shown];
+		else {
+			if (restore == null && focused)
+				target = controls.find((control) => key(control) === key(focused));
+			if (at !== undefined) target ??= controls[Math.min(at, controls.length - 1)];
+		}
+		if (target) target.focus({ preventScroll: shown == null && restore == null });
+		else this.focusHeading();
+	}
+
+	async #restore(record: DocumentRecordV1, at: number): Promise<void> {
 		const scope = this.#scope;
-		const at = this.documents.findIndex((row) => row.id === record.id);
 		const result = await this.kernel?.call('document-restore', { document: record.id });
 		if (scope !== this.#scope) return;
 		// Only while the trash still shows: a view left meanwhile takes no focus from it later.
@@ -476,31 +492,31 @@ export class LoamDocumentsSection extends FASTElement {
 			!this.#tag;
 		this.offering = offering;
 		if (!holder || !offering || !this.kernel || !this.host) {
-			holder?.replaceChildren();
+			this.#replace(holder, []);
 			return;
 		}
 		const { readNew, runNew } = await import('../new/new-menu.js');
 		const offer = await readNew(this.kernel);
 		const host = this.host;
-		holder.replaceChildren(
-			...(offer.items.length === 0
+		this.#replace(
+			holder,
+			offer.items.length === 0
 				? [el('p', { class: 'muted' }, offer.elsewhere ?? 'Nothing to create here')]
 				: offer.items.map((item) => {
 						const button = el('button', { type: 'button', class: 'button' }, `New ${item.title}`);
+						button.dataset.key = JSON.stringify(
+							item.kind === 'creator'
+								? [item.kind, item.instance, item.command]
+								: [item.kind, item.type, item.template]
+						);
 						button.addEventListener('click', () => void runNew(host, item));
 						return button;
-					}))
+					})
 		);
 	}
 }
-observable(LoamDocumentsSection.prototype, 'documents');
-observable(LoamDocumentsSection.prototype, 'total');
-observable(LoamDocumentsSection.prototype, 'loaded');
-observable(LoamDocumentsSection.prototype, 'status');
-observable(LoamDocumentsSection.prototype, 'all');
-observable(LoamDocumentsSection.prototype, 'failure');
-observable(LoamDocumentsSection.prototype, 'said');
-observable(LoamDocumentsSection.prototype, 'offering');
+for (const name of ['documents', 'total', 'loaded', 'status', 'all', 'failure', 'said', 'offering'])
+	observable(LoamDocumentsSection.prototype, name);
 
 /** Main holds no padding while the documents section is open (5.1): the list scrolls in its own. */
 const own = css`
@@ -518,15 +534,16 @@ const own = css`
 	.read-failure:not([hidden]) {
 		margin-block-start: var(--violet-space-stack-section);
 	}
-	.more:not([hidden]) {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--violet-space-inline-group);
-	}
+	.more:not([hidden]),
 	.new:not([hidden]) {
 		display: flex;
 		flex-wrap: wrap;
+	}
+	.more {
+		align-items: center;
+		gap: var(--violet-space-inline-group);
+	}
+	.new {
 		gap: var(--violet-space-inline-tight);
 	}
 `;
