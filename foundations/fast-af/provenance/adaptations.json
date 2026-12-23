@@ -432,11 +432,11 @@
       "upstream_sha256": "53f77e4e03246b045402e7130f9d08eb5739f6363c470644d9253d704cb95f62",
       "staged_path": "packages/element/packages/fast-element/docs/declarative/design.md",
       "staged_sha256": "53f77e4e03246b045402e7130f9d08eb5739f6363c470644d9253d704cb95f62",
-      "current_import_sha256": "6c7d310aa2f56b311c3a4704ed2a39b135bb85a322f927a15baae53a91640833",
+      "current_import_sha256": "a87494081284a677086c5108824d8f1edc120fd9b39c36127d0a3e69f1928dd8",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594)"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; The Playwright test servers use ports 15173 and 15174 instead of Vite's defaults, and never reuse a server that is already there, so another project's dev server cannot stand in for them (#5594); Explain that WebUI fixture tests run only in upstream FAST and diagnose the missing package in AFD (#5617)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/docs/declarative/lifecycle.md",
@@ -480,11 +480,11 @@
       "upstream_sha256": "0df0577d2eecb13277c6268a7676f578a342b4b49fb1fce9fd03ddace25f311b",
       "staged_path": "packages/element/packages/fast-element/docs/declarative/syntax.md",
       "staged_sha256": "0df0577d2eecb13277c6268a7676f578a342b4b49fb1fce9fd03ddace25f311b",
-      "current_import_sha256": "6e470c8cdb06c96c456e55fa1083acc2ae8be865372cc474ac26eead80e1d220",
+      "current_import_sha256": "cd63c2553d7a994b7adfa1b4e55fd64859728f4a923634355c3be26124bd0b22",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Explain that WebUI fixture tests run only in upstream FAST and diagnose the missing package in AFD (#5617)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/docs/definition-schema/api-report.api.md",
@@ -815,11 +815,11 @@
       "upstream_sha256": "d6bf652915105064cb1027078dde58ffb45c5103d2837a0a63c6fc792c4b05f8",
       "staged_path": "packages/element/packages/fast-element/scripts/declarative/build-fixtures-with-webui.js",
       "staged_sha256": "d6bf652915105064cb1027078dde58ffb45c5103d2837a0a63c6fc792c4b05f8",
-      "current_import_sha256": "c5ab85c2dbe82a784bce08725b4a7490fe1e199f7a3b910860166984a52ba117",
+      "current_import_sha256": "0c8b5b0165e5c10fa7dc495a5c857b4bc41cd32e6d2ad3cdc1e62afcca87f0f1",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Explain that WebUI fixture tests run only in upstream FAST and diagnose the missing package in AFD (#5617)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/scripts/declarative/build-fixtures.js",
@@ -3020,11 +3020,11 @@
       "upstream_sha256": "fc090981704d8bb32d16107c817b315a11ff64b9eb2eea20c8d3f29635ab4bb3",
       "staged_path": "packages/element/packages/fast-element/test/declarative/fixtures/WRITING_FIXTURES.md",
       "staged_sha256": "fc090981704d8bb32d16107c817b315a11ff64b9eb2eea20c8d3f29635ab4bb3",
-      "current_import_sha256": "15e3c5b907dcf7aa73d01c243612d3be5f56c9dc8691be2b92f06462f7a92aa0",
+      "current_import_sha256": "e46e25442836be4e0b1c4139b81741ccc45254241ac59f1d76b10ebdab5e3148",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; The fixture guide says to stop the dev server before the Playwright tests, which no longer reuse a running server (#5594)"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; The fixture guide says to stop the dev server before the Playwright tests, which no longer reuse a running server (#5594); Explain that WebUI fixture tests run only in upstream FAST and diagnose the missing package in AFD (#5617)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/test/declarative/fixtures/bindings/README.md",
