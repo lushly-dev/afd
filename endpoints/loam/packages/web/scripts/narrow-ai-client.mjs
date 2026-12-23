@@ -4,7 +4,7 @@
  *
  * - `CopilotConversation` (`@lushly-dev/loam-chrome`) uses `ChatClient` solely with a custom
  *   `SubscribeConnectionAdapter` (`subscribe` + `send` + `cancelRun`), no `persistence`, no client
- *   tools, and no TanStack interrupts. `panelEvent` (`@lushly-dev/loam-kernel/copilot`) filters the
+ *   tools, and no TanStack interrupts. `panelEvents` (`@lushly-dev/loam-kernel/copilot`) filters the
  *   panel stream to text and tool calls alone: no interrupt, approval state, `CUSTOM` event,
  *   activity delta (`fast-json-patch`), or snapshot ever reaches the panel (phase 5, 3.2).
  * - Every excluded module is replaced with a shape-checked, fail-closed stub so any SDK drift fails

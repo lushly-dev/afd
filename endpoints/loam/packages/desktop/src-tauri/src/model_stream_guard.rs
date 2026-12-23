@@ -13,9 +13,18 @@
 //! stream fails closed with `MODEL_STREAM_REFUSED`, guaranteeing zero prefix leakage. Exceeding the
 //! incremental `1 MiB` hold-back byte cap, `4,096` queued-frame cap, `1,024` tracked-state cap, or `64`-level
 //! JSON depth cap fails closed with `MODEL_STREAM_LIMIT`. Keyless providers pass through verbatim.
+//!
+//! Two joins reach past one block, call or stream (#5545; `model_stream_guard/calls.rs`): a run's reply joins the
+//! text of its requests, so an answer's text is also matched from where the request's own earlier replies left the
+//! key (`run:*`), and the runtime joins a call's arguments where it places them, and the panel by id (`call:*`). Both
+//! follow only what the runtime reads: a value of the wrong type that it would join is refused.
 
+mod calls;
+mod matcher;
 mod responses;
 
+pub use calls::earlier_reply;
+use matcher::{JsonEscapeDecoder, KmpMatcher};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -41,6 +50,18 @@ const SSE_COMMENT_UNESC: &str = "sse:comment:unesc";
 const ALL_DELTAS: &str = "all:deltas";
 const ALL_DELTAS_UNESC: &str = "all:deltas_unesc";
 
+/// Channels whose frames clear as soon as no live key prefix covers them, since nothing ever closes the channel.
+const CLEARS_WHEN_IDLE: [&str; 5] = ["anth:all:", "oai:pos0:", "resp:", "run:", "call:"];
+
+/// The joined channels whose text the runtime sends as a reply's, so a run's reply joins it to earlier requests'.
+/// Anthropic's is `run:text`, which `StreamCalls` names itself: `anth:all:text` holds text the runtime drops.
+const REPLY_TEXT: [&str; 2] = ["oai:pos0:content", "resp:all:text"];
+
+/// Channels that follow what the runtime joins beyond a call or a request, capped apart from the rest (#5545).
+fn joined_beyond(name: &str) -> bool {
+    name.starts_with("run:") || name.starts_with("call:")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamGuardStep {
     Emit(String),
@@ -53,146 +74,6 @@ enum IngestOutcome {
     Ok,
     Refused,
     Limit,
-}
-
-struct KmpMatcher {
-    pattern: Vec<char>,
-    lps: Vec<usize>,
-}
-
-impl KmpMatcher {
-    fn new(key: &str) -> Self {
-        let pattern: Vec<char> = key.chars().collect();
-        let mut lps = vec![0usize; pattern.len()];
-        let mut len = 0usize;
-        let mut i = 1usize;
-        while i < pattern.len() {
-            if pattern[i] == pattern[len] {
-                len += 1;
-                lps[i] = len;
-                i += 1;
-            } else if len > 0 {
-                len = lps[len - 1];
-            } else {
-                lps[i] = 0;
-                i += 1;
-            }
-        }
-        Self { pattern, lps }
-    }
-
-    fn step(&self, mut q: usize, ch: char) -> (usize, bool) {
-        while q > 0 && self.pattern[q] != ch {
-            q = self.lps[q - 1];
-        }
-        if self.pattern[q] == ch {
-            q += 1;
-        }
-        if q == self.pattern.len() {
-            (self.lps[q - 1], true)
-        } else {
-            (q, false)
-        }
-    }
-
-    fn contains(&self, text: &str) -> bool {
-        let mut q = 0usize;
-        for ch in text.chars() {
-            let (next, matched) = self.step(q, ch);
-            if matched {
-                return true;
-            }
-            q = next;
-        }
-        false
-    }
-}
-
-/// Stateful incremental JSON-string escape decoder (`\/`, `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`).
-/// Lone or paired surrogates (`0xD800..=0xDFFF`) map immediately to `U+FFFD` so a high surrogate never swallows
-/// a following `\uXXXX` escape and pending state is bounded to at most 5 characters (`\uXXX`).
-#[derive(Default)]
-struct JsonEscapeDecoder {
-    pending: String,
-}
-
-impl JsonEscapeDecoder {
-    fn pending_len(&self) -> usize {
-        self.pending.len()
-    }
-
-    fn feed<F: FnMut(char) -> bool>(&mut self, text: &str, on_char: &mut F) -> bool {
-        for ch in text.chars() {
-            if self.feed_char(ch, on_char) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn flush<F: FnMut(char) -> bool>(&mut self, on_char: &mut F) -> bool {
-        if self.pending.is_empty() {
-            return false;
-        }
-        let rest = std::mem::take(&mut self.pending);
-        for ch in rest.chars() {
-            if on_char(ch) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn feed_char<F: FnMut(char) -> bool>(&mut self, ch: char, on_char: &mut F) -> bool {
-        if self.pending.is_empty() {
-            if ch == '\\' {
-                self.pending.push('\\');
-                return false;
-            }
-            return on_char(ch);
-        }
-        if self.pending == "\\" {
-            self.pending.clear();
-            return match ch {
-                '"' => on_char('"'),
-                '\\' => on_char('\\'),
-                '/' => on_char('/'),
-                'b' => on_char('\u{0008}'),
-                'f' => on_char('\u{000C}'),
-                'n' => on_char('\n'),
-                'r' => on_char('\r'),
-                't' => on_char('\t'),
-                'u' => {
-                    self.pending.push_str("\\u");
-                    false
-                }
-                other => {
-                    if on_char('\\') {
-                        return true;
-                    }
-                    self.feed_char(other, on_char)
-                }
-            };
-        }
-        // `pending` is `\u` + 0..3 hex digits.
-        if ch.is_ascii_hexdigit() {
-            self.pending.push(ch);
-            if self.pending.len() == 6 {
-                let value = u32::from_str_radix(&self.pending[2..6], 16).unwrap_or(0xFFFD);
-                self.pending.clear();
-                let scalar = char::from_u32(value).unwrap_or('\u{FFFD}');
-                return on_char(scalar);
-            }
-            return false;
-        }
-        let literal = std::mem::take(&mut self.pending);
-        for c in literal.chars() {
-            if on_char(c) {
-                return true;
-            }
-        }
-        self.feed_char(ch, on_char)
-    }
 }
 
 struct ChannelState {
@@ -211,6 +92,8 @@ struct QueuedFrame {
 }
 
 struct ParsedSseFrame<'a> {
+    /// The frame's last `event:` name.
+    event: Option<&'a str>,
     data: Option<String>,
     comments: Vec<&'a str>,
     blank_only: bool,
@@ -220,6 +103,7 @@ struct ParsedSseFrame<'a> {
 fn parse_sse_frame(frame: &str, strip_leading_bom: bool) -> ParsedSseFrame<'_> {
     let mut data_lines: Vec<&str> = Vec::new();
     let mut comments: Vec<&str> = Vec::new();
+    let mut event = None;
     let mut saw_field_or_comment = false;
     let mut first_line = true;
     let bytes = frame.as_bytes();
@@ -256,9 +140,14 @@ fn parse_sse_frame(frame: &str, strip_leading_bom: bool) -> ParsedSseFrame<'_> {
             data_lines.push("");
         } else if let Some(rest) = line.strip_prefix("data:") {
             data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        } else if line == "event" {
+            event = Some("");
+        } else if let Some(rest) = line.strip_prefix("event:") {
+            event = Some(rest.strip_prefix(' ').unwrap_or(rest));
         }
     }
     ParsedSseFrame {
+        event,
         data: if data_lines.is_empty() {
             None
         } else {
@@ -267,6 +156,11 @@ fn parse_sse_frame(frame: &str, strip_leading_bom: bool) -> ParsedSseFrame<'_> {
         comments,
         blank_only: !saw_field_or_comment,
     }
+}
+
+/// Whether a value the runtime reads as a list is one, or is left out.
+fn list_or_nothing(value: Option<&Value>) -> bool {
+    matches!(value, None | Some(Value::Null | Value::Array(_)))
 }
 
 /// Checks JSON bracket nesting depth in O(N) before invoking `serde_json`, matching TS `MAX_JSON_DEPTH`.
@@ -346,6 +240,21 @@ fn index_token(value: Option<&Value>, fallback: &str) -> String {
     canonical_safe_index(value).unwrap_or_else(|| fallback.to_owned())
 }
 
+/// Where a request's earlier replies left the key, raw and unescaped.
+#[derive(Default)]
+struct Earlier {
+    state: usize,
+    unesc_state: usize,
+    unescaper: JsonEscapeDecoder,
+}
+
+impl Earlier {
+    /// Whether the replies end within the key: if not, the answer's own channels cover the join.
+    fn within_key(&self) -> bool {
+        self.state > 0 || self.unesc_state > 0 || self.unescaper.pending_len() > 0
+    }
+}
+
 /// Streaming SSE key-echo guard: holds raw SSE frames in a FIFO queue until cleared across raw wire,
 /// JSON string leaves, SSE comments, per-channel and consumer-aligned deltas (including double-escaped
 /// tool JSON), and `all_deltas`.
@@ -376,6 +285,11 @@ pub struct ModelStreamGuard {
     responses: responses::ResponsesGrammar,
     last_tool_by_choice: HashMap<String, String>,
     last_pos0_tool: Option<String>,
+    /// Where the runtime puts the stream's text and tool calls.
+    calls: calls::StreamCalls,
+    /// Where the request's earlier replies left the key, when they end within it.
+    earlier: Earlier,
+    joined_beyond: usize,
     queue: VecDeque<QueuedFrame>,
     queued_bytes: usize,
 }
@@ -383,6 +297,27 @@ pub struct ModelStreamGuard {
 impl ModelStreamGuard {
     pub fn new(key: Option<&str>) -> Self {
         Self::with_max_hold_bytes(key, HOLD_BACK_MAX_BYTES)
+    }
+
+    /// A guard for an answer whose text follows `earlier`, the model's text already in the request
+    /// (`earlier_reply`). A whole key in that is history, already sent, and refuses nothing.
+    pub fn after(key: Option<&str>, earlier: &str) -> Self {
+        let mut guard = Self::new(key);
+        if let Some(kmp) = &guard.kmp {
+            let Earlier {
+                state,
+                unesc_state,
+                unescaper,
+            } = &mut guard.earlier;
+            for ch in earlier.chars() {
+                *state = kmp.step(*state, ch).0;
+            }
+            unescaper.feed(earlier, &mut |ch| {
+                *unesc_state = kmp.step(*unesc_state, ch).0;
+                false
+            });
+        }
+        guard
     }
 
     pub fn with_max_hold_bytes(key: Option<&str>, max_hold_bytes: usize) -> Self {
@@ -475,6 +410,9 @@ impl ModelStreamGuard {
             responses: responses::ResponsesGrammar::default(),
             last_tool_by_choice: HashMap::new(),
             last_pos0_tool: None,
+            calls: calls::StreamCalls::default(),
+            earlier: Earlier::default(),
+            joined_beyond: 0,
             queue: VecDeque::new(),
             queued_bytes: 0,
         }
@@ -694,7 +632,7 @@ impl ModelStreamGuard {
     }
 
     fn state_budget_count(&self) -> usize {
-        self.channels.len()
+        self.channels.len() - self.joined_beyond
             + self.closed_blocks.len()
             + self.closed_choices.len()
             + self.closed_metadata.len()
@@ -786,25 +724,33 @@ impl ModelStreamGuard {
             return IngestOutcome::Refused;
         }
         if !self.channels.contains_key(name) {
-            if self.state_budget_count() >= MAX_CHANNELS {
+            let count = if joined_beyond(name) {
+                self.joined_beyond
+            } else {
+                self.state_budget_count()
+            };
+            if count >= MAX_CHANNELS {
                 return IngestOutcome::Limit;
             }
-            self.channels.insert(
-                name.to_owned(),
-                ChannelState {
-                    kmp_state: 0,
-                    offset: 0,
-                    closed: false,
-                    clear_when_idle: ["anth:all:", "oai:pos0:", "resp:"]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix)),
-                    unescaper: if unescaped {
-                        Some(JsonEscapeDecoder::default())
-                    } else {
-                        None
-                    },
-                },
-            );
+            self.joined_beyond += usize::from(joined_beyond(name));
+            let mut state = ChannelState {
+                kmp_state: 0,
+                offset: 0,
+                closed: false,
+                clear_when_idle: CLEARS_WHEN_IDLE
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix)),
+                unescaper: unescaped.then(JsonEscapeDecoder::default),
+            };
+            if name.starts_with("run:") {
+                if unescaped {
+                    state.kmp_state = self.earlier.unesc_state;
+                    state.unescaper = Some(self.earlier.unescaper.clone());
+                } else {
+                    state.kmp_state = self.earlier.state;
+                }
+            }
+            self.channels.insert(name.to_owned(), state);
             self.register_prefix(name);
         }
         let kmp = self.kmp.as_ref().expect("kmp present");
@@ -837,6 +783,9 @@ impl ModelStreamGuard {
                 }
             }
             deps.insert(name.to_owned(), state.offset);
+        }
+        if REPLY_TEXT.contains(&name) && self.earlier.within_key() {
+            return self.feed_pair(&format!("run:{name}"), text, deps);
         }
         IngestOutcome::Ok
     }
@@ -915,6 +864,11 @@ impl ModelStreamGuard {
     fn ingest_frame(&mut self, raw: String) -> IngestOutcome {
         let is_first_frame = !self.saw_any_frame;
         self.saw_any_frame = true;
+        // Each decoder on the way to the runtime drops one byte order mark and the guard reads past one, so behind a
+        // second it could miss a frame that the runtime reads.
+        if is_first_frame && raw.starts_with("\u{FEFF}\u{FEFF}") {
+            return IngestOutcome::Refused;
+        }
         let bytes = raw.len();
         let mut deps = HashMap::new();
 
@@ -928,9 +882,10 @@ impl ModelStreamGuard {
             return res;
         }
 
-        let (data, comments, blank_only) = {
+        let (event, data, comments, blank_only) = {
             let parsed_sse = parse_sse_frame(&raw, is_first_frame);
             (
+                parsed_sse.event.map(str::to_owned),
                 parsed_sse.data,
                 parsed_sse
                     .comments
@@ -970,7 +925,8 @@ impl ModelStreamGuard {
         // 3-4. SSE `data:` JSON inspection + per-channel and consumer-aligned delta buffers + `all_deltas`.
         let mut hold_until_eof = false;
         if let Some(data) = data {
-            let trimmed = data.trim();
+            // The whitespace JSON allows: `trim()` alone also drops characters that the hosted relay's keeps.
+            let trimmed = data.trim_matches([' ', '\t', '\r', '\n']);
             if !trimmed.is_empty() {
                 if trimmed == "[DONE]" {
                     hold_until_eof = true;
@@ -984,6 +940,10 @@ impl ModelStreamGuard {
                     };
                     if self.scan_json_value(&parsed) != IngestOutcome::Ok {
                         return IngestOutcome::Refused;
+                    }
+                    let res = self.feed_block_event(event.as_deref(), &parsed, &mut deps);
+                    if res != IngestOutcome::Ok {
+                        return res;
                     }
                     let (outcome, hold) = self.ingest_parsed_event(&parsed, &mut deps);
                     if outcome != IngestOutcome::Ok {
@@ -1165,7 +1125,10 @@ impl ModelStreamGuard {
             }
         }
 
-        // OpenAI / OpenAI-compatible Chat Completions `choices[]`.
+        // OpenAI / OpenAI-compatible Chat Completions `choices[]`. The runtime also reads an object with a `0` key.
+        if !list_or_nothing(obj.get("choices")) {
+            return (IngestOutcome::Refused, false);
+        }
         if let Some(choices) = obj.get("choices").and_then(Value::as_array) {
             for (pos, item) in choices.iter().enumerate() {
                 let Some(choice) = item.as_object() else {
@@ -1226,8 +1189,18 @@ impl ModelStreamGuard {
                         }
                     }
 
+                    if is_pos0 && !list_or_nothing(delta.get("tool_calls")) {
+                        return (IngestOutcome::Refused, false);
+                    }
                     if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
                         for (t_pos, tc_item) in tool_calls.iter().enumerate() {
+                            if is_pos0 {
+                                let placed = self.calls.chat_entry(tc_item);
+                                let res = self.feed_placed(placed, deps);
+                                if res != IngestOutcome::Ok {
+                                    return (res, false);
+                                }
+                            }
                             let Some(tc) = tc_item.as_object() else {
                                 continue;
                             };
@@ -1390,9 +1363,21 @@ impl ModelStreamGuard {
                     }
                 }
 
+                // The runtime ends the calls on any value it finds true, so another type is refused.
+                if is_pos0
+                    && !matches!(
+                        choice.get("finish_reason"),
+                        None | Some(Value::Null | Value::String(_))
+                    )
+                {
+                    return (IngestOutcome::Refused, false);
+                }
                 if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
                     && !reason.is_empty()
                 {
+                    if is_pos0 {
+                        self.calls.finish();
+                    }
                     let sealed = self.seal_choice(&c_idx);
                     if sealed != IngestOutcome::Ok {
                         return (sealed, false);

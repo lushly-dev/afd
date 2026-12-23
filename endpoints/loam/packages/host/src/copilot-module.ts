@@ -21,6 +21,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readBody, tooLarge } from './body.js';
 import { checkedModelBody, type ModelKind } from './copilot-body.js';
+import { earlierReply } from './copilot-stream-calls.js';
 import { ModelStreamGuard } from './copilot-stream-guard.js';
 import { COPILOT_SERVER_COMMANDS } from './mcp.js';
 import type { HostModule, HostServices, ModuleRouteHandler } from './module.js';
@@ -520,7 +521,11 @@ export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 			});
 			// The status reaches the browser at once, before any frames the guard holds back.
 			outgoing.flushHeaders();
-			const guard = new ModelStreamGuard(provider.key);
+			const guard = new ModelStreamGuard(
+				provider.key,
+				undefined,
+				earlierReply(provider.kind as ModelKind, body)
+			);
 			const decoder = new TextDecoder('utf-8');
 			let total = 0;
 			const max = services.limits.copilot_stream_bytes;

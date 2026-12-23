@@ -7,6 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { checkedModelBody, type ModelKind } from './copilot-body.js';
+import { earlierReply } from './copilot-stream-calls.js';
 import { ModelStreamGuard } from './copilot-stream-guard.js';
 
 interface FixtureStepCheck {
@@ -71,6 +73,121 @@ describe('P5-C5 / #3440: ModelStreamGuard shared cross-language fixture', () => 
 			}
 		});
 	}
+});
+
+/** The most tool calls a Chat Completions stream can open, each with an id, a name and arguments. */
+const CALLS_AT_THE_CAP = 84;
+
+interface RunCase {
+	name: string;
+	kind: ModelKind;
+	key: string | null;
+	body: Record<string, unknown>;
+	chunks: string[];
+	expect: { outcome: 'ok' | 'refused'; passed?: number };
+}
+
+const RUN_FIXTURE = JSON.parse(
+	readFileSync(
+		join(import.meta.dirname, '../../manifest/test/fixtures/model-run-cases.json'),
+		'utf8'
+	)
+) as { cases: RunCase[] };
+
+describe('#5545: what a run joins, shared cross-language fixture', () => {
+	for (const tc of RUN_FIXTURE.cases) {
+		it(`fixture: ${tc.name}`, () => {
+			const body = checkedModelBody(tc.kind, 'm', tc.body);
+			expect(body, 'the body is one the relay sends').toBeDefined();
+			const guard = new ModelStreamGuard(
+				tc.key ?? undefined,
+				undefined,
+				earlierReply(tc.kind, body ?? {})
+			);
+			let emitted = '';
+			let outcome = 'ok';
+			for (const chunk of [...tc.chunks, undefined]) {
+				const step = chunk === undefined ? guard.finish() : guard.take(chunk);
+				if (step.kind !== 'emit') {
+					outcome = step.kind;
+					break;
+				}
+				emitted += step.text;
+			}
+			expect(outcome).toBe(tc.expect.outcome);
+			expect(emitted).toBe(tc.chunks.slice(0, tc.expect.passed).join(''));
+		});
+	}
+
+	it.each([true, false])('caps the call ids a stream makes it keep, anthropic %s', (anthropic) => {
+		const last = (ids: readonly string[]) => {
+			const guard = new ModelStreamGuard('sk-run-0123456789abcdef');
+			let kind = '';
+			for (const [index, letter] of ids.entries()) {
+				const id = letter.repeat(400_000);
+				const args = 'x'.repeat(40);
+				const choice = (delta: object, finish_reason: string | null = null) => ({
+					choices: [{ index, delta, finish_reason }],
+				});
+				const events: Record<string, unknown>[] = anthropic
+					? [
+							{
+								type: 'content_block_start',
+								index,
+								content_block: { type: 'tool_use', id, name: 'note-list' },
+							},
+							{
+								type: 'content_block_delta',
+								index,
+								delta: { type: 'input_json_delta', partial_json: args },
+							},
+							{ type: 'content_block_stop', index },
+						]
+					: [
+							choice({ tool_calls: [{ index, id, function: { name: 'note-list' } }] }),
+							choice({ tool_calls: [{ index, function: { arguments: args } }] }),
+							choice({}, 'tool_calls'),
+						];
+				// Each call's frames are let go before the next one's, so only its id is kept.
+				for (const event of events) {
+					const step = guard.take(
+						`event: ${event.type ?? 'message'}\ndata: ${JSON.stringify(event)}\n\n`
+					);
+					if (step.kind === 'limit') return 'limit';
+					kind = step.kind;
+				}
+			}
+			return kind;
+		};
+		expect(last(['a', 'b', 'b', 'a', 'a'])).toBe('emit');
+		expect(last(['a', 'b', 'c'])).toBe('limit');
+	});
+
+	it('counts no call toward the tracked-state cap that did not count before', () => {
+		const calls = (count: number) => {
+			const guard = new ModelStreamGuard('sk-run-0123456789abcdef');
+			for (let index = 0; index < count; index += 1) {
+				const step = guard.take(
+					`data: ${JSON.stringify({
+						choices: [
+							{
+								index: 0,
+								delta: {
+									tool_calls: [
+										{ index, id: `c${index}`, function: { name: 'note-list', arguments: '{}' } },
+									],
+								},
+							},
+						],
+					})}\n\n`
+				);
+				if (step.kind !== 'emit') return step.kind;
+			}
+			return guard.finish().kind;
+		};
+		expect(calls(CALLS_AT_THE_CAP)).toBe('emit');
+		expect(calls(CALLS_AT_THE_CAP + 1)).toBe('limit');
+	});
 });
 
 describe('P5-C5 / #3440: ModelStreamGuard hardening', () => {

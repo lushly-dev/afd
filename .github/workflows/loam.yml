@@ -478,9 +478,9 @@ jobs:
   # `loam-host dev`, the development profile on https://localhost with a generated certificate (`openssl`, on the
   # runner), its server a child process per test file. A pull request or merge group runs it when the `hosted` gate
   # opens, as a push to main does for the same change, and ci-ok then requires it like any job of this workflow. A
-  # local change it does not read (the web host's source, which the criterion serves built) waits on nothing of it, so
-  # a break shows in the daily scheduled run, when the gate next opens or in a manual run; fixes that keep this job
-  # green are allowed while the lane is frozen.
+  # local change it does not read (the web host's source, which the criterion serves built, apart from the files the
+  # lane's `inputs` name) waits on nothing of it, so a break shows in the daily scheduled run, when the gate next opens
+  # or in a manual run; fixes that keep this job green are allowed while the lane is frozen.
   hosted:
     name: Hosted development profile
     needs: scope

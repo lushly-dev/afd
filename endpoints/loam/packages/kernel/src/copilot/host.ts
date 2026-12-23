@@ -92,6 +92,8 @@ export const MODEL_PORT_LIMITS = Object.freeze({
 });
 
 const REPLY_MAX = 65_536;
+/** The fields the panel's client joins events by. */
+const JOINING_IDS = ['messageId', 'parentMessageId', 'toolCallId'];
 
 /**
  * Bounds on what a runtime can make the trusted side do in one turn: refusals it can have journaled, after which a
@@ -200,27 +202,36 @@ export function checkPortMessage(
  * A runtime's event as the panel may see it (3.2): a type `PANEL_EVENT_FIELDS` names, with only that type's fields and
  * only string values, each at most 65,536 characters. Anything else is dropped: the panel draws text and tool calls
  * alone, and no interrupt, approval state, `CUSTOM` event or snapshot reaches it.
+ *
+ * A cut never changes what the panel joins (#5545), since the relay's key guard matched the whole stream: a longer
+ * `delta` is sent as several events, not cut, and an event with a longer id is dropped, since two ids cut to the same
+ * start would join two messages or calls. The other fields are each shown alone, and are cut.
  */
-export function panelEvent(
-	event: unknown
-): (Record<string, string> & { type: string }) | undefined {
-	if (event === null || typeof event !== 'object' || Array.isArray(event)) return undefined;
+export function panelEvents(event: unknown): (Record<string, string> & { type: string })[] {
+	if (event === null || typeof event !== 'object' || Array.isArray(event)) return [];
 	const type = (event as { type?: unknown }).type;
-	if (typeof type !== 'string' || !Object.hasOwn(PANEL_EVENT_FIELDS, type)) return undefined;
+	if (typeof type !== 'string' || !Object.hasOwn(PANEL_EVENT_FIELDS, type)) return [];
 	if (
 		type === 'TEXT_MESSAGE_CONTENT' &&
 		typeof (event as { subagentRunId?: unknown }).subagentRunId === 'string'
 	) {
-		return undefined;
+		return [];
 	}
 	const copy: Record<string, string> & { type: string } = { type };
+	let delta = '';
 	for (const field of PANEL_EVENT_FIELDS[type] ?? []) {
 		const value = (event as Record<string, unknown>)[field];
-		if (typeof value === 'string') copy[field] = value.slice(0, REPLY_MAX);
+		if (typeof value !== 'string') continue;
+		if (value.length > REPLY_MAX && JOINING_IDS.includes(field)) return [];
+		if (field === 'delta') delta = value;
+		copy[field] = value.slice(0, REPLY_MAX);
 	}
 	// Every message the runtime starts is the model's: it can never draw text as the person's (3.4).
 	if (type === 'TEXT_MESSAGE_START') copy.role = 'assistant';
-	return copy;
+	const events = [copy];
+	for (let at = REPLY_MAX; at < delta.length; at += REPLY_MAX)
+		events.push({ ...copy, delta: delta.slice(at, at + REPLY_MAX) });
+	return events;
 }
 
 /** A copy with nothing but JSON in it, so no function or prototype crosses a port. */
@@ -812,20 +823,22 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				else end(state, run, { state: 'failed', failure: { code: state.modelCode ?? code } });
 				return;
 			}
-			const copy = panelEvent(message.event);
-			if (!copy) return;
-			state.events += 1;
-			if (state.events > PORT_BUDGETS.events) {
-				end(state, run, { state: 'stopped', stoppedBy: 'limit' });
-				return;
+			for (const copy of panelEvents(message.event)) {
+				state.events += 1;
+				if (state.events > PORT_BUDGETS.events) {
+					end(state, run, { state: 'stopped', stoppedBy: 'limit' });
+					return;
+				}
+				// A run's ids are the kernel's, never the runtime's.
+				if ('runId' in copy) copy.runId = run.runId;
+				if ('threadId' in copy) copy.threadId = run.session.id;
+				if (copy.type === 'TEXT_MESSAGE_CONTENT' && typeof copy.delta === 'string') {
+					state.reply = (state.reply + copy.delta).slice(0, REPLY_MAX);
+				}
+				emit(session, { runId: run.runId, event: copy });
+				// A listener may stop the run: nothing more of it is said.
+				if (!state.live) return;
 			}
-			// A run's ids are the kernel's, never the runtime's.
-			if ('runId' in copy) copy.runId = run.runId;
-			if ('threadId' in copy) copy.threadId = run.session.id;
-			if (copy.type === 'TEXT_MESSAGE_CONTENT' && typeof copy.delta === 'string') {
-				state.reply = (state.reply + copy.delta).slice(0, REPLY_MAX);
-			}
-			emit(session, { runId: run.runId, event: copy });
 		};
 	}
 
