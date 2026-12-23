@@ -174,7 +174,13 @@ export function selectJournalRange(
  * @example
  * ```typescript
  * const sink = new MemoryJournalSink();
- * const server = createMcpServer({ commands, middleware: [createJournalMiddleware(sink)] });
+ * // Record handler failures for diagnosis.
+ * const server = createMcpServer({
+ *   name: 'todo',
+ *   version: '1.0.0',
+ *   commands,
+ *   middleware: [createJournalMiddleware(sink, { recordFailures: true })],
+ * });
  * // ...
  * const entries = await sink.read();
  * ```

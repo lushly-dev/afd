@@ -123,7 +123,10 @@ function settle<T>(request: IDBRequest<T>, action: string): Promise<T> {
  *
  * const sink = new IndexedDbJournalSink({ name: 'my-app-journal' });
  * await sink.lock(); // rejects with code JOURNAL_LOCKED when the app is open in another tab
- * const registry = createDirectRegistry({ commands, middleware: [createJournalMiddleware(sink)] });
+ * // Record successful calls to rebuild state later.
+ * const registry = createDirectRegistry(commands, {
+ *   middleware: [createJournalMiddleware(sink, { recordFailures: false })],
+ * });
  * ```
  */
 export class IndexedDbJournalSink implements JournalSink {

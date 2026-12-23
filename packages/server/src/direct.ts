@@ -48,7 +48,7 @@
  *
  * const journal = new MemoryJournalSink();
  * const registry = createDirectRegistry([panelOpen], {
- *   middleware: [createJournalMiddleware(journal)],
+ *   middleware: [createJournalMiddleware(journal, { recordFailures: true })],
  * });
  * await registry.execute('panel-open', { id: 'settings' });
  * ```
