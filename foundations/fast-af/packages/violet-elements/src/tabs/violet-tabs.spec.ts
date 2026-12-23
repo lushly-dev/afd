@@ -8,7 +8,7 @@ import type { VioletTabPanel } from "../tab-panel/violet-tab-panel";
 import "../tab/violet-tab.define";
 import type { VioletTab } from "../tab/violet-tab";
 import "./violet-tabs.define";
-import type { VioletTabs } from "./violet-tabs";
+import { VioletTabs, violetTabsDefinition } from "./violet-tabs";
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -150,6 +150,60 @@ describe("violet-tabs", () => {
     await nextFrame();
     expect(tabItems[0]?.getAttribute("aria-selected")).toBe("true");
     expect(heard).toHaveLength(2);
+  });
+
+  // #5615: preview.8 declared `activeidChanged(previous, next)`; the callback now needs neither.
+  // The type check is what fails without the fix: at run time extra arguments were always ignored.
+  describe("activeidChanged beside preview.8 calls (#5615)", () => {
+    it.each<[string, (tabs: VioletTabs, previous: string, next: string) => void]>([
+      ["preview.8", (tabs, previous, next) => tabs.activeidChanged(previous, next)],
+      ["current", (tabs) => tabs.activeidChanged()],
+    ])("applies the active tab again for a %s call and announces nothing", async (_name, call) => {
+      const { tabs, tabItems, panels } = await renderTabs();
+      const heard: unknown[] = [];
+      tabs.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+      const [first, second] = tabItems.map((tab) => tab.id);
+      tabs.activeid = second ?? "";
+      tabItems[1]?.setAttribute("aria-selected", "false");
+      (panels[1] as VioletTabPanel).hidden = true;
+
+      call(tabs, first ?? "", second ?? "");
+
+      expect(tabs.activeid).toBe(second);
+      expect(tabItems[1]?.getAttribute("aria-selected")).toBe("true");
+      expect(panels[1]?.hidden).toBe(false);
+      expect(heard).toEqual([]);
+
+      tabItems[0]?.click();
+      expect(heard).toEqual([{ activeid: first }]);
+    });
+
+    it("passes a preview.8 subclass both ids, and applies the tab through its super call", async () => {
+      const seen: Array<[string, string]> = [];
+      class LegacyTabs extends VioletTabs {
+        public override activeidChanged(previous: string, next: string): void {
+          super.activeidChanged(previous, next);
+          if (this.isConnected) {
+            seen.push([previous, next]);
+          }
+        }
+      }
+      await LegacyTabs.define({ ...violetTabsDefinition, name: "legacy-violet-tabs" });
+      document.body.innerHTML = `
+        <legacy-violet-tabs activeid="one">
+          <violet-tab id="one">One</violet-tab>
+          <violet-tab id="two">Two</violet-tab>
+        </legacy-violet-tabs>`;
+      await nextFrame();
+      const tabs = document.querySelector("legacy-violet-tabs") as LegacyTabs;
+      seen.length = 0;
+
+      tabs.activeid = "two";
+
+      expect(seen).toEqual([["one", "two"]]);
+      expect(tabs.querySelector("#two")?.getAttribute("aria-selected")).toBe("true");
+      expect(tabs.querySelector("#one")?.getAttribute("aria-selected")).toBe("false");
+    });
   });
 
   it("supports roving keyboard selection, Home/End, and skips disabled tabs", async () => {

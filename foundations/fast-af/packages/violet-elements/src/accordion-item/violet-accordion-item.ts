@@ -186,7 +186,7 @@ const template = html<VioletAccordionItem>`
  * Violet accordion item.
  *
  * @summary Expandable accordion section with a slotted heading button and panel body.
- * @fires change - Emitted when a person's press of the heading button expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded }`. Assigning `expanded` emits nothing.
+ * @fires change - Emitted when a person's press expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded, item }`; `item` is deprecated: use `event.target`. Assigning `expanded` emits nothing.
  * @slot heading - Heading content rendered inside the accordion trigger button.
  * @slot - Panel body content.
  * @csspart item - Outer item surface.
@@ -232,7 +232,7 @@ export class VioletAccordionItem extends FASTElement {
     }
 
     this.expanded = !this.expanded;
-    this.$emit("change", { expanded: this.expanded });
+    this.$emit("change", { expanded: this.expanded, item: this });
   }
 
   private get triggerElement(): HTMLButtonElement | null {

@@ -24,7 +24,9 @@ export class VioletAccordion extends FASTElement {
 	slottedItems: HTMLElement[];
 	expandMode: string;
 	connectedCallback(): void;
+	disconnectedCallback(): void;
 	handleSlotChange(): void;
+	handleToggleRequest(event: CustomEvent<{ expanded: boolean; }>): void;
 	handleItemChange(event: Event): true;
 	handleKeydown(event: KeyboardEvent): boolean;
 }
@@ -2071,7 +2073,7 @@ export class VioletTabs extends FASTElement {
 	appearanceChanged(): void;
 	disabledChanged(): void;
 	orientationChanged(): void;
-	activeidChanged(): void;
+	activeidChanged(_previous?: string, _next?: string): void;
 	handleTabSlotChange(): void;
 	handlePanelSlotChange(): void;
 }
@@ -2947,7 +2949,9 @@ export class VioletAccordion extends FASTElement {
 	slottedItems: HTMLElement[];
 	expandMode: string;
 	connectedCallback(): void;
+	disconnectedCallback(): void;
 	handleSlotChange(): void;
+	handleToggleRequest(event: CustomEvent<{ expanded: boolean; }>): void;
 	handleItemChange(event: Event): true;
 	handleKeydown(event: KeyboardEvent): boolean;
 }
@@ -6725,7 +6729,7 @@ export class VioletTabs extends FASTElement {
 	appearanceChanged(): void;
 	disabledChanged(): void;
 	orientationChanged(): void;
-	activeidChanged(): void;
+	activeidChanged(_previous?: string, _next?: string): void;
 	handleTabSlotChange(): void;
 	handlePanelSlotChange(): void;
 }

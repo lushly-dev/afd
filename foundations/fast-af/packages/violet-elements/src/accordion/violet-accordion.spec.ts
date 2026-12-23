@@ -5,6 +5,7 @@ const isChromium = server.browser === "chromium";
 
 import "../accordion-item/violet-accordion-item.define";
 import "./violet-accordion.define";
+import type { VioletAccordionItem } from "../accordion-item/violet-accordion-item";
 import type { VioletAccordion } from "./violet-accordion";
 
 function nextFrame(): Promise<void> {
@@ -68,15 +69,15 @@ describe("violet-accordion", () => {
     await nextFrame();
 
     expect(heard).toEqual([
-      [0, { expanded: false }],
-      [1, { expanded: true }],
+      [0, { expanded: false, item: items[0] }],
+      [1, { expanded: true, item: items[1] }],
     ]);
 
     // Collapsing the open item changes no sibling.
     heard.length = 0;
     (items[1]?.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null)?.click();
     await nextFrame();
-    expect(heard).toEqual([[1, { expanded: false }]]);
+    expect(heard).toEqual([[1, { expanded: false, item: items[1] }]]);
   });
 
   it("collapses no item for a change from a panel's content or a nested accordion (#4225)", async () => {
@@ -112,6 +113,104 @@ describe("violet-accordion", () => {
 
     expect(inner.hasAttribute("expanded")).toBe(true);
     expect(first.hasAttribute("expanded")).toBe(true);
+  });
+
+  // #5615: code written for 0.2.0-preview.8 reads `detail.item`, and has the accordion carry out
+  // a `toggle-request` through `handleToggleRequest`. Items no longer send that event.
+  describe("preview.8 code beside change (#5615)", () => {
+    const itemsOf = (accordion: VioletAccordion): VioletAccordionItem[] =>
+      Array.from(accordion.querySelectorAll<VioletAccordionItem>("violet-accordion-item"));
+
+    const press = (item: VioletAccordionItem | undefined): void => {
+      (item?.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null)?.click();
+    };
+
+    it.each(["single", "multi"] as const)(
+      "gives a preview.8 change listener the item in detail, once for the pressed item, in %s mode",
+      async (mode) => {
+        const accordion = await renderAccordion(mode);
+        const items = itemsOf(accordion);
+        const heard: Array<[VioletAccordionItem, boolean]> = [];
+        accordion.addEventListener("change", (event) => {
+          const { item, expanded } = (
+            event as CustomEvent<{ item: VioletAccordionItem; expanded: boolean }>
+          ).detail;
+          expect(item).toBe(event.target);
+          heard.push([item, expanded]);
+        });
+
+        press(items[1]);
+
+        expect(heard.filter(([item]) => item === items[1])).toEqual([[items[1], true]]);
+        expect(heard).toHaveLength(mode === "single" ? 2 : 1);
+      },
+    );
+
+    it("carries out a toggle-request that code dispatches on an item", async () => {
+      const accordion = await renderAccordion("single");
+      const items = itemsOf(accordion);
+
+      items[1]?.dispatchEvent(
+        new CustomEvent("toggle-request", { bubbles: true, detail: { expanded: true } }),
+      );
+
+      expect(items.map((item) => item.expanded)).toEqual([false, true]);
+    });
+
+    it("toggles the item when a dispatched toggle-request has no detail", async () => {
+      const accordion = await renderAccordion("multi");
+      const items = itemsOf(accordion);
+
+      items[0]?.dispatchEvent(new CustomEvent("toggle-request", { bubbles: true }));
+
+      expect(items[0]?.expanded).toBe(false);
+    });
+
+    it("carries out one request once when a listener also calls handleToggleRequest", async () => {
+      const accordion = await renderAccordion("single");
+      const items = itemsOf(accordion);
+      const changes: unknown[] = [];
+      const forward = (event: Event) =>
+        accordion.handleToggleRequest(event as CustomEvent<{ expanded: boolean }>);
+      items[1]?.addEventListener("toggle-request", forward);
+      accordion.addEventListener("toggle-request", forward);
+      items[1]?.addEventListener("change", (event) => changes.push((event as CustomEvent).detail));
+
+      items[1]?.dispatchEvent(
+        new CustomEvent("toggle-request", { bubbles: true, detail: { expanded: true } }),
+      );
+
+      expect(items.map((item) => item.expanded)).toEqual([false, true]);
+      expect(changes).toEqual([{ expanded: true, item: items[1] }]);
+    });
+
+    it("ignores a toggle-request from anything but its own items", async () => {
+      const accordion = await renderAccordion("multi");
+      const items = itemsOf(accordion);
+
+      items[0]
+        ?.querySelector("span")
+        ?.dispatchEvent(
+          new CustomEvent("toggle-request", { bubbles: true, detail: { expanded: false } }),
+        );
+
+      expect(items.map((item) => item.expanded)).toEqual([true, false]);
+    });
+
+    it("carries out a request again only once the accordion is back in the document", async () => {
+      const accordion = await renderAccordion("multi");
+      const items = itemsOf(accordion);
+      const request = () =>
+        items[1]?.dispatchEvent(new CustomEvent("toggle-request", { bubbles: true }));
+
+      accordion.remove();
+      request();
+      expect(items[1]?.expanded).toBe(false);
+
+      document.body.append(accordion);
+      request();
+      expect(items[1]?.expanded).toBe(true);
+    });
   });
 
   it("moves focus between enabled items with arrow keys", async () => {

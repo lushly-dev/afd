@@ -300,7 +300,13 @@ export class VioletTabs extends FASTElement {
     }
   }
 
-  public activeidChanged(): void {
+  /**
+   * Applies the active tab after `activeid` changes, and announces nothing.
+   *
+   * Passing the previous and next ids is deprecated: they are accepted for code written for
+   * 0.2.0-preview.8 and not read. Violet 1.0 removes them (#5130).
+   */
+  public activeidChanged(_previous?: string, _next?: string): void {
     if (this.$fastController.isConnected) {
       this.#applyState();
     }

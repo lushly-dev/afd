@@ -47,10 +47,12 @@ function panel(item: VioletAccordionItem): HTMLElement {
   return element;
 }
 
-function trackChanges(item: VioletAccordionItem): Array<{ expanded: boolean }> {
-  const details: Array<{ expanded: boolean }> = [];
+type ChangeDetail = { expanded: boolean; item: VioletAccordionItem };
+
+function trackChanges(item: VioletAccordionItem): ChangeDetail[] {
+  const details: ChangeDetail[] = [];
   item.addEventListener("change", (event) => {
-    details.push((event as CustomEvent<{ expanded: boolean }>).detail);
+    details.push((event as CustomEvent<ChangeDetail>).detail);
   });
   return details;
 }
@@ -113,11 +115,14 @@ describe("violet-accordion-item", () => {
 
     trigger(item).click();
     expect(item.expanded).toBe(true);
-    expect(details).toEqual([{ expanded: true }]);
+    expect(details).toEqual([{ expanded: true, item }]);
 
     trigger(item).click();
     expect(item.expanded).toBe(false);
-    expect(details).toEqual([{ expanded: true }, { expanded: false }]);
+    expect(details).toEqual([
+      { expanded: true, item },
+      { expanded: false, item },
+    ]);
   });
 
   it("announces nothing when expanded is set from script", async () => {
@@ -143,7 +148,7 @@ describe("violet-accordion-item", () => {
     expect(item.shadowRoot?.activeElement).toBe(trigger(item));
     await userEvent.keyboard(keys);
 
-    expect(details).toEqual([{ expanded: true }]);
+    expect(details).toEqual([{ expanded: true, item }]);
   });
 
   it("neither toggles nor announces when disabled", async () => {
