@@ -223,7 +223,7 @@ journal = { mode = "digest", keep = ["space", "after"] }
 
 [[commands]]
 name = "ideas-import"
-description = "Restore an archive's pages that ideas-export wrote: each record is added when absent and never overwritten, and each wording the archive marks affirmed is affirmed again, as the space's person, at a terminal."
+description = "Restore an archive's pages that ideas-export wrote: each record is added when absent and never overwritten, and each wording the archive marks affirmed is affirmed again, as the space's person, at a terminal. A record whose parents have not arrived is left out and listed in waiting; importing the pages again picks it up."
 effects = ["store-write"]
 input_schema = "schemas/ideas-import.input.json"
 category = "ideas"

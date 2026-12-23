@@ -155,16 +155,26 @@ fn parse_cursor(after: &str) -> Option<(usize, Option<String>)> {
     Some((kind, (!rest.is_empty()).then(|| rest.to_owned())))
 }
 
+const INVALID_EXPORT_CURSOR: &str = "is not a cursor ideas-export gave";
+
 /// `ideas-export`.
 pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcome> {
     let host = |error: HostError| fail::host(&error);
     let limit = input::integer(input, "limit", 1, MAX_LIMIT)?.unwrap_or(DEFAULT_LIMIT);
     let start = match input::string(input, "after")? {
-        Some(cursor) => parse_cursor(cursor)
-            .ok_or_else(|| fail::invalid("after", "is not a cursor ideas-export gave"))?,
+        Some(cursor) => {
+            parse_cursor(cursor).ok_or_else(|| fail::invalid("after", INVALID_EXPORT_CURSOR))?
+        }
         None => (0, None),
     };
-    let (mut items, mut next) = fill(cx, call, start.clone(), limit).map_err(host)?;
+    let fill_error = |error: HostError| {
+        if start.1.is_some() {
+            crate::find::refused_cursor(&error, INVALID_EXPORT_CURSOR)
+        } else {
+            fail::host(&error)
+        }
+    };
+    let (items, next) = fill(cx, call, start.clone(), limit).map_err(fill_error)?;
     let pending = pending(cx, call).map_err(host)?;
     let page_manifest = match &next {
         Some(_) => None,
@@ -183,8 +193,8 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     let budget = cx.call().output_budget;
     let total = items.len();
     let full = build(&items, next.as_deref(), page_manifest.as_ref());
-    let outcome = if total <= 1 || budget::fits(&full, budget) {
-        full
+    let (outcome, logged_items, logged_last_page) = if total <= 1 || budget::fits(&full, budget) {
+        (full, items.len(), next.is_none())
     } else {
         let (candidate, _) = budget::fit_count(total - 1, budget, |kept| {
             // A shortened page has a next page instead of the manifest.
@@ -193,35 +203,38 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
         let mut kept = candidate.max(1);
         loop {
             // The page again with the limit that fits, for the cursor after its last item.
-            (items, next) = fill(cx, call, start.clone(), kept as u64).map_err(host)?;
-            let page_manifest = match &next {
+            let (short_items, short_next) =
+                fill(cx, call, start.clone(), kept as u64).map_err(fill_error)?;
+            let page_manifest = match &short_next {
                 Some(_) => None,
                 None => Some(manifest(cx, call).map_err(host)?),
             };
-            let shown = items.len();
-            let omitted = if next.is_some() {
+            let shown = short_items.len();
+            let omitted = if short_next.is_some() {
                 total.saturating_sub(shown)
             } else {
                 0
             };
             let outcome = budget::limited(
-                build(&items, next.as_deref(), page_manifest.as_ref()),
+                build(&short_items, short_next.as_deref(), page_manifest.as_ref()),
                 omitted,
                 "items",
             );
-            if shown <= 1 || kept <= 1 || budget::fits(&outcome, budget) {
-                break outcome;
+            if budget::fits(&outcome, budget) {
+                break (outcome, shown, short_next.is_none());
+            }
+            if shown <= 1 || kept <= 1 {
+                if budget::size(&outcome) >= budget::size(&full) {
+                    break (full, items.len(), next.is_none());
+                }
+                break (outcome, shown, short_next.is_none());
             }
             kept = (kept - 1).min(shown - 1);
         }
     };
     cx.log(
         Level::Info,
-        &format!(
-            "ideas-export: {} item(s), last page {}",
-            items.len(),
-            next.is_none()
-        ),
+        &format!("ideas-export: {logged_items} item(s), last page {logged_last_page}"),
     );
     Ok(outcome)
 }

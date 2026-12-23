@@ -147,8 +147,15 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
             0
         };
         let outcome = budget::limited(build(&page, shown, page.next.as_deref()), omitted, "ideas");
-        if shown <= 1 || kept <= 1 || budget::fits(&outcome, budget) {
+        if budget::fits(&outcome, budget) {
             return Ok(outcome);
+        }
+        if shown <= 1 || kept <= 1 {
+            return Ok(if budget::size(&outcome) >= budget::size(&full) {
+                full
+            } else {
+                outcome
+            });
         }
         kept = (kept - 1).min(shown - 1);
     }
@@ -164,6 +171,18 @@ fn unreachable() -> Pointer {
     panic!("/statement is a pointer")
 }
 
+/// Map a host query refusal for an invalid `after` cursor (`store/src/lane/query.rs:60`) to
+/// `VALIDATION_ERROR` on `after`, leaving every other host failure intact.
+pub(crate) fn refused_cursor(error: &HostError, rule: &str) -> Outcome {
+    if let HostError::Invalid(message) = error
+        && message.starts_with("RECORD_QUERY_INVALID")
+        && message.contains("cursor")
+    {
+        return fail::invalid("after", rule);
+    }
+    fail::host(error)
+}
+
 /// A find's refusal: the host's query refusals named by field. The host answers one code,
 /// `RECORD_QUERY_INVALID`, for a cursor of another order and for a text with no token
 /// (`store/src/lane/query.rs:60` and `:160`), so the field is read from its message; a message
@@ -172,11 +191,5 @@ fn refused(error: &HostError) -> Outcome {
     if fail::no_token(error) {
         return fail::invalid("text", "holds no word the store indexes");
     }
-    if let HostError::Invalid(message) = error
-        && message.starts_with("RECORD_QUERY_INVALID")
-        && message.contains("cursor")
-    {
-        return fail::invalid("after", "is not a cursor this query's order gave");
-    }
-    fail::host(error)
+    refused_cursor(error, "is not a cursor this query's order gave")
 }
