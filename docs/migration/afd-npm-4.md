@@ -3,7 +3,7 @@
 ## Overview
 
 The nine packages in [afd-npm](https://github.com/lushly-dev/afd/issues/4446)
-share a version. All eight changes below are planned. The examples describe
+share a version. All nine changes below are planned. The examples describe
 the intended migration while implementation and release remain pending.
 
 ## Consumer upgrade order
@@ -152,6 +152,10 @@ Verify negotiation, a command call and streamed responses. Preserve
 Streamable HTTP event streams and stdio. Record migrations or confirmed
 absence of callers in Lushly, Trillium, Umbel, Mechanic, the Violet service,
 AFD examples and endpoints before retiring `/sse` and `/message`.
+
+## Convex Auth 0.0.x support [#5386](https://github.com/lushly-dev/afd/issues/5386)
+
+Planned.
 
 ## Codemods and completion
 
