@@ -369,6 +369,12 @@ pub(super) fn inherits_access(env: &Env<'_>) -> CaseResult {
     )?;
 
     // 4. Missing and unreadable targets refuse uniformly (no existence oracle).
+    // `ideas-import` (`endpoints/umbel/plugins/ideas/src/archive.rs`, #5555, #5626) decides that a
+    // record is waiting for its parent when the host's `RECORD_ACCESS_TARGET_INVALID` refusal
+    // (formatted from `StoreError::AccessTargetInvalid`) contains `"does not exist"`. Missing and
+    // unreadable parents must keep that wording and answer identically (#3417), while other
+    // `AccessTargetInvalid` refusals (such as a malformed target id) must not carry those words.
+    let head_before = d.head().ctx("head before refused parent puts")?;
     let missing = put_as(
         "bad-missing",
         &["space"],
@@ -389,13 +395,105 @@ pub(super) fn inherits_access(env: &Env<'_>) -> CaseResult {
     .ok_or("unreadable target must be refused")?;
     match (&missing, &unreadable) {
         (StoreError::AccessTargetInvalid(a), StoreError::AccessTargetInvalid(b)) => {
+            // Differing target ids ("does-not-exist" vs "priv") make equality also catch any
+            // refusal that interpolates the target id.
             ensure_eq(a, b, "missing and unreadable targets report the same error")?;
+            ensure(
+                a.contains("does not exist") && missing.to_string().contains("does not exist"),
+                &format!(
+                    "missing/unreadable parent refusal must contain \"does not exist\" for ideas-import: {missing}"
+                ),
+            )?;
         }
         other => {
             return Err(format!(
                 "expected AccessTargetInvalid for missing and unreadable targets, got {other:?}"
             ));
         }
+    }
+    let put_absent_as = |id: &str, targets: Vec<RecordRef>| -> Result<DeclaredPut, StoreError> {
+        let mut env = samples::envelope(&["space"], "inherit", AT);
+        env.principal = Some("agent:bo".to_owned());
+        d.put_declared_record(
+            NS,
+            &decl,
+            id,
+            note("Mulch the roses.", "south", &["soil"]),
+            env,
+            Expect::Absent,
+            LaneWrite {
+                inherit_access_from: targets,
+                ..LaneWrite::default()
+            },
+            &bo,
+        )
+    };
+    let absent_missing = put_absent_as(
+        "bad-absent-missing",
+        vec![
+            RecordRef::new("note", "pub"),
+            RecordRef::new("note", "never-written"),
+        ],
+    )
+    .err()
+    .ok_or("Expect::Absent with missing parent must be refused")?;
+    let absent_unreadable = put_absent_as(
+        "bad-absent-unreadable",
+        vec![
+            RecordRef::new("note", "pub"),
+            RecordRef::new("note", "priv"),
+        ],
+    )
+    .err()
+    .ok_or("Expect::Absent with unreadable parent must be refused")?;
+    ensure_eq(
+        &absent_missing,
+        &absent_unreadable,
+        "Expect::Absent missing and unreadable parents report the same error",
+    )?;
+    ensure_eq(
+        &absent_missing,
+        &missing,
+        "Expect::Absent and Expect::Any missing-parent refusals match",
+    )?;
+    let malformed = put_absent_as("bad-malformed", vec![RecordRef::new("note", "")])
+        .err()
+        .ok_or("malformed parent target must be refused")?;
+    match &malformed {
+        StoreError::AccessTargetInvalid(rule) => {
+            ensure(
+                !rule.contains("does not exist")
+                    && !malformed.to_string().contains("does not exist"),
+                &format!(
+                    "malformed parent refusal must not contain \"does not exist\": {malformed}"
+                ),
+            )?;
+        }
+        other => {
+            return Err(format!(
+                "expected AccessTargetInvalid for malformed parent target, got {other:?}"
+            ));
+        }
+    }
+    ensure_eq(
+        d.head().ctx("head after refused parent puts")?,
+        head_before,
+        "refused parent puts took no revision",
+    )?;
+    let both = reader(&["space", "principal:agent:ada", "principal:agent:bo"]);
+    for id in [
+        "bad-missing",
+        "bad-unreadable",
+        "bad-absent-missing",
+        "bad-absent-unreadable",
+        "bad-malformed",
+    ] {
+        ensure(
+            d.read_record(NS, &decl, id, &read, &both)
+                .ctx("reading refused record")?
+                .is_none(),
+            &format!("refused record `{id}` was not written"),
+        )?;
     }
 
     // 5. Updating an existing record preserves its stored access set.
