@@ -7,7 +7,7 @@ description: >
   changelog.
 metadata:
   source: botcore
-  version: 2.2.0
+  version: 2.3.0
   portable: true
 ---
 
@@ -48,6 +48,18 @@ The `docs_*` checks are Python functions in `botcore.commands`, not `botcore` CL
 ## Prose
 
 - Edit substance before wording. A generic claim stays generic however it is phrased: replace it with a fact, a case or a named source, or cut it.
+- Write sentences that can be taken literally. Give each thing its usual word and repeat that word: if a test "failed" at the top of a page, write "failed" further down too, not "missed". Put the point first, then the evidence, then what could make it wrong.
+- A heading says what its section covers, so a reader can pick it from a table of contents. Use whole sentences in the text, because a run of fragments leaves the reader to work out how they connect.
+- When a sentence sounds clever, ask what it says and write that, with the same facts:
+
+  | Clever | Plain |
+  |---|---|
+  | "Seven suites got faster; three went the other way." | "Seven suites got faster and three got slower." |
+  | "Smaller package. Faster start. Same API." | "The package is smaller and the app starts faster. The API has not changed." |
+  | "The retry earns its keep when the network misbehaves." | "The retry is useful when the network is unreliable." |
+  | Heading: "Who moved the config?" | "The config file has moved" |
+  | Heading: "Life after the cache" | "What changes when the cache is removed" |
+
 - Then audit the finished draft for formulas, which outlast word lists: a contrast that corrects a view nobody held ("not X but Y", "rather than"), a reflexive list of three, matched pairs, a punchline closing each paragraph, a flag of importance ("it is worth noting", "this matters because") and one sentence shape repeated. Stock vocabulary changes with every model generation, so date any word list and expect it to expire.
 - Keep such lists out of the generation prompt, because naming the words anchors the model toward them; to set a voice, show a short sample and name the audience.
 - Fix a flagged sentence by rewriting it to say the thing directly. Do not swap in a synonym, add filler or deliberate flaws, or write to a detector's score: detectors misfire in both directions, and a practised reader is the test.
