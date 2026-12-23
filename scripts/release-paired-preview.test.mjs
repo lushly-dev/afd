@@ -139,14 +139,6 @@ main([...process.argv.slice(2), '--registry-evidence', ${answers}]);\n`
 		`${violetDir}/node_modules/grid-core/index.d.ts`,
 		'export interface Row { id: string }\n'
 	);
-	for (const tool of ['@changesets/cli', '@changesets/changelog-github', '@biomejs/biome']) {
-		mkdirSync(dirname(join(root, 'node_modules', tool)), { recursive: true });
-		symlinkSync(
-			realpathSync(join(repository, 'node_modules', tool)),
-			join(root, 'node_modules', tool),
-			'junction'
-		);
-	}
 	// Each version arrived in a commit of its own, after an earlier one.
 	const files = targets.map(({ dir }) => `${dir}/package.json`);
 	const manifests = files.map((file) => get(root, file));
@@ -189,7 +181,17 @@ function fixture(edit) {
 	const base = join(directory, `copy-${copies++}`);
 	const root = join(base, 'repo');
 	const remote = join(base, 'origin.git');
-	cpSync(template, root, { recursive: true, verbatimSymlinks: true });
+	cpSync(template, root, { recursive: true });
+	// Link the tools in each copy, not in the template: newer Node versions on Windows copy a
+	// junction as a plain folder, and a tool in that folder cannot find its own dependencies.
+	for (const tool of ['@changesets/cli', '@changesets/changelog-github', '@biomejs/biome']) {
+		mkdirSync(dirname(join(root, 'node_modules', tool)), { recursive: true });
+		symlinkSync(
+			realpathSync(join(repository, 'node_modules', tool)),
+			join(root, 'node_modules', tool),
+			'junction'
+		);
+	}
 	if (edit) {
 		edit(root);
 		save(root);
