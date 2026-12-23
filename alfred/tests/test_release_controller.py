@@ -31,7 +31,22 @@ def repo(tmp_path):
     # The windows file is this repository's data, not controller source: it names units the
     # fixture does not have. Without it every unit is closed, which the fixture's patches need.
     (root / "scripts/release/major-windows.json").unlink(missing_ok=True)
-    shutil.copyfile(AFD_ROOT / "scripts/release-control.mjs", root / "scripts/release-control.mjs")
+    for script in ("release-control.mjs", "check-january-breaks.mjs"):
+        shutil.copyfile(AFD_ROOT / "scripts" / script, root / "scripts" / script)
+    # The release hold is this repository's data too: off here, whatever its list says.
+    write(
+        root,
+        "scripts/policy/january-breaks.json",
+        {
+            "schemaVersion": 1,
+            "merge": False,
+            "hold": False,
+            "expires": None,
+            "queueCutoffMinutes": 120,
+            "approved": [],
+            "existing": [],
+        },
+    )
     (root / "node_modules").symlink_to(AFD_ROOT / "node_modules", target_is_directory=True)
     write(
         root,

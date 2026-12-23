@@ -100,6 +100,7 @@ export const testFiles = [
 	'scripts/merge-group-contract.test.mjs',
 	'scripts/check-pr-title.test.mjs',
 	'scripts/check-pr-author.test.mjs',
+	'scripts/check-january-breaks.test.mjs',
 	'scripts/push-tested.test.mjs',
 	'scripts/scheduled-failure-issue.test.mjs',
 	'scripts/dependency-upkeep.test.mjs',

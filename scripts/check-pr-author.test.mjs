@@ -16,6 +16,11 @@ const listText = readFileSync(join(here, 'policy', 'trusted-authors.json'), 'utf
 const list = parseList(listText);
 const REPOSITORY = 'lushly-dev/afd';
 const SCRIPT = 'scripts/check-pr-author.mjs';
+const JANUARY = [
+	'scripts/policy/january-breaks.json',
+	'scripts/check-january-breaks.mjs',
+	'.github/workflows/author-gate.yml',
+];
 const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const MERGE_BASE = 'c'.repeat(40);
@@ -861,6 +866,17 @@ describe('check-pr-author: the command ci-ok runs', () => {
 			unbound.out,
 			/the merge group's scripts\/policy\/trusted-authors\.json is not what/
 		);
+		// One queued behind an approved January change is refused, so the list it is judged by is
+		// always the one it lands on.
+		const behind = group(pull(), {
+			atGroup: { [JANUARY[0]]: changedBlob },
+			atPull: {},
+			comments: [approval(OWNER)],
+		});
+		assert.match(
+			(await run(args, behind)).out,
+			/the merge group's scripts\S+january\S+ is not what/
+		);
 		const wrong = group(pull(), {
 			atGroup: changed,
 			comments: [approval(OWNER, GROUP_HEAD)],
@@ -952,8 +968,31 @@ describe('check-pr-author: the command ci-ok runs', () => {
 });
 
 describe('check-pr-author: what may edit the rule', () => {
-	it('guards the list and this script', () => {
-		assert.deepEqual(GUARDED_PATHS, [LIST_PATH, SCRIPT]);
+	it("guards the list, this script and the January round's list, checker and workflow", () => {
+		assert.deepEqual(GUARDED_PATHS, [LIST_PATH, SCRIPT, ...JANUARY]);
+	});
+
+	// #5308. A revert deletes the round's files and restores the others, so it takes the same approval.
+	it('lets each January file change, or be reverted, only with approval at that head', async () => {
+		const revert = Object.fromEntries(
+			GUARDED_PATHS.filter((path) => path !== LIST_PATH).map((path) => [
+				path,
+				path.includes('january') ? { mode: undefined, oid: undefined } : changedBlob,
+			])
+		);
+		for (const changes of [...JANUARY.map((path) => ({ [path]: changedBlob })), revert]) {
+			const trees = { [MERGE_BASE]: entries(), [HEAD]: entries(changes) };
+			for (const [path, change] of Object.entries(changes))
+				if (change.oid === undefined) trees[HEAD][path] = null;
+			const judged = (comments) => run(PULL_ARGS, site({ comments, extra: { trees } }));
+			for (const comments of [[], [approval(OWNER, OTHER)], [approval(GATEWAY)]]) {
+				const { code, out } = await judged(comments);
+				assert.equal(code, 1, out);
+				for (const path of Object.keys(changes)) assert.ok(out.includes(path), out);
+			}
+			const { code, out } = await judged([approval(OWNER)]);
+			assert.equal(code, 0, out);
+		}
 	});
 
 	it("puts the list and this script in the factory's gate_paths", () => {

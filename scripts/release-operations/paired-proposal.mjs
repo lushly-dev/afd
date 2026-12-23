@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { assertNoReleaseHold } from '../check-january-breaks.mjs';
 import { linkBaselineDependencies } from '../release/api-report.mjs';
 import { loadInventory } from '../release/control.mjs';
 import { identity } from '../release-pr-author.mjs';
@@ -101,6 +102,7 @@ function commitProposal(candidate, revision) {
  * plan. The changelog credits are checked before the version step and read back after it.
  */
 export function withProposal({ root, revision, credits }, callback) {
+	assertNoReleaseHold(root);
 	// The version step runs this checkout's installed Changesets, so it must be the revision's.
 	const lock = (commit) => git(root, ['rev-parse', `${commit}:pnpm-lock.yaml`]).trim();
 	expect(lock('HEAD') === lock(revision), 'installed dependencies are not those of the revision');

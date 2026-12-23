@@ -2,8 +2,9 @@
 /**
  * ci-ok's author rule (lushly-dev/afd#4150): a pull request passes only when its head branch is in
  * this repository and its author is on the `pullRequests` list in scripts/policy/trusted-authors.json.
- * A change to the list, or to this script, also needs the owner's approval of the pull request's
- * head commit, in an unedited comment of the owner's own. Anything it cannot read (the author, the
+ * A change to a guarded path (`GUARDED_PATHS`: the list, this script, and the January round's list,
+ * checker and workflow) also needs the owner's approval of the pull request's head commit, in an
+ * unedited comment of the owner's own. Anything it cannot read (the author, the
  * head repository, the commits, the comments, the list) fails, never passes.
  *
  * ci-ok runs this file and the list from the commit the change is built on, so a pull request's
@@ -30,8 +31,17 @@ import { fileURLToPath } from 'node:url';
 /** The list's path in the repository. */
 export const LIST_PATH = 'scripts/policy/trusted-authors.json';
 
-/** The paths a pull request may change only with the owner's approval: the list and this rule. */
-export const GUARDED_PATHS = [LIST_PATH, 'scripts/check-pr-author.mjs'];
+/**
+ * The paths a pull request may change only with the owner's approval: the list and this rule, and
+ * the January round's list, its checker and the workflow that runs both rules from main (#5308).
+ */
+export const GUARDED_PATHS = [
+	LIST_PATH,
+	'scripts/check-pr-author.mjs',
+	'scripts/policy/january-breaks.json',
+	'scripts/check-january-breaks.mjs',
+	'.github/workflows/author-gate.yml',
+];
 
 /** The list beside this script: the base commit's own when ci-ok runs it. */
 const LIST_FILE = join(dirname(fileURLToPath(import.meta.url)), 'policy', 'trusted-authors.json');
