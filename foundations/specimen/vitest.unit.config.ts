@@ -38,6 +38,7 @@ export const browserSuites = [
 	'src/compare-bench.test.ts',
 	'src/defaults-gates.test.ts',
 	'src/jobs-bench.test.ts',
+	'src/page-check.browser.test.ts',
 	'src/panel-walk.browser.test.ts',
 	'src/review-bench.test.ts',
 ];

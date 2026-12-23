@@ -11,7 +11,12 @@ import {
 	type DirectCommandRegistry,
 	type DirectRegistryOptions,
 } from '@lushly-dev/afd-server/direct';
-import { briefComponents, diffCaptures, filterAndPaginateListEntries } from '@lushly-dev/specimen';
+import {
+	briefComponents,
+	checkPage,
+	diffCaptures,
+	filterAndPaginateListEntries,
+} from '@lushly-dev/specimen';
 import {
 	a11yRequestSchema,
 	a11yRunSchema,
@@ -97,6 +102,7 @@ import { type BriefBench, createBriefCommand } from './brief-command.js';
 import { createDecisionLifecycleCommands } from './decision-lifecycle-commands.js';
 import { type ExecuteSpecimenCommandOptions, executeValidatedCommand } from './execute.js';
 import { createDesignObserveCommand } from './observe-commands.js';
+import { createPageCheckCommand, type PageCheckBench } from './page-check-command.js';
 import { createPanelReviewCommands } from './panel-review-commands.js';
 import { createPatternForkCommands } from './pattern-commands.js';
 import {
@@ -449,6 +455,7 @@ export interface SpecimenCommandBench {
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
 	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
 	brief?: BriefBench['brief'];
+	pageCheck?: PageCheckBench['pageCheck'];
 }
 
 /** One story or synthesized gate by id, or a suite by filter; the handler tells them apart. */
@@ -833,6 +840,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 	});
 	const diff = createDiffCommand((request) => bench.diff(request));
 	const brief = createBriefCommand(bench, result);
+	const pageCheck = createPageCheckCommand(bench, result);
 	const build = defineCommand({
 		...common,
 		name: 'specimen-build',
@@ -1396,6 +1404,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		decisionDiscard,
 		decisionRestore,
 		brief,
+		pageCheck,
 	] as const;
 }
 
@@ -1424,7 +1433,7 @@ export async function executeSpecimenCommand(
 			code: 'COMMAND_NOT_FOUND',
 			message: `Unknown command: ${name}`,
 			suggestion:
-				'Use specimen brief, list, validate, inspect, render, capture, compare, review, run, themes, migrate, diff, build, point, point-move, point-check, note-add, note-list, note-check, note-move, note-resolve, note-reopen, job-create, job-run, decision-record, decision-get, decision-list, decision-check, decision-discard, decision-restore, design-states, panel-walk, panel-review, panel-calibrate, design-card-list, design-release, design-observe, specimen-pattern-fork, specimen-pattern-compare, or specimen-pattern-merge.',
+				'Use specimen brief, page-check, list, validate, inspect, render, capture, compare, review, run, themes, migrate, diff, build, point, point-move, point-check, note-add, note-list, note-check, note-move, note-resolve, note-reopen, job-create, job-run, decision-record, decision-get, decision-list, decision-check, decision-discard, decision-restore, design-states, panel-walk, panel-review, panel-calibrate, design-card-list, design-release, design-observe, specimen-pattern-fork, specimen-pattern-compare, or specimen-pattern-merge.',
 		});
 	}
 	return executeValidatedCommand(command as ZodCommandDefinition, input, options);
@@ -1457,6 +1466,29 @@ export async function executeSpecimenBrief(
 						root: options.root ?? process.cwd(),
 						...(options.configFile === undefined ? {} : { configFile: options.configFile }),
 						...(options.anyPack ? { anyPack: true } : {}),
+					}),
+			},
+			result
+		),
+		input
+	);
+}
+
+/**
+ * Check a draft page without the project's own bench, which would read every story and need a
+ * configuration. `configFile` and `root` come from whoever starts the process, never from input.
+ */
+export async function executeSpecimenPageCheck(
+	input: unknown,
+	options: { root?: string; configFile?: string } = {}
+): Promise<CommandResult<unknown>> {
+	return executeValidatedCommand(
+		createPageCheckCommand(
+			{
+				pageCheck: (request) =>
+					checkPage(request, {
+						root: options.root ?? process.cwd(),
+						...(options.configFile === undefined ? {} : { configFile: options.configFile }),
 					}),
 			},
 			result

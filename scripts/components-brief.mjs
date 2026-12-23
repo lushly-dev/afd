@@ -14,37 +14,12 @@
  * two seconds) when it is missing or older than its source.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { markPath } from './components-brief-hook.mjs';
+import { fail, prepareCli, REPO_ROOT } from './specimen-cli.mjs';
 import { CONSUMERS, LIBRARY, SPECIMEN_CLI } from './umbel-components.mjs';
-
-export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-
-/** What the CLI is built from. */
-const SOURCES = [
-	'packages/core/src',
-	'packages/server/src',
-	'foundations/specimen/src',
-	'integrations/specimen-afd/src',
-	'endpoints/specimen-cli/src',
-];
-
-/** Whether the built CLI is missing or older than a source file. */
-export function needsBuild(root) {
-	const built = statSync(join(root, SPECIMEN_CLI), { throwIfNoEntry: false })?.mtimeMs;
-	if (built === undefined) return true;
-	if (SOURCES.some((source) => !existsSync(join(root, dirname(source), 'dist')))) return true;
-	return SOURCES.some((source) =>
-		readdirSync(join(root, source), { recursive: true, withFileTypes: true }).some(
-			(entry) =>
-				entry.isFile() &&
-				!entry.name.endsWith('.test.ts') &&
-				statSync(join(entry.parentPath, entry.name)).mtimeMs > built
-		)
-	);
-}
 
 /** `specimen brief`'s arguments: `--consumer` becomes the rules that consumer leaves out. */
 export function briefArguments(args) {
@@ -78,39 +53,11 @@ export function briefArguments(args) {
 	};
 }
 
-function fail(code, message, suggestion) {
-	process.stdout.write(
-		`${JSON.stringify({ success: false, error: { code, message, suggestion } })}\n`
-	);
-	return 1;
-}
-
 function main(argv) {
 	const { args, error, suggestion } = briefArguments(argv);
 	if (error) return fail('INVALID_INPUT', error, suggestion);
-	if (!existsSync(join(REPO_ROOT, 'node_modules')))
-		return fail(
-			'DEPENDENCIES_MISSING',
-			'This checkout has no node_modules, so the brief cannot run.',
-			'Run pnpm install --frozen-lockfile in the repository root, then this command again.'
-		);
-	if (needsBuild(REPO_ROOT)) {
-		const filter = '@lushly-dev/specimen-cli...';
-		const build = spawnSync(
-			'pnpm',
-			['-F', filter, '--workspace-concurrency=2', 'build'],
-			// Its output is not the answer: stdout holds one JSON value.
-			{ cwd: REPO_ROOT, encoding: 'utf8', shell: process.platform === 'win32' }
-		);
-		if (build.status !== 0) {
-			process.stderr.write(`${build.stdout ?? ''}${build.stderr ?? ''}`);
-			return fail(
-				'BUILD_FAILED',
-				`Specimen's CLI could not be built: ${build.error?.message ?? 'its output is on stderr'}`,
-				`Fix what stderr reports, or read the records in ${LIBRARY}/pack/data instead.`
-			);
-		}
-	}
+	const unprepared = prepareCli(`, or read the records in ${LIBRARY}/pack/data instead`);
+	if (unprepared !== undefined) return unprepared;
 	const cli = join(REPO_ROOT, SPECIMEN_CLI);
 	const { status } = spawnSync(process.execPath, [cli, 'brief', ...args], { stdio: 'inherit' });
 	// The markup hook asks once a session for a brief: this was it.

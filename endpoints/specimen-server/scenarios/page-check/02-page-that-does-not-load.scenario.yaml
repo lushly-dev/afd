@@ -1,0 +1,45 @@
+# `src/unparsed.stories.ts` has a syntax error, `src/unresolved.stories.ts` imports a file that is not
+# there, and `src/plain.ts` is a module that is not a story file.
+name: Learn why a page does not open
+description: >-
+  When my page does not open at all, I want the reason in the same answer as every other fault, so that I
+  can tell a mistake in my page from a tool that is not set up.
+job: learn-why-a-page-does-not-open
+tags: [page-check]
+
+steps:
+  - description: A page that does not parse is a page to fix, not a failed command
+    command: specimen-page-check
+    input:
+      file: src/unparsed.stories.ts
+    expect:
+      success: true
+      data:
+        valid: false
+        errors.0.kind: file
+        errors.0.message: { contains: does not parse }
+        stories: []
+
+  - description: So is a wrong import, which names what it could not find
+    command: specimen-page-check
+    input:
+      file: src/unresolved.stories.ts
+    expect:
+      success: true
+      data:
+        valid: false
+        stories.0.errors.0.kind: render
+        stories.0.errors.0.message: { contains: ./missing.js }
+        stories.0.accessibility.checked: false
+        stories.0.screenshot: null
+
+  - description: A module that is not a story file is told how a page is written
+    command: specimen-page-check
+    input:
+      file: src/plain.ts
+    expect:
+      success: true
+      data:
+        valid: false
+        errors.0.kind: file
+        errors.0.suggestion: { contains: export default }

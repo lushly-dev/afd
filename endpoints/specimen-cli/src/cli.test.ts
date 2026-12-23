@@ -1348,6 +1348,16 @@ describe('specimen CLI', () => {
 		expect(both.result.error.message).toBe('Give tags positionally or with --tags, not both.');
 		expect(h.createBench).not.toHaveBeenCalled();
 	});
+	it('checks a page without a bench or a configuration, and fails when the file is missing', async () => {
+		const h = harness();
+		const root = await directory();
+		expect(await runCli(['--root', root, 'page-check', 'src/none.stories.ts'], h.io)).toBe(1);
+		expect(JSON.parse(h.output.at(-1) ?? '').error).toMatchObject({
+			code: 'NOT_FOUND',
+			message: 'src/none.stories.ts does not exist',
+		});
+		expect(h.createBench).not.toHaveBeenCalled();
+	});
 	it('dispatches set-backed diff without starting a bench and validates paired set/id options', async () => {
 		const h = harness();
 		const root = await directory();

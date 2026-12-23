@@ -100,7 +100,14 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 	const root = await realpath(options.root);
 	const file = resolve(root, options.configFile ?? 'specimen.config.json');
 	const text = await readFile(file, 'utf8');
-	const config = parseConfig(JSON.parse(text));
+	return resolveConfig({ root, file, text, config: parseConfig(JSON.parse(text)) }, options);
+}
+
+/** Resolve a parsed configuration against `root`, a real path, as the one `file` holds. */
+export async function resolveConfig(
+	{ root, file, text, config }: { root: string; file: string; text: string; config: BenchConfig },
+	options: Pick<BenchOptions, 'jobSources'> = {}
+): Promise<LoadedConfig> {
 	const modules: Record<string, string> = {};
 	const entries: SpecimenEntry[] = [];
 	for (const entry of config.specimens ?? []) {

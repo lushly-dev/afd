@@ -179,7 +179,7 @@ const BUNDLE_GRACE = 300_000;
 export async function createInProcessBench(
 	options: BenchOptions,
 	validatedConfig?: LoadedConfig
-): Promise<BenchRuntime> {
+): Promise<BenchRuntime & { open(): Promise<void> }> {
 	const createTrace = startTrace('bench-create');
 	const config =
 		validatedConfig ?? (await traced(createTrace, 'load-config', () => loadConfig(options)));
@@ -967,7 +967,10 @@ export async function createInProcessBench(
 				}
 			: {}),
 	});
-	const api: BenchRuntime = {
+	const api: BenchRuntime & { open(): Promise<void> } = {
+		async open() {
+			(await ensureHost()).assertRunning();
+		},
 		list(filter) {
 			ensureOpen();
 			const localLibrary = config.config.pack?.library;

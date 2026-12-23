@@ -59,6 +59,7 @@ export {
 	executeSpecimenBrief,
 	executeSpecimenCommand,
 	executeSpecimenDiff,
+	executeSpecimenPageCheck,
 	markSpecimenChangeAuthor,
 	markSpecimenRelayConfirmed,
 	SPECIMEN_CHANGE_AUTHOR_CONTEXT_KEY,

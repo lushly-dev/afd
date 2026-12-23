@@ -176,6 +176,7 @@ export {
 	writeNoteFile,
 } from './note.js';
 export { OBSERVE_CAUSATION_NOTE, runDesignObserve } from './observe.js';
+export { checkPage } from './page-check.js';
 export { assertWalkTargetAllowed } from './panel-browser.js';
 export {
 	generateSampleId,

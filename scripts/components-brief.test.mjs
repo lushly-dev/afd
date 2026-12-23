@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { briefArguments, needsBuild, REPO_ROOT } from './components-brief.mjs';
+import { briefArguments } from './components-brief.mjs';
 import { COMMAND, markPath } from './components-brief-hook.mjs';
+import { needsBuild, REPO_ROOT } from './specimen-cli.mjs';
 import { LIBRARY, SPECIMEN_CLI } from './umbel-components.mjs';
 
 const script = fileURLToPath(new URL('./components-brief.mjs', import.meta.url));

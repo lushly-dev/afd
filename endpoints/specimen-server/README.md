@@ -1,6 +1,6 @@
 # Specimen MCP server
 
-A local stdio MCP endpoint over the 51 AFD commands in `@lushly-dev/specimen-afd`.
+A local stdio MCP endpoint over the 52 AFD commands in `@lushly-dev/specimen-afd`.
 It advertises each MCP-exposed command's JSON input schema and AFD mutation/destructive
 annotations, validates through the CLI's execution path, and returns its complete
 `CommandResult` as JSON text, with `isError` set when `success` is false.
@@ -69,3 +69,6 @@ pnpm -F @lushly-dev/specimen-server test:scenarios
 
 It takes about 30 seconds, needs Chromium, and uses the debug binary the third command builds (set
 `UMBEL_FIRST_PARTY` to name another). `specimen.yml` runs it in CI.
+
+`scenarios/page-check/` holds the three jobs of `specimen-page-check`. They need Chromium and the host,
+not Umbel; add `page-check` to the last command to run them alone.

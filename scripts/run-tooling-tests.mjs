@@ -123,6 +123,7 @@ export const testFiles = [
 	'scripts/found-by.test.mjs',
 	'scripts/components-brief-hook.test.mjs',
 	'scripts/components-brief.test.mjs',
+	'scripts/page-check.test.mjs',
 	'scripts/issue-labels.test.mjs',
 	'scripts/issue-claim.test.mjs',
 	'scripts/triage-gate-decisions.test.mjs',
