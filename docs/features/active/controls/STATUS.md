@@ -540,7 +540,8 @@ is not, so an agent never has to scan the code to learn what is current.
   `handleToggleClick()`, while `toggleExpanded()` stays a script's write. Accordion-item
   toggles itself and announces `change` `{ expanded }`; a single-mode accordion hears that
   `change` at its slot and collapses the others, each announcing its own, in place of
-  `toggle-request` and the accordion's own `change`. The tree takes its items'
+  `toggle-request` and the accordion's own `change` (#5615 brought back the accordion's
+  `handleToggleRequest(event)`, deprecated, and gave the item's `change` a deprecated `item`). The tree takes its items'
   `select-request` and `toggle-request` at its slot and stops them there, announces `change`
   only when `value` changes, and gains `activate` (`{ itemValue, itemId }`, not composed) for
   every pick; Loam's tree (`sections/tree.ts`) moved its listener to `activate` and still

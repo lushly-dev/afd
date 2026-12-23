@@ -56,6 +56,9 @@ export class VioletAccordion extends FASTElement {
 
   declare public expandMode: string;
 
+  /** The `toggle-request` events already carried out, so that each is once. */
+  readonly #handledRequests = new WeakSet<Event>();
+
   public constructor() {
     super();
     this.slottedItems = [];
@@ -64,13 +67,44 @@ export class VioletAccordion extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
+    this.addEventListener("toggle-request", this.handleToggleRequest as EventListener);
     this.syncItems();
+  }
+
+  public disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.removeEventListener("toggle-request", this.handleToggleRequest as EventListener);
   }
 
   public handleSlotChange(): void {
     const slot = this.shadowRoot?.querySelector("slot") as HTMLSlotElement | null;
     this.slottedItems = (slot?.assignedElements({ flatten: true }) as HTMLElement[]) ?? [];
     this.syncItems();
+  }
+
+  /**
+   * Carries out a `toggle-request` that code dispatches on an item, which sends none itself: sets
+   * the item's `expanded` and announces it with the item's `change`, once per event however often
+   * it is called. As in 0.2.0-preview.8, it announces a request for the state the item already has.
+   * A single-expand accordion then collapses the others in `handleItemChange`.
+   *
+   * @deprecated Listen for the items' `change`, or set an item's `expanded`. Violet 1.0 removes
+   * this (#5130).
+   */
+  public handleToggleRequest(event: CustomEvent<{ expanded: boolean }>): void {
+    const item = event.target as VioletAccordionItem | null;
+    if (
+      this.#handledRequests.has(event) ||
+      !(item instanceof HTMLElement) ||
+      !this.items.includes(item)
+    ) {
+      return;
+    }
+
+    this.#handledRequests.add(event);
+    const expanded = event.detail?.expanded ?? !item.expanded;
+    item.expanded = expanded;
+    item.$emit("change", { expanded, item });
   }
 
   /**
@@ -92,7 +126,7 @@ export class VioletAccordion extends FASTElement {
     for (const sibling of this.items) {
       if (sibling !== item && sibling.expanded) {
         sibling.expanded = false;
-        sibling.$emit("change", { expanded: false });
+        sibling.$emit("change", { expanded: false, item: sibling });
       }
     }
     return true;

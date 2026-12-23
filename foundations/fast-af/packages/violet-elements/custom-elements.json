@@ -144,7 +144,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when a person's press of the heading button expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded }`. Assigning `expanded` emits nothing.",
+              "description": "Emitted when a person's press expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded, item }`; `item` is deprecated: use `event.target`. Assigning `expanded` emits nothing.",
               "name": "change"
             }
           ],
@@ -231,6 +231,14 @@
           "members": [
             {
               "kind": "field",
+              "name": "#handledRequests",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new WeakSet<Event>()",
+              "description": "The `toggle-request` events already carried out, so that each is once."
+            },
+            {
+              "kind": "field",
               "name": "expandMode",
               "type": {
                 "text": "string"
@@ -286,6 +294,26 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "handleToggleRequest",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "CustomEvent<{ expanded: boolean }>"
+                  }
+                }
+              ],
+              "description": "Carries out a `toggle-request` that code dispatches on an item, which sends none itself: sets\nthe item's `expanded` and announces it with the item's `change`, once per event however often\nit is called. As in 0.2.0-preview.8, it announces a request for the state the item already has.\nA single-expand accordion then collapses the others in `handleItemChange`.",
+              "deprecated": "Listen for the items' `change`, or set an item's `expanded`. Violet 1.0 removes\nthis (#5130)."
             },
             {
               "kind": "field",
@@ -50534,7 +50562,24 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "_previous",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                },
+                {
+                  "name": "_next",
+                  "optional": true,
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ],
+              "description": "Applies the active tab after `activeid` changes, and announces nothing.\n\nPassing the previous and next ids is deprecated: they are accepted for code written for\n0.2.0-preview.8 and not read. Violet 1.0 removes them (#5130)."
             },
             {
               "kind": "field",

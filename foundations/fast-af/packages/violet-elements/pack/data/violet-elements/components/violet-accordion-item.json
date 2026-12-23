@@ -130,7 +130,7 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when a person's press of the heading button expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded }`. Assigning `expanded` emits nothing.",
+				"description": "Emitted when a person's press expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded, item }`; `item` is deprecated: use `event.target`. Assigning `expanded` emits nothing.",
 				"name": "change"
 			}
 		],
