@@ -760,6 +760,45 @@ test('requiredBumps reports a removed container once, not once per member', () =
 	assert.deepEqual(need.reasons, ['removed export A']);
 });
 
+test('requiredBumps judges an entry point or export beside one whose name starts the same way', () => {
+	const section = (subpath, body) => `## \`${subpath}\`\n\n\`\`\`ts\n${body}\n\`\`\`\n`;
+	const report = (...sections) =>
+		parseReport(`<!-- api-report-format: 2 -->\n${sections.join('')}`);
+	const need = (before, after) => requiredBumps(compareReports(before, after));
+	const theme = section('./theme', 'export interface Theme {\n\tname: string;\n}');
+	const css = (members, more = '') =>
+		section('./theme.css', `export interface Sheet {\n${members}\n}${more}`);
+	const extra = '\nexport interface Extra {\n\tid: string;\n}';
+	// A new `./theme` does not take in `./theme.css`.
+	assert.deepEqual(
+		need(report(css('\thref: string;')), report(theme, css('\thref: string;\n\tmedia: string;'))),
+		{ level: 'major', reasons: ['new required member ./theme.css Sheet.media'] }
+	);
+	// What a new entry point or export holds is not listed apart from it.
+	assert.deepEqual(
+		need(report(css('\thref: string;')), report(theme, css('\thref: string;', extra))),
+		{ level: 'minor', reasons: ['added entry point ./theme', 'added export ./theme.css Extra'] }
+	);
+	assert.deepEqual(need(report(theme, css('\thref: string;')), report()), {
+		level: 'major',
+		reasons: ['removed entry point ./theme', 'removed entry point ./theme.css'],
+	});
+	assert.deepEqual(
+		need(
+			report(theme, css('\thref: string;')),
+			report(section('./theme.css', 'export const x: 1;'))
+		).reasons,
+		['removed entry point ./theme', 'removed export ./theme.css Sheet']
+	);
+	// A namespace's exports are exports of their own.
+	const other = 'export const other: 1;';
+	const kit = `export namespace kit\nexport const kit.Part: 1;\n${other}`;
+	assert.deepEqual(need(report(section('.', kit)), report(section('.', other))), {
+		level: 'major',
+		reasons: ['removed export kit', 'removed export kit.Part'],
+	});
+});
+
 test('a plain-file entry point keeps its File line as its whole text', () => {
 	const report = parseReport('<!-- api-report-format: 2 -->\n## `./css`\n\nFile: `./a.css`\n');
 	assert.equal(report.entries.get('./css').text, 'File: `./a.css`');

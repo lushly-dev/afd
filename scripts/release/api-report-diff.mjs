@@ -564,10 +564,11 @@ function compatibleChange(before, after, key, packageName) {
 
 const REQUIRED_MEMBER_CONTAINERS = new Set(['interface', 'type']);
 
-/** Whether `key` names an export of the entry point, or a member of the export, `parent` names. */
-const within = (key, parent) => key.startsWith(`${parent} `) || key.startsWith(`${parent}.`);
-/** The same, decided by a change's place in the report rather than by the text of its key. */
 const placeOf = ({ before, after }) => (before ?? after).at;
+/**
+ * Whether the place `at` is anywhere inside the entry point or export at the place `parent`.
+ * The text of the keys cannot tell: `./theme.css` starts like a member of `./theme`.
+ */
 export const inside = (at, parent) =>
 	at.length > parent.length && parent.every((part, i) => at[i] === part);
 
@@ -605,12 +606,11 @@ export function requiredBumps(changes, options) {
 /**
  * Each change as `{ item, reason }`: `major` and `minor` hold those that need that bump, and `other`
  * the unexported declarations that joined or left, which need none by themselves. A change inside
- * something that is itself new or gone is left out. `exact` finds that by place: the text of the
- * keys also takes `./theme.css` for a part of `./theme`, which `requiredBumps` still does.
+ * something that is itself new or gone is left out. A namespace's exports have places of their own
+ * beside it, so each is listed.
  */
-export function classifyChanges(changes, { packageName, exact = false } = {}) {
-	const partOf = (item, other) =>
-		exact ? inside(placeOf(item), placeOf(other)) : within(item.key, other.key);
+export function classifyChanges(changes, { packageName } = {}) {
+	const partOf = (item, other) => inside(placeOf(item), placeOf(other));
 	const major = [];
 	const minor = [];
 	const other = [];
