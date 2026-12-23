@@ -7,7 +7,7 @@
  * clips it (7.5, #709). Its chunk loads on the first hover, focus or press here, which it is then given.
  */
 
-import { attr, css, FASTElement, html, observable, when } from '@lushly-dev/fast-element';
+import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 import { dispatchAction } from './events.js';
 import { registerChromeIcons } from './icons.js';
 import { partHost, quietButton } from './styles.js';
@@ -52,7 +52,7 @@ const template = html<LoamAppNav>`
 						!/^Arrow(Down|Up)$/.test(key) || dispatchAction(x, { action: 'account-menu', key })
 					);
 				}}">
-				<span class="persona" aria-hidden="true">${(x) => x.initials}${when((x) => !x.initials, html`<violet-icon icon="system/person" decorative></violet-icon>`)}</span>
+				<span class="persona" aria-hidden="true" data-initials="${(x) => x.initials}"><violet-icon icon="system/person" decorative></violet-icon></span>
 			</button>
 		</li>
 		<loam-section-entry
@@ -69,7 +69,8 @@ const navStyles = css`
 	.stack,
 	.bands,
 	.band,
-	.end {
+	.end,
+	.end li {
 		display: flex;
 		align-items: center;
 		margin: 0;
@@ -92,20 +93,21 @@ const navStyles = css`
 	.quiet violet-icon {
 		--violet-icon-size: var(--violet-type-body-line);
 	}
-	.end li, .persona {
-		display: flex;
-	}
 	.persona {
+		display: flex;
 		align-items: center;
 		justify-content: center;
 		overflow: hidden;
 		inline-size: var(--violet-size-target-compact);
 		block-size: var(--violet-size-target-compact);
-		border-radius: var(--violet-radius-round);
 		border: 1px solid var(--violet-color-border-subtle);
+		border-radius: var(--violet-radius-round);
 		background: var(--violet-color-surface-card);
 		font-size: var(--violet-type-caption-size);
 		font-weight: var(--violet-weight-semibold);
+	}
+	.persona::before {
+		content: attr(data-initials);
 	}
 	.account[aria-expanded='true'] .persona {
 		background: var(--violet-color-control-selected-background);
@@ -119,12 +121,14 @@ const navStyles = css`
 		background: var(--violet-color-border-subtle);
 	}
 	.bottom:empty,
-	.divider:has(+ .bottom:empty) {
+	.divider:has(+ .bottom:empty),
+	[data-initials] violet-icon {
 		display: none;
 	}
 	@media (forced-colors: active) {
 		.persona {
-			border-color: ButtonText;
+			background: transparent;
+			border-color: currentColor;
 		}
 		.divider {
 			background: CanvasText;
@@ -136,23 +140,22 @@ export abstract class LoamAppNav extends FASTElement {
 	abstract readonly variant: 'rail' | 'tabbar';
 	declare withHeader: boolean;
 	declare account: string;
-	declare persona: string;
-	declare initials: string;
+	declare persona: string | undefined;
+	/** The monogram, drawn by `.persona::before`: as text in the button it would be a label its name lacks (WCAG 2.5.3, #5591). */
+	declare initials: string | null;
 
 	accountChanged(): void {
-		this.initials = '';
+		this.initials = null;
 		if (this.account)
-			void import('../identity/avatar.js').then(({ avatarInitials }) => {
-				if (this.account) this.initials = avatarInitials(this.account, undefined);
+			void import('../identity/avatar.js').then((avatar) => {
+				if (this.account) this.initials = avatar.avatarInitials(this.account);
 			});
 	}
 
 	constructor() {
 		super();
 		registerChromeIcons();
-		this.initials = '';
 		this.account = '';
-		this.persona = '';
 	}
 
 	#tooltip: Promise<{ handle(type: string, path: EventTarget[], replayed: boolean): void }> | null =

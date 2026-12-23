@@ -13,8 +13,14 @@
  * payload, the entire held queue is dropped and the stream fails closed with `MODEL_STREAM_REFUSED`, guaranteeing zero
  * prefix leakage. Exceeding the incremental `1 MiB` hold-back byte cap, `4,096` queued-frame cap, `1,024` tracked-state
  * cap, or `64`-level JSON depth cap fails closed with `MODEL_STREAM_LIMIT`. Keyless providers pass through verbatim.
+ *
+ * Two joins reach past one block, call or stream (#5545; `copilot-stream-calls.ts`): a run's reply joins the text of
+ * its requests, so an answer's text is also matched from where the request's own earlier replies left the key
+ * (`run:*`), and the runtime joins a call's arguments where it places them, and the panel by id (`call:*`). Both
+ * follow only what the runtime reads: a value of the wrong type that it would join is refused.
  */
 
+import { type Placed, record, StreamCalls } from './copilot-stream-calls.js';
 import { RESPONSES_ENDS, ResponsesGrammar } from './copilot-stream-responses.js';
 
 /** Default cap on unreleased raw buffered UTF-8 bytes (partial frame + FIFO queue). */
@@ -33,7 +39,23 @@ const MAX_JSON_DEPTH = 64;
 const INT_STR = /^(?:0|-?[1-9][0-9]*)$/;
 
 /** Channels whose frames clear as soon as no live key prefix covers them, since nothing ever closes the channel. */
-const CLEARS_WHEN_IDLE = /^(?:anth:all:|oai:pos0:|resp:)/;
+const CLEARS_WHEN_IDLE = /^(?:anth:all:|oai:pos0:|resp:|run:|call:)/;
+
+/**
+ * The joined channels whose text the runtime sends as a reply's, so a run's reply joins it to earlier requests'.
+ * Anthropic's is `run:text`, which `StreamCalls` names itself: `anth:all:text` holds text the runtime drops.
+ */
+const REPLY_TEXT = ['oai:pos0:content', 'resp:all:text'];
+
+/** Channels that follow what the runtime joins beyond a call or a request, capped apart from the rest (#5545). */
+const JOINED_BEYOND = /^(?:run|call):/;
+
+/** The Anthropic events that carry a reply's text and its calls' arguments. */
+const BLOCK_EVENTS = ['content_block_start', 'content_block_delta', 'content_block_stop'];
+
+/** Whether a value the runtime reads as a list is one, or is left out. */
+const listOrNothing = (value: unknown): boolean =>
+	value === undefined || value === null || Array.isArray(value);
 
 export type StreamGuardStep =
 	| { readonly kind: 'emit'; readonly text: string }
@@ -94,10 +116,15 @@ const isHex = (code: number): boolean =>
  * following `\uXXXX` escape and pending state is bounded to at most 5 characters (`\uXXX`).
  */
 class JsonEscapeDecoder {
-	private pending = '';
+	constructor(private pending = '') {}
 
 	get pendingLength(): number {
 		return this.pending.length;
+	}
+
+	/** A decoder that goes on from here. */
+	copy(): JsonEscapeDecoder {
+		return new JsonEscapeDecoder(this.pending);
 	}
 
 	feed(text: string, onCodePoint: (cp: number) => boolean): boolean {
@@ -197,6 +224,8 @@ const ALL_DELTAS = 'all:deltas';
 const ALL_DELTAS_UNESC = 'all:deltas_unesc';
 
 interface ParsedSseFrame {
+	/** The frame's last `event:` name. */
+	readonly event: string | undefined;
 	readonly data: string | undefined;
 	readonly comments: readonly string[];
 	readonly blankOnly: boolean;
@@ -206,6 +235,7 @@ interface ParsedSseFrame {
 function parseSseFrame(frame: string, stripLeadingBom: boolean): ParsedSseFrame {
 	const dataLines: string[] = [];
 	const comments: string[] = [];
+	let event: string | undefined;
 	let sawFieldOrComment = false;
 	let firstLine = true;
 	let i = 0;
@@ -242,13 +272,31 @@ function parseSseFrame(frame: string, stripLeadingBom: boolean): ParsedSseFrame 
 		} else if (line.startsWith('data:')) {
 			const rest = line.slice(5);
 			dataLines.push(rest.startsWith(' ') ? rest.slice(1) : rest);
+		} else if (line === 'event') {
+			event = '';
+		} else if (line.startsWith('event:')) {
+			const rest = line.slice(6);
+			event = rest.startsWith(' ') ? rest.slice(1) : rest;
 		}
 	}
 	return {
+		event,
 		data: dataLines.length === 0 ? undefined : dataLines.join('\n'),
 		comments,
 		blankOnly: !sawFieldOrComment,
 	};
+}
+
+const isJsonSpace = (code: number): boolean =>
+	code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+
+/** Trims the whitespace JSON allows around a value: `trim()` also drops characters that the desktop relay's keeps. */
+function trimJson(text: string): string {
+	let start = 0;
+	let end = text.length;
+	while (start < end && isJsonSpace(text.charCodeAt(start))) start += 1;
+	while (end > start && isJsonSpace(text.charCodeAt(end - 1))) end -= 1;
+	return text.slice(start, end);
 }
 
 /** Checks JSON bracket nesting depth in O(N) before invoking `JSON.parse`, matching Rust's `MAX_JSON_DEPTH`. */
@@ -338,16 +386,28 @@ export class ModelStreamGuard {
 	private readonly responses = new ResponsesGrammar(canonicalSafeIndex);
 	private readonly lastToolByChoice = new Map<string, string>();
 	private lastPos0Tool: string | undefined;
+	/** Where the runtime puts the stream's text and tool calls. */
+	private readonly calls = new StreamCalls(MAX_CHANNELS, HOLD_BACK_MAX_BYTES);
+	/** Where the request's earlier replies left the key, raw and unescaped, when they end within it. */
+	private readonly earlier: { state: number; unescState: number; unescaper: JsonEscapeDecoder };
+	private joinedBeyond = 0;
 	private readonly queue: QueuedFrame[] = [];
 	private queueHead = 0;
 	private queuedBytes = 0;
 
-	constructor(key: string | undefined, maxHoldBytes: number = HOLD_BACK_MAX_BYTES) {
+	/** `earlierText` is the model's text already in the request (`earlierReply`), which the answer's text follows. */
+	constructor(
+		key: string | undefined,
+		maxHoldBytes: number = HOLD_BACK_MAX_BYTES,
+		earlierText = ''
+	) {
 		this.maxHoldBytes = maxHoldBytes;
+		this.earlier = { state: 0, unescState: 0, unescaper: new JsonEscapeDecoder() };
 		if (key && key.length > 0) {
 			this.kmp = buildKmp(key);
 			this.holdChars = Math.max(0, this.kmp.pattern.length - 1);
 			this.initBuiltinChannels();
+			this.readEarlier(this.kmp, earlierText);
 		} else {
 			this.holdChars = 0;
 		}
@@ -392,6 +452,17 @@ export class ModelStreamGuard {
 			closed: false,
 			clearWhenIdle: false,
 			unescaper: new JsonEscapeDecoder(),
+		});
+	}
+
+	/** Follows the key through the earlier text. A whole key in it is history, already sent, and refuses nothing. */
+	private readEarlier(kmp: KmpMatcher, text: string): void {
+		const { earlier } = this;
+		for (const ch of text)
+			earlier.state = kmpStep(kmp, earlier.state, ch.codePointAt(0) as number).state;
+		earlier.unescaper.feed(text, (cp) => {
+			earlier.unescState = kmpStep(kmp, earlier.unescState, cp).state;
+			return false;
 		});
 	}
 
@@ -603,7 +674,8 @@ export class ModelStreamGuard {
 
 	private stateBudgetCount(): number {
 		return (
-			this.channels.size +
+			this.channels.size -
+			this.joinedBeyond +
 			this.closedBlocks.size +
 			this.closedChoices.size +
 			this.closedMetadata.size +
@@ -633,13 +705,17 @@ export class ModelStreamGuard {
 	private getOrCreateChannel(name: string, unescaped: boolean): ChannelState | undefined {
 		let state = this.channels.get(name);
 		if (state) return state;
-		if (this.stateBudgetCount() >= MAX_CHANNELS) return undefined;
+		if (JOINED_BEYOND.test(name)) {
+			if (this.joinedBeyond >= MAX_CHANNELS) return undefined;
+			this.joinedBeyond += 1;
+		} else if (this.stateBudgetCount() >= MAX_CHANNELS) return undefined;
+		const earlier = name.startsWith('run:') ? this.earlier : undefined;
 		state = {
-			kmpState: 0,
+			kmpState: (unescaped ? earlier?.unescState : earlier?.state) ?? 0,
 			offset: 0,
 			closed: false,
 			clearWhenIdle: CLEARS_WHEN_IDLE.test(name),
-			...(unescaped ? { unescaper: new JsonEscapeDecoder() } : {}),
+			...(unescaped ? { unescaper: earlier?.unescaper.copy() ?? new JsonEscapeDecoder() } : {}),
 		};
 		this.channels.set(name, state);
 		this.registerPrefix(name);
@@ -712,7 +788,15 @@ export class ModelStreamGuard {
 			}
 			deps.set(name, state.offset);
 		}
+		if (REPLY_TEXT.includes(name) && this.endsWithinKey())
+			return this.feedPair(`run:${name}`, text, deps);
 		return 'ok';
+	}
+
+	/** Whether the earlier replies end within the key: if not, the answer's own channels cover the join. */
+	private endsWithinKey(): boolean {
+		const { state, unescState, unescaper } = this.earlier;
+		return state > 0 || unescState > 0 || unescaper.pendingLength > 0;
 	}
 
 	private feedDelta(
@@ -787,6 +871,9 @@ export class ModelStreamGuard {
 	private ingestFrame(raw: string, bytes: number): 'ok' | 'refused' | 'limit' {
 		const isFirstFrame = !this.sawAnyFrame;
 		this.sawAnyFrame = true;
+		// Each decoder on the way to the runtime drops one byte order mark and the guard reads past one, so behind a
+		// second it could miss a frame that the runtime reads.
+		if (isFirstFrame && raw.startsWith('\u{feff}\u{feff}')) return 'refused';
 		const deps = new Map<string, number>();
 
 		// 1. Raw wire and raw JSON-unescaped wire.
@@ -819,8 +906,9 @@ export class ModelStreamGuard {
 		// 3-4. SSE `data:` JSON inspection + per-channel and consumer-aligned delta buffers + `all_deltas`.
 		let holdUntilEof = false;
 		const data = parsedSse.data;
-		if (data !== undefined && data.trim().length > 0) {
-			if (data.trim() === '[DONE]') {
+		const trimmed = trimJson(data ?? '');
+		if (data !== undefined && trimmed.length > 0) {
+			if (trimmed === '[DONE]') {
 				holdUntilEof = true;
 			} else {
 				if (jsonDepthExceeds(data, MAX_JSON_DEPTH)) return 'limit';
@@ -832,6 +920,8 @@ export class ModelStreamGuard {
 					return 'refused';
 				}
 				if (this.scanJsonValue(parsed) !== 'ok') return 'refused';
+				res = this.feedBlockEvent(parsedSse.event, parsed, deps);
+				if (res !== 'ok') return res;
 				const ev = this.ingestParsedEvent(parsed, deps);
 				if (ev.outcome !== 'ok') return ev.outcome;
 				if (ev.holdUntilEof) holdUntilEof = true;
@@ -923,7 +1013,8 @@ export class ModelStreamGuard {
 			if (res !== 'ok') return { outcome: res, holdUntilEof: false };
 		}
 
-		// OpenAI / OpenAI-compatible Chat Completions `choices[]`.
+		// OpenAI / OpenAI-compatible Chat Completions `choices[]`. The runtime also reads an object with a `0` key.
+		if (!listOrNothing(obj.choices)) return { outcome: 'refused', holdUntilEof: false };
 		if (Array.isArray(obj.choices)) {
 			for (let pos = 0; pos < obj.choices.length; pos += 1) {
 				const item = obj.choices[pos];
@@ -969,9 +1060,16 @@ export class ModelStreamGuard {
 						}
 					}
 
+					if (isPos0 && !listOrNothing(d.tool_calls)) {
+						return { outcome: 'refused', holdUntilEof: false };
+					}
 					if (Array.isArray(d.tool_calls)) {
 						for (let tPos = 0; tPos < d.tool_calls.length; tPos += 1) {
 							const tcItem = d.tool_calls[tPos];
+							if (isPos0) {
+								const res = this.feedPlaced(this.calls.chatEntry(tcItem), deps);
+								if (res !== 'ok') return { outcome: res, holdUntilEof: false };
+							}
 							if (typeof tcItem !== 'object' || tcItem === null || Array.isArray(tcItem)) continue;
 							const tc = tcItem as Record<string, unknown>;
 							const explicitToolIdx = canonicalSafeIndex(tc.index);
@@ -1069,7 +1167,12 @@ export class ModelStreamGuard {
 					}
 				}
 
+				// The runtime ends the calls on any value it finds true, so another type is refused.
+				if (isPos0 && typeof (choice.finish_reason ?? '') !== 'string') {
+					return { outcome: 'refused', holdUntilEof: false };
+				}
 				if (typeof choice.finish_reason === 'string' && choice.finish_reason.length > 0) {
+					if (isPos0) this.calls.finish();
 					const sealed = this.sealChoice(cIdx);
 					if (sealed !== 'ok') return { outcome: sealed, holdUntilEof: false };
 				}
@@ -1077,6 +1180,38 @@ export class ModelStreamGuard {
 		}
 
 		return { outcome: 'ok', holdUntilEof };
+	}
+
+	/**
+	 * Feeds what the runtime takes from an Anthropic content block event. Its client passes over an event that is not
+	 * named, or that it does not know, so one is read only by its own name and refused under another.
+	 */
+	private feedBlockEvent(
+		event: string | undefined,
+		parsed: unknown,
+		deps: Map<string, number>
+	): 'ok' | 'refused' | 'limit' {
+		const data = record(parsed);
+		if (event === undefined || !data || !BLOCK_EVENTS.includes(data.type as string)) return 'ok';
+		if (event !== data.type) return 'refused';
+		if (event === 'content_block_start') return this.calls.openBlock(data.content_block);
+		if (event === 'content_block_delta')
+			return this.feedPlaced(this.calls.blockDelta(data.delta), deps);
+		this.calls.closeBlock();
+		return 'ok';
+	}
+
+	/** Feeds text or arguments to every channel that follows where they are joined. */
+	private feedPlaced(
+		placed: Placed | 'refused' | 'limit',
+		deps: Map<string, number>
+	): 'ok' | 'refused' | 'limit' {
+		if (typeof placed === 'string') return placed;
+		for (const channel of placed.channels) {
+			const res = this.feedPair(channel, placed.text, deps);
+			if (res !== 'ok') return res;
+		}
+		return 'ok';
 	}
 
 	/** Feeds a channel and its JSON-unescaped twin. */

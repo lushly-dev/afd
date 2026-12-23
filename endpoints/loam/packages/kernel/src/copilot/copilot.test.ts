@@ -27,7 +27,7 @@ import {
 	type PanelEventV1,
 	PORT_BUDGETS,
 	type PortLike,
-	panelEvent,
+	panelEvents,
 	type RuntimePortsV1,
 	UsageReader,
 } from './host.js';
@@ -1148,20 +1148,36 @@ describe('the pure parts', () => {
 
 	it('keeps a panel event’s own fields, strings only', () => {
 		expect(
-			panelEvent({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'd', raw: {} })
-		).toEqual({
-			type: 'TEXT_MESSAGE_CONTENT',
-			messageId: 'm',
-			delta: 'd',
-		});
-		expect(panelEvent({ type: 'TOOL_CALL_RESULT', toolCallId: 't', content: { html: 1 } })).toEqual(
-			{
-				type: 'TOOL_CALL_RESULT',
-				toolCallId: 't',
-			}
-		);
-		expect(panelEvent({ type: 'CUSTOM' })).toBeUndefined();
-		expect(panelEvent('RUN_FINISHED')).toBeUndefined();
+			panelEvents({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'd', raw: {} })
+		).toEqual([{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'd' }]);
+		expect(
+			panelEvents({ type: 'TOOL_CALL_RESULT', toolCallId: 't', content: { html: 1 } })
+		).toEqual([{ type: 'TOOL_CALL_RESULT', toolCallId: 't' }]);
+		expect(panelEvents({ type: 'CUSTOM' })).toEqual([]);
+		expect(panelEvents('RUN_FINISHED')).toEqual([]);
+	});
+
+	it('splits a long delta, drops an event with a long id and cuts only what stands alone (#5545)', () => {
+		const max = 65_536;
+		for (const event of [
+			{ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm' },
+			{ type: 'TOOL_CALL_ARGS', toolCallId: 't' },
+		]) {
+			const whole = `${'a'.repeat(max)}${'b'.repeat(max)}c`;
+			const events = panelEvents({ ...event, delta: whole });
+			expect(events.map(({ delta }) => delta?.length)).toEqual([max, max, 1]);
+			expect(events.map(({ delta }) => delta).join('') === whole).toBe(true);
+			for (const { delta: _, ...rest } of events) expect(rest).toEqual(event);
+			expect(panelEvents({ ...event, delta: '' })).toEqual([{ ...event, delta: '' }]);
+		}
+		const long = 'i'.repeat(max + 1);
+		const start = { type: 'TOOL_CALL_START', toolCallId: 't', toolCallName: 'n' };
+		expect(panelEvents({ type: 'TEXT_MESSAGE_START', messageId: long })).toEqual([]);
+		expect(panelEvents({ ...start, toolCallId: long })).toEqual([]);
+		expect(panelEvents({ ...start, parentMessageId: long })).toEqual([]);
+		expect(panelEvents({ ...start, toolCallId: long.slice(1) })).toHaveLength(1);
+		const [result] = panelEvents({ type: 'TOOL_CALL_RESULT', toolCallId: 't', content: long });
+		expect(result?.content).toHaveLength(max);
 	});
 
 	it('counts tokens from Anthropic’s, Chat Completions’ and the Responses API’s streams, across chunk boundaries', () => {

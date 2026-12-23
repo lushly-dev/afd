@@ -482,7 +482,8 @@ is not, so an agent never has to scan the code to learn what is current.
   script's assignment of the choice shows that option's label, or clears the text, quietly; a
   change of the choice announces `input` and `change` with one detail naming both, `{ value,
   selectedOptionValue }` (`label` too when an option is chosen), where `change` alone carried
-  `selectedValue`; a keystroke that keeps the choice announces only `{ value }` on `input`, and
+  `selectedValue` (#5616 put `selectedValue` back beside it, deprecated, until Violet 1.0); a
+  keystroke that keeps the choice announces only `{ value }` on `input`, and
   a commit of it `change`; a person's close that puts back the chosen label or clears unmatched
   text announces the text the same way; and a commit that changes nothing is quiet.
   File-upload's `remove` carries `{ file, index }`, so `files` is announced once, and

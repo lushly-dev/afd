@@ -26,9 +26,24 @@ import {
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, render } from "@microsoft/webui";
 import { discoverFixtures, extractFTemplates } from "./build-fixtures.utilities.js";
 
+try {
+    import.meta.resolve("@microsoft/webui");
+} catch (error) {
+    if (
+        error.code !== "ERR_MODULE_NOT_FOUND" ||
+        !error.message.startsWith("Cannot find package '@microsoft/webui'")
+    ) {
+        throw error;
+    }
+    console.error(
+        "WebUI integration tests run only in upstream FAST. AFD does not install @microsoft/webui.",
+    );
+    process.exit(1);
+}
+
+const { build, render } = await import("@microsoft/webui");
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const fastBin = require.resolve("@microsoft/fast-build/bin/fast.js");

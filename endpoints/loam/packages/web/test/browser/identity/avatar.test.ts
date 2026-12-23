@@ -13,6 +13,7 @@ import {
 	type DeploymentSite,
 	kernelCall,
 	launchForDevHost,
+	monogramOf,
 	openShell,
 	providerDeployment,
 	type ShellPage,
@@ -82,6 +83,12 @@ async function axeAtRest(page: Page) {
 		);
 	});
 	return axe(page);
+}
+
+/** The rail's account button: the monogram it draws and its accessible name. */
+async function railAccount(page: Page) {
+	const button = shadow(page, '[role="navigation"]:not([hidden]) .account');
+	return { monogram: await monogramOf(button), label: await button.getAttribute('aria-label') };
 }
 
 describe('#2774 A7: chrome avatars, axe, forced colors, and fallback', () => {
@@ -271,4 +278,44 @@ describe('#2774 A7: chrome avatars, axe, forced colors, and fallback', () => {
 		expect(shell.violations).toEqual([]);
 		await shell.context.close();
 	}, 60_000);
+});
+
+describe("#5591: the rail's account button, under axe and forced colors", () => {
+	it.each([
+		{ who: 'signed out', email: null, monogram: '', label: 'Account, signed out' },
+		{ who: 'one word', email: 'olu@example.com', monogram: 'O', label: 'Account: Olu' },
+		{ who: 'two words', email: 'bea@example.com', monogram: 'BA', label: 'Account: Bea Adams' },
+	])('draws the monogram and keeps the full name: $who', async ({ email, monogram, label }) => {
+		const shell = await openShell(browser, site.root, {
+			viewport: { width: 1280, height: 800 },
+			reducedMotion: 'reduce',
+		});
+		opened.push(shell);
+		const { page } = shell;
+		if (email) await signIn(page, email);
+		await expect.poll(() => railAccount(page)).toEqual({ monogram, label });
+		await page
+			.getByRole('navigation', { name: 'Apps' })
+			.getByRole('button', { name: label, exact: true })
+			.waitFor();
+		const icon = shadow(page, '[role="navigation"]:not([hidden]) .persona violet-icon');
+		expect(await icon.isVisible()).toBe(!email);
+		expect(await axeAtRest(page), 'at rest').toEqual([]);
+
+		await page.emulateMedia({ forcedColors: 'active' });
+		expect(await page.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true);
+		await settle(page);
+		expect(await railAccount(page)).toEqual({ monogram, label });
+		expect(await icon.isVisible()).toBe(!email);
+		expect(await axeAtRest(page), 'under forced colors').toEqual([]);
+		// Hovered, the button turns forced colors off and pairs its own text and fill; axe reads no generated text, so the
+		// monogram's fill is asked for: any of its own would come between the two.
+		const persona = shadow(page, '[role="navigation"]:not([hidden]) .persona');
+		await persona.hover();
+		await expect
+			.poll(() => persona.evaluate((el) => getComputedStyle(el).backgroundColor))
+			.toBe('rgba(0, 0, 0, 0)');
+		expect(shell.violations).toEqual([]);
+		await shell.context.close();
+	});
 });
