@@ -13,7 +13,7 @@ import type {
 	TodoSession,
 } from '@afd/example-todo-ui/session';
 import type { PriorityFilter, StatusFilter } from '@afd/example-todo-ui/view-state';
-import { type KeyboardEvent, useEffect, useRef } from 'react';
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useElementEvents, useSessionState } from './hooks';
 
 const PRIORITY_COLOR: Record<Priority, string> = {
@@ -301,9 +301,40 @@ function Filters({ session, state }: PartProps) {
 	const priorityRef = useElementEvents({
 		change: (event) => session.setFilter({ priority: chosenValue(event) as PriorityFilter }),
 	});
-	const searchRef = useElementEvents({
-		change: (event) => session.setFilter({ search: chosenValue(event) }),
+	const searchElementRef = useRef<HTMLInputElement | null>(null);
+	const committedSearchRef = useRef(state.filter.search);
+	const commitSearch = (value: string) => {
+		committedSearchRef.current = value;
+		session.setFilter({ search: value });
+	};
+	// Clearing a native search input emits only `input` (not `change`), so refresh on empty input
+	// and commit on Enter and blur too so re-entering the same query still filters.
+	const attachSearchEvents = useElementEvents({
+		input: (event) => {
+			if (chosenValue(event) === '') commitSearch('');
+		},
+		change: (event) => commitSearch(chosenValue(event)),
+		keydown: (event) => {
+			const keyEvent = event as globalThis.KeyboardEvent;
+			if (keyEvent.key !== 'Enter' || keyEvent.isComposing) return;
+			commitSearch(chosenValue(event));
+		},
+		blur: (event) => commitSearch(chosenValue(event)),
 	});
+	const searchRef = useCallback(
+		(element: HTMLInputElement | null) => {
+			searchElementRef.current = element;
+			if (element) element.value = committedSearchRef.current;
+			return attachSearchEvents(element);
+		},
+		[attachSearchEvents]
+	);
+	useLayoutEffect(() => {
+		if (committedSearchRef.current !== state.filter.search) {
+			committedSearchRef.current = state.filter.search;
+			if (searchElementRef.current) searchElementRef.current.value = state.filter.search;
+		}
+	}, [state.filter.search]);
 	const listRef = useElementEvents({
 		change: (event) => session.show(chosenValue(event) as 'live' | 'deleted'),
 	});
@@ -331,13 +362,7 @@ function Filters({ session, state }: PartProps) {
 				<violet-option value="medium">Medium</violet-option>
 				<violet-option value="low">Low</violet-option>
 			</violet-select>
-			<violet-text-field
-				ref={searchRef}
-				className="filter-search"
-				label="Search"
-				type="search"
-				value={state.filter.search}
-			/>
+			<violet-text-field ref={searchRef} className="filter-search" label="Search" type="search" />
 			<violet-segmented-control
 				ref={listRef}
 				className="filter-list"

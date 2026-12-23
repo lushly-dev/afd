@@ -248,8 +248,11 @@ const template = html<TodoApp>`
 					class="filter-search"
 					label="Search"
 					type="search"
-					:value="${(x) => x.state.filter.search}"
-					@change="${(x, c) => x.session?.setFilter({ search: (c.event.target as HTMLInputElement).value })}"
+					:value="${(x) => x.search}"
+					@input="${(x, c) => x.onSearchInput(c.event)}"
+					@change="${(x, c) => x.commitSearch(c.event)}"
+					@keydown="${(x, c) => x.commitSearchOnEnter(c.event as KeyboardEvent)}"
+					@blur="${(x, c) => x.commitSearch(c.event)}"
 				></violet-text-field>
 				<violet-segmented-control
 					class="filter-list"
@@ -414,12 +417,16 @@ const template = html<TodoApp>`
 
 export class TodoApp extends FASTElement {
 	declare state: SessionState;
+	/** Bound separately from `state` so unrelated refreshes do not overwrite text being typed. */
+	declare search: string;
 	session: TodoSession | undefined;
+	#committedSearch = '';
 	#stop: (() => void) | undefined;
 	#unbindControls: (() => void) | undefined;
 
 	constructor() {
 		super();
+		this.search = '';
 		this.state = {
 			connected: false,
 			todos: [],
@@ -438,8 +445,14 @@ export class TodoApp extends FASTElement {
 		this.#unbindControls?.();
 		this.#unbindControls = undefined;
 		this.session = session;
+		this.#committedSearch = session.snapshot.filter.search;
+		this.search = this.#committedSearch;
 		this.#stop = session.subscribe((state) => {
 			this.state = state;
+			if (state.filter.search !== this.#committedSearch) {
+				this.#committedSearch = state.filter.search;
+				this.search = state.filter.search;
+			}
 		});
 		this.#bindAddForm();
 	}
@@ -469,6 +482,34 @@ export class TodoApp extends FASTElement {
 	async toggleFrom(todo: Todo, event: Event): Promise<void> {
 		const result = await this.session?.toggle(todo.id);
 		if (result && !result.success) (event.target as HTMLInputElement).checked = todo.completed;
+	}
+
+	/**
+	 * Commit Search on change, Enter, or blur: clearing a native search field emits only `input`
+	 * (not `change`), so re-entering the same query relies on Enter or blur to commit it.
+	 */
+	commitSearch(event: Event): void {
+		this.session?.setFilter({ search: (event.currentTarget as HTMLInputElement).value });
+	}
+
+	/** Commit Search on Enter without preventing default keyboard handling in FAST. */
+	commitSearchOnEnter(event: KeyboardEvent): boolean {
+		if (event.key === 'Enter' && !event.isComposing) {
+			this.commitSearch(event);
+		}
+		return true;
+	}
+
+	/**
+	 * Track typed text in `search` so a pending FAST animation-frame update never overwrites
+	 * keystrokes arriving right after a clear, and clear the filter when the field becomes empty.
+	 */
+	onSearchInput(event: Event): void {
+		const value = (event.currentTarget as HTMLInputElement).value;
+		this.search = value;
+		if (value === '') {
+			this.session?.setFilter({ search: '' });
+		}
 	}
 
 	/** Enter in the title field adds the todo: violet buttons do not submit a form. */
@@ -504,6 +545,7 @@ export class TodoApp extends FASTElement {
 }
 
 observable(TodoApp.prototype, 'state');
+observable(TodoApp.prototype, 'search');
 
 export async function defineTodoApp(): Promise<void> {
 	if (customElements.get('todo-app')) return;

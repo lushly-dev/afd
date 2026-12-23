@@ -237,9 +237,133 @@ export function describePage(name: string, distUrl: URL): void {
 			await page.context().close();
 		});
 
+		it('refreshes the list when Search is cleared with Escape, without filtering while typing', async () => {
+			const page = await openPage();
+			const open = unique('Open searchable');
+			const done = unique('Done searchable');
+			const unmatched = unique('no-such-todo');
+			await add(page, open);
+			await add(page, done);
+			const doneItem = page.locator('li.todo', { hasText: done });
+			await doneItem.locator('violet-checkbox').click();
+			await expect.poll(() => doneItem.getAttribute('data-completed')).not.toBeNull();
+			await page
+				.locator('violet-segmented-control.filter-status violet-segment[value="all"]')
+				.click();
+
+			const search = page.locator('violet-text-field.filter-search input');
+			await search.click();
+			await page.keyboard.type(unmatched);
+			// Ordinary edits do not commit the search until Enter or blur.
+			expect(
+				await page.evaluate(
+					() =>
+						(
+							globalThis as unknown as {
+								todoPage: { view: { current: { search: string } } };
+							}
+						).todoPage.view.current.search
+				)
+			).toBe('');
+			expect(await page.locator('li.todo', { hasText: open }).count()).toBe(1);
+			expect(await page.locator('li.todo', { hasText: done }).count()).toBe(1);
+
+			await search.press('Enter');
+			await expect.poll(() => page.locator('li.todo').count()).toBe(0);
+			await expect.poll(() => page.locator('violet-empty-state.empty').count()).toBe(1);
+
+			await search.press('Escape');
+			expect(await search.inputValue()).toBe('');
+			await expect.poll(() => page.locator('li.todo', { hasText: open }).count()).toBe(1);
+			await expect.poll(() => page.locator('li.todo', { hasText: done }).count()).toBe(1);
+			await page.context().close();
+		});
+
+		it('preserves the status filter when Search is cleared with Escape or the clear button', async () => {
+			const page = await openPage();
+			const open = unique('Open hidden');
+			const done = unique('Done kept');
+			const unmatched = unique('no-such-match');
+			await add(page, open);
+			await add(page, done);
+			const doneItem = page.locator('li.todo', { hasText: done });
+			await doneItem.locator('violet-checkbox').click();
+			await expect.poll(() => doneItem.getAttribute('data-completed')).not.toBeNull();
+			await page
+				.locator('violet-segmented-control.filter-status violet-segment[value="completed"]')
+				.click();
+			await expect.poll(() => page.locator('li.todo', { hasText: open }).count()).toBe(0);
+			await expect.poll(() => page.locator('li.todo', { hasText: done }).count()).toBe(1);
+
+			const search = page.locator('violet-text-field.filter-search input');
+			await search.fill(unmatched);
+			await search.press('Enter');
+			await expect.poll(() => page.locator('li.todo').count()).toBe(0);
+
+			// Real Escape clears Search while keeping status="completed".
+			await search.press('Escape');
+			expect(await search.inputValue()).toBe('');
+			await expect.poll(() => page.locator('li.todo', { hasText: done }).count()).toBe(1);
+			expect(await page.locator('li.todo', { hasText: open }).count()).toBe(0);
+
+			// Re-entering the same query commits on blur (Tab) even without a native `change`,
+			// and clicking the native search clear button (×) refreshes while keeping status="completed".
+			await search.fill(unmatched);
+			await search.press('Tab');
+			await expect.poll(() => page.locator('li.todo').count()).toBe(0);
+			const box = await search.boundingBox();
+			if (!box) throw new Error('Expected Search input bounding box');
+			await page.mouse.click(box.x + box.width - 8, box.y + box.height / 2);
+			expect(await search.inputValue()).toBe('');
+			await expect.poll(() => page.locator('li.todo', { hasText: done }).count()).toBe(1);
+			expect(await page.locator('li.todo', { hasText: open }).count()).toBe(0);
+			expect(
+				await page
+					.locator('violet-segmented-control.filter-status')
+					.evaluate((element) => (element as HTMLInputElement).value)
+			).toBe('completed');
+
+			// Re-entering the same query after clearing also commits on Enter without a native `change`.
+			await search.fill(unmatched);
+			await search.press('Enter');
+			await expect.poll(() => page.locator('li.todo').count()).toBe(0);
+			await page.context().close();
+		});
+
+		it('keeps text typed into Search right after clearing while refresh is in flight', async () => {
+			const page = await openPage();
+			const milk = unique('Oat milk');
+			const bread = unique('Fresh bread');
+			await add(page, milk);
+			await add(page, bread);
+
+			const search = page.locator('violet-text-field.filter-search input');
+			await search.fill(milk);
+			await search.press('Enter');
+			await expect.poll(() => page.locator('li.todo', { hasText: milk }).count()).toBe(1);
+			await expect.poll(() => page.locator('li.todo', { hasText: bread }).count()).toBe(0);
+
+			await page.route('**/mcp', async (route) => {
+				await new Promise((wait) => setTimeout(wait, 150));
+				await route.continue();
+			});
+			try {
+				await search.press('Escape');
+				await page.keyboard.type('Fresh bread', { delay: 40 });
+				expect(await search.inputValue()).toBe('Fresh bread');
+				await search.press('Enter');
+				await expect.poll(() => page.locator('li.todo', { hasText: bread }).count()).toBe(1);
+				await expect.poll(() => page.locator('li.todo', { hasText: milk }).count()).toBe(0);
+			} finally {
+				await page.unroute('**/mcp');
+			}
+			await page.context().close();
+		});
+
 		it('follows an agent that narrows the view (job 6)', async () => {
 			const page = await openPage();
-			await add(page, unique('Open one'));
+			const openOne = unique('Open one');
+			await add(page, openOne);
 			await page.evaluate(() =>
 				(
 					globalThis as unknown as {
@@ -261,6 +385,27 @@ export function describePage(name: string, distUrl: URL): void {
 				.toBe('completed');
 			// The list follows: no open todo is shown
 			await expect.poll(() => page.locator('li.todo:not([data-completed])').count()).toBe(0);
+
+			// An agent setting `search` updates the Search field and filters the list too.
+			await page.evaluate(
+				(query) =>
+					(
+						globalThis as unknown as {
+							todoPage: {
+								view: { commands: { execute(name: string, input: unknown): Promise<unknown> } };
+							};
+						}
+					).todoPage.view.commands.execute('view-state-set', {
+						id: 'todo-filter',
+						state: { status: 'all', search: query },
+					}),
+				openOne
+			);
+			await expect
+				.poll(() => page.locator('violet-text-field.filter-search input').inputValue())
+				.toBe(openOne);
+			await expect.poll(() => page.locator('li.todo').count()).toBe(1);
+			await expect.poll(() => page.locator('li.todo', { hasText: openOne }).count()).toBe(1);
 			await page.context().close();
 		});
 
