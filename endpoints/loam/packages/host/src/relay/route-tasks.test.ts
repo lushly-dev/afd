@@ -926,10 +926,15 @@ describe('Hosted relay MCP Tasks (F8d §7.3, R-T1..R-T8)', () => {
 		expect(sent.filter((s) => JSON.parse(s.body).method === 'tasks/cancel')).toHaveLength(1);
 
 		// 6. relay_timeout_ms enforced on tasks/get (504 MOUNT_TIMEOUT).
+		// Create the task under the normal limit, then reopen with 80 ms on the same store so a
+		// slow setup call cannot starve the tasks/get timeout assertion.
 		script = undefined;
-		await open({ tasks: true, limits: { relay_timeout_ms: 80 } });
+		const timeoutStore = new MemoryAdapter();
+		await open({ tasks: true, store: timeoutStore });
 		const slowCreated = await send(taskCallBody('work-rebuild', { mode: 'wait' }, {}, 59));
+		expect(slowCreated.status).toBe(200);
 		const slowId = JSON.parse(slowCreated.body).result.taskId as string;
+		await open({ tasks: true, limits: { relay_timeout_ms: 80 }, store: timeoutStore });
 		script = (_body, init) =>
 			new Promise<Response>((_resolve, reject) => {
 				init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
