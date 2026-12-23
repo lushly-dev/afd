@@ -51,6 +51,11 @@
       "text": "Details name what changed: a new choice fires input then change with { value, selectedOptionValue, label } (no label if typing drops it); new text alone fires input { value }, and change on commit, a pick or a person's close that alters it."
     },
     {
+      "id": "combobox.selected-value",
+      "text": "selectedValue in a detail is a deprecated copy of selectedOptionValue, present only when it is: read selectedOptionValue.",
+      "members": ["selectedOptionValue"]
+    },
+    {
       "id": "combobox.open",
       "text": "Opens on click, typing, arrows, open or show() (focus only with open-on-focus); hide(true) closes and restores text. open-change fires { open }, with reason trigger, input, keyboard, selection or light-dismiss for a person.",
       "members": ["open", "open-change", "open-on-focus"]
