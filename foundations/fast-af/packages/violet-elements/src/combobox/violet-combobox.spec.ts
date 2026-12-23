@@ -675,6 +675,7 @@ describe("violet-combobox", () => {
       expect((handler.mock.calls[0]![0] as CustomEvent).detail).toEqual({
         value: "Local co-op",
         selectedOptionValue: "coop",
+        selectedValue: "coop",
         label: "Local co-op",
       });
     });
@@ -1485,7 +1486,12 @@ describe("violet-combobox", () => {
         .shadowRoot?.querySelector<HTMLElement>('[part="control"]')
         ?.click();
       await nextFrame();
-      const detail = { value: "Local co-op", selectedOptionValue: "coop", label: "Local co-op" };
+      const detail = {
+        value: "Local co-op",
+        selectedOptionValue: "coop",
+        selectedValue: "coop",
+        label: "Local co-op",
+      };
       expect(details).toEqual([
         ["input", detail],
         ["change", detail],
@@ -1528,7 +1534,7 @@ describe("violet-combobox", () => {
 
       await typeText(combobox, "Local co-ops");
 
-      const detail = { value: "Local co-ops", selectedOptionValue: "" };
+      const detail = { value: "Local co-ops", selectedOptionValue: "", selectedValue: "" };
       expect(details).toEqual([
         ["input", detail],
         ["change", detail],

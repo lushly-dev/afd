@@ -293,8 +293,8 @@ const template = html<VioletCombobox>`
  *
  * @summary Editable field that filters a popup list of options as the user types; the form receives the chosen option's value.
  * @slot - The options: violet-option and violet-option-group elements.
- * @fires input - Emitted when a person types or chooses. Detail: `{ value }`, the text, for a keystroke that leaves the choice as it was; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen.
- * @fires change - Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing.
+ * @fires input - Emitted when a person types or chooses. Detail: `{ value }`, the text, when a keystroke keeps the choice; `{ value, selectedOptionValue }` when the choice changes, with `label` when an option is chosen. `selectedValue` is a deprecated copy.
+ * @fires change - Emitted with `input` when the choice changes, with the same detail, and when typed text is committed, with `{ value }`; a commit that changes nothing emits nothing. `selectedValue` is a deprecated copy of `selectedOptionValue`.
  * @fires open-change - Emitted when the popup list opens or closes. Detail: `{ open }`, with a person's `reason`: `"trigger"`, `"input"`, `"keyboard"`, `"selection"` or `"light-dismiss"`. A script's change has none.
  * @csspart field - Field wrapper.
  * @csspart label - Label text element.
@@ -1022,9 +1022,14 @@ export class VioletCombobox extends FASTElement {
     this.#announceCommit("change", detail);
   }
 
-  /** The detail of `input` and `change`: the text, and the chosen option's value. */
-  #detail(): { value: string; selectedOptionValue: string } {
-    return { value: this.value, selectedOptionValue: this.selectedOptionValue };
+  /**
+   * The detail of `input` and `change` when the choice changes: the text, and the chosen option's
+   * value. `selectedValue` is its deprecated name, kept for listeners written for
+   * 0.2.0-preview.8; Violet 1.0 removes it (#5130).
+   */
+  #detail(): { value: string; selectedOptionValue: string; selectedValue: string } {
+    const { value, selectedOptionValue } = this;
+    return { value, selectedOptionValue, selectedValue: selectedOptionValue };
   }
 
   #committedKey(): string {
