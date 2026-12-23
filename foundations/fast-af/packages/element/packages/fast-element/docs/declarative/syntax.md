@@ -467,22 +467,9 @@ When writing components with the intention of using the declarative HTML syntax,
 
 ## WebUI Integration Testing
 
-The fixture tests in `test/declarative/fixtures/` are also validated against
-[`@microsoft/webui`](https://github.com/microsoft/webui) to ensure
-cross-renderer compatibility. The build step renders each fixture's templates
-with `webui build --plugin=fast`, then the existing Playwright specs run
-against the webui-rendered output.
+WebUI integration tests run only in upstream FAST. AFD does not install `@microsoft/webui`.
 
-```shell
-# Build fixtures with webui and run Playwright tests
-npm run test:webui-integration -w @lushly-dev/fast-element
-
-# Or run the steps separately
-npm run build:fixtures:webui -w @lushly-dev/fast-element
-npm exec -w @lushly-dev/fast-element -- playwright test --config=playwright.declarative.webui.config.ts
-```
-
-This is also run automatically in CI via the `ci-webui-integration.yml` GitHub Action on pull requests and pushes to `main`.
+In upstream FAST, `test:webui-integration` builds the same fixtures with WebUI and runs the existing Playwright specs against the rendered output.
 
 Some tests are conditionally skipped during webui integration runs due to known
 rendering differences between `fast-build` and `webui`. The
