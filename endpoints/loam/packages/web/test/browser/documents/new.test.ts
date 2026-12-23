@@ -229,6 +229,14 @@ const newButton = (page: Page) => page.locator('loam-documents-sidebar .new > bu
 const menuItems = (page: Page) => page.locator('loam-new-menu violet-menu-item');
 const tree = (page: Page) => page.locator('loam-sidebar loam-documents-sidebar loam-tree');
 const row = (page: Page, id: string) => tree(page).locator(`violet-tree-item[data-id="${id}"]`);
+/**
+ * Focus a row just made. A branch's first row joins the page before the group that holds it shows, and focus
+ * on a hidden row goes nowhere: `focus()` waits for the row to be there, not to be shown (#5604).
+ */
+const focusNewRow = async (page: Page, id: string) => {
+	await row(page, id).waitFor();
+	await row(page, id).focus();
+};
 
 const chooseStatus = async (section: Locator, value: 'active' | 'archived' | 'trashed') => {
 	const status = section.locator('violet-select[data-ref="status"]');
@@ -466,7 +474,7 @@ describe('P2-D8: the documents section', () => {
 			for (const name of ['Atlas', 'Beacon']) await kernelCall(page, 'project-create', { name });
 			await documentsSection(page, 'atlas');
 			const id = await createNote(page, 'Atlas brief');
-			await row(page, `recent:${id}`).focus();
+			await focusNewRow(page, `recent:${id}`);
 			await page.keyboard.press('Shift+F10');
 			await tree(page).locator('.menu [data-action="trash"]').click();
 			const status = page.locator('loam-documents-sidebar .said');
@@ -487,7 +495,7 @@ describe('P2-D8: the documents section', () => {
 			const links = async (project: string) => {
 				await documentsSection(page, project);
 				const id = await createNote(page, project);
-				await row(page, `recent:${id}`).focus();
+				await focusNewRow(page, `recent:${id}`);
 				await page.keyboard.press('Shift+F10');
 				await tree(page).locator('.menu [data-action="links"]').click();
 			};
@@ -1036,6 +1044,9 @@ describe('P2-D8: the reviews of step 11', () => {
 		const id = await createNote(page, 'Tabbed');
 		await documentsSection(page);
 		await row(page, `recent:${id}`).focus();
+		// The tree reads again between the focus and the key: the row keeps focus, so its menu opens (#5604).
+		await row(page, `recent:${await createNote(page, 'Later')}`).waitFor();
+		expect((await deepFocus(page)).id).toBe(`recent:${id}`);
 		await page.keyboard.press('Shift+F10');
 		const menu = tree(page).locator('.menu');
 		await expect
