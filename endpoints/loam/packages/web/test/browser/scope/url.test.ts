@@ -283,7 +283,21 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 		await showsApp(page, 'hello');
 		const start = await historyLength(page);
 
+		// Hello publishes its count in the background, even after the surfaces are idle.
+		const waitForCount = (from: number) =>
+			expect
+				.poll(() => since(page, from))
+				.toContainEqual(
+					expect.objectContaining({
+						command: 'status-item-set',
+						context: expect.objectContaining({ caller: 'hello' }),
+						input: { id: 'count', value: '0' },
+					})
+				);
+		await waitForCount(0);
+
 		// `scope-set` from `kernel.agent` moves the URL, by a push.
+		let count = (await journal(page)).length;
 		const agent = (await page.evaluate(async () => {
 			const shell = document.querySelector('loam-shell') as unknown as {
 				kernel: { agent: { call(name: string, input: unknown): Promise<unknown> } };
@@ -304,14 +318,16 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 			!(await page
 				.locator('hello-main')
 				.evaluate((element) => (element as unknown as { loamMark?: boolean }).loamMark === true));
+		await waitForCount(count);
 		await markMain();
-		let count = (await journal(page)).length;
+		count = (await journal(page)).length;
 		await traverse(page, 'back');
 		await settle(page);
 		expect(pathOf(page)).toBe(`${basePath}personal/hello`);
 		expect((await stateOf(page)).scope).toEqual({ workspace: 'personal' });
 		await surfacesIdle(page);
 		expect(await madeAgain()).toBe(true);
+		await waitForCount(count);
 		// Amended by phase 2's step 6: the recreation reads hello's detail, layout and list again, which are
 		// reads; what changes state is the traverse's command, and the new main's one status item.
 		const changes = (entries: EntrySummary[]) =>
@@ -354,6 +370,7 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 		expect((await stateOf(page)).project?.slug).toBe('atlas');
 		await surfacesIdle(page);
 		expect(await madeAgain()).toBe(true);
+		await waitForCount(count);
 		expect(changes(await since(page, count)).map(({ command, input }) => [command, input])).toEqual(
 			[
 				['scope-set', { project: 'atlas', app: 'hello' }],
