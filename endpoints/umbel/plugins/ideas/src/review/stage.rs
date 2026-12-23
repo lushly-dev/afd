@@ -49,7 +49,7 @@ const PREFETCH_MAX: u64 = 2_000;
 type PutOutcome = Result<RecordMeta, HostError>;
 
 /// Send one `record_put_many` chunk and pair each result with its caller tag.
-fn put_chunk<T>(
+pub(super) fn put_chunk<T>(
     cx: &Cx,
     call: &Call,
     puts: Vec<RecordPut>,
@@ -229,6 +229,34 @@ struct Cache {
     ideas: BTreeMap<String, Option<Idea>>,
     wordings: BTreeMap<String, LaneRecord>,
     access: BTreeMap<RecordRef, Vec<String>>,
+}
+
+/// Share staging's bounded reads when confirming a large all-affirm part.
+/// A missing idea or wording falls back to the ordinary digest read.
+pub(super) fn prefetch_digest(
+    cx: &Cx,
+    call: &Call,
+    items: &[Stored],
+    ideas: &mut Ideas,
+) -> Result<(), HostError> {
+    if items.len() <= PREFETCH_MIN || items.iter().any(|item| item.proposal.decide != "affirm") {
+        return Ok(());
+    }
+    let ids: BTreeSet<_> = items
+        .iter()
+        .filter_map(|item| item.proposal.idea.as_deref())
+        .collect();
+    let mut cache = Cache::default();
+    cache.prefetch_live_ideas(cx, call, &ids)?;
+    let loaded: Vec<_> = ids
+        .into_iter()
+        .filter(|id| cache.ideas.contains_key(*id))
+        .collect();
+    if !loaded.is_empty() {
+        cache.prefetch_held_wordings(cx, call, &loaded)?;
+        cache.seed_digest(ideas);
+    }
+    Ok(())
 }
 
 impl Cache {
@@ -640,6 +668,17 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         Some(_) => in_review(cx, call, &review_id, &["staged"]).map_err(host)?,
         None => Vec::new(),
     };
+    // Keep an interrupted group independently confirmable. Other groups
+    // can still be staged and confirmed by name.
+    if drafts.iter().enumerate().any(|(i, draft)| {
+        first[i].is_none()
+            && draft.decide != "affirm"
+            && staged_now
+                .iter()
+                .any(|row| row.plan.is_some() && row.proposal.group == draft.group)
+    }) {
+        return Err(fail::unfinished_group());
+    }
     let mut versions = Vec::with_capacity(drafts.len());
     let mut replaces: Vec<Vec<Stored>> = Vec::with_capacity(drafts.len());
     let mut staged_by_idea: Option<BTreeMap<String, Vec<Stored>>> = None;
@@ -687,6 +726,12 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
                     })
                     .cloned(),
             ),
+        }
+        if replaced.iter().any(|s| s.plan.is_some()) {
+            if first[index].is_none() {
+                return Err(fail::unfinished_group());
+            }
+            replaced.retain(|row| row.plan.is_none());
         }
         replaces.push(replaced);
     }

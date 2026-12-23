@@ -24,8 +24,8 @@ use crate::{Call, fail, input};
 /// Page 1's lines after the heading, past who staged the part: what unchecking does, and that
 /// everything applied can be undone (8.4).
 const PAGE_ONE_LINES: [&str; 2] = [
-    "Uncheck a decision to leave it out: it is not applied, and it is recorded that you disagreed.",
-    "Everything applied can be undone later with an undo proposal.",
+    "Uncheck a pending decision to leave it out. It is recorded that you disagreed.",
+    "Everything applied can be undone later. Unchecking a completed decision does not undo it.",
 ];
 /// The widest page count a heading names: the host's 200 pages, at three digits.
 const WIDEST_PAGES: u32 = 999;
@@ -80,6 +80,9 @@ pub(crate) fn item_text(cx: &Cx, call: &Call, stored: &Stored) -> Result<String,
         flagged.extend(flags.iter().filter_map(Value::as_str).map(str::to_owned));
     }
     let body = match p.decide.as_str() {
+        // Keep resumed text within the original terminal budget, even as
+        // "seed" becomes "affirmed". Always retain the full statement.
+        "affirm" if stored.plan.is_some() => format!("FINISH {statement} ({standing}, {said})"),
         "affirm" => format!("AFFIRM  {statement}  ({standing}, said by {said})"),
         "decline" => format!("DECLINE {statement}  ({standing})"),
         "reword" => format!(
@@ -192,8 +195,12 @@ pub(crate) fn text(
     let mut lines = vec![
         heading(review, part, items),
         staged_by(items),
-        "To leave one out, say so to the agent, which unstages it; then confirm the new digest."
-            .to_owned(),
+        if items.iter().any(|s| s.plan.is_some()) {
+            "Confirm to finish the pending affirmations. Undo any completed ones separately."
+        } else {
+            "To leave one out, say so to the agent, which unstages it; then confirm the new digest."
+        }
+        .to_owned(),
         "Everything applied can be undone later with an undo proposal.".to_owned(),
     ];
     let mut group: Option<&str> = None;
@@ -328,7 +335,7 @@ fn paged(
 pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcome> {
     let pack = Pack::read(cx)?;
     let (review, part, digest) = decision_input(input)?;
-    let items = confirmed(cx, call, &review, &part, &digest, &pack.limits)?;
+    let (items, _) = confirmed(cx, call, &review, &part, &digest, &pack.limits)?;
     if let Some(asked) = cx.call().preview_page {
         return paged(cx, call, &review, &part, &items, asked, &pack.limits);
     }
