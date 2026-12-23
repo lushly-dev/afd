@@ -15,7 +15,8 @@ function row(directory) {
 	const meta = readJson(join(directory, 'meta.json'));
 	const { checks, stories = {}, missing = [], note } = readJson(join(directory, 'eval.json'));
 	const reviewPath = join(directory, 'review.json');
-	const review = existsSync(reviewPath) ? readJson(reviewPath) : { error: 'not reviewed' };
+	// A page that got no blind review has neither passed nor failed it: its `taxonomy` is null.
+	const review = existsSync(reviewPath) ? readJson(reviewPath) : undefined;
 	const from = (key) => [...new Set(Object.values(stories).flatMap((story) => story[key] ?? []))];
 	// What a session said and what it was refused hold this computer's paths: neither is kept.
 	const { final: _, tokens, denied, ...rest } = meta;
@@ -23,7 +24,7 @@ function row(directory) {
 		...rest,
 		tokens: tokens.total,
 		denied: denied.length,
-		passed: { ...checks, taxonomy: !review.error && review.violations.length === 0 },
+		passed: { ...checks, taxonomy: review ? review.violations?.length === 0 : null },
 		missing,
 		...(note ? { note } : {}),
 		failures: from('failures'),
@@ -31,13 +32,17 @@ function row(directory) {
 		violations: from('violations'),
 		undefinedElements: from('undefinedElements'),
 		fallbackIcons: Math.max(0, ...Object.values(stories).map((story) => story.fallbackIcons ?? 0)),
-		taxonomyViolations: review.violations ?? [],
-		...(review.error ? { reviewError: review.error } : {}),
-		reviewCostUsd: review.costUsd ?? 0,
+		taxonomyViolations: review?.violations ?? [],
+		...(review?.error ? { reviewError: review.error } : {}),
+		reviewCostUsd: review?.costUsd ?? 0,
 	};
 }
 
-const median = (numbers) => numbers.toSorted((a, b) => a - b)[Math.floor(numbers.length / 2)];
+const median = (numbers) => {
+	const sorted = numbers.toSorted((a, b) => a - b);
+	const half = Math.floor(sorted.length / 2);
+	return sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
+};
 const sum = (numbers) => numbers.reduce((total, each) => total + each, 0);
 
 /** Fisher's exact test, two-sided: how often chance alone splits `a` and `b` of `n` this far apart. */
@@ -78,13 +83,15 @@ if (first === 'collect') {
 		const arms = Map.groupBy(runs, ({ arm }) => arm);
 		const table = (of) =>
 			console.table(Object.fromEntries([...arms].map(([arm, mine]) => [arm, of(mine)])));
+		const count = (mine, checks) =>
+			mine.some(({ passed }) => checks.some((check) => passed[check] === null))
+				? 'not reviewed'
+				: mine.filter(({ passed }) => checks.every((check) => passed[check])).length;
 		console.log(`\n${model}`);
 		table((mine) => ({
 			runs: mine.length,
-			...Object.fromEntries(
-				CHECKS.map((check) => [check, mine.filter(({ passed }) => passed[check]).length])
-			),
-			'all five': mine.filter(({ passed }) => CHECKS.every((check) => passed[check])).length,
+			...Object.fromEntries(CHECKS.map((check) => [check, count(mine, [check])])),
+			'all five': count(mine, CHECKS),
 			'has undefined element': mine.filter((run) => run.undefinedElements.length).length,
 			'has X icon': mine.filter((run) => run.fallbackIcons).length,
 		}));
@@ -101,21 +108,31 @@ if (first === 'collect') {
 		);
 		for (const { task, run, checks } of checked.filter(({ checks: [each] }) => !each.ok))
 			console.log(`  ${task}:${run} first check: ${JSON.stringify(checks[0])}`);
-		const [brief, check] = [arms.get('brief'), arms.get('check')];
-		if (brief && check?.length === brief.length)
-			for (const name of ['mounts', 'accessible']) {
-				const [a, b] = [brief, check].map((mine) => mine.filter((run) => run.passed[name]).length);
-				console.log(
-					`${name}: brief ${a}, check ${b}, p = ${chance(a, b, brief.length).toFixed(3)}`
-				);
-			}
 		for (const pair of [
 			['none', 'brief'],
 			['brief', 'check'],
+			['brief', 'told'],
+			['told', 'check'],
 		]) {
-			const [a, b] = pair.map((arm) => (arms.get(arm) ?? []).map((run) => run.tokens));
-			if (a.length && a.length === b.length)
-				console.log(`tokens: ${pair.join(' and ')}, p = ${chanceOfMeans(a, b).toFixed(3)}`);
+			// Only the runs both groups have: the cap stopped `told` after 8 of its 15.
+			const [a, b] = pair.map((arm, at) =>
+				(arms.get(arm) ?? []).filter(({ task, run }) =>
+					arms.get(pair[1 - at])?.some((other) => other.task === task && other.run === run)
+				)
+			);
+			if (!a.length) continue;
+			const odds = ['complete', 'mounts', 'accessible'].map((name) => {
+				const [x, y] = [a, b].map((mine) => count(mine, [name]));
+				return `${name} ${x} and ${y}, p = ${chance(x, y, a.length).toFixed(3)}`;
+			});
+			const tokens = [a, b].map((mine) => mine.map((run) => run.tokens));
+			odds.push(
+				`tokens ${tokens.map(median).join(' and ')}, p = ${chanceOfMeans(...tokens).toFixed(3)}`
+			);
+			odds.push(
+				`mean cost ${[a, b].map((mine) => (sum(mine.map((run) => run.costUsd)) / mine.length).toFixed(2)).join(' and ')}`
+			);
+			console.log(`${pair.join(' and ')}, ${a.length} runs each: ${odds.join('; ')}`);
 		}
 	}
 	const cost = sum(rows.map((run) => run.costUsd + run.reviewCostUsd));

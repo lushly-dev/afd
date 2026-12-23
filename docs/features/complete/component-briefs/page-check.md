@@ -31,8 +31,17 @@ every page came back clean. The pages were already right when it ran.
 - **The screenshot helped, but not with the bar.** It showed two agents a fault that the report had
   missed. Without those two fixes the group would still have 15 and 15, and 12 complete pages, not 14.
 
-So the rule allows building the command, and the trial cannot tell the command from its announcement. The
-owner decides.
+So the rule allows building the command, and the trial cannot tell the command from its announcement.
+
+**A follow-up tried the announcement without the command, and most agents wrote their own check.** Told that
+their page must load without errors and be accessible, and given nothing to check it with, 6 of 8 wrote a
+browser script for it. Four of the six tried Specimen, this repository's own tool for that, first. All 8 pages
+loaded and were accessible. The sessions cost $0.44 each, against $0.20 for the same pages with the check. Part
+of that gap is the trial's own doing: its checkouts were not fully built, and its permissions refused many
+commands. The spending cap stopped the group at 8 of its 15 sessions, so its rule cannot be applied
+([the follow-up](#the-follow-up-is-the-sentence-enough)).
+
+The owner decides whether to build the command.
 
 ## Results
 
@@ -42,7 +51,7 @@ an agent names, printed by one command. The **check** opens the agent's page in 
 errors, elements that were never defined and accessibility violations, with a screenshot.
 
 15 pages in each group, 2026-12-22, Claude Sonnet 5.6 at medium effort. All 45 sessions wrote their
-page and changed no other file.
+page and changed no other file. The follow-up's group has [its own table](#what-happened).
 
 | Group | Loads | Accessible | Complete | Passes all five checks | Median tokens | Median tool calls | Cost of the sessions |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -92,11 +101,61 @@ fault. It is why they are not complete, and one of them is the group's only page
 agent had written a test for the selection, and had no way to run it. With the fault fixed, the `brief`
 group would probably have had 15 pages that load and 15 complete.
 
+## The follow-up: is the sentence enough?
+
+### The rule, written before its first run on 2026-12-22
+
+- **The group.** `told` has the brief, and two sentences in place of the check: "Your page has to open in a
+  browser with no page errors, no elements that were never defined and no accessibility violations. Fix what
+  is wrong with your page before you finish." They name the same three faults as the `check` prompt. The
+  agent has nothing to run.
+- **Accessibility decides.** Loading does not: it says little about the groups, and a fault in `violet-tree`
+  ([#5602](https://github.com/lushly-dev/afd/issues/5602)) can fail an agent's own test on a page that is
+  right. A page whose own test fails is checked for accessibility again without that test.
+- **13 or more of the 15 pages accessible:** the sentence does what the check did. The command is not built
+  for this, and the sentence goes where agents get the brief.
+- **11 or fewer:** that is no better than the brief alone, and the reason to build the command stands.
+- **12:** unclear, and the record says so.
+- **The cap.** The owner agreed $4 on 2026-12-22. The sessions should cost about $2.70. The blind review
+  would take the total past the cap and found nothing in 45 pages, so these pages do not get one.
+- **The same everything else.** The same snapshot, tasks, model, effort and scorer. The group runs a few
+  hours after the other three, not among them.
+
+### What happened
+
+**The cap stopped the group at 8 of its 15 sessions, so the rule cannot be applied.** The sessions cost
+more than twice what was expected, $3.52 in all. The 8 are the first three runs of the form and of the
+toolbar, and the first two of the project browser. Here they are beside the same 8 runs of the other
+groups:
+
+| Group, same 8 runs | Loads | Accessible | Complete | Median tokens | Average cost of a session |
+| --- | --- | --- | --- | --- | --- |
+| `brief` | 8 | 6 | 7 | 247,628 | $0.17 |
+| `told`: the brief, then the two sentences | 8 | 8 | 7 | 1,107,827 | $0.44 |
+| `check` | 8 | 8 | 7 | 294,646 | $0.20 |
+
+- **The pages were as good as with the check, but only two of them could show a gain.** All 8 are accessible.
+  The brief alone already passed every form and toolbar. Its failures were all on the project browser, and
+  there both `told` pages had an `h2` in their first draft. That fits the sentences improving the draft, as the
+  announcement did, but 8 against the `brief` group's 6 could be chance (p = 0.47).
+- **The cost was not.** 6 of the 8 wrote their own script to open the page with Vite, Playwright and axe.
+  The group used 3.8 times the tokens of the `check` group by the medians, and 3.7 times by the averages (p is
+  below 0.001, a permutation test). The rule did not foresee this, and says nothing about cost.
+- **Part of the cost is the trial's, not the task's.** Specimen's browser host and `fast-element` were not
+  built in the checkouts. Four of the six tried Specimen first and stopped at the missing host, and all six had
+  to point their script at `fast-element`'s source. The `check` group's command used another checkout, where
+  both were built. The trial's permissions also refused 40 commands in these 8 sessions, against 11 in the same
+  8 of `check`. How far the gap would shrink without that was not measured.
+- **Their scripts did find things.** One agent found that a test it had written fails, and fixed it.
+  Scored without that fix, its page does not load. Another added a missing `h1` and worked around a tooltip
+  that is hard to read without a theme. The score counts neither.
+- **The two that wrote no script said so.** Both told the reader that the page had never been opened. Each had
+  been refused a command first: Specimen's help in one, a type check in the other.
+
 ## What this does not show
 
-- **Whether the prompt alone would do it.** No group was told to mind errors and accessibility without
-  being given the check. That is the next thing to test. 15 more sessions would cost about $3, or $6 with
-  the blind review, which found nothing in these 45 pages.
+- **Whether the sentences alone would reach the bar.** 8 of 15 sessions ran. The other 7 would cost about
+  $3 more. Nor was a sentence tried that asks for the same care and says not to open the page.
 - **What the report is worth to an agent that did not expect it.** 10 of the 30 pages in the other two
   groups fail to load or fail accessibility, and the check would have reported every one. The `check` pages
   gave it nothing to report. On correct pages with one thing broken in each, it did report a syntax error,
@@ -115,8 +174,8 @@ group would probably have had 15 pages that load and 15 complete.
 - **One old check was out of date.** `violet-select` is now a button named by its label and its choice,
   which `evaluate.mjs` did not count as a choice called "Role". It does now. The change can only add
   passes.
-- **"Complete" is a little strict.** It wants the help text in the page from the start. Two pages that
-  add it on request, one each in `none` and `check`, miss the mark only for that.
+- **"Complete" is a little strict.** It wants the help text in the page from the start. Three pages that
+  add it on request, one each in `none`, `check` and `told`, miss the mark only for that.
 - **What the old scorer can miss, checked afterwards.** It never tests a page for accessibility once the
   page's own test has failed, and counts it as accessible. That was so for two pages, one each in `none` and
   `brief`. Both pass when their tests are left out, so the numbers stand. It would also pass a page that
@@ -125,8 +184,11 @@ group would probably have had 15 pages that load and 15 complete.
 - **One page is not steady.** Each page was run five more times. One in `none` failed its own test in one of
   the five, and had passed when it was scored. Every other page gave the same result each time.
 - **The cap was passed by $1.88.** The sessions cost $8.75 and the reviews $8.13, $16.88 in all. The
-  runner held the sessions under the cap, but the review script has none, and what a review costs had
-  been guessed, not measured. The planned run with Claude Opus 5.6 did not happen.
+  runner held the sessions under the cap, but the review script had none, and what a review costs had
+  been guessed, not measured. It has a cap of its own now. The planned run with Claude Opus 5.6 did not
+  happen.
+- **The follow-up was scored after a fresh install.** The checkout had been recreated from the same commit.
+  Six pages from the first three groups were scored again beside it, and every mark was the same.
 - **The pilot counts.** It was the first page of each group for the first task, with nothing changed
   afterwards but the name of the group `none`.
 
