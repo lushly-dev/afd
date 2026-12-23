@@ -168,13 +168,15 @@ pub struct Messages {
 pub struct Collector {
     events: UnboundedReceiver<Event>,
     messages: Messages,
+    render_url: String,
 }
 
 impl Collector {
-    pub fn new(events: UnboundedReceiver<Event>) -> Collector {
+    pub fn new(events: UnboundedReceiver<Event>, render_url: &str) -> Collector {
         Collector {
             events,
             messages: Messages::default(),
+            render_url: render_url.into(),
         }
     }
 
@@ -190,6 +192,17 @@ impl Collector {
             self.record(&event);
         }
         std::mem::take(&mut self.messages)
+    }
+
+    // Only expose this bench's paths. Other origins and file URLs can carry
+    // private data, and a different render's token must never enter a capture.
+    fn resource_path<'a>(&self, url: &'a str) -> Option<&'a str> {
+        let (origin, _) = self.render_url.split_once("/r/")?;
+        let url = url.split(['?', '#']).next()?;
+        let path = url
+            .strip_prefix(self.render_url.trim_end_matches('/'))
+            .or_else(|| url.strip_prefix(origin))?;
+        (path.starts_with('/') && !path.contains("/r/")).then_some(path)
     }
 
     fn record(&mut self, event: &Event) {
@@ -223,14 +236,16 @@ impl Collector {
                 if entry.get("source").and_then(Value::as_str) == Some("worker") {
                     return;
                 }
-                (
-                    entry.get("level").and_then(Value::as_str).unwrap_or(""),
-                    entry
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                )
+                let level = entry["level"].as_str().unwrap_or("");
+                let mut text = entry["text"].as_str().unwrap_or("").to_owned();
+                if level == "error"
+                    && entry["source"] == "network"
+                    && let Some(url) = entry["url"].as_str()
+                    && let Some(path) = self.resource_path(url)
+                {
+                    text.push_str(&format!(" ({path})"));
+                }
+                (level, text)
             }
             "Runtime.exceptionThrown" => (
                 "pageerror",
@@ -250,6 +265,46 @@ impl Collector {
 mod tests {
     use super::{error_message, js_number};
     use serde_json::json;
+
+    #[test]
+    fn failed_resource_location() {
+        for base in [
+            "http://127.0.0.1:1234/r/run/",
+            "http://127.0.0.1:5678/r/other/",
+        ] {
+            let (_, events) = tokio::sync::mpsc::unbounded_channel();
+            let mut collector = super::Collector::new(events, base);
+            let origin = base.split_once("/r/").unwrap().0;
+            let token = base.trim_end_matches('/').rsplit('/').next().unwrap();
+            for url in [
+                format!("{base}icons/file.svg?q=private#frag"),
+                format!("{origin}/missing.png?v=1"),
+                format!("{origin}/r/another/private"),
+                format!("{base}r/{token}/x"),
+                format!("{base}nested/r/{token}/x"),
+                "file:///private/local".into(),
+                "https://example.org/private".into(),
+            ] {
+                collector.record(&super::Event {
+                    method: "Log.entryAdded".into(),
+                    params: json!({"entry": {"source":"network", "level":"error",
+                        "text":"Failed to load resource", "url":url}}),
+                });
+            }
+            assert_eq!(
+                collector.take().errors,
+                [
+                    "Failed to load resource (/icons/file.svg)",
+                    "Failed to load resource (/missing.png)",
+                    "Failed to load resource",
+                    "Failed to load resource",
+                    "Failed to load resource",
+                    "Failed to load resource",
+                    "Failed to load resource"
+                ]
+            );
+        }
+    }
 
     #[test]
     fn formats_numbers_as_javascript_does() {

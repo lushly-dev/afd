@@ -680,7 +680,8 @@ impl Browser {
             .ok_or_else(|| anyhow!("Chromium did not attach to the page"))?
             .to_string();
         *attempt.session.lock().unwrap() = Some(session.clone());
-        *attempt.collector.lock().unwrap() = Some(Collector::new(self.cdp.subscribe(&session)));
+        *attempt.collector.lock().unwrap() =
+            Some(Collector::new(self.cdp.subscribe(&session), url));
         let page = Page {
             cdp: &self.cdp,
             session,

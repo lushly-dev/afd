@@ -392,9 +392,27 @@ fn index_file(
     };
     let parsed = oxc::parser::Parser::new(&allocator, source, source_type).parse();
     if let Some(error) = parsed.diagnostics.errors().next() {
+        let location = error
+            .labels
+            .iter()
+            .find(|label| label.primary())
+            .or_else(|| error.labels.iter().max_by_key(|label| label.offset()))
+            .and_then(|label| source.get(..label.offset() as usize))
+            .map(|before| {
+                let line = before.matches('\n').count() + 1;
+                let column = before
+                    .rsplit('\n')
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .count()
+                    + 1;
+                format!(":{line}:{column}")
+            })
+            .unwrap_or_default();
         result
             .errors
-            .push(format!("{import_path} does not parse: {error}"));
+            .push(format!("{import_path}{location} does not parse: {error}"));
         return result;
     }
     let program = &parsed.program;
@@ -1207,6 +1225,32 @@ mod tests {
             &specifier,
             &tags,
         )
+    }
+
+    #[test]
+    fn story_parse_location_with_multiple_labels() {
+        for source in [
+            "type T = [string?,\nnumber];",
+            "class X implements Y\nextends Z {}",
+            "switch(x){default: break;\ndefault: break;}",
+        ] {
+            let file = read(source);
+            assert!(
+                file.errors[0].contains("./x.stories.ts:2:1 "),
+                "{:?}",
+                file.errors
+            );
+        }
+    }
+
+    #[test]
+    fn story_parse_location() {
+        let file = read("export default {};\r\n/*é*/ export const X = ;");
+        assert!(
+            file.errors[0].contains("./x.stories.ts:2:24"),
+            "{:?}",
+            file.errors
+        );
     }
 
     #[test]

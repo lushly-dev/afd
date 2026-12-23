@@ -263,6 +263,9 @@ fn emit(assets: &Assets, path: &Path) -> Result<String> {
         Some(extension) => format!("assets/{stem}-{}.{extension}", &hash[..8]),
         None => format!("assets/{stem}-{}", &hash[..8]),
     };
+    // Browsers leave literal percent signs in URLs. Keep them out of the
+    // generated key so they cannot be mistaken for escapes during lookup.
+    let name = name.replace('%', "_");
     assets.lock().unwrap().insert(name.clone(), body);
     Ok(name)
 }
@@ -889,6 +892,21 @@ mod tests {
                 "const f = () => 1\n;await (async () => { throw await Promise.reject(new Error('x')) })();\nexport const g = () => { throw await 1; };\n"
             )
         );
+    }
+
+    #[test]
+    fn emits_percent_assets_without_url_escapes() {
+        let root = std::env::temp_dir().join(format!("specimen-asset-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let assets = Assets::default();
+        for file in ["100%.svg", "icon%20a.png"] {
+            let path = root.join(file);
+            std::fs::write(&path, b"asset").unwrap();
+            let key = super::emit(&assets, &path).unwrap();
+            assert!(!key.contains('%'), "{key}");
+            assert!(assets.lock().unwrap().contains_key(&key));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
