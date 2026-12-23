@@ -1990,6 +1990,38 @@ bearer_env = "LOAM_TEST_TOKEN"
 			]);
 	});
 
+	it('#5639: projects caller_identity in one order from a version 5 file, and refuses it in an earlier one', async () => {
+		const file = (version: number, identity: string) => `deployment_version = ${version}
+[apps.work]
+app = "mail"
+package = "mail"
+prefix = "work"
+audience = "person"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+${identity}`;
+		const project = async (identity: string) => {
+			const paths = await layout(file(5, identity), { mail: mountedPackage('mail') });
+			const written = await write_(paths, join(paths.root, 'private/mounts.json'));
+			if (!written.ok) throw new Error(JSON.stringify(written));
+			return written.projection;
+		};
+		const one = await project('caller_identity = ["account", "calling-app"]');
+		const other = await project('caller_identity = ["calling-app", "account"]');
+		expect(one.apps[0]).toMatchObject({ caller_identity: ['account', 'calling-app'] });
+		// The order in the file is no change: the same projection, so the same generation.
+		expect(other).toEqual(one);
+		expect((await project('')).apps[0]).not.toHaveProperty('caller_identity');
+		const early = await layout(file(4, 'caller_identity = ["account"]'), {
+			mail: mountedPackage('mail'),
+		});
+		const analysis = await analyzeDeployment(early.config);
+		expect([...analysis.refusals, ...analysis.instanceRefusals].map(({ key }) => key)).toContain(
+			'apps.work.caller_identity'
+		);
+	});
+
 	it('projects tasks = true and task_state on an http person instance', async () => {
 		const personHttp = `deployment_version = 4
 

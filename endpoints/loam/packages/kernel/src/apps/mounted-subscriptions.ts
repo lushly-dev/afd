@@ -16,9 +16,10 @@
 
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { MountedSlotSubscriptionsV1 } from '../apps-runtime.js';
-import type { LoamKernelErrorCode } from '../errors.js';
+import { LoamKernelError, type LoamKernelErrorCode } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { MountResourceSubscription, MountTransport } from '../types.js';
+import { MOUNT_FAILURES } from './mounted-failures.js';
 import { refuseRequest } from './support.js';
 
 /** Maximum distinct resource URIs one `mounted-ui` slot may watch simultaneously (proposal §4 Step 2a). */
@@ -61,6 +62,8 @@ export interface MountedSlotSubscriptionsOptions {
 	readonly instance: string;
 	readonly scope: ScopeV1;
 	readonly relayed?: boolean;
+	/** What a declaring engine is told of who watches (#5639), read again on each open. Absent: nothing. */
+	identity?(): Promise<Record<string, unknown>>;
 	refusal(): CommandResult<never> | undefined;
 	isReady(): boolean;
 	supportsSubscribe(): boolean;
@@ -348,8 +351,11 @@ export function createMountedSlotSubscriptions(
 			const ackTimer = setTimeout(() => controller.abort(), ackTimeoutMs);
 			let subscription: MountResourceSubscription;
 			try {
+				const identity = options.identity && (await options.identity());
+				// The slot may have closed, or its person left, while the ID was read: nothing is opened for them.
+				if (identity && (myGen !== generation || !isAlive())) throw goneError();
 				subscription = await transport.subscribeResources(uris, {
-					meta: { 'dev.loam/scope': scopeMeta },
+					meta: { 'dev.loam/scope': scopeMeta, ...identity },
 					signal: controller.signal,
 					onUpdate(uri) {
 						if (!isAlive()) {
@@ -388,18 +394,27 @@ export function createMountedSlotSubscriptions(
 				const code = (cause as { code?: unknown } | null | undefined)?.code;
 				const transient =
 					code === 'MOUNT_UNREACHABLE' ||
+					code === 'MOUNT_ACCOUNT_UNAVAILABLE' ||
 					code === 'MOUNT_TIMEOUT' ||
 					code === 'MOUNT_SESSION_UNKNOWN' ||
 					code === 'MOUNT_LIMIT';
-				const rejection = transient
-					? unavailableError(
-							`'${options.instance}' could not open a resource subscription right now`,
-							'Wait until the instance is reachable and subscribe again'
-						)
-					: refused(
-							`'${options.instance}' refused to watch the requested resource URI`,
-							'Watch a resource URI this instance permits in the current scope'
-						);
+				const rejection =
+					code === 'MOUNT_ACCOUNT_UNAVAILABLE'
+						? // Loam's own failure, before the instance was asked: its own words, and retryable (#5639).
+							new LoamKernelError({
+								code,
+								...MOUNT_FAILURES[code],
+								details: { rpcCode: -32602, retryable: true },
+							})
+						: transient
+							? unavailableError(
+									`'${options.instance}' could not open a resource subscription right now`,
+									'Wait until the instance is reachable and subscribe again'
+								)
+							: refused(
+									`'${options.instance}' refused to watch the requested resource URI`,
+									'Watch a resource URI this instance permits in the current scope'
+								);
 				for (const uri of batchAdds.keys()) {
 					if (!confirmed.has(uri)) desired.delete(uri);
 				}

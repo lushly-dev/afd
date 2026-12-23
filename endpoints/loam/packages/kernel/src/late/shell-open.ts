@@ -447,6 +447,8 @@ export function createShellOpen(
 					if (slotSubs) return slotSubs;
 					const created = deps.apps().mountedSubscriptions?.(instance, at, {
 						live,
+						// The slot's own person: `live`, just asked, ends with their session.
+						person: personNow(),
 						onNotify() {
 							if (!live()) return;
 							for (const listener of [...slotListeners]) {

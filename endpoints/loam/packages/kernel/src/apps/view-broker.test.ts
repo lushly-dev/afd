@@ -52,6 +52,17 @@ describe('the view broker', () => {
 		expect(call).toHaveBeenCalledWith('probe-plain', {});
 	});
 
+	it.each(['dev.loam/account', 'dev.loam/callingApp'])(
+		'refuses a view that sets %s itself, and calls nothing (#5639)',
+		async (key) => {
+			const { broker, call } = setup();
+			await expect(
+				broker.toolsCall({ name: 'probe-plain', arguments: {}, _meta: { [key]: {} } })
+			).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+			expect(call).not.toHaveBeenCalled();
+		}
+	);
+
 	it.each([[undefined], [{}], [{ name: 7 }], ['probe-plain']])(
 		'refuses a tools/call with no name: %j',
 		async (params) => {

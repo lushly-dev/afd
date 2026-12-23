@@ -11,6 +11,7 @@ import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { McpTaskState, McpTaskStatus, McpToolCallResult, MountTransport } from '../types.js';
+import type { EngineIdentity } from './engine-account.js';
 import type { CatalogCommandV1, MountedReading, MountFailureCode, PinnedInput } from './mounted.js';
 import { MOUNT_TIMEOUT_UNSETTLED } from './mounted-failures.js';
 import { previewSpecOf } from './mounted-release.js';
@@ -53,6 +54,8 @@ export interface MountedTaskHostDeps {
 	host: AppsHost;
 	reading: MountedReading;
 	relayed: boolean;
+	/** What a declaring engine is told about the call (#5639). */
+	identity?: EngineIdentity;
 	getTransport(): MountTransport | undefined;
 	getCatalogCommands(): readonly CatalogCommandV1[];
 	isPlainMcp(): boolean;
@@ -127,6 +130,7 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 		host,
 		reading,
 		relayed,
+		identity,
 		getTransport,
 		getCatalogCommands,
 		isPlainMcp,
@@ -209,8 +213,11 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 			const signal = context.signal
 				? AbortSignal.any([deadline.signal, context.signal])
 				: deadline.signal;
-			const meta = mountedCallMeta(command, context, relayed, entry.transport);
+			const base = mountedCallMeta(command, context, relayed, entry.transport);
 			try {
+				const meta = identity
+					? { ...base, ...(await raced(identity.call(context), signal)) }
+					: base;
 				const answer = await raced(
 					command.firstClass
 						? live.callToolAsTask(command.tool, pinnedInput, signal, meta)

@@ -249,7 +249,8 @@ export interface AppsRuntime {
 	mountedSubscriptions?(
 		instance: string,
 		scope: ScopeV1,
-		options: { live(): boolean; onNotify(): void }
+		/** `person` is the one the slot was opened for, whom a declaring engine is told of (#5639). */
+		options: { live(): boolean; onNotify(): void; person: string | undefined }
 	): MountedSlotSubscriptionsV1 | CommandResult<never>;
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];

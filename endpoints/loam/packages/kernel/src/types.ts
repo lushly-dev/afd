@@ -507,7 +507,9 @@ export interface OverlayAnchors {
 
 export interface LocalWorkspaceBackup {
 	persistence: Promise<'persistent' | 'best-effort' | 'unavailable'>;
-	export(): Promise<{ filename: string; records: number }>;
+	/** Every record the workspace holds; `workspace-export` chooses which of them its file has. */
+	snapshot(): Promise<readonly unknown[]>;
+	save(filename: string, contents: string): void | Promise<void>;
 }
 
 export interface KernelOptions {

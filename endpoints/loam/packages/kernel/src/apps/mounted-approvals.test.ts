@@ -17,6 +17,7 @@
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
 import type { NotificationV1, OverlayV1 } from '@lushly-dev/loam-sdk';
+import type { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAILFIX_SEND_PREVIEW, mountedMailfix } from '../../scenarios/mailfix-mount.js';
 import { p5Base, type SeededKernel } from '../../scenarios/seeds.js';
@@ -633,6 +634,24 @@ describe('P5-A6: a preview read that fails (#2137)', () => {
 		expect(JSON.stringify(refused.error)).not.toContain('LOAM_SAYS_APPROVE');
 		expect(refused.error?.message).toContain('refused by its server');
 		expect(await confirmations(kernel)).toEqual([]);
+	});
+
+	it('refuses a held command as retryable, in its own words, while the ID its engine is told cannot be read (#5639)', async () => {
+		const made = await seed({ mailfixEntry: { caller_identity: ['account'] } });
+		const { kernel } = made;
+		const store = made.store as MemoryAdapter;
+		const calls = made.mailfix?.transport.calls ?? [];
+		const from = calls.length;
+		const get = store.get.bind(store);
+		const broken = vi
+			.spyOn(store, 'get')
+			.mockImplementation((table: string, id: string) =>
+				table === 'engine-account' ? Promise.reject(new Error('disk')) : get(table, id)
+			);
+		const refused = await kernel.agent.call('mailfix-draft-send', { draft: 'drf_1', revision: 1 });
+		expect(refused.error).toMatchObject({ code: 'MOUNT_ACCOUNT_UNAVAILABLE', retryable: true });
+		expect(calls.slice(from)).toEqual([]);
+		broken.mockRestore();
 	});
 
 	it('starts no rediscovery from a preview read under the hold, so the confirm does not stall', async () => {

@@ -39,6 +39,7 @@ import { mountedCallMeta, workspaceGrant } from './workspace-grant.js';
 
 export { MOUNT_FAILURE_CODES, type MountFailureCode };
 
+import type { EngineIdentity } from './engine-account.js';
 import { createAssetReader } from './mounted-asset.js';
 import { createViewCaller, withFiles } from './mounted-call.js';
 import {
@@ -50,6 +51,7 @@ import {
 	pastLabelWalk,
 	previewInput,
 	previewReady,
+	previewRefused,
 	previewSource,
 	previewSpecOf,
 	RELEASING,
@@ -65,6 +67,7 @@ import {
 	hasDeclaredPreview,
 	hasTaskMethods,
 	MODERN_MCP_VERSION,
+	type MountedTaskHostDeps,
 	validTaskStateOf,
 } from './mounted-tasks.js';
 import * as viewTasks from './mounted-view-task.js';
@@ -740,7 +743,7 @@ export interface MountedHost {
 	/** Slot-scoped resource subscription session for an open `mounted-ui` view (9.3's amendment for #4861). */
 	subscriptions(
 		scope: ScopeV1,
-		options: { live(): boolean; onNotify(): void }
+		options: { live(): boolean; onNotify(): void; person: string | undefined }
 	): MountedSlotSubscriptionsV1;
 	/** MCP Tasks bridge for `task-*` commands (Mail F8, spec §6.3–§6.5). */
 	readonly tasks: MountedTaskHostV1;
@@ -765,6 +768,8 @@ export interface MountedHostOptions {
 	owners: Map<string, CommandOwner>;
 	/** True only when this mount reaches its instance through `loam-host`'s hosted relay (#3836). */
 	relayed?: boolean;
+	/** What a declaring engine is told about each call (#5639). Absent: nothing. */
+	identity?: EngineIdentity;
 }
 
 /**
@@ -779,6 +784,7 @@ const looseInput = z.looseObject({}).refine((input) => !holdsApprovalKey(input),
 export function createMountedHost(options: MountedHostOptions): MountedHost {
 	const { record, entry, manifest, host, ports, commands, owners, relayed = false } = options;
 	const { instance, app } = record;
+	const { identity } = options;
 	let transport: MountTransport | undefined;
 	let running:
 		| {
@@ -857,16 +863,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				delete own[RELEASING];
 				delete own[viewTasks.VIEW_TASK];
 				const result = await call(read, narrowed, own as unknown as CommandContext, holder);
-				// Only a kernel code is quoted in the kernel's words (#2137): a code the server answered is its choice, so it
-				// is named only as the server's refusal.
-				if (!result.success)
-					return {
-						ok: false,
-						code:
-							result.metadata?.['dev.loam/trust'] === 'untrusted'
-								? 'server'
-								: (result.error?.code ?? 'MOUNT_RESULT_INVALID'),
-					};
+				if (!result.success) return previewRefused(result as CommandResult<never>);
 				// Labelled as 5.1 reads the answer: content whole unless the entry vouches, the data is structured, nothing at
 				// its top is labelled content, and the walk reads it whole (the re-check's I1).
 				const top = result as unknown as { trust?: unknown; data?: { trust?: unknown } };
@@ -908,6 +905,13 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		return pinMountedInput(entry, slug ? { project: slug } : null, command.inputSchema, input);
 	}
 
+	/** Refuses an unlisted project, naming those `actor`, whole (3.3), may enter: through the runtime, so nothing of first paint's is imported. */
+	const unlisted: MountedTaskHostDeps['unlistedProject'] = (slug, actor, workspace) =>
+		unlistedProject(entry, slug, (listed) => {
+			const project = host.scope.projects.all().find((candidate) => candidate.slug === listed);
+			return project !== undefined && host.scope.allows(actor, { workspace, project: project.id });
+		});
+
 	async function call(
 		command: CatalogCommandV1,
 		input: unknown,
@@ -918,16 +922,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		// The effective scope, after the middleware's lines 1 to 6: ids, never a name (9.2).
 		const { scope, surface } = context as KernelFieldContext;
 		const slug = scope?.project && host.scope.projects.get(scope.project)?.slug;
-		// Through the runtime, so this chunk imports nothing of first paint's and the bundler parts its
-		// shared chunks as before. The call's whole actor: the person it is for, and its agent member (3.3).
-		const { actor } = context;
-		const refused = unlistedProject(entry, slug, (listed) => {
-			const project = host.scope.projects.all().find((candidate) => candidate.slug === listed);
-			return (
-				project !== undefined &&
-				host.scope.allows(actor, { workspace: scope?.workspace ?? '', project: project.id })
-			);
-		});
+		const refused = unlisted(slug, context.actor, scope?.workspace ?? '');
 		if (refused) return refused;
 		const live = transport;
 		if (record.state === 'failed' || !live) {
@@ -956,7 +951,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			...(context.signal ? [context.signal] : []),
 			...(releasing ? [releasing.signal] : []),
 		]);
-		const meta = mountedCallMeta(command, context, relayed, entry.transport);
+		let meta: Record<string, unknown> = mountedCallMeta(command, context, relayed, entry.transport);
 		// Whether the transport was handed this call; a view's own task is, once it is past the hold (#4944).
 		let dispatched = false;
 		const send = (extra?: Record<string, unknown>): Promise<McpToolCallResult> => {
@@ -1001,6 +996,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			try {
 				// Held by another confirmation (7.2): waits for its outcome, within its deadline; a later hold waits for it.
 				leave = await held.enter(context, signal, holder);
+				if (identity) meta = { ...meta, ...(await raced(identity.call(context), signal)) };
 				dispatched = viewTask;
 				answer = viewTask
 					? await viewTasks.awaitViewTask(
@@ -1372,17 +1368,12 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		host,
 		reading,
 		relayed,
+		identity,
 		getTransport: () => transport,
 		getCatalogCommands: () => catalogCommands,
 		isPlainMcp: () => plainMcp,
 		pinnedFor,
-		unlistedProject: (slug, actor, workspace) =>
-			unlistedProject(entry, slug, (listed) => {
-				const project = host.scope.projects.all().find((candidate) => candidate.slug === listed);
-				return (
-					project !== undefined && host.scope.allows(actor, { workspace, project: project.id })
-				);
-			}),
+		unlistedProject: unlisted,
 		parseMountedResult,
 		failureOf,
 		mountFailure: (code) => failure(mountError(code)),
@@ -1395,12 +1386,13 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 
 	function subscriptions(
 		scope: ScopeV1,
-		subOptions: { live(): boolean; onNotify(): void }
+		subOptions: { live(): boolean; onNotify(): void; person: string | undefined }
 	): MountedSlotSubscriptionsV1 {
 		const session = createMountedSlotSubscriptions({
 			instance,
 			scope,
 			relayed,
+			...(identity ? { identity: () => identity.subscription(subOptions.person) } : {}),
 			refusal: viewsRefused,
 			isReady: () => record.state === 'ready' && !disposed,
 			supportsSubscribe: () => reading.resourcesSubscribe === true,

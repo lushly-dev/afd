@@ -62,6 +62,9 @@ pub struct ProposalMountPolicy {
     /// Whether Loam may run commands of this engine as background MCP tasks (`engine.mount.tasks`, Mail F8).
     #[serde(default)]
     pub tasks: bool,
+    /// Which facts about each call Loam tells the engine (`engine.mount.caller_identity`, #5639), in one order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caller_identity: Vec<String>,
     /// Where a read-only command `commands` does not list is exposed (`engine.mount.expose`, each surface `true`
     /// unless it says `false`), of `agent` and `palette`. A mutation it does not list is exposed nowhere.
     pub expose: Vec<String>,
@@ -142,6 +145,12 @@ pub fn mount_policy(engine: &Engine) -> ProposalMountPolicy {
             .to_owned(),
         views: mount.and_then(|m| m.views) == Some(true),
         tasks: mount.and_then(|m| m.tasks) == Some(true),
+        caller_identity: mount
+            .map(|m| m.caller_identity())
+            .unwrap_or_default()
+            .iter()
+            .map(|each| each.as_str().to_owned())
+            .collect(),
         expose,
         previews: commands.iter().filter_map(|c| c.preview.clone()).collect(),
         exposed_commands: commands
@@ -164,6 +173,17 @@ pub struct PolicyChange {
 /// How `views` reads on consent (7.2: *"not allowed"* → *"allowed"*).
 pub fn views_text(views: bool) -> &'static str {
     if views { "allowed" } else { "not allowed" }
+}
+
+/// What the engine learns about who is calling (#5639), as consent reads it.
+pub fn caller_text(caller_identity: &[String]) -> &'static str {
+    let has = |value: &str| caller_identity.iter().any(|each| each == value);
+    match (has("account"), has("calling-app")) {
+        (true, true) => "told a private ID for the signed-in account, and which app is asking",
+        (true, false) => "told a private ID for the signed-in account, but not which app is asking",
+        (false, true) => "told which app is asking, but not which account",
+        (false, false) => "not told either one",
+    }
 }
 
 /// How the exposure of commands `commands` does not list reads on consent.
@@ -205,7 +225,7 @@ pub fn command_text(command: Option<&ProposalCommandPolicy>) -> String {
 }
 
 /// Each part of the policy an upgrade from `previous` to `new` changes, in the order consent lists them: auth,
-/// labels, approvals, views, the unlisted commands' exposure, then each listed command by name.
+/// labels, approvals, views, tasks, who is calling, the unlisted commands' exposure, then each listed command by name.
 /// `host-setup`'s `policyChanges` (setup.js) holds the same rules and words; `tests/policy-changes.cases.json`
 /// holds both to them.
 pub fn policy_changes(
@@ -242,6 +262,11 @@ pub fn policy_changes(
         "Background tasks".into(),
         views_text(previous.tasks).to_owned(),
         views_text(new.tasks).to_owned(),
+    );
+    push(
+        "Account and app".into(),
+        caller_text(&previous.caller_identity).to_owned(),
+        caller_text(&new.caller_identity).to_owned(),
     );
     push(
         "Commands it does not list".into(),

@@ -169,6 +169,7 @@ fn install(data: &Path, golden: &Json) -> DesktopState {
                                     ("approvals", mount.get("approvals").cloned()),
                                     // The deployer's opt-in (D169), as the plugin's mount policy states it.
                                     ("views", mount.get("views").cloned()),
+                                    ("caller_identity", mount.get("caller_identity").cloned()),
                                     ("expose", mount.get("expose").cloned()),
                                     ("commands", mount.get("commands").cloned()),
                                 ]
@@ -527,6 +528,124 @@ fn p7_a4_a_mounted_instance_carries_views_on_its_opt_in_and_the_sandbox_is_frame
         assert_eq!(built.frame_src, frame_src, "{views:?}");
         assert!(!built.deployment.contains("\"copilot\""));
     }
+}
+
+/// `golden` with its mounted app's `caller_identity` set.
+fn telling(golden: &Json, named: &[&str]) -> Json {
+    let Json::Obj(mut top) = golden.clone() else {
+        panic!("the fixture is an object")
+    };
+    let list = Json::Arr(named.iter().copied().map(Json::str).collect());
+    for (key, value) in &mut top {
+        if let (true, Json::Arr(apps)) = (key == "apps", value) {
+            for app in apps {
+                *app = merge_patch(
+                    app,
+                    &Json::obj([("mount", Json::obj([("caller_identity", list.clone())]))]),
+                );
+            }
+        }
+    }
+    Json::Obj(top)
+}
+
+#[test]
+fn a_mounted_instance_carries_the_caller_identity_its_manifest_declares_and_nothing_undeclared() {
+    // #5639: an installed bundle that declares nothing keeps its entry and its generation, whatever Loam it runs under.
+    let plain = mounted_only(None);
+    let write_out = |golden: &Json| {
+        let data = crate::test_dir();
+        let mut state = install(data.path(), golden);
+        state.copilot = None;
+        project(data.path(), &state, &golden_profile(golden))
+            .unwrap()
+            .deployment
+    };
+    let undeclared = write_out(&plain);
+    assert!(!undeclared.contains("caller_identity") && !undeclared.contains("\"plugin\""));
+    let declared = write_out(&telling(&plain, &["calling-app", "account"]));
+    let parsed = Json::parse(declared.as_bytes()).unwrap();
+    assert_eq!(parsed.get("deployment_version"), Some(&Json::Int(4)));
+    let Some(Json::Arr(apps)) = parsed.get("apps") else {
+        panic!("the projection's apps")
+    };
+    assert_eq!(
+        apps[0].get("caller_identity"),
+        Some(&Json::Arr(vec![
+            Json::str("account"),
+            Json::str("calling-app")
+        ]))
+    );
+    // The plugin it came in, so another plugin with an app of this id is given account IDs of its own.
+    assert_eq!(apps[0].get("plugin"), Some(&Json::str("mail")));
+    assert_ne!(
+        parsed.get("generation"),
+        Json::parse(undeclared.as_bytes())
+            .unwrap()
+            .get("generation")
+    );
+    // Reordered in the manifest, the same projection.
+    assert_eq!(
+        write_out(&telling(&plain, &["account", "calling-app"])),
+        declared
+    );
+}
+
+#[test]
+fn an_older_loams_refusal_changes_no_saved_state_and_upgrading_again_restores_everything() {
+    // #5639, "Going back to an older Loam". An older reader meets a key it does not know in the installed manifest.
+    // This reader knows `caller_identity`, so a key it does not know stands in for it.
+    fn files(root: &Path, at: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(root, &path, out);
+            } else {
+                let name = path.strip_prefix(root).unwrap().display().to_string();
+                // The lock file is taken at every start and holds nothing.
+                if name != "desktop-state.lock" {
+                    out.insert(name, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+    }
+    let snapshot = |root: &Path| {
+        let mut out = std::collections::BTreeMap::new();
+        files(root, root, &mut out);
+        out
+    };
+    let golden = telling(&mounted_only(None), &["account", "calling-app"]);
+    let data = crate::test_dir();
+    let mut state = install(data.path(), &golden);
+    state.copilot = None;
+    let profile = golden_profile(&golden);
+    commit(data.path(), &state, &profile, SHELL_BUILD_ID).unwrap();
+    let manifest = data
+        .path()
+        .join("plugins/mail")
+        .join(bundle_of("mail"))
+        .join("plugin-manifest.json");
+    let declared = std::fs::read_to_string(&manifest).unwrap();
+    let newer = declared.replace("caller_identity", "a_key_from_a_newer_loam");
+    assert_ne!(newer, declared);
+    std::fs::write(&manifest, &newer).unwrap();
+    let before = snapshot(data.path());
+    let bundled = || -> crate::site::Lookup { Box::new(|_| None) };
+
+    let refused = crate::startup_prepare(data.path(), &profile, SHELL_BUILD_ID, bundled());
+    assert!(matches!(refused.mode, crate::StartupMode::FailedClosed(_)));
+    assert!(refused.mounts.is_err() && refused.models.is_err());
+    assert_eq!(snapshot(data.path()), before);
+
+    std::fs::write(&manifest, &declared).unwrap();
+    let services = crate::test_dir();
+    let restored = crate::service::with_test_service_dir(services.path(), || {
+        crate::startup_prepare(data.path(), &profile, SHELL_BUILD_ID, bundled())
+    });
+    assert_eq!(restored.mode, crate::StartupMode::Managed);
+    assert_eq!(restored.mounts.unwrap().len(), 1);
+    let deployment = std::fs::read_to_string(data.path().join("site/deployment.json")).unwrap();
+    assert!(deployment.contains("caller_identity"));
 }
 
 #[test]

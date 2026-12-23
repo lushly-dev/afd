@@ -33,8 +33,8 @@ pub use crate::plugins_ops::{
     list_installed, retry_revocation, rotate_token, service_action, uninstall,
 };
 pub use crate::plugins_policy::{
-    PolicyChange, ProposalCommandPolicy, ProposalMountPolicy, ProposalPreviewSummary, command_text,
-    defaults_text, mount_policy, policy_changes, preview_keys, views_text,
+    PolicyChange, ProposalCommandPolicy, ProposalMountPolicy, ProposalPreviewSummary, caller_text,
+    command_text, defaults_text, mount_policy, policy_changes, preview_keys, views_text,
 };
 use crate::service::{self, ServiceSpec};
 use crate::site;

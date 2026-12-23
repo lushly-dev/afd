@@ -307,6 +307,80 @@ describe('P2-E6: scope reaches a mounted instance, through a test-only relay', (
 		expect(log.filter(commandCall).every(({ rpc }) => metaOf(rpc)?.['dev.loam/scope'])).toBe(true);
 	});
 
+	it('#5639: tells an engine that declares it who is calling, signed out and in, and one that does not nothing new', async () => {
+		const umbelPackage = await packUmbel();
+		const told = await serveDeployment({
+			mounts: true,
+			config: deploymentFile(
+				entry('told', umbelPackage, [
+					`url = ${JSON.stringify(fixture.url)}`,
+					'audience = "person"',
+					'caller_identity = ["calling-app", "account"]',
+				]),
+				entry('plain', umbelPackage, [
+					`url = ${JSON.stringify(fixture.url)}`,
+					'audience = "person"',
+				])
+			).replace('deployment_version = 2', 'deployment_version = 5'),
+		});
+		const opened = await openShell(browser, told.origin);
+		try {
+			const { page } = opened;
+			await untilInstance(page, 'told', 'ready');
+			await untilInstance(page, 'plain', 'ready');
+			const say = async (instance: string) => {
+				const answer = await callIn(page, `${instance}-scope-echo`, {}, undefined);
+				expect(answer.success, JSON.stringify(answer.error)).toBe(true);
+			};
+			await say('told');
+			await kernelCall(page, 'auth-sign-in', {
+				method: 'credentials',
+				email: 'person@example.com',
+				password: 'x',
+			});
+			await say('told');
+			await say('told');
+			await say('plain');
+			const log = (told.relay as NonNullable<DeploymentSite['relay']>).log;
+			const metas = (instance: string) =>
+				log
+					.filter((request) => request.instance === instance && request.rpc?.name === 'scope-echo')
+					.map(({ rpc }) => metaOf(rpc));
+			const base = {
+				'dev.loam/callerKind': 'person',
+				'dev.loam/scope': { workspace: WORKSPACE },
+			};
+			const caller = { ...base, 'dev.loam/callingApp': { kind: 'shell' } };
+			const signedIn = {
+				...caller,
+				'dev.loam/account': {
+					state: 'signed-in',
+					id: expect.stringMatching(/^acct_[0-9a-f]{32}$/),
+					source: 'local',
+				},
+			};
+			const seen = metas('told');
+			expect(seen).toEqual([
+				{ ...caller, 'dev.loam/account': { state: 'signed-out' } },
+				signedIn,
+				signedIn,
+			]);
+			expect(seen[2]).toEqual(seen[1]);
+			expect(JSON.stringify(seen)).not.toContain('person@example.com');
+			expect(metas('plain')).toEqual([base]);
+			// Discovery says nothing of it.
+			expect(
+				log.filter(
+					({ rpc }) =>
+						(rpc?.name === 'afd-help' || rpc?.name === 'afd-detail') && metaOf(rpc) !== undefined
+				)
+			).toEqual([]);
+		} finally {
+			await opened.context.close();
+			await told.close();
+		}
+	});
+
 	it('finds a stock umbel answers the same with the key present as without it', async () => {
 		const transport = new StreamableHttpTransport(umbel.url, {
 			clientName: 'loam-test',

@@ -37,7 +37,7 @@ type AnyDeployment = DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 |
 type Instance = DeploymentV1['apps'][string] &
 	Pick<
 		DeploymentV5['apps'][string],
-		'workspace_folder' | 'labels' | 'approvals' | 'views' | 'tasks'
+		'workspace_folder' | 'labels' | 'approvals' | 'views' | 'tasks' | 'caller_identity'
 	>;
 
 /** What a version 1 file, or a version 2 file naming none, means (phase 2 specification, 4.2). */
@@ -68,6 +68,7 @@ const MOUNTED_KEYS = [
 	'views',
 	'workspace_folder',
 	'tasks',
+	'caller_identity',
 	'expose',
 	'commands',
 ] as const satisfies readonly (keyof Instance)[];
@@ -205,6 +206,16 @@ function instanceRefusals(id: string, entry: Instance, host: HostKindV1): Deploy
 				'Use `[host] kind = "hosted"`, set `audience = "person"`, or remove `tasks = true`.'
 			);
 		}
+	}
+	// Caller identity (#5639) is told to an engine Loam calls directly. The hosted relay sends none yet, so a hosted
+	// entry that asks for it is refused rather than left without what it was promised.
+	if (entry.caller_identity !== undefined && host === 'hosted') {
+		refuse(
+			'DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE',
+			'/caller_identity',
+			'A hosted deployment does not tell its instances who is calling yet.',
+			'Remove `caller_identity`, or serve this instance on a desktop.'
+		);
 	}
 	return refusals;
 }

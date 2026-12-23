@@ -367,6 +367,28 @@ describe('the handler frame (6.3, D61)', () => {
 		for (const answer of answers) expect(answer).toMatchObject({ details: { rpcCode: -32602 } });
 	});
 
+	it('refuses any request that says who is calling, as the view is refused (#5639)', async () => {
+		let answers: unknown[] = [];
+		const frame = fakeFrame({
+			async call(_call, _signal, onRequest) {
+				const ask = (method: string, params: Record<string, unknown>) =>
+					(onRequest as NonNullable<typeof onRequest>)(method, params).catch(
+						(refusal: unknown) => refusal
+					);
+				answers = await Promise.all([
+					ask('tools/call', { name: 'probev-count', _meta: { 'dev.loam/account': {} } }),
+					ask('dev.loam/store', { op: 'list', _meta: { 'dev.loam/callingApp': {} } }),
+				]);
+				return { success: true, data: {} };
+			},
+		});
+		const { kernel } = await boot(ports({ openHandlerFrame: () => Promise.resolve(frame) }));
+		await kernel.call('probev-list');
+		expect(answers).toHaveLength(2);
+		for (const answer of answers)
+			expect(answer).toMatchObject({ code: 'VIEW_CALL_REFUSED', details: { rpcCode: -32602 } });
+	});
+
 	it('refuses a result that is not a CommandResult', async () => {
 		const answers: unknown[] = [{ nope: true }, { success: false }, 'text'];
 		const frame = fakeFrame({ call: () => Promise.resolve(answers.shift() as CommandResult) });

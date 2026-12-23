@@ -255,6 +255,21 @@
 					"description": "Mail step F8 (7.4): whether Loam may start and read MCP Tasks on this mounted instance over http. Default false.",
 					"type": "boolean"
 				},
+				"caller_identity": {
+					"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. The reader refuses it on a hosted deployment.",
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 2,
+					"uniqueItems": true,
+					"items": {
+						"enum": ["account", "calling-app"]
+					}
+				},
+				"plugin": {
+					"description": "The installed plugin this engine came in (#5639), which the desktop writes beside `caller_identity`, so that the account ID made for one plugin's engine is never given to another's.",
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,31}$"
+				},
 				"expose": {
 					"$ref": "#/$defs/expose"
 				},

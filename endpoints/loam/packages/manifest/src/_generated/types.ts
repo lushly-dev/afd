@@ -3537,6 +3537,13 @@ export interface ProjectionV4 {
 		approvals?: 'none' | 'shell';
 		views?: boolean;
 		tasks?: boolean;
+		/**
+		 * @minItems 1
+		 * @maxItems 2
+		 */
+		caller_identity?:
+			['account' | 'calling-app'] | ['account' | 'calling-app', 'account' | 'calling-app'];
+		plugin?: string;
 		expose?: {
 			agent?: boolean;
 			palette?: boolean;
@@ -3887,6 +3894,12 @@ export interface DeploymentV5 {
 			workspace_folder?: string;
 			views?: boolean;
 			tasks?: boolean;
+			/**
+			 * @minItems 1
+			 * @maxItems 2
+			 */
+			caller_identity?:
+				['account' | 'calling-app'] | ['account' | 'calling-app', 'account' | 'calling-app'];
 			expose?: {
 				agent?: boolean;
 				palette?: boolean;
@@ -4202,6 +4215,12 @@ export interface ProjectionV5 {
 		workspace_folder?: string;
 		views?: boolean;
 		tasks?: boolean;
+		/**
+		 * @minItems 1
+		 * @maxItems 2
+		 */
+		caller_identity?: ['account' | 'calling-app', ...('account' | 'calling-app')[]];
+		plugin?: string;
 		expose?: {
 			agent?: boolean;
 			palette?: boolean;
@@ -4844,6 +4863,12 @@ export interface PluginManifestV1 {
 			approvals?: 'none' | 'shell';
 			views?: boolean;
 			tasks?: boolean;
+			/**
+			 * @minItems 1
+			 * @maxItems 2
+			 */
+			caller_identity?:
+				['account' | 'calling-app'] | ['account' | 'calling-app', 'account' | 'calling-app'];
 			expose?: {
 				agent?: boolean;
 				palette?: boolean;

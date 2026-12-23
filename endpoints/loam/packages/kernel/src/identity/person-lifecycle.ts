@@ -288,6 +288,11 @@ export async function purgePersonStore(
 		if (hasPersonSuffix(row.id, person)) del(SETTINGS_TABLE, row.id);
 	}
 
+	// The private IDs engines knew them by (`ENGINE_ACCOUNT_TABLE`, #5639).
+	for (const row of await listTable<{ id: string }>(store, 'engine-account')) {
+		if (hasPersonSuffix(row.id, person)) del('engine-account', row.id);
+	}
+
 	const notifications = await listTable<{ id: string; person?: string }>(store, NOTIFICATION_TABLE);
 	for (const row of notifications) {
 		if (row.person === person) del(NOTIFICATION_TABLE, row.id);

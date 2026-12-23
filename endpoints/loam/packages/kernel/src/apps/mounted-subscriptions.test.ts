@@ -66,6 +66,59 @@ describe('mounted-subscriptions (#4861 Step 2a)', () => {
 		expect(validWatchUri(`doc://${'a'.repeat(1025)}`)).toBe(false);
 	});
 
+	it('#5639: carries what a declaring engine is told, read again on each open, and opens nothing while it cannot be read', async () => {
+		const scope = { workspace: 'personal' };
+		const { transport, opens } = fakeTransport();
+		const account = { 'dev.loam/account': { state: 'signed-out' } };
+		let fail = true;
+		const session = createMountedSlotSubscriptions({
+			instance: 'canvas',
+			scope,
+			relayed: false,
+			refusal: () => undefined,
+			isReady: () => true,
+			supportsSubscribe: () => true,
+			getTransport: () => transport,
+			live: () => true,
+			onNotify: () => {},
+			identity: async () => {
+				if (fail) throw Object.assign(new Error('disk'), { code: 'MOUNT_ACCOUNT_UNAVAILABLE' });
+				return account;
+			},
+			timing: { debounceMs: 1, coalesceMs: 1 },
+		});
+		await expect(session.subscribe('doc://a/1')).rejects.toBeDefined();
+		expect(opens).toEqual([]);
+		fail = false;
+		await session.subscribe('doc://a/2');
+		expect(opens[0]?.options.meta).toEqual({ 'dev.loam/scope': scope, ...account });
+		session.dispose();
+	});
+
+	it('#5639: tells the view it may retry when the ID its engine is told cannot be read', async () => {
+		const session = createMountedSlotSubscriptions({
+			instance: 'canvas',
+			scope: { workspace: 'personal' },
+			relayed: false,
+			refusal: () => undefined,
+			isReady: () => true,
+			supportsSubscribe: () => true,
+			getTransport: () => fakeTransport().transport,
+			live: () => true,
+			onNotify: () => {},
+			identity: () =>
+				Promise.reject(Object.assign(new Error('disk'), { code: 'MOUNT_ACCOUNT_UNAVAILABLE' })),
+			timing: { debounceMs: 1, coalesceMs: 1 },
+		});
+		// `details` is what crosses the frame; the error's own mark does not.
+		await expect(session.subscribe('doc://a/1')).rejects.toMatchObject({
+			code: 'MOUNT_ACCOUNT_UNAVAILABLE',
+			retryable: true,
+			details: { rpcCode: -32602, retryable: true },
+		});
+		session.dispose();
+	});
+
 	it('debounces burst subscribes into one scope-bound upstream call and refuses omitted cross-project URIs', async () => {
 		const scope = { workspace: 'personal', project: 'proj_a' };
 		const { transport, opens } = fakeTransport({

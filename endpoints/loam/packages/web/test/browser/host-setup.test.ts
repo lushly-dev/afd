@@ -219,6 +219,8 @@ async function consentPolicy(proposal: unknown) {
 			),
 		].map((node) => node.textContent ?? ''),
 		viewsNotice: document.querySelector('[data-disclosure="engine-views"] p')?.textContent ?? null,
+		accountNotice:
+			document.querySelector('[data-disclosure="caller-account"] p')?.textContent ?? null,
 		commandPolicy: [...document.querySelectorAll('[data-disclosure="command-policy"] li')].map(
 			(node) => node.textContent ?? ''
 		),
@@ -409,6 +411,31 @@ describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model
 		expect(removed).toMatchObject({
 			changes: ["This upgrade removes the installed version's engine and its service."],
 			viewsNotice: null,
+		});
+	});
+
+	it('#5639: an engine that gets the account ID says what that is, and one that does not says nothing', async () => {
+		const engine = SAMPLE_PROPOSAL.engine;
+		const told = await consentPolicy({
+			...SAMPLE_PROPOSAL,
+			engine: { ...engine, callerIdentity: ['account', 'calling-app'] },
+		});
+		expect(told).toMatchObject({
+			changes: expect.arrayContaining([
+				'Account and app: not told either one → told a private ID for the signed-in account, and which app is asking',
+			]),
+			accountNotice:
+				'The engine gets the same private ID each time this account uses it, so it can keep records for the account. An agent working for you uses your ID. The ID does not contain your name or email address, and another engine gets a different one. The engine is also told when no one is signed in.',
+		});
+		const appOnly = await consentPolicy({
+			...SAMPLE_PROPOSAL,
+			engine: { ...engine, callerIdentity: ['calling-app'] },
+		});
+		expect(appOnly).toMatchObject({
+			changes: expect.arrayContaining([
+				'Account and app: not told either one → told which app is asking, but not which account',
+			]),
+			accountNotice: null,
 		});
 	});
 

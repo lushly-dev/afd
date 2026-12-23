@@ -134,6 +134,16 @@
 							"description": "Whether Loam may start and read MCP Tasks on this mounted instance over http (Mail step F8, 7.4); left out, it may not.",
 							"type": "boolean"
 						},
+						"caller_identity": {
+							"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. Consent shows it at install, and on an update that adds or removes a value. A Loam from before this key refuses the whole manifest: it does not install the bundle, and if the plugin is already installed when an older Loam starts, that Loam starts with every plugin, mount and model provider off until it is upgraded again. It deletes no plugin or record, but clears the experiment choices made for the plugins' apps. Say so in the plugin's release notes.",
+							"type": "array",
+							"minItems": 1,
+							"maxItems": 2,
+							"uniqueItems": true,
+							"items": {
+								"enum": ["account", "calling-app"]
+							}
+						},
 						"expose": {
 							"type": "object",
 							"properties": {

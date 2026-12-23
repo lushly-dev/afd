@@ -560,6 +560,7 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
             "approvals",
             "views",
             "tasks",
+            "caller_identity",
             "expose",
             "commands",
         ],
@@ -599,6 +600,33 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
     optional_bool(mount, "views", "engine.mount", refusals);
     // Mail F8 (tasks/spec.md §7.4): whether this instance's commands may run as MCP tasks.
     optional_bool(mount, "tasks", "engine.mount", refusals);
+    // Which facts about each call the engine is told (#5639): one or both, each once.
+    if let Some((_, named)) = mount.iter().find(|(k, _)| k == "caller_identity") {
+        const AT: &str = "engine.mount.caller_identity";
+        let known = |value: &Json| matches!(value.as_str(), Some("account" | "calling-app"));
+        let mut refuse = |key: String| {
+            refusals.push(ValidationRefusal::new(
+                PLUGIN_MANIFEST_INVALID,
+                key,
+                "bundle",
+                "caller_identity must list `account`, `calling-app` or both, each once",
+            ));
+        };
+        match named {
+            Json::Arr(values) if !values.is_empty() => {
+                let repeated = (1..values.len()).any(|at| values[..at].contains(&values[at]));
+                if repeated {
+                    refuse(AT.into());
+                }
+                for (index, value) in values.iter().enumerate() {
+                    if !known(value) {
+                        refuse(format!("{AT}[{index}]"));
+                    }
+                }
+            }
+            _ => refuse(AT.into()),
+        }
+    }
     if let Some((_, expose_val)) = mount.iter().find(|(k, _)| k == "expose") {
         let Json::Obj(expose) = expose_val else {
             refusals.push(ValidationRefusal::new(

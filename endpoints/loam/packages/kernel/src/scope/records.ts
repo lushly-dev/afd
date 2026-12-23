@@ -47,6 +47,8 @@ export interface WorkspaceAppV1 {
 	views?: boolean;
 	/** A mounted entry's `tasks` opt-in (Mail F8, tasks/spec.md §7.4). */
 	tasks?: boolean;
+	/** A mounted entry's `caller_identity` (#5639). */
+	caller_identity?: string[];
 	/** The deployer's relative directory for mounted writers (D244). */
 	workspace_folder?: string;
 	expose?: Record<string, boolean>;

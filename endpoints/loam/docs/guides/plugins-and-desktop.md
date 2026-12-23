@@ -65,7 +65,35 @@ When a plugin ships a local service binary (such as a Rust or Go HTTP MCP engine
 - `kind = "http-service"`, `mount_app = "<mounted-app-id>"`, `service_mode = "login"`.
 - `[engine.artifacts."<target>"]` (`darwin-arm64`, `linux-x64`, `windows-x64`) with `path` and `sha256` verified by both `loam plugin check` and `loam-desktop` at install and startup.
 - `[engine.auth]` (`mode = "approver"`): the desktop host pairs non-interactively via `<engine> pair` / `<engine> unpair`, stores credentials in the OS keychain, starts the engine under a stripped environment (`apply_clean_env`), and verifies liveness against `GET /health?nonce=<nonce>` returning an HMAC-SHA-256 `X-Loam-Proof` header.
-- `[engine.mount]`: configures `audience`, `labels` (`per-part` or `whole`), `approvals = "shell"`, `tasks = true`, default `expose`, and per-command `[engine.mount.commands."<name>"]` exposure and `preview` definitions.
+- `[engine.mount]`: configures `audience`, `labels` (`per-part` or `whole`), `approvals = "shell"`, `tasks = true`, `caller_identity`, default `expose`, and per-command `[engine.mount.commands."<name>"]` exposure and `preview` definitions.
+
+#### Telling the engine who is calling (`caller_identity`)
+
+An engine that keeps records per person, or per app, can ask to be told who each call is from:
+
+```toml
+[engine.mount]
+caller_identity = ["account", "calling-app"]
+```
+
+Name either value or both, each once; the order means nothing. Left out, the engine gets exactly the request it got before. The person sees what it asks for when they install the plugin, and again on any update that adds or removes a value. An engine set up by hand takes the same key on its instance in `loam.deployment.toml`, in `deployment_version = 5` only. A hosted deployment refuses it for now.
+
+| Value | `_meta` key | What it holds |
+|---|---|---|
+| `account` | `dev.loam/account` | `{ "state": "signed-in", "id": "acct_<32 hex>", "source": "provider" }` or `{ "state": "signed-out" }` |
+| `calling-app` | `dev.loam/callingApp` | `{ "kind": "app", "app": "tasks", "instance": "tasks" }` or `{ "kind": "shell" }` |
+
+- **Where they come.** Command calls and task starts carry both, and a view's resource subscription carries the account. Discovery and task polling carry neither, so never serve one account's content from an address someone could guess.
+- **A missing value means unknown, not signed out.** Keep the workspace and project behaviour, and refuse what is private to an account.
+- **The ID is random**, one per person and engine. It stays the same after signing out and in, and when the plugin is updated. Another plugin's engine, another computer or another deployment gets a different one, and it holds no name or email. An agent counts as the person it acts for. For an engine set up by hand, the ID belongs to the instance: give another engine another instance name.
+- **Don't return the ID** in a result, a page or a log. Loam shows it nowhere itself, but it shows and records what your commands answer.
+- **`source: "local"`** is a label the person typed, not a verified identity. You may keep local accounts' records apart, but don't describe that as protection between people who share a computer.
+- **The calling app is a label.** Never use it to decide what is allowed. `shell` means that no app made the call: it covers a person in Loam, the copilot and an outside agent. `dev.loam/callerKind` says whether it was an agent or a person.
+- **A page or app that sets either value itself** is refused.
+- **Records from before** have no account. Never give them to the first account that appears.
+- **If Loam can't read its record of the ID**, it refuses the call with `MOUNT_ACCOUNT_UNAVAILABLE`, which can be retried, and the engine sees nothing.
+
+**Say this in the plugin's release notes.** A Loam older than this key can't read a manifest that has it. It refuses to install the bundle. If a person installs it and then goes back to an older Loam, that Loam starts with every plugin, mount and model provider turned off. No plugin or record is deleted, and updating Loam again brings the plugins back with their settings and the same account IDs. Two things are lost: which app was open, and any experiment someone turned on or off in a plugin's app, which must be set again. While the older Loam runs, its own workspace export includes the account IDs, because it does not know to leave them out. If the engine is still useful without an account, you may also offer a bundle without the key, under its own version number.
 
 See `endpoints/loam/plugins/mail/loam-plugin.toml` for a complete worked example pairing a mounted Rust engine (`loam-mail` / `mail`) with a native UI app (`mailapp`) without any change to Loam core.
 

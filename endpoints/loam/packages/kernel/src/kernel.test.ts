@@ -122,7 +122,8 @@ describe('registries and exposure', () => {
 			options({
 				localWorkspace: {
 					persistence: Promise.resolve('persistent'),
-					export: async () => ({ filename: 'loam-workspace.json', records: 0 }),
+					snapshot: async () => [],
+					save() {},
 				},
 			})
 		);
@@ -168,12 +169,13 @@ describe('registries and exposure', () => {
 			store,
 			localWorkspace: {
 				persistence: Promise.resolve('persistent'),
-				async export() {
+				async snapshot() {
 					exported.started = true;
 					exported.meta = await store.get('event_meta', 'personal');
 					exported.layout = await store.get('settings', 'loam.layout');
-					return { filename: 'loam-workspace.json', records: 1 };
+					return [];
 				},
+				save() {},
 			},
 		});
 
@@ -212,10 +214,11 @@ describe('registries and exposure', () => {
 			store,
 			localWorkspace: {
 				persistence: Promise.resolve('persistent'),
-				async export() {
+				async snapshot() {
 					exportCalled = true;
-					return { filename: 'loam-workspace.json', records: 1 };
+					return [];
 				},
+				save() {},
 			},
 		});
 
@@ -264,10 +267,11 @@ describe('registries and exposure', () => {
 			store,
 			localWorkspace: {
 				persistence: Promise.resolve('persistent'),
-				async export() {
+				async snapshot() {
 					exportCalled = true;
-					return { filename: 'loam-workspace.json', records: 1 };
+					return [];
 				},
+				save() {},
 			},
 		});
 

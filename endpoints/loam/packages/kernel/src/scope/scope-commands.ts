@@ -193,6 +193,7 @@ const appSetInput = z.strictObject({
 const OR_NULL = (type: string): JsonSchema => ({ type: [type, 'null'] }) as unknown as JsonSchema;
 
 const text = z.optional(z.string());
+const texts = z.optional(z.array(z.string()));
 const entry = z.strictObject({
 	instance: z.string(),
 	app: z.string(),
@@ -204,7 +205,7 @@ const entry = z.strictObject({
 	audience: z.optional(z.enum(['team', 'person'])),
 	transport: z.optional(z.enum(['http', 'stdio'])),
 	route: text,
-	projects: z.optional(z.array(z.string())),
+	projects: texts,
 	space: z.optional(z.record(z.string(), z.string())),
 	// Whose word decides a mounted result's labels (phase 5 specification, 5.1).
 	labels: z.optional(z.enum(['whole', 'per-part'])),
@@ -213,6 +214,8 @@ const entry = z.strictObject({
 	views: z.optional(z.boolean()),
 	// Whether this instance's commands may run as MCP tasks (Mail F8, tasks/spec.md §7.4).
 	tasks: z.optional(z.boolean()),
+	// Which facts about each call its engine is told (#5639).
+	caller_identity: texts,
 	workspace_folder: text,
 	expose: z.optional(z.record(z.string(), z.boolean())),
 	commands: z.optional(z.record(z.string(), z.unknown())),
@@ -227,12 +230,15 @@ const applyInput = z.strictObject({
 	hostedRoutingVersion: z.optional(z.number().check(z.int(), z.minimum(1))),
 });
 const STRING: JsonSchema = { type: 'string' };
+const BOOLEAN: JsonSchema = { type: 'boolean' };
+const STRINGS: JsonSchema = { type: 'array', items: STRING };
 const RECORD_JSON = (values: object): JsonSchema =>
 	({
 		type: 'object',
 		propertyNames: STRING,
 		additionalProperties: values,
 	}) as unknown as JsonSchema;
+const ONE_OF = (values: string[]): JsonSchema => ({ type: 'string', enum: values });
 const ENTRY_JSON: JsonSchema = {
 	type: 'object',
 	properties: {
@@ -243,17 +249,18 @@ const ENTRY_JSON: JsonSchema = {
 		title: STRING,
 		config: RECORD_JSON({}),
 		prefix: STRING,
-		audience: { type: 'string', enum: ['team', 'person'] },
-		transport: { type: 'string', enum: ['http', 'stdio'] },
+		audience: ONE_OF(['team', 'person']),
+		transport: ONE_OF(['http', 'stdio']),
 		route: STRING,
-		projects: { type: 'array', items: STRING },
+		projects: STRINGS,
 		space: RECORD_JSON(STRING),
-		labels: { type: 'string', enum: ['whole', 'per-part'] },
-		approvals: { type: 'string', enum: ['none', 'shell'] },
-		views: { type: 'boolean' },
-		tasks: { type: 'boolean' },
+		labels: ONE_OF(['whole', 'per-part']),
+		approvals: ONE_OF(['none', 'shell']),
+		views: BOOLEAN,
+		tasks: BOOLEAN,
+		caller_identity: STRINGS,
 		workspace_folder: STRING,
-		expose: RECORD_JSON({ type: 'boolean' }),
+		expose: RECORD_JSON(BOOLEAN),
 		commands: RECORD_JSON({}),
 	},
 	required: ['instance', 'app', 'package'],
@@ -275,6 +282,7 @@ const KEPT = [
 	'approvals',
 	'views',
 	'tasks',
+	'caller_identity',
 	'workspace_folder',
 	'expose',
 	'commands',
