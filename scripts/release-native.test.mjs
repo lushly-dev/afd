@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -3486,6 +3486,99 @@ test('umbel-release-build.yml native smoke --version check rejects bare CR and e
 		assert.notEqual(result.status, 0, formatResult(label, result));
 		assert.match(result.stderr, expectedError, formatResult(label, result));
 	}
+});
+
+test('umbel-release-build.yml native smoke outlives a refused Windows cleanup, never a failed check', (t) => {
+	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
+	const step = build.split('- name: Native smoke test (')[1];
+	const script = step.match(/<<'PY'\n([\s\S]*?)\n {10}PY\n/)[1].replace(/^ {10}/gm, '');
+	const dir = mkdtempSync(join(tmpdir(), 'afd-smoke-cleanup-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	// Stand-ins for the binaries, the file lock and the clock; everything else is the real script.
+	const prelude = `
+import hashlib, json, os, pathlib, subprocess, tempfile, time, zipfile
+work = pathlib.Path(os.environ["RUNNER_TEMP"])
+tempfile.tempdir = str(work)
+stem = f"umbel-{os.environ['VERSION']}-{os.environ['TARGET']}"
+for folder in ("umbel-dist", "hello-component", "umbel-smoke-metrics"):
+    (work / folder).mkdir()
+archive = work / "umbel-dist" / f"{stem}.zip"
+with zipfile.ZipFile(archive, "w") as zf:
+    for name in ("umbel-first-party.exe", "umbel-hook.exe", "LICENSE", "README.md"):
+        zf.writestr(f"{stem}/{name}", "")
+sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+(work / "umbel-dist" / f"{archive.name}.sha256").write_bytes(f"{sha}  {archive.name}\\n".encode())
+
+def fake_run(argv, **kwargs):
+    if "--version" in argv:
+        out = f"{pathlib.Path(argv[0]).stem} {os.environ['VERSION']}\\n".encode()
+    elif "init" in argv:
+        pathlib.Path(argv[-1]).mkdir()
+        (pathlib.Path(argv[-1]) / "umbel.toml").write_text("")
+        out = ""
+    elif "doctor" in argv:
+        out = json.dumps({"success": True, "data": {"healthy": os.environ["HEALTHY"] == "yes"}})
+    else:
+        out = json.dumps({"success": True, "data": {"greeting": "Hello, Smoke!"}})
+    return subprocess.CompletedProcess(argv, 0, out, "")
+
+slept = 0
+locked_seconds = float(os.environ["LOCKED_SECONDS"])
+real_cleanup = tempfile.TemporaryDirectory.cleanup
+def locked_cleanup(self):
+    if slept < locked_seconds:
+        raise PermissionError(13, "synthetic file lock", self.name)
+    real_cleanup(self)
+
+def fake_sleep(seconds):
+    global slept
+    slept += seconds
+    assert slept <= 10, "cleanup must give up within seconds"
+
+subprocess.run, time.sleep = fake_run, fake_sleep
+tempfile.TemporaryDirectory.cleanup = locked_cleanup
+`;
+	const smoke = (label, { target = 'x86_64-pc-windows-msvc', healthy = 'yes', lockedSeconds }) => {
+		const work = join(dir, label);
+		mkdirSync(work);
+		const result = run(python3().file, [...python3().args, '-c', prelude + script], {
+			env: {
+				...process.env,
+				RUNNER_TEMP: work,
+				TARGET: target,
+				SMOKE_RUNNER: 'synthetic',
+				ARCHIVE_FORMAT: 'zip',
+				EXE_SUFFIX: '.exe',
+				VERSION: '0.1.0-preview.0',
+				HEALTHY: healthy,
+				LOCKED_SECONDS: String(lockedSeconds),
+			},
+		});
+		const left = readdirSync(work).filter((name) => /^umbel-smoke-(?!metrics$)/.test(name));
+		return { ...result, left: left.length };
+	};
+
+	const persistent = smoke('persistent', { lockedSeconds: 1_000 });
+	assert.equal(persistent.status, 0, persistent.stderr);
+	assert.match(persistent.stdout, /Native smoke passed/);
+	assert.match(persistent.stdout, /^::warning::.*synthetic file lock/m);
+
+	const brief = smoke('brief', { lockedSeconds: 3 });
+	assert.equal(brief.status, 0, brief.stderr);
+	assert.doesNotMatch(brief.stdout, /::warning::/);
+	assert.equal(brief.left, 0, 'a lock that clears must leave no folder behind');
+
+	for (const lockedSeconds of [0, 1_000]) {
+		const failed = smoke(`failed-check-${lockedSeconds}`, { healthy: 'no', lockedSeconds });
+		assert.equal(failed.status, 1, failed.stdout);
+		assert.match(failed.stderr.trimEnd().split('\n').at(-1), /workspace doctor unhealthy/);
+		assert.doesNotMatch(failed.stderr, /synthetic file lock/);
+	}
+
+	const linux = smoke('linux', { target: 'x86_64-unknown-linux-gnu', lockedSeconds: 1_000 });
+	assert.equal(linux.status, 1, 'only Windows tolerates a refused cleanup');
+	assert.match(linux.stderr, /synthetic file lock/);
 });
 
 test('umbel-release-build.yml matrix build and smoke invoke python instead of python3', () => {
