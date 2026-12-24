@@ -5,7 +5,12 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ConfirmationAskedV1, PromptFieldV1, PromptSchemaV1 } from '@lushly-dev/loam-sdk';
+import type {
+	ConfirmationAskedV1,
+	ConfirmationRecordV1,
+	PromptFieldV1,
+	PromptSchemaV1,
+} from '@lushly-dev/loam-sdk';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { Opener } from '../overlays/commands.js';
 import {
@@ -16,6 +21,7 @@ import {
 } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { isOutsideAgent, raisingApp } from '../trust-records.js';
+import type { ConfirmationDeps } from './confirmation-deps.js';
 import type { SettingsKit } from './settings.js';
 
 export { KERNEL_ONLY_FIELDS, type StoredConfirmation, stateNow };
@@ -416,6 +422,52 @@ export function reshowRows(
 	return { withdrawnRow, freshRow };
 }
 
+/** A header's bound, as `settleInputOf` and the inbox take it. */
+const HEADER_MAX = 200;
+
+/** A project's name beside another's: a long one keeps its start and its end, so two that differ late still differ. */
+const besideName = (name: string): string =>
+	name.length > 48 ? `${name.slice(0, 27)}…${name.slice(-20)}` : name;
+
+/**
+ * Where a call acts, in words, or undefined to name no place (phase 5's 6.1, 6.2): the projects it acts on, up to two by
+ * name and more by their number, and the workspace beside them or when the call was made in a project. A call that names
+ * none acts in its scope.
+ */
+export function placeOf(
+	targets: ReadonlyArray<string | null> | undefined,
+	scope: ScopeV1,
+	nameOf: (project: string) => string | undefined
+): string | undefined {
+	if (!targets) return scope.project === undefined ? undefined : nameOf(scope.project);
+	const names = targets.flatMap((id) => (id === null ? [] : (nameOf(id) ?? [])));
+	const places = names.length > 2 ? [`${names.length} projects`] : names;
+	if (targets.includes(null) && (places.length > 0 || scope.project !== undefined))
+		places.push('the workspace');
+	const last = places.pop();
+	return places.length === 0
+		? last
+		: `${places.map(besideName).join(', ')} and ${besideName(last as string)}`;
+}
+
+/** Whether a confirmed call acts on other projects now than its card named, so the person approved something else (6.1). */
+export async function actsElsewhere(
+	deps: Pick<ConfirmationDeps, 'targetsOf' | 'replaying'>,
+	{ command, asked }: Pick<ConfirmationRecordV1, 'command' | 'asked'>,
+	input: unknown,
+	context: CommandContext
+): Promise<boolean> {
+	const shown = asked?.targets;
+	// A replay follows its entry: a run refused so live is answered from its record.
+	if (!shown?.length || !deps.targetsOf || deps.replaying()) return false;
+	const now = await deps.targetsOf(command, input, context).catch(() => undefined);
+	return now?.length !== shown.length || now.some((each) => !shown.includes(each));
+}
+
+/** `text` and then `end`, which is never cut: a long name before it gives way. */
+const ending = (text: string, end: string): string =>
+	text.slice(0, Math.max(0, HEADER_MAX - end.length)) + end;
+
 /** The header the shell draws (7.2): who asked, for whom, and where; never the app's own words. */
 export function confirmationHeaderOf(
 	opener: Opener,
@@ -428,13 +480,15 @@ export function confirmationHeaderOf(
 	if (opener.kind === 'agent') {
 		const where = project === undefined ? '' : `, in ${project}`;
 		// The copilot's name is the kernel's alone (phase 5's 3.2), so its header is too (6.2).
-		if (opener.bucket.startsWith('copilot:')) return `Copilot, for ${personLabel ?? 'you'}${where}`;
+		if (opener.bucket.startsWith('copilot:'))
+			return ending(`Copilot, for ${personLabel ?? 'you'}`, where);
 		const agent = actor?.label ?? actor?.id ?? 'An agent';
-		return `Requested by ${agent} for ${personLabel ?? 'you'}${where}`;
+		return ending(`Requested by ${agent} for ${personLabel ?? 'you'}`, where);
 	}
 	const where = project === undefined ? '' : ` in ${project}`;
-	if (opener.kind === 'app') return `${appTitle(opener.owner.id)} asks to run ${title}${where}`;
-	return `Run ${title}${where}?`;
+	if (opener.kind === 'app')
+		return ending(`${appTitle(opener.owner.id)} asks to run ${title}`, where);
+	return ending(`Run ${title}`, `${where}?`);
 }
 
 /**

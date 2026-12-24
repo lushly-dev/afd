@@ -137,6 +137,12 @@ export interface ConfirmationDeps {
 				check(): Promise<CommandResult | undefined>;
 		  }
 		| undefined;
+	/** The projects a shell command acts on now (phase 5's 6.1), read again before a confirmed run. */
+	targetsOf?(
+		command: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<ReadonlyArray<string | null> | undefined>;
 	/** Mark the call's kernel event: its inbox changed, though the call may have failed (`CONFIRMATION_PENDING`). */
 	noteInbox(context: CommandContext): void;
 	/** SHA-256 of canonical JSON, as the copilot's input digest (phase 5's 3.4). */

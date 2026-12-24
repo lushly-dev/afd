@@ -139,10 +139,13 @@ export interface Autonomy {
 	/**
 	 * Phase 5's enforcement (its 6.1): 4.2's resolution for one call, in the call's scope, with the person's cap; undefined
 	 * for a command neither the shell nor an enabled instance registers, which the gate then treats by its default.
+	 * `targets`, the projects the call acts on beside its scope, `null` for the workspace, are resolved too, and the
+	 * strictest of them all is the answer, the call's scope first among equals.
 	 */
 	resolveFor(
 		name: string,
-		context: CommandContext
+		context: CommandContext,
+		targets?: ReadonlyArray<string | null>
 	): Promise<(AutonomyResolutionV1 & { command: AutonomyCommandV1 }) | undefined>;
 }
 
@@ -896,13 +899,18 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		commands: [autonomyGet, autonomyList, autonomySet] as unknown as ZodCommandDefinition[],
 		settleCommand: settle as unknown as ZodCommandDefinition,
 		orphanChanges: changes,
-		async resolveFor(name, context) {
+		async resolveFor(name, context, targets = []) {
 			const command = commandOf(name);
 			if (!command) return undefined;
 			const project = (context as KernelFieldContext).scope?.project;
 			const rows = await readRows();
 			const cap = (await capOf(context))?.value as AutonomyModeV1 | undefined;
-			return { command, ...resolveAutonomy({ rows, command, project, cap }) };
+			return {
+				command,
+				...[project, ...targets.map((target) => target ?? undefined)]
+					.map((each) => resolveAutonomy({ rows, command, project: each, cap }))
+					.reduce((strictest, each) => (above(strictest.mode, each.mode) ? each : strictest)),
+			};
 		},
 	};
 }

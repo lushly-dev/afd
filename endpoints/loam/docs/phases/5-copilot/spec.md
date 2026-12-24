@@ -574,6 +574,14 @@ Phase 4's `resolveAutonomy` runs before every call the copilot or the agent inte
   7. the confirmation.
 
   So no confirmation is raised for invalid input or for a project the copilot may not enter.
+- **The project a shell command acts on** (amended 2026-12-24). A shell command can act on a project other than its call's scope. It meets the rule of its call's scope and the rule of each project it acts on, `null` being the workspace, and **the strictest mode applies**:
+  - it acts on the project its input names and on that of each document, task or notice its input names. A move counts both ends and a link both its documents. `document-link-list` also counts each linked document it answers with;
+  - `document-list { project: 'all' }`, and `notification-read` and `notification-archive` with `{ all: true }`, count the workspace and every project the caller may enter;
+  - `project-create`, `automation-create` and `automation-delete` act on the workspace wherever they are called;
+  - `shell-open` counts where main goes: a document's own scope, the project itself, else the link's scope;
+  - a project or record the caller may not enter is refused as a missing one is, before any question, and a linked document they may not read is left out of the question as it is of the answer;
+  - when Loam cannot work out the project, the call is at most `ask`, and the chain gains the ceiling `target`;
+  - any other command meets its call's scope's rule alone. So does `project-list`, which an agent needs to find a project's id, and an app's command, which always runs in its call's scope.
 - **Destructive and approval-held commands** are at most `ask` for the copilot and the agent interface, in every session. An owner's `act` row does not raise them.
 - **Mounted reads of a vouched server.** Phase 4's default for a mounted tool is `ask` (its 4.2), which would stop every read of mail at five pending (its 7.2). **For an instance whose entry says `labels = "per-part"`, phase 5 makes the default `act` for a command that is not a mutation** by phase 1's 7.4 precedence. Mutations stay `ask` by default.
 - **A trusted app** ([#5633](https://github.com/lushly-dev/afd/issues/5633), D251). Its commands that read, make or edit default to `act`; one that deletes, needs approval, sends something out or does not say what it changes asks first ([phase 1's 7.4](../1-app-contract/spec.md#74-exposure-and-trust), [phase 4's 4.2](../4-settings/spec.md#42-resolution)). The confirmation says which. A call nested in a copilot's call asks too when it sends something out, and a unit whose submit `sends` or is `unsaid` is refused as `UNIT_INVALID`, since a unit's text is never put in a confirmation (7.3). A row that names that very command lets either run.
@@ -592,7 +600,7 @@ Every confirmation the copilot raises is drawn by the shell. It shows:
 - who asked ("Copilot, for <person>");
 - the app and command, by title;
 - **the validated input as it will run**, its parts labelled as in 5.1;
-- the scope;
+- the scope: the projects the call acts on (6.1), up to two by name and more by their number, with the workspace beside them or when the call was made in a project; else the call's own scope, and no place when Loam cannot tell;
 - the mode's chain from `resolveAutonomy`;
 - when taint lowered the mode, 5.3's line.
 
@@ -600,12 +608,20 @@ A mounted command adds its preview (7.2). Text follows phase 4's 6.4 rules and A
 
 The confirmation record (phase 4's 7.2) gains:
 
-- `asked: { mode: 'ask'; reason: 'policy' | 'taint' | 'unit'; sources: string[] }`, so the inbox, `confirmation-get` and approval health can say why it was raised;
+- `asked: { mode: 'ask'; reason: 'policy' | 'taint' | 'unit'; sources: string[]; targets?: Array<string | null> }`, so the inbox, `confirmation-get` and approval health can say why it was raised;
 - `preview?: { command; digest }`, for 7.2;
 - `session?`, the copilot session that raised it;
 - `trace?`, the call's trace (3.2). **A confirmed call runs with it**, so 3.2's copying to nested calls and 5.3 apply to the run phase 4's 7.2 makes "as approved"; the stored outcome's labels are derived from that run, nested calls included.
 
 `caller` is `agent:copilot`. **For the copilot, the confirmation's key gains the session**, so two sessions never share a confirmation, a stored state or a decline window. **The agent port reads only its own session's confirmations**, and a stored outcome it reads keeps its labels (5.1).
+
+**The confirmation is bound to the projects it names** (amended 2026-12-24). `asked.targets` holds them, and the key holds them too, so a call on a record that has moved since asks again with a card that names where it is. They are worked out once more before a confirmed call runs. If they differ, it does not run and ends declined, with `reason: 'access'`.
+
+**A journal recorded before 2026-12-24** may differ in a replay wherever an agent's shell command acts on a project or on the workspace as 6.1 counts them. No shape version marks such entries, as with a toast's owner (phase 4's step 3), so each difference is reported as `REPLAY_DIVERGED` with its path:
+
+- its question, as a later call reads it: `asked.targets`, `asked.chain`, `header` and `prompt`;
+- the answer to a repeated call whose projects changed in between, since the key holds them: a new question, where the entry has the earlier question's answer;
+- the mode of a call whose entry holds no `autonomy` (recorded before 2026-11-22), which is resolved again.
 
 ### 6.3 Approval health
 

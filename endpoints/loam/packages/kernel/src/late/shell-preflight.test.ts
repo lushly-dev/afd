@@ -334,6 +334,31 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 		expect(await confirmationsOf(kernel)).toEqual([]);
 	});
 
+	it('names no project of a linked document the person may not read, which the list leaves out', async () => {
+		const { kernel } = await setupProvider();
+		await signIn(kernel, 'owner@acme.example');
+		const vault = data<{ id: string }>(
+			await kernel.call('project-create', {
+				name: 'Vault',
+				access: { mode: 'restricted', members: [OWNER_ID] },
+			})
+		).id;
+		const make = async (title: string, project: string | null) =>
+			data<DocumentRecordV1>(
+				await kernel.call('document-create', { type: 'probe', title, project })
+			).id;
+		const from = await make('Open Doc', null);
+		const to = await make('Vault Doc', vault);
+		data(await kernel.call('document-link-add', { from, to }));
+		data(await kernel.call('autonomy-set', { level: 'workspace', mode: 'ask' }));
+		await signIn(kernel, 'member@acme.example');
+		const asked = await kernel.agent.call('document-link-list', { document: from });
+		expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
+		const [card] = await confirmationsOf(kernel);
+		expect(card?.confirmation?.asked?.targets).toEqual([null]);
+		expect(JSON.stringify(card)).not.toMatch(new RegExp(`Vault|${vault}|${to}`));
+	});
+
 	it('refuses trashed documents, archived projects, unavailable types, unknown templates and disabled/unlisted apps without asking', async () => {
 		const { kernel } = await setupLocal();
 		const atlas = data<{ id: string }>(await kernel.call('project-create', { name: 'Atlas' }));

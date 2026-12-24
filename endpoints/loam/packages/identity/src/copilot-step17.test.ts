@@ -441,6 +441,19 @@ describe('P5-C6: server autonomy, T11 and T19 for the copilot (10.2.4)', () => {
 		expect(again.error?.code).not.toBe('CONFIRMATION_PENDING');
 		expect(again.error?.code).toBe('CONFIRMATION_DECLINED');
 	});
+
+	it('P5-C6: that decline covers the projects its card named, and no more (6.2)', async () => {
+		const olu = people['olu@example.com'] as string;
+		const cy = people['cy@example.com'] as string;
+		const list = (session: string) =>
+			asCopilot(cy, 'document-list', { project: 'all' }, { session });
+		const asked = pendingId(await list('cps_1111111111111111'));
+		await asHuman(cy, 'notification-act', { notification: asked, answer: 'decline' });
+		expect((await list('cps_2222222222222222')).error?.code).toBe('CONFIRMATION_DECLINED');
+		const made = await asHuman(olu, 'project-create', { name: 'Made Since' });
+		expect(made.success, JSON.stringify(made.error)).toBe(true);
+		expect((await list('cps_3333333333333333')).error?.code).toBe('CONFIRMATION_PENDING');
+	});
 });
 
 describe('P5-C6: the server refuses what the route would never send (10.2.4, defence in depth)', () => {

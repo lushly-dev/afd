@@ -2,7 +2,7 @@
  * @fileoverview Read-only shell resource validation run before autonomy enforcement (phase 5 specification, 6.1;
  * #3577): mirrors how `scopeMiddleware` checks app commands before `enforcement.gate`, so a shell command naming an
  * invalid, missing, restricted, out-of-scope, trashed, archived, disabled or unlisted target refuses without raising a
- * confirmation or suggestion.
+ * confirmation or suggestion. {@link shellTargets} then says which projects the call acts on, whose rules it meets.
  *
  * Loaded lazily on the first agent/MCP call to a shell command so human sessions and stage B pay zero bytes. Imports
  * types alone so Rolldown splits no shared module out of first paint or `late`.
@@ -110,6 +110,115 @@ const DOC_FIND_PREFLIGHT = new Set([
 	'document-content-get',
 	'document-content-set',
 ]);
+
+/** What {@link shellTargets} reads: a document's links by its id, as `document-link-list` finds them. */
+export interface ShellTargetsEnv {
+	deps: { store: DataAdapter; scope: ScopeRuntime };
+	documents: DocumentCheck;
+	linksOf(document: string): Promise<Record<'out' | 'in', readonly { from: string; to: string }[]>>;
+}
+
+/** Commands that act on the workspace whatever they are called in: they make or remove a record in no project. */
+const WORKSPACE_ACTS = new Set(['project-create', 'automation-create', 'automation-delete']);
+
+/** Commands whose `all: true` acts on the person's notices in every project. */
+const ALL_NOTICES = new Set(['notification-read', 'notification-archive']);
+
+const isRefusal = (value: object): value is CommandResult<never> => 'success' in value;
+
+/**
+ * The projects a shell command acts on beside its call's scope, `null` for the workspace (phase 5 specification, 6.1):
+ * the project its input names, that of each record its input names, and that of each document whose title it answers
+ * with. Empty when there is none: it acts in its call's scope. Undefined when one cannot be worked out, which asks. Read
+ * after {@link runShellPreflight}, which refuses a project or record that is missing or that the caller may not enter,
+ * and never for a command the gate asks nothing of, such as a read the journal leaves out.
+ */
+export async function shellTargets(
+	name: string,
+	input: unknown,
+	context: CommandContext,
+	{ deps: { store, scope }, documents, linksOf }: ShellTargetsEnv
+): Promise<ReadonlyArray<string | null> | undefined> {
+	const arg = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+	const actor = context.actor as AccessActorV1;
+	const ws = scope.workspace.id;
+	const may = (project: string) => scope.allows(actor, { workspace: ws, project });
+	const at = new Set<string | null>();
+	let unknown = false;
+	const reads = (record: string) => documents.order(context, `record:${record}`)?.read();
+
+	const project = (ref: unknown) => {
+		if (ref === null) return void at.add(null);
+		reads('project');
+		const found = typeof ref === 'string' ? scope.project(ref) : undefined;
+		if (found && may(found.id)) at.add(found.id);
+		else unknown = true;
+	};
+	const every = () => {
+		reads('project');
+		at.add(null);
+		for (const { id } of scope.projects.all()) if (may(id)) at.add(id);
+	};
+	const held = (record: { scope?: ScopeV1 } | null | undefined) => {
+		if (record?.scope?.workspace === ws) project(record.scope.project ?? null);
+		else unknown = true;
+	};
+	// `document-link-list` reads across scopes and in the trash, as each of these commands does.
+	const document = async (id: unknown) => {
+		const record = await documents.find(id, 'document-link-list', context);
+		if (isRefusal(record)) unknown = true;
+		else held(record);
+	};
+
+	if (name === 'shell-open') {
+		// Where main goes, as its handler takes it: a document's own scope, a project itself, else the link's scope.
+		const target = arg.target as ResourceLinkV2 | undefined;
+		if (target?.kind === 'document') await document(target.document);
+		else if (target) project((target.kind === 'project' ? target : target.scope).project ?? null);
+		else unknown = true;
+		return unknown ? undefined : [...at];
+	}
+
+	if (WORKSPACE_ACTS.has(name)) at.add(null);
+	if (ALL_NOTICES.has(name) && arg.all === true) every();
+	if (arg.document !== undefined) await document(arg.document);
+	if (name === 'document-list' && arg.project === 'all') every();
+	else if (arg.project !== undefined) project(arg.project);
+	// Moved with no project named, a document lands in the call's scope, beside the one it leaves.
+	else if (name === 'document-move')
+		at.add((context as { scope?: ScopeV1 }).scope?.project ?? null);
+
+	if (name === 'document-link-add') {
+		await document(arg.from);
+		await document(arg.to);
+	}
+	if (name === 'document-link-remove') {
+		reads('document-link');
+		const link = await store.get<{ from: string; to: string }>('document-link', String(arg.link));
+		await document(link?.from);
+		await document(link?.to);
+	}
+	if (name === 'document-link-list') {
+		reads('document-link');
+		const links = await linksOf(String(arg.document));
+		for (const [direction, other] of [
+			['out', 'to'],
+			['in', 'from'],
+		] as const)
+			if (arg.direction === undefined || arg.direction === 'both' || arg.direction === direction)
+				for (const link of links[direction]) {
+					// One the caller may not read is left out of the answer, and so of the projects it is about.
+					const record = await documents.find(link[other], name, context);
+					if (!isRefusal(record)) held(record);
+				}
+	}
+	for (const table of ['task', 'notification'])
+		if (typeof arg[table] === 'string') {
+			reads(table);
+			held(await store.get<{ scope?: ScopeV1 }>(table, arg[table]));
+		}
+	return unknown ? undefined : [...at];
+}
 
 /**
  * Run read-only resource validation for a shell command before autonomy mode enforcement (#3577).

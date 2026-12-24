@@ -273,6 +273,8 @@ export interface ConfirmationAskedV1 {
 	sources: string[];
 	/** The autonomy rows that decided the mode, a ceiling or the cap, and `destructive` when the command capped it. */
 	chain: Array<{ id: string; mode: 'suggest' | 'ask' | 'act'; as: 'mode' | 'ceiling' | 'cap' }>;
+	/** The projects a shell command acts on, `null` for the workspace, when it names any; empty when Loam cannot tell. */
+	targets?: Array<string | null>;
 }
 
 /** What `confirmation-get` answers its caller (7.2). An expired one's `result` is `CONFIRMATION_EXPIRED`. */

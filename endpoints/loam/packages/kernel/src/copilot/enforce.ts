@@ -8,8 +8,10 @@
  * answers `AUTONOMY_SUGGEST_ONLY`. Between the mode and the window, taint's lowering (5.3): a tainted session's call to
  * another mounted instance, to an app holding `http`, or to a mutation outside a `per-part` source is at most `ask`,
  * with `reason: 'taint'` and the sources, and a call nested in a copilot call (an app's, under a `calls` grant) is
- * lowered by the same rule, with the calling app as the caller (L2). A trusted app's content is journaled with the call
- * as any other is, and lowers nothing while the app is trusted (#5633).
+ * lowered by the same rule, with the calling app as the caller (L2). A shell command that acts on a project meets that
+ * project's rule beside its call's scope's, the strictest of them, and one whose project cannot be worked out is at most
+ * `ask`. A trusted app's content is journaled with the call as any other is, and lowers nothing while the app is trusted
+ * (#5633).
  *
  * In the `late-copilot` chunk; it imports types alone.
  */
@@ -78,10 +80,14 @@ export interface EnforcementDeps {
 	/** Whether this kernel is a principal-gated hosted server (enforces `interface === 'mcp'`, phase 5, 10.1.5). */
 	gated?: boolean;
 	health: Health;
-	/** 4.2's resolution for this call, in its scope, for its person; undefined for a command it cannot place. */
+	/**
+	 * 4.2's resolution for this call, for its person: the strictest of its scope's and each of `targets`', the projects it
+	 * acts on (`null` for the workspace); undefined for a command it cannot place.
+	 */
 	resolve(
 		name: string,
-		context: CommandContext
+		context: CommandContext,
+		targets?: ReadonlyArray<string | null>
 	): Promise<{ mode: AutonomyModeV1; chain: ConfirmationAskedV1['chain'] } | undefined>;
 	isMutation(name: string): boolean;
 	isMounted(name: string): boolean;
@@ -107,6 +113,15 @@ export interface EnforcementDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/**
+	 * The projects a shell command acts on beside its call's scope, `null` for the workspace, read after its preflight;
+	 * undefined when one cannot be worked out. `late/` supplies it; absent, a call acts in its scope alone.
+	 */
+	shellTargets?(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<ReadonlyArray<string | null> | undefined>;
 	/** Mail F8 (spec §6.3 steps 1–4): preflight `task-start` before autonomy and confirmation. */
 	taskPreflight?(
 		input: unknown,
@@ -249,15 +264,24 @@ export interface Enforcement {
 	): HealthKeyV1;
 }
 
+type LateHook =
+	| 'shellPreflight'
+	| 'shellTargets'
+	| 'ceilingOf'
+	| 'automationAdmit'
+	| 'taskPreflight';
+
 /** The gate's hooks from `late/` that a deployment may lack: each passed only when given. */
 export function gateHooksOf(
-	deps: Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight' | 'trusts'> & {
+	deps: Pick<EnforcementDeps, LateHook | 'trusts'> & {
 		mountOf?(name: string): { sends?: true } | undefined;
 	}
-): Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight' | 'trusts' | 'sends'> {
+): Pick<EnforcementDeps, LateHook | 'trusts' | 'sends'> {
 	return {
 		trusts: (source) => deps.trusts?.(source) === true,
 		sends: (name) => deps.mountOf?.(name)?.sends === true,
+		...(deps.shellPreflight ? { shellPreflight: deps.shellPreflight } : {}),
+		...(deps.shellTargets ? { shellTargets: deps.shellTargets } : {}),
 		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
 		...(deps.automationAdmit ? { automationAdmit: deps.automationAdmit } : {}),
 		...(deps.taskPreflight ? { taskPreflight: deps.taskPreflight } : {}),
@@ -538,7 +562,12 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			if (before) return before;
 		}
 		// No row governs a toast or a notice, tainted or not: taint's ask is its only bound.
-		const resolved = toast ? undefined : await deps.resolve(targetName, context);
+		// An app's command runs in its call's scope; a shell command may act on another project, whose rule it meets too.
+		const targets =
+			toast || !deps.shellTargets || deps.instanceOf(targetName) !== undefined
+				? []
+				: await deps.shellTargets(targetName, targetInput, context).catch(() => undefined);
+		const resolved = toast ? undefined : await deps.resolve(targetName, context, targets);
 		const unit = trace !== undefined ? deps.unitOf?.(trace) : undefined;
 		let mode: AutonomyModeV1 = unit
 			? unitMode(resolved)
@@ -562,6 +591,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		}
 		if (outsideAsks(call, targetName, targetInput)) {
 			chain.push({ id: 'outside', mode: 'ask', as: 'ceiling' });
+			if (mode === 'act') mode = 'ask';
+		}
+		if (!targets) {
+			chain.push({ id: 'target', mode: 'ask', as: 'ceiling' });
 			if (mode === 'act') mode = 'ask';
 		}
 		// Taint (5.3): a tainted session's call outside what its sources vouch for is at most `ask`, whatever the rows say.
@@ -721,7 +754,13 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			);
 		}
 		if (!deferred) {
-			const asked: ConfirmationAskedV1 = { mode: 'ask', reason, sources: [...sources], chain };
+			const asked: ConfirmationAskedV1 = {
+				mode: 'ask',
+				reason,
+				sources: [...sources],
+				chain,
+				...(targets?.length === 0 ? {} : { targets: [...(targets ?? [])] }),
+			};
 			(call as unknown as Record<symbol, unknown>)[ENFORCED] = {
 				ask: mode === 'ask',
 				asked,

@@ -157,7 +157,7 @@ export function mountProjectRefusal(
 export function genericAskedOf(
 	command: { name: string; title?: string | undefined; destructive?: boolean | undefined },
 	instance: string,
-	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | 'outside' | undefined,
+	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | 'outside' | 'target' | undefined,
 	/** The sources a taint names, when taint asked (5.3). */
 	tainted?: readonly string[]
 ): { prompt: string; instance: string; title: string; danger: boolean } {
@@ -175,7 +175,9 @@ export function genericAskedOf(
 								? 'The app does not say what this command changes, so agents ask before they run it.'
 								: held === 'outside'
 									? 'Agents outside Loam ask before they use an app that is not trusted.'
-									: 'Your autonomy setting asks before agents run this.',
+									: held === 'target'
+										? 'Loam could not tell which project this acts on, so agents ask before they run it.'
+										: 'Your autonomy setting asks before agents run this.',
 		instance,
 		title: (command.title ?? command.name).slice(0, 120),
 		danger: held === 'destructive' || command.destructive === true,
@@ -543,6 +545,8 @@ export interface CopilotWiringRefs {
 	};
 	/** Mail F8 (spec §6.3 steps 1–4): preflight `task-start` before autonomy and confirmation. */
 	taskPreflight?: CopilotDeps['taskPreflight'];
+	/** A document's links, as `document-link-list` finds them, for the projects a shell command acts on (6.1). */
+	linksOf: import('./shell-preflight.js').ShellTargetsEnv['linksOf'];
 	/** Mail F8 (phase 5 §6.1): `task-cancel` ownership/readability preflight before confirmation. */
 	taskCancelPreflight?(
 		input: unknown,
@@ -565,7 +569,13 @@ export function copilotPartsOf(
 ): CopilotParts {
 	const { apps, scope } = deps;
 	const now = () => deps.clock?.now() ?? Date.now();
-	return create({
+	const shellTargets: NonNullable<CopilotDeps['shellTargets']> = async (name, input, context) =>
+		(await import('./shell-preflight.js')).shellTargets(name, input, context, {
+			deps,
+			documents,
+			linksOf: refs.linksOf,
+		});
+	const parts = create({
 		providerMissing: () =>
 			refs.isDesktop?.() || deps.host === 'desktop' ? DESKTOP_PROVIDER_MISSING : undefined,
 		store: deps.store,
@@ -635,7 +645,7 @@ export function copilotPartsOf(
 		now,
 		person: () => personOf({ actor: sessionActor(deps.auth, deps.clock) }),
 		// Phase 5's enforcement (its 6.1), over phase 4's autonomy and confirmations, built below.
-		resolve: (name, context) => refs.autonomy().resolveFor(name, context),
+		resolve: (name, context, targets) => refs.autonomy().resolveFor(name, context, targets),
 		heldBy: (name) => heldByOf(name, refs.definitionOf(name), apps()),
 		// A mounted instance that does not serve the call's project refuses before any question (6.1's order, B7).
 		preflight: (name, context) => mountPreflight(name, context, apps(), scope),
@@ -662,6 +672,7 @@ export function copilotPartsOf(
 				() => undefined
 			);
 		},
+		shellTargets,
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
 		// Phase 7's 3.7: an agent's `app-preview` beyond the person's confirmed baseline asks.
 		// Phase 7's 13.2: an agent's `automation-create` is asked whatever the rows say, since it acts after the session.
@@ -743,6 +754,7 @@ export function copilotPartsOf(
 		...(refs.deferredToServer ? { deferredToServer: refs.deferredToServer } : {}),
 		...(refs.canWithdrawServer ? { canWithdrawServer: refs.canWithdrawServer } : {}),
 	});
+	return Object.assign(parts, { targetsOf: shellTargets });
 }
 
 /**
@@ -766,7 +778,7 @@ export function genericAskedFor(
 	// agent's use of an app that is not trusted (#5633).
 	const held =
 		named('destructive', 'approval') ??
-		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid', 'outside'));
+		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid', 'outside', 'target'));
 	return genericAskedOf(
 		definition,
 		instance ?? 'shell',

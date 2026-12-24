@@ -31,6 +31,7 @@ import {
 import {
 	type AskedFor,
 	type AskedPreviewV1,
+	actsElsewhere,
 	bucketOf,
 	CONFIRMATION_TTL_MS,
 	confirmationHeaderOf,
@@ -47,6 +48,7 @@ import {
 	outcomeOf,
 	PENDING_LIMIT,
 	PERSON_LIMIT,
+	placeOf,
 	RAISED,
 	REPLACES,
 	RESHOW,
@@ -173,11 +175,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	/** The confirmations a changed preview ended, and the new one that shows it (phase 5's 7.2), until the act reads it. */
 	const reshownAs = new Map<string, { fresh: string; preview: AskedPreviewV1; at: number }>();
 	const individualRefused = new Set<string>();
-	const headerOf = (opener: Opener, title: string, scope: ScopeV1, context: CommandContext) =>
+	/** Named by the projects the call acts on (phase 5's 6.1), or by its scope when it names none. */
+	const headerOf = (opener: Opener, asked: AskedFor, scope: ScopeV1, context: CommandContext) =>
 		confirmationHeaderOf(
 			opener,
-			title,
-			scope.project === undefined ? undefined : deps.projectName(scope.project),
+			asked.title,
+			placeOf(asked.enforced?.asked.targets, scope, deps.projectName),
 			deps.personLabel(context),
 			deps.appTitle,
 			context.actor
@@ -190,9 +193,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		command: string,
 		input: unknown,
 		scope: ScopeV1,
-		source?: { session?: string; trace?: { session?: string; delegation?: string } }
+		source?: Pick<ConfirmationRecordV1, 'asked' | 'session' | 'trace'>
 	): Promise<string> {
 		const extra = dedupKeyExtra(source);
+		// A record moved since is another question: its card names another project (phase 5's 6.1).
+		const targets = source?.asked?.targets;
 		return deps.digest({
 			workspace: deps.workspace(),
 			person,
@@ -201,6 +206,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			input: await deps.digest(jsonOf(input)),
 			scope,
 			...(extra !== undefined ? { extra } : {}),
+			...(targets?.length ? { targets: [...targets].sort() } : {}),
 		});
 	}
 
@@ -383,7 +389,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					key,
 					command: name,
 					...(opener.kind === 'app' ? { caller: opener.owner.id } : {}),
-					header: headerOf(opener, asked.title, scope, call).slice(0, 200),
+					header: headerOf(opener, asked, scope, call),
 					prompt: asked.prompt,
 					danger: asked.danger,
 					scope,
@@ -508,7 +514,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 						key,
 						command: name,
 						caller: opener.owner.id,
-						header: headerOf(opener, asked.title, scope, call).slice(0, 200),
+						header: headerOf(opener, asked, scope, call),
 						title: asked.title.slice(0, 120),
 						prompt: asked.prompt,
 						danger: asked.danger,
@@ -678,7 +684,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					...(preview ? { preview } : {}),
 					// Phase 7's section 6: an `app-preview`'s grants and commands, which the person reads before confirming.
 					...(await deps.factsFor?.(name, input, call)),
-					header: headerOf(opener, asked.title, scope, call).slice(0, 200),
+					header: headerOf(opener, asked, scope, call),
 					prompt: asked.prompt,
 					title: asked.title,
 					...(asked.danger ? { danger: true } : {}),
@@ -813,7 +819,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		// (10.2.4, T11): only on the server, where a session is the caller's own word. In the browser two sessions never
 		// share a decline window (6.2).
 		if (deps.gated && asked.enforced?.session !== undefined && asked.enforced.trace === undefined)
-			sessionless.set(call, await keyOf(person, caller, name, input, scopeOf(call)));
+			sessionless.set(
+				call,
+				await keyOf(person, caller, name, input, scopeOf(call), { asked: asked.enforced.asked })
+			);
 		// A replay follows the route its entry recorded (fourth round, 5); an agent actor never takes the slot (#1656).
 		const slot =
 			call.actor?.kind !== 'agent' &&
@@ -942,7 +951,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const checkActor = deps.gated ? call.actor : row.cactor;
 		const refused =
 			(await deps.chainOf(call)?.check()) ??
-			stale(checkActor, matchName, caller, row.scope, matchInput, row.person, call);
+			stale(checkActor, matchName, caller, row.scope, matchInput, row.person, call) ??
+			((await actsElsewhere(deps, row.confirmation, matchInput, { ...call, actor: checkActor }))
+				? declined(matchName, { reason: 'access' })
+				: undefined);
 		if (refused) {
 			// Decided by what changed since the act: a replay answers it from its record, running nothing.
 			(call as KernelFieldContext).replay = 'recorded';

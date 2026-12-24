@@ -60,6 +60,7 @@ describe('the panel’s card words (6.2)', () => {
 		['sends', 'Asked because it sends something out'],
 		['unsaid', 'Asked because the app does not say what it changes'],
 		['outside', 'Asked because an agent outside Loam is using an app that is not trusted'],
+		['target', 'Asked because Loam could not tell which project it acts on'],
 	])('says why a connected app’s command asked: %s (#5633)', (id, words) => {
 		const chain = [
 			{ id: 'default', mode: 'act' as const, as: 'mode' as const },
