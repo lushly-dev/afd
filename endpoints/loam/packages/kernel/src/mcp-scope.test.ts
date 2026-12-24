@@ -196,7 +196,7 @@ describe.each(['auto', 'legacy'] as const)('P2-E5: the scope over MCP (%s)', (mo
 		const beacon = (
 			await kernel.call<{ id: string }>(
 				'document-create',
-				{ type: 'probe' },
+				{ type: 'probe', title: 'Roadmap' },
 				{ scope: scopes.beacon }
 			)
 		).data?.id;
@@ -212,6 +212,8 @@ describe.each(['auto', 'legacy'] as const)('P2-E5: the scope over MCP (%s)', (mo
 			{ 'dev.loam/scope': scopes.atlas }
 		);
 		expect(crossed.error?.code).toBe('SCOPE_MISMATCH');
+		expect(crossed.error?.message).toContain(`\`${beacon}\` is in another scope`);
+		expect(JSON.stringify(crossed.error)).not.toMatch(/roadmap|beacon/i);
 		expect((await workspace.journal.read()).at(-1)?.result.error?.code).toBe('SCOPE_MISMATCH');
 	});
 

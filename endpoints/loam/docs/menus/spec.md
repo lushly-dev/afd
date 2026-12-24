@@ -138,7 +138,7 @@ Otherwise the entry is `MANIFEST_COMMAND_NEEDS_INPUT`. **Accepted:** `checklist-
 `menu-list { place: 'document', document }` lists, for the caller, the entries of the target's type, by these rules, first to last:
 
 1. **The target is read under `decideAccess`** on its own project. A document that is missing, or that the actor may not read, is `DOCUMENT_NOT_FOUND`, in the same bytes as a missing id (documents specification 4.2).
-2. **The target must be in the call's effective scope,** or it is `SCOPE_MISMATCH`, with 4.2's message and `scope-set` suggestion, as an instance command's is. So `when` and every entry are decided at the scope the entry's command will run in.
+2. **The target must be in the call's effective scope,** or it is `SCOPE_MISMATCH`, with 4.2's message and suggestion, for a person or for an agent, as an instance command's is. So `when` and every entry are decided at the scope the entry's command will run in.
 3. **A trashed target, or one in an archived project, lists none.** The shell's Restore and Links are not entries; an archived project's instance mutations are `PROJECT_ARCHIVED`, and version 1 keeps no read-only entries apart.
 4. **The type's instance must be enabled** in the call's scope, its manifest accepted and its instance discovered. Otherwise its entries are not listed: an app disabled for the project, gated by an experiment that is off for the person (phase 4's 5.3), or whose type is unavailable. No handler frame or surface of the app needs to be running.
 5. **An entry is listed for its types only,** given or defaulted (section 3).
@@ -244,7 +244,7 @@ Each row is a test the step adds ([section 12](#12-exit-criterion-and-tests)). U
 | **Scope** | | | |
 | M-9 | Checklist disabled for `prj_atlas` | `menu-list` on `doc_checklist0000001` | `entries: []`; the menu shows the shell's items alone, with no separator |
 | M-10 | The entry declares `when = "!project"` | `menu-list` on the Atlas document | `entries: []`; on a workspace-level checklist, at workspace level, the entry is listed |
-| M-11 | The call at workspace level, or in `prj_beacon` | `menu-list` or `menu-run` on the Atlas document | `SCOPE_MISMATCH`, suggesting `scope-set { project: "atlas" }`; nothing runs |
+| M-11 | The call at workspace level, or in `prj_beacon` | `menu-list` or `menu-run` on the Atlas document | `SCOPE_MISMATCH`, suggesting `scope-set { project: "atlas" }` to a person and `document-get` to an agent; nothing runs |
 | M-12 | A person who is not a member of a restricted project | `menu-list` on one of its documents | `DOCUMENT_NOT_FOUND`, the same bytes as a missing id |
 | M-13 | `prj_atlas` archived | `menu-list` on the Atlas document | `entries: []` |
 | M-14 | The agent interface | `menu-list`, then `menu-run` | The entry is listed with its `input`; `menu-run` is `HUMAN_REQUIRED` before any read; the entry's command called directly at the same scope succeeds |

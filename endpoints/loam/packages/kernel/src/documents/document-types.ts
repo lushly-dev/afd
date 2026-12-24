@@ -18,9 +18,15 @@ import type { StoreQuota } from '../apps/store.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
+import { byAgent } from '../journal-redact.js';
 import type { KernelLimits } from '../limits.js';
 import { personOf } from '../scope/access.js';
-import { archivedRefusal, canOpen, mismatchRefusal } from '../scope/main-state.js';
+import {
+	archivedRefusal,
+	canOpen,
+	elsewhereRefusal,
+	mismatchRefusal,
+} from '../scope/main-state.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { checkStamped } from '../scope/stores.js';
@@ -375,17 +381,15 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 	): Promise<DocumentRecordV1 | CommandResult<never>> {
 		const call = context as CommandContext & KernelFieldContext;
 		const here = call.scope as ScopeV1;
-		if (typeof document === 'string' && document !== '') {
-			deps.recordOrder?.(call.traceId, `doc:${document}`)?.read();
+		const id = typeof document === 'string' ? document : '';
+		if (id) {
+			deps.recordOrder?.(call.traceId, `doc:${id}`)?.read();
 			// A type's instance command reads none of what a stamp changes, the time and the person: only a call that may
 			// answer with the record does (#2705). `document-export`'s envelope carries neither (#2727).
 			if (name !== 'document-export' && !typeOfCommand(name))
-				deps.recordOrder?.(call.traceId, `doc-stamp:${document}`)?.read();
+				deps.recordOrder?.(call.traceId, `doc-stamp:${id}`)?.read();
 		}
-		const record =
-			typeof document === 'string' && document !== ''
-				? await store.get<DocumentRecordV1>(DOCUMENT_TABLE, document)
-				: undefined;
+		const record = id ? await store.get<DocumentRecordV1>(DOCUMENT_TABLE, id) : undefined;
 		if (record?.scope.project !== undefined || here.project !== undefined)
 			deps.recordOrder?.(call.traceId, 'record:project')?.read();
 		// An app's call, a document outside its scope: the same bytes as a missing one, first, so it learns
@@ -398,26 +402,27 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		) {
 			return documentNotFound();
 		}
-		const project =
-			record.scope.project === undefined ? undefined : scope.projects.get(record.scope.project);
-		if (!sameScope(record.scope, here) && !ACROSS.has(name)) {
-			return mismatchRefusal(
-				record.title,
-				project,
-				here.project === undefined ? undefined : scope.projects.get(here.project)
-			);
+		const project = scope.projects.get(record.scope.project ?? '');
+		const across = !sameScope(record.scope, here);
+		// A refusal gives an agent no title and no project of a document outside its scope. It gives no id of a trashed
+		// one, since `document-link-remove` was sent a link's.
+		const unnamed = across && byAgent(call);
+		if (across && !ACROSS.has(name)) {
+			return unnamed
+				? elsewhereRefusal(id, 'Find it with document-get and run this again there.')
+				: mismatchRefusal(record.title, project, scope.projects.get(here.project ?? ''));
 		}
 		if (deps.isMutation(name)) {
 			if (record.status === 'trashed' && name !== 'document-restore' && name !== 'document-trash') {
 				return kernelFailure(
 					'DOCUMENT_TRASHED',
-					`\`${record.title}\` is in the trash, so it cannot change`,
-					`Restore it with document-restore { document: "${record.id}" }`
+					`${unnamed ? 'That document' : `\`${record.title}\``} is in the trash, so it cannot change`,
+					`Restore it with document-restore${unnamed ? '' : ` { document: "${id}" }`}`
 				);
 			}
 			// Opening one changes the editor, not the document: an archived project's documents may be read.
 			if (project?.status === 'archived' && name !== 'document-open') {
-				return archivedRefusal(project);
+				return archivedRefusal(unnamed ? undefined : project);
 			}
 		}
 		if (type !== undefined && record.type !== type) {

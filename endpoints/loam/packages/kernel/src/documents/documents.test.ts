@@ -1112,7 +1112,7 @@ describe.each(adapters)('P2-D4: the trash expires (%s)', (_name, adapterOf) => {
 });
 
 describe('P2-D6: a cross-project mutation on a document', () => {
-	it('refuses a Beacon document in Atlas as SCOPE_MISMATCH naming Beacon, journaled, by a person and an agent', async () => {
+	it('refuses a Beacon document in Atlas as SCOPE_MISMATCH, journaled, naming Beacon to a person and only the id to an agent', async () => {
 		const workspace = await documents();
 		const { kernel, scopes } = workspace;
 		const record = await created(workspace, { type: 'probe', title: 'Roadmap' }, scopes.beacon);
@@ -1130,7 +1130,12 @@ describe('P2-D6: a cross-project mutation on a document', () => {
 			suggestion: 'Switch with scope-set { project: "beacon" } and run this again.',
 			details: { project: { id: scopes.beacon.project, slug: 'beacon', name: 'Beacon' } },
 		});
-		expect(errorOf(agent)).toBe(errorOf(person));
+		expect(agent.error).toEqual({
+			code: 'SCOPE_MISMATCH',
+			message: `\`${record.id}\` is in another scope`,
+			suggestion: 'Find it with document-get and run this again there.',
+			retryable: false,
+		});
 		expect(errorOf(content)).toBe(errorOf(person));
 		const journaled = (await workspace.journal.read()).filter(
 			(entry) => entry.result.error?.code === 'SCOPE_MISMATCH'
@@ -1155,6 +1160,49 @@ describe('P2-D6: a cross-project mutation on a document', () => {
 		);
 		expect((await kernel.call('document-trash', { document: record.id }, at)).success).toBe(true);
 		expect((await kernel.call('document-restore', { document: record.id }, at)).success).toBe(true);
+	});
+
+	it('names no title and no project to an agent refused a document of another scope', async () => {
+		const workspace = await documents();
+		const { kernel, scopes } = workspace;
+		const record = await created(workspace, { type: 'probe', title: 'Roadmap' }, scopes.beacon);
+		const own = await created(workspace, { type: 'probe', title: 'Mine' }, scopes.atlas);
+		const at = { scope: scopes.atlas };
+		const refused = async (name: string, input: Record<string, unknown>, code: string) => {
+			const agent = await kernel.agent.call(name, input, at);
+			expect(agent.error?.code, name).toBe(code);
+			expect(errorOf(agent), name).not.toMatch(/roadmap|beacon/i);
+			expect(errorOf(agent), name).not.toContain(String(scopes.beacon.project));
+			// A person still reads which document and which project.
+			expect(errorOf(await kernel.call(name, input, at)), name).toMatch(/Roadmap|Beacon/);
+		};
+		const document = record.id;
+		await refused('document-rename', { document, title: 'X' }, 'SCOPE_MISMATCH');
+		await refused('document-update', { document, tags: ['x'] }, 'SCOPE_MISMATCH');
+		await refused('document-export', { document }, 'SCOPE_MISMATCH');
+		await refused('probe-content-set', { document, text: 'X' }, 'SCOPE_MISMATCH');
+		const across = [
+			['document-move', { document, project: 'atlas' }],
+			['document-link-add', { from: document, to: own.id }],
+		] as const;
+		await kernel.call('document-trash', { document }, { scope: scopes.beacon });
+		for (const [name, input] of across) await refused(name, input, 'DOCUMENT_TRASHED');
+		await kernel.call('document-restore', { document }, { scope: scopes.beacon });
+		await kernel.call('project-archive', { project: 'beacon' });
+		for (const [name, input] of across) await refused(name, input, 'PROJECT_ARCHIVED');
+		await refused('document-trash', { document }, 'PROJECT_ARCHIVED');
+	});
+
+	it('gives an agent a step that finds the archived project of a document elsewhere', async () => {
+		const workspace = await documents();
+		const { kernel, scopes } = workspace;
+		const { id } = await created(workspace, { type: 'probe', title: 'Roadmap' }, scopes.beacon);
+		await kernel.call('project-archive', { project: 'beacon' });
+		const at = { scope: scopes.atlas };
+		const refused = await kernel.agent.call('document-trash', { document: id }, at);
+		expect(refused.error?.suggestion).toBe('Find it with document-get, then project-restore it');
+		const found = await kernel.agent.call<DocumentRecordV1>('document-get', { document: id }, at);
+		expect(found.data?.scope.project).toBe(scopes.beacon.project);
 	});
 
 	it('answers a restricted project’s document, for a non-member, in the same bytes as a missing id', async () => {

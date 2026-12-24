@@ -285,7 +285,11 @@ export async function runShellPreflight(
 		at: ScopeV1
 	): CommandResult<never> | undefined => {
 		const proj = at.project === undefined ? undefined : scope.projects.get(at.project);
-		if (proj?.status === 'archived') return archivedRefusal(proj);
+		if (proj?.status === 'archived') {
+			// Only an agent's call is checked here, and that project's rule is not read yet: it is named as the agent did.
+			const sent = arg.project;
+			return archivedRefusal(typeof sent === 'string' ? { ...proj, name: sent, slug: sent } : proj);
+		}
 		const level = at.project === undefined ? 'workspace' : 'project';
 		if (!type.scopeLevels.includes(level)) {
 			return kernelFailure(

@@ -433,8 +433,14 @@ describe('P2-E7: a cross-project mutation is refused after the access decision, 
 				error: { code: string; message: string; suggestion: string; details?: unknown };
 			};
 			expect(crossed.error.code).toBe('SCOPE_MISMATCH');
-			expect(crossed.error.message).toContain('the project Beacon, not Atlas');
-			expect(crossed.error.suggestion).toContain('scope-set { project: "beacon" }');
+			if (iface === 'agent') {
+				// An agent reads only the key it sent, never where it is.
+				expect(crossed.error.message).toBe('`t-1` is in another scope');
+				expect(JSON.stringify(crossed.error)).not.toMatch(/beacon/i);
+			} else {
+				expect(crossed.error.message).toContain('the project Beacon, not Atlas');
+				expect(crossed.error.suggestion).toContain('scope-set { project: "beacon" }');
+			}
 			const entry = (await journal(page)).findLast(({ command }) => command === 'tasks-complete');
 			expect(entry).toMatchObject({ command: 'tasks-complete', success: false, interface: iface });
 			expect(entry?.error?.code).toBe('SCOPE_MISMATCH');
