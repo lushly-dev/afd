@@ -24,9 +24,14 @@ export const patternCompareStatusSchema = z.enum([
 ]);
 
 export const patternForkRequestSchema = z.strictObject({
-	source: packIdentifier('qualifiedPattern'),
-	target: packIdentifier('pattern').optional(),
-	bind: z.boolean().optional(),
+	source: packIdentifier('qualifiedPattern').describe(
+		'The pattern to copy, as <library>/<pattern>.'
+	),
+	target: packIdentifier('pattern').optional().describe("The copy's id. Default: the source's."),
+	bind: z
+		.boolean()
+		.optional()
+		.describe('Use the copy in place of the original once a person approves it. Default false.'),
 });
 
 export const patternForkResultSchema = z.strictObject({
@@ -40,9 +45,15 @@ export const patternForkResultSchema = z.strictObject({
 });
 
 export const patternCompareRequestSchema = z.strictObject({
-	pattern: packIdentifier('pattern').optional(),
-	upstreamVersion: packIdentifier('version').optional(),
-	onlyChanged: z.boolean().optional(),
+	pattern: packIdentifier('pattern')
+		.optional()
+		.describe('One copied pattern, by id. Default: a summary of them all.'),
+	upstreamVersion: packIdentifier('version')
+		.optional()
+		.describe(
+			'The upstream version to compare with. Default: the first found, in patternSources order.'
+		),
+	onlyChanged: z.boolean().optional().describe('Leave out unchanged statements. Default true.'),
 });
 
 const patternCompareSourceSchema = z.strictObject({
@@ -112,12 +123,32 @@ export const patternMergeResolutionSchema = z.strictObject({
 
 export const patternMergeRequestSchema = z
 	.strictObject({
-		pattern: packIdentifier('pattern'),
-		upstreamVersion: packIdentifier('version').optional(),
-		accept: z.array(packIdentifier('id')).max(256).optional(),
-		decline: z.array(packIdentifier('id')).max(256).optional(),
-		waivers: z.array(mergeWaiverEntrySchema).max(64).optional(),
-		resolutions: z.array(patternMergeResolutionSchema).max(256).optional(),
+		pattern: packIdentifier('pattern').describe('The copied pattern, by id.'),
+		upstreamVersion: packIdentifier('version')
+			.optional()
+			.describe(
+				'The upstream version to take from. Default: the first found, in patternSources order.'
+			),
+		accept: z
+			.array(packIdentifier('id'))
+			.max(256)
+			.optional()
+			.describe('Statement ids to take from upstream.'),
+		decline: z
+			.array(packIdentifier('id'))
+			.max(256)
+			.optional()
+			.describe('Statement ids to leave as they are.'),
+		waivers: z
+			.array(mergeWaiverEntrySchema)
+			.max(64)
+			.optional()
+			.describe('Upstream keep statements to do without, and why.'),
+		resolutions: z
+			.array(patternMergeResolutionSchema)
+			.max(256)
+			.optional()
+			.describe('Your wording for statements changed on both sides.'),
 	})
 	.refine(
 		(value) => (value.accept?.length ?? 0) + (value.decline?.length ?? 0) > 0,

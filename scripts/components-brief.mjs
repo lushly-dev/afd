@@ -8,7 +8,7 @@
  *   node scripts/components-brief.mjs                       every component, with its summary
  *
  * `--consumer loam` leaves out the library's rules Loam replaces with its own. Every other option is
- * `specimen brief`'s, such as `--detail full` (endpoints/specimen-cli/README.md).
+ * `specimen brief`'s, such as `--detail full`; `--help` lists them.
  *
  * It needs `pnpm install` and nothing built: Specimen's CLI is JavaScript, and is built here (about
  * two seconds) when it is missing or older than its source.
@@ -18,7 +18,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { markPath } from './components-brief-hook.mjs';
-import { fail, prepareCli, REPO_ROOT } from './specimen-cli.mjs';
+import { asksForHelp, fail, prepareCli, REPO_ROOT } from './specimen-cli.mjs';
 import { CONSUMERS, LIBRARY, SPECIMEN_CLI } from './umbel-components.mjs';
 
 /** `specimen brief`'s arguments: `--consumer` becomes the rules that consumer leaves out. */
@@ -53,12 +53,32 @@ export function briefArguments(args) {
 	};
 }
 
+/** `specimen brief`'s help, with the option this script adds. */
+function help(cli) {
+	const { status, stdout } = spawnSync(process.execPath, [cli, 'brief', '--help'], {
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'inherit'],
+	});
+	if (status !== 0) return status ?? 1;
+	const result = JSON.parse(stdout);
+	result.data.usage = 'node scripts/components-brief.mjs [components...] [options]';
+	result.data.options.unshift({
+		flag: '--consumer',
+		value: Object.keys(CONSUMERS.consumers).join('|'),
+		description: "Leave out the library's rules this consumer replaces with its own.",
+	});
+	process.stdout.write(`${JSON.stringify(result)}\n`);
+	return 0;
+}
+
 function main(argv) {
-	const { args, error, suggestion } = briefArguments(argv);
+	const helping = asksForHelp(argv);
+	const { args, error, suggestion } = helping ? {} : briefArguments(argv);
 	if (error) return fail('INVALID_INPUT', error, suggestion);
 	const unprepared = prepareCli(`, or read the records in ${LIBRARY}/pack/data instead`);
 	if (unprepared !== undefined) return unprepared;
 	const cli = join(REPO_ROOT, SPECIMEN_CLI);
+	if (helping) return help(cli);
 	const { status } = spawnSync(process.execPath, [cli, 'brief', ...args], { stdio: 'inherit' });
 	// The markup hook asks once a session for a brief: this was it.
 	const session = process.env.CLAUDE_CODE_SESSION_ID;

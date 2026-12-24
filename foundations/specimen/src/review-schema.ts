@@ -5,13 +5,22 @@ const reviewSetIdSchema = z.string().regex(/^set-[0-9a-f]{12}$/);
 const reviewDecisionIdSchema = z.string().regex(/^dec-[0-9a-hjkmnp-tv-z]{12}$/);
 
 export const reviewRequestSchema = z.strictObject({
-	before: z.string().trim().min(1),
-	after: z.string().trim().min(1),
+	before: z
+		.string()
+		.trim()
+		.min(1)
+		.describe('The capture set to compare from: a set id (set-<12 hex>) or a local label.'),
+	after: z
+		.string()
+		.trim()
+		.min(1)
+		.describe('The capture set to review: a set id (set-<12 hex>) or a local label.'),
 	ids: z
 		.array(z.string().trim().min(1))
 		.min(1)
 		.refine((ids) => new Set(ids).size === ids.length, 'Review ids must be unique')
-		.optional(),
+		.optional()
+		.describe('Only these entries. A job id takes in all its steps.'),
 });
 
 const reviewSetSummarySchema = z.strictObject({

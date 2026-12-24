@@ -4,7 +4,10 @@
 
 Install `@lushly-dev/specimen-cli` to obtain the `specimen` binary. The commands include `brief [COMPONENT...]`, `page-check FILE`, `list`, `validate`, `inspect ID`, `render ID`, `capture [IDS...]`, `compare ID1 ID2...`, `review BEFORE AFTER`, `run ID`, `a11y [ID]`, `themes [ID]`, `migrate`, `diff LEFT.json RIGHT.json`, `build OUTDIR`, `serve [--port N]`, `pack [TAG]`, `pack-check [TAG]`, `pack-export DIR`, `point`, `point-move ID TO`, `point-check ID`, `note-add`, `note-list`, `note-check [SPECIMEN]`, `note-move ID TARGET`, `note-resolve ID`, `note-reopen ID`, `job-create ID`, `job-run ID`, `decision-record`, `decision-get ID`, `decision-list`, `decision-check`, `decision-discard ID VARIANT...` and `decision-restore ID VARIANT...`. `serve` writes its one value once the bench listens and serves until stopped ([Specimen's README](../../foundations/specimen/README.md#serve-the-bench-while-you-edit)); it is the CLI's only command that is not an AFD command, since a dev server answers a person's browser, not an agent. Option validation, one CommandResult JSON value on stdout, atomic output files, and exit codes (0 success, 1 failure) are unchanged. `runCli` and `CliIO` are exported for embedding and testing. This endpoint composes Specimen and AFD through `@lushly-dev/specimen-afd`. The inspected application does not need those endpoint dependencies.
 
+`specimen --help` lists every command with its purpose, and `specimen COMMAND --help` lists that command's arguments and options, each with what it does, the values it takes and whether it is required. `-h` and `specimen help COMMAND` do the same. The answer is a CommandResult like any other (`data.commands`, or `data.usage`, `data.arguments` and `data.options`), read from the schemas the commands validate with. It opens no project and no browser.
+
 ```sh
+specimen page-check --help
 specimen brief button text-field --root ./component-project
 specimen page-check src/draft.stories.ts --root ./component-project
 specimen list --root ./component-project

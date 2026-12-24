@@ -72,11 +72,29 @@ const decisionPanelProvenanceSchema = z.strictObject({
 	split: trimmedText,
 });
 
+const requestSubjectsSchema = decisionSubjectsSchema.extend({
+	specimens: decisionSubjectsSchema.shape.specimens.describe(
+		'Entry ids the choice covers. Default: the chosen one.'
+	),
+	files: decisionSubjectsSchema.shape.files.describe(
+		'Files the choice covers, as globs relative to the project root.'
+	),
+	tokens: decisionSubjectsSchema.shape.tokens.describe('Design tokens the choice covers.'),
+});
+
 export const decisionRecordRequestSchema = z
 	.strictObject({
-		slug: z.string().min(1).optional(),
-		question: z.string().min(1).optional(),
-		set: z.string().min(1).optional(),
+		slug: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('A short name for the choice, such as empty-state.'),
+		question: z.string().min(1).optional().describe('The question the choice answers.'),
+		set: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('The captures the choice is made from: a set id (set-<12 hex>) or a local label.'),
 		supersedes: z
 			.union([
 				z.string().min(1),
@@ -88,13 +106,15 @@ export const decisionRecordRequestSchema = z
 						'Superseded decision ids must be unique'
 					),
 			])
-			.optional(),
+			.optional()
+			.describe('The earlier decision or decisions this one replaces.'),
 		items: z
 			.array(z.string().min(1))
 			.min(1)
 			.refine((items) => new Set(items).size === items.length, 'Review item ids must be unique')
-			.optional(),
-		card: trimmedText.optional(),
+			.optional()
+			.describe('Review items to answer, from specimen-review.'),
+		card: trimmedText.optional().describe('One decision card to decide, from design-card-list.'),
 		cards: z
 			.array(trimmedText)
 			.min(1)
@@ -102,17 +122,43 @@ export const decisionRecordRequestSchema = z
 				(ids) => new Set(ids.map((id) => id.trim())).size === ids.length,
 				'Card ids must be unique'
 			)
-			.optional(),
-		chosen: z.string().min(1),
-		reason: z.string().optional(),
-		subjects: decisionSubjectsSchema.optional(),
-		refusalScope: refusalScopeSchema.optional(),
-		regressionAccepted: z.boolean().optional(),
-		meantToFix: meantToFixSchema.optional(),
-		remediation: trimmedText.optional(),
-		provisional: z.boolean().optional(),
-		panel: decisionPanelProvenanceSchema.optional(),
-		changeAuthor: trimmedText.optional(),
+			.optional()
+			.describe('Several cards to decide the same way. A card with a regression is decided alone.'),
+		chosen: z
+			.string()
+			.min(1)
+			.describe(
+				"The chosen entry's id; for review items accept or reject; for a card approve, request-changes, defer or reject."
+			),
+		reason: z.string().optional().describe('Why. It is refused without one.'),
+		subjects: requestSubjectsSchema
+			.optional()
+			.describe('What the choice covers. Default: the chosen entry.'),
+		refusalScope: refusalScopeSchema
+			.optional()
+			.describe('Why a card is rejected. Only when chosen is reject.'),
+		regressionAccepted: z
+			.boolean()
+			.optional()
+			.describe('Accept the regression a card names. Only when chosen is approve.'),
+		meantToFix: meantToFixSchema
+			.optional()
+			.describe('What an approved card should improve, for design-observe.'),
+		remediation: trimmedText
+			.optional()
+			.describe('How a change once refused as unsafe was made safe. Needs supersedes.'),
+		provisional: z
+			.boolean()
+			.optional()
+			.describe(
+				"Record a panel's answer until a person decides. Needs panel, and only for review items."
+			),
+		panel: decisionPanelProvenanceSchema
+			.optional()
+			.describe('Who sat on that panel and how it split.'),
+		changeAuthor: trimmedText
+			.optional()
+			.describe('Who wrote the change. The author cannot decide on it.'),
 	})
 	.superRefine((value, ctx) => {
 		const hasCard = value.card !== undefined;
@@ -328,7 +374,10 @@ export const decisionRecordResultSchema = z.union([
 ]);
 
 export const decisionGetRequestSchema = z.strictObject({
-	decision: z.string().min(1),
+	decision: z
+		.string()
+		.min(1)
+		.describe('The decision to read, as dec-<12 characters> from decision-list.'),
 });
 
 export const decisionGetResultSchema = z.union([
@@ -391,10 +440,22 @@ export const decisionGetResultSchema = z.union([
 ]);
 
 export const decisionListRequestSchema = z.strictObject({
-	kind: z.enum(['choice', 'card', 'answer', 'all']).optional(),
-	released: z.boolean().optional(),
-	limit: z.number().int().min(1).max(200).optional(),
-	after: trimmedText.optional(),
+	kind: z
+		.enum(['choice', 'card', 'answer', 'all'])
+		.optional()
+		.describe('Which decisions. Default choice.'),
+	released: z
+		.boolean()
+		.optional()
+		.describe('Only decisions in a release (true) or in none (false).'),
+	limit: z
+		.number()
+		.int()
+		.min(1)
+		.max(200)
+		.optional()
+		.describe('Decisions per page. Default: all, or 50 after a cursor.'),
+	after: trimmedText.optional().describe("Start after this cursor: a previous page's next."),
 });
 
 export const decisionListResultSchema = z.strictObject({
@@ -423,9 +484,12 @@ export const decisionListResultSchema = z.strictObject({
 });
 
 export const decisionCheckRequestSchema = z.strictObject({
-	files: z.array(z.string().min(1)).optional(),
-	specimens: z.array(z.string().min(1)).optional(),
-	tokens: z.array(z.string().min(1)).optional(),
+	files: z
+		.array(z.string().min(1))
+		.optional()
+		.describe('Files you are about to change, relative to the project root. Paths, not globs.'),
+	specimens: z.array(z.string().min(1)).optional().describe('Entry ids you are about to change.'),
+	tokens: z.array(z.string().min(1)).optional().describe('Design tokens you are about to change.'),
 });
 
 export const decisionCheckResultSchema = z.strictObject({
@@ -451,11 +515,12 @@ export const decisionDiscardExportSchema = z.strictObject({
 });
 
 export const decisionDiscardRequestSchema = z.strictObject({
-	decision: z.string().min(1),
+	decision: z.string().min(1).describe('The choice, as dec-<12 characters> from decision-list.'),
 	variants: z
 		.array(z.string().min(1))
 		.min(1)
-		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique'),
+		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique')
+		.describe('The kept variants to discard, by entry id. Never the chosen one.'),
 });
 
 export const decisionDiscardResultSchema = z.strictObject({
@@ -466,11 +531,12 @@ export const decisionDiscardResultSchema = z.strictObject({
 });
 
 export const decisionRestoreRequestSchema = z.strictObject({
-	decision: z.string().min(1),
+	decision: z.string().min(1).describe('The choice, as dec-<12 characters> from decision-list.'),
 	variants: z
 		.array(z.string().min(1))
 		.min(1)
-		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique'),
+		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique')
+		.describe('The discarded variants to keep again, by entry id.'),
 });
 
 export const decisionRestoreResultSchema = z.strictObject({

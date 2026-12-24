@@ -1,7 +1,7 @@
 /** Zod schemas for `specimen-pattern-save` and the committed copy source record (`spec.md` §5). */
 
 import { z } from 'zod';
-import { contextSchema } from './context-schema.js';
+import { contextSchema, requestContextSchema } from './context-schema.js';
 import { PACK_TEXT_LIMITS, packIdentifier, packText, patternTargetSchema } from './pack-atoms.js';
 import { implementationContextsSchema } from './pattern-schema.js';
 
@@ -57,27 +57,85 @@ export const copySourceRecordSchema = z
 		'replacedBy is allowed only when lifecycle is deprecated'
 	);
 
+/** `patternTargetSchema` with its fields described; that one is also the published pattern format's. */
+const patternSaveTargetSchema = patternTargetSchema
+	.safeExtend({
+		role: patternTargetSchema.shape.role.describe("The region's ARIA role, or several to accept."),
+		name: patternTargetSchema.shape.name.describe('Its exact accessible name.'),
+		nameStartsWith: patternTargetSchema.shape.nameStartsWith.describe(
+			'Or how its accessible name starts.'
+		),
+		nameContains: patternTargetSchema.shape.nameContains.describe(
+			'Or text its accessible name contains.'
+		),
+	})
+	.meta(patternTargetSchema.meta() ?? {});
+
 export const patternSaveRequestSchema = z
 	.strictObject({
-		pattern: packIdentifier('pattern').optional(),
-		name: packIdentifier('copyName').optional(),
-		id: z.string().min(1).optional(),
-		target: patternTargetSchema.optional(),
+		pattern: packIdentifier('pattern')
+			.optional()
+			.describe('The pattern the copy belongs to. With refreshStale, only its copies.'),
+		name: packIdentifier('copyName').optional().describe("The copy's name."),
+		id: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('The entry to save from, by id. Give it with target.'),
+		target: patternSaveTargetSchema
+			.optional()
+			.describe(
+				'The region to save: { role } and at most one of name, nameStartsWith or nameContains.'
+			),
 		point: z
 			.string()
 			.regex(/^pt-[0-9a-hjkmnp-tv-z]{12}$/)
-			.optional(),
-		checkpoint: z.string().min(1).optional(),
-		context: contextSchema.partial().optional(),
-		setup: packIdentifier('setup').optional(),
-		createPattern: z.boolean().optional(),
-		replace: z.boolean().optional(),
-		allowDowngrade: z.boolean().optional(),
-		changeNote: packText(PACK_TEXT_LIMITS.statement).optional(),
-		lifecycle: lifecycleSchema.optional(),
-		replacedBy: packIdentifier('copyName').optional(),
-		refreshStale: z.boolean().optional(),
-		dryRun: z.boolean().optional(),
+			.optional()
+			.describe('Or a point to save, as pt-<12 characters> from specimen-point.'),
+		checkpoint: z
+			.string()
+			.min(1)
+			.optional()
+			.describe(
+				'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint.'
+			),
+		context: requestContextSchema
+			.optional()
+			.describe('The viewport, theme and other conditions to render in.'),
+		setup: packIdentifier('setup')
+			.optional()
+			.describe('The pattern setup this copy shows, so that its gates run.'),
+		createPattern: z
+			.boolean()
+			.optional()
+			.describe('Start the pattern when it does not exist. Default false.'),
+		replace: z
+			.boolean()
+			.optional()
+			.describe(
+				'Overwrite the copy; with no entry or point, verify the copy as edited on disk. Default false.'
+			),
+		allowDowngrade: z
+			.boolean()
+			.optional()
+			.describe('Let a complete copy become a draft. Default false.'),
+		changeNote: packText(PACK_TEXT_LIMITS.statement)
+			.optional()
+			.describe('One line on why the copy changed.'),
+		lifecycle: lifecycleSchema.optional().describe("The copy's status."),
+		replacedBy: packIdentifier('copyName')
+			.optional()
+			.describe('The copy to use instead. Only when deprecated.'),
+		refreshStale: z
+			.boolean()
+			.optional()
+			.describe(
+				'Capture again every copy whose components changed. Takes only pattern, allowDowngrade and dryRun with it.'
+			),
+		dryRun: z
+			.boolean()
+			.optional()
+			.describe('With refreshStale, list those copies and write nothing.'),
 	})
 	.superRefine((request, context) => {
 		for (const problem of patternSaveModeProblems(request))

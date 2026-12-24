@@ -12,12 +12,18 @@ export const designObserveStatusSchema = z.enum([
 ]);
 
 export const designObserveRequestSchema = z.strictObject({
-	decision: trimmedNonEmpty.regex(
-		DECISION_ID_PATTERN,
-		'Expected a decision id matching dec-<12 lowercase alphanumeric chars>.'
+	decision: trimmedNonEmpty
+		.regex(
+			DECISION_ID_PATTERN,
+			'Expected a decision id matching dec-<12 lowercase alphanumeric chars>.'
+		)
+		.describe('The released decision, as dec-<12 characters>.'),
+	journal: trimmedNonEmpty.describe(
+		'The AFD command journal recorded after the release, as a path in the project.'
 	),
-	journal: trimmedNonEmpty,
-	beforeJournal: trimmedNonEmpty.optional(),
+	beforeJournal: trimmedNonEmpty
+		.optional()
+		.describe('A journal from before the release, to compare with.'),
 });
 
 export const designObserveMetricsSummarySchema = z.strictObject({

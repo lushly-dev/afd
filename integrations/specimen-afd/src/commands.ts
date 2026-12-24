@@ -1,11 +1,6 @@
 /** AFD command definitions shared by the CLI and MCP hosts. */
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import {
-	defineCommand,
-	failure,
-	success,
-	type ZodCommandDefinition,
-} from '@lushly-dev/afd-server/define';
+import { defineCommand, failure, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	createDirectRegistry,
 	type DirectCommandRegistry,
@@ -100,13 +95,12 @@ import {
 import { z } from 'zod';
 import { type BriefBench, createBriefCommand } from './brief-command.js';
 import { createDecisionLifecycleCommands } from './decision-lifecycle-commands.js';
-import { type ExecuteSpecimenCommandOptions, executeValidatedCommand } from './execute.js';
+import { type ExecuteSpecimenCommandOptions, executeValidatedCommand, result } from './execute.js';
 import { createDesignObserveCommand } from './observe-commands.js';
 import { createPageCheckCommand, type PageCheckBench } from './page-check-command.js';
 import { createPanelReviewCommands } from './panel-review-commands.js';
 import { createPatternForkCommands } from './pattern-commands.js';
 import {
-	ERROR_SUGGESTIONS,
 	markSpecimenChangeAuthor,
 	markSpecimenRelayConfirmed,
 	normalizeOptionalId,
@@ -315,12 +309,24 @@ const entrySchema = z
 	.strict();
 const listInput = z
 	.object({
-		kind: listKindEnum.optional(),
-		component: z.string().min(1).optional(),
-		pattern: z.string().min(1).optional(),
-		match: z.string().min(1).optional(),
-		limit: z.number().int().min(1).max(500).optional(),
-		after: z.string().min(1).optional(),
+		kind: listKindEnum.optional().describe('Only entries of this kind.'),
+		component: z.string().min(1).optional().describe('Only entries of this component, by tag.'),
+		pattern: z
+			.string()
+			.min(1)
+			.optional()
+			.describe("Only a pattern's gate and setup cases: <pattern> or <library>/<pattern>."),
+		match: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('Only entries with this text in their id or title, in any case.'),
+		limit: z.number().int().min(1).max(500).optional().describe('Entries per page. Default: all.'),
+		after: z
+			.string()
+			.min(1)
+			.optional()
+			.describe("Start after this cursor: a previous page's next."),
 	})
 	.strict();
 const listOutput = z
@@ -330,7 +336,14 @@ const listOutput = z
 	})
 	.strict();
 const validateInput = z
-	.object({ id: z.string().min(1).optional(), file: z.string().min(1).optional() })
+	.object({
+		id: z.string().min(1).optional().describe('Only this entry, by id.'),
+		file: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('Only the stories of this file, relative to the project root.'),
+	})
 	.strict();
 const validateOutput = z
 	.object({
@@ -358,10 +371,18 @@ const contextAxis = z.enum(['viewport', 'container', 'theme', 'locale', 'reduced
 const diffSide = z.union([observationSchema, captureRefSchema]);
 const diffInput = z
 	.object({
-		left: diffSide,
-		right: diffSide,
-		allowContextDifferences: z.array(contextAxis).optional(),
-		requireVisual: z.boolean().optional(),
+		left: diffSide.describe('One side: a capture, or { set, id } for a saved one.'),
+		right: diffSide.describe('The other side: a capture, or { set, id } for a saved one.'),
+		allowContextDifferences: z
+			.array(contextAxis)
+			.optional()
+			.describe('Conditions that may differ between the two.'),
+		requireVisual: z
+			.boolean()
+			.optional()
+			.describe(
+				'Ask for the screenshots too. Their pixels are not compared yet, so the answer is then always insufficient-evidence.'
+			),
 	})
 	.strict();
 const DIFF_CHANNELS = {
@@ -461,60 +482,6 @@ export interface SpecimenCommandBench {
 /** One story or synthesized gate by id, or a suite by filter; the handler tells them apart. */
 const runInputSchema = runRequestSchema.partial({ id: true }).extend(suiteRequestSchema.shape);
 const runOutputSchema = z.union([storyRunSchema, gateRunSchema, suiteRunSchema]);
-
-function safeErrorDetails(value: unknown): Record<string, unknown> | undefined {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-	try {
-		const encoded = JSON.stringify(value);
-		if (encoded === undefined) return undefined;
-		const parsed: unknown = JSON.parse(encoded);
-		return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-			? (parsed as Record<string, unknown>)
-			: undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-async function result<T>(
-	operation: () => T | Promise<T>,
-	output: z.ZodType<T>,
-	code: string,
-	suggestion: string
-): Promise<CommandResult<T>> {
-	try {
-		return success(output.parse(await operation()), {
-			reasoning: 'Completed the requested specimen operation.',
-		});
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		const structured =
-			error instanceof Error && !(error instanceof z.ZodError)
-				? (error as Error & {
-						code?: unknown;
-						suggestion?: unknown;
-						details?: unknown;
-					})
-				: undefined;
-		const errorCode =
-			error instanceof z.ZodError
-				? 'SPECIMEN_OUTPUT_INVALID'
-				: typeof structured?.code === 'string' && structured.code.trim().length > 0
-					? structured.code
-					: code;
-		const errorSuggestion =
-			typeof structured?.suggestion === 'string' && structured.suggestion.trim().length > 0
-				? structured.suggestion
-				: (ERROR_SUGGESTIONS[errorCode] ?? suggestion);
-		const errorDetails = safeErrorDetails(structured?.details);
-		return failure({
-			code: errorCode,
-			message: detail,
-			suggestion: errorSuggestion,
-			...(errorDetails ? { details: errorDetails } : {}),
-		});
-	}
-}
 
 function createDiffCommand(runDiff: (request: DiffRequest) => Promise<ObservationDiff>) {
 	return defineCommand({
@@ -847,7 +814,9 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		description:
 			'Build the static specimen bench and check it: the shell and interaction ceilings, and waste such as a duplicated package or an accessibility engine every case loads',
 		mutation: true,
-		input: z.object({ outDir: z.string().min(1) }).strict(),
+		input: z
+			.object({ outDir: z.string().min(1).describe('The directory to write the built bench to.') })
+			.strict(),
 		output: buildOutputSchema,
 		handler: async (input) =>
 			result(

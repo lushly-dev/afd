@@ -34,6 +34,9 @@ export function needsBuild(root) {
 	);
 }
 
+/** Whether the arguments ask for help. The CLI answers that, about its own command. */
+export const asksForHelp = (args) => args.some((arg) => arg === '--help' || arg === '-h');
+
 /** Print a failed CommandResult, the one JSON value stdout holds, and return its exit code. */
 export function fail(code, message, suggestion) {
 	process.stdout.write(

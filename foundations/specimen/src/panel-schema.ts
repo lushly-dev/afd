@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { MAX_WALK_ACTIONS, MODALITY_VALUES, WALK_ID_PATTERN } from './panel-types.js';
+import {
+	DEFAULT_WALK_MAX_ACTIONS,
+	MAX_WALK_ACTIONS,
+	MODALITY_VALUES,
+	WALK_ID_PATTERN,
+} from './panel-types.js';
 import { isValidWalkTargetUrl } from './panel-validate.js';
 
 const trimmedText = z
@@ -60,14 +65,28 @@ export const walkJournalEntrySchema = z.strictObject({
 });
 
 export const panelWalkRequestSchema = z.strictObject({
-	job: trimmedText,
-	persona: trimmedText,
-	modality: modalitySchema,
-	target: walkTargetSchema,
-	appDate: appDateSchema.optional(),
-	maxActions: z.number().int().min(1).max(MAX_WALK_ACTIONS).optional(),
-	baselineWalk: trimmedText.optional(),
-	requestedTools: z.array(trimmedText).min(1).optional(),
+	job: trimmedText.describe('The job to walk: a job specimen, or a scenario in scenarios/.'),
+	persona: trimmedText.describe('Who walks: a persona in panel.personas or personas/.'),
+	modality: modalitySchema.describe('How the persona uses the app.'),
+	target: walkTargetSchema.describe("The running app's http or https URL."),
+	appDate: appDateSchema
+		.optional()
+		.describe('The date in the app, YYYY-MM-DD, told to the persona.'),
+	maxActions: z
+		.number()
+		.int()
+		.min(1)
+		.max(MAX_WALK_ACTIONS)
+		.optional()
+		.describe(`The most actions to take. Default ${DEFAULT_WALK_MAX_ACTIONS}.`),
+	baselineWalk: trimmedText
+		.optional()
+		.describe('An earlier walk of the same job and modality to compare with.'),
+	requestedTools: z
+		.array(trimmedText)
+		.min(1)
+		.optional()
+		.describe('Only these of the tools the modality allows. Default: all it allows.'),
 });
 
 export const panelWalkResultSchema = z.strictObject({

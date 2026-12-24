@@ -45,8 +45,8 @@ export const noteSubjectSchema = z.strictObject({
 });
 
 export const noteEvidenceSchema = z.strictObject({
-	revision: z.string().min(1).optional(),
-	capture: z.string().min(1).optional(),
+	revision: z.string().min(1).optional().describe('The Git revision that settles it.'),
+	capture: z.string().min(1).optional().describe('The saved capture that shows it.'),
 });
 
 export const noteResolutionSchema = z.strictObject({
@@ -77,11 +77,20 @@ export const noteSchema = z.strictObject({
 
 export const noteAddRequestSchema = z
 	.strictObject({
-		point: z.string().min(1).optional(),
-		pointer: z.string().optional(),
-		text: z.string().max(MAX_NOTE_TEXT_LENGTH),
-		assignee: z.string().min(1).max(MAX_NOTE_ASSIGNEE_LENGTH).optional(),
-		timeoutMs: noteTimeoutMsSchema,
+		point: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('The point to pin it to, as pt-<12 characters> from specimen-point.'),
+		pointer: z.string().optional().describe('Or a specimen: URI copied from the review page.'),
+		text: z.string().max(MAX_NOTE_TEXT_LENGTH).describe('What the note says.'),
+		assignee: z
+			.string()
+			.min(1)
+			.max(MAX_NOTE_ASSIGNEE_LENGTH)
+			.optional()
+			.describe('Who should act on it.'),
+		timeoutMs: noteTimeoutMsSchema.describe('Milliseconds the page may take to render.'),
 	})
 	.refine(
 		(value) => (value.point !== undefined) !== (value.pointer !== undefined),
@@ -89,26 +98,42 @@ export const noteAddRequestSchema = z
 	);
 
 export const noteListRequestSchema = z.strictObject({
-	specimen: z.string().min(1).optional(),
-	state: noteListStateSchema.optional(),
-	assignee: z.string().min(1).max(MAX_NOTE_ASSIGNEE_LENGTH).optional(),
-	orphaned: z.boolean().optional(),
-	limit: z.number().int().min(1).max(100).optional(),
-	after: z.string().min(1).optional(),
+	specimen: z.string().min(1).optional().describe('Only notes on this entry, by id.'),
+	state: noteListStateSchema.optional().describe('Which notes. Default open.'),
+	assignee: z
+		.string()
+		.min(1)
+		.max(MAX_NOTE_ASSIGNEE_LENGTH)
+		.optional()
+		.describe('Only notes assigned to this name.'),
+	orphaned: z
+		.boolean()
+		.optional()
+		.describe('Only notes whose element was lost (true) or is still found (false).'),
+	limit: z.number().int().min(1).max(100).optional().describe('Notes per page. Default 20.'),
+	after: z.string().min(1).optional().describe("Start after this cursor: a previous page's next."),
 });
 
 export const noteCheckRequestSchema = z.strictObject({
-	specimen: z.string().min(1).optional(),
-	timeoutMs: noteTimeoutMsSchema,
+	specimen: z.string().min(1).optional().describe('Only notes on this entry, by id.'),
+	timeoutMs: noteTimeoutMsSchema.describe('Milliseconds each page may take to render.'),
 });
 
 export const noteMoveRequestSchema = z
 	.strictObject({
-		id: z.string().min(1),
-		point: z.string().min(1).optional(),
-		pointer: z.string().optional(),
-		reason: z.string().max(MAX_NOTE_REASON_LENGTH).optional(),
-		timeoutMs: noteTimeoutMsSchema,
+		id: z.string().min(1).describe('The note to move, as note-<12 characters>.'),
+		point: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('The point to pin it to, as pt-<12 characters> from specimen-point.'),
+		pointer: z.string().optional().describe('Or a specimen: URI copied from the review page.'),
+		reason: z
+			.string()
+			.max(MAX_NOTE_REASON_LENGTH)
+			.optional()
+			.describe('Why it moves. It is refused without one.'),
+		timeoutMs: noteTimeoutMsSchema.describe('Milliseconds the page may take to render.'),
 	})
 	.refine(
 		(value) => (value.point !== undefined) !== (value.pointer !== undefined),
@@ -117,11 +142,20 @@ export const noteMoveRequestSchema = z
 
 export const noteResolveRequestSchema = z
 	.strictObject({
-		id: z.string().min(1).optional(),
-		ids: z.array(z.string().min(1)).min(1).max(MAX_NOTE_RESOLVE_IDS).optional(),
-		outcome: noteOutcomeSchema,
-		reason: z.string().max(MAX_NOTE_REASON_LENGTH).optional(),
-		evidence: noteEvidenceSchema.optional(),
+		id: z.string().min(1).optional().describe('The note to resolve, as note-<12 characters>.'),
+		ids: z
+			.array(z.string().min(1))
+			.min(1)
+			.max(MAX_NOTE_RESOLVE_IDS)
+			.optional()
+			.describe('Or several notes, in one call.'),
+		outcome: noteOutcomeSchema.describe('How it ended.'),
+		reason: z
+			.string()
+			.max(MAX_NOTE_REASON_LENGTH)
+			.optional()
+			.describe('Why. It is refused without one.'),
+		evidence: noteEvidenceSchema.optional().describe('What shows it.'),
 	})
 	.refine(
 		(value) => (value.id !== undefined) !== (value.ids !== undefined),
@@ -129,8 +163,12 @@ export const noteResolveRequestSchema = z
 	);
 
 export const noteReopenRequestSchema = z.strictObject({
-	id: z.string().min(1),
-	reason: z.string().max(MAX_NOTE_REASON_LENGTH).optional(),
+	id: z.string().min(1).describe('The note to reopen, as note-<12 characters>.'),
+	reason: z
+		.string()
+		.max(MAX_NOTE_REASON_LENGTH)
+		.optional()
+		.describe('Why. It is refused without one.'),
 });
 
 export const noteResultSchema = z.strictObject({

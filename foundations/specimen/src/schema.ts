@@ -1,270 +1,18 @@
 import { z } from 'zod';
 import { isValidIsoClock } from './browser/clock-parse.js';
 
+import {
+	axeOutcomeSchema,
+	axeOutcomeShape,
+	captureRequestSchema,
+	observationSchema,
+} from './capture-schema.js';
 import { contextSchema, recordedContextSchema } from './context-schema.js';
 import { copyOriginSchema } from './pattern-save-schema.js';
-import { stateRecordSchema } from './state-schema.js';
+import { DEFAULT_BASELINE_RUNS, DEFAULT_PROFILE_RUNS } from './profile.js';
+import { DEFAULT_THEME_THRESHOLD } from './themes.js';
 
-export { contextSchema };
-export const captureRequestSchema = z.strictObject({
-	id: z.string().min(1),
-	checkpoint: z.string().min(1).optional(),
-	set: z.string().min(1).optional(),
-	context: contextSchema.partial().optional(),
-	screenshot: z.string().min(1).optional(),
-	timeoutMs: z.number().int().min(1).max(60_000).optional(),
-});
-
-const completeness = z
-	.object({
-		status: z.enum(['complete', 'partial', 'unsupported', 'not-requested']),
-		scope: z.string(),
-		reasons: z.array(z.string()),
-	})
-	.strict();
-const elementAccessibilityStatesSchema = z
-	.object({
-		checked: z.union([z.boolean(), z.literal('mixed')]).optional(),
-		pressed: z.union([z.boolean(), z.literal('mixed')]).optional(),
-		selected: z.boolean().optional(),
-		expanded: z.boolean().optional(),
-		disabled: z.boolean().optional(),
-		invalid: z.union([z.boolean(), z.literal('grammar'), z.literal('spelling')]).optional(),
-		readonly: z.boolean().optional(),
-		required: z.boolean().optional(),
-		level: z.number().int().min(1).optional(),
-	})
-	.strict();
-const element = z
-	.object({
-		ref: z.string(),
-		tag: z.string(),
-		attributes: z.record(z.string(), z.string()),
-		box: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).strict(),
-		scroll: z
-			.object({
-				width: z.number(),
-				height: z.number(),
-				clientWidth: z.number(),
-				clientHeight: z.number(),
-			})
-			.strict(),
-		styles: z.record(z.string(), z.string()),
-		state: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
-		accessibility: z
-			.object({
-				role: z.string(),
-				name: z.string(),
-				states: elementAccessibilityStatesSchema.optional(),
-			})
-			.strict()
-			.optional(),
-	})
-	.strict();
-const axeFindingSchema = z.strictObject({
-	id: z.string(),
-	impact: z.string().nullable(),
-	help: z.string(),
-	targets: z.array(z.string()),
-	details: z.array(z.string()),
-});
-const axeOutcomeShape = {
-	status: z.enum(['passed', 'warning', 'failed', 'not-run']),
-	policy: z.enum(['error', 'todo', 'off', 'disabled', 'manual']),
-	reason: z.string().optional(),
-	violations: z.array(axeFindingSchema),
-	incomplete: z.number().int().nonnegative(),
-	incompleteChecks: z.array(axeFindingSchema),
-	exceptions: z.array(
-		z.strictObject({
-			rule: z.string(),
-			target: z.string(),
-			reason: z.string(),
-			matched: z.array(z.string()),
-		})
-	),
-	engine: z.string().optional(),
-};
-const axeOutcomeSchema = z.strictObject(axeOutcomeShape);
-const eventsChannelSchema = z.strictObject({
-	declared: z.array(z.strictObject({ type: z.string(), target: z.string().optional() })),
-	history: z.array(
-		z.strictObject({
-			type: z.string(),
-			target: z.string().nullable(),
-			step: z.string().nullable(),
-			composed: z.boolean(),
-			bubbles: z.boolean(),
-			trusted: z.boolean(),
-			detail: z.unknown(),
-		})
-	),
-});
-const pluginVersionsSchema = z.array(
-	z.object({ id: z.string().min(1), version: z.string().min(1).nullable() }).strict()
-);
-export const observationSchema = z
-	.object({
-		manifest: z
-			.object({
-				captureVersion: z.string().min(1),
-				normalizationVersion: z.string().min(1),
-				specimenId: z.string().min(1),
-				capturedUtc: z.string().min(1),
-				bench: z
-					.object({
-						name: z.string().min(1),
-						version: z.string().min(1),
-						plugins: pluginVersionsSchema,
-					})
-					.strict(),
-				driver: z.object({ name: z.literal('host'), emulates: z.array(z.string()) }).strict(),
-				checkpoint: z
-					.object({
-						name: z.string().min(1),
-						actionMode: z.enum(['none', 'real-input', 'play']),
-						ready: z
-							.object({
-								steps: z.array(z.string()),
-								outcome: z.enum(['ready', 'elements-undefined']),
-								deadlineMs: z.number().positive(),
-							})
-							.strict(),
-						baseline: z
-							.object({
-								clock: z.union([z.literal('real'), z.strictObject({ pinned: z.string().min(1) })]),
-								random: z.object({ source: z.literal('seeded'), seed: z.number() }).strict(),
-								storage: z.literal('empty'),
-							})
-							.strict(),
-					})
-					.strict(),
-				source: z
-					.object({
-						revision: z.string().nullable(),
-						digest: z.string().min(1),
-						dirty: z.boolean().nullable(),
-					})
-					.strict(),
-				dependencies: z.string().min(1),
-				browser: z
-					.object({
-						name: z.string().min(1),
-						version: z.string().min(1),
-						platform: z.string().min(1),
-						build: z.string().min(1).nullable(),
-					})
-					.strict(),
-				job: z
-					.strictObject({
-						name: z.string().min(1),
-						step: z.number().int().positive(),
-						description: z.string(),
-					})
-					.optional(),
-				set: z
-					.string()
-					.regex(/^set-[0-9a-f]{12}$/)
-					.optional(),
-				context: recordedContextSchema.extend({
-					pixelRatio: z.number().positive(),
-					observed: z
-						.object({
-							width: z.number(),
-							height: z.number(),
-							media: z.boolean(),
-							colorScheme: z.enum(['light', 'dark']),
-							contrast: z.enum(['more', 'less', 'custom', 'no-preference']),
-							reducedMotion: z.enum(['reduce', 'no-preference']),
-							language: z.string(),
-							devicePixelRatio: z.number(),
-						})
-						.strict(),
-					resources: z
-						.object({
-							fonts: z.array(
-								z
-									.object({
-										family: z.string(),
-										weight: z.string(),
-										style: z.string(),
-										status: z.string(),
-									})
-									.strict()
-							),
-							remote: z.array(z.object({ url: z.string(), status: z.number() }).strict()),
-						})
-						.strict(),
-				}),
-			})
-			.strict(),
-		channels: z
-			.object({
-				dom: z.object({ raw: z.string(), normalized: z.string() }).strict(),
-				a11y: z
-					.object({ snapshot: z.string(), axe: z.union([z.literal('not-run'), axeOutcomeSchema]) })
-					.strict(),
-				events: eventsChannelSchema,
-				evidence: z
-					.object({
-						expectations: z.array(
-							z
-								.object({
-									id: z.string(),
-									kind: z.enum([
-										'event',
-										'state',
-										'form',
-										'validity',
-										'a11y',
-										'focus',
-										'layout',
-										'play',
-									]),
-									target: z.string().nullable(),
-									event: z.string().optional(),
-									detail: z.unknown().optional(),
-								})
-								.strict()
-						),
-						claims: z.array(
-							z
-								.object({
-									target: z.string(),
-									ref: z.string().nullable(),
-									obligation: z.string(),
-									checkpoint: z.string(),
-									expectations: z.array(z.string()),
-									source: z.enum(['declared', 'play']),
-									checked: z.boolean().optional(),
-								})
-								.strict()
-						),
-						commands: z.array(z.string()),
-						formData: z.array(z.string()),
-						validity: z.array(z.string()),
-						attributesSet: z.array(z.string()),
-						state: z.array(stateRecordSchema).optional(),
-					})
-					.strict(),
-				elements: z.array(element),
-				console: z.object({ errors: z.array(z.string()), warnings: z.array(z.string()) }).strict(),
-				visual: z.object({ path: z.string().nullable() }).strict(),
-			})
-			.strict(),
-		completeness: z
-			.object({
-				dom: completeness,
-				a11y: completeness,
-				layout: completeness,
-				styles: completeness,
-				tokens: completeness,
-				events: completeness,
-				visual: completeness,
-			})
-			.strict(),
-	})
-	.strict();
+export { captureRequestSchema, contextSchema, observationSchema };
 export const buildOutputSchema = z
 	.object({
 		directory: z.string(),
@@ -274,29 +22,66 @@ export const buildOutputSchema = z
 	})
 	.strict();
 /** A retained story's or synthesized gate's run request: a capture request without checkpoint or set. */
-export const runRequestSchema = captureRequestSchema
-	.omit({ checkpoint: true, set: true })
-	.extend({ capture: z.enum(['all', 'failed', 'none']).optional() });
+export const runRequestSchema = captureRequestSchema.omit({ checkpoint: true, set: true }).extend({
+	capture: z
+		.enum(['all', 'failed', 'none'])
+		.optional()
+		.describe('Whether to keep the full capture.'),
+});
 export const suiteRequestSchema = z.strictObject({
 	filter: z
 		.strictObject({
-			ids: z.array(z.string().min(1)).optional(),
-			file: z.string().min(1).optional(),
-			tags: z.array(z.string().min(1)).optional(),
-			match: z.string().min(1).optional(),
+			ids: z.array(z.string().min(1)).optional().describe('Only these entry ids.'),
+			file: z
+				.string()
+				.min(1)
+				.optional()
+				.describe('Only the stories of this file, relative to the project root.'),
+			tags: z.array(z.string().min(1)).optional().describe('Only entries with any of these tags.'),
+			match: z
+				.string()
+				.min(1)
+				.optional()
+				.describe('Only entries with this text in their id, title or name, in any case.'),
 			kind: z
 				.array(z.enum(['story', 'native', 'gate']))
 				.min(1)
-				.optional(),
-			pattern: z.string().min(1).optional(),
+				.optional()
+				.describe('Only these kinds of case.'),
+			pattern: z
+				.string()
+				.min(1)
+				.optional()
+				.describe("Only a pattern's gate and setup cases: <pattern> or <library>/<pattern>."),
 		})
-		.optional(),
+		.optional()
+		.describe('Which entries; every condition given must hold.'),
 	context: captureRequestSchema.shape.context,
 	timeoutMs: captureRequestSchema.shape.timeoutMs,
-	workers: z.number().int().min(1).max(32).optional(),
-	retry: z.boolean().optional(),
-	flakeCap: z.number().int().min(0).max(1000).optional(),
-	capture: z.enum(['all', 'failed', 'none']).optional(),
+	workers: z
+		.number()
+		.int()
+		.min(1)
+		.max(32)
+		.optional()
+		.describe('How many run at once. Default: test.workers in the configuration, else 2.'),
+	retry: z
+		.boolean()
+		.optional()
+		.describe(
+			'Run failures again once, one at a time, if no more than flakeCap failed. Default false.'
+		),
+	flakeCap: z
+		.number()
+		.int()
+		.min(0)
+		.max(1000)
+		.optional()
+		.describe('The most failures that may be retried. Default 2.'),
+	capture: z
+		.enum(['all', 'failed', 'none'])
+		.optional()
+		.describe('Which runs keep their full capture. Default failed for a suite.'),
 });
 export const gateFailureSchema = z.strictObject({
 	stepId: z.string().min(1),
@@ -381,10 +166,22 @@ export const suiteRunSchema = z.strictObject({
 
 export const a11yRequestSchema = z
 	.strictObject({
-		id: z.string().min(1).optional(),
+		id: z.string().min(1).optional().describe("One entry's id, from specimen-list."),
 		filter: suiteRequestSchema.shape.filter,
-		set: z.string().min(1).optional(),
-		checkpoint: z.string().min(1).optional(),
+		set: z
+			.string()
+			.min(1)
+			.optional()
+			.describe(
+				'Read recorded results from a set id (set-<12 hex>) or a local label instead of launching a browser.'
+			),
+		checkpoint: z
+			.string()
+			.min(1)
+			.optional()
+			.describe(
+				'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint. Default after-run.'
+			),
 		context: captureRequestSchema.shape.context,
 		timeoutMs: captureRequestSchema.shape.timeoutMs,
 		workers: suiteRequestSchema.shape.workers,
@@ -426,17 +223,31 @@ const metricSummarySchema = z
 	.strictObject({ min: z.number(), median: z.number(), max: z.number() })
 	.nullable();
 const profileRequestShape = {
-	id: z.string().min(1).optional(),
+	id: z.string().min(1).optional().describe("One entry's id, from specimen-list."),
 	filter: suiteRequestSchema.shape.filter,
-	runs: z.number().int().min(1).max(7).optional(),
-	checkpoint: z.string().min(1).optional(),
+	runs: z
+		.number()
+		.int()
+		.min(1)
+		.max(7)
+		.optional()
+		.describe(
+			`Fresh runs per entry. Default ${DEFAULT_PROFILE_RUNS}, or ${DEFAULT_BASELINE_RUNS} for a baseline.`
+		),
+	checkpoint: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint. Default mount.'
+		),
 	context: captureRequestSchema.shape.context,
 	timeoutMs: captureRequestSchema.shape.timeoutMs,
 };
 export const profileRequestSchema = z.strictObject(profileRequestShape);
 export const baselineRequestSchema = z.strictObject({
 	...profileRequestShape,
-	notes: z.array(z.string().min(1)).optional(),
+	notes: z.array(z.string().min(1)).optional().describe('Notes to record with the baseline.'),
 });
 const profileFindingSchema = z.strictObject({
 	code: z.string(),
@@ -540,9 +351,16 @@ export const profileRunSchema = z.strictObject({
 
 export const suggestRequestSchema = z
 	.strictObject({
-		component: z.string().min(1).optional(),
-		pattern: z.string().min(1).optional(),
-		gaps: z.array(z.string().min(1)).optional(),
+		component: z.string().min(1).optional().describe('The component to propose for, by tag.'),
+		pattern: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('Propose setup cases for this pattern: <pattern> or <library>/<pattern>.'),
+		gaps: z
+			.array(z.string().min(1))
+			.optional()
+			.describe('Obligation ids to propose for. Default: what a coverage run leaves unverified.'),
 		timeoutMs: suiteRequestSchema.shape.timeoutMs,
 		workers: suiteRequestSchema.shape.workers,
 	})
@@ -585,11 +403,20 @@ export const suggestRunSchema = z.strictObject({
 	elapsedMs: z.number(),
 });
 export const contractRequestSchema = z.strictObject({
-	component: z.string().min(1).optional(),
+	component: z
+		.string()
+		.min(1)
+		.optional()
+		.describe('Only this component, by tag: its own story file.'),
 	filter: suiteRequestSchema.shape.filter,
 	timeoutMs: suiteRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
-	keepPackPass: z.boolean().optional(),
+	keepPackPass: z
+		.boolean()
+		.optional()
+		.describe(
+			'Keep a first pack pass in this bench, for specimen-pack or specimen-pack-check with reusePass. Of no use to separate command-line calls.'
+		),
 });
 export const contractRunSchema = z.strictObject({
 	rules: z.array(z.string().min(1)).min(1),
@@ -626,11 +453,28 @@ export const contractRunSchema = z.strictObject({
 });
 export const coverageRequestSchema = z
 	.strictObject({
-		component: z.string().min(1).optional(),
-		pattern: z.string().min(1).optional(),
+		component: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('Only this component, by tag. Default: every component the schemas describe.'),
+		pattern: z
+			.string()
+			.min(1)
+			.optional()
+			.describe("Only this pattern's coverage: <pattern> or <library>/<pattern>."),
 		filter: suiteRequestSchema.shape.filter,
-		obligations: z.enum(['schema-partitions@1', 'jobs@1']).optional(),
-		captures: z.string().min(1).optional(),
+		obligations: z
+			.enum(['schema-partitions@1', 'jobs@1'])
+			.optional()
+			.describe(
+				'What to require: the parts of each component (the default), or what recorded jobs reach, which needs captures.'
+			),
+		captures: z
+			.string()
+			.min(1)
+			.optional()
+			.describe('With jobs@1, the job captures to read: a set id (set-<12 hex>) or a local label.'),
 		timeoutMs: suiteRequestSchema.shape.timeoutMs,
 		workers: suiteRequestSchema.shape.workers,
 	})
@@ -644,23 +488,55 @@ export const coverageRequestSchema = z
 	);
 export { coverageRunSchema, patternCoverageSchema } from './schema-coverage.js';
 export const matrixRequestSchema = z.strictObject({
-	id: z.string().min(1),
+	id: z.string().min(1).describe("The entry's id, from specimen-list."),
 	// Each axis's values are what the same context field accepts.
 	axes: z
 		.strictObject({
-			theme: z.array(contextSchema.shape.theme).min(1).optional(),
-			viewport: z.array(contextSchema.shape.viewport).min(1).optional(),
-			container: z.array(contextSchema.shape.container.unwrap()).min(1).optional(),
-			locale: z.array(contextSchema.shape.locale).min(1).optional(),
-			reducedMotion: z.array(contextSchema.shape.reducedMotion).min(1).optional(),
-			motion: z.array(contextSchema.shape.motion).min(1).optional(),
+			theme: z.array(contextSchema.shape.theme).min(1).optional().describe('Themes to capture.'),
+			viewport: z
+				.array(contextSchema.shape.viewport)
+				.min(1)
+				.optional()
+				.describe('Browser sizes to capture.'),
+			container: z
+				.array(contextSchema.shape.container.unwrap())
+				.min(1)
+				.optional()
+				.describe('Sizes to give the element the entry is mounted in.'),
+			locale: z
+				.array(contextSchema.shape.locale)
+				.min(1)
+				.optional()
+				.describe('Locales to capture, as BCP 47 tags such as fr-FR.'),
+			reducedMotion: z
+				.array(contextSchema.shape.reducedMotion)
+				.min(1)
+				.optional()
+				.describe('Reduced-motion preferences to capture.'),
+			motion: z
+				.array(contextSchema.shape.motion)
+				.min(1)
+				.optional()
+				.describe('Whether animations run (natural) or are paused (settled).'),
 		})
-		.refine((axes) => Object.keys(axes).length > 0, 'Give at least one axis.'),
-	checkpoint: z.string().min(1).optional(),
-	context: captureRequestSchema.shape.context,
+		.refine((axes) => Object.keys(axes).length > 0, 'Give at least one axis.')
+		.describe('The values to combine; each combination is one capture. Give at least one axis.'),
+	checkpoint: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint. Default mount for a story, else after-run.'
+		),
+	context: captureRequestSchema.shape.context.describe(
+		'What every capture shares. An axis takes precedence over it.'
+	),
 	timeoutMs: captureRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
-	observations: z.boolean().optional(),
+	observations: z
+		.boolean()
+		.optional()
+		.describe("Return each capture's full observation, which is large. Default false."),
 });
 export const matrixRunSchema = z.strictObject({
 	id: z.string(),
@@ -701,16 +577,30 @@ export const themeSupportSchema = z.strictObject({
 	reason: z.string().min(1).optional(),
 });
 export const themesRequestSchema = z.strictObject({
-	id: z.string().min(1).optional(),
+	id: z.string().min(1).optional().describe("One entry's id, from specimen-list."),
 	filter: suiteRequestSchema.shape.filter,
 	themes: z
 		.array(themeEnum)
 		.min(2)
 		.refine((themes) => new Set(themes).size === themes.length, 'Name each theme once.')
-		.optional(),
-	checkpoint: z.string().min(1).optional(),
+		.optional()
+		.describe('Two or more themes to compare. Default: all three.'),
+	checkpoint: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint. Default mount.'
+		),
 	context: captureRequestSchema.shape.context,
-	threshold: z.number().min(0).max(1).optional(),
+	threshold: z
+		.number()
+		.min(0)
+		.max(1)
+		.optional()
+		.describe(
+			`The share of pixels, 0 to 1, that may differ in two pictures counted as the same. Default ${DEFAULT_THEME_THRESHOLD}.`
+		),
 	timeoutMs: captureRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
 });
@@ -824,9 +714,23 @@ export const inspectResultSchema = z.strictObject({
 	),
 });
 export const migrateRequestSchema = z.strictObject({
-	files: z.array(z.string().min(1)).min(1).optional(),
-	apply: z.boolean().optional(),
-	helpers: z.boolean().optional(),
+	files: z
+		.array(z.string().min(1))
+		.min(1)
+		.optional()
+		.describe(
+			'Story files to read, each as its import path, such as ./src/button.stories.ts. Not globs. Default: every one found.'
+		),
+	apply: z
+		.boolean()
+		.optional()
+		.describe('Write the edits. Default false: a preview that writes nothing.'),
+	helpers: z
+		.boolean()
+		.optional()
+		.describe(
+			"Switch helper and type imports to Specimen's own instead of naming components. Default false."
+		),
 });
 export const migrationReportSchema = z.strictObject({
 	mode: z.enum(['preview', 'apply']),
@@ -866,18 +770,39 @@ export const migrationReportSchema = z.strictObject({
 
 /** Build the configured library's pack and write it, or check it against the committed one. */
 export const packRequestSchema = z.strictObject({
-	component: z.string().min(1).optional(),
+	component: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Rebuild only this component, by tag. Its own cases run if no source changed since the last full build, else every case.'
+		),
 	timeoutMs: suiteRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
-	allowFailed: z.array(z.string().min(1)).optional(),
-	reusePass: z.boolean().optional(),
+	allowFailed: z
+		.array(z.string().min(1))
+		.optional()
+		.describe('Ids of cases that may fail without stopping the build.'),
+	reusePass: z
+		.boolean()
+		.optional()
+		.describe(
+			'Use the first pass kept by specimen-contract with keepPackPass, in the same bench. Of no use to separate command-line calls.'
+		),
 });
 /**
  * `specimen-pack-check`'s request: `fingerprintsOnly` runs the browserless staleness check of
  * committed copy records and takes no other field (`spec.md` §5.4). `specimen-pack` refuses it.
  */
 export const packCheckRequestSchema = packRequestSchema
-	.extend({ fingerprintsOnly: z.boolean().optional() })
+	.extend({
+		fingerprintsOnly: z
+			.boolean()
+			.optional()
+			.describe(
+				'Only check, with no browser, whether saved copies are out of date. Takes no other option.'
+			),
+	})
 	.refine(
 		(value) =>
 			value.fingerprintsOnly !== true ||
@@ -976,11 +901,15 @@ export const packFingerprintCheckRunSchema = z.strictObject({
 	elapsedMs: z.number(),
 });
 export const packExportRequestSchema = z.strictObject({
-	directory: z.string().min(1),
+	directory: z
+		.string()
+		.min(1)
+		.describe('The directory to write to. Other libraries in it are kept.'),
 	revision: z
 		.string()
 		.regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/)
-		.optional(),
+		.optional()
+		.describe('The full Git commit hash to record in the catalog.'),
 });
 export const packExportRunSchema = z.strictObject({
 	library: z.string().min(1),
@@ -990,168 +919,6 @@ export const packExportRunSchema = z.strictObject({
 	keptPackToml: z.boolean(),
 });
 
-const dimensionPairString = z
-	.string()
-	.regex(/^[1-9]\d*x[1-9]\d*$/)
-	.refine((value) => {
-		const [width, height] = value.split('x').map(Number);
-		return (
-			width !== undefined &&
-			height !== undefined &&
-			width >= 1 &&
-			width <= 8192 &&
-			height >= 1 &&
-			height <= 8192
-		);
-	}, 'Viewport dimensions must be between 1 and 8192.');
-const containerDimensionString = z
-	.string()
-	.regex(/^[1-9]\d*(?:x[1-9]\d*)?$/)
-	.refine((value) => {
-		const [width, height] = value.split('x').map(Number);
-		return (
-			width !== undefined &&
-			width >= 1 &&
-			width <= 8192 &&
-			(height === undefined || (height >= 1 && height <= 8192))
-		);
-	}, 'Container dimensions must be between 1 and 8192.');
-
-export const targetSchema = z.union([
-	z.strictObject({ selector: z.string().min(1) }),
-	z.strictObject({ role: z.string().min(1), name: z.string().optional() }),
-]);
-
-export const pointContextInputSchema = z.strictObject({
-	viewport: z.union([contextSchema.shape.viewport, dimensionPairString]).optional(),
-	container: z.union([contextSchema.shape.container.unwrap(), containerDimensionString]).optional(),
-	theme: contextSchema.shape.theme.optional(),
-	locale: contextSchema.shape.locale.optional(),
-	reducedMotion: contextSchema.shape.reducedMotion.optional(),
-	motion: contextSchema.shape.motion.optional(),
-	themeMedia: contextSchema.shape.themeMedia,
-});
-
-export const pointRequestSchema = z
-	.strictObject({
-		pointer: z.string().optional(),
-		id: z.string().min(1).optional(),
-		context: pointContextInputSchema.optional(),
-		checkpoint: z.string().min(1).optional(),
-		target: targetSchema.optional(),
-		timeoutMs: captureRequestSchema.shape.timeoutMs,
-	})
-	.refine((value) => {
-		const hasPointer = value.pointer !== undefined;
-		const hasNamed =
-			value.id !== undefined ||
-			value.target !== undefined ||
-			value.context !== undefined ||
-			value.checkpoint !== undefined;
-		return hasPointer ? !hasNamed : value.id !== undefined && value.target !== undefined;
-	}, 'Provide either pointer, or id and target (with optional context and checkpoint), not both.');
-
-export const pointMoveDirectionSchema = z.enum([
-	'parent',
-	'child',
-	'next',
-	'previous',
-	'component',
-]);
-
-export const pointMoveRequestSchema = z
-	.strictObject({
-		id: z.string().min(1),
-		to: pointMoveDirectionSchema,
-		index: z.number().int().nonnegative().optional(),
-		timeoutMs: captureRequestSchema.shape.timeoutMs,
-	})
-	.refine((value) => value.index === undefined || value.to === 'child', {
-		message: 'index applies only when to is "child".',
-	});
-
-export const pointCheckRequestSchema = z.strictObject({
-	id: z.string().min(1),
-	timeoutMs: captureRequestSchema.shape.timeoutMs,
-});
-
-const pointNodeSummarySchema = z.strictObject({
-	tag: z.string().min(1),
-	role: z.string().min(1).optional(),
-	name: z.string().min(1).optional(),
-});
-
-export const pointSchema = z.strictObject({
-	id: z.string().regex(/^pt-[0-9a-z]{12}$/),
-	specimen: z.string().min(1),
-	checkpoint: z.string().min(1).optional(),
-	context: z.record(z.string(), z.string()),
-	element: z.strictObject({
-		ref: z.string().min(1),
-		tag: z.string().min(1),
-		text: z.string(),
-		box: z.strictObject({
-			x: z.number(),
-			y: z.number(),
-			width: z.number(),
-			height: z.number(),
-		}),
-	}),
-	accessible: z.strictObject({
-		role: z.string().min(1).optional(),
-		name: z.string().min(1).optional(),
-		from: z.string().min(1).optional(),
-	}),
-	identity: z.strictObject({
-		strongest: z.enum(['role-name', 'component-position', 'ref']),
-		roleName: z.strictObject({ role: z.string().min(1), name: z.string().min(1) }).optional(),
-		componentPosition: z
-			.strictObject({ tag: z.string().min(1), index: z.number().int().positive() })
-			.optional(),
-		ref: z.string().min(1),
-	}),
-	component: z
-		.strictObject({
-			tag: z.string().min(1),
-			module: z.string().min(1).optional(),
-		})
-		.optional(),
-	source: z.strictObject({
-		specimen: z.strictObject({ module: z.string().min(1), exportName: z.string().min(1) }),
-		component: z.strictObject({ module: z.string().min(1) }).optional(),
-		revision: z.string().min(1).optional(),
-		digest: z.string().min(1).optional(),
-		digests: z.record(z.string(), z.string()),
-	}),
-	ancestors: z.array(pointNodeSummarySchema),
-	neighbourhood: z.strictObject({
-		pageData: z.literal(true),
-		parent: pointNodeSummarySchema.optional(),
-		siblings: z.array(pointNodeSummarySchema).max(8),
-		children: z.array(pointNodeSummarySchema).max(12),
-		omitted: z.strictObject({
-			siblings: z.number().int().nonnegative(),
-			children: z.number().int().nonnegative(),
-		}),
-	}),
-	pin: z.strictObject({
-		x: z.number().min(0).max(1),
-		y: z.number().min(0).max(1),
-	}),
-	check: z.strictObject({
-		command: z.literal('specimen-point-check'),
-		when: z.literal('before editing source for this point'),
-	}),
-});
-
-export const pointResultSchema = z.strictObject({
-	point: pointSchema,
-});
-
-export const pointCheckResultSchema = z.strictObject({
-	status: z.enum(['current', 'stale']),
-	changed: z.array(z.string()),
-});
 export {
 	noteAddRequestSchema,
 	noteCheckRequestSchema,
@@ -1187,20 +954,51 @@ const captureLabelSchema = z
 		'Label must not contain empty or traversal path segments'
 	);
 export const captureFilterSchema = z.strictObject({
-	ids: z.array(z.string().min(1)).optional(),
-	file: z.string().min(1).optional(),
-	tags: z.array(z.string().min(1)).optional(),
-	match: z.string().min(1).optional(),
-	kind: z.array(captureEntryKindSchema).min(1).optional(),
+	ids: z.array(z.string().min(1)).optional().describe('Only these entry ids.'),
+	file: z
+		.string()
+		.min(1)
+		.optional()
+		.describe('Only the stories of this file, relative to the project root.'),
+	tags: z.array(z.string().min(1)).optional().describe('Only entries with any of these tags.'),
+	match: z
+		.string()
+		.min(1)
+		.optional()
+		.describe('Only entries with this text in their id, title or name, in any case.'),
+	kind: z
+		.array(captureEntryKindSchema)
+		.min(1)
+		.optional()
+		.describe('Only these kinds of entry. Pattern gates are skipped unless named here or by id.'),
 });
 export const captureSetRequestSchema = z
 	.strictObject({
-		ids: z.array(z.string().min(1)).min(1).optional(),
-		filter: captureFilterSchema.optional(),
+		ids: z
+			.array(z.string().min(1))
+			.min(1)
+			.optional()
+			.describe(
+				'Entry ids to capture. Default: every entry but pattern gates, and jobs when no runner is configured.'
+			),
+		filter: captureFilterSchema
+			.optional()
+			.describe('Which entries to capture; every condition given must hold.'),
 		context: captureRequestSchema.shape.context,
-		checkpoint: z.string().min(1).optional(),
-		label: captureLabelSchema.optional(),
-		axe: z.boolean().optional(),
+		checkpoint: z
+			.string()
+			.min(1)
+			.optional()
+			.describe(
+				'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint. Default mount.'
+			),
+		label: captureLabelSchema
+			.optional()
+			.describe('A local name for the new set, such as main, to use where a set is asked for.'),
+		axe: z
+			.boolean()
+			.optional()
+			.describe('Run the accessibility check on each capture. Default true.'),
 		timeoutMs: captureRequestSchema.shape.timeoutMs,
 		workers: suiteRequestSchema.shape.workers,
 	})
@@ -1240,9 +1038,16 @@ export const compareRequestSchema = z.strictObject({
 		.array(z.string().min(1))
 		.min(2, 'Provide 2 to 8 specimen ids to compare')
 		.max(8, 'Provide 2 to 8 specimen ids to compare')
-		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique'),
+		.refine((ids) => new Set(ids).size === ids.length, 'Variant ids must be unique')
+		.describe('The 2 to 8 entries to compare. Each is compared with the first.'),
 	context: captureRequestSchema.shape.context,
-	checkpoint: z.string().min(1).optional(),
+	checkpoint: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Where in the scenario to look: mount, after-run (a story: after its play) or a named checkpoint. Default mount.'
+		),
 	timeoutMs: captureRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
 });
@@ -1284,7 +1089,11 @@ const specimenActionSchema = z.union([
 ]);
 
 export const jobPinSchema = z.strictObject({
-	clock: isoClockSchema.optional(),
+	clock: isoClockSchema
+		.optional()
+		.describe(
+			"The page's time, as an ISO 8601 timestamp with a timezone such as 2026-03-02T09:00:00Z."
+		),
 });
 
 export const jobCapturePointSchema = z.strictObject({
@@ -1392,15 +1201,36 @@ export const jobCaptureSelectionSchema = z.union([
 ]);
 
 export const jobCreateRequestSchema = z.strictObject({
-	id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
-	title: z.string().min(1).optional(),
-	scenario: z.string().min(1),
-	module: z.string().min(1),
-	exportName: z.string().min(1),
-	target: z.string().min(1),
-	runner: z.string().min(1).optional(),
-	pin: jobPinSchema.optional(),
-	captures: z.array(jobCaptureSelectionSchema).min(1),
+	id: z
+		.string()
+		.regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/)
+		.describe('The id to give the job specimen.'),
+	title: z
+		.string()
+		.min(1)
+		.optional()
+		.describe("Its title. Default: the one it has, else the scenario's name, else the id."),
+	scenario: z
+		.string()
+		.min(1)
+		.describe("The job's scenario file, relative to specimen.config.json."),
+	module: z
+		.string()
+		.min(1)
+		.describe('The module that mounts the app, relative to specimen.config.json.'),
+	exportName: z.string().min(1).describe('The export of that module to mount.'),
+	target: z
+		.string()
+		.min(1)
+		.describe("The mounted specimen's named target that receives the app's commands."),
+	runner: z.string().min(1).optional().describe('The registered runner to use. Default afd.'),
+	pin: jobPinSchema.optional().describe('What to hold still in every run.'),
+	captures: z
+		.array(jobCaptureSelectionSchema)
+		.min(1)
+		.describe(
+			'The scenario steps to capture, by number from 1, or with a name and what to do before.'
+		),
 });
 
 const jobCreateEntryPatternSetupSchema = z
@@ -1447,13 +1277,22 @@ export const jobCreateResultSchema = z.strictObject({
 });
 
 export const jobRunRequestSchema = z.strictObject({
-	id: z.string().min(1),
+	id: z.string().min(1).describe("The job specimen's id, from specimen-list."),
 	context: captureRequestSchema.shape.context,
-	label: captureLabelSchema.optional(),
-	axe: z.boolean().optional(),
+	label: captureLabelSchema
+		.optional()
+		.describe('A local name for the new capture set, such as main.'),
+	axe: z
+		.boolean()
+		.optional()
+		.describe('Run the accessibility check at each captured step. Default true.'),
 	timeoutMs: captureRequestSchema.shape.timeoutMs,
-	pin: jobPinSchema.optional(),
-	scenario: jobScenarioSchema.optional(),
+	pin: jobPinSchema
+		.optional()
+		.describe("What to hold still in this run, in place of the job's own pin."),
+	scenario: jobScenarioSchema
+		.optional()
+		.describe('The scenario itself, when no jobSources module reads the file.'),
 });
 
 export const jobRunSchema = z.strictObject({
@@ -1496,4 +1335,5 @@ export * from './panel-review-schema.js';
 export * from './panel-schema.js';
 export * from './pattern-fork-schema.js';
 export * from './pattern-save-schema.js';
+export * from './point-schema.js';
 export * from './review-schema.js';
