@@ -77,7 +77,7 @@ export const violetFieldTokenDefaults: ElementStyles = css`
         --_field-border-hover: var(--violet-color-field-border-hover, #48534b);
         --_field-border-focus: var(--violet-color-field-border-focus, var(--_focus-ring));
         --_field-background: var(--violet-color-field-background, #ffffff);
-        --_field-background-readonly: var(--violet-color-field-background-readonly, var(--_surface-subtle));
+        --_field-background-readonly: var(--violet-color-field-background-readonly, rgba(24, 27, 26, 0.05));
         --_field-text: var(--violet-color-field-text, var(--violet-color-text-primary, #181b1a));
         --_field-placeholder: var(--violet-color-field-placeholder, var(--_text-muted));
         --_focus-ring: var(--violet-color-focus-ring, #28769e);

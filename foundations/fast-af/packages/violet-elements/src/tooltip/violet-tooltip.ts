@@ -36,7 +36,7 @@ const styles = css`
         /* A tooltip is the one inverted surface: the primary action's fill and text. */
         --_tooltip-background: var(
             --violet-tooltip-background,
-            var(--violet-color-action-primary-background, var(--_surface-card))
+            var(--violet-color-action-primary-background, #181b1a)
         );
         --_tooltip-shadow: var(--violet-tooltip-shadow, var(--_shadow-card));
         --_tooltip-border-color: var(--violet-tooltip-border-color, transparent);

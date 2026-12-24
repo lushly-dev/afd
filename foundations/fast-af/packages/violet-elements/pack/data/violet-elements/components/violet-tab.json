@@ -63,7 +63,7 @@
 			},
 			{
 				"basis": "declared",
-				"default": "var(--violet-color-action-secondary-background, var(--_surface-subtle))",
+				"default": "var(--violet-color-action-secondary-background, rgba(24, 27, 26, 0.07))",
 				"name": "--_tab-key-background"
 			},
 			{

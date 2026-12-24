@@ -38,7 +38,7 @@ const styles = css`
         padding: 0 var(--_space-md);
         border: var(--_card-border-width, 1px) solid var(--violet-color-action-secondary-border, transparent);
         border-radius: var(--_radius-round);
-        background: var(--violet-color-action-secondary-background, var(--_surface-subtle));
+        background: var(--violet-color-action-secondary-background, rgba(24, 27, 26, 0.07));
         font-size: var(--_suggestion-font-size);
         line-height: var(--_suggestion-line-height);
         color: var(--_text-primary);
