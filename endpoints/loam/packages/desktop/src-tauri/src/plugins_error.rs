@@ -27,6 +27,8 @@ pub const PLUGIN_PORT_CONFLICT: &str = "PLUGIN_PORT_CONFLICT";
 pub const PLUGIN_SERVICE_FAILED: &str = "PLUGIN_SERVICE_FAILED";
 pub const PLUGIN_HEALTH_TIMEOUT: &str = "PLUGIN_HEALTH_TIMEOUT";
 pub const PLUGIN_NOT_FOUND: &str = "PLUGIN_NOT_FOUND";
+/// An installed plugin's manifest this Loam can't read (#5670); the plugin is left out until it can.
+pub const PLUGIN_UNREADABLE: &str = "PLUGIN_UNREADABLE";
 pub const DEPLOYMENT_PREVIEW_REQUIRED: &str = "DEPLOYMENT_PREVIEW_REQUIRED";
 pub const DEPLOYMENT_PREVIEW_INVALID: &str = "DEPLOYMENT_PREVIEW_INVALID";
 
@@ -160,6 +162,9 @@ pub fn suggestion_for(code: &'static str) -> &'static str {
             "The engine did not answer with a valid MCP result on its loopback port within 10 s; check its log and retry"
         }
         PLUGIN_NOT_FOUND => "Check the list of installed plugins",
+        PLUGIN_UNREADABLE => {
+            "Loam can't read an installed plugin; Loam → Plugins… names it and says why. Update Loam, then try again"
+        }
         DEPLOYMENT_PREVIEW_REQUIRED => {
             "Give each command the engine holds for shell approval a preview, or set `approvals = \"none\"`"
         }

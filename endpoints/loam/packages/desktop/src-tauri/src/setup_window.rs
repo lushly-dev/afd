@@ -107,6 +107,8 @@ pub struct SetupState {
     pub ephemeral_dir: Mutex<Option<PathBuf>>,
     pub bundled_factory: Arc<dyn Fn() -> crate::site::Lookup + Send + Sync>,
     pub startup_failed_closed: Option<&'static str>,
+    /// Plugins startup left out (#5670) whose engine it could not confirm had stopped.
+    pub engines_may_be_running: Vec<String>,
 }
 
 impl SetupState {
@@ -130,6 +132,7 @@ impl SetupState {
             ephemeral_dir: Mutex::new(None),
             bundled_factory,
             startup_failed_closed,
+            engines_may_be_running: Vec::new(),
         }
     }
 

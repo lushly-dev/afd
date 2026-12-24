@@ -3508,6 +3508,10 @@ export interface ProjectionV4 {
 		kind: 'static' | 'hosted' | 'desktop';
 		kernel?: 'api/kernel';
 		skills?: boolean;
+		/**
+		 * @minItems 1
+		 */
+		unreadable_plugins?: [string, ...string[]];
 	};
 	copilot?: {
 		default: string;

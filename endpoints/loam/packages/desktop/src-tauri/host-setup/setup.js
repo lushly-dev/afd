@@ -738,7 +738,8 @@
 		for (const p of installed) {
 			const actions = el('div', { class: 'item-actions' });
 			if (!isCli) {
-				if (p.hasEngine) {
+				// Each of these reads the manifest, so none works while Loam can't (#5670).
+				if (p.hasEngine && !p.unreadable) {
 					for (const act of ['start', 'stop', 'restart', 'status']) {
 						actions.appendChild(
 							el('button', {
@@ -796,6 +797,18 @@
 							p.version ? el('span', { class: 'badge', text: `v${p.version}` }) : null
 						),
 						details ? el('span', { class: 'muted', text: details }) : null,
+						p.unreadable
+							? el('span', {
+									class: 'callout callout-warn',
+									text: `Left out: ${p.unreadable}. Its settings and data are kept, and it comes back when Loam can read it. The usual fix is to update Loam. Until then no plugin can be installed or upgraded.`,
+								})
+							: null,
+						p.engineMayBeRunning
+							? el('span', {
+									class: 'callout callout-warn',
+									text: 'Loam could not confirm that its engine has stopped, so it may still be running.',
+								})
+							: null,
 						el(
 							'span',
 							{ class: 'hint' },

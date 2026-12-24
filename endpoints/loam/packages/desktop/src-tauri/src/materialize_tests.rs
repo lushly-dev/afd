@@ -636,13 +636,20 @@ fn an_older_loams_refusal_changes_no_saved_state_and_upgrading_again_restores_ev
     let before = snapshot(data.path());
     let bundled = || -> crate::site::Lookup { Box::new(|_| None) };
 
-    let refused = crate::startup_prepare(data.path(), &profile, SHELL_BUILD_ID, bundled());
-    assert!(matches!(refused.mode, crate::StartupMode::FailedClosed(_)));
-    assert!(refused.mounts.is_err() && refused.models.is_err());
-    assert_eq!(snapshot(data.path()), before);
+    // #5670: this plugin alone is left out. The generated files say so; what was saved is as it was.
+    let saved = |mut files: std::collections::BTreeMap<String, Vec<u8>>| {
+        files.retain(|name, _| !name.starts_with("site") && name != "mounts.json");
+        files
+    };
+    let services = crate::test_dir();
+    let left_out = crate::service::with_test_service_dir(services.path(), || {
+        crate::startup_prepare(data.path(), &profile, SHELL_BUILD_ID, bundled())
+    });
+    assert_eq!(left_out.mode, crate::StartupMode::Managed);
+    assert!(left_out.mounts.unwrap().is_empty() && left_out.models.is_ok());
+    assert_eq!(saved(snapshot(data.path())), saved(before));
 
     std::fs::write(&manifest, &declared).unwrap();
-    let services = crate::test_dir();
     let restored = crate::service::with_test_service_dir(services.path(), || {
         crate::startup_prepare(data.path(), &profile, SHELL_BUILD_ID, bundled())
     });
@@ -937,21 +944,6 @@ fn refuses_a_state_its_bundles_do_not_match() {
                         "\"domains\": [\n\t\t\t\"board\"\n\t\t]",
                     );
                 assert!(changed.contains("\"board\"\n\t\t]"), "the fixture's layout");
-                write(&path, changed.as_bytes());
-            }),
-        ),
-        (
-            "a manifest key the schema does not name",
-            Box::new(|data, _| {
-                let path = data
-                    .join("plugins/board")
-                    .join(bundle_of("board"))
-                    .join("plugin-manifest.json");
-                let changed = std::fs::read_to_string(&path).unwrap().replacen(
-                    '{',
-                    "{\"url\": \"http://x\",",
-                    1,
-                );
                 write(&path, changed.as_bytes());
             }),
         ),
@@ -1621,3 +1613,6 @@ fn p8_s3_materialize_rejects_invalid_skill_name_or_directory_mismatch() {
         "SKILL_FRONTMATTER_INVALID"
     );
 }
+
+#[path = "unreadable_tests.rs"]
+mod unreadable;

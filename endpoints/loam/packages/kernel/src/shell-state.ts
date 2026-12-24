@@ -109,7 +109,7 @@ export interface ShellState {
 	hydrate(): Promise<void>;
 	/** Load each record registered since `hydrate`, one by one, as stage B's new instances. */
 	hydrateLate(): Promise<void>;
-	/** In memory, as `hydrate` does: an active app that stage B does not list is no active app. */
+	/** An active app that stage B does not list is no active app: its layout record goes, as no list has one for it. */
 	forgetUnlisted(listed: ReadonlySet<string>): void;
 }
 
@@ -206,10 +206,16 @@ export function registerShellState(
 
 	let section: string | null = null;
 	let path = '';
-	const main = (): MainStateV2 => ({ active, section, path });
+	/**
+	 * The active app, if it is listed: each one that is has its layout record. The persisted record keeps an unlisted one
+	 * until the person opens something else, so a plugin the desktop left out (#5670) comes back open.
+	 */
+	const shown = (): string | null =>
+		active !== null && layouts.has(appLayoutId(active)) ? active : null;
+	const main = (): MainStateV2 => ({ active: shown(), section, path });
 	// A persisted record with fewer keys reads their defaults.
 	const appsHandler: ViewStateHandler<MainStateV2 & Record<string, unknown>> = {
-		get: () => main() as MainStateV2 & Record<string, unknown>,
+		get: () => ({ active, section, path }),
 		set(partial) {
 			const next = partial as Partial<Record<keyof MainStateV2, unknown>>;
 			if (next.active === null || typeof next.active === 'string') active = next.active;
@@ -242,8 +248,8 @@ export function registerShellState(
 	viewState.register(SCOPE_VIEW_STATE_ID, scopeHandler as unknown as ViewStateHandler);
 
 	const activeId = (): string =>
-		active !== null && layouts.has(appLayoutId(active))
-			? appLayoutId(active)
+		shown() !== null
+			? appLayoutId(active as string)
 			: // Keep the project's navigation in place when opening a document and returning home.
 				section === 'documents' || (section === 'projects' && scopeProject && !path)
 				? DOCUMENTS_LAYOUT_ID
@@ -281,7 +287,7 @@ export function registerShellState(
 			});
 			if (hydrated) unread.add(id);
 		},
-		activeApp: () => active,
+		activeApp: shown,
 		setActiveApp(instance) {
 			viewState.set(APPS_VIEW_STATE_ID, { active: instance });
 		},
@@ -289,7 +295,7 @@ export function registerShellState(
 		scopeProject: () => scopeProject,
 		async scopedLayoutId(project, takesProject) {
 			const base = activeId();
-			if (project === undefined || active === null || !takesProject(active)) return base;
+			if (project === undefined || shown() === null || !takesProject(active as string)) return base;
 			const id = `${base}@${project}`;
 			if (!layouts.has(id)) {
 				const { initial, declared } = record(base);
@@ -334,8 +340,6 @@ export function registerShellState(
 			hydrating++;
 			try {
 				await viewState.hydrate();
-				// A persisted active app the deployment no longer lists is no active app.
-				if (active !== null && !layouts.has(appLayoutId(active))) active = null;
 			} finally {
 				hydrating--;
 				hydrated = true;
@@ -347,7 +351,9 @@ export function registerShellState(
 			for (const id of ids) await readOne(id);
 		},
 		forgetUnlisted(listed) {
-			if (active !== null && !listed.has(active)) active = null;
+			if (active === null || listed.has(active)) return;
+			layouts.delete(appLayoutId(active));
+			viewState.unregister(appLayoutId(active));
 		},
 	};
 }

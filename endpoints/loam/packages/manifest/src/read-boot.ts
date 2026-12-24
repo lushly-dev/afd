@@ -64,7 +64,10 @@ export interface BootProjectionV2 {
 	 * loads from (phase 5 specification, 3.2 and 4.1). Anything else reads as no copilot: the panel stays off.
 	 */
 	copilot?: { projection: CopilotProjectionV1; sandboxOrigin: string };
-	/** True when a version 5 projection lists agent packs for stage-B lazy loading (9.6). */
+	/**
+	 * True when stage B must read the projection though it may list no app: a version 5 one with agent packs (9.6), or the
+	 * desktop's when it left a plugin out (#5670).
+	 */
 	hasPacks?: true;
 	/**
 	 * Whether a version 4 or 5 projection's `host` names `hosted` (phase 6 specification, 3.3). Only its kind is read
@@ -236,11 +239,12 @@ export function readBoot(raw: unknown): BootProjectionV2 | undefined {
 		workspace: { id, name: text(workspace?.name, 80) ?? id },
 		apps,
 		identity,
-		hosted: v >= 4 && (projection.host as Unchecked | undefined)?.kind === 'hosted',
+		hosted: v >= 4 && recordOf(projection.host)?.kind === 'hosted',
 		...(copilot && typeof sandboxOrigin === 'string' && SANDBOX_ORIGIN.test(sandboxOrigin)
 			? { copilot: { projection: copilot, sandboxOrigin } }
 			: {}),
-		...(v === 5 && Array.isArray(projection.packs) && projection.packs.length > 0
+		...(((v === 5 ? projection.packs : recordOf(projection.host)?.unreadable_plugins) as unknown[])
+			?.length
 			? { hasPacks: true as const }
 			: {}),
 	};

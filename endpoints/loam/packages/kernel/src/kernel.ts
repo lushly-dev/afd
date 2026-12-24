@@ -878,7 +878,8 @@ export async function createKernelParts(
 				Boolean((options.deployment as { packs?: unknown[] } | undefined)?.packs?.length);
 		if (!listsApps) {
 			// An empty projection with a row of another generation unlists what the row's listed (4.1).
-			applying = { generation, workspace, apps: [] };
+			// A deployment given directly is applied as it is, with its host.
+			applying ??= { generation, workspace, apps: [] };
 			return;
 		}
 		// Every entry is listed `failed` with the reason, from its boot record, or from the projection's

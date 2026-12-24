@@ -375,6 +375,10 @@ fn cmd_list(host: &PluginHost<'_>, json_out: bool) -> i32 {
                     println!("No plugins installed.");
                 } else {
                     for p in &plugins {
+                        if let Some(reason) = &p.unreadable {
+                            println!("{} left out: {reason} (bundle {})", p.id, p.bundle_sha256);
+                            continue;
+                        }
                         match p.engine_port {
                             Some(port) => println!(
                                 "{} v{} (port {}, bundle {})",

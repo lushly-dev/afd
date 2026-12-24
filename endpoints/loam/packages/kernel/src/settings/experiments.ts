@@ -155,9 +155,14 @@ export interface Experiments {
 	 * What a settle would do now (5.1): the experiments to remove, the person's own enablements made for other `changes`,
 	 * whether the person has workspace changes to be told of (5.2), and, once the gates are read, the held-out apps
 	 * whose pending confirmations must end `withdrawn` (R14). With `postRefresh: true`, skips manifest-drop planning
-	 * (`removed`/`declared`) so a post-refresh withdraw/defer pass never retries a commit-time skipped removal.
+	 * (`removed`/`declared`) so a post-refresh withdraw/defer pass never retries a commit-time skipped removal. The
+	 * projection's `host` with `unreadable_plugins` skips it too, here and in every later settle of the page: an app not
+	 * listed may be of a plugin left out (#5670).
 	 */
-	settleChanges(options?: { postRefresh?: boolean }): Promise<SettleInput | undefined>;
+	settleChanges(options?: {
+		postRefresh?: boolean;
+		unreadable_plugins?: readonly string[];
+	}): Promise<SettleInput | undefined>;
 	/**
 	 * Read the gates again for the person the shell is for, and apply them: at stage B, after a change of person, after
 	 * each enablement's write, after another tab's write (#2108), and after each call while an unload waits on a dirty
@@ -509,6 +514,8 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 	};
 
 	let stopped = false;
+	/** The plugins the desktop left out of the projection applied (#5670). */
+	let leftOut: readonly string[] | undefined;
 	let refreshing: Promise<unknown> = Promise.resolve();
 	async function refreshNow(context: CommandContext | undefined): Promise<boolean> {
 		if (stopped) return false;
@@ -1126,11 +1133,13 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			stopped = true;
 		},
 		async settleChanges(options) {
+			// Before the read, which may fail.
+			leftOut ??= options?.unreadable_plugins;
 			const read = await snapshot(shellPerson());
 			const stalePlugins = stalePluginsOf(read);
 			const removed: string[] = [];
 			const declared: Array<{ plugin: string; ids: string[]; version?: string }> = [];
-			if (!options?.postRefresh) {
+			if (!options?.postRefresh && !leftOut) {
 				const removable = new Set<string>();
 				// An enablement still standing for an experiment now removed or gone, or a removal not yet recorded.
 				for (const [id, row] of read.rows)

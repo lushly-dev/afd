@@ -394,8 +394,12 @@ pub async fn setup_state_get<R: Runtime>(
                     });
                 let host =
                     PluginHost::new(&data, custom_dir.as_deref(), materialize::SHELL_BUILD_ID);
-                let (plugins_list, revocations) =
+                let (mut plugins_list, revocations) =
                     plugins::list_installed(&host).unwrap_or_default();
+                for plugin in &mut plugins_list {
+                    plugin.engine_may_be_running = plugin.unreadable.is_some()
+                        && setup_arc.engines_may_be_running.contains(&plugin.id);
+                }
                 ("managed", ws, plugins_list, revocations)
             }
             Err(_) => (

@@ -70,12 +70,13 @@ pub fn supervise(data: &Path, id: &str, custom_data_dir: Option<&Path>, pending:
     let Ok(svc) = service_id(id, custom_data_dir) else {
         return 1;
     };
-    let Ok(descriptor) = read_launch_descriptor(data, id, pending) else {
-        return 1;
-    };
     let Ok(guard) = platform::acquire_instance(data, id, &svc, pending) else {
         // Another supervisor instance is already running for this `(svc, pending)` slot.
         return 0;
+    };
+    // Read while holding the slot: once `service::retire` has removed it and found the slot free, nothing starts (#5670).
+    let Ok(descriptor) = read_launch_descriptor(data, id, pending) else {
+        return 1;
     };
     let stop_flag = guard.stop_flag();
     let log_path = stderr_log_path(data, id);
@@ -160,7 +161,26 @@ pub fn signal_stop(
     pending: bool,
 ) -> Result<(), &'static str> {
     let svc = service_id(id, custom_data_dir).map_err(|_| "invalid plugin id")?;
-    platform::signal_stop(data, id, &svc, pending)
+    platform::signal_stop(data, id, &svc, pending, STOP_WAIT_TIMEOUT)
+}
+
+/// Whether no `engine-run` supervisor holds the `(id, pending)` slot now. One that does is signaled, and not waited for.
+pub(crate) fn stopped(
+    data: &Path,
+    id: &str,
+    custom_data_dir: Option<&Path>,
+    pending: bool,
+) -> bool {
+    service_id(id, custom_data_dir)
+        .is_ok_and(|svc| platform::signal_stop(data, id, &svc, pending, Duration::ZERO).is_ok())
+}
+
+/// Holds the `(id, pending)` slot as a running supervisor does.
+#[cfg(test)]
+pub(crate) fn hold_slot(data: &Path, id: &str, custom_data_dir: Option<&Path>) -> impl Drop {
+    let svc = service_id(id, custom_data_dir).unwrap();
+    platform::acquire_instance(data, id, &svc, false)
+        .unwrap_or_else(|()| panic!("the slot is held"))
 }
 
 fn wait_child_or_stop(child: &mut Child, stop: &AtomicBool) -> bool {
@@ -399,6 +419,7 @@ mod platform {
         id: &str,
         _svc: &str,
         pending: bool,
+        timeout: Duration,
     ) -> Result<(), &'static str> {
         let cpath = ctl_path(data, id, pending);
         if let Ok(bytes) = crate::mounts::read_owner_only(&cpath, 4096)
@@ -415,17 +436,19 @@ mod platform {
         if !lpath.exists() {
             return Ok(());
         }
-        let deadline = Instant::now() + STOP_WAIT_TIMEOUT;
-        while Instant::now() < deadline {
+        let deadline = Instant::now() + timeout;
+        loop {
             if let Ok(file) = open_lock_owner_only(&lpath)
                 && file.try_lock().is_ok()
             {
                 let _ = file.unlock();
                 return Ok(());
             }
+            if Instant::now() >= deadline {
+                return Err("supervisor did not stop within timeout");
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Err("supervisor did not stop within timeout")
     }
 }
 
@@ -459,7 +482,20 @@ mod platform {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn mutex_name(svc: &str, pending: bool) -> String {
+    /// What the names below are for: the service. In this crate's unit tests, that test's data directory too, so none
+    /// can stop or see the real plugin of the person running them, or another test's (#5670).
+    fn scope(data: &Path, svc: &str) -> String {
+        if !cfg!(test) {
+            return svc.to_owned();
+        }
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        data.hash(&mut hasher);
+        format!("{svc}.test-{:016x}", hasher.finish())
+    }
+
+    fn mutex_name(data: &Path, svc: &str, pending: bool) -> String {
+        let svc = scope(data, svc);
         if pending {
             format!("Local\\LoamPluginRunPending-{svc}")
         } else {
@@ -467,7 +503,8 @@ mod platform {
         }
     }
 
-    fn event_name(svc: &str, pending: bool) -> String {
+    fn event_name(data: &Path, svc: &str, pending: bool) -> String {
+        let svc = scope(data, svc);
         if pending {
             format!("Local\\LoamPluginStopPending-{svc}")
         } else {
@@ -549,12 +586,12 @@ mod platform {
     }
 
     pub fn acquire_instance(
-        _data: &Path,
+        data: &Path,
         _id: &str,
         svc: &str,
         pending: bool,
     ) -> Result<InstanceGuard, ()> {
-        let mname = wide_nul(&mutex_name(svc, pending));
+        let mname = wide_nul(&mutex_name(data, svc, pending));
         // SAFETY: `mname` is NUL-terminated UTF-16.
         let mutex = unsafe { CreateMutexW(null_mut(), 1, mname.as_ptr()) };
         if mutex.is_null() {
@@ -564,7 +601,7 @@ mod platform {
             unsafe { CloseHandle(mutex) };
             return Err(());
         }
-        let ename = wide_nul(&event_name(svc, pending));
+        let ename = wide_nul(&event_name(data, svc, pending));
         // SAFETY: `ename` is NUL-terminated UTF-16; manual-reset event starts non-signaled.
         let event = unsafe { CreateEventW(null_mut(), 1, 0, ename.as_ptr()) };
         if event.is_null() {
@@ -598,12 +635,13 @@ mod platform {
     }
 
     pub fn signal_stop(
-        _data: &Path,
+        data: &Path,
         _id: &str,
         svc: &str,
         pending: bool,
+        timeout: Duration,
     ) -> Result<(), &'static str> {
-        let ename = wide_nul(&event_name(svc, pending));
+        let ename = wide_nul(&event_name(data, svc, pending));
         // SAFETY: `ename` is NUL-terminated UTF-16.
         let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, ename.as_ptr()) };
         if !ev.is_null() {
@@ -613,9 +651,9 @@ mod platform {
             }
         }
         // Wait briefly for the mutex to become free.
-        let mname = wide_nul(&mutex_name(svc, pending));
-        let deadline = Instant::now() + STOP_WAIT_TIMEOUT;
-        while Instant::now() < deadline {
+        let mname = wide_nul(&mutex_name(data, svc, pending));
+        let deadline = Instant::now() + timeout;
+        loop {
             let m = unsafe { CreateMutexW(null_mut(), 0, mname.as_ptr()) };
             if !m.is_null() {
                 let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -624,8 +662,10 @@ mod platform {
                     return Ok(());
                 }
             }
+            if Instant::now() >= deadline {
+                return Err("supervisor did not stop within timeout");
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Err("supervisor did not stop within timeout")
     }
 }

@@ -1,5 +1,6 @@
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
+import { type BootProjectionV2, readBoot } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel } from '../kernel.js';
@@ -244,5 +245,78 @@ describe('persistence', () => {
 		const second = await persisted(store, probeDeployment([]));
 		expect((await second.call('app-list')).data).toEqual({ active: null, apps: [] });
 		expect((await second.call<LayoutStateV0>('layout-get')).data?.sidebar.width).toBe(260);
+	});
+});
+
+/**
+ * #5670: the desktop leaves out a plugin whose manifest it can't read and names it in its projection's `host`. The app
+ * that was open comes back with the plugin, unless the person has opened something else since.
+ */
+describe.each(['deployment', 'boot'] as const)('an open app left out for a while (%s)', (given) => {
+	const listed = () => ({ ...probeDeployment(), deployment_version: 4, host: { kind: 'desktop' } });
+	const leftOut = () => ({
+		...probeDeployment([]),
+		deployment_version: 4,
+		generation: 'left-out',
+		host: { kind: 'desktop', unreadable_plugins: ['probe'] },
+	});
+
+	async function start(store: MemoryAdapter, projection: object): Promise<LoamKernel> {
+		const deployment = projection as ReturnType<typeof probeDeployment>;
+		const kernel = await createKernel({
+			store,
+			storeKind: 'memory',
+			journal: new MemoryJournalSink(),
+			auth: new MockAuthAdapter(),
+			environment: createFixedEnvironment(),
+			host: 'test',
+			...(given === 'boot'
+				? {
+						boot: readBoot(projection) as BootProjectionV2,
+						appsLoader: async () => ({ deployment, ports: packages() }),
+					}
+				: { deployment, ports: packages() }),
+		});
+		kernels.push(kernel);
+		return kernel;
+	}
+	const activeIn = async (kernel: LoamKernel) =>
+		(await kernel.call<{ active: string | null }>('app-list')).data?.active;
+	/** One session: what `act` does in it, saved, and the app that was active when it began. */
+	async function session(
+		store: MemoryAdapter,
+		projection: object,
+		act: (kernel: LoamKernel) => Promise<unknown> = async () => {}
+	) {
+		const kernel = await start(store, projection);
+		const active = await activeIn(kernel);
+		await act(kernel);
+		await kernel.flush();
+		return active;
+	}
+	const open = (kernel: LoamKernel) => kernel.call('app-open', { instance: 'probe' });
+
+	it('is not active while it is left out, and is again once it is back', async () => {
+		const store = new MemoryAdapter();
+		await session(store, listed(), open);
+		// Twice, with a change of the shell's own each time, so the record is written while the app is away.
+		for (const project of ['Atlas', 'Beacon'])
+			expect(
+				await session(store, leftOut(), async (kernel) => {
+					await kernel.call('project-create', { name: project });
+					await kernel.call('scope-set', { project: project.toLowerCase() });
+					await kernel.call('scope-set', { project: null });
+				})
+			).toBeNull();
+		expect(await session(store, listed())).toBe('probe');
+	});
+
+	it('stays closed when the person went somewhere else meanwhile', async () => {
+		const store = new MemoryAdapter();
+		await session(store, listed(), open);
+		await session(store, leftOut(), (kernel) =>
+			kernel.call('section-open', { section: 'projects' })
+		);
+		expect(await session(store, listed())).toBeNull();
 	});
 });

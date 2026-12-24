@@ -37,7 +37,7 @@ use loam_desktop::plugins_engine::{ProbeOutcome, poll_engine_health_blocking, pr
 use loam_desktop::plugins_error::{
     PLUGIN_ALREADY_INSTALLED, PLUGIN_CONFLICT, PLUGIN_ENGINE_TEST_BUILD, PLUGIN_HASH_MISMATCH,
     PLUGIN_HEALTH_TIMEOUT, PLUGIN_KEY_TOO_LONG, PLUGIN_KEYCHAIN_UNAVAILABLE, PLUGIN_PORT_CONFLICT,
-    PLUGIN_PROPOSAL_EXPIRED,
+    PLUGIN_PROPOSAL_EXPIRED, PLUGIN_UNREADABLE,
 };
 use loam_desktop::service;
 use loam_desktop::site;
@@ -907,6 +907,34 @@ fn test_pure_app_install_upgrade_uninstall() {
     .unwrap_err();
     assert_eq!(refused_install.code, PLUGIN_PROPOSAL_EXPIRED);
     uninstall(&host, "widget-late").expect("uninstall widget-late");
+
+    // #5670: an installed plugin's manifest stops being readable after inspect, so conflicts can't be checked.
+    let unchecked = inspect(&host, &late_a, &store).expect("inspect late a again");
+    let [bundle] = std::fs::read_dir(data.join("plugins/widget-pack"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one installed bundle");
+    let manifest = bundle.join("plugin-manifest.json");
+    let readable = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, readable.replacen('{', "{\"newer\":1,", 1)).unwrap();
+    let state_before = std::fs::read(data.join("desktop-state.json")).unwrap();
+    let refused_unchecked = confirm(
+        &host,
+        &unchecked.proposal_id,
+        &unchecked.bundle_sha256,
+        false,
+        &store,
+    )
+    .unwrap_err();
+    assert_eq!(refused_unchecked.code, PLUGIN_UNREADABLE);
+    assert_eq!(
+        std::fs::read(data.join("desktop-state.json")).unwrap(),
+        state_before
+    );
+    std::fs::write(&manifest, &readable).unwrap();
 
     let un = uninstall(&host, "widget-pack").unwrap();
     assert!(un.uninstalled && un.data_preserved && un.token_revoked);

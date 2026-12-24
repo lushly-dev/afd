@@ -382,12 +382,50 @@ pub(crate) fn optional_faults(
 /// The manifest, typed and as read, or `None` when it is not version 1's shape or names an id or path the
 /// materializer cannot build on.
 pub fn read(bytes: &[u8]) -> Option<(PluginManifest, Json)> {
-    let ordered = Json::parse(bytes)?;
-    // The schema has no `null` anywhere; an `Option` field would read one as absent.
-    if holds_null(&ordered) {
-        return None;
+    read_or_reason(bytes).ok()
+}
+
+/// Like [`read`], with why the manifest is refused, in Loam's own words (#5670). Of the manifest's own text only a key or
+/// value this Loam does not know is repeated, and only when it is a plain short name.
+pub fn read_or_reason(bytes: &[u8]) -> Result<(PluginManifest, Json), String> {
+    let ordered = Json::parse(bytes).ok_or("its manifest is not valid JSON")?;
+    let manifest: PluginManifest =
+        serde_json::from_slice(bytes).map_err(|error| refused_shape(&error.to_string()))?;
+    if manifest.plugin_manifest_version > 1 {
+        return Err("its manifest is for a newer version of Loam".into());
     }
-    let manifest: PluginManifest = serde_json::from_slice(bytes).ok()?;
+    if !follows_rules(&manifest, &ordered) {
+        return Err("its manifest breaks a rule this Loam checks".into());
+    }
+    Ok((manifest, ordered))
+}
+
+fn refused_shape(message: &str) -> String {
+    for (kind, noun) in [("unknown field `", "key"), ("unknown variant `", "value")] {
+        let named = message
+            .strip_prefix(kind)
+            .and_then(|rest| rest.split('`').next())
+            .filter(|name| {
+                (1..=64).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            });
+        if let Some(name) = named {
+            return format!("its manifest has the {noun} `{name}`, which this Loam does not know");
+        }
+        if message.starts_with(kind) {
+            return format!("its manifest has a {noun} this Loam does not know");
+        }
+    }
+    "its manifest does not have the shape this Loam reads".into()
+}
+
+fn follows_rules(manifest: &PluginManifest, ordered: &Json) -> bool {
+    // The schema has no `null` anywhere; an `Option` field would read one as absent.
+    if holds_null(ordered) {
+        return false;
+    }
     let apps_valid = (1..=8).contains(&manifest.apps.len())
         && manifest
             .apps
@@ -435,11 +473,10 @@ pub fn read(bytes: &[u8]) -> Option<(PluginManifest, Json)> {
                 .and_then(|mount| mount.caller_identity.as_deref())
                 .is_none_or(caller_identity_valid)
     });
-    (manifest.plugin_manifest_version == 1
+    manifest.plugin_manifest_version == 1
         && plugin_id(&manifest.plugin.id)
         && apps_valid
-        && engine_valid)
-        .then_some((manifest, ordered))
+        && engine_valid
 }
 
 #[cfg(test)]

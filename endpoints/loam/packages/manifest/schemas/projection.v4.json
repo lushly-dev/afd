@@ -402,6 +402,16 @@
 				},
 				"skills": {
 					"type": "boolean"
+				},
+				"unreadable_plugins": {
+					"description": "The installed plugins the desktop left out because it can't read their manifests (#5670). Present only when there is one. While it is, an app the projection does not list is not taken as removed.",
+					"type": "array",
+					"items": {
+						"type": "string",
+						"pattern": "^[a-z][a-z0-9-]{0,31}$"
+					},
+					"minItems": 1,
+					"uniqueItems": true
 				}
 			},
 			"required": ["kind"],
@@ -415,13 +425,26 @@
 			},
 			"then": {
 				"properties": {
-					"kernel": true
+					"kernel": true,
+					"unreadable_plugins": false
 				},
 				"required": ["kernel"]
 			},
 			"else": {
 				"properties": {
 					"kernel": false
+				},
+				"if": {
+					"properties": {
+						"kind": {
+							"const": "static"
+						}
+					}
+				},
+				"then": {
+					"properties": {
+						"unreadable_plugins": false
+					}
 				}
 			}
 		},
