@@ -7,6 +7,7 @@ import {
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
 
+import { deepActiveElement } from "../shared/active-element";
 import {
   bindOverlayAnchor,
   createAnchorName,
@@ -167,6 +168,8 @@ export class VioletMenu extends FASTElement {
 
   #id: number;
   #activeIndex = -1;
+  /** What had focus as the menu last opened or closed. */
+  #focusedAtToggle: Element | null = null;
   #searchBuffer = "";
   #searchTimer = 0;
   #fallbackPosition = new LazyFallbackPositionController();
@@ -194,6 +197,7 @@ export class VioletMenu extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
+    this.#panel?.addEventListener("beforetoggle", this.#handleBeforeToggle);
     this.#syncAnchoring();
     this.#syncTriggerAria();
   }
@@ -377,9 +381,14 @@ export class VioletMenu extends FASTElement {
   public handleToggle(event: ToggleEvent): void {
     // Toggles queued in one task merge into one; one that ends where it began announces nothing,
     // but `open` follows the surface, which a script's open and close in that task left as it was.
+    // A close and a reopening merged so still owe the reopened menu its first-item focus (#5676),
+    // unless focus has left for somewhere else since, as a Tab on a busy page takes it.
     if (event.oldState === event.newState) {
       this.open = event.newState === "open";
       this.#cause = undefined;
+      if (this.open) {
+        this.#focusFirstOnNextFrame(() => !this.#focusLeft());
+      }
       return;
     }
     const isOpen = event.newState === "open";
@@ -393,18 +402,9 @@ export class VioletMenu extends FASTElement {
     if (isOpen) {
       this.#syncAnchoring();
       this.#positionPanel();
-      // Focus first item on next frame so the panel is rendered, unless a keyboard open
-      // (or a key pressed since) already placed focus; the toggle event is async and
-      // would otherwise override it.
-      requestAnimationFrame(() => {
-        if (this.open && this.#activeIndex === -1) {
-          this.#focusItem(0);
-        }
-      });
+      this.#focusFirstOnNextFrame();
     } else {
       this.#fallbackPosition.stop(this.#panel);
-      this.#activeIndex = -1;
-      this.#clearTypeAhead();
     }
 
     this.#syncTriggerAria();
@@ -536,6 +536,39 @@ export class VioletMenu extends FASTElement {
       this.#cause = reason;
       panel.hidePopover();
     }
+  }
+
+  /**
+   * Starts each opening and each close with no active item and no type-ahead. `beforetoggle` is
+   * not queued as `toggle` is, so this holds for a reopening in the same task too (#5676).
+   */
+  #handleBeforeToggle = (): void => {
+    this.#activeIndex = -1;
+    this.#clearTypeAhead();
+    this.#focusedAtToggle = deepActiveElement();
+  };
+
+  /** Whether focus has moved since the menu opened, to an element outside the menu. */
+  #focusLeft(): boolean {
+    const focused = deepActiveElement();
+    return (
+      focused !== this.#focusedAtToggle &&
+      focused !== document.body &&
+      !this.matches(":focus-within")
+    );
+  }
+
+  /**
+   * Focuses the first item on the next frame, so the panel is rendered, unless a keyboard open
+   * (or a key pressed since) already placed focus; the toggle event is async and would otherwise
+   * override it.
+   */
+  #focusFirstOnNextFrame(wanted = () => true): void {
+    requestAnimationFrame(() => {
+      if (this.open && this.#activeIndex === -1 && wanted()) {
+        this.#focusItem(0);
+      }
+    });
   }
 
   /**

@@ -7,6 +7,7 @@ import {
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
 
+import { deepActiveElement } from "../shared/active-element";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 let violetDialogId = 0;
@@ -235,18 +236,6 @@ const template = html<VioletDialog>`
         </div>
     </dialog>
 `;
-
-/**
- * The focused element, descending through open shadow roots, so focus can be restored to a
- * trigger that lives inside another component's shadow tree.
- */
-function deepActiveElement(): Element | null {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active;
-}
 
 /** Whether `node` is `host` or inside it, crossing shadow roots. */
 function composedContains(host: Element, node: Node): boolean {
