@@ -363,8 +363,9 @@ export interface BenchConfig {
 		timeoutMs?: number;
 		/**
 		 * Check each run story a second time once it has settled, after the check Storybook's
-		 * timing gives it: its elements defined, fonts loaded and two frames drawn. A violation
-		 * there fails the story, as `settled-a11y`. Off by default, so runs agree with Storybook.
+		 * timing gives it: its elements defined, fonts loaded, two frames drawn and transitions and
+		 * animations given up to a second to end. A violation there fails the story, as
+		 * `settled-a11y`. Off by default, so runs agree with Storybook.
 		 */
 		settledAccessibility?: boolean;
 	};

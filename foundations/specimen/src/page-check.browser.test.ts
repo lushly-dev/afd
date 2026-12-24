@@ -1,4 +1,13 @@
-import { access, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+	access,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	realpath,
+	rm,
+	writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,6 +52,49 @@ describe('checkPage in a browser', () => {
 		);
 		const result = await checkPage({ file }, { root });
 		expect(result).toMatchObject({ valid: true, errors: [], stories: [{ story: 'Page' }] });
+	});
+
+	it('judges a component inside its shadow root once its transition, and what that starts, has ended', async () => {
+		// The end of the first fade starts a second, on the component's next frame.
+		await write(
+			'fade.stories.ts',
+			`customElements.define('fade-in', class extends HTMLElement {
+				connectedCallback() {
+					const root = this.attachShadow({ mode: 'open' });
+					root.innerHTML = '<p style="background:#fff;color:#eee;transition:color .3s">Watered</p>';
+					const text = root.querySelector('p');
+					text.addEventListener('transitionend', () => requestAnimationFrame(() => { text.style.color = '#111'; }), { once: true });
+					getComputedStyle(text).color;
+					text.style.color = '#ddd';
+				}
+			});
+			${draft(`main.innerHTML = '<fade-in></fade-in>';`)}`
+		);
+		expect(await checkPage({ file: 'fade.stories.ts' }, { root })).toMatchObject({
+			valid: true,
+			stories: [{ accessibility: { checked: true, violations: [] } }],
+		});
+	});
+
+	it('photographs a page after its entrance animation, and one that never stops moving', async () => {
+		const page = (style: string) =>
+			draft(`main.innerHTML = '<style>${style}</style><h1>Beds</h1><i></i>';`);
+		const again = `const again = () => { main.querySelector('i').animate([{ opacity: 0 }, { opacity: 0 }], 100).onfinish = again; };
+			requestAnimationFrame(again);`;
+		await write('still.stories.ts', page(''));
+		await write('fade.stories.ts', page('@keyframes in{from{opacity:0}}h1{animation:in .4s}'));
+		await write('busy.stories.ts', draft(`main.innerHTML = '<h1>Beds</h1><i></i>'; ${again}`));
+		const pictures = await Promise.all(
+			['still', 'fade', 'busy'].map(async (name) => {
+				const { stories } = await checkPage({ file: `${name}.stories.ts` }, { root });
+				return readFile(stories[0]?.screenshot as string);
+			})
+		);
+		expect(pictures.map((picture) => picture.equals(pictures[0] as Buffer))).toEqual([
+			true,
+			true,
+			true,
+		]);
 	});
 
 	it('keeps the picture of each draft, and none of a page that no longer draws', async () => {

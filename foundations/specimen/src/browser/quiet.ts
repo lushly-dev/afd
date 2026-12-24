@@ -1,4 +1,4 @@
-import { realClearTimeout, realSetTimeout } from './real-timers.js';
+import { nextFrame, realClearTimeout, realDelay, realNow, realSetTimeout } from './real-timers.js';
 
 /** Frames in a row with no change that count as quiet. */
 const QUIET_FRAMES = 2;
@@ -121,5 +121,44 @@ export async function untilQuiet(
 		listening.abort();
 		observer.disconnect();
 		realClearTimeout(limit);
+	}
+}
+
+/** How long an animation has left, or `Infinity` for one that is not on its way to an end. */
+export function remainingMs({
+	playState,
+	playbackRate,
+	currentTime,
+	effect,
+}: Pick<Animation, 'playState' | 'playbackRate' | 'currentTime'> & {
+	effect: Pick<AnimationEffect, 'getComputedTiming'> | null;
+}): number {
+	const end = effect?.getComputedTiming().endTime;
+	// A scroll-driven animation counts in percentages, and ends with the scrolling.
+	if (playState !== 'running' || typeof currentTime !== 'number' || typeof end !== 'number')
+		return Number.POSITIVE_INFINITY;
+	if (playbackRate === 0) return Number.POSITIVE_INFINITY;
+	return (playbackRate < 0 ? currentTime : end - currentTime) / Math.abs(playbackRate);
+}
+
+/**
+ * Wait for the transitions and animations in the document, light or shadow, that end within
+ * `limitMs`, and for those their end starts, so that a component fading to its colours is seen in
+ * them. One that would end after that, such as a spinner, is not waited for.
+ */
+export async function untilAnimationsEnd(limitMs: number): Promise<void> {
+	const endAt = realNow() + limitMs;
+	const deadline = realDelay(limitMs);
+	for (;;) {
+		const left = endAt - realNow();
+		const roots = composedRoots(document) as (Document | ShadowRoot)[];
+		const ending = roots
+			.flatMap((root) => root.getAnimations())
+			.filter((animation) => remainingMs(animation) <= left);
+		if (left <= 0 || !ending.length) return;
+		// Cancelling an animation, as removing its element does, rejects `finished`. A component can
+		// answer an end on its next frame, which comes after the first one asked for here.
+		const ended = Promise.allSettled(ending.map(({ finished }) => finished));
+		await Promise.race([ended.then(nextFrame).then(nextFrame), deadline]);
 	}
 }

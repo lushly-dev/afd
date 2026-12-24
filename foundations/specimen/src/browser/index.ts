@@ -21,8 +21,8 @@ import { installInstrumentation } from './instrumentation.js';
 import { locate } from './locate.js';
 import { installPageErrors, takePageErrors, watchPageErrors } from './page-errors.js';
 import { describe, enrichSchema, type InstalledPlugins, installPlugins } from './plugins.js';
-import { untilQuiet } from './quiet.js';
-import { realClearTimeout, realDelay, realSetTimeout } from './real-timers.js';
+import { untilAnimationsEnd, untilQuiet } from './quiet.js';
+import { nextFrame, realClearTimeout, realDelay, realSetTimeout } from './real-timers.js';
 import type { StateRecorder } from './state.js';
 import type { MountedStory, PreparedStory, StoryModule } from './story-runtime.js';
 import { needsScenarioSupport, validateSpecimen } from './validate.js';
@@ -60,6 +60,8 @@ function firstContentfulPaint(): Promise<number | null> {
 const UNDEFINED_ELEMENT_GRACE_MS = 250;
 /** The longest a remount waits for what it shows to stop changing. */
 const REMOUNT_QUIET_LIMIT_MS = 2000;
+/** The longest a settled check waits, before and after it, for transitions and animations to end. */
+const ANIMATIONS_END_LIMIT_MS = 1000;
 
 export { installPage } from './page.js';
 
@@ -332,7 +334,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 		} else await defined;
 		instrumentation.setMotionMode(motion);
 		await document.fonts.ready;
-		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		await nextFrame();
 	}
 
 	/** Mount into a plain `div` in place of the bench's root. */
@@ -582,8 +584,11 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 			await settle();
 			if (options.settled) {
 				// `settle` draws one frame; a component that defers a write to its next frame draws then.
-				await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+				await nextFrame();
+				await untilAnimationsEnd(ANIMATIONS_END_LIMIT_MS);
 				outcome = await checkSettledStory(story.mounted, outcome);
+				// The check restarts the page's own keyframe animations, and the capture comes next.
+				await untilAnimationsEnd(ANIMATIONS_END_LIMIT_MS);
 			}
 			return failOnPageErrors(outcome, await takePageErrors());
 		},
@@ -625,7 +630,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 					// A copy can name an element nothing defines; its capture records it as undefined.
 					await settle({ tolerateUndefined: entry.isolated === true });
 					await untilQuiet(mountRoot, REMOUNT_QUIET_LIMIT_MS, quietly);
-					await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+					await nextFrame();
 					return unscripted();
 				}
 				const module = await load();
