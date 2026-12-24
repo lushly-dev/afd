@@ -139,7 +139,12 @@ export interface RelayTasks {
 }
 
 /** Creates the hosted relay's task ownership store over the server's `DataAdapter`. */
-export function createRelayTasks(store: DataAdapter, clock: () => number): RelayTasks {
+export function createRelayTasks(
+	store: DataAdapter,
+	clock: () => number,
+	/** Whether the provider still has this person's account (#5678). */
+	accountExists: (person: string) => Promise<boolean> = async () => true
+): RelayTasks {
 	/** Per-`(person, instance)` in-flight task creation count to prevent concurrent bound bypass. */
 	const inFlight = new Map<string, number>();
 	/** Per-instance async mutex tail so reserve/prune/commit/update never race on `relay-task` rows. */
@@ -175,6 +180,23 @@ export function createRelayTasks(store: DataAdapter, clock: () => number): Relay
 		]);
 		if (summary.failed > 0) {
 			throw new Error('Failed to write relay task row');
+		}
+	}
+
+	/**
+	 * Writes a new row for an account that still exists, and keeps it only if the account is there afterwards (#5678).
+	 * A deletion takes the account first and its rows after, so one that ends after the second read finds this row
+	 * itself, and one that ended during the write is seen by it. The task is the engine's, and stays as it is. An account
+	 * that cannot be read fails the write, as the store's own failure does.
+	 */
+	async function writeCreatedRow(row: RelayTaskRow): Promise<void> {
+		if (!(await accountExists(row.person))) return;
+		await writeRow(row);
+		let exists = false;
+		try {
+			exists = await accountExists(row.person);
+		} finally {
+			if (!exists) await store.remove(RELAY_TASK_TABLE, row.id);
 		}
 	}
 
@@ -254,7 +276,7 @@ export function createRelayTasks(store: DataAdapter, clock: () => number): Relay
 					commit(input) {
 						return withLock(instance, async () => {
 							const row = buildCreatedRow({ ...input, instance, person });
-							await writeRow(row);
+							await writeCreatedRow(row);
 							release();
 							return row;
 						});
@@ -267,7 +289,7 @@ export function createRelayTasks(store: DataAdapter, clock: () => number): Relay
 		async recordCreated(input) {
 			return withLock(input.instance, async () => {
 				const row = buildCreatedRow(input);
-				await writeRow(row);
+				await writeCreatedRow(row);
 				return row;
 			});
 		},
@@ -319,7 +341,15 @@ export function createRelayTasks(store: DataAdapter, clock: () => number): Relay
 						? current.createdAt + Math.min(observedTtlMs, RELAY_TASK_MAX_TTL_MS)
 						: current.expiresAt;
 				if (nextState === current.state && nextExpiresAt === current.expiresAt) return;
-				await writeRow({ ...current, state: nextState, expiresAt: nextExpiresAt }).catch(() => {});
+				// An update, which a row deleted with its person's account since the read above refuses (#5678).
+				await runBatch(store, [
+					{
+						op: 'update',
+						table: RELAY_TASK_TABLE,
+						id: current.id,
+						patch: { state: nextState, expiresAt: nextExpiresAt },
+					},
+				]).catch(() => {});
 			});
 		},
 	};

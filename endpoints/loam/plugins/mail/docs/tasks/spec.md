@@ -567,8 +567,9 @@ Phase 6's 8.1 step 6 changes for an entry with `tasks = true`:
    recorded before it passes back: a row `(instance, SHA-256 of the upstream id, person, scope,
    command, caller, state, expires_at)` in the hosted server's store. `scope` is the scope step 9
    decided, `command` the effective command, `caller` the `dev.loam/caller` app or none, and
-   `expires_at` from the answer's `ttlMs`, capped at 24 hours. An answer that fails the check, or a
-   row the relay cannot write, is `502 MOUNT_RESULT_INVALID`, after one `tasks/cancel` upstream when
+   `expires_at` from the answer's `ttlMs`, capped at 24 hours. Deleting an account deletes its person's
+   rows, and a task still being created then leaves none (D184, #5678). An answer that fails the check, or a
+   row the relay cannot write or whose account it cannot read, is `502 MOUNT_RESULT_INVALID`, after one `tasks/cancel` upstream when
    the id is usable. An inline answer passes back as a `tools/call`'s does.
 5. **Owner-checked and decided again.** For `tasks/get` and `tasks/cancel`, the relay looks the row
    up by the id's hash. No row, an expired row or another person's row is answered by the relay

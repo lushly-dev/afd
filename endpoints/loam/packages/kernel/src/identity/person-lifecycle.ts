@@ -343,6 +343,8 @@ export async function purgePersonStore(
 		'automation_runs_head',
 		'automation_deleted',
 		'app_self_revoked',
+		// The hosted relay's rows of the person's running tasks (`RELAY_TASK_TABLE`, #5678).
+		'relay-task',
 	]) {
 		const rows = await listTable<{ id: string; person?: string; owner?: string }>(store, table);
 		for (const row of rows) {

@@ -143,6 +143,8 @@ export interface RelayOptions {
 	journal(record: JournalRecord): Promise<unknown>;
 	/** Hosted server store holding hashed relay task rows (Mail F8 §7.3); defaults to in-memory for units. */
 	taskStore?: DataAdapter;
+	/** Whether the provider still has the person's account, read before and after each new task row (#5678). */
+	accountExists?: (person: string) => Promise<boolean>;
 	/** The upstream `fetch`, for a test. */
 	fetch?: typeof fetch;
 	clock?: () => number;
@@ -395,7 +397,11 @@ export function createRelay(options: RelayOptions): Relay {
 		await response?.body?.cancel().catch(() => {});
 	}
 	const approvals = createApprovals(clock);
-	const relayTasks = createRelayTasks(options.taskStore ?? new MemoryAdapter(), clock);
+	const relayTasks = createRelayTasks(
+		options.taskStore ?? new MemoryAdapter(),
+		clock,
+		options.accountExists
+	);
 	const subscriptions = createRelaySubscriptions(options.subscriptionLimits);
 	const state = createRelayState({
 		concurrency: limits.relay_concurrency_per_person,
