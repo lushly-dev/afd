@@ -123,7 +123,7 @@ export function writeThrough(
  * effect at once and replays the same (4.1). A call into it, `app-open` and its discovery all answer it.
  */
 /**
- * `SCOPE_MISMATCH` for a person's or an agent's call (3.5; documents specification, 4.2): `what` is in
+ * `SCOPE_MISMATCH` for a person's call (3.5; documents specification, 4.2): `what` is in
  * `target`'s project, or the workspace with none, not in `current`'s, with the switch that reaches it.
  */
 export const mismatchRefusal = (
@@ -133,17 +133,26 @@ export const mismatchRefusal = (
 ): CommandResult<never> =>
 	kernelFailure(
 		'SCOPE_MISMATCH',
-		`\`${what}\` is in ${target ? `the project ${target.name}` : 'the workspace'}, not ${current ? current.name : 'the workspace'}`,
+		`\`${what}\` is in ${target ? `the project ${target.name}` : 'the workspace'}, not ${current?.name ?? 'the workspace'}`,
 		`Switch with scope-set { project: ${target ? `"${target.slug}"` : 'null'} } and run this again.`,
 		{ details: target ? { project: { id: target.id, slug: target.slug, name: target.name } } : {} }
 	);
 
-/** Line 6 of a call, and an archived project's documents (3.4; documents specification, 4.2). */
-export const archivedRefusal = (project: ProjectV1): CommandResult<never> =>
+/** `SCOPE_MISMATCH` for an agent or an app: `sent` is what it named, and `next` how it goes on. */
+export const elsewhereRefusal = (sent: string, next: string): CommandResult<never> =>
+	kernelFailure('SCOPE_MISMATCH', `\`${sent}\` is in another scope`, next);
+
+/**
+ * Line 6 of a call, and an archived project's documents (3.4; documents specification, 4.2). With no project, for an
+ * agent and a document outside its scope, it names none and says how to find it.
+ */
+export const archivedRefusal = (project?: ProjectV1): CommandResult<never> =>
 	kernelFailure(
 		'PROJECT_ARCHIVED',
-		`The project '${project.name}' is archived, so nothing in it can change`,
-		`Restore it with project-restore { project: "${project.slug}" }`
+		`${project ? `The project '${project.name}'` : 'Its project'} is archived, so nothing in it can change`,
+		project
+			? `Restore it with project-restore { project: "${project.slug}" }`
+			: 'Find it with document-get, then project-restore it'
 	);
 
 export const disabledRefusal = (

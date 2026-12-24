@@ -257,7 +257,7 @@ describe("P2-E7: the scope middleware's lines, reached from a surface", () => {
 		expect(await workspace.store.get('app-solo', 'k')).toMatchObject({ scope: WORKSPACE });
 	});
 
-	it('5. refuses a key of another project the actor may enter, naming it; an app learns no name', async () => {
+	it('5. refuses a key of another project the actor may enter, naming it to a person; an app and an agent learn no name', async () => {
 		const workspace = await scoped();
 		const { kernel } = workspace;
 		await kernel.call('scope-set', { project: 'beacon' });
@@ -276,10 +276,32 @@ describe("P2-E7: the scope middleware's lines, reached from a surface", () => {
 		expect(app.error?.code).toBe('SCOPE_MISMATCH');
 		expect(app.error?.message).toBe('`t-1` is in another scope');
 		expect(JSON.stringify(app.error)).not.toMatch(/beacon/i);
+		const agent = await kernel.agent.call('tasks-complete', { task: 't-1' });
+		expect(agent.error).toEqual({
+			code: 'SCOPE_MISMATCH',
+			message: '`t-1` is in another scope',
+			suggestion: 'Run this again in its project (see project-list) or in the workspace.',
+			retryable: false,
+		});
 		// Nothing of Beacon changed.
 		expect(await workspace.store.get('app-tasks', `p~${BEACON.project}~t-1`)).toMatchObject({
 			value: { done: false },
 		});
+	});
+
+	it('5. tells an agent and an app each how to go on from a key of another scope', async () => {
+		const { kernel } = await scoped();
+		await kernel.call('scope-set', { project: 'beacon' });
+		await kernel.call('tasks-add', { task: 't-1', title: 'Beacon' });
+		await kernel.call('scope-set', { project: 'atlas' });
+		const input = { task: 't-1' };
+		expect((await kernel.agent.call('tasks-complete', input)).error?.suggestion).toBe(
+			'Run this again in its project (see project-list) or in the workspace.'
+		);
+		const app = kernel.appPort('tasks').surface({ scope: ATLAS });
+		expect((await app.call('tasks-complete', input)).error?.suggestion).toBe(
+			'It is not in the scope this surface runs in; open it where it is, and run this again.'
+		);
 	});
 
 	it('5. lets a key that is only where the actor may not go reach the handler as missing', async () => {

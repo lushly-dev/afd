@@ -69,6 +69,15 @@ export interface JournalFilterContext {
 }
 
 /**
+ * Whether an agent made the call. A refusal of what it names in another scope comes before that scope's autonomy rule
+ * is read, so it holds only what the agent sent (phase 2's 3.5; documents specification, 4.2).
+ */
+export const byAgent = (context?: JournalFilterContext): boolean =>
+	context?.interface === 'agent' ||
+	context?.interface === 'mcp' ||
+	context?.actor?.kind === 'agent';
+
+/**
  * Whether the journal records a call of `command` in `context` (#2105): every command outside `unjournaled`
  * is recorded, and `notification-list` is recorded for an agent or an app (leaving out only the shell's own read).
  */
@@ -78,10 +87,7 @@ export function journalsCommand(
 	unjournaled: readonly string[] = UNJOURNALED_COMMANDS
 ): boolean {
 	return command === 'notification-list'
-		? context?.interface === 'agent' ||
-				context?.interface === 'mcp' ||
-				context?.actor?.kind === 'agent' ||
-				typeof context?.caller === 'string'
+		? byAgent(context) || typeof context?.caller === 'string'
 		: !unjournaled.includes(command);
 }
 

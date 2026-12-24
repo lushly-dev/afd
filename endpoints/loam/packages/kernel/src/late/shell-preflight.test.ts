@@ -298,6 +298,25 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 		expect(await confirmationsOf(kernel)).toEqual([]);
 	});
 
+	it('names an archived project as the agent did when it targets one', async () => {
+		const { kernel } = await setupLocal();
+		const beacon = data<{ id: string }>(await kernel.call('project-create', { name: 'Beacon' }));
+		const create = { type: 'probe', title: 'Mine' };
+		const doc = data<DocumentRecordV1>(await kernel.call('document-create', create));
+		const envelope = { loam_document: 1, type: 'probe', content_version: 1, content: {} };
+		await kernel.call('project-archive', { project: beacon.id });
+		for (const [cmd, input] of [
+			['document-create', create],
+			['document-import', { type: 'probe', envelope }],
+			['document-move', { document: doc.id }],
+		] as const) {
+			const refused = await kernel.agent.call(cmd, { ...input, project: beacon.id });
+			expect(refused.error?.code, cmd).toBe('PROJECT_ARCHIVED');
+			expect(refused.error?.suggestion, cmd).toContain(`{ project: "${beacon.id}" }`);
+			expect(JSON.stringify(refused.error), cmd).not.toMatch(/beacon/i);
+		}
+	});
+
 	it('refuses document-link-remove on missing or restricted-endpoint links without leaking trashed source', async () => {
 		const { kernel } = await setupProvider();
 		await signIn(kernel, 'owner@acme.example');

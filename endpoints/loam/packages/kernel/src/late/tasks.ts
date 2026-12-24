@@ -238,6 +238,17 @@ function validCreateTaskInfo(info: McpTaskInfo | undefined): info is McpTaskInfo
 	return true;
 }
 
+/** When the server says it drops a task, from the time it made it (or `createdAt`); undefined with no usable `ttlMs`. */
+function expiryOf(
+	state: { ttlMs?: unknown; createdAt?: unknown } | undefined,
+	createdAt: number
+): number | undefined {
+	if (typeof state?.ttlMs !== 'number' || !Number.isSafeInteger(state.ttlMs) || state.ttlMs < 0)
+		return undefined;
+	const made = typeof state.createdAt === 'string' ? Date.parse(state.createdAt) : Number.NaN;
+	return (Number.isFinite(made) ? made : createdAt) + state.ttlMs;
+}
+
 const taskStartInput = z.strictObject({
 	command: z.string().check(z.minLength(1), z.maxLength(128)),
 	input: z.optional(z.record(z.string(), z.unknown())),
@@ -406,6 +417,12 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 			});
 		}
 		return settledRow;
+	}
+
+	/** Settle a task Loam can no longer read, and say so. */
+	async function endUnreadable(row: StoredTaskV1, now: number, taskState: string | undefined) {
+		await settleOnce({ ...row, state: 'unreadable', lastReadAt: now });
+		return taskUnreadable(taskState);
 	}
 
 	/**
@@ -857,9 +874,7 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 							}
 							return success({ task: publicTask(tightened) });
 						}
-						const unreadable: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-						await settleOnce(unreadable);
-						return taskUnreadable(taskState);
+						return endUnreadable(row, now, taskState);
 					}
 					return got.result;
 				}
@@ -869,15 +884,8 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 				const finishedNow = isFinished(state.status);
 				const finishedAt = finishedNow ? (row.finishedAt ?? now) : row.finishedAt;
 				let upstreamExpiresAt = row.upstreamExpiresAt;
-				if (
-					typeof state.ttlMs === 'number' &&
-					Number.isSafeInteger(state.ttlMs) &&
-					state.ttlMs >= 0
-				) {
-					const parsedCreated =
-						typeof state.createdAt === 'string' ? Date.parse(state.createdAt) : Number.NaN;
-					const baseCreated = Number.isFinite(parsedCreated) ? parsedCreated : row.createdAt;
-					const candidate = baseCreated + state.ttlMs;
+				const candidate = expiryOf(state, row.createdAt);
+				if (candidate !== undefined) {
 					if (finishedNow) {
 						upstreamExpiresAt =
 							upstreamExpiresAt !== undefined ? Math.min(upstreamExpiresAt, candidate) : candidate;
@@ -1008,23 +1016,17 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 					);
 				}
 				if (!row.upstream) {
-					const unreadable: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-					await settleOnce(unreadable);
-					return taskUnreadable(taskState);
+					return endUnreadable(row, now, taskState);
 				}
 
 				const host = deps.apps().taskHost?.(row.instance);
 				if (!host) {
-					const unreadable: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-					await settleOnce(unreadable);
-					return taskUnreadable(taskState);
+					return endUnreadable(row, now, taskState);
 				}
 				const cancelled = await host.cancelTask(row.upstream, context.signal);
 				if (!cancelled.ok) {
 					if (cancelled.unknown) {
-						const unreadable: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-						await settleOnce(unreadable);
-						return taskUnreadable(taskState);
+						return endUnreadable(row, now, taskState);
 					}
 					return cancelled.result;
 				}
@@ -1035,16 +1037,8 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 				const endedNow = isFinished(nextStatus);
 				const finishedAt = endedNow ? (row.finishedAt ?? now) : row.finishedAt;
 				let upstreamExpiresAt = row.upstreamExpiresAt;
-				if (
-					endedNow &&
-					typeof returned?.ttlMs === 'number' &&
-					Number.isSafeInteger(returned.ttlMs) &&
-					returned.ttlMs >= 0
-				) {
-					const parsedCreated =
-						typeof returned.createdAt === 'string' ? Date.parse(returned.createdAt) : Number.NaN;
-					const baseCreated = Number.isFinite(parsedCreated) ? parsedCreated : row.createdAt;
-					const candidate = baseCreated + returned.ttlMs;
+				const candidate = expiryOf(returned, row.createdAt);
+				if (endedNow && candidate !== undefined) {
 					upstreamExpiresAt =
 						upstreamExpiresAt !== undefined ? Math.min(upstreamExpiresAt, candidate) : candidate;
 				}

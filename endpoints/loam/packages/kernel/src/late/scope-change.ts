@@ -12,11 +12,12 @@ import type { AppStoreRecord } from '../apps/store.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { BOOT_ONLY, INTERNAL_COMMANDS } from '../commands.js';
 import type { KernelFieldContext } from '../context-fields.js';
-import type { DocumentCheck } from '../documents/document-types.js';
+import { type DocumentCheck, sameScope } from '../documents/document-types.js';
 import { kernelFailure } from '../errors.js';
 import { gatedByLineZero, lineZero } from '../identity/auth-gate.js';
 import type { SessionSettle } from '../identity/session-settle.js';
 import { RECORDED_ANSWER, type StoreOrderV1 } from '../journal-order.js';
+import { byAgent } from '../journal-redact.js';
 import type { OverlayStore } from '../overlays/store.js';
 import { shellModalOpen } from '../overlays/store.js';
 import {
@@ -29,6 +30,7 @@ import {
 	archivedRefusal,
 	canOpen,
 	disabledRefusal,
+	elsewhereRefusal,
 	mismatchRefusal,
 	setMain,
 	setScopeProject,
@@ -135,9 +137,6 @@ const CHAINS = new WeakMap<CommandContext, DocumentChain>();
 export const documentChainOf = (call: CommandContext): DocumentChain | undefined =>
 	CHAINS.get(call);
 
-const sameScope = (a: ScopeV1, b: ScopeV1): boolean =>
-	a.workspace === b.workspace && a.project === b.project;
-
 export function createLateScope(deps: LateScopeDeps): LateScope {
 	const { scope, state, overlays } = deps;
 	const levelsOf = (instance: string) =>
@@ -227,7 +226,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 	/**
 	 * Line 5: a key `app.resource_keys` names, absent from this scope, searched for in the instance's table.
 	 * Found where the actor may go, it is `SCOPE_MISMATCH` naming the place; found nowhere, or only where
-	 * the actor may not go, the call proceeds and reveals nothing. An app learns no project's name.
+	 * the actor may not go, the call proceeds and reveals nothing. An app and an agent learn no project's name.
 	 */
 	async function checkResource(
 		name: string,
@@ -235,42 +234,39 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined> {
 		const named = deps.apps().resourceKeyOf(name);
-		const key =
-			named === undefined ? undefined : (input as Record<string, unknown> | null)?.[named.property];
-		if (named === undefined || typeof key !== 'string' || key === '' || key.startsWith('p~')) {
-			return undefined;
-		}
+		if (!named) return undefined;
+		const key = (input as Record<string, unknown> | null)?.[named.property];
+		if (typeof key !== 'string' || !key || key.startsWith('p~')) return undefined;
 		const call = context as CommandContext & KernelFieldContext;
 		const here = call.scope as ScopeV1;
 		const table = `app-${named.instance}`;
 		if (await deps.store.get(table, storeRecordId(here, key))) return undefined;
 		const { data } = await deps.store.list<AppStoreRecord>(table);
 		const { actor } = call;
-		const levels = levelsOf(named.instance);
 		const ids = data.filter((row) => row.key === key).map((row) => rowProject(row.id));
 		// A project the cache does not hold is nowhere, not the workspace: only an id with no project is.
 		const projects = ids
-			.map((id) => (id === undefined ? undefined : scope.projects.get(id)))
+			.map((id) => scope.projects.get(id ?? ''))
 			.filter(
 				(project): project is ProjectV1 =>
-					project !== undefined &&
+					!!project &&
 					project.id !== here.project &&
 					scope.allows(actor, { workspace: here.workspace, project: project.id })
 			)
 			.sort((a, b) => a.createdAt - b.createdAt);
 		const inWorkspace =
-			here.project !== undefined && levels.includes('workspace') && ids.includes(undefined);
+			!!here.project && levelsOf(named.instance).includes('workspace') && ids.includes(undefined);
 		const target = projects[0];
-		if (target === undefined && !inWorkspace) return undefined;
-		const current = here.project === undefined ? undefined : scope.projects.get(here.project);
-		if (call.caller !== undefined) {
-			return kernelFailure(
-				'SCOPE_MISMATCH',
-				`\`${key}\` is in another scope`,
-				'It is not in the scope this surface runs in; open it where it is, and run this again.'
+		if (!target && !inWorkspace) return undefined;
+		if (call.caller !== undefined || byAgent(call)) {
+			return elsewhereRefusal(
+				key,
+				call.caller !== undefined
+					? 'It is not in the scope this surface runs in; open it where it is, and run this again.'
+					: 'Run this again in its project (see project-list) or in the workspace.'
 			);
 		}
-		return mismatchRefusal(key, target, current);
+		return mismatchRefusal(key, target, scope.projects.get(here.project ?? ''));
 	}
 
 	/**
