@@ -175,6 +175,7 @@ export async function wireTrustRecords(
 			),
 		journalBytes: () => deps.limits?.values().journalEntryBytes ?? Number.POSITIVE_INFINITY,
 		serializeSettings: (work) => built.settings.serialize(work),
+		followTrust: () => deps.apps().followTrust?.(),
 		onSettled: async () => {
 			await built.settings.readLimits();
 			await built.settings.readCopilotLimits();

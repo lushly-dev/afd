@@ -294,6 +294,72 @@ describe('P5-A5: act, ask and suggest, in 6.1’s order', () => {
 		expect(marked[Symbol.for('dev.loam/enforced')]).toMatchObject({ ask: true });
 		expect((await gate('work-search', { trace, parent: 'loam-1' })).success).toBe(true);
 	});
+
+	const trustedParts = async (over: Partial<Parameters<typeof createCopilotParts>[0]>) =>
+		createCopilotParts({
+			store: new MemoryAdapter(),
+			workspace: 'personal',
+			kit: (await import('../late/command-kit.js')).DOCUMENT_KIT,
+			isMutation: () => false,
+			isMounted: () => true,
+			instanceOf: (name) => name.split('-')[0],
+			mountOf: (name) => ({
+				instance: name.split('-')[0] as string,
+				labels: 'per-part',
+				named: false,
+				trusted: true,
+				deployerText: '',
+				...(name === 'work-share' ? { sends: true } : {}),
+			}),
+			agentCommands: () => [],
+			callAsCopilot: async () => ({ success: true }),
+			runBoot: async () => ({ success: true }),
+			humanOnly: () => false,
+			internal: () => false,
+			digest: async () => 'sha256:0',
+			now: () => 0,
+			person: () => 'local',
+			...over,
+		});
+
+	it('asks for a trusted app’s command that sends something out, nested in a copilot call too (#5633)', async () => {
+		const parts = await trustedParts({});
+		const context: Record<string | symbol, unknown> = {
+			interface: 'agent',
+			trace: { session: 'cps_0000000000000000', turn: 1 },
+			parent: 'loam-1',
+		};
+		const next = async () => ({ success: true }) as CommandResult;
+		await parts.gate('work-search', {}, context as never, next);
+		expect(context[Symbol.for('dev.loam/enforced')]).toBeUndefined();
+		await parts.gate('work-share', {}, context as never, next);
+		expect(context[Symbol.for('dev.loam/enforced')]).toMatchObject({
+			ask: true,
+			asked: { reason: 'policy', chain: [{ id: 'sends', mode: 'ask', as: 'ceiling' }] },
+		});
+	});
+
+	it('counts a hosted page’s full list of trusted apps, which may have left another out (#5633)', async () => {
+		const parts = await trustedParts({ gated: true, trusts: (instance) => instance !== 'post' });
+		const asked = async (sources: string[]) => {
+			const context: Record<string | symbol, unknown> = {
+				interface: 'agent',
+				actor: { kind: 'agent', id: 'copilot' },
+				copilotSession: 'cps_0000000000000000',
+				copilotTaint: { sources },
+			};
+			const next = async () => ({ success: true }) as CommandResult;
+			await parts.gate('mail-thread-open', {}, context as never, next);
+			return context[Symbol.for('dev.loam/enforced')];
+		};
+		const trusted = Array.from({ length: 16 }, (_, each) => `app${each}`);
+		expect(await asked(trusted.slice(1))).toMatchObject({ ask: false });
+		expect(await asked(trusted)).toMatchObject({ ask: true, asked: { reason: 'taint' } });
+		expect(await asked([...trusted.slice(1), 'post'])).toMatchObject({
+			ask: true,
+			asked: { reason: 'taint', sources: ['post'] },
+		});
+	});
 });
 
 describe('P5-A5: "Run it" and a suggestion’s life (6.1)', () => {

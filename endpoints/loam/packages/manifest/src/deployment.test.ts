@@ -564,6 +564,25 @@ describe('readProjection', () => {
 		expect(readProjection(grant('../other')).ok).toBe(false);
 	});
 
+	it('accepts `trusted = true` on a mounted entry of a version 5 projection, on every host (#5633)', () => {
+		const marked = (trusted: unknown, more: object = {}, app = 1) =>
+			readProjection({
+				...EMPTY,
+				deployment_version: 5,
+				apps: [{ ...PROJECTION.apps[app], trusted }],
+				...more,
+			}).ok;
+		expect(marked(true)).toBe(true);
+		for (const kind of ['static', 'desktop']) expect(marked(true, { host: { kind } })).toBe(true);
+		expect(marked(true, { host: { kind: 'hosted', kernel: 'api/kernel' } })).toBe(true);
+		// Written only when true, only from version 5, and only for a mounted app.
+		for (const trusted of [false, 'yes', 1, null])
+			expect(marked(trusted), `${trusted}`).toBe(false);
+		expect(marked(true, { deployment_version: 4 })).toBe(false);
+		expect(PROJECTION.apps[0]).not.toHaveProperty('transport');
+		expect(marked(true, {}, 0)).toBe(false);
+	});
+
 	it('accepts caller_identity on a desktop projection of either version, and `account` alone on a hosted one (#5639)', () => {
 		const told = (version: number, kind: string, caller_identity: unknown, plugin?: unknown) =>
 			readProjection({

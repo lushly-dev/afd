@@ -401,6 +401,14 @@ describe('P5-A7: a unit is composed in a fresh context, apart from the parent (7
 		expect(unitMode(chain('workspace/-/mailfix/*', 'suggest'))).toBe('suggest');
 		expect(unitMode(chain('workspace/-/*/*', 'ask'))).toBe('ask');
 		expect(unitMode(chain('workspace/-/mailfix/mailfix-replyset-submit', 'act'))).toBe('act');
+		// A trusted app's label binds as any other ceiling (#5633).
+		const labelled = {
+			chain: [
+				{ id: 'default', mode: 'ask' as const, as: 'mode' as const },
+				{ id: 'sends', mode: 'ask' as const, as: 'ceiling' as const },
+			],
+		};
+		expect(unitMode(labelled)).toBe('ask');
 		// A project row's bound by the default is replaced too; any other ceiling and the cap still bind.
 		expect(
 			unitMode({

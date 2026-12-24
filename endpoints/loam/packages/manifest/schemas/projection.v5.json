@@ -255,6 +255,10 @@
 					"description": "Mail step F8 (7.4): whether Loam may start and read MCP Tasks on this mounted instance over http. Default false.",
 					"type": "boolean"
 				},
+				"trusted": {
+					"description": "Whether agents may use this app as one the person approved (#5633). Every command its manifest lists under `mount.only` or `mount.tools` opens to agents, unless `expose` or `commands` closes it; one that reads, makes or edits runs, one that deletes or sends something out asks, and what the app answers no longer makes later calls ask. The deployment says it of an app it has reviewed. An owner can say otherwise in Loam. Default false. Written only when true.",
+					"type": "boolean"
+				},
 				"caller_identity": {
 					"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. On a hosted deployment the reader takes `account` alone.",
 					"type": "array",

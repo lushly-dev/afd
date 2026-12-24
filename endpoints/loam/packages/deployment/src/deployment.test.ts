@@ -1554,6 +1554,7 @@ ${extraCommands}`;
 	});
 
 	it('falls back to MCP 2025-06-18 initialize with SSE responses and to plain MCP tools/list', async () => {
+		let hint = {};
 		const server = createServer(async (req, res) => {
 			if (req.method === 'DELETE') {
 				res.writeHead(200).end();
@@ -1611,7 +1612,7 @@ ${extraCommands}`;
 							tools: [
 								{
 									name: 'draft-show',
-									annotations: { readOnlyHint: true },
+									annotations: { readOnlyHint: true, ...hint },
 									inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
 								},
 								{
@@ -1654,6 +1655,13 @@ ${extraCommands}`;
 			const overridden = await analyzeDeployment(overriddenPaths.config, { discover: true });
 			expect(overridden.refusals).toEqual([]);
 			expect(overridden.instanceRefusals).toEqual([]);
+
+			// The server's word that the tool deletes still counts, as it does in the kernel (#5633).
+			hint = { destructiveHint: true };
+			const hinted = await analyzeDeployment(overriddenPaths.config, { discover: true });
+			expect(hinted.instanceRefusals).toEqual([
+				expect.objectContaining({ code: 'INSTANCE_PREVIEW_INVALID' }),
+			]);
 		} finally {
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 		}
@@ -1988,6 +1996,37 @@ bearer_env = "LOAM_TEST_TOKEN"
 				['work', 'project/exports'],
 				['other', undefined],
 			]);
+	});
+
+	it('#5633: projects trusted from a version 5 file only when true, and refuses it in an earlier one', async () => {
+		const file = (version: number, trusted: string) => `deployment_version = ${version}
+[apps.work]
+app = "mail"
+package = "mail"
+prefix = "work"
+audience = "person"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+${trusted}`;
+		const project = async (trusted: string) => {
+			const paths = await layout(file(5, trusted), { mail: mountedPackage('mail') });
+			const written = await write_(paths, join(paths.root, 'private/mounts.json'));
+			if (!written.ok) throw new Error(JSON.stringify(written));
+			return written.projection;
+		};
+		const trusted = await project('trusted = true');
+		const said = await project('trusted = false');
+		const silent = await project('');
+		expect(trusted.apps[0]).toMatchObject({ trusted: true });
+		// Not trusted is what an entry that says nothing is, so saying so changes nothing.
+		expect(said).toEqual(silent);
+		expect(silent.apps[0]).not.toHaveProperty('trusted');
+		const early = await layout(file(4, 'trusted = true'), { mail: mountedPackage('mail') });
+		const analysis = await analyzeDeployment(early.config);
+		expect([...analysis.refusals, ...analysis.instanceRefusals].map(({ key }) => key)).toContain(
+			'apps.work.trusted'
+		);
 	});
 
 	it('#5639: projects caller_identity in one order from a version 5 file, and refuses it in an earlier one', async () => {

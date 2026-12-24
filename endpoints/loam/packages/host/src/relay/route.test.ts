@@ -81,6 +81,9 @@ let script:
 	| undefined;
 const journal: JournalRecord[] = [];
 let enabled = true;
+/** More of the instance's record, and its manifest's `[mount]`, for the trusted app (#5633). */
+let record: Partial<WorkspaceAppV1> = {};
+let mount: object | undefined;
 let people: Map<string, 'member' | 'owner'>;
 
 async function recordingFetch(
@@ -122,7 +125,8 @@ function openRelay(
 				entry: entry(extra),
 				url: fixtureUrl,
 				bearer: BEARER,
-				manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				manifest: async () =>
+					({ plugin: { id: 'notes', kind: 'mounted' }, ...(mount ? { mount } : {}) }) as never,
 				...(identity ? { identity } : {}),
 			},
 		],
@@ -141,7 +145,8 @@ function openRelay(
 				? ({
 						id: 'work',
 						listed: 'g1',
-						overrides: enabled ? {} : { enabled: false },
+						...record,
+						overrides: { ...record.overrides, ...(enabled ? {} : { enabled: false }) },
 					} as WorkspaceAppV1)
 				: null,
 		projects: async () => [ATLAS, VAULT],
@@ -334,6 +339,8 @@ beforeEach(async () => {
 	journal.length = 0;
 	script = undefined;
 	enabled = true;
+	record = {};
+	mount = undefined;
 	people = new Map([
 		['usr_bea', 'member'],
 		['usr_olu', 'owner'],
@@ -678,6 +685,29 @@ describe('P6-E5: decided and rebuilt, against a real AFD instance', () => {
 			)
 		).toBe(true);
 		expect(JSON.stringify(journal)).not.toMatch(/arg-text|bearer-secret|ok/);
+	});
+
+	it("a trusted app's listed commands pass, by the server's own record at each request and never by the page's word (#5633)", async () => {
+		mount = { prefix: 'work', tools: [{ tool: 'notes-delete', effects: ['store-write'] }] };
+		await relay.close();
+		relay = openRelay();
+		await relay.catalogs.rediscover('work');
+		const remove = async () => {
+			const answer = await send(call('afd-call', { command: 'notes-delete', trusted: true }));
+			return answer.status === 200 ? 'passed' : refusalOf(answer).code;
+		};
+		expect(await remove()).toBe('MOUNT_COMMAND_NOT_EXPOSED');
+		const server = { app: 'notes', transport: 'http', route: 'mounts/work/mcp' } as const;
+		// The deployment's word, an owner's no to it, an owner's yes, and a yes given for another server.
+		record = { ...server, trusted: true };
+		expect(await remove()).toBe('passed');
+		record = { ...server, trusted: true, overrides: { trusted: false } };
+		expect(await remove()).toBe('MOUNT_COMMAND_NOT_EXPOSED');
+		record = { ...server, overrides: { trusted: true } };
+		expect(await remove()).toBe('passed');
+		record = { ...server, app: 'other', overrides: { trusted: true } };
+		expect(await remove()).toBe('MOUNT_COMMAND_NOT_EXPOSED');
+		expect(ran.filter((each) => each.command === 'notes-delete')).toHaveLength(2);
 	});
 
 	it('P6-E5: a command missing from the catalog discovers again once, and is refused if still absent; never more than once in 30 seconds', async () => {

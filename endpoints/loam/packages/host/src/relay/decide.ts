@@ -14,6 +14,7 @@ import {
 	type InstanceCatalogV1,
 	isMetaTool,
 	type MembershipV1,
+	openToAgents,
 	type ProjectV1,
 	pinMountedInput,
 	type ScopeV1,
@@ -42,6 +43,8 @@ export interface DecideContext {
 	membership: MembershipV1;
 	/** The server's `project` table, read for this request. */
 	projects: readonly ProjectV1[];
+	/** Whether the app is trusted, by the server's `workspace-app` record read for this request (#5633). */
+	trusted?: boolean;
 	/** The instance's catalog as the relay last discovered it, or none yet. */
 	catalog: InstanceCatalogV1 | undefined;
 	/** The callee's effective scope levels (`scopeLevelsOf`), so project-only mounts without `projects` refuse workspace calls. */
@@ -356,7 +359,8 @@ function decideCommandAccess(
 	scope: ScopeV1 | undefined,
 	context: DecideContext
 ): { ok: true; slug?: string; claimedCaller?: string } | DecideRefusal {
-	// Exposure, as discovery computed it: never recomputed from annotations (D65). A command the entry
+	// Exposure, as discovery computed it: never recomputed from annotations (D65); in a trusted app, a listed command is
+	// open to agents too, as the page's kernel opens it (#5633). A command the entry
 	// lets apps alone call (`expose.apps`, phase 5's 7.5; #3836) passes only when the server's own records
 	// confirm the calling app instance is enabled, holds the served `calls` grant, and lists this command
 	// under `[[calls]]` for this callee app.
@@ -372,7 +376,9 @@ function decideCommandAccess(
 			context.caller.grants,
 			context.caller.calls
 		);
-	if (!command.expose.palette && !command.expose.agent && !appGranted) return notExposed();
+	const exposed =
+		command.expose.palette || openToAgents(context.entry, command, context.trusted === true);
+	if (!exposed && !appGranted) return notExposed();
 	// Step 11: the command at the message's scope, or at workspace level (11.0); no step skipped for want of a scope.
 	const refused = access(context, scope ?? { workspace: context.workspace });
 	if (refused) return refused;
@@ -407,9 +413,7 @@ function decideCommandAccess(
 	return {
 		ok: true,
 		...(slug !== undefined ? { slug } : {}),
-		...(appGranted && !command.expose.palette && !command.expose.agent && context.caller
-			? { claimedCaller: context.caller.instance }
-			: {}),
+		...(appGranted && !exposed && context.caller ? { claimedCaller: context.caller.instance } : {}),
 	};
 }
 

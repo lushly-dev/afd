@@ -1,6 +1,6 @@
 /**
  * @fileoverview `loam-autonomy-section` (phase 4 specification, 4.5, 3.5 and 13), the settings tree's Autonomy entry:
- * the advisory notice above the rows, the workspace's rows with its mode and ceiling, the active project's rows, the
+ * the advisory notice above the rows, which connected apps are trusted (#5633), the workspace's rows with its mode and ceiling, the active project's rows, the
  * person's own cap, and why a command gets its mode, the chain `autonomy-get` gives. It reads the scope it shows alone,
  * `{ project }` in a project and `{ level: 'workspace' }` otherwise, a page at a time, so the general controls and the
  * cap always show however many rules a workspace holds; "Show more rules" reads the next page. Every read and write is a command
@@ -22,6 +22,7 @@ import {
 	rowWords,
 } from './autonomy-words.js';
 import { button, el, SettingsElement } from './parts.js';
+import type { TrustSectionV1 } from './trusted-apps.js';
 
 interface Answer<T = unknown> {
 	success: boolean;
@@ -96,6 +97,8 @@ export class LoamAutonomySection extends SettingsElement {
 	#listed: Listed | undefined;
 	/** The scope `#listed` was read in. */
 	#listedFor: string | undefined;
+	/** Draws the trusted apps as read last (`trusted-apps.ts`, loaded with the section); a failed read keeps them. */
+	#trust: ((section: TrustSectionV1) => HTMLElement[]) | undefined;
 	#status = el('p', { class: 'status', role: 'status', 'aria-live': 'polite' });
 	#body = el('div', { class: 'fields' });
 	#explained = el('div', { class: 'section', id: 'autonomy-explained' });
@@ -164,8 +167,15 @@ export class LoamAutonomySection extends SettingsElement {
 	async read(): Promise<void> {
 		const generation = ++this.#reads;
 		this.#healthReads += 1;
-		const listed = await this.#call<Listed>('autonomy-list', this.#asked(), this.scope);
+		const scope = this.scope;
+		const [listed, trust] = await Promise.all([
+			this.#call<Listed>('autonomy-list', this.#asked(), scope),
+			import('./trusted-apps.js')
+				.then((mod) => mod.readTrust((name, input) => this.#call(name, input, scope)))
+				.catch(() => undefined),
+		]);
 		if (generation !== this.#reads) return;
+		this.#trust = trust ?? this.#trust;
 		const key = JSON.stringify([this.scope, this.project?.id ?? null]);
 		if (!listed.success || !listed.data) {
 			// The cap and the general controls stay: what was read for this scope, else nothing to change, with the
@@ -216,6 +226,16 @@ export class LoamAutonomySection extends SettingsElement {
 		const { rows, ceiling, cap, writable, cursor } = this.#listed as Listed;
 		const general = rows.find((row) => row.id === 'workspace/-/*/*');
 		const parts: HTMLElement[] = [
+			...(this.#trust?.({
+				titleOf: this.#title,
+				writable: writable.workspace.writable,
+				note: this.#note(writable.workspace),
+				failed,
+				status: this.#status,
+				read: () => this.read(),
+				root: this.shadowRoot,
+				el,
+			}) ?? [el('p', { class: 'error' }, 'The trusted apps could not be read.')]),
 			this.#level(
 				'Workspace',
 				'workspace',

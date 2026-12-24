@@ -82,7 +82,40 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			{ pointer: '/ui/automations' },
 			{ pointer: '/ui/documents/*/editor/kit' },
 			{ pointer: '/ui/documents/*/row_schema' },
+			{ pointer: '/mount/tools/*/sends' },
 		]);
+	});
+
+	it('#5633: a mounted tool says whether it sends anything out, from version 5', () => {
+		const mounted = (manifest_version: number, sends: unknown) => ({
+			manifest_version,
+			protocol: 1,
+			afd_contract: '1.0',
+			plugin: {
+				id: 'pictures',
+				title: 'Pictures',
+				version: '0.1.0',
+				description: 'Makes and edits pictures.',
+				kind: 'mounted',
+				domains: ['pictures'],
+			},
+			mount: {
+				prefix: 'pictures',
+				transport: 'http',
+				tools: [{ tool: 'picture-make', effects: ['external'], sends }],
+			},
+		});
+		for (const sends of [true, false]) {
+			const read = readManifest(mounted(5, sends));
+			expect(codes(read)).toEqual([]);
+			expect(read.ok && read.manifest.mount?.tools?.[0]).toMatchObject({ sends });
+		}
+		expect(readManifest(mounted(5, 'no')).ok).toBe(false);
+		for (const version of [1, 2, 3, 4])
+			expect(codes(readManifest(mounted(version, false))), `${version}`).toContainEqual([
+				'MANIFEST_SURFACE_UNAVAILABLE',
+				'mount.tools[0].sends',
+			]);
 	});
 
 	it('P7-A8: a headless worker app, Groceries, reads with its .js handlers', () => {

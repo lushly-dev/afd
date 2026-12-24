@@ -25,7 +25,14 @@ describe('the autonomy section’s words', () => {
 
 	it('explains each step of the chain: the deciding row, a bound, the cap', () => {
 		expect(chainWords({ id: 'default', mode: 'act', as: 'mode' }, titleOf, undefined)).toBe(
-			'Act, from the default (act on reads, ask before changes and before a mounted server’s tools, but a vouched server’s reads)'
+			'Act, from the default (act on reads and on a trusted app’s edits, ask before other changes and before a mounted server’s tools, but a vouched server’s reads)'
+		);
+		// A trusted app's own label is no row, so it is never worded as one (#5633).
+		expect(chainWords({ id: 'sends', mode: 'ask', as: 'ceiling' }, titleOf, undefined)).toBe(
+			'Bounded to Ask first by the app’s own label: it sends something out'
+		);
+		expect(chainWords({ id: 'unsaid', mode: 'ask', as: 'ceiling' }, titleOf, undefined)).toBe(
+			'Bounded to Ask first by the app’s own label: it does not say what it changes'
 		);
 		expect(
 			chainWords({ id: 'project/prj_atlas/*/*', mode: 'act', as: 'mode' }, titleOf, 'Atlas')

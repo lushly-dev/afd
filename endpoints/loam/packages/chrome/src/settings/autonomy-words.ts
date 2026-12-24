@@ -47,6 +47,12 @@ export function rowWords(
 	return row.command === undefined ? `${app}, every command` : `${app}: ${row.command}`;
 }
 
+/** A trusted app's own label, where it is what asks (#5633), as the end of `Bounded to Ask first by …`. */
+const LABEL_WORDS: Readonly<Record<string, string>> = {
+	sends: 'the app’s own label: it sends something out',
+	unsaid: 'the app’s own label: it does not say what it changes',
+};
+
 /** One step of `autonomy-get`'s chain in words: the row that decided the mode, a bound, or the person's cap. */
 export function chainWords(
 	step: { id: string; mode: Mode; as: 'mode' | 'ceiling' | 'cap' },
@@ -57,8 +63,8 @@ export function chainWords(
 	if (step.as === 'cap') return `Your own cap: ${mode}`;
 	const where =
 		step.id === 'default'
-			? 'the default (act on reads, ask before changes and before a mounted server’s tools, but a vouched server’s reads)'
-			: placeWords(step.id, titleOf, projectName);
+			? 'the default (act on reads and on a trusted app’s edits, ask before other changes and before a mounted server’s tools, but a vouched server’s reads)'
+			: (LABEL_WORDS[step.id] ?? placeWords(step.id, titleOf, projectName));
 	return step.as === 'mode' ? `${mode}, from ${where}` : `Bounded to ${mode} by ${where}`;
 }
 

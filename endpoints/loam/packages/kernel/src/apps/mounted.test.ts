@@ -22,6 +22,7 @@ import type {
 	McpToolCallResult,
 	MountTransport,
 } from '../types.js';
+import { flagsOf } from './exposure.js';
 import {
 	AUTO_DISCOVERY_MS,
 	boundRecorded,
@@ -29,7 +30,6 @@ import {
 	DISCOVERY_DEADLINE_MS,
 	DISCOVERY_LIMITS,
 	discoverInstance,
-	flagsOf,
 	type MountFailureCode,
 	parseMountedResult,
 	pinMountedInput,

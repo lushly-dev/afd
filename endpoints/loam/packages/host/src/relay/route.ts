@@ -30,6 +30,7 @@ import {
 	previewReady,
 	previewSpecOf,
 	type ScopeV1,
+	trustedApp,
 	type WorkspaceAppV1,
 } from '@lushly-dev/loam-kernel/mounted';
 import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
@@ -868,10 +869,11 @@ export function createRelay(options: RelayOptions): Relay {
 			// The records each decision reads, read for it: after the body arrives, and again after a rediscovery, so a
 			// project closed or caller disabled while a request was still arriving is closed to it (the trust review, Astra).
 			const contextNow = async (callerName?: string): Promise<DecideContext> => {
-				const [membership, projects, calleeScopeLevels, calleeGated, callerRecord] =
+				const [membership, projects, record, calleeScopeLevels, calleeGated, callerRecord] =
 					await Promise.all([
 						options.membership(person),
 						options.projects(),
+						options.workspaceApp(name),
 						scopeLevelsOf(instance),
 						options.calleeGated
 							? options.calleeGated(name).catch(() => true)
@@ -899,6 +901,7 @@ export function createRelay(options: RelayOptions): Relay {
 					person,
 					membership,
 					projects,
+					trusted: trustedApp(record ?? undefined, instance.entry),
 					catalog: catalogs.get(name),
 					calleeScopeLevels,
 					...(calleeGated ? { calleeGated: true } : {}),

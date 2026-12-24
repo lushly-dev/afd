@@ -238,7 +238,8 @@ export function projectionOf(
 ): ProjectionV5 {
 	const apps: Array<
 		ProjectionAppV2 &
-			Pick<ProjectionAppV4, 'labels' | 'approvals' | 'views' | 'tasks' | 'caller_identity'>
+			Pick<ProjectionAppV4, 'labels' | 'approvals' | 'views' | 'tasks' | 'caller_identity'> &
+			Pick<ProjectionV5['apps'][number], 'trusted'>
 	> = instances.map((effect) => {
 		const { id, entry, mounted, prefix, transport } = effect;
 		return {
@@ -275,6 +276,8 @@ export function projectionOf(
 			...(mounted && 'views' in entry && entry.views === true ? { views: true } : {}),
 			// Whether Loam may start and read MCP Tasks on this instance (Mail step F8, 7.4): the deployer's opt-in.
 			...(mounted && 'tasks' in entry && entry.tasks === true ? { tasks: true } : {}),
+			// Whether agents may use it as an app the person approved (#5633): the deployer's word, which an owner may change.
+			...(mounted && 'trusted' in entry && entry.trusted === true ? { trusted: true } : {}),
 			// Which facts about each call the engine is told (#5639), in one order, so a reordered list changes nothing.
 			...(mounted && 'caller_identity' in entry && callerIdentityOf(entry.caller_identity)
 				? { caller_identity: callerIdentityOf(entry.caller_identity) }

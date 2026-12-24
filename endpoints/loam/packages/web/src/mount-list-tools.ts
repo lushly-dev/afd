@@ -50,13 +50,14 @@ function throwIfAborted(signal?: AbortSignal): void {
 }
 
 /**
- * Copy only safe allow-listed fields of one listed MCP tool, stripping `outputSchema` and `annotations`
- * before leaving the transport. If `inputSchema` exceeds `PLAIN_MCP_TRANSPORT_LIMITS`, drop the schema
+ * Copy only safe allow-listed fields of one listed MCP tool, stripping `outputSchema` and `annotations`, but for its
+ * `destructiveHint`, before leaving the transport. If `inputSchema` exceeds `PLAIN_MCP_TRANSPORT_LIMITS`, drop the schema
  * and return a bounded `{ name, schemaUnusable: true }` marker so kernel discovery can emit `MOUNT_SCHEMA_UNUSABLE`.
  */
 export function sanitizeListedTool(raw: unknown): McpTool | undefined {
 	if (!isRecord(raw) || typeof raw.name !== 'string' || raw.name === '') return undefined;
-	const { name, title, description, inputSchema, _meta } = raw;
+	const { name, title, description, inputSchema, _meta, annotations } = raw;
+	const destructiveHint = isRecord(annotations) ? annotations.destructiveHint : undefined;
 	if (inputSchema !== undefined) {
 		if (
 			deeperThan(inputSchema, PLAIN_MCP_TRANSPORT_LIMITS.depth) ||
@@ -77,6 +78,7 @@ export function sanitizeListedTool(raw: unknown): McpTool | undefined {
 		...(typeof description === 'string' ? { description } : {}),
 		...(inputSchema !== undefined ? { inputSchema } : {}),
 		...(safeMeta !== undefined ? { _meta: safeMeta } : {}),
+		...(typeof destructiveHint === 'boolean' ? { destructiveHint } : {}),
 	};
 }
 

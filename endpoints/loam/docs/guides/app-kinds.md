@@ -40,6 +40,22 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
 - **Manifest:** `manifest_version = 5`, `plugin.kind = "mounted"`, `[mount] prefix = "<id>"`, `transport = "http"` (or `stdio` on desktop only; static hosts refuse `stdio` with `MOUNT_TRANSPORT_UNAVAILABLE`).
 - **Command exposure (D65):** every mounted command's exposure is explicit (`expose = { agent, palette, apps, mcp, cli }`), configured either in the deployment (`loam.deployment.toml`) or a plugin's `[engine.mount.commands."<name>"]`. Naming a command table replaces the instance default for that command.
 - **Untrusted content labels (D144):** mounted servers are treated as untrusted content sources. Configure `labels = "per-part"` or `labels = "whole"` so Loam attaches `dev.loam/labels` markers and propagates taint across tool calls and copilot context.
+- **Trusted apps (D251):** set `trusted = true` on the app's entry in `loam.deployment.toml` (`deployment_version = 5`) once you have reviewed it, or let an owner turn it on under Settings, Autonomy, Trusted apps. Agents can then use every command the app's manifest lists: reading, making and editing run, and deleting or sending something out asks the person first. An app can't mark itself trusted. **Label each tool honestly** in `[[mount.tools]]`, because the labels decide what asks:
+
+  ```toml
+  [[mount.tools]]
+  tool = "picture-make"
+  effects = ["external", "store-write"]
+  sends = false            # calls an outside model, but sends nothing to anyone
+
+  [[mount.tools]]
+  tool = "picture-share"
+  effects = ["external"]   # with no `sends = false`, taken to send something out, so it asks
+  ```
+
+  Give each tool the exact name its server uses, or it stays closed. A tool that deletes must report `destructive: true` from the server, or have `destructive = true` on its entry under `commands`. A tool that changes something and gives no `effects` asks every time. A plain MCP server's own hint counts here: `destructiveHint: true` asks, and with no hint a tool that changes something asks until its entry says `destructive = false`.
+
+  An owner's yes is for one server. Loam can't see a changed address behind the same instance, so give a different server a new instance id.
 - **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).
 - **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
 - **Who is calling:** name `account`, `calling-app` or both in `caller_identity` to be told a private ID for the signed-in account and which app is asking (a hosted deployment tells the account alone; [the guide](plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)).

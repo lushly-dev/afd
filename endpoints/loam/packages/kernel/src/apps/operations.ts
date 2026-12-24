@@ -183,6 +183,7 @@ function instanceOf(record: AppRecord, host: AppsHost): AppInstance {
 		audience: entry.audience ?? 'person',
 		transport: entry.transport ?? record.manifest?.mount?.transport ?? 'http',
 		state: record.state,
+		...(mounted?.trusted() ? { trusted: true as const } : {}),
 		commands: record.commands.length,
 		hidden: record.commands.length - host.commandRows(record.instance).length,
 		...(mounted?.reading.protocolVersion !== undefined
@@ -420,6 +421,10 @@ export function createOperations(
 		redact: (record) => boundRecorded(record, host.scope.oversized),
 		applyCatalog(instance, catalog) {
 			records.get(instance)?.mounted?.applyCatalog(catalog);
+		},
+		trusted: (instance) => records.get(instance)?.mounted?.trusted() === true,
+		followTrust() {
+			for (const record of records.values()) record.mounted?.followTrust();
 		},
 		async refreshInstance(instance, person) {
 			const record = records.get(instance);

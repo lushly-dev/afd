@@ -48,8 +48,14 @@ export interface CopilotDeps {
 				deployerText: string;
 				task?: 'optional' | 'required';
 				taskState?: string;
+				/** Its app is trusted and its manifest lists it (#5633). */
+				trusted?: true;
+				/** It is a trusted app's and sends something out (#5633). */
+				sends?: true;
 		  }
 		| undefined;
+	/** Whether an instance is an app trusted now (#5633). Absent: none is. */
+	trusts?(instance: string): boolean;
 	/** A native or view app's command whose app holds the `http` grant (5.3). Absent: none does. */
 	holdsHttp?(name: string): boolean;
 	/** Whether an instance holds the `http` grant (9.3: `shell-open`'s route under taint). */

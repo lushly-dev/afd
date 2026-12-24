@@ -9,6 +9,7 @@ import {
 	AUTONOMY_MODES,
 	type AutonomyModeV1,
 	type AutonomyRowV1,
+	type TrustedCallV1,
 } from '../scope/phase4-records.js';
 
 export { AUTONOMY_MODES, type AutonomyModeV1, type AutonomyRowV1 };
@@ -26,6 +27,8 @@ export interface AutonomyCommandV1 {
 	 * (phase 5 specification, 5.1, 6.1): its reads default to `act`.
 	 */
 	vouched?: boolean;
+	/** A command of a trusted app: whether it runs, or why an agent asks first (#5633). */
+	trust?: TrustedCallV1;
 }
 
 /** One step of the explanation: the row (or `default`) that decided the mode, a ceiling that bounded it, the cap. */
@@ -85,11 +88,13 @@ export const above = (mode: AutonomyModeV1, bound: AutonomyModeV1): boolean =>
  * The default (4.2 step 3, D156): act on reads, ask before changes, ask before any tool of a mounted server, but the
  * reads of one whose entry says `labels = "per-part"` (phase 5 specification, 6.1), and `shell-open`, navigation that
  * holds no data (9.3), and the builder's draft commands of phase 7 (`app-create`, `app-draft-write`, `app-check`, and D215's
- * `app-import-chunk` and `app-import-finish`), which act.
+ * `app-import-chunk` and `app-import-finish`), which act. A trusted app's command follows its own label (#5633): one
+ * that reads, makes or edits acts, and one that deletes, sends or does not say asks.
  */
 export const defaultMode = (
-	command: Pick<AutonomyCommandV1, 'mutation' | 'mounted' | 'vouched'> & { name?: string }
+	command: Pick<AutonomyCommandV1, 'mutation' | 'mounted' | 'vouched' | 'trust'> & { name?: string }
 ): AutonomyModeV1 =>
+	command.trust === 'runs' ||
 	[
 		'shell-open',
 		'app-create',
@@ -192,6 +197,10 @@ export function resolveAutonomy(input: {
 		if (row.command !== undefined && row.command !== command.name) continue;
 		boundBy(row.id, row.mode);
 	}
+	// A trusted app's command that sends something out, or does not say what it does, asks under a row for all of an
+	// app's commands or every app's: only a row for this very command lets it act (#5633).
+	if ((command.trust === 'sends' || command.trust === 'unsaid') && decidedBy?.command === undefined)
+		boundBy(command.trust, 'ask');
 	const cap = input.cap ?? null;
 	if (cap !== null) {
 		chain.push({ id: 'cap', mode: cap, as: 'cap' });

@@ -176,6 +176,34 @@ describe('P6-E5: the effective command, through the meta-tools and the `grouped`
 		);
 	});
 
+	it("a trusted app's listed commands pass, except one its entry closes to agents; one it does not list never does (#5633)", () => {
+		const hidden = { mutation: true, expose: { palette: false, agent: false } };
+		const catalog: InstanceCatalogV1 = {
+			...CATALOG,
+			commands: [
+				command('notes-make', { ...hidden, trust: 'runs' }),
+				command('notes-delete', { ...hidden, destructive: true, trust: 'held' }),
+				command('notes-unlisted', hidden),
+			],
+		};
+		const call = (named: string, extra: Partial<DecideContext> = {}) =>
+			decide({ name: 'afd-call', arguments: { command: named } }, { catalog, ...extra });
+		const refused = { code: 'MOUNT_COMMAND_NOT_EXPOSED' };
+		for (const named of ['notes-make', 'notes-delete']) {
+			expect(call(named, { trusted: true }), named).toMatchObject({ kind: 'command' });
+			for (const trusted of [false, undefined])
+				expect(call(named, trusted === undefined ? {} : { trusted }), named).toMatchObject(refused);
+		}
+		expect(call('notes-unlisted', { trusted: true })).toMatchObject(refused);
+		const closed = entry({
+			commands: { 'work-notes-make': { expose: { agent: false } } },
+		} as Partial<ProjectionAppV1>);
+		expect(call('notes-make', { trusted: true, entry: closed })).toMatchObject(refused);
+		expect(call('notes-delete', { trusted: true, entry: closed })).toMatchObject({
+			kind: 'command',
+		});
+	});
+
 	it('P6-E5: `afd-call` with no or a non-string `command`, or a non-object `input`, REQUEST_INVALID', () => {
 		expect(codeOf({ name: 'afd-call', arguments: {} })).toBe('REQUEST_INVALID');
 		expect(codeOf({ name: 'afd-call', arguments: { command: 3 } })).toBe('REQUEST_INVALID');

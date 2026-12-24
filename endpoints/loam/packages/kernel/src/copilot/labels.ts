@@ -393,6 +393,8 @@ export interface MountedToolV1 {
 	inputSchema: unknown;
 	/** The deployer's words for the instance: its entry's or manifest's title and description. */
 	deployerText: string;
+	/** Its app is trusted and its manifest lists it (#5633): its own description is given, as its claim. */
+	trusted?: true;
 	/** MCP Tasks support declared by the mounted catalog (Mail F8, spec §6.7). */
 	task?: 'optional' | 'required';
 	/** Read-only command of the same instance that reports work state for a task (Mail F8, spec §6.7). */
@@ -400,7 +402,7 @@ export interface MountedToolV1 {
 }
 
 /**
- * 4.5's listing of a mounted command, or undefined when it is not listed: a `per-part` instance's own description as
+ * 4.5's listing of a mounted command, or undefined when it is not listed: a `per-part` or trusted instance's own description as
  * its claim and its schema's structural keywords, its names and values as sent; a `whole` instance's deployer text alone, with the schema cut to structural
  * keywords. A `whole` tool the deployer does not name and whose kept strings are not all identifiers is not listed;
  * one it names keeps its listing with `{ type: 'object' }`.
@@ -417,7 +419,7 @@ export function mountedTool(tool: MountedToolV1): CopilotToolV1 | undefined {
 			: tool.task === 'optional'
 				? ` Supports task-start.${tool.taskState ? ` State command: ${tool.taskState}.` : ''}`
 				: '';
-	if (tool.labels === 'per-part') {
+	if (tool.labels === 'per-part' || tool.trusted) {
 		let kept: Record<string, unknown>;
 		try {
 			kept = structural(schema, 0, false) as Record<string, unknown>;
