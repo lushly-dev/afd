@@ -175,8 +175,7 @@ export function redactSafely(
 				success: record.result?.success === true,
 				error: {
 					code: 'JOURNAL_REDACTION_FAILED',
-					message:
-						'The journal could not redact this entry, so it keeps neither its input nor its result',
+					message: 'Its input and result could not be redacted, so neither is kept',
 				},
 			},
 			unreplayable: true,
@@ -484,8 +483,8 @@ export async function createKernelParts(
 	// One journal middleware, shared by every registry, so they share one journal sequence. Each entry is held to
 	// `loam.limits.journalEntryBytes` whole, after the redaction (phase 4 specification, section 11).
 	const thrownTraces = new Set<string>();
-	const clearThrown = (traceId: string) => {
-		thrownTraces.delete(traceId);
+	const clearThrown = (traceId?: string) => {
+		thrownTraces.delete(traceId as string);
 	};
 	const observeThrows: CommandMiddleware = async (_name, _input, context, next) => {
 		try {
@@ -569,7 +568,7 @@ export async function createKernelParts(
 						try {
 							return await gate(name, input, context, next);
 						} finally {
-							if (typeof context.traceId === 'string') clearThrown(context.traceId);
+							clearThrown(context.traceId);
 						}
 					},
 			// Outside the journal: tracks hosted MCP calls that enter the chain without `execute` (#2117).
@@ -1434,7 +1433,13 @@ export async function createKernelParts(
 		// Phase 6's, so `late/` builds it: before stage B has rebuilt `current`, nothing is served. A server's call
 		// reaches this page's listeners as a call made here does (documents specification, 5.4).
 		mcpOptions: () => (lateInstalled ? lateParts?.mcpOptions(current, listeners) : undefined),
-		inboundCommands: inboundCache(() => [commandSet, current.commands, registries, apps]),
+		inboundCommands: inboundCache(() => [
+			commandSet,
+			current.commands,
+			registries,
+			apps,
+			lateParts,
+		]),
 	};
 }
 

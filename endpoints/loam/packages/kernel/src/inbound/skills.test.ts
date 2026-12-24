@@ -18,7 +18,7 @@ const DUMMY_SOURCE: InboundSourceV1 = {
 	agent: {
 		call: async <T = unknown>() => ({ success: true, data: {} as T }),
 	},
-	commands: () => ({ shell: [], apps: [] }),
+	commands: () => ({ shell: [], apps: [], mounted: [] }),
 };
 
 const VALID_SKILL_MD = (name: string, body = '# Guide\n') =>

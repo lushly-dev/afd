@@ -137,7 +137,7 @@ export function validateAppearancePatch(
 				return refuse(
 					key,
 					`A complete appearance needs ${key}`,
-					'Pass both theme and density, or omit replace to merge a partial appearance'
+					'Pass both theme and density, or omit replace to merge one'
 				);
 			}
 		}

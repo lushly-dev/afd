@@ -45,7 +45,7 @@ import type { CopilotDeps, CopilotParts } from './deps.js';
 import { createEnforcement, type DecisionV1, gateHooksOf } from './enforce.js';
 import { copilotContextFields } from './fields.js';
 import { createHealth } from './health.js';
-import { forRuntime } from './labels.js';
+import { forRuntime, mountedListing } from './labels.js';
 import {
 	COPILOT_EXPOSE,
 	COPILOT_PORT_REFUSE,
@@ -1401,6 +1401,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			approvalHealth,
 		] as unknown as ZodCommandDefinition[],
 		internal: [portRefuse] as unknown as ZodCommandDefinition[],
+		listed: mountedListing(deps),
 		sanitizeCode: runs.sanitizeCode,
 		bootOnly: [turnSettle, ...runs.bootOnly] as unknown as ZodCommandDefinition[],
 		contextFields,

@@ -12,6 +12,7 @@ import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
 import type { AutonomyModeV1, Enforcement } from './enforce.js';
 import type { HealthReasonV1 } from './health.js';
+import type { listTools } from './labels.js';
 import type { TaintDeps } from './taint.js';
 import type {
 	AttachedContentV1,
@@ -220,6 +221,8 @@ export interface CopilotParts {
 	commands: ZodCommandDefinition[];
 	/** `copilot-port-refuse`, which `INTERNAL_COMMANDS` keeps out of every list. */
 	internal: ZodCommandDefinition[];
+	/** Mounted commands as 4.5 lists them for the copilot, for an agent outside Loam (phase 6's 10.8). */
+	listed(commands: Parameters<typeof listTools>[0]): ReturnType<typeof listTools>;
 	/** A run's code as 9.8 keeps a call's: a known code, else `COMMAND_FAILED` (`MOUNT_TOOL_ERROR` when mounted). */
 	sanitizeCode(command: string, code: string | undefined): string | undefined;
 	/** `copilot-turn-settle`, in `BOOT_ONLY`. */

@@ -15,6 +15,7 @@ import {
 	stateNow,
 } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
+import { isOutsideAgent, raisingApp } from '../trust-records.js';
 import type { SettingsKit } from './settings.js';
 
 export { KERNEL_ONLY_FIELDS, type StoredConfirmation, stateNow };
@@ -44,12 +45,12 @@ export const ID = /^s?ntf_[a-z0-9]{16}$/;
  * Who a caller is to its confirmations (R1), each in a namespace of its own (step 6's second round, 5), so an instance
  * named `person` or `agents` is never the shell's or an agent's: `app:<instance>`, the agent interface's `agents:<person>`
  * or `copilot:<person>`, or `person` for a person's own gesture. A named client of the desktop's inbound endpoint has
- * one of its own, `agents:<person>:loam-inbound-<client>` (phase 6's 10.8, #3574), from `confirmationOpener`, which
- * gives the opener here.
+ * one of its own, `agents:<person>:loam-inbound-<client>` (phase 6's 10.8, #3574), from `clientOpener`, and an app's call
+ * for it that bucket with ` app:<instance>` after it (#5633).
  */
 export const bucketOf = (opener: Opener): string | undefined =>
 	opener.kind === 'app'
-		? `app:${opener.owner.id}`
+		? (opener.bucket ?? `app:${opener.owner.id}`)
 		: opener.kind === 'agent'
 			? opener.bucket
 			: opener.kind === 'shell'
@@ -57,8 +58,23 @@ export const bucketOf = (opener: Opener): string | undefined =>
 				: undefined;
 
 /**
+ * Whose a confirmation is when `actor` is an agent outside Loam (phase 6's 10.8, #3574): its client's alone, so its five
+ * pending, its answers and its decline windows are not another client's. One an app raises while it runs a command for
+ * that agent (#5633) is the client's under the app's name: the client reads and withdraws it, no other client or app
+ * does, and it is never the same question as the client's own identical call. It stays the app's call, and runs again as
+ * the app's once confirmed. `PERSON_LIMIT` bounds every client's together.
+ */
+export function clientOpener(opener: Opener, actor: CommandContext['actor']): Opener {
+	if (opener.kind !== 'agent' && opener.kind !== 'app') return opener;
+	if (!isOutsideAgent(actor)) return opener;
+	const client = `agents:${actor.onBehalfOf ?? 'local'}${actor.id === 'loam-inbound' ? '' : `:${actor.id}`}`;
+	return { ...opener, bucket: opener.kind === 'app' ? `${client} app:${opener.owner.id}` : client };
+}
+
+/**
  * The one ownership rule (R1; second round, 5): whether `bucket` raised `row`, so it may `confirmation-get` it,
- * `confirmation-withdraw` it, and see its stored result in a list. A person's own gesture owns none.
+ * `confirmation-withdraw` it, and see its stored result in a list. A person's own gesture owns none, and a client outside
+ * Loam owns what an app asked for it.
  */
 export const ownedBy = (
 	row: { cbucket?: unknown; cslot?: unknown; confirmation?: { session?: unknown } },
@@ -68,7 +84,7 @@ export const ownedBy = (
 	bucket !== undefined &&
 	bucket !== 'person' &&
 	row.cslot === undefined &&
-	row.cbucket === bucket &&
+	(row.cbucket === bucket || String(row.cbucket).startsWith(`${bucket} app:`)) &&
 	// The copilot's own session's alone (phase 5's 6.2, T19): every session of a person shares its bucket, so a copilot
 	// row with no session is no session's (10.2.4), never every session's.
 	(row.confirmation?.session === undefined
@@ -493,12 +509,13 @@ export function noteBus(
 	const held = context as { bus?: BusNotesV1 };
 	held.bus ??= {};
 	const bus = held.bus;
+	const raiser = raisingApp(row.cbucket);
 	const note: BusConfirmationV1 = {
 		notification: row.id,
 		person: row.person,
 		scope: row.scope,
 		command: row.confirmation.command,
-		...(row.cbucket.startsWith('app:') ? { raiser: row.cbucket.slice(4) } : {}),
+		...(raiser !== undefined ? { raiser } : {}),
 		...(row.raiserAgent !== undefined ? { agent: row.raiserAgent } : {}),
 		...(typeof row.confirmation.session === 'string' ? { session: row.confirmation.session } : {}),
 	};

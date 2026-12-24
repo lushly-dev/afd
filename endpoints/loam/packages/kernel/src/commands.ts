@@ -3,10 +3,11 @@
  * and their exposure. The boot commands are in `boot-commands.ts`, and the rest in `late/`.
  */
 
+import type { CommandError } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition, ExposeOptions } from '@lushly-dev/afd-server/define';
 import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
-import type { CommandOwner } from './apps-runtime.js';
-import type { InboundCommandsV1 } from './inbound/index.js';
+import type { AppsRuntime } from './apps-runtime.js';
+import type { InboundCommandsV1, InboundLabelsV1 } from './inbound/index.js';
 
 /**
  * Every shell command's exposure in phase 0 and 1: no CLI or MCP surface until phase 6. Never `apps`:
@@ -86,10 +87,27 @@ export const PALETTE_SEARCH_LIMIT = { max: 50, default: 20 } as const;
 // ─── The desktop's inbound dispatcher (phase 6 specification, 10.8) ─────────────
 
 /*
- * `KernelParts.inboundCommands()`: the definitions behind the agent interface's commands, split into the shell's and
- * each app's own (native or view). A mounted instance's command is in neither, since an agent reaches it at the
- * instance, nor is an internal command.
+ * `KernelParts.inboundCommands()`: the definitions behind the agent interface's commands, split into the shell's, each
+ * app's own (native or view) and each mounted instance's (#5633). An internal command is in none.
  */
+
+/** What an agent outside Loam is shown of the connected apps, and what it is kept from (#5633). */
+export interface InboundRulesV1 {
+	/** `mounted` as Loam's own agent is shown them (phase 5's 4.5), less those it is not. */
+	shown(mounted: readonly AnyZodCommandDefinition[]): readonly AnyZodCommandDefinition[];
+	/**
+	 * Which commands a list asked for by `params` names: not an app's that is disabled in the workspace, refused, or, where
+	 * `params` name a scope, unable to open there.
+	 */
+	lists(params: unknown): (command: string) => boolean;
+	/** The labels of what `tool` answered of the commands themselves, where it holds an app's own words. */
+	claims(tool: string, answer: unknown): readonly InboundLabelsV1[];
+	/** The error `command` answers in place of `data`, where `data` holds a unit (phase 5's 7.3). */
+	withholds(command: string, data: unknown): CommandError | undefined;
+}
+
+/** What says whose each command is, and whether its app is open. */
+type InboundAppsV1 = Pick<AppsRuntime, 'owners' | 'summaries'>;
 
 /** What `KernelParts` gains for the desktop's inbound dispatcher (10.8). */
 export interface InboundParts {
@@ -99,35 +117,39 @@ export interface InboundParts {
 
 /**
  * The answer, made again only when the kernel's command-set counter has moved. `read` gives the counter, the current
- * commands, the registries (the agent's says what is exposed to it) and the apps (whose owners say whose each is).
+ * commands, the registries (the agent's says what is exposed to it), the apps (whose owners say whose each is) and
+ * `late/`'s parts, once they have loaded.
  */
 export function inboundCache(
 	read: () => readonly [
 		set: number,
 		commands: readonly AnyZodCommandDefinition[],
 		registries: { agent: Pick<DirectCommandRegistry, 'hasCommand'> },
-		apps: { owners: ReadonlyMap<string, CommandOwner> },
+		apps: InboundAppsV1,
+		late?: { inboundRules(apps: InboundAppsV1): InboundRulesV1 },
 	]
 ): () => InboundCommandsV1 {
-	let held: { set: number; commands: InboundCommandsV1 } | undefined;
+	let made: number | undefined;
+	let held: InboundCommandsV1;
 	return () => {
-		const [set, commands, registries, apps] = read();
-		if (held?.set !== set) {
-			const served = commands.filter(
-				(command) =>
-					registries.agent.hasCommand(command.name) && !INTERNAL_COMMANDS.includes(command.name)
-			);
-			held = {
-				set,
-				commands: {
-					shell: served.filter((command) => apps.owners.get(command.name) === undefined),
-					apps: served.filter((command) => {
-						const found = apps.owners.get(command.name);
-						return found !== undefined && found.recorded !== true;
-					}),
-				},
+		const [set, served, registries, apps, late] = read();
+		if (made !== set) {
+			const commands = {
+				shell: [] as AnyZodCommandDefinition[],
+				apps: [] as AnyZodCommandDefinition[],
+				mounted: [] as AnyZodCommandDefinition[],
+				rules: late?.inboundRules(apps),
 			};
+			for (const command of served) {
+				const { name } = command;
+				const owner = apps.owners.get(name);
+				// A mounted instance's commands are the ones the journal keeps the answers of.
+				if (registries.agent.hasCommand(name) && !INTERNAL_COMMANDS.includes(name))
+					commands[owner ? (owner.recorded ? 'mounted' : 'apps') : 'shell'].push(command);
+			}
+			held = commands;
+			made = set;
 		}
-		return held.commands;
+		return held;
 	};
 }

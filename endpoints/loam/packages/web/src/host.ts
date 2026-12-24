@@ -32,8 +32,7 @@ export const JOURNAL_NAME = 'loam-journal';
 
 export const OTHER_TAB_NOTICE = {
 	heading: 'Loam is open in another tab',
-	message:
-		'Loam keeps one journal per browser profile. Use the other tab, or close it and this tab will open.',
+	message: 'Use the other tab, or close it and this one will open.',
 } as const;
 
 /** `window.matchMedia` as the kernel's environment. */

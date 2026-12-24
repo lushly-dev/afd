@@ -1150,7 +1150,7 @@ describe('P5-A7: the composer’s rounds count toward its unit, not the turn’s
 });
 
 describe('P5-A7: units and the desktop’s inbound agent, `loam-inbound` (phase 6’s 10.8)', () => {
-	it('serves it no mounted command, so it never reads a unit or reaches a submit; an app’s own MCP command it does', () => {
+	it('serves it a mounted command, whose unit its dispatcher withholds (`inbound/mounted.test.ts`), and an app’s own MCP command', () => {
 		const command = (name: string, mcp = true) =>
 			({ name, expose: { agent: true, mcp } }) as never as Parameters<
 				typeof servedCommands
@@ -1187,10 +1187,13 @@ describe('P5-A7: units and the desktop’s inbound agent, `loam-inbound` (phase 
 			commands as never,
 			{ agent: { hasCommand: () => true } },
 			{ owners } as never,
+			{ inboundRules: () => ({ shown: (mounted: unknown) => mounted }) } as never,
 		]);
 		expect(servedCommands(read()).map((each) => each.name)).toEqual([
 			'project-list',
 			'mailfixapp-thread-peek',
+			'mailfix-replyset-next',
+			'mailfix-replyset-submit',
 		]);
 	});
 });

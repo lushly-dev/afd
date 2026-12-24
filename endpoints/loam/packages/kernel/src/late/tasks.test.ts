@@ -13,7 +13,7 @@
  * - T-K9: Completed result labels/taint/depth/tokens; `failed` -> `MOUNT_RESULT_INVALID`; `statusMessage` taints copilot context
  * - T-K10: Inline call to `optional` command outside `task-start` declares NO tasks extension
  * - T-K11: `task-settle` journaled once per record; projects `mount-mutated` for mutations, nothing for reads; replay parity
- * - T-K12: Exposure (palette, app with/without `[[calls]]`, worker claiming `task` domain refused, `DESKTOP_MCP_COMMANDS` excludes `task-*`)
+ * - T-K12: Exposure (palette, app with/without `[[calls]]`, worker claiming `task` domain refused, an agent outside Loam)
  * - T-K13: Catalog (`afd-detail` `task` in `CatalogCommandV1` & `CommandSummary` with `taskState`, `mail-sync` exposure, legacy catalog, plain MCP)
  */
 
@@ -25,8 +25,8 @@ import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { type AppDefinitionV1, defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP_MCP_COMMANDS } from '../inbound/index.js';
-import { createKernel } from '../kernel.js';
+import { createInboundDispatcher, DESKTOP_MCP_COMMANDS } from '../inbound/index.js';
+import { createKernel, createKernelParts } from '../kernel.js';
 import type { AgentMemberV1, ProjectV1 } from '../scope/records.js';
 import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
 import { createFixedEnvironment, replayKernel } from '../testing.js';
@@ -525,7 +525,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 	};
 
 	const auth = new MockAuthAdapter();
-	const kernel = await createKernel({
+	const parts = await createKernelParts({
 		store,
 		storeKind: 'memory',
 		journal,
@@ -562,6 +562,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 				}
 			: {}),
 	});
+	const { kernel } = parts;
 	const signedIn = await kernel.call('auth-sign-in', {
 		method: 'credentials',
 		email: 'ada@example.com',
@@ -573,6 +574,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 
 	return {
 		kernel,
+		parts,
 		store,
 		journal,
 		fixture,
@@ -1739,7 +1741,7 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 		}
 	});
 
-	it('T-K12: exposure (palette, app with/without [[calls]], worker claiming task domain refused, DESKTOP_MCP_COMMANDS excludes task-*)', async () => {
+	it('T-K12: exposure (palette, app with/without [[calls]], worker claiming task domain refused, an agent outside Loam)', async () => {
 		const h = await bootHarness({ withUnprivilegedApp: true });
 		// Person at palette reaches task-list.
 		expect((await h.kernel.call('task-list', {})).success).toBe(true);
@@ -1771,8 +1773,72 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 		if (!readWorker.ok) {
 			expect(readWorker.refusals.map((r) => r.code)).toEqual(['MANIFEST_ID_RESERVED']);
 		}
-		// DESKTOP_MCP_COMMANDS excludes task-*.
-		expect(DESKTOP_MCP_COMMANDS.some((name) => name.startsWith('task-'))).toBe(false);
+		// The desktop serves an outside agent the four, and never the kernel's own `task-settle` (#5633).
+		expect(DESKTOP_MCP_COMMANDS.filter((name) => name.startsWith('task-'))).toEqual([
+			'task-start',
+			'task-get',
+			'task-list',
+			'task-cancel',
+		]);
+		// It reads back the task it started, and another client is told there is none.
+		const read = { command: 'mail-read-long', input: {} };
+		const started = await h.kernel.agent.call<{ task: { id: string } }>('task-start', read, {
+			agent: 'loam-inbound-one',
+		});
+		expect(started.success, JSON.stringify(started.error)).toBe(true);
+		const ref = { task: started.data?.task.id as string };
+		const as = (agent: string) => h.kernel.agent.call('task-get', ref, { agent });
+		expect((await as('loam-inbound-one')).success).toBe(true);
+		expect((await as('loam-inbound-two')).error?.code).toBe('NOT_FOUND');
+	});
+
+	it('T-K12: an agent outside Loam is asked before a task of an app that is not trusted, and never given a finished one’s unit', async () => {
+		const start = { command: 'mail-read-long', input: {} };
+		const outside = async (labels: 'whole' | 'per-part') => {
+			const h = await bootHarness({ labels });
+			await h.kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+			const inbound = createInboundDispatcher({
+				agent: h.kernel.agent,
+				commands: h.parts.inboundCommands,
+			});
+			const ask = async <T>(method: string, params: unknown) =>
+				((await inbound.handle({ jsonrpc: '2.0', id: 1, method, params })) as { result: T }).result;
+			const use = async (name: string, args: unknown) =>
+				(await ask<{ structuredContent: CommandResult }>('tools/call', { name, arguments: args }))
+					.structuredContent;
+			const { tools } = await ask<{ tools: Array<{ name: string; description: string }> }>(
+				'tools/list',
+				{}
+			);
+			// Which commands run as tasks, and which one says how the work stands, whoever's words describe them.
+			expect(tools.find(({ name }) => name === start.command)?.description).toContain(
+				'Supports task-start. State command: mail-status.'
+			);
+			return { h, use };
+		};
+
+		const untrusted = await outside('whole');
+		expect((await untrusted.use('task-start', start)).error?.code).toBe('CONFIRMATION_PENDING');
+		expect(untrusted.h.fixture.log).toEqual([]);
+
+		const { h, use } = await outside('per-part');
+		const started = await use('task-start', start);
+		expect(started.success, JSON.stringify(started.error)).toBe(true);
+		const { id: task } = (started.data as { task: TaskRecordV1 }).task;
+		const upstream = (await h.store.get<StoredTaskV1>(TASK_TABLE, task))?.upstream as string;
+		const unit = { id: 'one', submit: { command: 'mail-sync', input: {}, field: 'text' } };
+		const question = { trust: 'content', text: 'What one person asked' };
+		h.fixture.tasks.set(upstream, {
+			...(h.fixture.tasks.get(upstream) as McpTaskState),
+			status: 'completed',
+			result: asResult({ success: true, data: { 'dev.loam/unit': unit, question } }),
+		});
+		h.advance(3_000);
+		const read = await use('task-get', { task });
+		expect(read.error).toMatchObject({ code: 'UNIT_INVALID', suggestion: expect.any(String) });
+		const piped = await use('afd-pipe', { steps: [{ command: 'task-get', input: { task } }] });
+		expect(JSON.stringify(piped)).toContain('UNIT_INVALID');
+		expect(JSON.stringify([read, piped])).not.toContain('What one person asked');
 	});
 
 	it('T-K13: catalog records task and taskState, mail-sync exposure with/without override, legacy catalog, plain MCP', async () => {

@@ -68,7 +68,13 @@ import type {
 
 export { createAutonomy } from './autonomy.js';
 export { resolveAutonomy } from './autonomy-rules.js';
-export { bucketOf, createConfirmations, KERNEL_ONLY_FIELDS, stateNow } from './confirmations.js';
+export {
+	bucketOf,
+	clientOpener,
+	createConfirmations,
+	KERNEL_ONLY_FIELDS,
+	stateNow,
+} from './confirmations.js';
 export { createExperiments } from './experiments.js';
 export { createKeybindingCommands } from './keybinding-commands.js';
 export { KEYBINDING_RESOLVER } from './keybinding-resolve.js';

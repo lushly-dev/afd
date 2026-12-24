@@ -126,7 +126,8 @@ const anchorJson: JsonSchema = {
  * for a person's own gesture; or no one's, for any other path, which opens nothing.
  */
 export type Opener =
-	| { kind: 'app'; owner: OverlayOwner }
+	// `bucket` is whose its confirmations are, when an agent outside Loam called the app (#5633).
+	| { kind: 'app'; owner: OverlayOwner; bucket?: string }
 	| { kind: 'agent'; owner: OverlayOwner; bucket: string }
 	| { kind: 'shell'; owner: OverlayOwner }
 	| { kind: 'none' };

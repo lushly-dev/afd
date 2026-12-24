@@ -36,10 +36,13 @@ import { personKey } from '../scope/access.js';
 import { createScopedWorkspace, type ScopedWorkspace, scopedPackages } from '../scope/fixtures.js';
 import { createFixedEnvironment, createFixturePorts, replayKernel } from '../testing.js';
 import { PROBE_DOCUMENTS_DEFINITION, PROBE_DOCUMENTS_MANIFEST } from '../testing-documents.js';
+import { raisingApp } from '../trust-records.js';
 import type { LoamKernel } from '../types.js';
+import { noteBus } from './confirmation-parts.js';
 import {
 	bucketOf,
 	CONFIRMATION_TTL_MS,
+	clientOpener,
 	createConfirmations,
 	DECLINE_WINDOW_MS,
 	ownedBy,
@@ -1157,6 +1160,40 @@ describe('after the trust review', () => {
 		expect(ownedBy({ cbucket: copilot, confirmation: {} }, copilot, undefined)).toBe(false);
 		for (const bucket of ['agents:olu', 'mcp:olu:agt_x', 'app:keeper'])
 			expect(ownedBy({ cbucket: bucket, confirmation: {} }, bucket, 'cps_a'), bucket).toBe(true);
+	});
+
+	it('an app’s question for an agent outside Loam is that client’s under the app’s name (#5633)', () => {
+		const sketcher = { kind: 'agent', id: 'loam-inbound-sketcher', onBehalfOf: 'olu' } as const;
+		const app = (id: string, actor: Parameters<typeof clientOpener>[1] = sketcher) =>
+			bucketOf(clientOpener({ kind: 'app', owner: { kind: 'app', id } }, actor));
+		const agent = (id: string) =>
+			bucketOf(
+				clientOpener(
+					{ kind: 'agent', owner: { kind: 'agent', id: `agent:${id}` }, bucket: 'agents:olu' },
+					{ kind: 'agent', id, onBehalfOf: 'olu' }
+				)
+			);
+		const own = agent('loam-inbound-sketcher');
+		const [desk, shelf] = [app('desk'), app('shelf')];
+		expect(own).toBe('agents:olu:loam-inbound-sketcher');
+		expect(new Set([own, desk, shelf, app('desk', { kind: 'agent', id: 'copilot' })]).size).toBe(4);
+		// The client owns what either app asked for it; an app only what it asked itself, and another client neither.
+		const owns = (bucket: string | undefined) =>
+			[own, desk, shelf].map((cbucket) => ownedBy({ cbucket, confirmation: {} }, bucket));
+		expect(owns(own)).toEqual([true, true, true]);
+		expect(owns(desk)).toEqual([false, true, false]);
+		for (const other of ['app:desk', agent('loam-inbound-sketch'), agent('loam-inbound')])
+			expect(owns(other), other).toEqual([false, false, false]);
+		// What the bus says raised it is the app, for it as for any other question of the app's.
+		for (const cbucket of [desk, 'app:desk']) {
+			const context = {} as { bus?: { raised?: { raiser?: string } } };
+			noteBus(context as never, 'asked', { cbucket, confirmation: { command: 'x' } } as never);
+			expect(context.bus?.raised?.raiser, cbucket).toBe('desk');
+		}
+		for (const bucket of [own, 'person', 'copilot:olu', 'agents:app:desk', undefined])
+			expect(raisingApp(bucket), bucket).toBeUndefined();
+		// The kernel writes the app last, so a person's id with a space in it names no other.
+		expect(raisingApp('agents:x app:desk:loam-inbound-s app:shelf')).toBe('shelf');
 	});
 
 	it('R3: every confirmation within its life counts, and a withdrawn one is marked read', async () => {

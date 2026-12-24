@@ -56,6 +56,21 @@ describe('the panel’s card words (6.2)', () => {
 		expect(askedWords({})).toEqual([]);
 	});
 
+	it.each([
+		['sends', 'Asked because it sends something out'],
+		['unsaid', 'Asked because the app does not say what it changes'],
+		['outside', 'Asked because an agent outside Loam is using an app that is not trusted'],
+	])('says why a connected app’s command asked: %s (#5633)', (id, words) => {
+		const chain = [
+			{ id: 'default', mode: 'act' as const, as: 'mode' as const },
+			{ id, mode: 'ask' as const, as: 'ceiling' as const },
+		];
+		expect(askedWords({ asked: { mode: 'ask', reason: 'policy', sources: [], chain } })).toEqual([
+			expect.stringContaining('the default'),
+			words,
+		]);
+	});
+
 	it('shows the input one line per field, and the end and the taint mark in words', () => {
 		expect(inputWords({ name: 'Garden', size: 2 })).toBe('name: "Garden"\nsize: 2');
 		expect(inputWords({})).toBe('No input');

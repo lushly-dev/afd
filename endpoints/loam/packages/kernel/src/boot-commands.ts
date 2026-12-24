@@ -80,7 +80,7 @@ export function createBootCommands(deps: BootCommandDeps): ZodCommandDefinition[
 
 	const appearanceGet = defineCommandWithSchema<typeof emptyInput, AppearanceV0>({
 		name: 'appearance-get',
-		description: 'Get the theme and density, and the theme the system setting resolves to',
+		description: 'Get the theme and density, and what the system theme resolves to',
 		category: 'appearance',
 		mutation: false,
 		executionTime: 'instant',
@@ -96,7 +96,7 @@ export function createBootCommands(deps: BootCommandDeps): ZodCommandDefinition[
 		{ active: string | null; apps: AppSummary[] }
 	>({
 		name: 'app-list',
-		description: 'List the deployed apps with their state, and which one is active',
+		description: 'List the deployed apps, their state and the active one',
 		category: 'app',
 		mutation: false,
 		executionTime: 'instant',
