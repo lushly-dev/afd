@@ -468,8 +468,8 @@ export function createRemovalHook(kernel: ServerKernel, store: DataAdapter, work
 /**
  * The provider's account-deletion hook on the server kernel (D184, #2771):
  * 1. Purges all personal records belonging to `event.userId` from `<data>/loam.sqlite` (personas, `~<userId>`
- *    settings/view-state, personal notifications including `sntf_*`, copilot records, unshared runs) and strips
- *    `event.userId` from restricted `project.access.members` while retaining opaque `createdBy`/`updatedBy` IDs.
+ *    settings/view-state, personal notifications including `sntf_*`, copilot records, unshared runs, hosted task
+ *    rows) and strips `event.userId` from restricted `project.access.members` while retaining opaque `createdBy`/`updatedBy` IDs.
  * 2. Reloads the server kernel's cached projects so `project-list`/`project-get`/`trust-record-snapshot` reflect
  *    the stripped membership immediately.
  * 3. Suspends any installed `agent-member` rows sponsored by `event.userId` as `sponsor-left` via

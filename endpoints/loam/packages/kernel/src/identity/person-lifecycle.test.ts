@@ -156,6 +156,22 @@ describe('D184: purgePersonStore and collectPersonExport', () => {
 		]);
 	});
 
+	it("purges every hosted task row of the person, and keeps another person's (#5678)", async () => {
+		const store = new MemoryAdapter();
+		for (const person of [BEA, OLU])
+			for (const instance of ['jobs', 'work'])
+				await store.create('relay-task', { id: `${instance}:${person}`, instance, person });
+		const result = await purgePersonStore(store, BEA, {
+			workspace: 'acme',
+			stripProjectAccess: false,
+		});
+		expect(result.deletedRecords).toBe(2);
+		expect((await store.list<{ id: string }>('relay-task')).data.map((r) => r.id).sort()).toEqual([
+			`jobs:${OLU}`,
+			`work:${OLU}`,
+		]);
+	});
+
 	it('D220: purges personal app artifacts, self versions and artifact store namespaces while retaining team versions and others data', async () => {
 		const store = new MemoryAdapter();
 		await store.create('app_artifact', {

@@ -415,7 +415,9 @@ export async function expectCloseWithin(
 export async function createHostSubHarness(
 	prefix = 'loam-host-sub-',
 	/** The instance's `caller_identity`, which a version 5 deployment alone takes (#5639). */
-	callerIdentity?: readonly string[]
+	callerIdentity?: readonly string[],
+	/** `tasks` opts the instance into MCP Tasks and lets `notes-ping` run as one (#5678). */
+	{ tasks = false }: { tasks?: boolean } = {}
 ): Promise<HostSubHarness> {
 	const suiteRoot = await realpath(await mkdtemp(join(tmpdir(), prefix)));
 	if (process.platform === 'win32') restrictAcls([suiteRoot]);
@@ -432,6 +434,7 @@ export async function createHostSubHarness(
 				name: 'notes-ping',
 				description: 'Ping',
 				mutation: false,
+				...(tasks ? { task: 'optional' as const } : {}),
 				expose: { mcp: true, palette: true, agent: true },
 				input: z.object({}),
 				handler: async () => success({ pong: true }),
@@ -458,6 +461,12 @@ export async function createHostSubHarness(
 			enabled: true,
 			canSubscribe: () => true,
 		},
+		...(tasks
+			? {
+					createContext: () => ({ actor: { kind: 'service' as const, id: 'loam-relay' } }),
+					taskOptions: { callersIdentifiedByHook: true },
+				}
+			: {}),
 	});
 	const fixture: Server = createServer((incoming, outgoing) => {
 		const chunks: Buffer[] = [];
@@ -516,6 +525,7 @@ export async function createHostSubHarness(
 		`bearer_file = ${JSON.stringify(bearerFile)}`,
 		'views = true',
 		'audience = "team"',
+		...(tasks ? ['tasks = true'] : []),
 		...(callerIdentity ? [`caller_identity = ${JSON.stringify(callerIdentity)}`] : []),
 		'',
 	].join('\n');

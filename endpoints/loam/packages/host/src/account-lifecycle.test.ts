@@ -190,6 +190,11 @@ describe('D184 hosted lifecycle: account export and account deletion', { timeout
 				seedDb
 					.prepare('INSERT INTO records (tbl, id, value) VALUES (?, ?, ?)')
 					.run('engine-account', row.id, JSON.stringify(row));
+				// Two of each person's hosted tasks (#5678).
+				for (const id of [`jobs:${person}`, `mail:${person}`])
+					seedDb
+						.prepare('INSERT INTO records (tbl, id, value) VALUES (?, ?, ?)')
+						.run('relay-task', id, JSON.stringify({ id, person, state: 'running' }));
 			}
 		} finally {
 			seedDb.close();
@@ -272,6 +277,9 @@ describe('D184 hosted lifecycle: account export and account deletion', { timeout
 			expect(checkDb.prepare("SELECT id FROM records WHERE tbl = 'engine-account'").all()).toEqual([
 				{ id: `acme~~mail~mail~${cyId}` },
 			]);
+			expect(
+				checkDb.prepare("SELECT id FROM records WHERE tbl = 'relay-task' ORDER BY id").all()
+			).toEqual([{ id: `jobs:${cyId}` }, { id: `mail:${cyId}` }]);
 
 			const vaultRow = JSON.parse(
 				(
