@@ -3,12 +3,11 @@
  * 2026-11-22): the join and recovery pages (5.6, 5.7) and the OAuth login and consent pages (9.4). Each shows the
  * person's appearance where this profile knows one, `loam.appearance.last`, which a `provider` shell keeps as the
  * person's own after every paint (phase 4 specification, 3.6), and otherwise the system's theme; forced colors win,
- * as in the shell (`displayedTheme`). It follows the system's changes while the page is open. In first paint's entry,
- * since everything it uses already is: imported lazily, it would part those modules into chunks of their own, and
- * first paint's chunk list is held (phase 2 specification, 2.4).
+ * as in the shell (`displayedTheme`). It follows the system's changes while the page is open. The standalone
+ * pages load this helper with their auth client and await it before mounting.
  */
 
-import { applyAppearance } from '@lushly-dev/loam-chrome';
+import type { applyAppearance as ApplyAppearance } from '@lushly-dev/loam-chrome';
 import {
 	APPEARANCE_DENSITIES,
 	APPEARANCE_QUERIES,
@@ -51,7 +50,11 @@ async function lastAppearance(
 }
 
 /** Set `data-loam-theme` and `data-loam-density` before the page mounts, and again when the system's media change. */
-export async function applyPageAppearance(doc: Document, view: Window): Promise<void> {
+export async function applyPageAppearance(
+	doc: Document,
+	view: Window,
+	applyAppearance: typeof ApplyAppearance
+): Promise<void> {
 	const last = await lastAppearance(view);
 	const theme = last.theme ?? 'system';
 	const density = last.density ?? 'comfortable';

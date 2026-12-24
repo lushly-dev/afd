@@ -22,6 +22,9 @@ import type { LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
 import { createAuthClient } from 'better-auth/client';
 import type { ProviderIdentity } from './identity.js';
 
+// Standalone account pages apply the saved appearance before mounting, after loading auth.
+export { applyPageAppearance } from './page-appearance.js';
+
 type BetterAuthClient = BetterAuthAdapterOptions['client'];
 
 /** How often a visible page reads the session again (4.3). */
