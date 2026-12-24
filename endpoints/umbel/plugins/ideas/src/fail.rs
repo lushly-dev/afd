@@ -137,6 +137,13 @@ pub(crate) fn no_token(error: &HostError) -> bool {
 /// A host error, as the plugin answers it (section 12). The host's message is never passed on:
 /// only its code, in `details.host`.
 pub(crate) fn host(error: &HostError) -> Outcome {
+    if matches!(error,HostError::Busy(message) if message=="unfinished Ideas reviews") {
+        return failure(
+            "CONFLICT",
+            "The kept idea has too many unfinished reviews",
+            "Finish an earlier undo or fold on this idea before applying another.",
+        );
+    }
     match error {
         HostError::Invalid(message) | HostError::NotGranted(message) => {
             let code = host_code(message);
@@ -377,7 +384,7 @@ pub(crate) fn match_too_large(inputs: usize, fit: usize, budget: Option<u64>) ->
 pub(crate) fn unfinished_group() -> Outcome {
     failure(
         "CONFLICT",
-        "This group has unfinished affirmations",
+        "This group has unfinished decisions",
         "Call ideas-review-show, then confirm the unfinished group by name before changing it",
     )
 }

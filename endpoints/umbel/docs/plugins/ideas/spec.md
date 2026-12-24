@@ -412,6 +412,16 @@ highest `n`); `into` (for a folded idea, the idea kept); `sightings` (an integer
 last 64 idempotency keys that recorded a sighting); `staged` (the id of the open proposal on it, or `null`);
 `createdAt`.
 
+A kept idea can also hold `reviewProgress`, a private map from up to 16 unfinished proposal
+ids to their last completed sighting change (8.7). Absence means empty. Captures and edits
+preserve the map. The archive omits it both from the items and from the manifest calculation.
+The folded source saves the operation id and the number of sightings transferred at
+the fold in `foldTransfer`. Restoring it records which undo claimed the source. This
+prevents competing undos from debiting the same fold. An unfinished restore must
+finish before folding the source again. Import ignores both internal fields and leaves
+existing records intact. Command results, previews
+and the part digest omit it too.
+
 ### 4.3 `review` and `proposal`
 
 A review: id `rev-` and 24 hexadecimal digits; body `id`, `state` (`open` or `closed`), `by` (the effective principal
@@ -899,9 +909,10 @@ headings on its pages. It is capped like a part: a review of more than `limits.p
 a group at a time, and `ideas-review-apply` with `"*"` on a larger one is `QUOTA_EXCEEDED`. At 20 items a page, 500
 proposals are at most 25 pages, inside the host's 200 (review host specification, 2).
 
-An interrupted all-`affirm` part can also be previewed with its original digest. The remaining
-plans must match the part, digest, caller, page settings, proposals and named ideas. The only
-permitted standing change is to affirmed on a wording included in the decision. If the plan
+An interrupted part can also be previewed with its original digest. Each remaining plan
+must match the part, digest, caller, page settings and proposal. An affirmation can change
+from pending to affirmed on the confirmed wording. Other decisions use the saved steps and
+check their subjects as they run. If the plan
 writes themselves stopped, restoring their original proposal hashes must reproduce the digest
 before any unplanned item can join the call. A new digest from `ideas-review-show` lets a
 person inspect and confirm the current state instead.
@@ -964,11 +975,9 @@ handler:
 
 Output: `review`, `part`, `applied` (counts by `decide`), `pulled` (`[{ proposal, idea, decide }]`, so the agent can ask
 the person about each), `skipped` (`[{ proposal, reason }]`), `level`, `pending`. **Apply is not one transaction**: the
-store has none across records. For mixed parts and parts containing any decision other than `affirm`, each proposal is applied and marked in turn. A failure part way stops the call with the
-host's code, and what was applied stays applied, marked, and can be undone; the part's digest has changed, so what
-remains is confirmed again.
+store has none across records. A failure stops the call with the host's code.
 
-**Parts containing only affirmations.** Before deciding any wording, write a plan in each
+**Recovering a part.** Before deciding any wording, write a plan in each
 staged proposal's `effect.plan` by compare-and-set on its confirmed hash. The plan records the
 part and digest, caller, proof level, time, stager, original hash, proposal and page checks,
 prior idea and wording state, and exclusion. The proposal stays staged and shows as unfinished.
@@ -979,8 +988,13 @@ Decide in part order. When a planned, included wording was unaffirmed and now re
 its decision is complete even if the person has since pulled it out. A pending item pulled out
 on the new confirmation becomes `pulled`. Write final marks in batches, replacing each plan
 with the ordinary effect for undo. Both write passes use `record_put_many` in batches of at
-most 256. A retry processes and counts only unfinished proposals. A completed part no longer
-accepts the old digest. Other decision kinds and mixed parts do not yet support this recovery.
+most 256. Finish smaller batches when several proposals share a kept idea. A retry
+processes and counts only unfinished proposals. A matching completion record lets the
+caller finish cleanup and close the review if the last mark landed before the call stopped.
+
+For a decline or fold, preserve the original affirmation and roles for undo. For a reword,
+reuse only the new wording written for this proposal with the confirmed text. Check the
+wording's current standing before recording a decision after an interruption.
 
 **What the handler may affirm** (records host specification, 6.1, which leaves it to this document): only wordings
 named by the confirmed part's `affirm` proposals and the wordings its `reword` proposals write, and in an `undo` only
@@ -992,7 +1006,7 @@ A proposal is `skipped`, not applied, with `skippedFor`: `idea-changed` (the ide
 is not the proposal's `version`); `already` (affirm on an affirmed wording); `keep-changed` (the kept idea is not
 `live`); `target-changed` (8.7); `not-readable` (the person may not read a record it names). The rest apply.
 
-An affirmation whose proposal changed before its plan or decision is reported individually as
+A decision whose proposal changed before its plan or decision is reported individually as
 `proposal-changed`. The changed record stays with its writer and the other proposals proceed.
 
 ### 8.7 Undo
@@ -1012,6 +1026,20 @@ An undo whose subject has moved since (the idea's held `n`, role or state is not
 with `target-changed`. Each undone proposal becomes `undone`. A re-affirmation in an undo is a new decision row, at
 the undo's assurance: the host records who decided and when for each. An undo is itself a proposal, confirmed like
 any other, and can be undone.
+
+Before the first subtraction, save the ordered members and their original hashes in the
+undo plan. Retries keep that order even as members become `undone`. Each new undo uses
+its own proposal id, including after a reapplication. Reserve ordinal zero on every kept
+idea before recording in the plan that the changes can start. If the map is full, finish
+an earlier undo or fold first. No active entry is evicted.
+
+For each change, read the kept idea and then the proposal that owns the operation. Only
+a matching unfinished proposal may advance its entry. Write the count and ordinal together
+against the kept idea's revision. On conflict, repeat both reads. An ordinal already covered
+needs only the member mark. Missing progress after reservations were confirmed is
+`CONFLICT`, including when an older server has rewritten the idea without the map.
+Mark the owning proposal finished before removing its entry. A later reservation or a
+retry can remove leftover entries for completed proposals.
 
 ### 8.8 Labels and the report (Q5 replaced)
 

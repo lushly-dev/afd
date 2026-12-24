@@ -40,6 +40,7 @@ pub(crate) struct Part {
 #[derive(Debug)]
 pub(crate) struct Ideas {
     pub(super) page: Value,
+    pub(super) targets: BTreeMap<String, Vec<Stored>>,
     pub(super) seen: BTreeMap<String, Value>,
 }
 
@@ -49,6 +50,7 @@ impl Ideas {
         Self {
             page: json!(["page", limits.page_items, limits.page_chars]),
             seen: BTreeMap::new(),
+            targets: BTreeMap::new(),
         }
     }
 
@@ -163,13 +165,23 @@ pub(crate) fn digest(
         .collect();
     for target in targets {
         if crate::ids::is_id(target, crate::records::PROPOSAL_PREFIX) {
-            let hash = super::read_proposal(cx, call, target)?.map(|found| found.hash);
+            let record = super::read_proposal(cx, call, target)?;
+            let hash = record.as_ref().map(|found| found.hash.clone());
+            ideas.targets.insert(
+                target.to_owned(),
+                record
+                    .into_iter()
+                    .filter(|r| r.proposal.state == "applied")
+                    .collect(),
+            );
             entries.push(json!([target, hash.as_ref().map(ContentHash::as_str)]));
         } else {
-            let mut applied: Vec<String> = super::in_review(cx, call, target, &["applied"])?
-                .into_iter()
-                .map(|found| found.proposal.id)
+            let members = super::in_review(cx, call, target, &["applied"])?;
+            let mut applied: Vec<String> = members
+                .iter()
+                .map(|found| found.proposal.id.clone())
                 .collect();
+            ideas.targets.insert(target.to_owned(), members);
             applied.sort();
             entries.push(json!([target, applied]));
         }
@@ -257,11 +269,47 @@ pub(crate) fn confirmed(
     let mut ideas = Ideas::of(limits);
     super::stage::prefetch_digest(cx, call, &items, &mut ideas).map_err(host)?;
     let found = digest(cx, call, &refs, &mut ideas).map_err(host)?;
-    if items.iter().any(|s| s.plan.is_some()) && items.iter().any(|s| s.proposal.decide != "affirm")
+    if items.iter().any(|s| {
+        s.plan.as_ref().is_some_and(|p| {
+            p.part() != part
+                || (found == digest_given
+                    && items
+                        .iter()
+                        .any(|other| other.plan.is_none() && other.proposal.decide != "affirm"))
+        })
+    }) && items.iter().any(|s| s.proposal.decide != "affirm")
     {
         return Err(fail::unfinished_group());
     }
     if found != digest_given {
+        if items.is_empty() {
+            let done = completed(cx, call, review, part, |d| d == digest_given).map_err(host)?;
+            if !done.is_empty()
+                && parts.is_empty()
+                && super::read_review(cx, call, review)
+                    .map_err(host)?
+                    .is_some_and(|r| r.review.state == "open")
+            {
+                return Ok((items, ideas));
+            }
+            for row in done {
+                if let Some(keys) = row
+                    .proposal
+                    .effect
+                    .as_ref()
+                    .and_then(|e| e["completion"]["keeps"].as_array())
+                {
+                    for k in keys.iter().filter_map(Value::as_str) {
+                        if read_idea(cx, call, k)
+                            .map_err(host)?
+                            .is_some_and(|s| s.idea.progress.contains_key(&row.proposal.id))
+                        {
+                            return Ok((items, ideas));
+                        }
+                    }
+                }
+            }
+        }
         // A partial plan batch can leave unplanned rows. Those are eligible only
         // if restoring the confirmed hashes reproduces the entire original part.
         let mut original = items.clone();
@@ -285,4 +333,27 @@ pub(crate) fn confirmed(
         }
     }
     Ok((items, ideas))
+}
+
+/// A lost answer after the last proposal mark can still need cleanup or closure.
+pub(super) fn completed(
+    cx: &Cx,
+    call: &Call,
+    review: &str,
+    part: &str,
+    matches_digest: impl Fn(&str) -> bool,
+) -> Result<Vec<Stored>, HostError> {
+    Ok(
+        super::in_review(cx, call, review, &["applied", "skipped", "pulled"])?
+            .into_iter()
+            .filter(|s| {
+                s.proposal.effect.as_ref().is_some_and(|e| {
+                    let c = &e["completion"];
+                    c["part"] == part
+                        && c["digest"].as_str().is_some_and(&matches_digest)
+                        && c["caller"] == call.principal
+                })
+            })
+            .collect(),
+    )
 }

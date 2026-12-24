@@ -54,6 +54,14 @@ pub struct State {
     pub writes: Vec<usize>,
     /// Interrupt a final proposal write after this many recorded decisions.
     pub fail_mark: Option<usize>,
+    /// Interrupt the sighting change on this kept idea once.
+    pub fail_keep: Option<String>,
+    /// Interrupt just before the nth change to the kept idea or nth undone mark.
+    pub stop_keep: Option<(String, usize)>,
+    pub stop_undone: Option<usize>,
+    pub stop_write: Option<usize>,
+    pub revisions: BTreeMap<(String, String), u64>,
+    pub pause_subtract: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     /// Stop before this zero-based decision or put batch, once.
     pub fail_decision: Option<usize>,
     pub fail_batch: Option<usize>,
@@ -178,6 +186,48 @@ impl Stub {
         options: &RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
         let mut state = self.state.lock().unwrap();
+        if let Some(n) = &mut state.stop_write {
+            if *n == 0 {
+                state.stop_write = None;
+                return Err(HostError::Busy("write interrupted".into()));
+            }
+            *n -= 1;
+        }
+        let subtract = kind == "idea"
+            && state
+                .records
+                .get(&(kind.to_owned(), id.to_owned()))
+                .is_some_and(|old| old["sightings"].as_u64() > body["sightings"].as_u64());
+        if subtract && let Some((tx, rx)) = state.pause_subtract.take() {
+            drop(state);
+            tx.send(()).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            state = self.state.lock().unwrap();
+        }
+        if subtract
+            && let Some((keep, left)) = &mut state.stop_keep
+            && keep == id
+        {
+            *left -= 1;
+            if *left == 0 {
+                state.stop_keep = None;
+                return Err(HostError::Busy("before subtract".into()));
+            }
+        }
+        if kind == "proposal"
+            && body["state"] == "undone"
+            && let Some(left) = &mut state.stop_undone
+        {
+            *left -= 1;
+            if *left == 0 {
+                state.stop_undone = None;
+                return Err(HostError::Busy("before undone mark".into()));
+            }
+        }
+        if kind == "idea" && state.fail_keep.as_deref() == Some(id) {
+            state.fail_keep = None;
+            return Err(HostError::Busy("interrupted".into()));
+        }
         if kind == "proposal"
             && body["state"] == "applied"
             && state.fail_mark == Some(state.decides.len())
@@ -199,7 +249,10 @@ impl Stub {
             {
                 return Err(HostError::Conflict { current: None });
             }
-            Expect::Rev(rev) if !state.records.contains_key(&key) || *rev != 1 => {
+            Expect::Rev(rev)
+                if !state.records.contains_key(&key)
+                    || *rev != *state.revisions.get(&key).unwrap_or(&1) =>
+            {
                 return Err(HostError::Conflict {
                     current: state.records.contains_key(&key).then(|| "1".to_owned()),
                 });
@@ -217,12 +270,19 @@ impl Stub {
             }
         }
         let hash = ContentHash::of(body.to_string().as_bytes());
+        let rev = state
+            .revisions
+            .get(&key)
+            .copied()
+            .unwrap_or(u64::from(state.records.contains_key(&key)))
+            + 1;
+        state.revisions.insert(key.clone(), rev);
         state.records.insert(key, body);
         Ok(RecordMeta {
             ns: "ideas".to_owned(),
             kind: kind.to_owned(),
             id: id.to_owned(),
-            rev: 1,
+            rev,
             content_hash: hash,
         })
     }
@@ -343,6 +403,10 @@ impl RecordServices for Stub {
             .get(&(kind.to_owned(), id.to_owned()))
             .map(|body| {
                 let mut row = lane(kind, id, body, state.affirmed.contains(id));
+                row.record.rev = *state
+                    .revisions
+                    .get(&(kind.to_owned(), id.to_owned()))
+                    .unwrap_or(&1);
                 if let Some(label) = &mut row.label {
                     label.affirmed = state.proofs.get(id).cloned();
                 }
