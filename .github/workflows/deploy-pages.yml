@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     # The page runs afd-core in the browser, so a core change redeploys it too.
-    paths: ['site/**', 'packages/core/**', 'scripts/build-site-runtime.mjs', 'scripts/stamp-site-versions.mjs']
+    paths: ['site/**', 'packages/core/**', 'scripts/build-site-runtime.mjs', 'scripts/site-bundle.mjs', 'scripts/stamp-site-versions.mjs']
   # Redeploy after each release on any of the four tracks so the stamped versions pick up
   # what was published (#551): npm (Release), PyPI, crates.io and the C++ tag. A failed or
   # skipped publish redeploys too; the stamp reads each registry live, so that deploy is harmless.

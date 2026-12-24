@@ -530,3 +530,63 @@ test('the recorded runs play from the start and end as the page shows them', asy
 	assert.equal(await runs.innerText(), ended);
 	assert.deepEqual(faults, []);
 });
+
+test('the tool pages copy a line, and say so when the clipboard refuses', async (t) => {
+	const open = await openSite(t);
+	const clipboard = (refuses) => (tab) =>
+		tab.addInitScript((refused) => {
+			window.copied = [];
+			const writeText = async (text) => {
+				if (refused) throw new Error('refused');
+				window.copied.push(text);
+			};
+			Object.defineProperty(navigator, 'clipboard', { value: { writeText } });
+		}, refuses);
+	// Violet's page sets no ready mark: its buttons work before it first waits for anything.
+	const pages = { botcore: 'botcore', 'fast-af': 'fastAf', specimen: 'specimen', umbel: 'umbel' };
+	const checkPage = async (name, refuses) => {
+		const { tab, faults } = await open(`/${name}/`, clipboard(refuses));
+		if (pages[name])
+			await tab.waitForFunction(
+				(mark) => document.documentElement.dataset[mark] === 'ready',
+				pages[name]
+			);
+		const seen = await tab.evaluate(async () => {
+			const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+			const line = (button) => button.parentElement.querySelector('code').textContent;
+			const status = document.querySelector('[data-copy-status]');
+			const inline = document.querySelector('[data-copy-inline]');
+			const lines = [line(inline)];
+			inline.click();
+			await settle();
+			const said = [inline.textContent];
+			for (const button of document.querySelectorAll('[data-copy]')) {
+				lines.push(line(button));
+				status.textContent = '';
+				button.click();
+				await settle();
+				said.push(status.textContent);
+			}
+			return { lines, said, copied: window.copied };
+		});
+		await tab.waitForFunction(
+			() => document.querySelector('[data-copy-inline]').textContent === 'Copy'
+		);
+		assert.ok(seen.lines.length > 2, `/${name}/ has ${seen.lines.length} lines to copy`);
+		assert.deepEqual(seen.copied, refuses ? [] : seen.lines, `/${name}/`);
+		const [inline, ...others] = seen.said;
+		assert.equal(inline, refuses ? 'Select to copy' : 'Copied', `/${name}/`);
+		assert.deepEqual(
+			[...new Set(others)],
+			[refuses ? 'Clipboard unavailable. Select the command to copy it.' : 'Copied to clipboard.'],
+			`/${name}/`
+		);
+		assert.deepEqual(faults, [], `/${name}/`);
+	};
+	await Promise.all(
+		[...Object.keys(pages), 'violet'].flatMap((name) => [
+			checkPage(name, false),
+			checkPage(name, true),
+		])
+	);
+});

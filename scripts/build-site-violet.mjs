@@ -16,12 +16,10 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execTool } from './release/exec-tool.mjs';
+import { bundleForSite } from './site-bundle.mjs';
 
-const ESBUILD = 'esbuild@0.28.2';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const packageDir = join(root, 'integrations/violet-afd');
 const workerEntry = join(packageDir, 'dist/worker.js');
@@ -50,23 +48,10 @@ writeFileSync(
 );
 
 try {
-	execTool(
-		'npx',
-		[
-			'--yes',
-			ESBUILD,
-			entryFile,
-			'--bundle',
-			'--format=esm',
-			'--platform=browser',
-			'--target=es2022',
-			'--minify',
-			'--legal-comments=none',
-			`--banner:js=/* @lushly-dev/violet-afd ${version}, bundled for the Violet pages by scripts/build-site-violet.mjs. Do not edit. */`,
-			`--outfile=${outFile}`,
-		],
-		// Run outside the repo so npx uses the pinned esbuild, not a workspace link.
-		{ stdio: 'inherit', cwd: tmpdir() }
+	bundleForSite(
+		entryFile,
+		outFile,
+		`@lushly-dev/violet-afd ${version}, bundled for the Violet pages by scripts/build-site-violet.mjs.`
 	);
 } finally {
 	rmSync(entryFile, { force: true });

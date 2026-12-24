@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -226,6 +226,31 @@ describe('resolve, against a real merge', () => {
 		return { root, git };
 	};
 	const read = (root, path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
+
+	it('prints what it staged from any folder, and exits 1 with one line when it refuses', (t) => {
+		const script = fileURLToPath(new URL('./provenance-merge.mjs', import.meta.url));
+		const run = (root) =>
+			spawnSync(process.execPath, [script], {
+				cwd: join(root, BOTCORE),
+				encoding: 'utf8',
+				env,
+			});
+		const merged = diverge(t, [
+			['a.py', 'a1'],
+			['c.py', 'c0'],
+		]);
+		const done = run(merged.root);
+		assert.equal(done.status, 0, done.stderr);
+		assert.equal(done.stderr, '');
+		assert.match(done.stdout, /^provenance-merge: merged and staged \S.*\n$/);
+		assert.ok(done.stdout.includes(`${MIRROR}/provenance.json`), done.stdout);
+		assert.equal(merged.git(['diff', '--name-only', '--diff-filter=U']).trim(), '');
+		// The merge is staged, so there is no conflict left to resolve.
+		const refused = run(merged.root);
+		assert.equal(refused.status, 1);
+		assert.equal(refused.stdout, '');
+		assert.match(refused.stderr, /^provenance-merge: \S.*\n$/);
+	});
 
 	it("merges both sides' rows, recomputes the hashes and stages the mirror", (t) => {
 		const { root, git } = diverge(t, [

@@ -12,12 +12,10 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execTool } from './release/exec-tool.mjs';
+import { bundleForSite } from './site-bundle.mjs';
 
-const ESBUILD = 'esbuild@0.28.2';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const coreEntry = join(root, 'packages/core/dist/index.js');
 const outFile = join(root, 'site/js/vendor/afd-core.js');
@@ -37,23 +35,10 @@ writeFileSync(
 );
 
 try {
-	execTool(
-		'npx',
-		[
-			'--yes',
-			ESBUILD,
-			entryFile,
-			'--bundle',
-			'--format=esm',
-			'--platform=browser',
-			'--target=es2022',
-			'--minify',
-			'--legal-comments=none',
-			`--banner:js=/* @lushly-dev/afd-core ${version}, bundled for afd.dev by scripts/build-site-runtime.mjs. Do not edit. */`,
-			`--outfile=${outFile}`,
-		],
-		// Run outside the repo so npx uses the pinned esbuild, not a workspace link.
-		{ stdio: 'inherit', cwd: tmpdir() }
+	bundleForSite(
+		entryFile,
+		outFile,
+		`@lushly-dev/afd-core ${version}, bundled for afd.dev by scripts/build-site-runtime.mjs.`
 	);
 } finally {
 	rmSync(entryFile, { force: true });

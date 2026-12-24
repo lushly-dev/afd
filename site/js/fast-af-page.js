@@ -8,7 +8,7 @@
 import { jsonHtml } from './cli-format.js';
 import { example, fa, library, mount, stage, theme, themeFile } from './fast-af-stage.js';
 import { call, getTodos, onCommand } from './runtime.js';
-import { initTabs } from './util.js';
+import { initCopyButtons, initTabs } from './util.js';
 import './widows.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -570,32 +570,6 @@ $('[data-status]').replaceChildren(
 	...(coming.length ? ['This page is built from the source, which has components that are not on npm yet: ', ...coming.flatMap((tag, index) => [index ? ' and ' : '', code(tag)]), '.'] : [])
 );
 
-// ── Copy a line ─────────────────────────────────────────────────────────
-
-for (const button of $$('[data-copy-inline]')) {
-	button.addEventListener('click', async () => {
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			button.textContent = 'Copied';
-		} catch {
-			button.textContent = 'Select to copy';
-		}
-		setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 2000);
-	});
-}
-for (const button of $$('[data-copy]')) {
-	button.addEventListener('click', async () => {
-		const status = $('[data-copy-status]');
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			status.textContent = 'Copied to clipboard.';
-		} catch {
-			status.textContent = 'Clipboard unavailable. Select the command to copy it.';
-		}
-	});
-}
-
+initCopyButtons();
 initTabs($('.code-tabs [role="tablist"]'));
 document.documentElement.dataset.fastAf = 'ready';

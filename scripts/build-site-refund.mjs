@@ -31,12 +31,10 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execTool } from './release/exec-tool.mjs';
+import { bundleForSite } from './site-bundle.mjs';
 
-const ESBUILD = 'esbuild@0.28.2';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const libraryDir = join(root, 'foundations/fast-af/packages/violet-elements');
 const shopDir = join(root, 'packages/examples/shop');
@@ -111,24 +109,11 @@ function bundle() {
 				'',
 			].join('\n')
 		);
-		execTool(
-			'npx',
-			[
-				'--yes',
-				ESBUILD,
-				join(buildDir, 'entry.mjs'),
-				'--bundle',
-				'--format=esm',
-				'--platform=browser',
-				'--target=es2022',
-				'--minify',
-				'--legal-comments=none',
-				'--log-override:ignored-bare-import=error',
-				`--banner:js=/* packages/examples/shop and @lushly-dev/violet-elements ${library.version}, bundled for the design home by scripts/build-site-refund.mjs. Do not edit. */`,
-				`--outfile=${vendorFile}`,
-			],
-			// Run outside the repo so npx uses the pinned esbuild, not a workspace link.
-			{ stdio: 'inherit', cwd: tmpdir() }
+		bundleForSite(
+			join(buildDir, 'entry.mjs'),
+			vendorFile,
+			`packages/examples/shop and @lushly-dev/violet-elements ${library.version}, bundled for the design home by scripts/build-site-refund.mjs.`,
+			['--log-override:ignored-bare-import=error']
 		);
 	} finally {
 		rmSync(buildDir, { recursive: true, force: true });
