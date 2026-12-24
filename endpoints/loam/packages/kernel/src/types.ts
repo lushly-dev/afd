@@ -821,7 +821,7 @@ export interface AppDetail extends Omit<AppSummary, 'state'> {
 	grants: Array<{ name: string; required: boolean; served: boolean; reason: string }>;
 	contexts: string[];
 	skills: string[];
-	/** Declared specialists (`[[agents]]`) when the app is ready, empty otherwise (9.5). */
+	/** Its specialists when the app is ready, empty otherwise: declared (`[[agents]]`), or a trusted mounted app's own (9.5). */
 	specialists: AppSpecialistV1[];
 	warnings: ManifestRefusal[];
 	notices: Array<{ code: string; message: string }>;

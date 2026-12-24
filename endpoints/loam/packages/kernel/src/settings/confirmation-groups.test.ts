@@ -155,9 +155,9 @@ describe('Step 11a: app-get specialists on Manifest v4', () => {
 				tools: ['ledger-read'],
 				budget: {
 					calls: 5,
-					rounds: 4,
-					inputTokens: 100_000,
-					outputTokens: 4_096,
+					rounds: 40,
+					inputTokens: 2_000_000,
+					outputTokens: 65_536,
 					seconds: 30,
 				},
 				hasInputSchema: true,
@@ -169,11 +169,11 @@ describe('Step 11a: app-get specialists on Manifest v4', () => {
 				description: 'Fast overview.',
 				tools: ['ledger-read'],
 				budget: {
-					calls: 10,
-					rounds: 4,
-					inputTokens: 100_000,
-					outputTokens: 4_096,
-					seconds: 60,
+					calls: 100,
+					rounds: 40,
+					inputTokens: 2_000_000,
+					outputTokens: 65_536,
+					seconds: 1_200,
 				},
 				hasInputSchema: false,
 			},
@@ -192,13 +192,13 @@ describe('Step 11a: copilot.turn.* workspace owner settings (4.4 / D118)', () =>
 		open.push(() => seeded.dispose());
 
 		const defaults: Record<string, number> = {
-			calls: 40,
-			iterations: 16,
-			seconds: 600,
-			inputTokens: 1_000_000,
+			calls: 200,
+			iterations: 50,
+			seconds: 1_800,
+			inputTokens: 4_000_000,
 			outputTokens: 16_384,
 			units: 100,
-			delegations: 4,
+			delegations: 8,
 		};
 		for (const [key, expected] of Object.entries(defaults)) {
 			const read = await seeded.kernel.call<{ value: number; from: string }>('setting-get', {
@@ -224,7 +224,7 @@ describe('Step 11a: copilot.turn.* workspace owner settings (4.4 / D118)', () =>
 		const tooHigh = await seeded.kernel.call('setting-set', {
 			section: 'copilot.turn',
 			key: 'delegations',
-			value: 17,
+			value: 33,
 			level: 'workspace',
 		});
 		expect(tooHigh.success).toBe(false);
@@ -257,7 +257,7 @@ describe('Step 11a: copilot.turn.* workspace owner settings (4.4 / D118)', () =>
 			level: 'workspace',
 		});
 		expect(reset.success).toBe(true);
-		expect(reset.data).toMatchObject({ value: 4, from: 'default' });
+		expect(reset.data).toMatchObject({ value: 8, from: 'default' });
 	});
 
 	it('refuses non-owner writes in provider mode with OWNER_REQUIRED', async () => {

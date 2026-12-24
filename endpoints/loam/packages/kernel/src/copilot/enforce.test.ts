@@ -816,6 +816,8 @@ describe('the trust review’s findings (step 3)', () => {
 			],
 		};
 		const { kernel } = await setup(scripts);
+		const calls = { level: 'workspace', section: 'copilot.turn', key: 'calls', value: 40 };
+		data(await kernel.call('setting-set', calls));
 		const { session, turn } = await send(kernel, 'script:read');
 		const notification = turn.calls[0]?.notification as string;
 		// Each read names the confirmation this turn raised, which the port lets it read.

@@ -1533,7 +1533,7 @@
 			"unevaluatedProperties": false
 		},
 		"specialist": {
-			"description": "A specialist agent an app declares for the copilot to delegate to (phase 5 specification, 9.5). Valid only on native and view apps.",
+			"description": "A specialist agent an app declares for the copilot to delegate to (phase 5 specification, 9.5). `tools` names the app's own commands, or for a mounted app the tools its manifest lists under `mount`.",
 			"type": "object",
 			"properties": {
 				"id": {
@@ -1561,7 +1561,7 @@
 				"tools": {
 					"type": "array",
 					"minItems": 1,
-					"maxItems": 32,
+					"maxItems": 124,
 					"uniqueItems": true,
 					"items": {
 						"type": "string",
@@ -1586,27 +1586,27 @@
 				"calls": {
 					"type": "integer",
 					"minimum": 1,
-					"maximum": 20
+					"maximum": 200
 				},
 				"rounds": {
 					"type": "integer",
 					"minimum": 1,
-					"maximum": 8
+					"maximum": 50
 				},
 				"inputTokens": {
 					"type": "integer",
 					"minimum": 1000,
-					"maximum": 250000
+					"maximum": 4000000
 				},
 				"outputTokens": {
 					"type": "integer",
 					"minimum": 256,
-					"maximum": 16384
+					"maximum": 131072
 				},
 				"seconds": {
 					"type": "integer",
 					"minimum": 5,
-					"maximum": 300
+					"maximum": 1800
 				}
 			},
 			"unevaluatedProperties": false

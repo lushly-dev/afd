@@ -28,11 +28,11 @@ export const AGENT_MEMBER_ID = /^agt_[a-z0-9]{20}$/;
 
 /** Default specialist budget matching `@lushly-dev/loam-manifest` `SPECIALIST_BUDGET_DEFAULTS_V1` (9.5). */
 export const DELEGATION_BUDGET_DEFAULTS: Readonly<DelegationBudgetV1> = Object.freeze({
-	calls: 10,
-	rounds: 4,
-	inputTokens: 100_000,
-	outputTokens: 4_096,
-	seconds: 60,
+	calls: 100,
+	rounds: 40,
+	inputTokens: 2_000_000,
+	outputTokens: 65_536,
+	seconds: 1_200,
 });
 
 /** Committed mutators that can revoke an agent member's standing or sponsor project access (9.5, T41, D179). */
@@ -44,6 +44,10 @@ export const REVOCATION_MUTATORS: ReadonlySet<string> = new Set([
 	'agent-member-update',
 	'agent-member-withdraw',
 	'agent-member-remove',
+	// An app the owner turns off or no longer trusts takes its specialists with it, and so does one whose server no longer
+	// answers or offers their commands (#5634).
+	'workspace-app-set',
+	'app-instance-refresh',
 ]);
 
 /** Strip C0/C1 control chars (preserving `\n` and `\t`) and Bidi_Control chars, then bound to 16,384 chars (9.5). */
@@ -76,6 +80,12 @@ export function frameDelegationOutput(specialist: string, text: string, nonce: s
 	const cleaned = text.replace(new RegExp(nonce, 'gi'), '[removed]');
 	return `<loam-content source="${sanitizeSource(specialist)}" kind="delegation" id="${nonce}">\n${cleaned}\n</loam-content id="${nonce}">`;
 }
+
+/** What a whole turn may write (4.4): `outputTokens` bounds one model request, so a turn's is that for each round. */
+export const turnOutputMax = ({
+	outputTokens,
+	iterations,
+}: Pick<CopilotTurnLimitsV1, 'outputTokens' | 'iterations'>): number => outputTokens * iterations;
 
 /** Clamp requested delegation budget against specialist, remaining turn, and workspace limits (9.5). */
 export function computeDelegationBudget(
@@ -118,7 +128,7 @@ export function computeDelegationBudget(
 			requested?.outputTokens,
 			specialistBudget.outputTokens,
 			remainingTurn.outputTokens,
-			workspaceLimits.outputTokens
+			turnOutputMax(workspaceLimits)
 		),
 		seconds: pick(
 			requested?.seconds,
@@ -619,15 +629,43 @@ export function checkAgentLiveWith(
 	return undefined;
 }
 
-export function checkResumeAccessWith(
-	deps: Pick<CopilotDeps, 'person' | 'agentMemberOf' | 'allows'>,
+/** Why a delegation may no longer run: its agent member's standing, or a specialist its app or pack no longer has. */
+export type RevokedReason = 'agent-suspended' | 'sponsor-access-lost' | 'specialist-removed';
+
+/** The code a delegation that ended without an answer gives the agent that asked for it (9.5). */
+export const endedCodeOf = (
+	{ limitReason, stopReason }: CopilotDelegationV1,
+	errorCode: string | undefined,
+	otherwise: string
+): string =>
+	limitReason ??
+	errorCode ??
+	(stopReason === 'sponsor-access-lost'
+		? 'PROJECT_NOT_FOUND'
+		: stopReason === 'specialist-removed'
+			? 'SPECIALIST_NOT_FOUND'
+			: otherwise);
+
+export function checkDelegationLiveWith(
+	deps: Pick<
+		CopilotDeps,
+		'agentMemberOf' | 'allows' | 'specialists' | 'canOpenApp' | 'projectSlugOf'
+	>,
 	record: CopilotDelegationV1
-): 'agent-suspended' | 'sponsor-access-lost' | 'session-changed' | undefined {
+): RevokedReason | undefined {
+	return (
+		checkAgentLiveWith(deps, record.agentMember, record.sponsor, record.scope) ??
+		(findSpecialistWith(deps, record.specialist, record.scope) ? undefined : 'specialist-removed')
+	);
+}
+
+export function checkResumeAccessWith(
+	deps: Parameters<typeof checkDelegationLiveWith>[0] & Pick<CopilotDeps, 'person'>,
+	record: CopilotDelegationV1
+): RevokedReason | 'session-changed' | undefined {
 	if (deps.person() !== record.person) return 'session-changed';
-	if (record.agentMember && record.sponsor) {
-		const agentReason = checkAgentLiveWith(deps, record.agentMember, record.sponsor, record.scope);
-		if (agentReason) return agentReason;
-	}
+	const reason = checkDelegationLiveWith(deps, record);
+	if (reason) return reason;
 	if (deps.allows?.({ kind: 'human' as const, id: record.person }, record.scope) === false) {
 		return 'sponsor-access-lost';
 	}

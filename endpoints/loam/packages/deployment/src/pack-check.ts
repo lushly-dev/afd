@@ -282,11 +282,11 @@ function parseBudget(
 		if (!allowed.has(k)) refusals.push(packRefusal(`${key}.${k}`, `Unknown budget key \`${k}\`.`));
 	}
 	const bounds: ReadonlyArray<[keyof SpecialistBudgetV1, number, number]> = [
-		['calls', 1, 20],
-		['rounds', 1, 8],
-		['inputTokens', 1_000, 250_000],
-		['outputTokens', 256, 16_384],
-		['seconds', 5, 300],
+		['calls', 1, 200],
+		['rounds', 1, 50],
+		['inputTokens', 1_000, 4_000_000],
+		['outputTokens', 256, 131_072],
+		['seconds', 5, 1_800],
 	];
 	const out: SpecialistBudgetV1 = {};
 	for (const [field, min, max] of bounds) {

@@ -13,21 +13,25 @@ import {
 	AGENT_MEMBER_ID,
 	admitAgentMemberWith,
 	checkAgentLiveWith,
+	checkDelegationLiveWith,
 	checkResumeAccessWith,
 	computeDelegationBudget,
 	DELEGATION_BUDGET_DEFAULTS,
 	DELEGATION_INPUT_MAX_BYTES,
 	DELEGATION_OUTPUT_MAX,
 	descriptorsForWith,
+	endedCodeOf,
 	findSpecialistWith,
 	frameDelegationOutput,
 	isPinnedToolLiveWith,
 	REVOCATION_MUTATORS,
+	type RevokedReason,
 	randomHex16,
 	SPECIALISTS_MAX,
 	sanitizeDelegationOutput,
 	stopOneDelegationForRunStop,
 	stopTurnDelegationsForRunStopWith,
+	turnOutputMax,
 	upsertTurnDelegationSummary,
 	validateSpecialistInput as validateSpecialistInputWith,
 } from './delegation-helpers.js';
@@ -161,7 +165,7 @@ export interface DelegationManagerDeps {
 	onDirectDelegationRevoked?(
 		session: string,
 		seq: number,
-		stopReason: 'sponsor-access-lost' | 'agent-suspended'
+		stopReason: RevokedReason
 	): Promise<void>;
 	/** Durable run lifecycle hook (`run-settle`, phase 5 specification, 9.8). */
 	onRunEvent?(
@@ -182,6 +186,9 @@ export interface DelegationManagerDeps {
 	waitRunStop?(runId?: string, parentRunId?: string): Promise<void>;
 	sanitizeOpts?: RunSanitizeOptions;
 }
+
+/** Loam's own commands for one that runs as a task (Mail step F8), which a specialist is given with it. */
+const TASK_TOOLS: readonly string[] = ['task-start', 'task-get', 'task-cancel'];
 
 const traceKey = (trace: CopilotTraceV1) =>
 	`${trace.session}/${trace.turn}/${trace.delegation ?? ''}/${trace.call}`;
@@ -209,23 +216,51 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 	const findSpecialist = (qualifiedId: string, scope: ScopeV1) =>
 		findSpecialistWith(deps, qualifiedId, scope);
 
+	/**
+	 * The specialists a run's agent is told of as it starts, as they are each time its tools are listed (4.5): an app that
+	 * gained some since keeps its commands in the list, and one that lost them hides none.
+	 */
+	const toldIn = (scope: ScopeV1) => {
+		const told = descriptorsFor(scope);
+		return (): Array<Pick<AppSpecialistRuntimeV1, 'tools' | 'pack'>> =>
+			told.map(({ qualifiedId }) => findSpecialist(qualifiedId, scope) ?? { tools: [] });
+	};
+
+	const specialistNotFound = (qualifiedId: string) =>
+		fail(
+			'SPECIALIST_NOT_FOUND',
+			`No eligible specialist '${qualifiedId}' is available in this scope`,
+			'Check installed ready apps with app-get to list available specialists'
+		);
+
+	/** The tools `specialist` was given that it may still use: it has them now, and they are still its app's or pack's. */
+	const liveToolsOf = (specialist: AppSpecialistRuntimeV1, scope: ScopeV1): Set<string> => {
+		const now = findSpecialist(specialist.qualifiedId, scope)?.tools;
+		return new Set(
+			specialist.tools.filter(
+				(name) => now?.includes(name) && isPinnedToolLive(specialist, name, scope)
+			)
+		);
+	};
+
 	function specialistToolsFor(
 		specialist: AppSpecialistRuntimeV1,
 		scope: ScopeV1
 	): ToolDescriptorV1[] {
-		const allowed = new Set(specialist.tools);
+		const allowed = liveToolsOf(specialist, scope);
+		// What a command that runs as a task needs beside itself; the call path holds each to the specialist's own commands.
+		const tasks = specialist.tools.some((name) => deps.mountOf?.(name)?.task) ? TASK_TOOLS : [];
 		return listTools(
 			deps.agentCommands(),
 			(name) =>
-				!allowed.has(name) ||
-				!isPinnedToolLive(specialist, name, scope) ||
+				!(allowed.has(name) || tasks.includes(name)) ||
 				deps.internal(name) ||
 				deps.humanOnly(name) ||
 				name.startsWith('auth-') ||
 				name.startsWith('confirmation-') ||
 				CHROME_ONLY.includes(name),
 			(name) => (deps.isMounted(name) ? (deps.mountOf?.(name) ?? null) : undefined),
-			specialist.tools.length
+			specialist.tools.length + tasks.length
 		);
 	}
 
@@ -240,6 +275,9 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		sponsor: string | undefined,
 		scope: ScopeV1
 	) => checkAgentLiveWith(deps, agentMember, sponsor, scope);
+
+	const checkDelegationLive = (record: CopilotDelegationV1) =>
+		checkDelegationLiveWith(deps, record);
 
 	const checkResumeAccess = (record: CopilotDelegationV1) => checkResumeAccessWith(deps, record);
 
@@ -413,12 +451,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				state: finalState,
 				tainted: active.record.tainted,
 				error: {
-					code:
-						active.record.limitReason ??
-						extra.errorCode ??
-						(active.record.stopReason === 'sponsor-access-lost'
-							? 'PROJECT_NOT_FOUND'
-							: 'COPILOT_PORT_REFUSED'),
+					code: endedCodeOf(active.record, extra.errorCode, 'COPILOT_PORT_REFUSED'),
 					message:
 						active.record.limitReason === 'DELEGATION_LIMIT_EXCEEDED'
 							? 'The specialist reached its delegation budget limit'
@@ -483,6 +516,21 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				scopeArg
 			);
 
+		/** Ends a delegation whose agent member or specialist is gone, and says which. */
+		const stopRevoked = async (reason: RevokedReason): Promise<CommandResult<never>> => {
+			await settleActive(active, 'stopped', {
+				stopReason: reason,
+				directTurn: options.directTurn,
+			});
+			if (reason === 'sponsor-access-lost') return deps.kit.projectNotFound();
+			if (reason === 'specialist-removed') return specialistNotFound(record.specialist);
+			return fail(
+				'AGENT_SPONSOR_MISMATCH',
+				'The agent member is no longer active',
+				'Check agent member standing with agent-member-list'
+			);
+		};
+
 		const armDelegationTimer = () => {
 			const remainingMs = Math.max(0, record.budget.seconds * 1000 - active.priorElapsedMs);
 			active.timer = setTimeout(() => {
@@ -510,6 +558,11 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				elapsedMs: active.priorElapsedMs,
 			},
 			isExpired: wallClockExceeded,
+			revoked() {
+				const reason = checkDelegationLive(record);
+				if (reason) void stopRevoked(reason);
+				return reason !== undefined;
+			},
 			waiting: () => active.isWaiting,
 			refuse,
 			recordModelSpent(delta) {
@@ -544,20 +597,8 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					});
 					return refuse('The person changed', ['call']);
 				}
-				const revokedReason = checkAgentLive(record.agentMember, record.sponsor, record.scope);
-				if (revokedReason) {
-					await settleActive(active, 'stopped', {
-						stopReason: revokedReason,
-						directTurn: options.directTurn,
-					});
-					return revokedReason === 'sponsor-access-lost'
-						? deps.kit.projectNotFound()
-						: fail(
-								'AGENT_SPONSOR_MISMATCH',
-								'The agent member is no longer active',
-								'Check agent member standing with agent-member-list'
-							);
-				}
+				const revokedReason = checkDelegationLive(record);
+				if (revokedReason) return stopRevoked(revokedReason);
 				if (wallClockExceeded()) {
 					await settleActive(active, 'limit', {
 						limitReason: 'DELEGATION_LIMIT_EXCEEDED',
@@ -615,20 +656,8 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					});
 					return refuse('The person changed', ['call']);
 				}
-				const postRevoked = checkAgentLive(record.agentMember, record.sponsor, record.scope);
-				if (postRevoked) {
-					await settleActive(active, 'stopped', {
-						stopReason: postRevoked,
-						directTurn: options.directTurn,
-					});
-					return postRevoked === 'sponsor-access-lost'
-						? deps.kit.projectNotFound()
-						: fail(
-								'AGENT_SPONSOR_MISMATCH',
-								'The agent member is no longer active',
-								'Check agent member standing with agent-member-list'
-							);
-				}
+				const postRevoked = checkDelegationLive(record);
+				if (postRevoked) return stopRevoked(postRevoked);
 				if (wallClockExceeded()) {
 					await settleActive(active, 'limit', {
 						limitReason: 'DELEGATION_LIMIT_EXCEEDED',
@@ -650,9 +679,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 						? (input as { command: string }).command
 						: undefined;
 				const checkedName = taskStartTarget ?? name;
-				const liveSpecialistTools = new Set(
-					specialist.tools.filter((tool) => isPinnedToolLive(specialist, tool, record.scope))
-				);
+				const liveSpecialistTools = liveToolsOf(specialist, record.scope);
 				const taskReadAllowed =
 					(name === 'task-get' || name === 'task-list' || name === 'task-cancel') &&
 					[...liveSpecialistTools].some((tool) => deps.isMounted(tool));
@@ -808,14 +835,8 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					});
 					return refuse('The person changed', ['confirmation']);
 				}
-				const revokedReason = checkAgentLive(record.agentMember, record.sponsor, record.scope);
-				if (revokedReason) {
-					await settleActive(active, 'stopped', {
-						stopReason: revokedReason,
-						directTurn: options.directTurn,
-					});
-					return refuse('The agent member was revoked', ['confirmation']);
-				}
+				const revokedReason = checkDelegationLive(record);
+				if (revokedReason) return stopRevoked(revokedReason);
 				if (wallClockExceeded()) {
 					await settleActive(active, 'limit', {
 						limitReason: 'DELEGATION_LIMIT_EXCEEDED',
@@ -958,14 +979,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 
 		const specialist = findSpecialist(request.specialist, targetScope);
 		if (!specialist) {
-			return {
-				ok: false,
-				error: fail(
-					'SPECIALIST_NOT_FOUND',
-					`No eligible specialist '${request.specialist}' is available in this scope`,
-					'Check installed ready apps with app-get to list available specialists'
-				),
-			};
+			return { ok: false, error: specialistNotFound(request.specialist) };
 		}
 
 		const checkedInput = validateSpecialistInput(specialist, request.input);
@@ -977,7 +991,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			calls: Math.max(0, limits.calls - turnHandle.spent.calls),
 			rounds: Math.max(0, limits.iterations - liveSpent.rounds),
 			inputTokens: Math.max(0, limits.inputTokens - liveSpent.inputTokens),
-			outputTokens: Math.max(0, limits.outputTokens),
+			outputTokens: Math.max(0, turnOutputMax(limits) - liveSpent.outputTokens),
 			seconds: Math.max(0, Math.ceil((limits.seconds * 1000 - elapsedTurnMs) / 1000)),
 		};
 		const budget = computeDelegationBudget(
@@ -1021,7 +1035,9 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					);
 				}
 			}
-			return undefined;
+			return findSpecialist(request.specialist, targetScope)
+				? undefined
+				: specialistNotFound(request.specialist);
 		};
 		let releaseSlot: (() => void) | undefined;
 		let startup: { end(): void } | undefined;
@@ -1294,17 +1310,15 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		await Promise.all([...sessions].map((id) => stopSessionDelegations(id, stopReason)));
 	}
 
-	/** Live revocation across all committed mutators including hosted `trust-record-settle` (9.5, T41, D179). */
-	function onCommitted(command: string): Promise<void> | undefined {
+	/** Live revocation across all committed mutators including hosted `trust-record-settle` (9.5, T41, D179, #5634). */
+	function onCommitted(command: string, success = true): Promise<void> | undefined {
+		// An app whose server no longer answers has no specialists, so asking it again counts however that ended (#5634).
+		if (!(success || command === 'app-instance-refresh')) return undefined;
 		if (!REVOCATION_MUTATORS.has(command)) return undefined;
 		if (activeBySession.size === 0 && waitingBySession.size === 0) return undefined;
 		return (async () => {
 			for (const active of [...activeBySession.values()]) {
-				const reason = checkAgentLive(
-					active.record.agentMember,
-					active.record.sponsor,
-					active.record.scope
-				);
+				const reason = checkDelegationLive(active.record);
 				if (!reason) continue;
 				const seq = active.record.turn;
 				const sessionId = active.record.session;
@@ -1315,14 +1329,10 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				const remaining: WaitingDelegation[] = [];
 				const revoked: Array<{
 					held: WaitingDelegation;
-					reason: 'agent-suspended' | 'sponsor-access-lost';
+					reason: RevokedReason;
 				}> = [];
 				for (const held of list) {
-					const reason = checkAgentLive(
-						held.record.agentMember,
-						held.record.sponsor,
-						held.record.scope
-					);
+					const reason = checkDelegationLive(held.record);
 					if (reason) {
 						held.stopped = true;
 						revoked.push({ held, reason });
@@ -1420,7 +1430,9 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 
 	return {
 		descriptorsFor,
+		toldIn,
 		findSpecialist,
+		specialistNotFound,
 		validateSpecialistInput,
 		admitAgentMember,
 		beginDelegation,

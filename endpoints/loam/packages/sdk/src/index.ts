@@ -489,6 +489,7 @@ export interface RunV1 {
 		| 'session-changed'
 		| 'sponsor-access-lost'
 		| 'agent-suspended'
+		| 'specialist-removed'
 		| 'parent-stopped';
 	errorCode?: string;
 	/**

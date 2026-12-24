@@ -1,7 +1,8 @@
 /**
  * A trusted app in Chromium (#5633): an owner's switch in the Autonomy section opens a connected app's commands to
  * agents at once, over MCP to a real AFD server; a make runs and a delete asks; and turning it off closes them again.
- * The rules in full are the kernel's `apps/trusted-app.test.ts`.
+ * The rules in full are the kernel's `apps/trusted-app.test.ts`. Loam's agent then gives its specialist a whole task
+ * (#5634), whose calls the conversation shows; `apps/specialists.test.ts` holds that in full.
  */
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -14,17 +15,18 @@ import { appPack } from '@lushly-dev/loam-cli';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { bundlePage } from '../browser/bundle';
 import {
 	agentCall,
 	axe,
 	type DeploymentSite,
-	deploymentFile,
 	kernelCall,
 	openShell,
 	serveDeployment,
 	setTheme,
 	settle,
 } from '../browser/harness';
+import { scriptTheModel } from '../browser/scripted-model';
 import { untilInstance } from './support';
 
 const POLL = { timeout: 10_000 };
@@ -106,17 +108,42 @@ beforeAll(async () => {
 		});
 	site = await serveDeployment({
 		mounts: true,
-		config: deploymentFile(
-			[
-				'[apps.pictures]',
-				'app = "pictures"',
-				`package = ${JSON.stringify(out)}`,
-				'transport = "http"',
-				'prefix = "pictures"',
-				'audience = "team"',
-				`url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp"`,
-			].join('\n')
-		),
+		sandbox: true,
+		config: [
+			'deployment_version = 4',
+			'',
+			'[apps.pictures]',
+			'app = "pictures"',
+			`package = ${JSON.stringify(out)}`,
+			'transport = "http"',
+			'prefix = "pictures"',
+			'audience = "team"',
+			`url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp"`,
+			'',
+			'[copilot]',
+			'default = "test"',
+			'',
+			'[[copilot.providers]]',
+			'id = "test"',
+			'kind = "test"',
+			'model = "scripted"',
+		].join('\n'),
+	});
+	await scriptTheModel(site, await bundlePage('scenario-model'), {
+		'give-pictures': [
+			{
+				tools: [
+					{ name: 'delegate__pictures__specialist', input: { prompt: 'script:new-picture' } },
+				],
+			},
+			{ text: 'Made the picture. Deleting the old one waits for you.' },
+		],
+		'new-picture': [
+			{ tools: [{ name: 'pictures-picture-list', input: {} }] },
+			{ tools: [{ name: 'pictures-picture-make', input: {} }] },
+			{ tools: [{ name: 'pictures-picture-delete', input: {} }] },
+			{ text: 'Made one, and asked to delete the old one.' },
+		],
 	});
 	browser = await chromium.launch();
 });
@@ -180,6 +207,33 @@ describe('a trusted app in the shell (#5633)', () => {
 			success: false,
 		});
 		expect(ran).toEqual(['picture-make']);
+		expect(violations).toEqual([]);
+	});
+
+	it('has a specialist that does a whole task, each call shown in the conversation (#5634)', async () => {
+		ran.length = 0;
+		const { page, violations } = await openShell(browser, site.origin, { agents: 'ask' });
+		await untilInstance(page, 'pictures', 'ready');
+		await kernelCall(page, 'workspace-app-set', { instance: 'pictures', trusted: true });
+		await agentCall(page, 'layout-set', { panel: { open: true } });
+		const panel = page.locator('loam-panel loam-copilot-panel');
+		const composer = panel.locator('violet-chat-composer textarea');
+		await composer.fill('script:give-pictures');
+		await composer.press('Enter');
+		await expect
+			.poll(() => panel.locator('p.tool').allTextContents(), POLL)
+			.toEqual([
+				'Command delegate__pictures__specialist: Done',
+				'Command pictures-picture-list: Done',
+				'Command pictures-picture-make: Done',
+				'Command pictures-picture-delete: Done',
+			]);
+		expect(ran).toEqual(['picture-list', 'picture-make']);
+		await expect.poll(() => panel.locator('.cards violet-approval-card').count(), POLL).toBe(1);
+		for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+			await setTheme(page, theme);
+			expect(await axe(page), theme).toEqual([]);
+		}
 		expect(violations).toEqual([]);
 	});
 });

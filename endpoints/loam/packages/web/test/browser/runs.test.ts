@@ -11,12 +11,13 @@
  *   events after `run-share { unshare: true }`.
  */
 
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { appPack } from '@lushly-dev/loam-cli';
+import type { ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
 import type { EventV1, RunOwnerViewV1, RunSummaryV1, RunViewerViewV1 } from '@lushly-dev/loam-sdk';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -33,6 +34,7 @@ import {
 	serveDeployment,
 	settle,
 } from './harness';
+import { scriptTheModel } from './scripted-model';
 
 const PHASE_5 = fileURLToPath(
 	new URL('../../../../docs/phases/5-copilot/scenarios/', import.meta.url)
@@ -51,7 +53,7 @@ const COPILOT_TOML = [
 	'model = "scripted"',
 ].join('\n');
 
-const EXTRA_SCRIPTS_JSON = JSON.stringify({
+const EXTRA_SCRIPTS: Record<string, ModelScriptV1> = {
 	'p5b10-parent-wait': [
 		{
 			tools: [
@@ -68,41 +70,7 @@ const EXTRA_SCRIPTS_JSON = JSON.stringify({
 		{ tools: [{ name: 'tally-add', input: { by: 2 } }] },
 		{ text: 'Child finished.' },
 	],
-});
-
-/** Patch the served site's `copilot` chunk so `kind = "test"` plays the scenario + P5-B10 scripts. */
-async function scriptTheModel(site: DeploymentSite, model: string): Promise<void> {
-	const assets = join(site.out, 'assets');
-	const chunks: string[] = [];
-	for (const name of await readdir(assets)) {
-		if (!/^copilot-[\w-]+\.js$/.test(name)) continue;
-		if (/\bcreateWebCopilot\b/.test(await readFile(join(assets, name), 'utf8'))) chunks.push(name);
-	}
-	if (chunks.length !== 1) {
-		throw new Error(`One copilot chunk expected, found ${chunks.join(', ')}`);
-	}
-	const chunk = chunks[0] as string;
-	const built = chunk.replace(/\.js$/, '.built.js');
-	await rename(join(assets, chunk), join(assets, built));
-	await writeFile(
-		join(assets, chunk),
-		[
-			model,
-			`export * from './${built}';`,
-			`const model = loamTestPage.createScenarioProvider({ extra: ${EXTRA_SCRIPTS_JSON} });`,
-			'export function createHostTransport() {',
-			'\treturn {',
-			'\t\tasync send(provider, body, signal) {',
-			"\t\t\tif (provider.kind !== 'test')",
-			"\t\t\t\tthrow Object.assign(new Error('No model transport for this kind here'), { code: 'COPILOT_PROVIDER_UNKNOWN' });",
-			'\t\t\treturn model.send(body, signal);',
-			'\t\t},',
-			'\t};',
-			'}',
-			'',
-		].join('\n')
-	);
-}
+};
 
 function inPage(
 	page: Page,
@@ -214,7 +182,7 @@ describe('P5-B10: Durable runs end-to-end in Chromium (9.8, Job 17, T44, D181)',
 			].join('\n'),
 			sandbox: true,
 		});
-		await scriptTheModel(localSite, model);
+		await scriptTheModel(localSite, model, EXTRA_SCRIPTS);
 		browser = await chromium.launch();
 
 		providerSite = await serveDeployment({
@@ -242,7 +210,7 @@ describe('P5-B10: Durable runs end-to-end in Chromium (9.8, Job 17, T44, D181)',
 				],
 			},
 		});
-		await scriptTheModel(providerSite, model);
+		await scriptTheModel(providerSite, model, EXTRA_SCRIPTS);
 		providerBrowser = await launchForDevHost({ spki: providerSite.spki as string });
 	}, 180_000);
 

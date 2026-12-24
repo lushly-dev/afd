@@ -731,6 +731,7 @@ export function copilotPartsOf(
 		runRetentionDays: () => refs.settings()?.copilotSessionDays?.(),
 		knownCommand: (name) => refs.definitionOf(name) !== undefined || apps().owners.has(name),
 		specialists: () => [...(apps().specialists?.() ?? []), ...(refs.packs?.().specialists() ?? [])],
+		giveWay: (listed, ...rest) => apps().giveWay?.(listed, ...rest) ?? [...listed],
 		canOpenApp: (instance, project) => canOpen(apps(), scope, instance, project) === undefined,
 		resolveProject: (ref) => scope.project(ref)?.id,
 		isProjectActive: (id) => scope.projects.get(id)?.status === 'active',

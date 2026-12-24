@@ -322,10 +322,11 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		},
 		async onWaitingDelegationRevoked(sessionId, stopped) {
 			const held = waiting.get(sessionId);
-			if (!held) return false;
-			const summary = held.turn.delegations?.find((item) => item.id === stopped.id);
+			// Its turn may still be running, past the specialist that waits.
+			const { turn } = held ?? running.get(sessionId) ?? {};
+			const summary = turn?.delegations?.find((item) => item.id === stopped.id);
 			if (summary) summary.state = stopped.state;
-			if (held.directDelegation) {
+			if (held?.directDelegation) {
 				await endWaiting(sessionId, held.turn.seq, 'stopped', 'person');
 				return true;
 			}
@@ -851,6 +852,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				scope
 			);
 		if (live.directDelegation) return directDelegationRefusalCapability(refuse);
+		const told = delegations.toldIn(scope === 'workspace' ? { workspace: deps.workspace } : scope);
 		return {
 			refuse,
 			async call(name, input) {
@@ -1014,11 +1016,8 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				live.revoked ? undefined : units.composing(session.id, live.turn.seq, id),
 			async listCommands() {
 				if (live.revoked || !samePerson()) return [];
-				const sessionScope: ScopeV1 = session.scope.project
-					? { workspace: deps.workspace, project: session.scope.project }
-					: { workspace: deps.workspace };
-				const specialistCount = delegations.descriptorsFor(sessionScope).length;
-				return toolsFor(specialistCount, ...(await profile()).listing(session));
+				const { listing } = await profile();
+				return toolsFor(told(), ...listing(session));
 			},
 			async delegateBegin(request, liveSpent) {
 				if (live.revoked) {
@@ -1077,10 +1076,10 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	}
 
 	const toolsFor = (
-		specialistCount = 0,
+		specialists?: Parameters<typeof buildCopilotTools>[2],
 		drops?: (name: string) => boolean,
 		first?: readonly string[]
-	): ToolDescriptorV1[] => buildCopilotTools(deps, TOOLS_MAX, specialistCount, drops, first);
+	): ToolDescriptorV1[] => buildCopilotTools(deps, TOOLS_MAX, specialists, drops, first);
 
 	// ─── The commands (3.5) ───────────────────────────────────────────────────
 

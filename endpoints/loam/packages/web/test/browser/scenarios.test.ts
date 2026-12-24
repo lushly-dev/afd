@@ -30,7 +30,7 @@
  * reads, is not made. A `[copy: preview]` step is the person's call on the preview copy, as the stage's console makes it.
  */
 
-import { cp, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -71,6 +71,7 @@ import {
 	setTheme,
 	surfacesIdle,
 } from './harness';
+import { scriptTheModel } from './scripted-model';
 
 const PHASE_5 = fileURLToPath(
 	new URL('../../../../docs/phases/5-copilot/scenarios/', import.meta.url)
@@ -119,42 +120,6 @@ async function startMailfix(): Promise<MailfixHttp> {
 				server.close(() => done());
 			}),
 	};
-}
-
-/**
- * The served site's `copilot` chunk, with its `createHostTransport` answered by the scenarios' model (the file's
- * header): the built chunk moves beside it, and every other export is the built chunk's own.
- */
-async function scriptTheModel(site: DeploymentSite, model: string): Promise<void> {
-	const assets = join(site.out, 'assets');
-	const chunks: string[] = [];
-	for (const name of await readdir(assets)) {
-		if (!/^copilot-[\w-]+\.js$/.test(name)) continue;
-		if (/\bcreateWebCopilot\b/.test(await readFile(join(assets, name), 'utf8'))) chunks.push(name);
-	}
-	if (chunks.length !== 1)
-		throw new Error(`One copilot chunk expected, found ${chunks.join(', ')}`);
-	const chunk = chunks[0] as string;
-	const built = chunk.replace(/\.js$/, '.built.js');
-	await rename(join(assets, chunk), join(assets, built));
-	await writeFile(
-		join(assets, chunk),
-		[
-			model,
-			`export * from './${built}';`,
-			'const model = loamTestPage.createScenarioProvider();',
-			'export function createHostTransport() {',
-			'\treturn {',
-			'\t\tasync send(provider, body, signal) {',
-			"\t\t\tif (provider.kind !== 'test')",
-			"\t\t\t\tthrow Object.assign(new Error('No model transport for this kind here'), { code: 'COPILOT_PROVIDER_UNKNOWN' });",
-			'\t\t\treturn model.send(body, signal);',
-			'\t\t},',
-			'\t};',
-			'}',
-			'',
-		].join('\n')
-	);
 }
 
 let browser: Browser;

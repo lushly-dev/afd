@@ -255,6 +255,7 @@ describe('F8c ID 3: specialist task-* access restricted to live allowed tools', 
 		let mStartRes!: CommandResult;
 		let nStartRes!: CommandResult;
 		let delegateRes!: unknown;
+		let specialistTools: string[] = [];
 		let specialistList!: CommandResult;
 		let specialistGetMail!: CommandResult;
 		let specialistCancelMail!: CommandResult;
@@ -302,6 +303,7 @@ describe('F8c ID 3: specialist task-* access restricted to live allowed tools', 
 								);
 								delegateRes = opened;
 								if (opened?.ok) {
+									specialistTools = opened.child.tools.map(({ name }) => name).sort();
 									specialistStartMail = await opened.child.call('task-start', {
 										command: 'mail-sync',
 										input: {},
@@ -364,6 +366,9 @@ describe('F8c ID 3: specialist task-* access restricted to live allowed tools', 
 		);
 		expect(mailTaskId).toMatch(/^tsk_/);
 		expect(notesTaskId).toMatch(/^tsk_/);
+
+		// Its one command runs as a task, so it is given the three it needs to start, follow and stop one (#5634).
+		expect(specialistTools).toEqual(['acme-search', 'task-cancel', 'task-get', 'task-start']);
 
 		// Specialist cannot start mail-sync.
 		expect(specialistStartMail.success).toBe(false);

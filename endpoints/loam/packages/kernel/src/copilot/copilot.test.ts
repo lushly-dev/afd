@@ -10,6 +10,7 @@ import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import { createTestProvider, type ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { giveWay } from '../apps/specialists.js';
 import { createKernel, createKernelParts } from '../kernel.js';
 import { createScopedWorkspace } from '../scope/fixtures.js';
 import { createFixedEnvironment } from '../testing.js';
@@ -31,7 +32,7 @@ import {
 	type RuntimePortsV1,
 	UsageReader,
 } from './host.js';
-import { TOOLS_MAX } from './names.js';
+import { TOOLS_MAX, TURN_LIMITS } from './names.js';
 import type { CopilotProviderV1, CopilotTurnV1 } from './types.js';
 
 const TEST: CopilotProviderV1 = { id: 'test', kind: 'test', model: 'scripted' };
@@ -914,15 +915,15 @@ describe('the agent port’s kernel half (3.2, P5-A2)', () => {
 
 	it('stops a turn at its limit of calls (4.4)', async () => {
 		const { kernel, agent, session } = await fakeTurn();
-		for (let index = 0; index < 41; index++) {
+		for (let index = 0; index <= TURN_LIMITS.calls; index++) {
 			agent.post({ id: index + 1, key: 'call', name: 'shell-info-get', input: {} });
 			await agent.next();
 		}
-		// The 41st call is refused as the turn settles; the stored turn follows a moment later.
+		// The call past the limit is refused as the turn settles; the stored turn follows a moment later.
 		await vi.waitFor(async () => {
 			const [turn] = await turnsOf(kernel, session);
 			expect(turn).toMatchObject({ state: 'stopped', stoppedBy: 'limit' });
-			expect(turn?.calls).toHaveLength(40);
+			expect(turn?.calls).toHaveLength(TURN_LIMITS.calls);
 		}, SETTLED);
 	});
 
@@ -1046,6 +1047,20 @@ describe('the model and panel ports’ halves (3.2, 4.2, 4.4)', () => {
 				]),
 			SETTLED
 		);
+	});
+
+	it('lets the runtime use no id of a specialist’s call, which is the host’s to show (9.5, #5634)', async () => {
+		const { host, panel, run, session } = await fakeTurn();
+		const heard: PanelEventV1[] = [];
+		host.subscribe(session, (event) => heard.push(event));
+		for (const toolCallId of ['dlg_0000000000000001/mst_1', 'call_1'])
+			for (const event of [
+				{ type: 'TOOL_CALL_START', toolCallId, toolCallName: 'counter-get' },
+				{ type: 'TOOL_CALL_RESULT', toolCallId, content: '{"success":true}' },
+			])
+				panel.post({ key: 'event', runId: run.runId, event });
+		await vi.waitFor(() => expect(heard.length).toBeGreaterThanOrEqual(2), SETTLED);
+		expect(heard.map(({ event }) => event.toolCallId)).toEqual(['call_1', 'call_1']);
 	});
 
 	it('takes one model request at a time, and stops the turn at its rounds, counted on the trusted side (4.4)', async () => {
@@ -1258,8 +1273,60 @@ describe('the pure parts', () => {
 		for (const auto of automationTools) expect(names).toContain(auto.name);
 		// Profile's `first` tools still rank ahead of `automation-*`, and an app command named `automation-*` does not.
 		expect(names.slice(0, 4)).toEqual(automationTools.map((c) => c.name));
-		const withFirst = buildCopilotTools(deps, TOOLS_MAX, 0, () => false, ['shell-tool-0']);
+		const withFirst = buildCopilotTools(deps, TOOLS_MAX, [], () => false, ['shell-tool-0']);
 		expect(withFirst[0]?.name).toBe('shell-tool-0');
 		expect(withFirst.slice(1, 5).map((t) => t.name)).toEqual(automationTools.map((c) => c.name));
+	});
+
+	it('gives an app’s commands over to its specialists once the list is full, whole apps, the largest first (4.5, #5634)', () => {
+		const count = { big: 40, mid: 30, small: 5, plain: 10, shell: 60 };
+		const names = (app: keyof typeof count) =>
+			Array.from({ length: count[app] }, (_, i) => `${app}-tool-${i}`);
+		const apps = ['big', 'mid', 'small', 'plain', 'shell'] as const;
+		const owner = (name: string) => (name.startsWith('shell-') ? undefined : name.split('-')[0]);
+		const listing = (
+			specialists: Parameters<typeof buildCopilotTools>[2],
+			first: string[] = [],
+			shell = count.shell
+		) => {
+			const deps = {
+				agentCommands: () =>
+					[...apps.slice(0, 4).flatMap(names), ...names('shell').slice(0, shell)].map((name) => ({
+						name,
+						description: name,
+						inputSchema: { type: 'object' },
+					})),
+				instanceOf: owner,
+				internal: () => false,
+				humanOnly: () => false,
+				isMounted: () => false,
+				provider: false,
+				giveWay: ((all, theirs, max, kept) =>
+					giveWay(all, theirs, max, kept, owner)) as CopilotDeps['giveWay'],
+			} as unknown as CopilotDeps;
+			const listed = buildCopilotTools(deps, TOOLS_MAX, specialists, () => false, first);
+			return Object.fromEntries(
+				apps.map((app) => [app, listed.filter(({ name }) => name.startsWith(`${app}-`)).length])
+			);
+		};
+		const whole = (instance: 'big' | 'mid' | 'small') => ({ instance, tools: names(instance) });
+		// While everything fits, nothing gives way.
+		expect(listing([whole('big')], [], 40)).toEqual({ ...count, shell: 40 });
+		// The largest gives way first, and no more than is needed.
+		expect(listing([whole('small'), whole('mid'), whole('big')])).toEqual({ ...count, big: 0 });
+		// A tool a session's profile puts first stays.
+		expect(listing([whole('big')], ['big-tool-3'])).toEqual({ ...count, big: 1 });
+		// Two specialists cover an app together. One that covers a part, or a pack's, hides nothing.
+		const halves = [names('big').slice(0, 25), names('big').slice(25)];
+		expect(listing(halves.map((tools) => ({ instance: 'big', tools })))).toEqual({
+			...count,
+			big: 0,
+		});
+		const pack = { id: 'p', enabled: true, scopeLevels: ['workspace'], pinnedTools: [] } as const;
+		for (const kept of [
+			{ instance: 'big', tools: halves[0] as string[] },
+			{ ...whole('big'), pack },
+		])
+			expect(listing([kept])).toEqual({ ...count, shell: 41 });
 	});
 });

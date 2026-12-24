@@ -621,8 +621,23 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         if manifest_version < 4 {
             return Err("agents requires manifest_version = 4");
         }
+        // A mounted app's name its server's tools as its manifest lists them (`loam-rules.ts`' `agentRules`, #5634).
         if kind == "mounted" {
-            return Err("mounted app forbids agents");
+            if manifest_version < 5 {
+                return Err("agents on a mounted app requires manifest_version = 5");
+            }
+            let mount = root.get("mount");
+            agent_allowed_tools = match (
+                mount.and_then(|m| m.get("only")),
+                mount.and_then(|m| m.get("tools")),
+            ) {
+                (Some(Json::Arr(only)), _) => only.iter().filter_map(Json::as_str).collect(),
+                (None, Some(Json::Arr(tools))) => tools
+                    .iter()
+                    .filter_map(|tool| tool.get("tool").and_then(Json::as_str))
+                    .collect(),
+                _ => HashSet::new(),
+            };
         }
         validate_packed_agents(agents_val, &agent_allowed_tools)?;
     }
@@ -1147,12 +1162,15 @@ fn validate_packed_agents(
         let Some(Json::Arr(tools)) = agent.get("tools") else {
             return Err("missing agents[].tools");
         };
-        if tools.is_empty() || tools.len() > 32 {
-            return Err("agents[].tools must have 1 to 32 entries");
+        if tools.is_empty() || tools.len() > 124 {
+            return Err("agents[].tools must have 1 to 124 entries");
         }
         let mut seen_tools = HashSet::new();
         for tool in tools {
-            let Some(name) = tool.as_str() else {
+            let Some(name) = tool
+                .as_str()
+                .filter(|name| (1..=128).contains(&name.chars().count()))
+            else {
                 return Err("invalid agents[].tools entry");
             };
             if !seen_tools.insert(name) {
@@ -1191,11 +1209,11 @@ fn validate_packed_agents(
                     return Err("agents[].budget value must be an integer");
                 };
                 let ok = match k.as_str() {
-                    "calls" => (1..=20).contains(n),
-                    "rounds" => (1..=8).contains(n),
-                    "inputTokens" => (1_000..=250_000).contains(n),
-                    "outputTokens" => (256..=16_384).contains(n),
-                    "seconds" => (5..=300).contains(n),
+                    "calls" => (1..=200).contains(n),
+                    "rounds" => (1..=50).contains(n),
+                    "inputTokens" => (1_000..=4_000_000).contains(n),
+                    "outputTokens" => (256..=131_072).contains(n),
+                    "seconds" => (5..=1_800).contains(n),
                     _ => return Err("unknown key in agents[].budget"),
                 };
                 if !ok {
@@ -1208,290 +1226,5 @@ fn validate_packed_agents(
 }
 
 #[cfg(test)]
-mod v4_tests {
-    use super::*;
-
-    fn packed_v4_view(extra_agent: &str) -> String {
-        format!(
-            r#"{{
-                "manifest_version": 4,
-                "protocol": 1,
-                "plugin": {{
-                    "id": "demo",
-                    "title": "Demo",
-                    "version": "1.0.0",
-                    "description": "Demo view app",
-                    "kind": "view",
-                    "domains": ["demo"]
-                }},
-                "commands": [
-                    {{
-                        "name": "demo-read",
-                        "title": "Read",
-                        "description": "Read demo data",
-                        "mutation": false,
-                        "expose": {{ "agent": true }}
-                    }},
-                    {{
-                        "name": "demo-hidden",
-                        "title": "Hidden",
-                        "description": "Hidden from agents",
-                        "mutation": false,
-                        "expose": {{ "agent": false }}
-                    }}
-                ],
-                "agents": [{extra_agent}]
-            }}"#
-        )
-    }
-
-    #[test]
-    fn accepts_packed_v4_view_app_with_specialist() {
-        let json = packed_v4_view(
-            r#"{
-                "id": "demo-auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-read.\nBe concise.",
-                "tools": ["demo-read"],
-                "input_schema": {
-                    "type": "object",
-                    "properties": { "goal": { "type": "string" } }
-                },
-                "budget": { "calls": 3, "rounds": 2, "seconds": 30 }
-            }"#,
-        );
-        let summary = parse_packed_app_manifest(json.as_bytes()).expect("valid v4 view manifest");
-        assert_eq!(summary.id, "demo");
-        assert_eq!(summary.kind, "view");
-
-        // Exact 16,384-byte serialized input_schema is accepted; 16,385 bytes is refused.
-        let prefix = r#"{"properties":{"pad":{"description":""#;
-        let suffix = r#"","type":"string"}},"type":"object"}"#;
-        let exact_pad = "a".repeat(16_384 - prefix.len() - suffix.len());
-        let at_limit = packed_v4_view(&format!(
-            r#"{{
-                "id": "demo-auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-read.",
-                "tools": ["demo-read"],
-                "input_schema": {prefix}{exact_pad}{suffix}
-            }}"#
-        ));
-        assert!(parse_packed_app_manifest(at_limit.as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn refuses_v4_specialist_violations() {
-        let unpacked = packed_v4_view(
-            r#"{
-                "id": "auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-read.",
-                "tools": ["demo-read"],
-                "input_schema": "schemas/auditor.json"
-            }"#,
-        );
-        assert!(parse_packed_app_manifest(unpacked.as_bytes()).is_err());
-
-        let hidden_tool = packed_v4_view(
-            r#"{
-                "id": "auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-hidden.",
-                "tools": ["demo-hidden"]
-            }"#,
-        );
-        assert!(parse_packed_app_manifest(hidden_tool.as_bytes()).is_err());
-
-        let reserved_all_of = packed_v4_view(
-            r#"{
-                "id": "auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-read.",
-                "tools": ["demo-read"],
-                "input_schema": {
-                    "type": "object",
-                    "allOf": [{ "properties": { "sessionId": { "type": "string" } } }]
-                }
-            }"#,
-        );
-        assert!(parse_packed_app_manifest(reserved_all_of.as_bytes()).is_err());
-
-        let reserved_escaped_ref = packed_v4_view(
-            r##"{
-                "id": "auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-read.",
-                "tools": ["demo-read"],
-                "input_schema": {
-                    "type": "object",
-                    "$defs": {
-                        "a/b~c": { "properties": { "sessionId": { "type": "string" } } }
-                    },
-                    "allOf": [{ "$ref": "#/$defs/a~1b~0c" }]
-                }
-            }"##,
-        );
-        assert!(parse_packed_app_manifest(reserved_escaped_ref.as_bytes()).is_err());
-
-        let prefix = r#"{"properties":{"pad":{"description":""#;
-        let suffix = r#"","type":"string"}},"type":"object"}"#;
-        let over_pad = "a".repeat(16_385 - prefix.len() - suffix.len());
-        let over_limit = packed_v4_view(&format!(
-            r#"{{
-                "id": "auditor",
-                "title": "Auditor",
-                "description": "Checks demo items",
-                "instructions": "Use demo-read.",
-                "tools": ["demo-read"],
-                "input_schema": {prefix}{over_pad}{suffix}
-            }}"#
-        ));
-        assert!(parse_packed_app_manifest(over_limit.as_bytes()).is_err());
-    }
-}
-
-/// P7-A4 (phase 7, step 6): the desktop's packed-manifest check admits manifest version 5 and its `[view] runtime`,
-/// as `app-manifest.v5.json` does.
-#[cfg(test)]
-mod v5_tests {
-    use super::*;
-
-    fn packed_view(version: i64, view: &str, resource: &str) -> String {
-        format!(
-            r#"{{
-                "manifest_version": {version},
-                "protocol": 1,
-                "plugin": {{
-                    "id": "groceries",
-                    "title": "Groceries",
-                    "version": "0.1.0",
-                    "description": "A shopping list.",
-                    "kind": "view",
-                    "domains": ["groceries"]
-                }},
-                "view": {view},
-                "ui": {{
-                    "resources": [{{ "uri": "ui://groceries/main", "path": "{resource}", "title": "Groceries" }}],
-                    "surfaces": {{ "main": {{ "resource": "ui://groceries/main" }} }}
-                }},
-                "grants": [{{ "name": "calls", "reason": "Asks another app." }}],
-                "calls": [{{ "app": "umbel", "commands": ["umbel-search"] }}]
-            }}"#
-        )
-    }
-
-    #[test]
-    fn p7_a4_admits_a_packed_version_5_worker_app_with_js_bundles() {
-        let json = packed_view(
-            5,
-            r#"{ "runtime": "worker", "handlers": "dist/handlers.js" }"#,
-            "dist/view.js",
-        );
-        let summary = parse_packed_app_manifest(json.as_bytes()).expect("a valid worker app");
-        assert_eq!(summary.kind, "view");
-        assert_eq!(summary.grants, vec!["calls".to_owned()]);
-        assert_eq!(
-            summary.built_paths,
-            vec!["dist/handlers.js".to_owned(), "dist/view.js".to_owned()]
-        );
-    }
-
-    #[test]
-    fn p7_a4_admits_a_packed_version_5_frame_app_with_html_pages() {
-        for view in [
-            r#"{ "runtime": "frame", "handlers": "dist/handlers.html" }"#,
-            r#"{ "handlers": "dist/handlers.html" }"#,
-        ] {
-            let json = packed_view(5, view, "dist/view.html");
-            assert!(parse_packed_app_manifest(json.as_bytes()).is_ok(), "{view}");
-        }
-    }
-
-    #[test]
-    fn p7_a4_refuses_a_worker_app_whose_entries_are_html_and_a_frame_app_whose_entries_are_js() {
-        let cases = [
-            (
-                r#"{ "runtime": "worker", "handlers": "dist/handlers.html" }"#,
-                "dist/view.js",
-                "invalid view.handlers",
-            ),
-            (
-                r#"{ "runtime": "worker", "handlers": "dist/handlers.js" }"#,
-                "dist/view.html",
-                "invalid ui.resources[].path",
-            ),
-            (
-                r#"{ "runtime": "frame", "handlers": "dist/handlers.js" }"#,
-                "dist/view.html",
-                "invalid view.handlers",
-            ),
-            (
-                r#"{ "handlers": "dist/handlers.html" }"#,
-                "dist/view.js",
-                "invalid ui.resources[].path",
-            ),
-        ];
-        for (view, resource, why) in cases {
-            let json = packed_view(5, view, resource);
-            assert_eq!(
-                parse_packed_app_manifest(json.as_bytes()).err(),
-                Some(why),
-                "{view} {resource}"
-            );
-        }
-    }
-
-    #[test]
-    fn p7_a4_refuses_a_runtime_other_than_frame_or_worker_and_any_runtime_under_versions_1_to_4() {
-        for runtime in [r#""iframe""#, r#""""#, "true", r#"["worker"]"#] {
-            let json = packed_view(
-                5,
-                &format!(r#"{{ "runtime": {runtime}, "handlers": "dist/handlers.js" }}"#),
-                "dist/view.js",
-            );
-            assert_eq!(
-                parse_packed_app_manifest(json.as_bytes()).err(),
-                Some("invalid view.runtime"),
-                "{runtime}"
-            );
-        }
-        for version in 1..=4 {
-            for runtime in ["worker", "frame"] {
-                let json = packed_view(
-                    version,
-                    &format!(r#"{{ "runtime": "{runtime}", "handlers": "dist/handlers.html" }}"#),
-                    "dist/view.html",
-                );
-                assert_eq!(
-                    parse_packed_app_manifest(json.as_bytes()).err(),
-                    Some("view.runtime requires manifest_version = 5"),
-                    "{version} {runtime}"
-                );
-            }
-        }
-        // A version 4 frame app with no runtime is read as before.
-        let json = packed_view(
-            4,
-            r#"{ "handlers": "dist/handlers.html" }"#,
-            "dist/view.html",
-        );
-        assert!(parse_packed_app_manifest(json.as_bytes()).is_ok());
-        // Version 6 is still refused.
-        let json = packed_view(
-            6,
-            r#"{ "handlers": "dist/handlers.html" }"#,
-            "dist/view.html",
-        );
-        assert_eq!(
-            parse_packed_app_manifest(json.as_bytes()).err(),
-            Some("unsupported manifest_version")
-        );
-    }
-}
+#[path = "plugin_validate_tests.rs"]
+mod tests;

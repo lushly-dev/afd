@@ -123,6 +123,7 @@ export interface CopilotDelegationV1 {
 		| 'session-changed'
 		| 'sponsor-access-lost'
 		| 'agent-suspended'
+		| 'specialist-removed'
 		| 'parent-stopped';
 	errorCode?: string;
 	startedAt: number;
@@ -195,6 +196,8 @@ export interface CopilotDelegationCapabilityV1 {
 	};
 	/** True once wall-clock elapsed time reached `budget.seconds` (9.5). */
 	isExpired?(): boolean;
+	/** Whether its agent member or its specialist is gone, which stops it (9.5). */
+	revoked?(): boolean;
 	/** True once the delegation transitioned to `waiting` on a pending confirmation (9.5). */
 	waiting?(): boolean;
 	call(name: string, input: unknown): Promise<CommandResult>;
@@ -306,13 +309,13 @@ export interface CopilotTurnLimitsV1 {
 
 /** Default per-turn copilot limits (4.4 / 9.5). */
 export const COPILOT_TURN_LIMITS_DEFAULTS: Readonly<CopilotTurnLimitsV1> = Object.freeze({
-	calls: 40,
-	iterations: 16,
-	seconds: 600,
-	inputTokens: 1_000_000,
+	calls: 200,
+	iterations: 50,
+	seconds: 1_800,
+	inputTokens: 4_000_000,
 	outputTokens: 16_384,
 	units: 100,
-	delegations: 4,
+	delegations: 8,
 });
 
 /** A confirmation as the panel's card draws it (6.2): the kernel's record, never the runtime's word. */

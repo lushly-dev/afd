@@ -10,7 +10,12 @@ import {
 	workspaceGuidanceBlock,
 } from './context.js';
 import { AgentPort, ModelPort } from './ports.js';
-import { buildSpecialistNameMap, SPECIALISTS_MAX, specialistToolName } from './subagents.js';
+import {
+	buildSpecialistNameMap,
+	buildSpecialistSubagents,
+	SPECIALISTS_MAX,
+	specialistToolName,
+} from './subagents.js';
 import { createTanStackRuntime } from './tanstack.js';
 import { createTestProvider } from './test-provider.js';
 import type { AgentPortV1, ModelPortV1, PortLike, SpecialistDescriptorV1 } from './types.js';
@@ -73,6 +78,11 @@ describe('specialist tool naming and capping (9.5)', () => {
 		expect(table.ordered[23]?.qualifiedId).toBe('app24/worker');
 		expect(table.toSynthetic.size).toBe(24);
 		expect(table.toQualified.size).toBe(24);
+	});
+
+	it('allows as many delegations as a turn does by default when it is told no limit (#5634)', async () => {
+		const { limits } = await buildSpecialistSubagents({ specialists: [] } as never);
+		expect(limits.maxCalls).toBe(8);
 	});
 });
 

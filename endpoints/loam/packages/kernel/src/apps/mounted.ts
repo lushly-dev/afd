@@ -698,6 +698,8 @@ export interface MountedHost {
 	applyCatalog(catalog: unknown): void;
 	/** Whether the app is trusted now (#5633). */
 	trusted(): boolean;
+	/** The commands agents may call now, with the server's own name for each. */
+	agentCommands(): readonly Pick<CatalogCommandV1, 'name' | 'tool'>[];
 	/** Register the last catalog again where the app's trust is not the one it was registered with, with no network. */
 	followTrust(): void;
 	approvalOf(command: string): 'required' | undefined;
@@ -1457,6 +1459,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			}
 		},
 		trusted,
+		agentCommands: () => catalogCommands.filter(({ expose }) => expose.agent),
 		followTrust() {
 			if (installed && !disposed && installed.trusted !== trusted())
 				install(installed.catalog, transport);

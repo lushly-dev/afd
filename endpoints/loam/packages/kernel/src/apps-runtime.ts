@@ -215,6 +215,13 @@ export interface AppsRuntime {
 	readonly keybindings: readonly AppKeybinding[];
 	/** Ready apps' declared specialists with instructions and compiled input validators (9.5). */
 	specialists?(): AppSpecialistRuntimeV1[];
+	/** `listed` less the commands of apps that give way to their specialists, as `max` needs; `first` always stays (4.5). */
+	giveWay?<T extends { name: string }>(
+		listed: readonly T[],
+		specialists: ReadonlyArray<Pick<AppSpecialistRuntimeV1, 'tools' | 'pack'>>,
+		max: number,
+		first: readonly string[]
+	): T[];
 	/**
 	 * The port of `instance`.
 	 *

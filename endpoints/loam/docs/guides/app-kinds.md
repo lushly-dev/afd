@@ -56,6 +56,17 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   Give each tool the exact name its server uses, or it stays closed. A tool that deletes must report `destructive: true` from the server, or have `destructive = true` on its entry under `commands`. A tool that changes something and gives no `effects` asks every time. A plain MCP server's own hint counts here: `destructiveHint: true` asks, and with no hint a tool that changes something asks until its entry says `destructive = false`.
 
   An owner's yes is for one server. Loam can't see a changed address behind the same instance, so give a different server a new instance id.
+- **Specialists (D253):** while the app is trusted, Loam's own agent can hand a whole task in it to a specialist. Without any work from you that is one with every command the app opens to agents, up to 124. Declare your own to narrow what each may use and to say how the work is done, with the server's tool names as `mount.only` or `[[mount.tools]]` lists them:
+
+  ```toml
+  [[agents]]
+  id = "retoucher"
+  title = "Retoucher"
+  description = "Edits one picture until it matches a request"
+  instructions = "Read the picture first. Crop before you change color. Read it back at the end."
+  tools = ["picture-list", "picture-crop"]
+  ```
+
 - **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).
 - **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
 - **Who is calling:** name `account`, `calling-app` or both in `caller_identity` to be told a private ID for the signed-in account and which app is asking (a hosted deployment tells the account alone; [the guide](plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)).
