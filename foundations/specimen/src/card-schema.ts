@@ -137,14 +137,26 @@ export const designCardRecordSchema = designCardSummarySchema.extend({
 });
 
 export const designCardListRequestSchema = z.strictObject({
-	scope: z.enum(['all', 'release', 'guidance', 'interface']).optional(),
-	card: trimmedText.optional(),
-	status: z.enum(['open', 'deferred', 'changes-requested', 'withdrawn', 'all']).optional(),
-	severity: cardSeveritySchema.optional(),
-	includeProvisional: z.boolean().optional(),
-	includeDecided: z.boolean().optional(),
-	limit: z.number().int().min(1).max(200).optional(),
-	after: trimmedText.optional(),
+	scope: z
+		.enum(['all', 'release', 'guidance', 'interface'])
+		.optional()
+		.describe('Which cards, by what they are about. Default all.'),
+	card: trimmedText.optional().describe('One card, by id.'),
+	status: z
+		.enum(['open', 'deferred', 'changes-requested', 'withdrawn', 'all'])
+		.optional()
+		.describe('Only cards in this state. Default: those still to decide.'),
+	severity: cardSeveritySchema.optional().describe('Only cards this severe.'),
+	includeProvisional: z
+		.boolean()
+		.optional()
+		.describe('Also list items a panel settled provisionally. Default false.'),
+	includeDecided: z
+		.boolean()
+		.optional()
+		.describe('Also list cards already decided. Default false.'),
+	limit: z.number().int().min(1).max(200).optional().describe('Cards per page. Default 10.'),
+	after: trimmedText.optional().describe("Start after this cursor: a previous page's next."),
 });
 
 export const designCardListResultSchema = z.strictObject({
@@ -157,24 +169,31 @@ export const designCardListResultSchema = z.strictObject({
 });
 
 export const designReleaseRequestSchema = z.strictObject({
-	release: trimmedText.refine(
-		(v) => RELEASE_ID_PATTERN.test(v.trim()),
-		'Release id must match /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/'
-	),
+	release: trimmedText
+		.refine(
+			(v) => RELEASE_ID_PATTERN.test(v.trim()),
+			'Release id must match /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/'
+		)
+		.describe('The release to record, such as 2.4.0.'),
 	decisions: z
 		.array(trimmedText)
 		.min(1)
 		.refine(
 			(ids) => new Set(ids.map((id) => id.trim())).size === ids.length,
 			'Decision ids must be unique'
-		),
-	scope: z.enum(['all', 'release', 'guidance', 'interface']).optional(),
+		)
+		.describe('The approved decisions it contains, by id.'),
+	scope: z
+		.enum(['all', 'release', 'guidance', 'interface'])
+		.optional()
+		.describe('What it covers. Default all.'),
 	releasedAt: trimmedText
 		.refine(
 			(v) => isValidIsoClock(v.trim()),
 			'releasedAt must be a calendar-valid ISO-8601 timestamp with timezone'
 		)
-		.optional(),
+		.optional()
+		.describe('When it was released, as an ISO 8601 timestamp with a timezone. Default now.'),
 });
 
 export const designReleaseManifestSchema = z.strictObject({

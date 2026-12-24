@@ -82,6 +82,10 @@ test('the command the hook names answers, and marks the session as briefed', (t)
 	assert.equal(failed.status, 1, failed.stderr);
 	assert.equal(JSON.parse(failed.stdout).error.code, 'NOT_FOUND');
 	assert.equal(existsSync(markPath(session)), false, 'a failed brief is no brief');
+	const help = run('button', '--help');
+	assert.equal(help.status, 0, help.stderr);
+	assert.equal(JSON.parse(help.stdout).data.command, 'brief');
+	assert.equal(existsSync(markPath(session)), false, 'help is no brief');
 
 	// The form page Component Briefs measured: Umbel's brief of it was 30,286 bytes, and an agent's
 	// shell cuts a command's output near 30,000 characters.
@@ -100,4 +104,15 @@ test('the command the hook names answers, and marks the session as briefed', (t)
 	assert.deepEqual(data.unknown, []);
 	assert.ok(Buffer.byteLength(stdout) < 28_000, `the brief is ${Buffer.byteLength(stdout)} bytes`);
 	assert.equal(existsSync(markPath(session)), true);
+});
+
+test('its help lists the option this script adds, whatever else the call says', () => {
+	const { status, stdout, stderr } = spawnSync(
+		process.execPath,
+		[script, '--consumer', 'nobody', '--help'],
+		{ cwd: REPO_ROOT, encoding: 'utf8' }
+	);
+	assert.equal(status, 0, stderr);
+	const { options } = JSON.parse(stdout).data;
+	assert.equal(options.find(({ flag }) => flag === '--consumer')?.value, 'loam');
 });

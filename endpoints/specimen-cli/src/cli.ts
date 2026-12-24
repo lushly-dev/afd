@@ -16,6 +16,12 @@ import {
 	type SpecimenCommandBench,
 } from '@lushly-dev/specimen-afd';
 import { z } from 'zod';
+import { namedCommand, requestedHelp } from './help.js';
+import {
+	OPTIONAL_SINGLE_POSITIONAL,
+	SINGLE_REQUIRED_POSITIONAL,
+	VARIADIC_LIST_POSITIONAL,
+} from './positionals.js';
 import {
 	buildInputFromOptions,
 	buildSpecimenCliSpecs,
@@ -110,44 +116,6 @@ const DEFAULT_EMPTY_CONTEXT_ACTIONS = new Set([
 	'profile',
 	'baseline',
 ]);
-
-/** Positional argument bindings and pre-bench structural validation. */
-const SINGLE_REQUIRED_POSITIONAL: Record<string, string> = {
-	render: 'id',
-	inspect: 'id',
-	matrix: 'id',
-	'page-check': 'file',
-	build: 'outDir',
-	'pack-export': 'directory',
-	'point-check': 'id',
-	'note-reopen': 'id',
-	'job-create': 'id',
-	'job-run': 'id',
-	'decision-get': 'decision',
-};
-
-const OPTIONAL_SINGLE_POSITIONAL: Record<string, string> = {
-	run: 'id',
-	a11y: 'id',
-	profile: 'id',
-	baseline: 'id',
-	themes: 'id',
-	coverage: 'component',
-	contract: 'component',
-	pack: 'component',
-	'pack-check': 'component',
-	'note-check': 'specimen',
-	'panel-walk': 'job',
-	'pattern-compare': 'pattern',
-	'pattern-merge': 'pattern',
-};
-
-const VARIADIC_LIST_POSITIONAL: Record<string, string> = {
-	brief: 'tags',
-	capture: 'ids',
-	compare: 'ids',
-	'design-states': 'commands',
-};
 
 /** Validate positional counts and option pairing before launching a browser bench. */
 function validatePositionalShape(parsed: ParsedCliArgs): void {
@@ -565,14 +533,7 @@ async function resolveConfirmation(
 
 const SERVE_OPTIONS = new Set(['port', 'host', 'root', 'config']);
 const SERVE_USAGE =
-	'Use specimen serve [--port N] [--host ADDRESS] [--root DIR] [--config FILE]; the port is 0 to 65535 (0, the default, takes any free one).';
-
-function usageSuggestion(): string {
-	return formatCliUsageSuggestion(SPECIMEN_CLI_SPECS).replace(
-		'Use specimen <command> (',
-		'Use specimen <command> (serve, '
-	);
-}
+	'Use specimen serve [--port N] [--host ADDRESS] [--root DIR] [--config FILE]; the port is 0 to 65535 (0, the default, takes any free one). specimen serve --help explains them.';
 
 /** Until the person stops the process: the first SIGINT or SIGTERM. */
 function untilSignal(): Promise<void> {
@@ -706,6 +667,24 @@ function serveArgs(args: string[]): string[] | undefined {
 	return undefined;
 }
 
+/** The result of a call the CLI could not carry out, pointing at the help on what it named. */
+function refusal(
+	error: unknown,
+	args: string[],
+	stderr: (text: string) => void
+): CommandResult<unknown> {
+	const message = error instanceof Error ? error.message : String(error);
+	stderr(`${message}\n`);
+	return failure({
+		code: 'SPECIMEN_CLI_ERROR',
+		message,
+		suggestion: formatCliUsageSuggestion(
+			SPECIMEN_CLI_SPECS,
+			namedCommand(args, SPECIMEN_CLI_SPECS)
+		),
+	});
+}
+
 /**
  * Return an exit code; stdout always contains exactly one CommandResult JSON value. `serve` writes
  * its value once the bench listens and returns when it is stopped.
@@ -713,6 +692,16 @@ function serveArgs(args: string[]): string[] | undefined {
 export async function runCli(args: string[], io: CliIO = {}): Promise<number> {
 	const stdout = io.stdout ?? ((text: string) => process.stdout.write(text));
 	const stderr = io.stderr ?? ((text: string) => process.stderr.write(text));
+	try {
+		const help = requestedHelp(args, SPECIMEN_CLI_SPECS);
+		if (help) {
+			stdout(`${JSON.stringify(success(help))}\n`);
+			return 0;
+		}
+	} catch (error) {
+		stdout(`${JSON.stringify(refusal(error, args, stderr))}\n`);
+		return 1;
+	}
 	const serve = serveArgs(args);
 	if (serve) return runServe(serve, io, stdout, stderr);
 	let bench: CliBench | undefined;
@@ -789,18 +778,18 @@ export async function runCli(args: string[], io: CliIO = {}): Promise<number> {
 			}
 		}
 
+		if (!result.success && result.error?.code === 'VALIDATION_ERROR') {
+			const help = formatCliUsageSuggestion(SPECIMEN_CLI_SPECS, parsed.action);
+			const suggestion = [result.error.suggestion, help].filter(Boolean).join(' ');
+			result = { ...result, error: { ...result.error, suggestion } };
+		}
+
 		if (bench) reportPackProgress?.('Shutting down');
 		await bench?.close();
 		bench = undefined;
 		if (output) await saveResult(output, result);
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		stderr(`${message}\n`);
-		result = failure({
-			code: 'SPECIMEN_CLI_ERROR',
-			message,
-			suggestion: usageSuggestion(),
-		});
+		result = refusal(error, args, stderr);
 	} finally {
 		if (bench) {
 			try {

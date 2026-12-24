@@ -87,17 +87,20 @@ test('downloads a host only where Specimen finds none, and once for each version
 	assert.equal(downloadedHost(host, root), kept);
 });
 
-test('answers with one failed result when the page is not named or not there', () => {
+test('answers a call that opens no page with one result', () => {
 	const run = (...args) => {
 		const script = fileURLToPath(new URL('./page-check.mjs', import.meta.url));
 		const { status, stdout } = spawnSync(process.execPath, [script, ...args], {
 			cwd: REPO_ROOT,
 			encoding: 'utf8',
 		});
-		return [status, JSON.parse(stdout).error.code];
+		const { data, error } = JSON.parse(stdout);
+		return [status, error?.code ?? data.command];
 	};
 	assert.deepEqual(run(), [1, 'INVALID_INPUT']);
 	assert.deepEqual(run('--theme', 'dark'), [1, 'INVALID_INPUT']);
 	assert.deepEqual(run('no/such.stories.ts'), [1, 'NOT_FOUND']);
 	assert.deepEqual(run('README.md'), [1, 'NOT_FOUND']);
+	assert.deepEqual(run('--help'), [0, 'page-check']);
+	assert.deepEqual(run('no/such.stories.ts', '-h'), [0, 'page-check']);
 });

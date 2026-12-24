@@ -20,6 +20,8 @@ export interface JsonSchemaNode {
 	enum?: unknown[];
 	default?: unknown;
 	description?: string;
+	minimum?: number;
+	maximum?: number;
 	items?: JsonSchemaNode;
 	properties?: Record<string, JsonSchemaNode>;
 	required?: string[];
@@ -73,6 +75,8 @@ export interface CommandCliSpec {
 	properties: Record<string, JsonSchemaNode>;
 	/** Required top-level property names (intersection across union branches). */
 	required: string[];
+	/** For a union told apart by a fixed value, what each branch requires besides that value. */
+	requiredWith: Record<string, string[]>;
 	/** Map from CLI option name (without `--`) to its generated option spec. */
 	options: Map<string, GeneratedOptionSpec>;
 	/** Whether the underlying AFD command requires host-verified confirmation. */
@@ -96,6 +100,16 @@ export function commandNameToCliAction(commandName: string): string {
 	return commandName.startsWith('specimen-') ? commandName.slice('specimen-'.length) : commandName;
 }
 
+/** A property two union branches declare: the first's schema, with the fixed values of both. */
+function withChoicesOf(known: JsonSchemaNode, other: JsonSchemaNode): JsonSchemaNode {
+	const values = (node: JsonSchemaNode) =>
+		node.enum ?? (node.const === undefined ? undefined : [node.const]);
+	const [own, added] = [values(known), values(other)];
+	if (!own || !added) return known;
+	const { const: _, ...rest } = known;
+	return { ...rest, enum: [...new Set([...own, ...added])] };
+}
+
 /** Extract top-level properties from a command's JSON Schema (including union branches). */
 export function extractSchemaProperties(schema: JsonSchemaNode): {
 	properties: Record<string, JsonSchemaNode>;
@@ -110,7 +124,8 @@ export function extractSchemaProperties(schema: JsonSchemaNode): {
 
 	for (const branch of branches) {
 		for (const [key, prop] of Object.entries(branch.properties ?? {})) {
-			if (!properties[key]) properties[key] = prop;
+			const known = properties[key];
+			properties[key] = known ? withChoicesOf(known, prop) : prop;
 		}
 		const branchReq = new Set(branch.required ?? []);
 		required =
@@ -340,6 +355,18 @@ function registerFlattenedObjectOptions(
 	}
 }
 
+/** What each branch of a union requires, by the flag and fixed value that select the branch. */
+function requiredByBranch(schema: JsonSchemaNode): Record<string, string[]> {
+	return Object.fromEntries(
+		(schema.anyOf ?? schema.oneOf ?? []).flatMap(({ properties = {}, required = [] }) => {
+			const fixed = Object.entries(properties).find(([, prop]) => prop.const !== undefined);
+			if (!fixed) return [];
+			const [name, { const: value }] = fixed;
+			return [[`--${camelToKebab(name)} ${value}`, required.filter((field) => field !== name)]];
+		})
+	);
+}
+
 /** Build the CLI specification table directly from `@lushly-dev/specimen-afd` commands. */
 export function buildSpecimenCliSpecs(
 	commands: readonly ZodCommandDefinition[] = createSpecimenCommands({} as SpecimenCommandBench)
@@ -383,6 +410,7 @@ export function buildSpecimenCliSpecs(
 			description: cmd.description,
 			properties,
 			required,
+			requiredWith: requiredByBranch(schema),
 			options,
 			hostVerified,
 		});
@@ -394,7 +422,7 @@ export function buildSpecimenCliSpecs(
 const GLOBAL_VALUE_OPTIONS = new Set(['root', 'config', 'output']);
 
 /** Collect every option name that takes a value across all generated specs. */
-function collectKnownValueOptions(specs: Map<string, CommandCliSpec>): Set<string> {
+export function collectKnownValueOptions(specs: Map<string, CommandCliSpec>): Set<string> {
 	const known = new Set<string>(GLOBAL_VALUE_OPTIONS);
 	for (const spec of specs.values()) {
 		for (const [key, opt] of spec.options) {
@@ -432,7 +460,7 @@ export function parseSpecimenArgs(
 	}
 
 	if (actionIndex < 0) {
-		throw new Error(`Choose a command: ${[...specs.keys()].join(', ')}`);
+		throw new Error('Choose a command');
 	}
 	const action = args[actionIndex] as string;
 	const spec = specs.get(action);
@@ -631,7 +659,12 @@ export function buildInputFromOptions(
 	return input;
 }
 
-/** Generate a concise CLI usage suggestion directly from the introspected command specs. */
-export function formatCliUsageSuggestion(specs: Map<string, CommandCliSpec>): string {
-	return `Use specimen <command> (${[...specs.keys()].join(', ')}); check option names, values, and file paths.`;
+/** What to do about a call that failed: read the named command's help, or pick a command. */
+export function formatCliUsageSuggestion(
+	specs: Map<string, CommandCliSpec>,
+	command?: string
+): string {
+	return command !== undefined && specs.has(command)
+		? `Run specimen ${command} --help for its arguments and options, and check values and file paths.`
+		: `Use specimen <command> (serve, ${[...specs.keys()].join(', ')}). specimen --help says what each does.`;
 }

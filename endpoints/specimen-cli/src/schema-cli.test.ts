@@ -11,6 +11,8 @@ import { createSpecimenCommands, type SpecimenCommandBench } from '@lushly-dev/s
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { runCli } from './cli.js';
+import type { CliHelp, CommandHelp } from './help.js';
+import { positionalsOf } from './positionals.js';
 import {
 	buildInputFromOptions,
 	buildSpecimenCliSpecs,
@@ -257,5 +259,140 @@ describe('Specimen CLI schema-to-flag coverage', () => {
 		expect(noRetryConflict).toBe(1);
 		expect(benchOpened).toBe(false);
 		expect(JSON.parse(stdoutLines.at(-1) ?? '{}').error.code).toBe('SPECIMEN_CLI_ERROR');
+	});
+});
+
+describe('Specimen CLI help', () => {
+	const specs = buildSpecimenCliSpecs(createSpecimenCommands({} as SpecimenCommandBench));
+
+	/** Runs the CLI with a bench that cannot open; `opened` says whether it got that far. */
+	async function call(args: string[]) {
+		const lines: string[] = [];
+		let opened = false;
+		const refuse = async () => {
+			opened = true;
+			throw new Error('the bench was opened');
+		};
+		const code = await runCli(args, {
+			stdout: (text) => lines.push(text),
+			stderr: () => {},
+			createBench: refuse,
+			serve: refuse,
+		});
+		expect(lines).toHaveLength(1);
+		return { code, opened, result: JSON.parse(lines[0] as string) };
+	}
+	const help = async <T>(...args: string[]) => {
+		const { code, opened, result } = await call(args);
+		expect({ code, opened, success: result.success }).toEqual({
+			code: 0,
+			opened: false,
+			success: true,
+		});
+		return result.data as T;
+	};
+
+	it('lists every command, however it is asked', async () => {
+		const listed = await help<CliHelp>('--help');
+		expect(Object.keys(listed.commands).sort()).toEqual([...specs.keys(), 'serve'].sort());
+		expect(await help('help')).toEqual(listed);
+		expect(await help('-h')).toEqual(listed);
+		expect(await help('--root', 'project', '--help')).toEqual(listed);
+	});
+
+	it('explains one command, however it is asked and whatever else the call says', async () => {
+		const render = await help<CommandHelp>('render', '--help');
+		expect(render.command).toBe('render');
+		for (const args of [
+			['help', 'render'],
+			['render', '-h'],
+			['--help', 'render'],
+			['--root', 'project', 'render', 'button', '--unknown', '--help'],
+		])
+			expect(await help(...args)).toEqual(render);
+		expect((await help<CommandHelp>('serve', '--port', '1', '--help')).command).toBe('serve');
+	});
+
+	it.each([...specs.keys()])('describes every option and argument of %s', async (action) => {
+		const { options, arguments: args = [] } = await help<CommandHelp>(action, '--help');
+		const undescribed = [...args, ...options].filter(({ description }) => !description);
+		expect(undescribed).toEqual([]);
+
+		const spec = specs.get(action) as CommandCliSpec;
+		const shown = new Set([
+			...options.flatMap(({ flag, off = [], aliases = [] }) => [flag, ...off, ...aliases]),
+			...args.flatMap(({ option }) => option.split(' or ')),
+		]);
+		const flattened = new Set(
+			[...spec.options.values()].flatMap(({ nestedField, field }) => (nestedField ? [field] : []))
+		);
+		const missing = [...spec.options.values()].filter(
+			({ flag, field, nestedField }) =>
+				!shown.has(`--${flag}`) && (nestedField || !flattened.has(field))
+		);
+		expect(missing).toEqual([]);
+	});
+
+	it.each([...specs.keys()])('gives %s the arguments its parser takes', async (action) => {
+		const shape = /positional|expects <before>|Give .* positionally|expects a --point/;
+		const refusal = async (count: number) => {
+			const { result } = await call([action, ...Array.from({ length: count }, () => 'x')]);
+			return shape.test(result.error?.message ?? '');
+		};
+		const positionals = positionalsOf(action);
+		expect(await refusal(positionals.length)).toBe(false);
+		if (!positionals.some(({ many }) => many))
+			expect(await refusal(positionals.length + 1)).toBe(true);
+	});
+
+	it('gives the values an option takes, over every form of the input', async () => {
+		const option = (from: CommandHelp, flag: string) =>
+			from.options.find((candidate) => candidate.flag === flag);
+		const matrix = await help<CommandHelp>('matrix', '--help');
+		expect(matrix.needsOneOf).toContain('--theme');
+		expect(option(matrix, '--theme')).toMatchObject({ value: 'light|dark|high-contrast,...' });
+		expect(option(matrix, '--viewport')).toMatchObject({ value: 'WIDTHxHEIGHT,...' });
+		expect(option(matrix, '--workers')).toMatchObject({ value: 'N', range: '1 to 32' });
+		const walk = await help<CommandHelp>('panel-walk', '--help');
+		expect(option(walk, '--persona')).toMatchObject({ required: true });
+		// `action` is a different constant in each branch of a union.
+		const review = await help<CommandHelp>('panel-review', '--help');
+		expect(option(review, '--action')).toMatchObject({ value: 'review|withdraw' });
+		const list = await help<CommandHelp>('decision-list', '--help');
+		expect(option(list, '--released')).toMatchObject({ off: ['--no-released', '--unreleased'] });
+	});
+
+	it('says what each action of a command needs', async () => {
+		const review = await help<CommandHelp>('panel-review', '--help');
+		expect(review.arguments).toMatchObject([{ option: '--change or --run', required: true }]);
+		expect(review.requiredWith).toEqual({
+			'--action review': ['--change', '--jobs', '--target', '--app-date'],
+			'--action withdraw': ['--run', '--reason'],
+		});
+	});
+
+	it('leaves -h alone as the value of an option', async () => {
+		expect((await call(['list', '--match', '-h'])).opened).toBe(true);
+	});
+
+	const suggestion = async (...args: string[]) => {
+		const { code, result } = await call(args);
+		expect(code).toBe(1);
+		return result.error.suggestion as string;
+	};
+
+	it('points a refused call at the help on the command it names', async () => {
+		expect(await suggestion('page-check', 'a.ts', '--colour', 'red')).toContain(
+			'specimen page-check --help'
+		);
+		for (const args of [[], ['page-chek'], ['page-chek', '--help'], ['help', 'page-chek']])
+			expect(await suggestion(...args)).toMatch(/page-check.*specimen --help/s);
+	});
+
+	it.each([
+		['a value the schema refuses', ['page-check', 'a.ts', '--theme', 'purple']],
+		['a mistake in the command that has no schema', ['serve', '--colour', 'red']],
+	])('points %s at that help too', async (_, args) => {
+		expect(await suggestion(...args)).toContain(`specimen ${args[0]} --help`);
 	});
 });

@@ -6,7 +6,7 @@
  *   node scripts/page-check.mjs foundations/fast-af/packages/violet-elements/src/draft.stories.ts
  *
  * The page is a story file, listed in no configuration. Name it first; the options after it are
- * `specimen page-check`'s, such as `--viewport 375x812` (endpoints/specimen-cli/README.md).
+ * `specimen page-check`'s, such as `--viewport 375x812`; `--help` lists them.
  *
  * It needs `pnpm install` and nothing built. What is missing it prepares, once: Specimen's CLI, the
  * workspace packages the page's own package imports, and Specimen's native host, which is built from
@@ -27,7 +27,7 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnTool } from './release/exec-tool.mjs';
-import { buildPackages, fail, prepareCli, REPO_ROOT } from './specimen-cli.mjs';
+import { asksForHelp, buildPackages, fail, prepareCli, REPO_ROOT } from './specimen-cli.mjs';
 import { SPECIMEN_CLI } from './umbel-components.mjs';
 
 const SPECIMEN = 'foundations/specimen';
@@ -118,6 +118,14 @@ export function downloadedHost(
 }
 
 async function main([page, ...options]) {
+	if (asksForHelp([page, ...options]))
+		return (
+			prepareCli(', then run this command again') ??
+			spawnSync(process.execPath, [join(REPO_ROOT, SPECIMEN_CLI), 'page-check', '--help'], {
+				stdio: 'inherit',
+			}).status ??
+			1
+		);
 	if (page === undefined || page.startsWith('-'))
 		return fail(
 			'INVALID_INPUT',

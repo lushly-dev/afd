@@ -1,7 +1,7 @@
 /** Zod schemas for `specimen-page-check`: one draft page, opened once. */
 
 import { z } from 'zod';
-import { contextSchema } from './context-schema.js';
+import { requestContextSchema } from './context-schema.js';
 
 export const pageCheckRequestSchema = z.strictObject({
 	file: z
@@ -10,8 +10,7 @@ export const pageCheckRequestSchema = z.strictObject({
 		.describe(
 			'The page to open: a story file inside the project, relative to its root. It need not be in the Specimen configuration. Every story it exports is checked.'
 		),
-	context: contextSchema
-		.partial()
+	context: requestContextSchema
 		.optional()
 		.describe(
 			"The viewport, theme or locale to open it in. The project's preview applies the theme."

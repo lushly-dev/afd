@@ -31,3 +31,32 @@ export const contextSchema = recordedContextSchema.extend({
 			}
 		}, 'Locale must be a BCP 47 language tag'),
 });
+
+/** What each condition means, for the requests that take one. */
+export const CONTEXT_FIELD_HELP = {
+	viewport: "The browser's size. Default 1280x720; for a story, its own size or else 1200x900.",
+	container: 'The size of the element the entry is mounted in.',
+	theme:
+		"The theme to render in. Default: the story's own, else light. Naming one overrides the story's only where the project's preview declares a theme global.",
+	locale: 'The locale, as a BCP 47 tag such as fr-FR. Default en-US.',
+	reducedMotion:
+		'What the page is told of reduced motion. Default no-preference, or reduce for specimen-themes.',
+	motion: 'Let animations run (natural, the default) or pause them (settled).',
+	themeMedia:
+		"Leave prefers-color-scheme and prefers-contrast at the browser's own, so that only the page applies the theme. Stories always do.",
+};
+/**
+ * The conditions a request may set. Apart from `contextSchema`, so that the descriptions stay out of
+ * the published pattern schemas and of what a capture records.
+ */
+export const requestContextSchema = contextSchema
+	.extend({
+		viewport: contextSchema.shape.viewport.describe(CONTEXT_FIELD_HELP.viewport),
+		container: contextSchema.shape.container.describe(CONTEXT_FIELD_HELP.container),
+		theme: contextSchema.shape.theme.describe(CONTEXT_FIELD_HELP.theme),
+		reducedMotion: contextSchema.shape.reducedMotion.describe(CONTEXT_FIELD_HELP.reducedMotion),
+		motion: contextSchema.shape.motion.describe(CONTEXT_FIELD_HELP.motion),
+		themeMedia: contextSchema.shape.themeMedia.describe(CONTEXT_FIELD_HELP.themeMedia),
+		locale: contextSchema.shape.locale.describe(CONTEXT_FIELD_HELP.locale),
+	})
+	.partial();
