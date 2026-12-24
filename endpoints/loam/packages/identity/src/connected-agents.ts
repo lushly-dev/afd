@@ -28,6 +28,7 @@ import {
 } from 'better-auth/api';
 import { type BindingAdapter, membershipOf } from './binding.js';
 import { isOwnerRole } from './roles.js';
+import { allRows, oldestFirst } from './rows.js';
 
 /** The plugin's table, by its schema name. */
 export const CONNECTED_AGENT_MODEL = 'loamConnectedAgent';
@@ -238,44 +239,28 @@ export function connectedAgentOf(row: ConnectedAgentRow): ConnectedAgentV1 {
 	};
 }
 
-/** A page of the provider's adapter: Better Auth answers at most 100 rows a read unless told otherwise. */
-const PAGE = 100;
-
-/** Every row `where` names, page by page in a stable order, so none past the first hundred is left out. */
-async function allRows<T>(adapter: ConnectionAdapter, model: string, where: Where): Promise<T[]> {
-	const rows: T[] = [];
-	for (let offset = 0; ; offset += PAGE) {
-		const page = await adapter.findMany<T>({
-			model,
-			where,
-			limit: PAGE,
-			offset,
-			// The unique id: a stable order whatever rows share a timestamp, so no row repeats or goes missing across pages.
-			sortBy: { field: 'id', direction: 'asc' },
-		});
-		rows.push(...page);
-		if (page.length < PAGE) return rows;
-	}
-}
-
 /** The workspace's connected agents, every person's, as rows, oldest first. */
-export const connectedAgentRows = (adapter: ConnectionAdapter, workspace: string) =>
-	allRows<ConnectedAgentRow>(adapter, CONNECTED_AGENT_MODEL, [
-		{ field: 'workspace', value: workspace },
-	]);
+export const connectedAgentRows = async (adapter: ConnectionAdapter, workspace: string) =>
+	(
+		await allRows<ConnectedAgentRow>(adapter, CONNECTED_AGENT_MODEL, [
+			{ field: 'workspace', value: workspace },
+		])
+	).sort(oldestFirst);
 
-/** Every row of one person's connection of one client: one, or none; more is a race the readers refuse. */
-const connectionsOf = (
+/** Every row of one person's connection of one client, oldest first: one, or none; more is a race the readers refuse. */
+const connectionsOf = async (
 	adapter: ConnectionAdapter,
 	workspace: string,
 	clientId: string,
 	sponsor: string
 ) =>
-	allRows<ConnectedAgentRow>(adapter, CONNECTED_AGENT_MODEL, [
-		{ field: 'workspace', value: workspace },
-		{ field: 'clientId', value: clientId },
-		{ field: 'sponsor', value: sponsor },
-	]);
+	(
+		await allRows<ConnectedAgentRow>(adapter, CONNECTED_AGENT_MODEL, [
+			{ field: 'workspace', value: workspace },
+			{ field: 'clientId', value: clientId },
+			{ field: 'sponsor', value: sponsor },
+		])
+	).sort(oldestFirst);
 
 /**
  * One person's connection of one client in the workspace (9.2's step 3), or null. Two rows, which only two approvals

@@ -36,13 +36,11 @@ import { type Reads, type RecoveryV1, readAccount } from './members.js';
 import { adapterOf, type LoamProviderState, refusal } from './plugin.js';
 import { MARK_MODEL, RECOVERY_MODEL } from './recovery.js';
 import { rolesOf } from './roles.js';
+import { allRows, ownerCount, type PageReader } from './rows.js';
 import { deviceLabel, requireFreshPasskeySession, sessionHandle } from './sessions.js';
 
 /** No person's id may start with it (3.2). */
 const AGENT_PREFIX = 'agt_';
-
-/** Page size for adapter reads: Better Auth defaults `findMany` to 100 rows unless specified. */
-const PAGE = 100;
 
 /**
  * Durable pending-cleanup table (`loam_account_cleanup`, D184, #2771): written inside the account-deletion
@@ -70,32 +68,6 @@ interface WhereClause {
 	field: string;
 	value: unknown;
 	operator?: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte';
-}
-
-interface PageReader {
-	findMany<T>(query: {
-		model: string;
-		where?: WhereClause[];
-		limit?: number;
-		offset?: number;
-		sortBy?: { field: string; direction: 'asc' | 'desc' };
-	}): Promise<T[]>;
-}
-
-/** Every matching row in stable `id` order across pages, so nothing past Better Auth's 100-row default is missed. */
-async function allRows<T>(reader: PageReader, model: string, where?: WhereClause[]): Promise<T[]> {
-	const rows: T[] = [];
-	for (let offset = 0; ; offset += PAGE) {
-		const page = await reader.findMany<T>({
-			model,
-			...(where ? { where } : {}),
-			limit: PAGE,
-			offset,
-			sortBy: { field: 'id', direction: 'asc' },
-		});
-		rows.push(...page);
-		if (page.length < PAGE) return rows;
-	}
 }
 
 /** Per-organization lock serializing owner-deletion transactions on adapters that allow concurrent transactions. */
@@ -458,13 +430,8 @@ export function accountLifecycleEndpoints(
 									wasMember = true;
 									wasOwner = rolesOf(selfRow.role).includes('owner');
 									if (wasOwner) {
-										const members = await allRows<{ role: string }>(trx, 'member', [
-											{ field: 'organizationId', value: binding.organizationId },
-										]);
-										const owners = members.filter((row) =>
-											rolesOf(row.role).includes('owner')
-										).length;
-										if (owners <= 1) return 'last-owner' as const;
+										if ((await ownerCount(trx, binding.organizationId)) <= 1)
+											return 'last-owner' as const;
 									}
 								}
 							}
@@ -564,10 +531,7 @@ export function accountLifecycleEndpoints(
 							// Post-delete owner invariant: on serializable adapters, roll back if a concurrent
 							// owner deletion in another process left zero owners.
 							if (binding && wasOwner) {
-								const remaining = await allRows<{ role: string }>(trx, 'member', [
-									{ field: 'organizationId', value: binding.organizationId },
-								]);
-								if (!remaining.some((row) => rolesOf(row.role).includes('owner'))) {
+								if ((await ownerCount(trx, binding.organizationId)) === 0) {
 									throw new LastOwnerRollback();
 								}
 							}

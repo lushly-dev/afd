@@ -17,6 +17,7 @@ import {
 import { deleteSessionCookie } from 'better-auth/cookies';
 import { type ConnectionAdapter, suspendConnections } from './connected-agents.js';
 import { markedRecovery } from './recovery.js';
+import { allRows, oldestFirst, type PageReader } from './rows.js';
 
 /** `session.freshAge`: a session made within it may add or remove a passkey or revoke others (5.2). */
 export const FRESH_AGE_SECONDS = 300;
@@ -125,6 +126,25 @@ export const reauthRequired = (): APIError =>
 		'This needs a session made within five minutes, by a passkey if you hold one. Sign in with a passkey again'
 	);
 
+/**
+ * A person's sessions ended, live or expired, all but the one whose token is `keep`: one by one, since Better Auth's
+ * session hooks end the access tokens of each session deleted this way, then by the person, for one made meanwhile.
+ */
+export async function endSessions(
+	context: Pick<AuthContext, 'adapter' | 'internalAdapter'>,
+	userId: string,
+	keep?: string
+): Promise<void> {
+	const where = [
+		{ field: 'userId', value: userId },
+		...(keep === undefined ? [] : [{ field: 'token', value: keep, operator: 'ne' as const }]),
+	];
+	const reader = context.adapter as unknown as PageReader;
+	for (const row of await allRows<SessionRow>(reader, 'session', where))
+		await context.internalAdapter.deleteSession(row.token);
+	await context.adapter.deleteMany({ model: 'session', where });
+}
+
 type Found = NonNullable<Awaited<ReturnType<typeof getSessionFromCtx>>>;
 
 /**
@@ -219,9 +239,15 @@ export function freshSessionHook(context: () => AuthContext | undefined) {
  */
 export function sessionEndpoints(context: () => AuthContext | undefined) {
 	const sessionsOf = async (ctx: { context: AuthContext }, userId: string) => {
-		const rows = (await ctx.context.internalAdapter.listSessions(userId)) as SessionRow[];
-		const now = Date.now();
-		return rows.filter((row) => new Date(row.expiresAt).getTime() > now);
+		const rows = await allRows<SessionRow>(
+			ctx.context.adapter as unknown as PageReader,
+			'session',
+			[
+				{ field: 'userId', value: userId },
+				{ field: 'expiresAt', value: new Date(), operator: 'gt' },
+			]
+		);
+		return rows.sort(oldestFirst);
 	};
 	return {
 		loamSessions: createAuthEndpoint(
@@ -272,15 +298,18 @@ export function sessionEndpoints(context: () => AuthContext | undefined) {
 				if (target === 'others' || target === 'all' || revoked.some((row) => row.token !== own)) {
 					await requireFreshPasskeySession(context() ?? ctx.context, found);
 				}
-				for (const row of revoked) await ctx.context.internalAdapter.deleteSession(row.token);
-				// `others` and `all` revoke more than sessions (4.3): every consent of the person's deleted, every refresh token
-				// revoked, and their connected agents suspended, which their own approval lifts.
-				if (target === 'others' || target === 'all')
+				if (target === 'others' || target === 'all') {
+					await endSessions(ctx.context, found.user.id, target === 'others' ? own : undefined);
+					// `others` and `all` revoke more than sessions (4.3): every consent of the person's deleted, every refresh token
+					// revoked, and their connected agents suspended, which their own approval lifts.
 					await suspendConnections(
 						ctx.context.adapter as unknown as ConnectionAdapter,
 						found.user.id
 					);
-				const signedOut = revoked.some((row) => row.token === own);
+				} else {
+					for (const row of revoked) await ctx.context.internalAdapter.deleteSession(row.token);
+				}
+				const signedOut = target === 'all' || revoked.some((row) => row.token === own);
 				if (signedOut) deleteSessionCookie(ctx);
 				return ctx.json({ revoked: revoked.length, signedOut });
 			}

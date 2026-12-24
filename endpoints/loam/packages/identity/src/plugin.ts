@@ -56,16 +56,14 @@ const REMOVERS_MAX = 64;
 /** What `leave` asks of the provider's database adapter: one transaction, with a count of what it deleted. */
 interface LeaveAdapter {
 	transaction<R>(
-		run: (trx: {
-			findMany<T>(query: {
-				model: string;
-				where: { field: string; value: string }[];
-			}): Promise<T[]>;
-			deleteMany(query: {
-				model: string;
-				where: { field: string; value: string }[];
-			}): Promise<number>;
-		}) => Promise<R>
+		run: (
+			trx: PageReader & {
+				deleteMany(query: {
+					model: string;
+					where: { field: string; value: string }[];
+				}): Promise<number>;
+			}
+		) => Promise<R>
 	): Promise<R>;
 }
 
@@ -81,6 +79,7 @@ import {
 	recoveryEndpoints,
 } from './recovery.js';
 import { isOwnerRole, rolesOf } from './roles.js';
+import { ownerCount, type PageReader } from './rows.js';
 import {
 	freshSessionHook,
 	OIDC_CALLBACK,
@@ -470,13 +469,11 @@ export function loamServerPlugin(state: LoamProviderState) {
 					// The last-owner rule read again and the row deleted in one transaction, so two owners leaving at once cannot
 					// both pass it; only the request that deleted the row tells the host, so the settle runs once (A4).
 					const deleted = await (adapter as unknown as LeaveAdapter).transaction(async (trx) => {
-						const owners = (
-							await trx.findMany<{ role: string }>({
-								model: 'member',
-								where: [{ field: 'organizationId', value: binding.organizationId }],
-							})
-						).filter((row) => rolesOf(row.role).includes('owner')).length;
-						if (rolesOf(member.role).includes('owner') && owners <= 1) return 'last-owner';
+						if (
+							rolesOf(member.role).includes('owner') &&
+							(await ownerCount(trx, binding.organizationId)) <= 1
+						)
+							return 'last-owner';
 						return trx.deleteMany({ model: 'member', where: [{ field: 'id', value: member.id }] });
 					});
 					if (deleted === 'last-owner') {

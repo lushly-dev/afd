@@ -6,20 +6,25 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
 	CONNECTED_AGENT_MODEL,
 	type ConnectionAdapter,
 	connectedAgentRows,
 	connectionOf,
 } from './connected-agents.js';
+import type { LinkAdapter } from './enrolment.js';
+import { RECOVERY_MODEL, RECOVERY_PER_HOUR, recoverPerson } from './recovery.js';
+import { allRows, type PageReader } from './rows.js';
+import { sessionHandle } from './sessions.js';
 import { createTestProvider } from './testing/provider.js';
-import { TestBrowser } from './testing/requests.js';
+import { linkIn, TestBrowser } from './testing/requests.js';
 
 const ORIGIN = 'https://acme.example';
 const PASSWORD = 'correct horse battery staple';
 const MANY = 150;
 const database = new DatabaseSync(':memory:');
+const sent: { to: string; text: string }[] = [];
 let provider: Awaited<ReturnType<typeof createTestProvider>>;
 let adapter: ConnectionAdapter & {
 	create(input: { model: string; data: Record<string, unknown> }): Promise<unknown>;
@@ -32,9 +37,20 @@ beforeAll(async () => {
 		database,
 		workspace: 'acme',
 		organization: { slug: 'acme', name: 'Acme' },
-		people: [{ email: 'olu@example.com', name: 'Olu', role: 'owner', password: PASSWORD }],
+		people: [
+			{ email: 'olu@example.com', name: 'Olu', role: 'owner', password: PASSWORD },
+			// No members of the organization, so its members are counted without them.
+			...['bea', 'cy', 'dee', 'eli', 'fay', 'gus', 'hal', 'ida', 'jo', 'kim', 'pat'].map(
+				(name) => ({
+					email: `${name}@example.com`,
+					name,
+					role: null,
+					password: PASSWORD,
+				})
+			),
+		],
 		methods: ['passkey', 'password'],
-		send: async () => {},
+		send: async (message) => void sent.push(message),
 	});
 	adapter = ((await provider.auth.$context) as unknown as { adapter: typeof adapter }).adapter;
 	const organizationId = (
@@ -78,8 +94,10 @@ beforeAll(async () => {
 });
 afterAll(() => database.close());
 
+const browser = () => new TestBrowser((request) => provider.auth.handler(request), ORIGIN);
+
 async function as(email: string): Promise<TestBrowser> {
-	const page = new TestBrowser((request) => provider.auth.handler(request), ORIGIN);
+	const page = browser();
 	expect((await page.signIn(email, PASSWORD)).status).toBe(200);
 	return page;
 }
@@ -112,8 +130,9 @@ describe("Step 7's follow-up: past a hundred members and connected agents", () =
 				id: string;
 			}
 		).id;
-		const at = new Date();
-		for (let index = 0; index <= MANY; index++)
+		const start = Date.now();
+		for (let index = 0; index <= MANY; index++) {
+			const at = new Date(start + index);
 			await adapter.create({
 				model: CONNECTED_AGENT_MODEL,
 				data: {
@@ -132,9 +151,13 @@ describe("Step 7's follow-up: past a hundred members and connected agents", () =
 					updatedBy: sponsor,
 				},
 			});
+		}
 		const rows = await connectedAgentRows(adapter, 'acme');
 		expect(rows).toHaveLength(MANY + 1);
-		expect(new Set(rows.map((row) => row.agentId)).size).toBe(MANY + 1);
+		// Each once, oldest first.
+		const agents = rows.map((row) => row.agentId);
+		expect(new Set(agents).size).toBe(MANY + 1);
+		expect(agents).toEqual([...agents].sort());
 		// A row past the first hundred by the adapter's own sort key, `id`: on the second page whatever the ids drawn.
 		const late = database
 			.prepare(
@@ -144,5 +167,265 @@ describe("Step 7's follow-up: past a hundred members and connected agents", () =
 		expect(await connectionOf(adapter, 'acme', late.clientId, late.sponsor)).toMatchObject({
 			agentId: late.agentId,
 		});
+	});
+});
+
+const idOf = (email: string) => provider.people[email] as string;
+const sessionTokens = (email: string) =>
+	(
+		database.prepare('SELECT token FROM session WHERE userId = ?').all(idOf(email)) as {
+			token: string;
+		}[]
+	).map((row) => row.token);
+
+/** Session rows of a person's, made before any sign-in a test then makes. */
+async function addSessions(email: string, count: number, lifeMs = 3_600_000): Promise<void> {
+	const at = new Date(Date.now() - 60_000);
+	const kind = lifeMs > 0 ? 'live' : 'expired';
+	for (let index = 0; index < count; index++)
+		await adapter.create({
+			model: 'session',
+			data: {
+				userId: idOf(email),
+				token: `${email}-${kind}-${index}`,
+				createdAt: at,
+				updatedAt: at,
+				expiresAt: new Date(Date.now() + lifeMs),
+				ipAddress: '',
+				userAgent: '',
+			},
+		});
+}
+
+describe("a person's rows past a hundred", () => {
+	it('/loam/sessions lists every live session, oldest first, with this one current', async () => {
+		await addSessions('bea@example.com', MANY);
+		const bea = await as('bea@example.com');
+		const { sessions } = (await bea.call('/loam/sessions')).body as {
+			sessions: { handle: string; current: boolean }[];
+		};
+		expect(new Set(sessions.map((row) => row.handle)).size).toBe(MANY + 1);
+		expect(sessions.filter((row) => row.current)).toHaveLength(1);
+		expect(sessions.at(-1)?.current).toBe(true);
+	});
+
+	it.each([
+		['cy@example.com', 5],
+		['dee@example.com', MANY],
+	])("/loam/revoke-person 'all' ends every session of %s, with %i others", async (email, count) => {
+		await addSessions(email, count);
+		// An expired one goes too, and is not counted as revoked.
+		await addSessions(email, 1, -1_000);
+		const page = await as(email);
+		const answer = await page.call('/loam/revoke-person', { body: { target: 'all' } });
+		expect(answer.status).toBe(200);
+		expect(sessionTokens(email)).toEqual([]);
+		expect(answer.body).toEqual({ revoked: count + 1, signedOut: true });
+	});
+
+	it("/loam/revoke-person 'others' ends every session but this one, and no one else's; a handle past a hundred is found", async () => {
+		await addSessions('eli@example.com', MANY);
+		await addSessions('eli@example.com', 1, -1_000);
+		const eli = await as('eli@example.com');
+		const later = await as('eli@example.com');
+		const last = sessionTokens('eli@example.com').at(-1) as string;
+		const beas = sessionTokens('bea@example.com').length;
+		const one = await eli.call('/loam/revoke-person', { body: { target: sessionHandle(last) } });
+		expect(one.body).toEqual({ revoked: 1, signedOut: false });
+		expect((await later.call('/loam/whoami')).body).toBeNull();
+		const others = await eli.call('/loam/revoke-person', { body: { target: 'others' } });
+		expect(others.body).toEqual({ revoked: MANY, signedOut: false });
+		expect(sessionTokens('eli@example.com')).toHaveLength(1);
+		expect((await eli.call('/loam/whoami')).body).not.toBeNull();
+		expect(sessionTokens('bea@example.com')).toHaveLength(beas);
+	});
+
+	it.each([
+		['ida@example.com', '/loam/revoke-person', { target: 'all' }],
+		['jo@example.com', '/loam/leave', {}],
+	])(
+		"ends each session of %s through Better Auth on %s, whose hooks end that session's tokens",
+		async (email, path, body) => {
+			const userId = idOf(email);
+			await addSessions(email, MANY);
+			await addSessions(email, 1, -1_000);
+			const page = await as(email);
+			if (path === '/loam/leave')
+				await adapter.create({
+					model: 'member',
+					data: {
+						organizationId: provider.organizationId,
+						userId,
+						role: 'member',
+						createdAt: new Date(),
+					},
+				});
+			const sessions = database.prepare('SELECT id FROM session WHERE userId = ?').all(userId) as {
+				id: string;
+			}[];
+			await adapter.create({
+				model: 'oauthClient',
+				data: { clientId: `client-of-${email}`, redirectUris: [], createdAt: new Date() },
+			});
+			for (const { id } of sessions)
+				await adapter.create({
+					model: 'oauthAccessToken',
+					data: {
+						token: `token-of-${id}`,
+						clientId: `client-of-${email}`,
+						sessionId: id,
+						userId,
+						scopes: ['openid'],
+						createdAt: new Date(),
+						expiresAt: new Date(Date.now() + 3_600_000),
+					},
+				});
+			expect((await page.call(path, { body })).status).toBe(200);
+			expect(sessionTokens(email)).toEqual([]);
+			const { live } = database
+				.prepare(
+					'SELECT count(*) AS live FROM oauthAccessToken WHERE userId = ? AND revoked IS NULL'
+				)
+				.get(userId) as { live: number };
+			expect(live).toBe(0);
+		}
+	);
+
+	it.each([
+		['fay@example.com', 5],
+		['gus@example.com', 100],
+	])('recovery ends every session of %s, with %i older rows', async (email, count) => {
+		await addSessions(email, count, -1_000);
+		const page = await as(email);
+		await browser().call('/loam/recover/request', { body: { email } });
+		await expect.poll(() => sent.some((message) => message.to === email)).toBe(true);
+		const link = linkIn(sent.findLast((message) => message.to === email)?.text ?? '');
+		const recovered = await browser().call('/loam/recover/password', {
+			body: { token: link.searchParams.get('token'), password: `${PASSWORD} again` },
+		});
+		expect(recovered.status).toBe(200);
+		expect((await page.call('/loam/whoami')).body).toBeNull();
+		// The one session left is the recovery's own.
+		expect(sessionTokens(email)).toHaveLength(1);
+	});
+
+	it('recoverPerson keeps the one session it is given, and no other', async () => {
+		await addSessions('hal@example.com', MANY);
+		const keep = sessionTokens('hal@example.com').at(-1) as string;
+		await recoverPerson(adapter as unknown as LinkAdapter, idOf('hal@example.com'), { keep });
+		expect(sessionTokens('hal@example.com')).toEqual([keep]);
+	});
+
+	it.each([0, 100])(
+		"counts the last hour's recovery requests, with %i older rows",
+		async (count) => {
+			const userId = idOf('pat@example.com');
+			database.prepare('DELETE FROM loam_recovery WHERE userId = ?').run(userId);
+			const day = 86_400_000;
+			for (let index = 0; index < count; index++)
+				await adapter.create({
+					model: RECOVERY_MODEL,
+					data: {
+						userId,
+						tokenHash: `paging-${index}`,
+						createdAt: new Date(Date.now() - day),
+						expiresAt: new Date(Date.now() - day + 900_000),
+					},
+				});
+			const before = sent.length;
+			vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+			try {
+				for (let index = 0; index < RECOVERY_PER_HOUR + 2; index++)
+					await Promise.all([
+						browser().call('/loam/recover/request', { body: { email: 'pat@example.com' } }),
+						vi.runAllTimersAsync(),
+					]);
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(sent.length - before).toBe(RECOVERY_PER_HOUR);
+		}
+	);
+
+	it('counts recovery requests that arrive together', async () => {
+		const before = sent.length;
+		await Promise.all(
+			Array.from({ length: RECOVERY_PER_HOUR + 2 }, () =>
+				browser().call('/loam/recover/request', { body: { email: 'kim@example.com' } })
+			)
+		);
+		expect(sent.length - before).toBe(RECOVERY_PER_HOUR);
+	});
+
+	it('allRows misses no row when one it has read is deleted between pages', async () => {
+		const member = [{ field: 'organizationId', value: provider.organizationId }];
+		const expected = (await allRows<{ id: string }>(adapter, 'member', member)).map(({ id }) => id);
+		const reader: PageReader = {
+			async findMany<T>(query: Parameters<PageReader['findMany']>[0]) {
+				// The first row is gone from every page but the first.
+				const later = reads++ > 0 ? [{ field: 'id', value: expected[0], operator: 'ne' }] : [];
+				return adapter.findMany<T>({ ...query, where: [...(query.where ?? []), ...later] });
+			},
+		};
+		let reads = 0;
+		const read = await allRows<{ id: string }>(reader, 'member', member);
+		expect(reads).toBe(2);
+		expect(read.map(({ id }) => id)).toEqual(expected);
+	});
+
+	it('/loam/invitations answers a pending invitation past a hundred ended ones', async () => {
+		const invite = (expiresAt: Date) =>
+			adapter.create({
+				model: 'invitation',
+				data: {
+					organizationId: provider.organizationId,
+					email: 'pat@example.com',
+					role: 'member',
+					status: 'pending',
+					inviterId: idOf('olu@example.com'),
+					createdAt: new Date(),
+					expiresAt,
+				},
+			}) as Promise<{ id: string }>;
+		for (let index = 0; index < 100; index++) await invite(new Date(Date.now() - 1_000));
+		const { id } = await invite(new Date(Date.now() + 3_600_000));
+		const pat = await as('pat@example.com');
+		expect((await pat.call('/loam/invitations')).body?.invitations).toMatchObject([{ id }]);
+	});
+});
+
+describe('owners past a hundred members', () => {
+	const owner = (email: string) =>
+		adapter.create({
+			model: 'member',
+			data: {
+				organizationId: provider.organizationId,
+				userId: idOf(email),
+				role: 'owner',
+				createdAt: new Date(),
+			},
+		}) as Promise<{ id: string }>;
+
+	it('refuses the only owner, and lets one of two leave', async () => {
+		const olu = await as('olu@example.com');
+		expect((await olu.call('/loam/leave', { body: {} })).body).toMatchObject({
+			code: 'MEMBER_LAST_OWNER',
+		});
+		await owner('pat@example.com');
+		const pat = await as('pat@example.com');
+		expect(await pat.call('/loam/leave', { body: {} })).toMatchObject({
+			status: 200,
+			body: { left: true },
+		});
+	});
+
+	it("lets one of two owners change the other's role", async () => {
+		const { id } = await owner('pat@example.com');
+		const olu = await as('olu@example.com');
+		const changed = await olu.call('/organization/update-member-role', {
+			body: { memberId: id, role: 'member', organizationId: provider.organizationId },
+		});
+		database.prepare('DELETE FROM member WHERE id = ?').run(id);
+		expect(changed.status, JSON.stringify(changed.body)).toBe(200);
 	});
 });
