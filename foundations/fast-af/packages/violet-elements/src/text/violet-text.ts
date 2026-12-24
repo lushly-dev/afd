@@ -57,15 +57,15 @@ const styles = css`
     }
 
     :host([tone="success"]) {
-        --_text-color: var(--violet-color-state-success-text);
+        --_text-color: var(--violet-color-state-success-text, #2c5e4b);
     }
 
     :host([tone="warning"]) {
-        --_text-color: var(--violet-color-state-warning-text);
+        --_text-color: var(--violet-color-state-warning-text, #92400e);
     }
 
     :host([tone="danger"]) {
-        --_text-color: var(--violet-color-state-danger-text);
+        --_text-color: var(--violet-color-state-danger-text, #c42a1a);
     }
 
     .root {

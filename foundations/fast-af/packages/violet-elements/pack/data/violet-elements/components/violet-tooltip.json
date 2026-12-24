@@ -82,7 +82,7 @@
 		"cssProperties": [
 			{
 				"basis": "declared",
-				"default": "var( --violet-tooltip-background, var(--violet-color-action-primary-background, var(--_surface-card)) )",
+				"default": "var( --violet-tooltip-background, var(--violet-color-action-primary-background, #181b1a) )",
 				"name": "--_tooltip-background"
 			},
 			{

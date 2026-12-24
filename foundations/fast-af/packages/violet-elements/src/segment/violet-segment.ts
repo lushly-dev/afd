@@ -23,7 +23,7 @@ const styles = css`
 
         --_segment-selected-background: var(
             --violet-segment-selected-background,
-            var(--violet-color-surface-highlight, var(--_surface-card))
+            var(--violet-color-surface-highlight, #ffffff)
         );
         --_segment-selected-border: var(--violet-segment-selected-border, transparent);
         --_segment-selected-shadow: var(--violet-segment-selected-shadow, var(--_shadow-control));

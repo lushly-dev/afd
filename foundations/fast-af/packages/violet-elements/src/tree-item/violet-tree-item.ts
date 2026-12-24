@@ -33,7 +33,7 @@ const styles = css`
         /* A chosen row is the selected surface, with no ring. */
         --_tree-row-background-selected: var(
             --violet-tree-row-background-selected,
-            var(--violet-color-surface-selected, var(--_surface-subtle))
+            var(--violet-color-surface-selected, #dfecf4)
         );
         --_tree-row-background-hover: var(--violet-tree-row-background-hover, var(--_surface-subtle));
         --_tree-row-border-selected: var(--violet-tree-row-border-selected, transparent);

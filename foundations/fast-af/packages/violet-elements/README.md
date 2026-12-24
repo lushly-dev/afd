@@ -225,7 +225,10 @@ AFD's Loam documents; `endpoints/loam/docs/phases/0-kernel-chrome/spec.md`, sect
   component renders the light theme with no theme installed.
   `pnpm -F @lushly-dev/loam-theme theme:check` fails when one differs, and
   `theme:export-components --fallbacks` rewrites them. `src/theme/violet-token-defaults.ts` is
-  hand-written and checked the same way.
+  hand-written and checked the same way. A fallback that reads another token must have the same
+  light value too, except a font family, which falls back to the page's own font;
+  `src/theme/violet-private-properties.spec.ts` checks both kinds, and that no other token is read
+  without a fallback.
 - `src/foundations/token-registry.ts` and the foundations story read the export.
 
 The former registries, `tokens/master-semantic.tokens.jsonc` and `tokens/theme-presets.jsonc`,

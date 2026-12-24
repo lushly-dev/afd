@@ -85,6 +85,8 @@ const BLOCK = /export const (\w+): ElementStyles = css`([\s\S]*?)`;/g;
 const VALUE_IMPORT = /import\s+(?!type\b)[^"';]+?\s+from\s+"\.\/([\w.-]+)"/g;
 const VAR_WITH_FALLBACK = /var\(\s*(--[A-Za-z0-9_-]+)\s*,/g;
 const PRIVATE_ALIAS_TARGET = /(--_[A-Za-z0-9_-]+)\s*:\s*var\(\s*(--[A-Za-z0-9_-]+)/g;
+const THEME_READ_WITHOUT_FALLBACK = /var\(\s*(--violet-[a-z0-9-]+)\s*\)/g;
+const READS_ANOTHER = /^\s*var\(\s*(--[A-Za-z0-9_-]+)/;
 const COLOR_LITERAL = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/i;
 
 interface PrivateRead {
@@ -98,6 +100,8 @@ interface LiteralFallback {
   property: string;
   literal: string;
   line: number;
+  /** The property the fallback reads, when it is another `var()` and not a literal. */
+  reads?: string;
 }
 
 interface FallbackViolation {
@@ -143,13 +147,15 @@ function findLiteralFallbacks(text: string): LiteralFallback[] {
     }
     if (end < 0) continue;
     const raw = text.slice(start, end);
-    if (raw.includes("var(") || raw.includes("${")) continue;
+    const reads = raw.match(READS_ANOTHER)?.[1];
+    if (reads === undefined && (raw.includes("var(") || raw.includes("${"))) continue;
     const leading = raw.length - raw.trimStart().length;
     const literal = raw.trim();
     found.push({
       property,
       literal,
       line: text.slice(0, start + leading).split("\n").length,
+      ...(reads === undefined ? {} : { reads }),
     });
   }
   return found;
@@ -197,7 +203,10 @@ function resolveLightValues(
 }
 
 /**
- * Every literal fallback in `files` that disagrees with the light preset of the built-in export:
+ * Every fallback in `files` that disagrees with the light preset of the built-in export:
+ * - any `var(--<token>, var(--<other>))` where `<token>` is in the export and `<other>`
+ *   resolves to export tokens with none of its light value: with no theme, that other value shows.
+ *   One that resolves to no export token, a component's own knob or a font family, is not compared;
  * - any `var(--<token>, <literal>)` where `<token>` is in the export and `<literal>` differs;
  * - any `var(--_<alias>, <literal>)` where `--_<alias>` resolves to one or more export tokens
  *   (from an included token-default block, the file itself, its `.styles.ts`, or a `HOOKS` token
@@ -255,6 +264,15 @@ function driftedLiteralFallbacks(
     }
     for (const fallback of findLiteralFallbacks(text)) {
       const directExpected = lightValues.get(fallback.property);
+      if (fallback.reads !== undefined) {
+        if (directExpected === undefined) continue;
+        const drawn = [...resolveLightValues(fallback.reads, aliases, lightValues)];
+        const expected = normalizeLiteral(directExpected);
+        if (drawn.length > 0 && !drawn.some((value) => normalizeLiteral(value) === expected)) {
+          violations.push({ path, ...fallback, expected: directExpected });
+        }
+        continue;
+      }
       if (directExpected !== undefined) {
         if (normalizeLiteral(fallback.literal) !== normalizeLiteral(directExpected)) {
           violations.push({ path, ...fallback, expected: directExpected });
@@ -413,7 +431,18 @@ describe("private properties (--_*)", () => {
     ).toEqual(listed);
   });
 
-  it("keeps every literal fallback on a theme token or private alias aligned with the light export", () => {
+  it("reads no theme token without a fallback, but for the body font a page's own replaces", () => {
+    // With no theme the declaration is dropped, and the part takes the colour or size around it.
+    const bare = Object.entries(sources).flatMap(([path, text]) =>
+      [...withoutComments(text).matchAll(THEME_READ_WITHOUT_FALLBACK)]
+        .map((match) => match[1] as string)
+        .filter((name) => lightValuesByProperty.has(name) && name !== "--violet-font-family-body")
+        .map((name) => `${path}: var(${name}) needs ${lightValuesByProperty.get(name)}`),
+    );
+    expect(bare, "add the token's light value as the fallback").toEqual([]);
+  });
+
+  it("keeps every fallback on a theme token or private alias aligned with the light export", () => {
     const format = (violation: FallbackViolation) =>
       `${violation.path}:${violation.line}: var(${violation.property}, ${violation.literal}) differs from ${violation.expected}`;
     const componentViolations = driftedLiteralFallbacks(sources).map(format);
@@ -648,6 +677,39 @@ describe("driftedLiteralFallbacks", () => {
         property: "--_row-size",
         literal: "18px",
         expected: "32px | 24px | 44px",
+      },
+    ]);
+  });
+
+  it("flags a theme token that falls back to another token of a different light value", () => {
+    expect(
+      scan({
+        "../tip/violet-tip.ts": [
+          "const styles = css`",
+          `    ${DOLLAR}{violetSurfaceTokenDefaults}`,
+          "    :host { --_tip-fill: var(--violet-tip-fill, var(--violet-color-text-primary, var(--_surface-subtle))); }",
+          "    .same { color: var(--violet-color-text-primary, var(--_text-primary)); }",
+          "    .direct { color: var(--violet-color-accent-text, var(--violet-color-focus-ring, #28769e)); }",
+          "    .host { font-family: var(--violet-color-text-primary, var(--violet-font-family)); }",
+          "`;",
+        ].join("\n"),
+      }),
+    ).toEqual([
+      {
+        path: "../tip/violet-tip.ts",
+        line: 3,
+        property: "--violet-color-text-primary",
+        literal: "var(--_surface-subtle)",
+        reads: "--_surface-subtle",
+        expected: "#181b1a",
+      },
+      {
+        path: "../tip/violet-tip.ts",
+        line: 5,
+        property: "--violet-color-accent-text",
+        literal: "var(--violet-color-focus-ring, #28769e)",
+        reads: "--violet-color-focus-ring",
+        expected: "#1b5f80",
       },
     ]);
   });
