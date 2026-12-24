@@ -8,14 +8,15 @@ import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { kernelFailure } from '../errors.js';
 import type { McpTool, McpToolCallResult, MountTransport } from '../types.js';
+import type { CommandFlags } from './exposure.js';
 import type {
 	CatalogCommandV1,
-	CommandFlags,
 	InstanceCatalogV1,
 	MountFailureCode,
 	MountWarningV1,
 } from './mounted.js';
 import { withoutTokens } from './mounted-release.js';
+import { trustedCall } from './trusted-app.js';
 import { workspaceGrant } from './workspace-grant.js';
 
 /**
@@ -256,14 +257,28 @@ export async function discoverPlainMcp(
 		}
 		const listedOverride =
 			entry.commands && Object.hasOwn(entry.commands, named) ? entry.commands[named] : undefined;
-		// T43 / D65 / D156: never trust untrusted MCP `annotations.readOnlyHint`; pass `{}` as reported flags
-		// so `mutation` defaults to `true` unless the deployer explicitly overrides `effects` in `mount.tools`.
+		// T43 / D65 / D156: never trust untrusted MCP `annotations.readOnlyHint`, so `mutation` defaults to `true` unless
+		// the deployer explicitly overrides `effects` in `mount.tools`. A server's word that it deletes only tightens.
 		const grant = workspaceGrant(entry, override?.effects, listedOverride?.effects, warnings);
 		if (!grant) continue;
-		const flags = deps.flagsOf({}, override?.effects, entry, listedOverride);
+		const hint = tool.destructiveHint;
+		const flags = deps.flagsOf(
+			{ destructive: hint === true },
+			override?.effects,
+			entry,
+			listedOverride
+		);
+		const trust = trustedCall(
+			manifest.mount,
+			{ name: toolName, listed: override },
+			// MCP takes a tool that gives no hint to be destructive, so with no word from the server or the entry it asks.
+			{ ...flags, destructive: flags.destructive || (listedOverride?.destructive ?? hint) },
+			listedOverride?.effects
+		);
 		const command: CatalogCommandV1 = {
 			...flags,
 			...grant,
+			...(trust ? { trust } : {}),
 			name: named,
 			tool: toolName,
 			firstClass: true,

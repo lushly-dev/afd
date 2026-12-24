@@ -34,6 +34,7 @@ import type { ProjectV1, ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
 import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
 import {
 	canonicalJson,
+	HOSTED_TAINT_SOURCES,
 	isServerRoutedCall,
 	ROUTED_WRITES,
 	ROUTED_WRITES_V1,
@@ -82,6 +83,8 @@ export interface HostedDeps {
 	journalBytes?: (() => number) | undefined;
 	/** Serialize `loam.settings~<person>` read-modify-writes against `settings`'s own write lock (phase 5, 10.1.2). */
 	serializeSettings?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
+	/** Called once the copy's `workspace-app` records are read again: each mounted app opens or closes as they say (#5633). */
+	followTrust?: (() => void) | undefined;
 	/** Called after a step 16 settle updated settings/experiments so limits and experiment gates reload (10.1.2). */
 	onSettled?: (() => Promise<void>) | undefined;
 	/** Called when a settled `sntf_*` confirmation first enters the copy (`asked`) or transitions from `pending` to terminal (10.1.2, 10.2.5). */
@@ -702,6 +705,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				deps.scope.workspaceApps.load(deps.store),
 				deps.agents.load(deps.store),
 			]);
+			deps.followTrust?.();
 			connected = snapshot.agents.filter((agent) => agent.kind === 'connected');
 			generation = snapshot.generation;
 			heldFor = person;
@@ -1103,7 +1107,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
 		const person = deps.person();
 		const rawTaint = (await deps.taintOf?.(session)) ?? [];
-		const sources = [...new Set(rawTaint)].slice(0, 16);
+		const sources = [...new Set(rawTaint)].slice(0, HOSTED_TAINT_SOURCES);
 		const answer = await deps.copilotCall({
 			command: name,
 			input: input ?? {},

@@ -275,6 +275,42 @@ describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 		expect(catalog.warnings.some((w) => w.code === 'APP_COMMAND_CONFLICT')).toBe(true);
 	});
 
+	it('lets a trusted app’s change run only where someone says it does not delete, and holds one that does (#5633)', async () => {
+		const tools = ['undo', 'erase', 'draw', 'paint', 'wipe'];
+		const { transport } = makePlainTransport({
+			tools: [
+				// MCP takes a tool with no hint to be destructive.
+				{ name: 'undo', inputSchema: { type: 'object' } },
+				{ name: 'erase', inputSchema: { type: 'object' }, destructiveHint: true },
+				{ name: 'draw', inputSchema: { type: 'object' }, destructiveHint: false },
+				{ name: 'paint', inputSchema: { type: 'object' } },
+				{ name: 'wipe', inputSchema: { type: 'object' }, destructiveHint: true },
+			],
+		});
+		const catalog = await discoverInstance(
+			{
+				instance: 'prism',
+				prefix: 'prism',
+				commands: {
+					'prism-paint': { destructive: false },
+					// A deployer's word never loosens the server's.
+					'prism-wipe': { destructive: false },
+				},
+			},
+			plainManifest({ tools: tools.map((tool) => ({ tool, effects: ['store-write'] })) }),
+			transport
+		);
+		expect(
+			catalog.commands.map(({ tool, trust, destructive }) => [tool, trust, destructive])
+		).toEqual([
+			['undo', 'unsaid', false],
+			['erase', 'held', true],
+			['draw', 'runs', false],
+			['paint', 'runs', false],
+			['wipe', 'held', true],
+		]);
+	});
+
 	it('enforces PLAIN_MCP_DISCOVERY_LIMITS (commands: 200, depth: 16, schemaBytes: 32_768)', async () => {
 		const deepSchema = (depth: number): Record<string, unknown> => {
 			let cur: Record<string, unknown> = { type: 'string' };

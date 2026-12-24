@@ -31,6 +31,7 @@ const TRUST: Readonly<Record<AppKind, AppRecord['detail']['trust']>> = {
 };
 /** Keys of a projection entry only a mounted instance has, `commands` unless it only closes commands to apps (9.1). */
 export const MOUNTED_KEYS = [
+	'trusted',
 	'prefix',
 	'audience',
 	'transport',

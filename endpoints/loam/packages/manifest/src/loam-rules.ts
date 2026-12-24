@@ -119,7 +119,8 @@ export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
 
 /**
  * The keys only a version 5 manifest may hold (phase 7 specification, 5.3, D194): `view.runtime`, whichever its value;
- * `ui.automations` (13.2, D230); and a kit document type's `editor.kit` and `row_schema` (13.1, D229).
+ * `ui.automations` (13.2, D230); a kit document type's `editor.kit` and `row_schema` (13.1, D229); and a mounted tool's
+ * `sends` (#5633).
  * `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
  */
 export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
@@ -128,6 +129,7 @@ export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/ui/automations' },
 	{ pointer: '/ui/documents/*/editor/kit' },
 	{ pointer: '/ui/documents/*/row_schema' },
+	{ pointer: '/mount/tools/*/sends' },
 ];
 
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */

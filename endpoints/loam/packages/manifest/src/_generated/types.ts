@@ -1830,6 +1830,7 @@ export interface ManifestV5 {
 				'inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write',
 				...('inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write')[]
 			];
+			sends?: boolean;
 		}[];
 	};
 	grants?: {
@@ -3894,6 +3895,7 @@ export interface DeploymentV5 {
 			workspace_folder?: string;
 			views?: boolean;
 			tasks?: boolean;
+			trusted?: boolean;
 			/**
 			 * @minItems 1
 			 * @maxItems 2
@@ -4215,6 +4217,7 @@ export interface ProjectionV5 {
 		workspace_folder?: string;
 		views?: boolean;
 		tasks?: boolean;
+		trusted?: boolean;
 		/**
 		 * @minItems 1
 		 * @maxItems 2

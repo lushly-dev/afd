@@ -8,7 +8,8 @@
  * answers `AUTONOMY_SUGGEST_ONLY`. Between the mode and the window, taint's lowering (5.3): a tainted session's call to
  * another mounted instance, to an app holding `http`, or to a mutation outside a `per-part` source is at most `ask`,
  * with `reason: 'taint'` and the sources, and a call nested in a copilot call (an app's, under a `calls` grant) is
- * lowered by the same rule, with the calling app as the caller (L2).
+ * lowered by the same rule, with the calling app as the caller (L2). A trusted app's content is journaled with the call
+ * as any other is, and lowers nothing while the app is trusted (#5633).
  *
  * In the `late-copilot` chunk; it imports types alone.
  */
@@ -19,6 +20,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import { type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
+import { HOSTED_TAINT_SOURCES } from '../trust-records.js';
 import type { Health, HealthKeyV1 } from './health.js';
 import type { CopilotTraceV1 } from './types.js';
 
@@ -88,6 +90,8 @@ export interface EnforcementDeps {
 	 * `approval: 'required'`): at most `ask` for an agent (6.1), named so in the chain.
 	 */
 	heldBy(name: string): 'destructive' | 'approval' | undefined;
+	/** Whether a trusted app's command sends something out (#5633). Absent: none does. */
+	sends?(name: string): boolean;
 	/**
 	 * A refusal the command's own path would make before running, which no question may come before (6.1's order): a
 	 * mounted instance that does not serve the call's project, or a shell command's resource checks (document of
@@ -168,6 +172,8 @@ export interface EnforcementDeps {
 	instanceOf(name: string): string | undefined;
 	/** The sources a copilot session is tainted from (5.3), empty for none. */
 	taintOf(session: string): Promise<string[]>;
+	/** Whether a source is an app trusted now, whose content lowers no call (#5633). Absent: none is. */
+	trusts?(source: string): boolean;
 	/** A mounted command's entry `labels` (5.1), undefined for any other. */
 	labelsOf(name: string): 'whole' | 'per-part' | undefined;
 	/** A native or view app's command whose app holds the `http` grant, served (5.3). */
@@ -215,7 +221,8 @@ const lower = (a: AutonomyModeV1, b: AutonomyModeV1): AutonomyModeV1 =>
  * A unit's submit's mode (7.3): `act` in place of the default (D156's `ask` for a mutation), since it only stores
  * composed text at the server that asked for it, which the person reviews at the set's send. Every row a person or an
  * owner set still applies, a command's, an instance's or a general one, as do every ceiling and the person's cap; only
- * the default, as the mode or as a project row's bound, is replaced.
+ * the default, as the mode or as a project row's bound, is replaced. A trusted app's label binds too (#5633), or its
+ * server could send something out unasked by handing out a unit.
  */
 export function unitMode(
 	resolved: { chain: ConfirmationAskedV1['chain'] } | undefined
@@ -244,9 +251,13 @@ export interface Enforcement {
 
 /** The gate's hooks from `late/` that a deployment may lack: each passed only when given. */
 export function gateHooksOf(
-	deps: Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight'>
-): Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight'> {
+	deps: Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight' | 'trusts'> & {
+		mountOf?(name: string): { sends?: true } | undefined;
+	}
+): Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight' | 'trusts' | 'sends'> {
 	return {
+		trusts: (source) => deps.trusts?.(source) === true,
+		sends: (name) => deps.mountOf?.(name)?.sends === true,
 		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
 		...(deps.automationAdmit ? { automationAdmit: deps.automationAdmit } : {}),
 		...(deps.taskPreflight ? { taskPreflight: deps.taskPreflight } : {}),
@@ -255,6 +266,15 @@ export function gateHooksOf(
 
 export function createEnforcement(deps: EnforcementDeps): Enforcement {
 	const { store, health, shellPreflight } = deps;
+	/** The sources that lower a call: each but a trusted app, read now, so an app no longer trusted counts again. */
+	const counted = (sources: readonly string[]): string[] =>
+		sources.filter((source) => deps.trusts?.(source) !== true);
+	/**
+	 * Whether `sources` lower a call. A hosted page names at most 16 of its session's, so on the server a full list may
+	 * have left out one that counts, and lowers whatever it names.
+	 */
+	const lowering = (sources: readonly string[]): boolean =>
+		counted(sources).length > 0 || (deps.gated === true && sources.length >= HOSTED_TAINT_SOURCES);
 
 	const keyOf: Enforcement['keyOf'] = (person, name, scope, reason, at) => ({
 		person,
@@ -281,7 +301,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				await store.remove(SUGGESTION_TABLE, row.id);
 	}
 
-	/** 5.3's rule: whether a tainted session's call of `name` is lowered to at most `ask`. */
+	/**
+	 * 5.3's rule: whether a tainted session's call of `name` is lowered to at most `ask`. `sources` are those that count:
+	 * a trusted app the session also read does not vouch for a call another app's content could be asking for (#5633).
+	 */
 	function lowers(name: string, input: unknown, sources: readonly string[]): boolean {
 		// `shell-open` (9.3, T16, T31, T32): navigation, lowered only where it could carry the session's text out, a
 		// mounted view of an instance outside the taint, or a route into an app that holds `http`.
@@ -355,9 +378,15 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			? (recordedTaint as string[])
 			: await deps.taintOf(trace.session);
 		if (sources.length > 0) call.taint = [...sources];
-		const tainted = sources.length > 0 && lowers(targetName, targetInput, sources);
+		const named = counted(sources);
+		const tainted = named.length > 0 && lowers(targetName, targetInput, named);
 		// A destructive or approval-held command is at most `ask` on a copilot's behalf, nested too (6.1, the review's B6).
-		const held = deps.heldBy(targetName);
+		// So is a trusted app's that sends something out, unless a person's rule names that very command (#5633).
+		const held =
+			deps.heldBy(targetName) ??
+			(deps.sends?.(targetName) === true && (await deps.resolve(targetName, call))?.mode !== 'act'
+				? 'sends'
+				: undefined);
 		if (!tainted && held === undefined) return next();
 		if (!deps.enterable(call)) return deps.projectNotFound();
 		if (!taskTarget) {
@@ -367,7 +396,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const asked: ConfirmationAskedV1 = {
 			mode: 'ask',
 			reason: tainted ? 'taint' : 'policy',
-			sources: tainted ? [...sources] : [],
+			sources: tainted ? named : [],
 			chain: [
 				...(held ? [{ id: held, mode: 'ask' as const, as: 'ceiling' as const }] : []),
 				...(tainted ? [{ id: 'taint', mode: 'ask' as const, as: 'ceiling' as const }] : []),
@@ -465,12 +494,12 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		if (deps.exempt(name, input)) {
 			if (!toast) return next();
 			const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
-			const from = Array.isArray(recordedTaint)
+			const from: string[] = Array.isArray(recordedTaint)
 				? recordedTaint
 				: trace !== undefined
 					? await deps.taintOf(trace.session)
 					: (hosted?.sources ?? []);
-			if (from.length === 0) return next();
+			if (!lowering(from)) return next();
 		}
 		const handedOff = await deps.handOff(name, input, context);
 		if (handedOff) return handedOff;
@@ -529,16 +558,18 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			if (session.length > 0) call.taint = [...session];
 			// A unit's submit is treated as tainted by the unit's source (7.3).
 			const tainted = [...new Set([...session, ...(unit ? [unit.source] : [])])];
+			const named = counted(tainted);
 			if (
-				tainted.length > 0 &&
-				lowers(targetName, targetInput, tainted) &&
+				named.length > 0 &&
+				// A unit's own source vouches for its submit, trusted or not.
+				lowers(targetName, targetInput, unit ? [...named, unit.source] : named) &&
 				// 3.7's one exemption, as 5.3 lets a `per-part` source keep its own mutations.
 				!(
 					unit === undefined &&
-					(await deps.loopExempt?.(trace.session, targetName, targetInput, context, tainted))
+					(await deps.loopExempt?.(trace.session, targetName, targetInput, context, named))
 				)
 			) {
-				sources = tainted;
+				sources = named;
 				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
 				if (mode === 'act') mode = 'ask';
 				// No setting removes a taint's ask, so it is counted apart from the policy's (6.3).
@@ -556,8 +587,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			: [];
 		if (hosted && hostedSources.length > 0) {
 			call.taint = [...hostedSources];
-			if (lowers(targetName, targetInput, hostedSources)) {
-				sources = [...hostedSources];
+			const named = counted(hostedSources);
+			if (lowering(hostedSources) && lowers(targetName, targetInput, named)) {
+				sources = named.length > 0 ? named : hostedSources;
 				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
 				if (mode === 'act') mode = 'ask';
 				if (mode === 'ask') reason = 'taint';
@@ -567,7 +599,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			targetName,
 			targetInput,
 			context,
-			(call.taint?.length ?? 0) > 0
+			lowering(call.taint ?? [])
 		);
 		if (ceiling) {
 			chain.push({ id: ceiling, mode: 'ask', as: 'ceiling' });

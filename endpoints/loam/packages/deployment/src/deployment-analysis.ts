@@ -240,6 +240,7 @@ const MOUNTED_KEYS = [
 	'space',
 	'workspace_folder',
 	'tasks',
+	'trusted',
 	'caller_identity',
 	'expose',
 	'commands',

@@ -488,7 +488,8 @@ export interface AutonomyRowV1 {
 3. **The mode:** the project row's if there is one, else the workspace row's, else **the default** ([Q3](#q3-the-default-autonomy)):
    - `act` for a command that is not a mutation;
    - `ask` for a mutation;
-   - `ask` for every mounted tool.
+   - `ask` for every mounted tool;
+   - **amended by [#5633](https://github.com/lushly-dev/afd/issues/5633)** (D251): a trusted app's command follows its own label ([phase 1's 7.4](../1-app-contract/spec.md#74-exposure-and-trust)). `runs` is `act`; `held`, `sends` and `unsaid` are `ask`.
 4. **Ceilings, when a project row decided the mode** (R2, R11). Lower the mode to each of these:
    - **the workspace's bound:** its `ceiling` if an owner set one, **else its general row's mode, else the default for this command**;
    - the workspace row for this instance;
@@ -500,6 +501,8 @@ export interface AutonomyRowV1 {
    - **a general or instance project row** against the workspace's `ceiling`, else its general row's mode, and **when neither is set, the strictest default, `ask`**, since such a row covers commands of every kind;
    - **a command project row** against those, the default for that command, and the workspace's rows for its instance and command.
 5. **The person's cap.** Lower the mode to it.
+
+**Amended by [#5633](https://github.com/lushly-dev/afd/issues/5633)** (D251): in a trusted app, a command that `sends` or is `unsaid` is at most `ask` unless the row that decided its mode names that very command. So `act` for a whole app, or for every app, never lets an agent send something out, and an owner can still let one command do it. The chain names the reason, `sends` or `unsaid`, as a ceiling.
 
 **Orphan rows** are ignored, and flagged in `autonomy-list` and in a notice to the owners who may enter the row's project (all owners for a workspace row) (10.2). **Amended (step 8, after its trust review):**
 
@@ -546,6 +549,8 @@ The result is `{ mode, from, ceilings, cap, chain: Array<{ id; mode; as: 'mode' 
   - `ask` raises a confirmation;
   - `suggest` returns a suggestion.
 - **Amended (phase 5's step 3, 2026-11-21):** enforced from that step, for every agent-interface caller; the notice above the rows now reads "Loam holds every agent, the copilot included, to these rules: Act runs, Ask asks you first, Suggest only offers it to you.", which E13 checks; P4-E2's twins both hold the workspace's mode `act`, since autonomy now decides whether an agent's call asks (never what it may do); and the job `agent-changes-setting` starts with the person's row letting agents change settings ([phase 5's step 3](../5-copilot/spec.md#step-3-2026-11-21)).
+
+- **Amended by [#5633](https://github.com/lushly-dev/afd/issues/5633)** (D251): the section starts, below the notice, with **Trusted apps**: each connected app in use with a switch, on or off as the deployment or an owner says, and "Reviewed in this deployment" where the deployment does. A press writes `workspace-app-set { trusted }`, or clears the owner's word where that gives the same answer. Only an owner can change it. With no connected app it is not shown. It is a chunk of its own, loaded with the section.
 
 ## 5. Experiments (D119)
 

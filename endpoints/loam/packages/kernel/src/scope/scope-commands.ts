@@ -187,6 +187,7 @@ function routeRefusal(path: string): CommandResult<never> | undefined {
 const appSetInput = z.strictObject({
 	instance: ref,
 	enabled: z.optional(z.nullable(z.boolean())),
+	trusted: z.optional(z.nullable(z.boolean())),
 	order: z.optional(z.nullable(z.number())),
 	title: z.optional(z.nullable(z.string())),
 });
@@ -214,6 +215,8 @@ const entry = z.strictObject({
 	views: z.optional(z.boolean()),
 	// Whether this instance's commands may run as MCP tasks (Mail F8, tasks/spec.md §7.4).
 	tasks: z.optional(z.boolean()),
+	// Whether the deployment has reviewed the app, so agents may use its commands (#5633).
+	trusted: z.optional(z.boolean()),
 	// Which facts about each call its engine is told (#5639).
 	caller_identity: texts,
 	workspace_folder: text,
@@ -258,6 +261,7 @@ const ENTRY_JSON: JsonSchema = {
 		approvals: ONE_OF(['none', 'shell']),
 		views: BOOLEAN,
 		tasks: BOOLEAN,
+		trusted: BOOLEAN,
 		caller_identity: STRINGS,
 		workspace_folder: STRING,
 		expose: RECORD_JSON(BOOLEAN),
@@ -282,6 +286,7 @@ const KEPT = [
 	'approvals',
 	'views',
 	'tasks',
+	'trusted',
 	'caller_identity',
 	'workspace_folder',
 	'expose',
@@ -289,6 +294,12 @@ const KEPT = [
 	'order',
 	'title',
 ] as const;
+
+/** The overrides without an owner's yes to trusting the app; their no stays (#5633). */
+function untrusted(overrides: WorkspaceAppV1['overrides']): WorkspaceAppV1['overrides'] {
+	const { trusted, ...rest } = overrides;
+	return trusted === false ? overrides : rest;
+}
 
 export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinition[] {
 	const { scope, state, stores, lateScope } = deps;
@@ -908,8 +919,9 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler() {
+			// Copies: what decides trust is never handed to a caller in this page (#5633).
 			return success({
-				apps: scope.workspaceApps.all().sort((a, b) => (a.id < b.id ? -1 : 1)),
+				apps: structuredClone(scope.workspaceApps.all()).sort((a, b) => (a.id < b.id ? -1 : 1)),
 			});
 		},
 	});
@@ -917,7 +929,8 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	const workspaceAppSet = defineCommandWithSchema<typeof appSetInput, WorkspaceAppV1>({
 		name: 'workspace-app-set',
 		title: 'Change an app in the workspace',
-		description: 'Enable or disable an app, or change its order or title; it takes effect at once',
+		description:
+			'Enable or disable an app, trust it with agents, or change its order or title; it takes effect at once',
 		category: 'workspace',
 		mutation: true,
 		undoable: true,
@@ -929,6 +942,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			properties: {
 				instance: REF_JSON,
 				enabled: OR_NULL('boolean'),
+				trusted: OR_NULL('boolean'),
 				order: OR_NULL('number'),
 				title: OR_NULL('string'),
 			},
@@ -952,6 +966,13 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 					'List the instances with workspace-app-list'
 				);
 			}
+			if (typeof input.trusted === 'boolean' && record.transport === undefined) {
+				return kernelFailure(
+					'VALIDATION_ERROR',
+					`'${input.instance}' runs inside Loam, so there is nothing to trust: only a connected app has this setting`,
+					'List the connected apps with app-instance-list'
+				);
+			}
 			const { instance: _instance, ...changes } = input;
 			const overrides: Record<string, unknown> = { ...record.overrides };
 			// Each changed key's previous value, or `null`, which clears it again.
@@ -968,6 +989,8 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				updatedBy: personOf(context),
 			};
 			await stores.putWorkspaceApp(next);
+			// Trusted or not from now on: its commands open or close to agents before this answers (#5633).
+			deps.apps().followTrust?.();
 			// Enabled again: a mounted instance left undiscovered while disabled is discovered now (4.1). The
 			// change stands whatever discovery answers, and a failed one is the result's warning.
 			const found =
@@ -976,7 +999,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 							.apps()
 							.refreshEnabled?.(input.instance, context.traceId as string, context.actor)
 					: undefined;
-			return success(next, {
+			return success(structuredClone(next), {
 				undoCommand: 'workspace-app-set',
 				undoArgs,
 				...(found?.error
@@ -1047,7 +1070,12 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 					...kept,
 					id: item.instance,
 					workspace: workspaceId,
-					overrides: held?.overrides ?? {},
+					// An owner's yes was for the server it named then, never for another under the same id (#5633).
+					overrides:
+						held &&
+						!(['app', 'transport', 'route'] as const).every((key) => item[key] === held[key])
+							? untrusted(held.overrides)
+							: (held?.overrides ?? {}),
 					listed: input.generation,
 					updatedAt: at,
 					updatedBy: actor,
@@ -1072,7 +1100,13 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				// Kept, so its table and its documents survive a deployment that drops and restores it (4.1).
 				if (listed.has(held.id) || held.listed === null) continue;
 				counts.unlisted++;
-				await stores.putWorkspaceApp({ ...held, listed: null, updatedAt: at, updatedBy: actor });
+				await stores.putWorkspaceApp({
+					...held,
+					overrides: untrusted(held.overrides),
+					listed: null,
+					updatedAt: at,
+					updatedBy: actor,
+				});
 			}
 			const row = await stores.workspace();
 			await stores.putWorkspace({

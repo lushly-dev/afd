@@ -17,7 +17,7 @@ import {
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { defineCommandWithSchema } from '@lushly-dev/afd-server/define';
 import type { ManifestV5, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
-import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
+import { mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
 import type {
 	CommandOwner,
@@ -26,6 +26,7 @@ import type {
 } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
+import type { TrustedCallV1 } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { KernelPorts, McpToolCallResult, MountTransport } from '../types.js';
 import {
@@ -40,6 +41,7 @@ import { mountedCallMeta, workspaceGrant } from './workspace-grant.js';
 export { MOUNT_FAILURE_CODES, type MountFailureCode };
 
 import type { EngineIdentity } from './engine-account.js';
+import { type CommandFlags, flagsOf, labelsOf } from './exposure.js';
 import { createAssetReader } from './mounted-asset.js';
 import { createViewCaller, withFiles } from './mounted-call.js';
 import {
@@ -79,6 +81,7 @@ import {
 	PLAIN_MCP_DISCOVERY_LIMITS,
 	parsePlainMcpResult,
 } from './plain-mcp.js';
+import { openToAgents, trustedApp, trustedCall } from './trusted-app.js';
 import type { AppsHost } from './types.js';
 
 export { PLAIN_MCP_DISCOVERY_LIMITS };
@@ -333,61 +336,13 @@ export function unlistedProject(
 	);
 }
 
-// ─── Exposure ───────────────────────────────────────────────────────────────────
-
-/** An entry's `labels` (phase 5 specification, 5.1): `per-part` only when it says so exactly. */
-export const labelsOf = (entry: object): 'whole' | 'per-part' =>
-	(entry as { labels?: unknown }).labels === 'per-part' ? 'per-part' : 'whole';
-
-type EntryOverride = NonNullable<ProjectionAppV1['commands']>[string];
-
-export interface CommandFlags {
-	mutation: boolean;
-	destructive: boolean;
-	/**
-	 * `apps` only from the entry's `commands."<name>".expose.apps` (phase 5 specification, 7.5): the instance entry is a
-	 * mounted callee's declaration (D65), and nothing else sets it.
-	 */
-	expose: { palette: boolean; agent: boolean; apps?: true };
-}
-
-/** 7.4's table. A server's claim sets display and defaults, and never widens what a deployer said. */
-export function flagsOf(
-	reported: { mutation?: boolean; destructive?: boolean },
-	manifestEffects: readonly string[] | undefined,
-	entry: Pick<ProjectionAppV1, 'expose'>,
-	named: EntryOverride | undefined
-): CommandFlags {
-	const deployerMutation = [manifestEffects, named?.effects].some(
-		(effects) => effects !== undefined && deriveMutation(effects)
-	);
-	const mutation =
-		deployerMutation ||
-		(reported.mutation ??
-			(manifestEffects
-				? deriveMutation(manifestEffects)
-				: named?.effects
-					? deriveMutation(named.effects)
-					: true));
-	const destructive = reported.destructive === true || named?.destructive === true;
-	const apps = (named?.expose as { apps?: unknown } | undefined)?.apps === true;
-	const expose = named
-		? {
-				palette: named.expose?.palette === true,
-				agent: named.expose?.agent === true,
-				...(apps ? { apps: true as const } : {}),
-			}
-		: mutation || destructive
-			? { palette: false, agent: false }
-			: { palette: entry.expose?.palette ?? true, agent: entry.expose?.agent ?? true };
-	return { mutation, destructive, expose };
-}
-
 // ─── Discovery ──────────────────────────────────────────────────────────────────
 
 /** One command of a catalog: what discovery built, journaled so a replay rebuilds it (7.6). */
 export interface CatalogCommandV1 extends CommandFlags {
 	workspaceFolder?: string;
+	/** What an agent's call of it does while its app is trusted, for one the manifest lists (#5633). */
+	trust?: TrustedCallV1;
 	name: string;
 	/** The server's own name for it. */
 	tool: string;
@@ -657,9 +612,17 @@ export async function discoverInstance(
 			entry,
 			listedOverride
 		);
+		const approval = detail.approval === 'required' ? ('required' as const) : undefined;
+		const trust = trustedCall(
+			manifest.mount,
+			{ name: tool, listed: override },
+			{ ...flags, approval },
+			listedOverride?.effects
+		);
 		const command: CatalogCommandV1 = {
 			...flags,
 			...grant,
+			...(trust ? { trust } : {}),
 			name: named,
 			tool,
 			firstClass: firstClass.has(tool),
@@ -673,7 +636,7 @@ export async function discoverInstance(
 			inputSchema: advertised.schema,
 			replaced: advertised.replaced,
 			...(detail.undoable === true ? { undoable: true } : {}),
-			...(detail.approval === 'required' ? { approval: 'required' as const } : {}),
+			...(approval ? { approval } : {}),
 			...(detail.task === 'optional' || detail.task === 'required' ? { task: detail.task } : {}),
 		};
 		// Counted as step 7 wrote it, so the explicit `replaced: false` takes no room from the cap (#1673).
@@ -733,6 +696,10 @@ export interface MountedHost {
 	refresh(person?: string): Promise<CommandResult>;
 	/** Register what a journal recorded, with no network (7.6). */
 	applyCatalog(catalog: unknown): void;
+	/** Whether the app is trusted now (#5633). */
+	trusted(): boolean;
+	/** Register the last catalog again where the app's trust is not the one it was registered with, with no network. */
+	followTrust(): void;
 	approvalOf(command: string): 'required' | undefined;
 	/** A `ui://` view for `shell-open` (phase 5 specification, 9.3), read within its bounds; never a tool call. */
 	view(uri: string): Promise<CommandResult>;
@@ -885,8 +852,11 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			hold: (confirmation) => held.hold(confirmation),
 		};
 	}
-	/** The commands discovery admitted, for a preview's read. */
+	/** The commands discovery admitted, exposed as the app's trust opens them, for a preview's read and a task's state. */
 	let catalogCommands: CatalogCommandV1[] = [];
+	/** The catalog last registered, as discovery built it, and the trust it was registered with (#5633). */
+	let installed: { catalog: InstanceCatalogV1; trusted: boolean } | undefined;
+	const trusted = () => trustedApp(host.scope.workspaceApps.get(instance), entry);
 
 	function failed(error: CommandError): CommandResult<never> {
 		record.state = 'failed';
@@ -1096,18 +1066,24 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	/** Conflicts, then the registries (7.3, step 8). What conflicts becomes a warning, and is unregistered. */
 	function install(catalog: InstanceCatalogV1, liveTransport?: MountTransport): InstanceCatalogV1 {
 		plainMcp = catalog.plainMcp === true;
+		installed = { catalog, trusted: trusted() };
 		for (const name of record.commands) owners.delete(name);
 		const previous = new Set(record.commands);
 		const kept = commands.filter((command) => !previous.has(command.name));
 		commands.splice(0, commands.length, ...kept);
 		const warnings = [...catalog.warnings];
+		// As discovery built them, which the journal keeps, and as the app's trust opens them now.
 		const admitted: CatalogCommandV1[] = [];
+		const opened: CatalogCommandV1[] = [];
 		const definitions: AnyZodCommandDefinition[] = [];
 		const seen = new Set<string>();
 		approvals.clear();
 		releases.clear();
-		for (const command of catalog.commands) {
-			const { name } = command;
+		for (const found of catalog.commands) {
+			const { name } = found;
+			const agent = openToAgents(entry, found, installed.trusted);
+			const command =
+				agent === found.expose.agent ? found : { ...found, expose: { ...found.expose, agent } };
 			const conflict = host.taken.has(name) || owners.has(name) || seen.has(name);
 			let definition: AnyZodCommandDefinition | undefined;
 			try {
@@ -1130,7 +1106,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			}
 			seen.add(name);
 			definitions.push(definition);
-			admitted.push(command);
+			admitted.push(found);
+			opened.push(command);
 			if (command.approval) approvals.set(name, command.approval);
 			const release = releaseOf(name);
 			if (release) releases.set(name, release);
@@ -1147,20 +1124,21 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				...(entry.commands && Object.hasOwn(entry.commands, name) ? { named: true as const } : {}),
 				...(command.expose.apps === true ? { apps: true as const } : {}),
 				...(command.approval ? { approval: command.approval } : {}),
+				...(installed.trusted && command.trust ? { trust: command.trust } : {}),
 				// A command the shell may release for a person, by the entry's preview (phase 5 specification, 7.2).
 				...(release ? { release } : {}),
 			});
 		}
-		catalogCommands = admitted;
+		catalogCommands = opened;
 		const mountAllowsTasks =
 			(entry as { tasks?: unknown }).tasks === true &&
 			catalog.protocolVersion === MODERN_MCP_VERSION &&
 			!plainMcp &&
 			(liveTransport === undefined || hasTaskMethods(liveTransport));
-		for (const command of admitted) {
+		for (const command of opened) {
 			const owner = owners.get(command.name);
 			if (!owner) continue;
-			const taskState = validTaskStateOf(entry, command, admitted);
+			const taskState = validTaskStateOf(entry, command, opened);
 			if (
 				mountAllowsTasks &&
 				command.task !== undefined &&
@@ -1477,6 +1455,11 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 					commands: catalog.commands.map(journaledReplaced),
 				} as unknown as InstanceCatalogV1);
 			}
+		},
+		trusted,
+		followTrust() {
+			if (installed && !disposed && installed.trusted !== trusted())
+				install(installed.catalog, transport);
 		},
 		approvalOf: (command) => approvals.get(command),
 		async dispose() {

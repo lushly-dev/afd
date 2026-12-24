@@ -56,7 +56,11 @@ export function askedWords(
 				? 'Asked because it cannot be undone'
 				: step.id === 'approval'
 					? 'Asked because it needs a person’s approval'
-					: chainWords(step, titleOf, undefined)
+					: step.id === 'sends'
+						? 'Asked because it sends something out'
+						: step.id === 'unsaid'
+							? 'Asked because the app does not say what it changes'
+							: chainWords(step, titleOf, undefined)
 		);
 	if (asked.reason === 'taint' && asked.sources.length > 0)
 		lines.push(

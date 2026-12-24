@@ -290,6 +290,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 			mutation: deps.isMutation(name),
 			mounted: at !== 'shell' && owner?.recorded === true,
 			...(owner?.recorded === true && owner.labels === 'per-part' ? { vouched: true } : {}),
+			...(owner?.trust ? { trust: owner.trust } : {}),
 		};
 	}
 

@@ -30,7 +30,7 @@ loam deployment write --config <file> --dist <dir> --out <dir> [--host static|ho
 
 - **Native (`kind = "native"`):** ES module exporting `defineApp({ sdk: 1, handlers, activate?, deactivate? })` from `@lushly-dev/loam-sdk`. Never touch the DOM or define custom elements in the global registry at module top level (`APP_GLOBAL_ELEMENT`); register elements inside `activate(context)` via `context.registry` (scoped custom element registries floor: Chromium 146, Firefox 159, Safari 26). Style surfaces with Violet tokens only (`loam-design`, `lint:tokens`).
 - **Frame view (`kind = "view"`, default `runtime = "frame"`):** `@lushly-dev/loam-sdk/view` single-file HTML entries (`dist/handlers.html`, `dist/main.html`) built with `vite build --mode main && vite build --mode handlers`, isolated on `sandbox_origin`. Use `runtime = "worker"` (`loam-sdk`) whenever the app author is not the deployer.
-- **Mounted server (`kind = "mounted"`):** `[mount]` with `prefix` and `transport = "http"`, explicit `exposure`, untrusted content labels (`per-part` or `whole`), held confirmations with read-only previews (`preview.optional` for omitted keys), MCP Tasks, and optional mounted `ui://` views.
+- **Mounted server (`kind = "mounted"`):** `[mount]` with `prefix` and `transport = "http"`, explicit `exposure`, untrusted content labels (`per-part` or `whole`), honest `effects` and `sends` on each `[[mount.tools]]` entry (they decide which commands ask once the app is trusted, D251), held confirmations with read-only previews (`preview.optional` for omitted keys), MCP Tasks, and optional mounted `ui://` views.
 
 ## Document types, surfaces, grants and compositions
 

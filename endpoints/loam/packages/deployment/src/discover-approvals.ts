@@ -592,9 +592,10 @@ async function discoverPlainMcpCommands(
 				request.entry.commands && Object.hasOwn(request.entry.commands, named)
 					? request.entry.commands[named]
 					: undefined;
-			// Plain-MCP `annotations` are untrusted (T43 / D65 / D156): pass `{}` as reported so tools
-			// fail closed to `mutation: true` unless the deployer's `effects` override says otherwise.
-			const flags = monotonicFlags({}, override?.effects, listedOverride);
+			// Plain-MCP `annotations` are untrusted (T43 / D65 / D156), so tools fail closed to `mutation: true` unless the
+			// deployer's `effects` override says otherwise. The server's word that one deletes only tightens (#5633).
+			const destructive = isRecord(item.annotations) && item.annotations.destructiveHint === true;
+			const flags = monotonicFlags({ destructive }, override?.effects, listedOverride);
 			commands.push({
 				name: named,
 				...flags,

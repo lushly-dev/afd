@@ -47,6 +47,8 @@ export interface WorkspaceAppV1 {
 	views?: boolean;
 	/** A mounted entry's `tasks` opt-in (Mail F8, tasks/spec.md §7.4). */
 	tasks?: boolean;
+	/** A mounted entry's `trusted`: the deployment has reviewed the app (#5633). */
+	trusted?: boolean;
 	/** A mounted entry's `caller_identity` (#5639). */
 	caller_identity?: string[];
 	/** The deployer's relative directory for mounted writers (D244). */
@@ -56,7 +58,7 @@ export interface WorkspaceAppV1 {
 	order?: number;
 	title?: string;
 	/** What a person changed, which outlives the next deployment. */
-	overrides: { enabled?: boolean; order?: number; title?: string };
+	overrides: { enabled?: boolean; trusted?: boolean; order?: number; title?: string };
 	/** The generation that last listed it, or null once it stopped. */
 	listed: string | null;
 	updatedAt: number;

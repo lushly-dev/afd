@@ -43,7 +43,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		"/mount/tools/*": [
 			"tool",
 			"name",
-			"effects"
+			"effects",
+			"sends"
 		],
 		"/mount/tools/*/effects": [],
 		"/grants": [],

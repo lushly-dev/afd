@@ -157,7 +157,7 @@ export function mountProjectRefusal(
 export function genericAskedOf(
 	command: { name: string; title?: string | undefined; destructive?: boolean | undefined },
 	instance: string,
-	held: 'destructive' | 'approval' | undefined,
+	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | undefined,
 	/** The sources a taint names, when taint asked (5.3). */
 	tainted?: readonly string[]
 ): { prompt: string; instance: string; title: string; danger: boolean } {
@@ -169,7 +169,11 @@ export function genericAskedOf(
 					? 'Agents always ask before a command that cannot be undone.'
 					: held === 'approval'
 						? 'Agents always ask before a command that needs a person’s approval.'
-						: 'Your autonomy setting asks before agents run this.',
+						: held === 'sends'
+							? 'Agents ask before a command that sends something out.'
+							: held === 'unsaid'
+								? 'The app does not say what this command changes, so agents ask before they run it.'
+								: 'Your autonomy setting asks before agents run this.',
 		instance,
 		title: (command.title ?? command.name).slice(0, 120),
 		danger: held === 'destructive' || command.destructive === true,
@@ -329,6 +333,8 @@ export function mountOf(
 			deployerText: string;
 			task?: 'optional' | 'required';
 			taskState?: string;
+			trusted?: true;
+			sends?: true;
 	  }
 	| undefined {
 	const owner = apps.owners.get(name);
@@ -343,6 +349,8 @@ export function mountOf(
 		deployerText: base && desc ? `${base} ${desc}` : base || desc,
 		...(owner.task !== undefined ? { task: owner.task } : {}),
 		...(owner.taskState !== undefined ? { taskState: owner.taskState } : {}),
+		...(owner.trust ? { trusted: true as const } : {}),
+		...(owner.trust === 'sends' ? { sends: true as const } : {}),
 	};
 }
 
@@ -575,6 +583,7 @@ export function copilotPartsOf(
 		},
 		// 4.5 and 5.1: the entry's `labels`, whether it names the command, and the deployer's words for the instance.
 		mountOf: (name) => mountOf(apps(), name),
+		trusts: (instance) => apps().trusted?.(instance) === true,
 		// 5.3: a native or view app whose `http` grant is served.
 		holdsHttp: (name) => holdsGrant(apps(), name, 'http'),
 		instanceHoldsHttp: (instance) => {
@@ -747,9 +756,14 @@ export function genericAskedFor(
 	titleOf: (id: string) => string = (id) => id
 ): ReturnType<typeof genericAskedOf> | undefined {
 	if (!definition) return undefined;
-	const held = enforced.asked.chain.find(
-		(step) => step.id === 'destructive' || step.id === 'approval'
-	)?.id as 'destructive' | 'approval' | undefined;
+	const named = (...ids: string[]) =>
+		enforced.asked.chain.find((step) => ids.includes(step.id))?.id as Parameters<
+			typeof genericAskedOf
+		>[2];
+	// What no setting changes first; then taint, which the sources say; then a trusted app's own label (#5633).
+	const held =
+		named('destructive', 'approval') ??
+		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid'));
 	return genericAskedOf(
 		definition,
 		instance ?? 'shell',

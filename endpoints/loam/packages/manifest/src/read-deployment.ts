@@ -37,7 +37,7 @@ type AnyDeployment = DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 |
 type Instance = DeploymentV1['apps'][string] &
 	Pick<
 		DeploymentV5['apps'][string],
-		'workspace_folder' | 'labels' | 'approvals' | 'views' | 'tasks' | 'caller_identity'
+		'workspace_folder' | 'labels' | 'approvals' | 'views' | 'tasks' | 'trusted' | 'caller_identity'
 	>;
 
 /** What a version 1 file, or a version 2 file naming none, means (phase 2 specification, 4.2). */
@@ -68,6 +68,7 @@ const MOUNTED_KEYS = [
 	'views',
 	'workspace_folder',
 	'tasks',
+	'trusted',
 	'caller_identity',
 	'expose',
 	'commands',

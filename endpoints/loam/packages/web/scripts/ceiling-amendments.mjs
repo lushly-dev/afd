@@ -1238,4 +1238,29 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D250',
 		approvedOn: '2026-12-20',
 	},
+	{
+		row: 'lateMinified',
+		from: 227_100,
+		to: 230_000,
+		measured: 227_987,
+		reason:
+			"#5633: the trust check in the gates of Loam's own agent, a nested call that sends and a full hosted source list among them, and what each connected app and its commands say of trust",
+		amendment:
+			'endpoints/loam/docs/phases/5-copilot/spec.md#531-amended-2026-12-23-a-trusted-apps-ceilings',
+		approvedBy: 'owner',
+		approval: 'D251',
+		approvedOn: '2026-12-23',
+	},
+	{
+		row: 'settingsMinified',
+		from: 55_770,
+		to: 56_650,
+		measured: 56_090,
+		reason: "#5633: the Autonomy section's Trusted apps switches, with their note and status lines",
+		amendment:
+			'endpoints/loam/docs/phases/5-copilot/spec.md#531-amended-2026-12-23-a-trusted-apps-ceilings',
+		approvedBy: 'owner',
+		approval: 'D251',
+		approvedOn: '2026-12-23',
+	},
 ]);

@@ -41,6 +41,7 @@ export {
 } from './apps/mounted-release.js';
 export { hasDeclaredPreview } from './apps/mounted-tasks.js';
 export { MOUNTED_VIEWS_MAX, UI_VIEW_URI } from './apps/plain-mcp.js';
+export { openToAgents, trustedApp } from './apps/trusted-app.js';
 export { appCallGranted, type CalleeV1, type CallsV1 } from './call-grant.js';
 export {
 	type AccessActorV1,

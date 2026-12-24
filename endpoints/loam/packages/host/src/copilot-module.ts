@@ -19,6 +19,7 @@
 
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { HOSTED_TAINT_SOURCES } from '@lushly-dev/loam-kernel/trust-records';
 import { readBody, tooLarge } from './body.js';
 import { checkedModelBody, type ModelKind } from './copilot-body.js';
 import { earlierReply } from './copilot-stream-calls.js';
@@ -166,7 +167,7 @@ export interface CopilotCallRequestV1 {
 
 /**
  * Step 2's shape: exactly `{ command, input, scope, session, taint? }`, `session` a `cps_` id, and `taint.sources` 1 to
- * 16 unique sources, each one of `sources`, failing closed: an unknown source refuses the call, never filtered away.
+ * `HOSTED_TAINT_SOURCES` unique sources, each one of `sources`, failing closed: an unknown source refuses the call, never filtered away.
  */
 export function copilotCallOf(
 	text: string,
@@ -193,7 +194,8 @@ export function copilotCallOf(
 		if (typeof taint !== 'object' || taint === null || Array.isArray(taint)) return undefined;
 		const { sources: list, ...extra } = taint as Record<string, unknown>;
 		if (Object.keys(extra).length > 0 || !Array.isArray(list)) return undefined;
-		if (list.length < 1 || list.length > 16 || new Set(list).size !== list.length) return undefined;
+		if (list.length < 1 || list.length > HOSTED_TAINT_SOURCES || new Set(list).size !== list.length)
+			return undefined;
 		if (!list.every((source) => typeof source === 'string' && sources.has(source)))
 			return undefined;
 		named = [...(list as string[])];

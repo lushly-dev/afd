@@ -92,7 +92,7 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 							name: `tool-${pages}`,
 							inputSchema: { type: 'object' },
 							outputSchema: { type: 'string', pattern: '^(a+)+$' },
-							annotations: { readOnlyHint: true },
+							annotations: { readOnlyHint: true, destructiveHint: true, title: 7 },
 						},
 						...(pages === 1 ? [{ name: 'too-deep', inputSchema: deep }] : []),
 					],
@@ -109,6 +109,8 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 		expect(tools.truncated).toBe(true);
 		expect('outputSchema' in (tools[0] as unknown as Record<string, unknown>)).toBe(false);
 		expect('annotations' in (tools[0] as unknown as Record<string, unknown>)).toBe(false);
+		// The one hint discovery reads is kept (#5633).
+		expect(tools[0]?.destructiveHint).toBe(true);
 		expect(tools.find((t) => t.name === 'too-deep')).toEqual({
 			name: 'too-deep',
 			schemaUnusable: true,

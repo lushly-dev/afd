@@ -985,7 +985,7 @@ export interface ProjectV1 {
 | `scope-set` | mutation | `{ project: string \| null; app?: string \| null }`, an `id` or a slug; `app` opens that instance after the switch, refused first by `canOpen` with nothing changed, and `null` closes the app, landing as `app-close` does | `{ scope, previous, active, app: 'kept' \| 'left' }`. Undo: `scope-set { project: previous, app: left }`, or `app: null` when it opened an app with none open |
 | `workspace-get` | query | `{}` | `WorkspaceV1`, or the projection's values when no row exists yet |
 | `workspace-app-list` | query | `{}` | `{ apps: WorkspaceAppV1[] }`, the deployer's keys read-only |
-| `workspace-app-set` | mutation | `{ instance; enabled?; order?; title? }` | `WorkspaceAppV1`. Undo restores the overrides. It takes effect at once ([4.1](#41-the-workspace-store-d73)) |
+| `workspace-app-set` | mutation | `{ instance; enabled?; order?; title?; trusted? }` | `WorkspaceAppV1`. Undo restores the overrides. It takes effect at once ([4.1](#41-the-workspace-store-d73)). `trusted`, for a connected app alone, opens its commands to agents ([phase 1's 7.4](../1-app-contract/spec.md#74-exposure-and-trust), [#5633](https://github.com/lushly-dev/afd/issues/5633)) |
 | `workspace-deployment-apply` | internal | `{ generation; workspace; entries }` | `{ added, changed, unlisted }` |
 | `app-settle` | internal | `{}` | `{ left: string \| null; code: string \| null }`: the active app that could not open in the recorded scope, closed, and why |
 | `section-open` | mutation | `{ section: 'projects' \| 'documents'; path?: string }`. `path` is refused as `app-route-set`'s is (step 5) | `{ section, previous }` |

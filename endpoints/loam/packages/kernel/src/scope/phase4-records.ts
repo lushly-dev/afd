@@ -44,6 +44,13 @@ export const CAP_KEY = 'cap';
 export const AUTONOMY_MODES = ['suggest', 'ask', 'act'] as const;
 export type AutonomyModeV1 = (typeof AUTONOMY_MODES)[number];
 
+/**
+ * What an agent's call of a listed command does in a trusted app: `runs`; or asks first, since it cannot be undone or is
+ * its server's to approve (`held`), since it sends something out (`sends`), or since it changes something and nobody says
+ * what (`unsaid`).
+ */
+export type TrustedCallV1 = 'runs' | 'held' | 'sends' | 'unsaid';
+
 /** A stored autonomy row (phase 4, 4.1). */
 export interface AutonomyRowV1 {
 	/** `<level>/<project or ->/<instance or *>/<command or *>`. */

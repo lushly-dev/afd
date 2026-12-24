@@ -342,7 +342,7 @@ It has a refusal case for each closed object, in `manifest/src/profile-cases.jso
 | `plugin.id` | The core's pattern, and not a shell domain or `afd`: `SHELL_DOMAINS_V1` is the architecture's section 5 list with `status` added (D68), and `auth`, the domain of the `auth-*` commands it names. Otherwise `MANIFEST_ID_RESERVED` |
 | `native` | `{ entry }`, a relative path to a JavaScript file. Required when and only when `kind = "native"`, in `allOf` |
 | `view` | `{ handlers? }`, a relative path to a single HTML file. Allowed only when `kind = "view"`, in `allOf` |
-| `mount` | `{ prefix, transport, only?, tools? }`. The rules `mounted` and `mount-prefix` tie it to the kind and to `plugin.domains`. `transport` is `http` or `stdio`. `tools[]` admits `tool`, `name` and `effects` of the core's keys, the profile narrowing `confirm_prompt`, `approval` and `first_class` away: the shell has no gate to back the first two in phase 1, and no first-class list. `command`, `cwd`, `env`, `bearer`, `bind_space`, `url` and `bearer_env` are not admitted |
+| `mount` | `{ prefix, transport, only?, tools? }`. The rules `mounted` and `mount-prefix` tie it to the kind and to `plugin.domains`. `transport` is `http` or `stdio`. `tools[]` admits `tool`, `name` and `effects` of the core's keys, the profile narrowing `confirm_prompt`, `approval` and `first_class` away: the shell has no gate to back the first two in phase 1, and no first-class list. `command`, `cwd`, `env`, `bearer`, `bind_space`, `url` and `bearer_env` are not admitted. From version 5 a tool also takes `sends` ([#5633](https://github.com/lushly-dev/afd/issues/5633)): whether running it sends something out of the app. `external` alone is taken to send; `sends = false` says the outside service only does the command's own work, such as making a picture |
 | `app` | `{ scope_levels? }`, each `workspace` or `project`, default `["workspace"]`. Recorded and shown in phase 1; phase 2 acts on it (D29) |
 | `grants[]` | `name`, `required` (default `true`), `reason`. The core refuses `targets` and `allow`. The name is checked at load against the [grant catalog](#43-grants), not by the schema (K6). A `mounted` manifest declares none: `GRANT_NOT_APPLICABLE` |
 | `commands[]` | Allowed when `kind` is `native` or `view`. A `mounted` manifest has none (the rule `mounted`) |
@@ -677,6 +677,7 @@ command = ["umbel", "--workspace", "/home/me/notes-umbel", "serve", "--stdio"]
 | `expose` | `agent` and `palette` for the instance's commands that report no mutation; each defaults to `true`. `mcp` and `cli` may be `false`; `true` is refused in phase 1 (no surface; `DEPLOYMENT_EXPOSE_UNAVAILABLE`). `apps` is refused until D30 lands, naming phase 5 |
 | `tasks` | Mounted `http` only (`false` by default). Opens the modern MCP era (`2026-07-28`) and allows `task-start` on commands reporting `task` as `optional` or `required` ([Mail tasks spec](../../../plugins/mail/docs/tasks/spec.md#74-the-entry)). Refused on `stdio` and on `audience = "team"` of a static deployment (`DEPLOYMENT_TASKS_UNAVAILABLE`) |
 | `caller_identity` | Mounted only, `deployment_version = 5` (added by [#5639](https://github.com/lushly-dev/afd/issues/5639)). `account`, `calling-app` or both, each once and in any order: which of `dev.loam/account` and `dev.loam/callingApp` the engine is sent ([the guide](../../guides/plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)). Left out, it is sent neither. A hosted deployment takes `account` alone and refuses `calling-app` (`DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE`) |
+| `trusted` | Mounted only, `deployment_version = 5` (added by [#5633](https://github.com/lushly-dev/afd/issues/5633), D251). `true` says the deployer has reviewed the app, so agents may use each command its manifest lists ([7.4](#74-exposure-and-trust)). `false` by default. An owner can overrule it in Loam, either way |
 | `commands."<name>"` | `expose`, `effects`, `destructive`, `preview`, `task_state`. The only way to expose a command that reports a mutation (D65). A flag a named override leaves out is off. `task_state` names a read-only command of the same instance that reports the work state of a task. A name matching no discovered command is a warning on the instance, `INSTANCE_OVERRIDE_UNKNOWN` |
 
 `readDeployment` applies what the file alone can say, each refusal naming the key and giving a suggestion:
@@ -1553,6 +1554,28 @@ callee's declaration, which annotates D30.
   2026-11-22): `approval` reported as `required` is enforced. An entry's `approvals = "shell"` and a command's
   `preview` release that command for a person's confirm in the shell; every other held command answers
   `MOUNT_APPROVAL_UNAVAILABLE` before anything is asked or sent.
+- **Amended by [#5633](https://github.com/lushly-dev/afd/issues/5633)** (D251, 2026-12-23): a **trusted app**. The entry's `trusted = true`, or an owner's
+  `workspace-app-set { trusted: true }`, opens each command the manifest lists, under `mount.only` or `mount.tools`, to
+  agents, with nothing named under `commands`.
+  - The owner's word wins over the entry's, and `null` clears it. Every agent is refused the command, so an agent can
+    ask to be let in and never let itself in.
+  - The entry still closes a command: `expose.agent = false`, for the instance or for the command, stays off.
+  - A tool the manifest does not list, by its exact name, keeps the table above, trusted app or not. The palette's
+    exposure does not change.
+  - **An agent's call follows the command's own label**, read at discovery and kept in the catalog as `trust`: `held` for
+    one that is `destructive` or `approval: 'required'`; else `sends` for one that sends something out (`sends = true`, or
+    `external` in its effects with no `sends = false`); else `unsaid` for a mutation whose manifest and entry give no
+    effect; else `runs`. `runs` acts and the other three ask ([phase 4's 4.2](../4-settings/spec.md#42-resolution)).
+    A plain MCP server says whether a tool deletes with `destructiveHint`; a mutation where neither it nor the entry's
+    `destructive` says is `unsaid` too, since MCP takes a missing hint to mean it may delete
+    ([phase 5's 9.7](../5-copilot/spec.md)).
+  - It takes effect at once, with no discovery: the last catalog is registered again. Another open tab follows at its
+    next load, as for `enabled`.
+  - An owner's yes is for the server it was given for. A deployment that gives the instance another `app`, `transport` or
+    `route`, or stops listing it, drops the yes. An owner's no stays. The route is a path in Loam, not the server's
+    address, which never leaves the deployment. So Loam does not see a deployer give the same instance another
+    address: a different server takes a new instance id, or an owner turns trust off.
+  - A plugin's own manifest cannot say it is trusted.
 
 ### 7.5 A mapped space is pinned
 

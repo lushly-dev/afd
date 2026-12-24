@@ -458,6 +458,10 @@
 			"type": "object",
 			"$ref": "https://afd.dev/spec/plugin-manifest.core.v2.json#/$defs/mountTool",
 			"properties": {
+				"sends": {
+					"description": "Whether running this tool sends or publishes something to other people (#5633). Loam asks before an agent runs one that does, even in a trusted app. `false` on a tool with the `external` effect says it only uses an outside service to do its own work, which may cost money. Left out, `external` is taken to send.",
+					"type": "boolean"
+				},
 				"confirm_prompt": false,
 				"approval": false,
 				"first_class": false

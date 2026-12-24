@@ -167,6 +167,17 @@ function refusedAt(key: 'identity' | 'host' | 'copilot' | 'packs'): ProjectionSc
 }
 
 /**
+ * `apps` with each mounted entry's `trusted = true` (#5633) removed; any other stays, for the validator to refuse. A
+ * projection holds it only when true, so `false` is refused as any unknown key is.
+ */
+function withoutTrusted(apps: unknown[]): unknown[] {
+	return apps.map((app) => {
+		const { trusted, ...base } = (app ?? {}) as { trusted?: unknown; transport?: unknown };
+		return trusted === true && base.transport ? base : app;
+	});
+}
+
+/**
  * `apps` with each mounted entry's valid `caller_identity`, and the `plugin` written with it, removed; any other stays,
  * for the validator to refuse. On a hosted deployment, whose relay sends the account alone, only `account` is valid.
  */
@@ -231,6 +242,7 @@ export function checkProjection(json: unknown): ProjectionRead | ProjectionSchem
 					? base
 					: app;
 			});
+			rest.apps = withoutTrusted(rest.apps as unknown[]);
 		}
 		// Nor of caller identity (#5639): on a mounted entry, in version 4 on the desktop alone, whose own materializer
 		// writes it (a hand-written file takes it from version 5).

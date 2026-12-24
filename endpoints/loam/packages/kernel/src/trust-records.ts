@@ -271,6 +271,9 @@ export interface TrustRecordSettleInputV1 {
 /** The largest snapshot the copy takes, as JSON (6.3): a larger one is `TRUST_RECORDS_TOO_LARGE`. */
 export const TRUST_RECORDS_MAX_BYTES = 2 * 1024 * 1024;
 
+/** The most of its session's taint sources a hosted page names for one call (phase 5's 10.2.4). */
+export const HOSTED_TAINT_SOURCES = 16;
+
 /** What one routed call sends (6.1): the command, its input and the call's scope. */
 export interface ServerCallRequestV1 {
 	command: string;
@@ -284,7 +287,7 @@ export interface ServerCallRequestV1 {
 	person?: string;
 	/** Copilot session id (`cps_*`), set only for `POST <base>api/copilot/call` (phase 5, 10.2.4, 10.2.5). */
 	session?: string;
-	/** Main-frame session taint sources (1..16 unique), sent only on `POST <base>api/copilot/call` when non-empty. */
+	/** Main-frame session taint sources (1..`HOSTED_TAINT_SOURCES`, unique), sent only on `POST <base>api/copilot/call` when non-empty. */
 	taint?: { sources: string[] };
 }
 

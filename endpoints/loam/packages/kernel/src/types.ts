@@ -276,6 +276,8 @@ export interface McpTool {
 	description?: string;
 	inputSchema?: unknown;
 	_meta?: Record<string, unknown>;
+	/** The server's `annotations.destructiveHint`, the one hint a transport keeps (#5633). */
+	destructiveHint?: boolean;
 	/** Set by a transport when the raw `inputSchema` exceeded `PLAIN_MCP_DISCOVERY_LIMITS` and was dropped before leaving the transport. */
 	schemaUnusable?: true;
 }
@@ -844,6 +846,8 @@ export interface AppInstance {
 	toolStrategy?: string;
 	plainMcp?: true;
 	views?: Array<{ uri: string; mimeType?: string }>;
+	/** The deployment or an owner says agents may use it as an approved app (#5633). */
+	trusted?: true;
 	commands: number;
 	hidden: number;
 	discoveredAt?: string;

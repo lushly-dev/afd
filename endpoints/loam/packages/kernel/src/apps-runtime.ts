@@ -22,6 +22,7 @@ import type { StoreQuota } from './apps/store.js';
 import type { KernelFieldContext } from './context-fields.js';
 import { kernelFailure, LoamKernelError } from './errors.js';
 import type { AppKeybinding } from './keybindings.js';
+import type { TrustedCallV1 } from './scope/phase4-records.js';
 import type { ScopeV1 } from './scope/records.js';
 import type {
 	AppDetail,
@@ -94,6 +95,8 @@ export interface CommandOwner {
 	apps?: true;
 	/** A mounted command its server holds for a person's approval (`approval: 'required'`), for 6.1's bound. */
 	approval?: 'required';
+	/** What an agent's call of a mounted command does, while its app is trusted and its manifest lists it (#5633). */
+	trust?: TrustedCallV1;
 	/** A mounted command the shell may release for a person, by its entry's preview (phase 5 specification, 7.2). */
 	release?: MountReleaseV1;
 	/** Whether this mounted command supports MCP Tasks (`optional` | `required`), from `afd-detail` (F8, spec §6.7). */
@@ -303,6 +306,10 @@ export interface AppsRuntime {
 	redact(record: JournalRecord): JournalRecord;
 	/** Register a catalog a journal recorded, with no network. Only a replay has one. */
 	applyCatalog(instance: string, catalog: unknown): void;
+	/** Whether a mounted instance is trusted now (#5633). Absent before `apps/` loads, when none is. */
+	trusted?(instance: string): boolean;
+	/** Open or close each mounted instance's commands to agents after a change of trust, with no network (#5633). */
+	followTrust?(): void;
 	/** The selected id in `project`'s scope, the call's, and the level it was made at (7.4). */
 	selection(instance: string, project?: string): CommandResult<AppSelection>;
 	/** Refused for a level the app does not take, or `project` with no project in the call's scope. */
