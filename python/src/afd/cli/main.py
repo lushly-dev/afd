@@ -795,6 +795,27 @@ def call(
             return await with_meta.call_tool(tool, parsed_args, meta=request_meta)
 
         try:
+            from afd.client import (
+                atomic_batch_unsupported_result,
+                is_atomic_batch_call,
+                tools_advertise_atomic_batch,
+            )
+
+            if is_atomic_batch_call(tool, parsed_args):
+                contract = getattr(conn.transport, "server_contract", None)
+                supported = contract is not None and "atomic-batch" in contract.profiles
+                if not supported:
+                    try:
+                        tools, conn = await run_with_oauth_retry(
+                            conn, lambda t: t.list_tools(), factory
+                        )
+                        supported = tools_advertise_atomic_batch(tools)
+                    except Exception:
+                        supported = False
+                if not supported:
+                    unsupported: Any = atomic_batch_unsupported_result()
+                    print_result(unsupported, json_output=json_output)
+                    return unsupported
             try:
                 result, conn = await run_with_oauth_retry(conn, _invoke, factory)
             except Exception as exc:
@@ -844,6 +865,11 @@ def call(
     help="Timeout for the entire batch in milliseconds",
 )
 @click.option(
+    "--atomic",
+    is_flag=True,
+    help="Validate all entries up front, execute sequentially, and roll back via undoCommand on first failure",
+)
+@click.option(
     "--parallel",
     "-p",
     type=click.IntRange(min=1),
@@ -868,6 +894,7 @@ def batch(
     server: str | None,
     stop_on_error: bool,
     timeout: int,
+    atomic: bool,
     parallel: int,
     output_format: str | None,
     verbose: bool,
@@ -937,14 +964,35 @@ def batch(
                 )
                 return res
 
+            batch_options: dict[str, Any] = {
+                "stopOnError": stop_on_error,
+                "timeout": timeout,
+                "parallelism": parallel,
+            }
+            if atomic:
+                from afd.client import (
+                    atomic_batch_unsupported_result,
+                    tools_advertise_atomic_batch,
+                )
+
+                batch_options["atomic"] = True
+                contract = getattr(conn.transport, "server_contract", None)
+                supported = contract is not None and "atomic-batch" in contract.profiles
+                if not supported:
+                    try:
+                        tools, conn = await run_with_oauth_retry(
+                            conn, lambda t: t.list_tools(), factory
+                        )
+                        supported = tools_advertise_atomic_batch(tools)
+                    except Exception:
+                        supported = False
+                if not supported:
+                    return atomic_batch_unsupported_result()
+
             return await run_batch(
                 _call_batch_tool,
                 parsed,
-                {
-                    "stopOnError": stop_on_error,
-                    "timeout": timeout,
-                    "parallelism": parallel,
-                },
+                batch_options,
                 server_url=conn.url,
             )
         finally:

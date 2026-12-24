@@ -405,6 +405,14 @@
 				"python/tests/test_executor_consolidation.py"
 			]
 		},
+		"exec.batch-atomic": {
+			"status": "yes",
+			"note": "`options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276)",
+			"evidence": [
+				"python/src/afd/core/command_execution.py",
+				"python/tests/test_atomic_batch_vectors.py"
+			]
+		},
 		"exec.pipeline-variables": {
 			"status": "yes",
 			"note": "(core)",

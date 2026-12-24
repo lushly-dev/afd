@@ -1,0 +1,223 @@
+# Atomic batches
+
+Profile: `atomic-batch`. This page belongs to the `atomic-batch` profile of the
+[contract registry](./registry.md): an implementation that does not claim the profile need not
+implement it. An implementation claims it when `BatchRequest.options.atomic: true` is supported
+with up-front validation, sequential execution, and reverse-order undo-based rollback, and the
+support signal is advertised.
+
+Ordinary batches use partial-success semantics (`stopOnError`, `parallelism`, `timeout`). When a
+group of commands only makes sense together — applying a multi-field edit or submitting a saga —
+a caller may opt into `options.atomic: true`. AFD has no storage layer or distributed transaction
+manager; undo-based compensation via `CommandResult.undoCommand` and `undoArgs` is the honest
+command-level form of atomicity.
+
+Every rule here is normative. **MUST**, **MUST NOT**, **SHOULD** and **MAY** are used as in
+RFC 2119.
+
+## Request and result shape
+
+### A1. Request option and backward-compatible option parsing
+
+- `BatchRequest.options` adds an optional boolean field `atomic` (default `false`).
+- When present, `atomic` **MUST** be a JSON boolean (`true` or `false`); `null` or any non-boolean
+  value **MUST** be rejected with `INVALID_BATCH_REQUEST` before any command runs.
+- Ordinary batches (`options.atomic` omitted or `false`) **MUST** keep their exact existing
+  behaviour, unknown-option handling (TypeScript, Rust and C++ continue to ignore unknown option
+  keys such as Rust's `maxFailures`, while Python keeps `extra="forbid"`), and result shape.
+
+### A2. Result summary fields (additive)
+
+`BatchSummary` ([`schema/batch.json`](./schema/batch.json)) adds three optional fields:
+
+| Field | Type | Present when |
+| --- | --- | --- |
+| `atomic` | `boolean` | Only when `options.atomic === true` (`true`) |
+| `rolledBack` | `integer >= 0` | Only when `options.atomic === true` |
+| `notRolledBack` | `string[]` | Only when `options.atomic === true` |
+
+- On an ordinary batch (`atomic` omitted or `false`), all three fields **MUST** be omitted on the
+  wire, leaving ordinary batch results unchanged.
+- On an atomic batch (`options.atomic === true`):
+  - When all commands succeed: `BatchResult.success` is `true`, `summary.atomic` is `true`,
+    `summary.rolledBack` is `0`, and `summary.notRolledBack` is `[]`.
+  - When the batch is rejected before execution (envelope error, limit error, up-front validation
+    failure, pre-cancellation, or immediate deadline expiry): `BatchResult.success` is `false`,
+    `results` is `[]`, `error` carries the refusal, `summary.atomic` is `true`,
+    `summary.rolledBack` is `0`, and `summary.notRolledBack` is `[]`.
+  - When a command fails during execution (triggering rollback): `BatchResult.success` is `false`,
+    `confidence` is `0`, `results` holds all `N` entries (completed entries, the failing entry,
+    and unstarted entries), `summary` carries `atomic: true`, `rolledBack`, and `notRolledBack`,
+    and `error` describes the failure and rollback outcome (with `details` naming the failing entry
+    and rollback state).
+
+## Support signal and unsupported hosts
+
+### A3. Host support discovery
+
+Callers **MUST** be able to tell whether a host supports `atomic` before relying on it:
+
+1. **Contract advertisement:** A server claiming `atomic-batch` **MUST** advertise
+   `"atomic-batch": { "version": "1.0" }` in `_meta["dev.afd/contract"].profiles` on both
+   `server/discover` (MCP 2026-07-28) and `initialize` (MCP 2025/2024)
+   ([contract advertisement](./tool-strategies.md#contract-advertisement)).
+2. **Meta-tool schema:** The `afd-batch` tool's `inputSchema.properties.options.properties`
+   **MUST** declare `atomic` (`type: "boolean"`, [`meta-tools.json`](./meta-tools.json)).
+
+### A4. Behaviour with older or unsupported hosts
+
+- **Clients and CLIs:** Before sending `afd-batch` with `options.atomic: true`, an AFD MCP client
+  or CLI **MUST** check whether the connected host advertises support (either
+  `profiles["atomic-batch"]` in `_meta["dev.afd/contract"]` or `options.properties.atomic` on the
+  `afd-batch` tool in `tools/list`). If neither signal is present, the client or CLI **MUST NOT**
+  send `afd-batch` and **MUST** fail closed with `UNSUPPORTED_OPTION` (`retryable: false`).
+- **Bare in-process executors and hosts without atomic support:** A standalone batch executor
+  invoked with `options.atomic: true` that has no command validator (and therefore cannot perform
+  up-front validation) **MUST** fail closed with `UNSUPPORTED_OPTION` without executing any
+  command. TypeScript `@lushly-dev/afd-server/direct` registries (and bare `DirectTransport`
+  registries) do not support atomic batches in this profile version: they omit `atomic` from
+  `afd-batch`'s schema and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` before any
+  command runs. Node TypeScript servers (`createMcpServer`, `createMcpHandler`) and Python, Rust,
+  and C++ hosts support `options.atomic: true` by default.
+- **Older hosts:** Older TypeScript, Rust and C++ AFD servers (before `atomic-batch` 1.0) ignored
+  unknown keys in `BatchRequest.options`; sending a raw `afd-batch` request with
+  `options.atomic: true` to such a host without checking A3 would run the batch as an ordinary
+  non-atomic batch with no up-front validation and no rollback. Older Python servers rejected
+  unknown option keys with `INVALID_BATCH_REQUEST`. Raw JSON-RPC callers **MUST** check A3 before
+  sending `options.atomic: true` to a host whose version is unknown.
+
+## Up-front validation and sequential execution
+
+### A5. Up-front validation before execution
+
+When `options.atomic === true`, the host **MUST** validate every entry `0..N-1` in request order
+before executing any command handler:
+
+- Caller access and visibility checks (`allow`, `apps` grant, exposure, hidden commands, active
+  context, M6 authorization scopes).
+- Idempotency key form (K2) and caller identification for `keyed` commands (S3).
+- Input schema validation against each command's validation schema.
+- Declared context fields and output budget asks.
+
+If any entry fails up-front validation, **no command handler runs**; the batch returns
+`success: false`, `results: []`, and `error` carrying the first failing entry's error (with
+`details.commandId`, `details.commandIndex` and `details.command` added).
+
+### A6. Strictly sequential execution
+
+- With `options.atomic === true`, effective concurrency **MUST** be `1` even when
+  `options.parallelism > 1` (the requested `parallelism` is still checked against envelope rules
+  and `maxBatchParallelism`).
+- Execution **MUST** stop immediately at the first entry `k` whose result has `success: false`,
+  regardless of `options.stopOnError` (and regardless of host extensions such as `maxFailures`).
+- Unstarted entries `k+1..N-1` **MUST** receive `COMMAND_SKIPPED` with `durationMs: 0` (or
+  `BATCH_TIMEOUT` / `COMMAND_CANCELLED` when a deadline or cancellation stopped forward execution).
+
+## Rollback rules
+
+### A7. Reverse-order unwinding and stop at first failure
+
+When forward execution stops at failing entry `k` (`k > 0`), the host unwinds completed entries
+`k-1, k-2, ..., 0` in strict reverse order:
+
+- For each completed entry `j`:
+  - If `results[j].result.undoCommand` is a non-blank string, invoke that command with
+    `results[j].result.undoArgs ?? {}` as an ordinary command call (A9).
+  - If the undo call returns `success: true`, increment `summary.rolledBack` and continue to
+    `j - 1`.
+  - If the undo call fails (`success: false`), refuses, throws/panics, times out, or is cancelled,
+    rollback **MUST STOP immediately**. Add `results[j].id` and the ID of every earlier completed
+    entry `m < j` that is not skipped by A8 (in reverse execution order `j, j-1, ..., 0`) to
+    `summary.notRolledBack`. Later undos may depend on the failed undo and **MUST NOT** run.
+
+### A8. Entries with no undo
+
+When a completed entry `j` has no `undoCommand` (absent, empty, or blank):
+
+- If the registry explicitly marks entry `j`'s command read-only (`mutation === false`), **skip**
+  entry `j` (do not increment `rolledBack`, do not add it to `notRolledBack`) and continue
+  unwinding `j - 1`.
+- For any other command (`mutation: true`, `mutation` unset, or unknown to the registry), rollback
+  **MUST STOP immediately**, and list `results[j].id` and every earlier completed entry not yet
+  undone (excluding read-only entries with no `undoCommand`) in `summary.notRolledBack`.
+
+### A9. An undo is an ordinary call
+
+Every undo invocation **MUST** run through the ordinary single-command execution engine with the
+caller's context (`interface`, `actor`, `credentials`, `allow`, `activeContext`, `contextFields`,
+middleware, approval middleware, journal, and observer hooks). An undo **MUST NEVER** bypass
+approval, confirmation, OAuth scope, exposure, `allow`, or `apps` grant checks:
+
+- Forward-step approval admissions, up-front batch approval answers, and caller `approval` tokens
+  **MUST NOT** be carried onto an undo call. A gated undo command fails with `APPROVAL_REQUIRED`
+  (or `APPROVAL_UNAVAILABLE`), stopping rollback per A7.
+- OAuth `scopes` (both static `command.scopes` and any `ScopeResolver`) **MUST** be enforced on
+  each undo call.
+- On MCP surfaces with `confirmations` enabled or `confirmationMode: "host-verified"`, an undo
+  command that requires confirmation (`host-verified`, any `confirmPrompt` under `require-human`,
+  or an unacknowledged `confirmPrompt` under `enforce`) **MUST** be refused with
+  `CONFIRMATION_REQUIRED`, stopping rollback per A7.
+- A journal records forward entries and undo calls in chronological order as ordinary calls.
+
+## Deadlines, cancellation, and idempotency keys
+
+### A10. Deadlines (`options.timeout`)
+
+`options.timeout` bounds the **entire** atomic batch — up-front validation, forward execution, and
+rollback:
+
+- **Expired before execution:** zero handlers run; returns `success: false`, `results: []`,
+  `error.code: "BATCH_TIMEOUT"`, `summary: { total: 0, ..., atomic: true, rolledBack: 0,
+  notRolledBack: [] }`.
+- **Expires during forward execution:** the running entry and unstarted entries receive
+  `BATCH_TIMEOUT`. The timed-out entry keeps its own `BATCH_TIMEOUT` error in `results`, and
+  **may still have taken effect** (handlers are interrupted cooperatively); rollback does not undo
+  it, and the batch's `reasoning` and `error` **MUST NOT** suggest that it was undone or never ran.
+  Because no time remains, rollback does not start any undo handler and lists all prior completed
+  entries that are not read-only-without-undo in `summary.notRolledBack` (in reverse order).
+- **Expires during rollback:** each undo call runs under the remaining batch deadline with a
+  deadline-linked cancellation signal. If the deadline expires before or during an undo, rollback
+  stops immediately per A7 and lists that entry and every earlier non-read-only completed entry in
+  `summary.notRolledBack`. A timed-out undo may still have taken effect.
+
+### A11. Caller cancellation (`signal` / `cancellation`)
+
+- **Pre-cancelled:** zero handlers run; returns `success: false`, `results: []`,
+  `error.code: "COMMAND_CANCELLED"`, `summary: { total: 0, ..., atomic: true, rolledBack: 0,
+  notRolledBack: [] }`.
+- **Cancelled mid-batch:** no further forward commands and no unstarted undo commands start.
+  Unstarted forward entries receive `COMMAND_CANCELLED` with `durationMs: 0`. If an in-flight
+  forward entry fails with `COMMAND_CANCELLED`, it keeps its own error in `results`, **may still
+  have taken effect**, is not undone by rollback, and the batch's `reasoning` and `error` **MUST
+  NOT** suggest that it was undone or never ran. If cancellation arrives while an undo is in
+  flight, it propagates cooperatively; if the undo completes successfully it is counted in
+  `rolledBack`, otherwise rollback stops and lists it and every earlier non-read-only completed
+  entry in `summary.notRolledBack`.
+
+### A12. Idempotency keys (`dev.afd/idempotencyKey`)
+
+- An invalid caller idempotency key fails up-front validation (K2) before any handler runs.
+- Forward entry at 0-based index `i` runs under `<key>:<i>` ([`idempotency.md`, K4](./idempotency.md#the-key)).
+- The undo call for completed entry at 0-based index `j` runs under engine-derived key
+  `<key>:undo:<j>`, marked as engine-derived (so K2 accepts `:`, K3 delivers it to the undo
+  handler, K5 scopes it to `(principal, undoCommand, "<key>:undo:<j>")`, K6 prevents nested
+  inheritance, and the journal records it).
+- When a request carries no key (or inherited one from an outer handler, K6), neither forward
+  entries nor undo calls receive an idempotency key.
+
+## Conformance
+
+[`vectors/atomic-batch.json`](./vectors/atomic-batch.json) is specification-authored and pins
+option type validation, ordinary-batch compatibility, up-front validation, sequential execution,
+full and partial rollback, read-only skipping vs non-read-only stopping, approval/access
+enforcement on undo, and idempotency key derivation across TypeScript, Python, Rust and C++.
+Deadlines (`A10`), caller cancellation (`A11`), and host-support pre-flight checks (`A3`, `A4`)
+are covered by each language's dedicated timing, cancellation, and transport test suites.
+
+## Implementation status
+
+<!-- generated:capabilities:spec.atomic-batch.status:start -->
+| Capability | TypeScript | Python | Rust | C++ |
+| --- | --- | --- | --- | --- |
+| Atomic batches (A1 to A12) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276) | Yes: `BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) | Yes: `BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) |
+<!-- generated:capabilities:spec.atomic-batch.status:end -->

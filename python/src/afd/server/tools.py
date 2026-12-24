@@ -94,6 +94,10 @@ BatchToolSchema: dict[str, Any] = {
                         "minimum": 1,
                         "maximum": 9007199254740991,
                     },
+                    "atomic": {
+                        "description": "Execute sequentially with up-front validation and reverse-order undo rollback on first failure",
+                        "type": "boolean",
+                    },
                 },
             },
             "confirm": {

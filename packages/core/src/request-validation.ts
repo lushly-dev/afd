@@ -14,7 +14,7 @@ function optionalBoolean(value: unknown): boolean {
 	return value === undefined || typeof value === 'boolean';
 }
 function timeout(value: unknown): boolean {
-	return value === undefined || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+	return value === undefined || (Number.isFinite(value) && (value as number) >= 0);
 }
 export function isBatchCommand(value: unknown): value is BatchCommand {
 	return (
@@ -36,11 +36,11 @@ export function isBatchRequest(value: unknown): value is BatchRequest {
 		options === undefined ||
 		(record(options) &&
 			optionalBoolean(options.stopOnError) &&
+			optionalBoolean(options.atomic) &&
+			!options.atomic &&
 			timeout(options.timeout) &&
 			(options.parallelism === undefined ||
-				(typeof options.parallelism === 'number' &&
-					Number.isInteger(options.parallelism) &&
-					options.parallelism > 0)))
+				(Number.isInteger(options.parallelism) && (options.parallelism as number) > 0)))
 	);
 }
 function condition(value: unknown, ancestors = new Set<unknown>()): boolean {
@@ -56,9 +56,7 @@ function condition(value: unknown, ancestors = new Set<unknown>()): boolean {
 			Array.isArray(operand) &&
 			operand.length === 2 &&
 			typeof operand[0] === 'string' &&
-			(key === '$eq' ||
-				key === '$ne' ||
-				(typeof operand[1] === 'number' && Number.isFinite(operand[1])))
+			(key === '$eq' || key === '$ne' || Number.isFinite(operand[1]))
 		);
 	}
 	ancestors.add(value);

@@ -23,6 +23,9 @@ bool read_value(const Json& value, const std::string& path, BatchSummary& out, s
     reader.required("successCount", out.success_count);
     reader.required("failureCount", out.failure_count);
     reader.required("skippedCount", out.skipped_count);
+    reader.optional("atomic", out.atomic);
+    reader.optional("rolledBack", out.rolled_back);
+    reader.optional("notRolledBack", out.not_rolled_back);
     return reader.ok();
 }
 
@@ -77,6 +80,9 @@ void to_json(Json& out, const BatchSummary& summary) {
                {"successCount", summary.success_count},
                {"failureCount", summary.failure_count},
                {"skippedCount", summary.skipped_count}};
+    detail::put(out, "atomic", summary.atomic);
+    detail::put(out, "rolledBack", summary.rolled_back);
+    detail::put(out, "notRolledBack", summary.not_rolled_back);
 }
 
 void to_json(Json& out, const BatchTiming& timing) {

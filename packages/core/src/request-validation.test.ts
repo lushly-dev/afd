@@ -56,12 +56,56 @@ describe('execution envelope preflight', () => {
 		[],
 		false,
 		{ stopOnError: 'false' },
+		{ atomic: true },
+		{ atomic: null },
+		{ atomic: 'yes' },
 		{ parallelism: 1.5 },
 		{ parallelism: Infinity },
 		{ timeout: NaN },
 	])('rejects malformed batch options %j', (options) => {
 		expect(isBatchRequest({ commands: [{ command: 'write' }], options })).toBe(false);
 	});
+	it('accepts omitted or false atomic and preserves unknown options on ordinary batches', () => {
+		expect(isBatchRequest({ commands: [{ command: 'write' }], options: { atomic: false } })).toBe(
+			true
+		);
+		expect(isBatchRequest({ commands: [{ command: 'write' }], options: { maxFailures: 2 } })).toBe(
+			true
+		);
+	});
+	it.each([
+		['string', '1', false, false, false],
+		['null', null, false, false, false],
+		['NaN', Number.NaN, false, false, false],
+		['Infinity', Number.POSITIVE_INFINITY, false, false, false],
+		['negative', -1, false, false, true],
+		['zero', 0, false, true, true],
+		['fraction', 1.5, false, true, true],
+		['boolean', true, false, false, false],
+		['boxed Number', new Number(1), false, false, false],
+		['positive integer', 2, true, true, true],
+	])(
+		'validates numeric envelope fields identically for %s (%j)',
+		(_label, value, expectParallelism, expectTimeout, expectComparison) => {
+			expect(
+				isBatchRequest({
+					commands: [{ command: 'write' }],
+					options: { parallelism: value },
+				})
+			).toBe(expectParallelism);
+			expect(
+				isBatchRequest({
+					commands: [{ command: 'write' }],
+					options: { timeout: value },
+				})
+			).toBe(expectTimeout);
+			expect(
+				isPipelineRequest({
+					steps: [{ command: 'write', when: { $gt: ['prev.count', value] } }],
+				})
+			).toBe(expectComparison);
+		}
+	);
 	it('rejects sparse step arrays and cyclic conditions', () => {
 		expect(isPipelineRequest({ steps: new Array(1) })).toBe(false);
 		expect(isBatchRequest({ commands: new Array(1) })).toBe(false);

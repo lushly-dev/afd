@@ -282,6 +282,24 @@ pub(crate) fn execution_check(
     None
 }
 
+/// Scope check exclusively for atomic rollback undo calls (`spec/atomic-batch.md`, A9).
+#[cfg(feature = "server-auth")]
+pub(crate) fn undo_scope_check(
+    server: &McpServer,
+    credentials: Option<&Arc<Credentials>>,
+) -> Option<ScopeCheck> {
+    credentials?;
+    Some(super::auth::undo_scope_check(server.inner.auth.as_ref()?))
+}
+
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn undo_scope_check(
+    _server: &McpServer,
+    _credentials: Option<&Arc<Credentials>>,
+) -> Option<ScopeCheck> {
+    None
+}
+
 /// Whether the server has authorization, so every HTTP request it serves carries verified
 /// credentials.
 #[cfg(feature = "server-auth")]

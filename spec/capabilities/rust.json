@@ -380,6 +380,14 @@
 			"note": "`CommandRegistry::execute_batch`, with `max_batch_size = 500`, `max_batch_parallelism = 16` and `check_batch_limits`; caller cancellation stops scheduling (#2130)",
 			"evidence": ["packages/rust/src/batch.rs", "packages/rust/tests/batch_controls_vectors.rs"]
 		},
+		"exec.batch-atomic": {
+			"status": "yes",
+			"note": "`BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276)",
+			"evidence": [
+				"packages/rust/src/commands/execute.rs",
+				"packages/rust/tests/atomic_batch_vectors.rs"
+			]
+		},
 		"exec.pipeline-variables": {
 			"status": "yes",
 			"evidence": ["packages/rust/src/pipeline.rs", "packages/rust/tests/pipeline_vectors.rs"]

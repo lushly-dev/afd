@@ -282,6 +282,14 @@ the whole request before anything runs, and so does a malformed `when` condition
   and keep their results, and commands not yet started report `COMMAND_SKIPPED`. A batch
   `timeout` cancels and awaits running commands, which report `BATCH_TIMEOUT`, so nothing
   keeps running after the result is sent.
+- Opt-in `options.atomic = True` (and `afd batch --atomic` in the CLI) validates every
+  entry up front, runs sequentially (effective concurrency 1 even if `parallelism` > 1), and
+  rolls completed mutating entries back in reverse order via `undoCommand`/`undoArgs` as
+  ordinary calls ([`spec/atomic-batch.md`](../spec/atomic-batch.md)). Servers advertise
+  `"atomic-batch": { "version": "1.0" }` in `_meta["dev.afd/contract"].profiles` and
+  `options.properties.atomic` on `afd-batch`. `McpClient.batch()` and `afd batch --atomic`
+  check those signals before sending and refuse locally with `UNSUPPORTED_OPTION` against
+  older hosts (which might otherwise ignore unknown options and execute an ordinary batch).
 - A handler (or middleware) that returns something other than a `CommandResult` gets an
   `INVALID_COMMAND_RESULT` failure, the same on a single call, a batch item, a pipeline step
   and a stream; a dict with a boolean `success` is read as a result.

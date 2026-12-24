@@ -71,6 +71,7 @@ advertises the core version and the profiles it has with `_meta["dev.afd/contrac
 | `http` | 1.0 | A server that serves MCP on Streamable HTTP | [`http.md`](./http.md) | None |
 | `server-card` | 1.0 | A server configured to serve an MCP Server Card over HTTP | [`server-card.md`](./server-card.md) | None |
 | `resource-subscriptions` | 1.0 | A server that opts into MCP resource subscriptions on a resource provider | [`resource-subscriptions.md`](./resource-subscriptions.md) | None |
+| `atomic-batch` | 1.0 | Always, when the host supports opt-in atomic batches (options.atomic: true) | [`atomic-batch.md`](./atomic-batch.md) | None |
 <!-- generated:spec-registry:profiles:end -->
 
 Which languages implement the core and each profile is rendered, from the

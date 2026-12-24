@@ -31,9 +31,10 @@ struct SupportedProfile {
 /// `journal` is not listed yet: `single.journal-secret` is partial until #3233. The server already
 /// detects a journal middleware (`CommandRegistry::has_journal_middleware`), so listing it here
 /// is all advertising it takes.
-inline constexpr std::array<SupportedProfile, 7> cpp_supported_profiles = {{
+inline constexpr std::array<SupportedProfile, 8> cpp_supported_profiles = {{
     {"app-calls", "1.0"},
     {"approvals", "1.0"},
+    {"atomic-batch", "1.0"},
     {"idempotency", "1.0"},
     {"output-budgets", "1.0"},
     {"resource-subscriptions", "1.0"},

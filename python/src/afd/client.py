@@ -225,6 +225,77 @@ class ClientStatus:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def tools_advertise_atomic_batch(tools: Sequence[Any] | None) -> bool:
+    """Whether a ``tools/list`` payload advertises ``options.properties.atomic`` on ``afd-batch``."""
+    for tool in tools or ():
+        if isinstance(tool, Mapping):
+            name = tool.get("name")
+            schema = tool.get("inputSchema") or tool.get("input_schema")
+        else:
+            name = getattr(tool, "name", None)
+            schema = getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)
+        if name != "afd-batch" or not isinstance(schema, Mapping):
+            continue
+        props = schema.get("properties")
+        if not isinstance(props, Mapping):
+            continue
+        opts = props.get("options")
+        if not isinstance(opts, Mapping):
+            continue
+        opt_props = opts.get("properties")
+        if isinstance(opt_props, Mapping) and "atomic" in opt_props:
+            return True
+    return False
+
+
+def is_atomic_batch_call(name: str, args: Any) -> bool:
+    """Whether a ``tools/call`` invocation asks ``afd-batch`` for ``options.atomic == True``."""
+    if name != "afd-batch" or not isinstance(args, Mapping):
+        return False
+    opts = args.get("options")
+    return isinstance(opts, Mapping) and opts.get("atomic") is True
+
+
+def atomic_batch_unsupported_result() -> dict[str, Any]:
+    """Fail-closed ``UNSUPPORTED_OPTION`` ``BatchResult`` payload when host lacks A3 signal."""
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC).isoformat()
+    return {
+        "success": False,
+        "results": [],
+        "summary": {
+            "total": 0,
+            "successCount": 0,
+            "failureCount": 0,
+            "skippedCount": 0,
+            "atomic": True,
+            "rolledBack": 0,
+            "notRolledBack": [],
+        },
+        "timing": {
+            "totalMs": 0,
+            "averageMs": 0,
+            "startedAt": now,
+            "completedAt": now,
+        },
+        "confidence": 0,
+        "reasoning": "Batch was not executed: connected host does not advertise atomic batch support",
+        "error": {
+            "code": "UNSUPPORTED_OPTION",
+            "message": (
+                "Connected host does not advertise atomic batch support "
+                "(atomic-batch profile or afd-batch options.atomic)"
+            ),
+            "suggestion": (
+                "Upgrade the server to a version supporting atomic-batch 1.0, "
+                "or omit atomic=True; nothing was sent or executed"
+            ),
+            "retryable": False,
+        },
+    }
+
+
 def _request_meta(
     meta: Mapping[str, Any] | None, idempotency_key: str | None
 ) -> dict[str, Any] | None:
@@ -587,6 +658,8 @@ class McpClient:
             Raw tool result.
         """
         self._require_connected()
+        if is_atomic_batch_call(name, args) and not await self._supports_atomic_batch():
+            return atomic_batch_unsupported_result()
         total_timeout = self._config.timeout if timeout is None else timeout
         loop = asyncio.get_running_loop()
         deadline = loop.time() + total_timeout
@@ -652,6 +725,21 @@ class McpClient:
 
     # ── Batch / Pipeline ──────────────────────────────────────────────────
 
+    async def _supports_atomic_batch(self) -> bool:
+        """Whether the connected server advertises atomic-batch support (``spec/atomic-batch.md``, A3)."""
+        contract = self.server_contract
+        if contract is not None and "atomic-batch" in contract.profiles:
+            return True
+        tools = await self._list_tools_for_support_check()
+        return tools_advertise_atomic_batch(tools)
+
+    async def _list_tools_for_support_check(self) -> list[Any]:
+        try:
+            tools = await self.list_tools()
+            return list(tools) if isinstance(tools, Sequence) else []
+        except Exception:
+            return []
+
     async def batch(
         self,
         commands: Sequence[dict[str, Any]],
@@ -664,7 +752,7 @@ class McpClient:
 
         Args:
             commands: List of ``{"name": ..., "input": ...}`` dicts.
-            options: Batch options (e.g., ``{"stopOnError": True}``).
+            options: Batch options (e.g., ``{"stopOnError": True}``, ``{"atomic": True}``).
             idempotency_key: The request's idempotency key: the item at index ``i`` runs
                 under ``<key>:<i>`` (``spec/idempotency.md``, K4).
             meta: Other request ``_meta`` values for the ``afd-batch`` call, such as
@@ -674,6 +762,44 @@ class McpClient:
             Batch result from the server.
         """
         self._require_connected()
+        if (
+            isinstance(options, Mapping)
+            and options.get("atomic") is True
+            and not await self._supports_atomic_batch()
+        ):
+            from datetime import UTC, datetime
+
+            now = datetime.now(UTC).isoformat()
+            return {
+                "success": False,
+                "results": [],
+                "summary": {
+                    "total": 0,
+                    "successCount": 0,
+                    "failureCount": 0,
+                    "skippedCount": 0,
+                    "atomic": True,
+                    "rolledBack": 0,
+                    "notRolledBack": [],
+                },
+                "timing": {
+                    "totalMs": 0,
+                    "averageMs": 0,
+                    "startedAt": now,
+                    "completedAt": now,
+                },
+                "confidence": 0,
+                "reasoning": "Host does not advertise atomic-batch support; batch was not sent",
+                "error": {
+                    "code": "UNSUPPORTED_OPTION",
+                    "message": "Server does not advertise atomic-batch support",
+                    "suggestion": (
+                        "Upgrade the server to one that advertises atomic-batch 1.0, "
+                        "or omit options.atomic to run an ordinary batch"
+                    ),
+                    "retryable": False,
+                },
+            }
         normalized_commands: list[dict[str, Any]] = []
         for command in commands:
             payload = dict(command)

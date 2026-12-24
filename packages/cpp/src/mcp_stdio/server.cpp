@@ -285,6 +285,7 @@ struct StdioServer::State {
             }
         };
         add("app-calls");
+        add("atomic-batch");
         add("output-budgets");
         add("streaming");
         if (registry.has_approval_middleware()) {
@@ -1270,13 +1271,29 @@ struct StdioServer::State {
 
     Json afd_batch(const Json& arguments, const Json& params, const RequestInfo& info,
                    const ClientRequester& ask, const CommandContext& context) {
-        const auto invalid = [this](std::optional<Json> details = std::nullopt) {
-            return batch_failure(create_error(error_codes::INVALID_BATCH_REQUEST,
-                                              "Invalid batch request envelope",
-                                              {.suggestion = "Provide { commands: [...] } with "
-                                                             "command objects",
-                                               .details = std::move(details)}),
-                                 now());
+        const bool atomic_requested = arguments.is_object() && arguments.contains("options") &&
+                                      arguments["options"].is_object() &&
+                                      arguments["options"].contains("atomic") &&
+                                      arguments["options"]["atomic"].is_boolean() &&
+                                      arguments["options"]["atomic"].get<bool>();
+        const auto fail_batch = [this, atomic_requested](CommandError error) {
+            const std::string t = wire::iso8601_utc(now());
+            BatchResult failed = create_failed_batch_result(
+                std::move(error),
+                {.total_ms = 0, .average_ms = 0, .started_at = t, .completed_at = t});
+            if (atomic_requested) {
+                failed.summary.atomic = true;
+                failed.summary.rolled_back = 0;
+                failed.summary.not_rolled_back = std::vector<std::string>{};
+            }
+            return json_tool_result(Json(failed), true);
+        };
+        const auto invalid = [&fail_batch](std::optional<Json> details = std::nullopt) {
+            return fail_batch(create_error(error_codes::INVALID_BATCH_REQUEST,
+                                           "Invalid batch request envelope",
+                                           {.suggestion = "Provide { commands: [...] } with "
+                                                          "command objects",
+                                            .details = std::move(details)}));
         };
         const auto acknowledged = confirm_names(arguments);
         if (!arguments.is_object() || !acknowledged) {
@@ -1292,7 +1309,7 @@ struct StdioServer::State {
         }
         if (auto limit_error = check_batch_limits(*parsed, registry.max_batch_size(),
                                                   registry.max_batch_parallelism())) {
-            return batch_failure(std::move(*limit_error), now());
+            return fail_batch(std::move(*limit_error));
         }
         std::vector<std::pair<std::string, Json>> steps;
         for (auto& item : parsed->commands) {
@@ -1312,10 +1329,42 @@ struct StdioServer::State {
             return std::move(decision.response);
         }
         if (decision.kind == StepsDecision::Kind::refuse) {
-            return batch_failure(std::move(*decision.error), now());
+            return fail_batch(std::move(*decision.error));
         }
         const auto run = [&](const CommandContext& steps_context) {
-            const BatchResult result = registry.execute_batch(*parsed, steps_context);
+            CommandContext batch_ctx = steps_context;
+            if (options.confirmations != ConfirmationMode::off) {
+                const bool ack_meta = is_true(info.meta, confirm_meta_key);
+                const std::set<std::string> ack_names = *acknowledged;
+                detail::mutate_call_state(batch_ctx).check_undo =
+                    [this, ack_meta, ack_names](std::string_view undo_name,
+                                                const Json&) -> std::optional<CommandError> {
+                    const auto found = registry.get(undo_name);
+                    if (!found || !found->definition.expose.mcp ||
+                        !found->definition.confirm_prompt) {
+                        return std::nullopt;
+                    }
+                    if (options.confirmations == ConfirmationMode::require_human) {
+                        return create_error(
+                            error_codes::CONFIRMATION_REQUIRED,
+                            "Undo '" + std::string(undo_name) + "' requires human confirmation",
+                            {.suggestion =
+                                 "Confirm and run '" + std::string(undo_name) + "' manually",
+                             .retryable = false});
+                    }
+                    if (!ack_meta && !ack_names.contains(std::string(undo_name))) {
+                        return create_error(
+                            error_codes::CONFIRMATION_REQUIRED,
+                            "Undo '" + std::string(undo_name) +
+                                "' requires confirmation: " + *found->definition.confirm_prompt,
+                            {.suggestion = "Include '" + std::string(undo_name) +
+                                           "' in confirm or run it manually",
+                             .retryable = false});
+                    }
+                    return std::nullopt;
+                };
+            }
+            const BatchResult result = registry.execute_batch(*parsed, batch_ctx);
             return json_tool_result(Json(result), !result.success);
         };
         if (detail::has_approver_call(context) || !may_gate(info, ask)) {
@@ -1326,9 +1375,9 @@ struct StdioServer::State {
         for (std::size_t i = 0; i < steps.size(); ++i) {
             up_front.push_back(up_front_step(i, steps[i].first, steps[i].second));
         }
-        return run_up_front(
-            "afd-batch", request, false, std::move(up_front), round, binding, info, ask, context,
-            run, [this](const CommandError& error) { return batch_failure(error, now()); });
+        return run_up_front("afd-batch", request, false, std::move(up_front), round, binding, info,
+                            ask, context, run,
+                            [&fail_batch](const CommandError& error) { return fail_batch(error); });
     }
 
     Json afd_pipe(const Json& arguments, const Json& params, const RequestInfo& info,

@@ -162,6 +162,25 @@ def with_derived_idempotency_key(
     return with_engine_idempotency_key(context, derive_idempotency_key(key.key, kind, index))
 
 
+def with_undo_idempotency_key(context: Any, index: int) -> Any:
+    """The context for an atomic batch rollback undo call for entry ``index``: derives
+    ``<key>:undo:<index>`` as an engine-set key when the request carried a valid key
+    (``spec/atomic-batch.md``, A12)."""
+    if context is None:
+        return context
+    key = resolve_idempotency_key(context)
+    if key.kind == "invalid":
+        return context
+    if key.kind == "none":
+        return (
+            context
+            if not has_idempotency_key_state(context)
+            else with_engine_idempotency_key(context, None)
+        )
+    assert key.key is not None
+    return with_engine_idempotency_key(context, f"{key.key}:undo:{index}")
+
+
 __all__ = [
     "IDEMPOTENCY_KEY_DELIVERED",
     "IDEMPOTENCY_KEY_SET_BY_ENGINE",
@@ -174,4 +193,5 @@ __all__ = [
     "resolve_idempotency_key",
     "with_derived_idempotency_key",
     "with_engine_idempotency_key",
+    "with_undo_idempotency_key",
 ]

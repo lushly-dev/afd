@@ -311,6 +311,7 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 credentials=admitted,
                 report_progress=caller_context.report_progress,
                 cancel=caller_context.cancel,
+                signal=caller_context.signal,
                 _output_budget_ask=caller_budget,
                 _scope_view=view,
                 **key_values(caller_context, caller_context.actor, admitted, request_key),
@@ -554,7 +555,13 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if decision != "proceed":
                 insufficient = view.insufficient_scope(decision.forbidden)
                 if tool_name == "afd-batch":
-                    return create_failed_batch_result(insufficient)
+                    failed = create_failed_batch_result(insufficient)
+                    raw_opts = args.get("options") if isinstance(args, dict) else None
+                    if isinstance(raw_opts, dict) and raw_opts.get("atomic") is True:
+                        failed.summary = failed.summary.model_copy(
+                            update={"atomic": True, "rolled_back": 0, "not_rolled_back": []}
+                        )
+                    return failed
                 if tool_name == "afd-pipe":
                     return create_pipeline_failure(insufficient)
                 return command_failure(insufficient)
@@ -656,19 +663,28 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             )
 
         if tool_name == "afd-batch":
+            raw_opts = args.get("options") if isinstance(args, dict) else None
+            atomic_requested = isinstance(raw_opts, dict) and raw_opts.get("atomic") is True
+
+            def _failed_batch(err: CommandError) -> Any:
+                failed = create_failed_batch_result(err)
+                if atomic_requested:
+                    failed.summary = failed.summary.model_copy(
+                        update={"atomic": True, "rolled_back": 0, "not_rolled_back": []}
+                    )
+                return failed
+
             limit_error = check_batch_limits(
                 args,
                 max_batch_size=deps.max_batch_size,
                 max_batch_parallelism=deps.max_batch_parallelism,
             )
             if limit_error is not None:
-                return create_failed_batch_result(limit_error)
+                return _failed_batch(limit_error)
             if deps.refuse_composite_task is not None:
                 required_task = _first_required_task(args, "commands", known_by_name)
                 if required_task is not None:
-                    return create_failed_batch_result(
-                        deps.refuse_composite_task("afd-batch", required_task)
-                    )
+                    return _failed_batch(deps.refuse_composite_task("afd-batch", required_task))
             batch_steps = [
                 step
                 for step in _steps(args, "commands")
@@ -676,7 +692,7 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             ]
             hv_refused = refuse_host_verified_steps(batch_steps, known_by_name)
             if hv_refused is not None:
-                return create_failed_batch_result(hv_refused)
+                return _failed_batch(hv_refused)
             key_refused = idempotency_refusal(
                 [step.command for step in batch_steps],
                 active_context,
@@ -685,12 +701,12 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 known_by_name,
             )
             if key_refused is not None:
-                return create_failed_batch_result(key_refused)
+                return _failed_batch(key_refused)
             refused = await unconfirmed(
                 batch_steps,
                 named_acknowledgement(args.get("confirm") if isinstance(args, dict) else None),
                 "repeat the afd-batch with confirm: [the command names]",
-                lambda failure: create_failed_batch_result(failure),
+                lambda failure: _failed_batch(failure),
             )
             if refused is not None:
                 return refused
@@ -699,12 +715,67 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if batch_ctx is None:
                 from afd.core.dispatch_id import trace_id_entropy_error
 
-                return create_failed_batch_result(trace_id_entropy_error())
+                return _failed_batch(trace_id_entropy_error())
+            from afd.server.confirmations import current_confirmation_channel
+
+            channel = current_confirmation_channel()
+            channel_ack = getattr(channel, "acknowledgement", None)
+            ack_names = (
+                "all"
+                if (channel is not None and getattr(channel, "acknowledged", False))
+                else (
+                    channel_ack.names
+                    if channel_ack is not None
+                    else named_acknowledgement(
+                        args.get("confirm") if isinstance(args, dict) else None
+                    )
+                )
+            )
+
+            async def _check_undo(
+                undo_name: str, undo_input: Any, _undo_ctx: CommandContext
+            ) -> CommandError | None:
+                undo_cmd = known_by_name.get(undo_name)
+                if undo_cmd is None:
+                    return None
+                hv_err = refuse_host_verified_steps(
+                    [ConfirmationStep(command=undo_name, input=undo_input)],
+                    known_by_name,
+                )
+                if isinstance(hv_err, CommandError):
+                    return hv_err
+                if (
+                    deps.confirmations is not None
+                    and deps.confirmations.mode != "off"
+                    and undo_cmd.confirm_prompt
+                ):
+                    if deps.confirmations.mode == "require-human":
+                        return CommandError(
+                            code="CONFIRMATION_REQUIRED",
+                            message=f"Undo '{undo_name}' requires human confirmation",
+                            suggestion=f"Confirm and run '{undo_name}' manually",
+                            retryable=False,
+                        )
+                    if ack_names != "all" and not (
+                        isinstance(ack_names, (set, frozenset)) and undo_name in ack_names
+                    ):
+                        return CommandError(
+                            code="CONFIRMATION_REQUIRED",
+                            message=(
+                                f"Undo '{undo_name}' requires confirmation: "
+                                f"{undo_cmd.confirm_prompt}"
+                            ),
+                            suggestion=f"Include '{undo_name}' in confirm or run it manually",
+                            retryable=False,
+                        )
+                return None
+
+            batch_ctx._check_undo = _check_undo
             return await approved_up_front(
                 "afd-batch",
                 request,
                 lambda: deps.execute_batch(request, batch_ctx),
-                create_failed_batch_result,
+                _failed_batch,
             )
 
         if tool_name == "afd-pipe":

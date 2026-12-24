@@ -348,7 +348,7 @@ impl CommandRegistry {
         if let (Some(check), Some(credentials)) =
             (&context.server().scope_check, &context.credentials)
         {
-            if let Some(error) = (check.0)(&command.name, &input, credentials) {
+            if let Some(error) = (check.0)(&command, &input, credentials) {
                 return failure(error);
             }
         }
@@ -609,6 +609,15 @@ impl CommandRegistry {
         let start_time = Instant::now();
         let started_at = chrono::Utc::now().to_rfc3339();
         let options = request.options.clone().unwrap_or_default();
+        let fail_batch_pre = |error: CommandError| {
+            let mut failed = create_failed_batch_result(error, &started_at);
+            if options.is_atomic() {
+                failed.summary.atomic = Some(true);
+                failed.summary.rolled_back = Some(0);
+                failed.summary.not_rolled_back = Some(Vec::new());
+            }
+            failed
+        };
         if request.commands.is_empty()
             || request
                 .commands
@@ -621,28 +630,26 @@ impl CommandRegistry {
             || options.max_failures == Some(0)
         {
             // TypeScript's error. The suggestion also names maxFailures, a Rust extension.
-            return create_failed_batch_result(
+            return fail_batch_pre(
                 CommandError::new(error_codes::INVALID_BATCH_REQUEST, "Invalid batch request envelope")
                     .with_suggestion(
                         "Provide at least one command with a nonempty command name and optional string ID, and valid boolean stopOnError, nonnegative timeout, and positive integer parallelism and maxFailures options",
                     )
                     .with_retryable(false),
-                &started_at,
             );
         }
         if let Some(limit_error) = self.check_batch_limits(&request) {
-            return create_failed_batch_result(limit_error, &started_at);
+            return fail_batch_pre(limit_error);
         }
         #[cfg(not(feature = "native"))]
         if options.timeout.is_some() {
-            return create_failed_batch_result(
+            return fail_batch_pre(
                 CommandError::new(
                     error_codes::UNSUPPORTED_OPTION,
                     "Batch deadlines require the native feature",
                 )
                 .with_suggestion("Enable the native feature or omit timeout")
                 .with_retryable(false),
-                &started_at,
             );
         }
         let parallelism = options.parallelism.unwrap_or(1);
@@ -656,10 +663,9 @@ impl CommandRegistry {
             None => match crate::canonical::new_trace_id() {
                 Ok(id) => id,
                 Err(message) => {
-                    return create_failed_batch_result(
+                    return fail_batch_pre(
                         CommandError::new(error_codes::COMMAND_EXECUTION_ERROR, message)
                             .with_suggestion("The system random source failed; try again later"),
-                        &started_at,
                     );
                 }
             },
@@ -719,6 +725,26 @@ impl CommandRegistry {
                 .as_ref()
                 .is_some_and(crate::cancellation::CancellationSignal::is_cancelled)
         };
+
+        if options.is_atomic() {
+            return self
+                .execute_batch_atomic(
+                    request.commands,
+                    super::batch_atomic::AtomicBatchState {
+                        start_time,
+                        started_at,
+                        timeout_ms: options.timeout,
+                        deadline,
+                        batch_trace_id,
+                        base_context,
+                        caller_cancellation,
+                        #[cfg(feature = "native")]
+                        batch_deadline_signal,
+                        command_metadata,
+                    },
+                )
+                .await;
+        }
         let mut pending = request.commands.into_iter().enumerate();
         let mut active: FuturesUnordered<BatchExecutionFuture<'_>> = FuturesUnordered::new();
         let mut results: Vec<Option<BatchCommandResult<serde_json::Value>>> =

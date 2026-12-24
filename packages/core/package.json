@@ -48,6 +48,10 @@
 			"types": "./dist/app-calls.d.ts",
 			"import": "./dist/app-calls.js"
 		},
+		"./internal/bare-batch": {
+			"types": "./dist/command-execution.d.ts",
+			"import": "./dist/command-execution.js"
+		},
 		"./commands": {
 			"types": "./dist/commands.d.ts",
 			"import": "./dist/commands.js"

@@ -29,6 +29,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const VECTOR_MANIFEST = Object.freeze({
 	'app-calls.json': { kind: 'authored' },
+	'atomic-batch.json': { kind: 'authored' },
 	'authorization-client.json': { kind: 'authored' },
 	'authorization.json': { kind: 'authored' },
 	'approval-tokens.json': {

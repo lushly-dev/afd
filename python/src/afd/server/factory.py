@@ -1479,26 +1479,117 @@ class MCPServer:
             result = self._internal_error(command_name, exc)
         return self._as_command_result(command_name, result)
 
+    async def _validate_command_for_atomic(
+        self,
+        command_name: str,
+        input: Any,
+        context: CommandContext,
+    ) -> CommandError | None:
+        """Up-front validation for one atomic batch entry (``spec/atomic-batch.md``, A5)."""
+        from afd.core.idempotency import invalid_idempotency_key_error
+        from afd.core.idempotency_keys import resolve_idempotency_key
+        from afd.core.output_budget import apply_output_budget
+
+        raw_extra = getattr(context, "extra", None)
+        interface = raw_extra.get("interface") if isinstance(raw_extra, Mapping) else None
+        preflight = self._prepare_command(
+            command_name,
+            input,
+            context,
+            check_before_request=(interface == "apps"),
+            meta_tools=(interface != "apps"),
+        )
+        if isinstance(preflight, CommandResult):
+            return preflight.error or CommandError(
+                code="VALIDATION_ERROR",
+                message=f"Validation failed for '{command_name}'",
+                suggestion="Check the command name and input",
+                retryable=False,
+            )
+        command, data = preflight
+        key_state = resolve_idempotency_key(context)
+        if key_state.kind == "invalid":
+            return invalid_idempotency_key_error()
+        post = self._post_validate_for_execution(command, data, context)
+        if post is not None and not post.success:
+            return post.error
+        _, budget_err = apply_output_budget(command, context)
+        if budget_err is not None and not budget_err.success:
+            return budget_err.error
+        if (
+            self._idempotency is not None
+            and key_state.kind == "key"
+            and key_state.key is not None
+            and getattr(command, "idempotency", None) == "keyed"
+        ):
+            decided = self._idempotency.principal(context)
+            if decided.kind == "refused":
+                return decided.error
+            if decided.kind != "ok":
+                from afd.server.idempotency_step import internal_principal_error
+
+                return internal_principal_error()
+        return None
+
+    def _is_read_only_command(self, name: str) -> bool:
+        cmd = self._find_command(name, include_bootstrap=True, context_filtered=False)
+        return cmd is not None and cmd.mutation is False
+
+    def _prepare_undo_context(self, context: CommandContext) -> CommandContext:
+        """Strip forward-step approval/task/relay state for an undo call (``spec/atomic-batch.md``, A9)."""
+        from afd.core.command_execution import clone_context_with
+
+        cleaned = clone_context_with(context, approval=None)
+        for attr in (
+            "_check_undo",
+            "_relay_dispatch_admission",
+            "_relay_validated_input",
+            "_relay_context_validated",
+            "_relay_evidence",
+            "_task_run",
+            "_task_validated_input",
+            "_before_task_handler",
+        ):
+            with suppress(AttributeError, TypeError):
+                setattr(cleaned, attr, None)
+        return cast(CommandContext, cleaned)
+
     async def execute_batch(
         self,
         request: Any,
         context: CommandContext | None = None,
     ) -> BatchResult[Any]:
-        """Run a batch with partial-success semantics through the shared core executor."""
+        """Run a batch with partial-success (or opt-in atomic) semantics through the shared core executor."""
+        from afd.server.approval_relay import NEVER_ASKS, bind_approval_relay
+
         raw_extra = getattr(context, "extra", None)
         interface = raw_extra.get("interface") if isinstance(raw_extra, Mapping) else None
         if interface != "apps":
             self._check_before_request()
-            runner = self._run_isolated
+            base_runner = self._run_isolated
         else:
-            runner = self._run_apps_isolated
+            base_runner = self._run_apps_isolated
+
+        async def _runner(
+            cmd_name: str, cmd_input: Any, cmd_ctx: CommandContext
+        ) -> CommandResult[Any]:
+            if getattr(cmd_ctx, "_is_undo_call", False):
+                with bind_approval_relay(NEVER_ASKS, up_front=None):
+                    return await base_runner(cmd_name, cmd_input, cmd_ctx)
+            return await base_runner(cmd_name, cmd_input, cmd_ctx)
+
+        check_undo = getattr(context, "_check_undo", None) if context is not None else None
         return await execute_batch(
             request,
             context,
-            run_command=runner,
+            run_command=_runner,
             max_batch_size=self.config.max_batch_size,
             max_batch_parallelism=self.config.max_batch_parallelism,
             dev_mode=self.config.dev_mode,
+            validate_command=self._validate_command_for_atomic,
+            is_read_only=self._is_read_only_command,
+            prepare_undo_context=self._prepare_undo_context,
+            check_undo=check_undo,
         )
 
     async def _execute_batch(

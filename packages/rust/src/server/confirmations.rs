@@ -462,6 +462,7 @@ impl Step {
 
 /// How the caller acknowledges confirm-gated commands: all of them (`confirm: true`), or the
 /// named ones (`afd-batch` and `afd-pipe` take `confirm: [names]`).
+#[derive(Clone)]
 pub(crate) enum Acknowledgement {
     None,
     All,

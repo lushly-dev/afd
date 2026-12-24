@@ -45,7 +45,7 @@ import {
 import { bindCommandAllow, filterAllowed, isCommandAllowed } from './command-allow.js';
 import { type ContextField, checkContextFields } from './context-fields.js';
 import { bindContextState, type ContextState, createContextState } from './context-scope.js';
-import { createExecutionEngine } from './execution.js';
+import { createDirectExecutionEngine } from './execution.js';
 import type { IdempotencyStep } from './idempotency-step.js';
 import type { McpToolDefinition } from './meta-tools.js';
 import { bindOutputBudgetAsk, SKIP_OUTPUT_BUDGET } from './output-budget.js';
@@ -470,7 +470,7 @@ export function createDirectRegistry(
 
 	const exposed = new Map([...registered].filter(([, command]) => isExposedTo(command, iface)));
 
-	const engine = createExecutionEngine({
+	const engine = createDirectExecutionEngine({
 		commandMap: exposed,
 		middleware: options.middleware ?? [],
 		devMode,

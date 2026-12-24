@@ -224,12 +224,46 @@ Expected<std::shared_ptr<CommandRegistry>> CommandRegistry::create(CommandRegist
 }
 
 ExecutorOptions CommandRegistry::executor_options() const {
-    return {.dev_mode = options_.dev_mode,
-            .clock = options_.clock,
-            .random = options_.random,
-            .runner = options_.runner,
-            .max_batch_size = options_.max_batch_size,
-            .max_batch_parallelism = options_.max_batch_parallelism};
+    return {
+        .dev_mode = options_.dev_mode,
+        .clock = options_.clock,
+        .random = options_.random,
+        .runner = options_.runner,
+        .max_batch_size = options_.max_batch_size,
+        .max_batch_parallelism = options_.max_batch_parallelism,
+        .validate_command =
+            [this](std::string_view name, const Json& input, const CommandContext& ctx) {
+                return validate_command_for_atomic(name, input, ctx);
+            },
+        .is_read_only =
+            [this](std::string_view name) {
+                const auto found = get(name);
+                return found && found->definition.mutation.has_value() &&
+                       !*found->definition.mutation;
+            },
+        .prepare_undo_context =
+            [](const CommandContext& ctx) {
+                CommandContext cleaned = ctx;
+                cleaned.approval.reset();
+                if (cleaned.call_state) {
+                    auto& state = detail::mutate_call_state(cleaned);
+                    state.up_front_approval.reset();
+                    state.approver_call.reset();
+                    state.approval_admission.reset();
+                    state.mcp_approval_relay.reset();
+                    state.check_undo = nullptr;
+                }
+                return cleaned;
+            },
+        .check_undo = [](std::string_view name, const Json& input,
+                         const CommandContext& ctx) -> std::optional<CommandError> {
+            const detail::CallState* state = detail::read_call_state(ctx);
+            if (state && state->check_undo) {
+                return state->check_undo(name, input);
+            }
+            return std::nullopt;
+        },
+    };
 }
 
 CommandExecutor CommandRegistry::executor() const {
@@ -475,6 +509,158 @@ void CommandRegistry::report_error(std::string_view message) const {
 #else
     options_.on_error(message);
 #endif
+}
+
+std::optional<CommandError>
+CommandRegistry::validate_command_for_atomic(std::string_view name, const Json& input,
+                                             CommandContext context) const {
+    const detail::CallIdempotencyKey key = detail::resolve_idempotency_key(context);
+    std::shared_ptr<const RegisteredCommand> command;
+    if (context.surface && *context.surface == Interface::apps) {
+        std::function<bool(std::string_view, const CommandContext&)> grant;
+        {
+            const std::shared_lock lock(mutex_);
+            if (const auto it = commands_.find(name); it != commands_.end()) {
+                command = it->second;
+            }
+            grant = options_.call_grant;
+        }
+        bool granted = false;
+        if (command && command->definition.expose.apps && grant) {
+#if AFD_HAS_EXCEPTIONS
+            try {
+                granted = grant(name, context);
+            } catch (...) {
+                granted = false;
+            }
+#else
+            granted = grant(name, context);
+#endif
+        }
+        if (!granted) {
+            return call_not_granted();
+        }
+    }
+    if (options_error_) {
+        return create_error(error_codes::INTERNAL_ERROR,
+                            "The command registry is misconfigured: " + *options_error_,
+                            {.suggestion =
+                                 "Fix the invalid CommandRegistryOptions; CommandRegistry::create "
+                                 "reports this error when the registry is created",
+                             .retryable = false});
+    }
+    if (!detail::caller_allows(context, name)) {
+        return create_error(
+            error_codes::COMMAND_NOT_ALLOWED,
+            "Command '" + truncate_name(name) + "' is not allowed for this client",
+            {.suggestion = "Call one of the commands returned by list_command_names()",
+             .retryable = false});
+    }
+    const detail::CallState* initial_state = detail::read_call_state(context);
+    const bool remote = initial_state != nullptr && initial_state->remote;
+
+    std::vector<std::string> candidates;
+    std::vector<std::string> exposed_names;
+    if (!command) {
+        const std::shared_lock lock(mutex_);
+        if (const auto it = commands_.find(name); it != commands_.end()) {
+            command = it->second;
+        }
+        bool hidden = command && context.surface &&
+                      !is_exposed_to(command->definition.expose, *context.surface);
+        if (hidden && remote) {
+            command.reset();
+            hidden = false;
+        }
+        if (!command || hidden) {
+            for (const auto& entry : order_) {
+                const auto& definition = entry->definition;
+                const bool exposed =
+                    !context.surface || is_exposed_to(definition.expose, *context.surface);
+                if (hidden && exposed && detail::caller_allows(context, definition.name)) {
+                    exposed_names.push_back(definition.name);
+                }
+                if (!command && exposed &&
+                    is_accessible_in_context(definition, context.active_context) &&
+                    detail::caller_allows(context, definition.name)) {
+                    candidates.push_back(definition.name);
+                }
+            }
+        }
+    }
+    if (!command) {
+        return create_error(error_codes::COMMAND_NOT_FOUND,
+                            "Command '" + truncate_name(name) + "' not found",
+                            {.suggestion = not_found_suggestion(name, candidates, remote),
+                             .recovery = call_recovery(not_found_listing(candidates, remote))});
+    }
+    const auto& definition = command->definition;
+    if (context.surface && !is_exposed_to(definition.expose, *context.surface)) {
+        const std::string surface = interface_name(*context.surface);
+        std::string available;
+        for (const auto& exposed : exposed_names) {
+            available += (available.empty() ? "" : ", ") + exposed;
+        }
+        return create_error(
+            error_codes::COMMAND_NOT_EXPOSED,
+            "Command '" + definition.name + "' is not exposed to " + surface,
+            {.suggestion = exposed_names.empty()
+                               ? "No commands are exposed to " + surface + "; set expose." +
+                                     surface + " on the commands it should call"
+                               : "Use one of the commands exposed to " + surface + ": " + available,
+             .retryable = false,
+             .recovery = Recovery{.kind = RecoveryKind::external}});
+    }
+    if (!is_accessible_in_context(definition, context.active_context)) {
+        const auto can_call = [&](std::string_view tool) {
+            const auto found = get(tool);
+            return found &&
+                   (!context.surface ||
+                    is_exposed_to(found->definition.expose, *context.surface)) &&
+                   is_accessible_in_context(found->definition, context.active_context) &&
+                   detail::caller_allows(context, found->definition.name);
+        };
+        const bool context_list = can_call("afd-context-list");
+        const bool context_enter = context_list && can_call("afd-context-enter");
+        return create_error(
+            error_codes::COMMAND_NOT_IN_CONTEXT,
+            "Command '" + definition.name + "' is not available in context '" +
+                *context.active_context + "'",
+            {.suggestion = contexts_suggestion(definition, context_list, context_enter),
+             .recovery =
+                 call_recovery(context_list ? std::optional<std::string_view>("afd-context-list")
+                                            : std::nullopt)});
+    }
+    if (key.kind == detail::CallIdempotencyKey::Kind::invalid) {
+        return invalid_idempotency_key_error();
+    }
+    auto validated = command->input_schema.validate(input, options_.max_validation_issues);
+    if (!validated) {
+        return validation_failure_error(validated.error());
+    }
+    if (auto invalid = detail::apply_context_fields(options_.context_fields, context_schemas_,
+                                                    definition.name, context)) {
+        return invalid->error;
+    }
+    if (auto invalid = detail::apply_output_budget(definition, context)) {
+        return invalid->error;
+    }
+    if (options_.idempotency && key.kind == detail::CallIdempotencyKey::Kind::key &&
+        definition.idempotency == IdempotencySupport::keyed) {
+        Json fields = Json::object();
+        if (context.extra.is_object()) {
+            for (const auto& field : options_.context_fields) {
+                const auto value = context.extra.find(field.name);
+                if (value != context.extra.end() && !value->is_null()) {
+                    fields[field.name] = *value;
+                }
+            }
+        }
+        if (!detail::idempotency_digest(fields, *validated)) {
+            return detail::input_not_canonical_error(definition.name);
+        }
+    }
+    return std::nullopt;
 }
 
 CommandResult CommandRegistry::execute(std::string_view name, const Json& input,

@@ -53,8 +53,12 @@ async def execute_batch(
     max_batch_size: int,
     max_batch_parallelism: int,
     dev_mode: bool = False,
+    validate_command: Callable[[str, Any, CommandContext], Any] | None = None,
+    is_read_only: Callable[[str], bool] | None = None,
+    prepare_undo_context: Callable[[CommandContext], CommandContext] | None = None,
+    check_undo: Callable[[str, Any, CommandContext], Any] | None = None,
 ) -> BatchResult[Any]:
-    """Run a batch with partial-success semantics via the shared core batch executor."""
+    """Run a batch with partial-success (or opt-in atomic) semantics via the shared core batch executor."""
     return await _execute_core_batch(
         request,
         run_command,
@@ -63,6 +67,10 @@ async def execute_batch(
             dev_mode=dev_mode,
             max_batch_size=max_batch_size,
             max_batch_parallelism=max_batch_parallelism,
+            validate_command=validate_command,
+            is_read_only=is_read_only,
+            prepare_undo_context=prepare_undo_context,
+            check_undo=check_undo,
         ),
         reject_meta_tools=True,
     )

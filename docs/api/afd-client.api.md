@@ -541,6 +541,7 @@ export interface BatchOptions {
 	stopOnError?: boolean;
 	timeout?: number;
 	parallelism?: number;
+	atomic?: boolean;
 }
 export interface BatchResult<T = unknown> {
 	success: boolean;

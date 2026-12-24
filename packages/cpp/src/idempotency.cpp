@@ -263,6 +263,25 @@ void derive_item_idempotency_key(const CommandContext& request, CommandContext& 
     }
 }
 
+void derive_undo_idempotency_key(const CommandContext& request, CommandContext& item,
+                                 std::size_t index) {
+    const CallIdempotencyKey key = resolve_idempotency_key(request);
+    switch (key.kind) {
+    case CallIdempotencyKey::Kind::invalid:
+        return;
+    case CallIdempotencyKey::Kind::none: {
+        const CallState* item_state = read_call_state(item);
+        if (item.idempotency_key || (item_state && item_state->idempotency_key_mark)) {
+            set_engine_idempotency_key(item, std::nullopt);
+        }
+        return;
+    }
+    case CallIdempotencyKey::Kind::key:
+        set_engine_idempotency_key(item, key.key + ":undo:" + std::to_string(index));
+        return;
+    }
+}
+
 // --- the step -----------------------------------------------------------------------------
 
 std::optional<std::string> idempotency_digest(const Json& fields, const Json& input) {

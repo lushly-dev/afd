@@ -59,14 +59,18 @@ import {
 import { DEFAULT_MAX_SSE_EVENT_SIZE } from './sse-parser.js';
 import { StreamableHttpTransport } from './streamable-http-transport.js';
 import {
+	atomicBatchUnsupportedResult,
+	atomicBatchUnsupportedToolResult,
 	batchFailure,
 	batchResult,
 	callFailure,
 	callResult,
+	isAtomicBatchCall,
 	isReadOnlyTool,
 	pipeFailure,
 	pipeResult,
 	SERVER_DEADLINE_MARGIN_MS,
+	supportsAtomicBatch,
 } from './tool-outcomes.js';
 import { createTransport, type Transport } from './transport.js';
 import type {
@@ -358,11 +362,31 @@ export class McpClient extends McpClientEventEmitter {
 	 * @param args - Tool arguments
 	 * @param options - Request options such as `timeout`, `signal`, `onTaskProgress`
 	 */
+	private async checkAtomicBatchSupport(): Promise<boolean> {
+		if (supportsAtomicBatch(this.serverContract, this.tools)) return true;
+		if (this.tools.length === 0) {
+			try {
+				await this.listTools();
+			} catch {
+				// Probe failed before sending `afd-batch`; fail closed as unsupported rather than
+				// reporting `OUTCOME_UNKNOWN`.
+				return false;
+			}
+		}
+		return supportsAtomicBatch(this.serverContract, this.tools);
+	}
+
 	async callTool(
 		name: string,
 		args?: Record<string, unknown>,
 		options?: RequestOptions
 	): Promise<McpToolCallResult> {
+		if (isAtomicBatchCall(name, args) && this.isConnected()) {
+			if (!(await this.checkAtomicBatchSupport())) {
+				const cmds = Array.isArray(args?.commands) ? (args.commands as BatchCommand[]) : [];
+				return atomicBatchUnsupportedToolResult(cmds, new Date().toISOString());
+			}
+		}
 		const totalTimeoutMs = options?.timeout ?? this.config.timeout;
 		const deadline = Date.now() + totalTimeoutMs;
 		const meta = {
@@ -862,6 +886,11 @@ export class McpClient extends McpClientEventEmitter {
 		const startedAt = new Date().toISOString();
 
 		try {
+			if (options?.atomic === true && this.isConnected()) {
+				if (!(await this.checkAtomicBatchSupport())) {
+					return atomicBatchUnsupportedResult<T>(commands, startedAt);
+				}
+			}
 			const result = await this.callTool(
 				'afd-batch',
 				{ commands, options },

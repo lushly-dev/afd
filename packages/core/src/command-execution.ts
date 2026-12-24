@@ -56,6 +56,24 @@ export interface ExecutorOptions {
 	 * Default: {@link DEFAULT_MAX_BATCH_PARALLELISM} (`16`).
 	 */
 	maxBatchParallelism?: number;
+	/**
+	 * Up-front validator for atomic batches (`spec/atomic-batch.md`, A5).
+	 */
+	validateCommand?: (
+		name: string,
+		input: unknown,
+		context: CommandContext
+	) => Promise<CommandError | undefined> | CommandError | undefined;
+	/** Whether the registry explicitly marks `name` read-only (`mutation === false`). */
+	isReadOnly?: (name: string) => boolean;
+	/** Prepare the context for an atomic rollback undo call (`spec/atomic-batch.md`, A9). */
+	prepareUndoContext?: (context: CommandContext) => CommandContext;
+	/** Pre-execution check for an atomic rollback undo call (e.g., MCP confirmation enforcement). */
+	checkUndo?: (
+		name: string,
+		input: unknown,
+		context: CommandContext
+	) => Promise<CommandError | undefined> | CommandError | undefined;
 }
 
 function resolveBatchLimit(value: number | undefined, fallback: number, name: string): number {
@@ -103,9 +121,13 @@ export function checkBatchLimits(
 	return undefined;
 }
 
+export { executeBatch as executeOrdinaryBatch };
+
 function round(ms: number): number {
 	return Math.round(ms * 100) / 100;
 }
+
+export { round as roundBatchMs };
 
 /**
  * Convert an exception thrown while executing a command into a failure result.
