@@ -7,6 +7,7 @@
 
 import { escape, jsonHtml, jsonTextHtml } from './cli-format.js';
 import { day, loadRuns } from './umbel-runtime.js';
+import { initCopyButtons } from './util.js';
 import './widows.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -202,34 +203,7 @@ $('[data-grants]').replaceChildren(
 	)
 );
 
-// ── Copy a line ─────────────────────────────────────────────────────────
-
-for (const button of $$('[data-copy-inline]')) {
-	button.addEventListener('click', async () => {
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			button.textContent = 'Copied';
-		} catch {
-			button.textContent = 'Select to copy';
-		}
-		setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 2000);
-	});
-}
-
-for (const button of $$('[data-copy]')) {
-	button.addEventListener('click', async () => {
-		const status = $('[data-copy-status]');
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			status.textContent = 'Copied to clipboard.';
-		} catch {
-			status.textContent = 'Clipboard unavailable. Select the command to copy it.';
-		}
-	});
-}
-
+initCopyButtons();
 renderYours();
 // `escape` keeps the revision safe if it is ever shown as markup.
 document.documentElement.dataset.revision = escape(recorded.source.revision.slice(0, 7));

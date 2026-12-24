@@ -26,7 +26,6 @@
  *    (exit 1) and restores only files this resolver modified before exiting.
  * 5. Stages the resolved files with `git add`.
  */
-import { execFileSync } from 'node:child_process';
 import {
 	existsSync,
 	lstatSync,
@@ -38,9 +37,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { checkCapabilities } from './check-capabilities.mjs';
 import { checkSpecRegistry, ownerStatus, owners, RENDERED } from './check-spec-registry.mjs';
+import { mergeCommand, refusal } from './provenance-merge.mjs';
 
 const MARKER_RE = /<!--\s*generated:(capabilities|spec-registry):([^:\s]+):(start|end)\s*-->/g;
 const AGGREGATE_REGIONS = new Set(['spec-registry:languages']);
@@ -705,31 +704,12 @@ export function resolve(git, root, { onlyOwn = false } = {}) {
 	}
 }
 
-function isEntry() {
-	try {
-		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
-}
-
-if (process.argv[1] && isEntry()) {
-	const git = (args, cwd) =>
-		execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
-			cwd,
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'pipe'],
-			maxBuffer: 64 * 1024 * 1024,
-		});
-	try {
-		const root = git(['rev-parse', '--show-toplevel']).trim();
-		const onlyOwn = process.argv.includes('--only-own');
-		const resolved = resolve((args) => git(args, root), root, { onlyOwn });
-		console.log(`generated-tables-merge: regenerated and staged ${resolved.join(', ')}`);
-	} catch (error) {
-		const why =
-			error instanceof GeneratedTableConflict ? error.message : String(error.stderr || error);
-		console.error(`generated-tables-merge: ${why.trim().split('\n')[0]}`);
-		process.exitCode = 1;
-	}
-}
+mergeCommand(
+	import.meta.url,
+	'generated-tables-merge',
+	(git, root) => {
+		const resolved = resolve(git, root, { onlyOwn: process.argv.includes('--only-own') });
+		return [`regenerated and staged ${resolved.join(', ')}`];
+	},
+	refusal(GeneratedTableConflict)
+);

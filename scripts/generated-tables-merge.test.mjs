@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkCapabilities } from './check-capabilities.mjs';
 import { checkSpecRegistry } from './check-spec-registry.mjs';
 import {
@@ -195,6 +196,44 @@ function startConflictMerge(git, targetBranch) {
 }
 
 describe('generated-tables-merge', () => {
+	it('prints what it staged from any folder, and exits 1 with one line when it refuses', (t) => {
+		const { dir, git, writeJson, commitAll, sync } = makeRepo(t);
+		const record = (language, evidence) => {
+			const path = `spec/capabilities/${language}.json`;
+			const manifest = JSON.parse(readFileSync(join(dir, path), 'utf8'));
+			manifest.capabilities['idem.key'] = { status: 'yes', note: language, evidence: [evidence] };
+			writeJson(path, manifest);
+			sync();
+			commitAll(language);
+		};
+		git(['checkout', '-b', 'feat/py']);
+		record('python', 'packages/py/a.py');
+		git(['checkout', 'main']);
+		record('cpp', 'packages/cpp/a.cpp');
+		git(['checkout', 'feat/py']);
+		const conflicts = startConflictMerge(git, 'main');
+
+		const script = fileURLToPath(new URL('./generated-tables-merge.mjs', import.meta.url));
+		const run = () =>
+			spawnSync(process.execPath, [script], {
+				cwd: join(dir, 'spec'),
+				encoding: 'utf8',
+				env: cleanGitEnv(),
+			});
+		const done = run();
+		assert.equal(done.status, 0, done.stderr);
+		assert.equal(done.stderr, '');
+		assert.equal(
+			done.stdout,
+			`generated-tables-merge: regenerated and staged ${conflicts.join(', ')}\n`
+		);
+		// The tables are staged, so there is no conflict left to resolve.
+		const refused = run();
+		assert.equal(refused.status, 1);
+		assert.equal(refused.stdout, '');
+		assert.match(refused.stderr, /^generated-tables-merge: \S.*\n$/);
+	});
+
 	it('resolves conflicting generated tables when two branches update different languages on the same row', (t) => {
 		const { dir, git, writeJson, commitAll, sync } = makeRepo(t);
 		git(['checkout', '-b', 'feat/python-idem']);

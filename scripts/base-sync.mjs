@@ -20,12 +20,10 @@
  * worktree's git directory) or of the current `origin/main`. It never resets, aborts, stashes or
  * pushes. Exit 0 means the merge is concluded or there was nothing to merge.
  */
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { checkoutStatus, collision } from './affected/worktrees.mjs';
-import { RecordConflict, resolve, UNITS, unitOf } from './provenance-merge.mjs';
+import { mergeCommand, RecordConflict, resolve, UNITS, unitOf } from './provenance-merge.mjs';
 
 export const REFSPEC = '+refs/heads/main:refs/remotes/origin/main';
 const BASE = 'refs/remotes/origin/main';
@@ -373,28 +371,6 @@ function tail(error, count = 8) {
 	return (lines.length ? lines : [firstLine(error)]).slice(-count).map((line) => `  ${line}`);
 }
 
-function isEntry() {
-	try {
-		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-	} catch {
-		return false;
-	}
-}
-
-if (process.argv[1] && isEntry()) {
-	const git = (args, cwd) =>
-		execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
-			cwd,
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'pipe'],
-			maxBuffer: 64 * 1024 * 1024,
-		});
-	try {
-		const root = git(['rev-parse', '--show-toplevel']).trim();
-		for (const line of baseSync((args) => git(args, root), root)) console.log(`base-sync: ${line}`);
-	} catch (error) {
-		const lines = error instanceof SyncStop ? error.lines : [firstLine(error)];
-		for (const line of lines) console.error(`base-sync: ${line}`);
-		process.exitCode = 1;
-	}
-}
+mergeCommand(import.meta.url, 'base-sync', baseSync, (error) =>
+	error instanceof SyncStop ? error.lines : [firstLine(error)]
+);

@@ -7,7 +7,7 @@
 // what each kind of server makes an agent read.
 
 import { escape, jsonHtml, jsonTextHtml } from './cli-format.js';
-import { initTabs } from './util.js';
+import { initCopyButtons, initTabs } from './util.js';
 import './widows.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -377,32 +377,5 @@ $('[data-skill-lint]').replaceChildren(
 	` read ${count(lint.total, 'skill')}: ${count(lint.errors, 'error')}, ${count(lint.warnings, 'warning')}. Together their descriptions take ${fmt(lint.listing.characters)} characters of a budget of ${fmt(lint.listing.budget)}, so the list of skills an agent carries stays short.`
 );
 
-// ── Copy a line ─────────────────────────────────────────────────────────
-
-for (const button of $$('[data-copy-inline]')) {
-	button.addEventListener('click', async () => {
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			button.textContent = 'Copied';
-		} catch {
-			button.textContent = 'Select to copy';
-		}
-		setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 2000);
-	});
-}
-
-for (const button of $$('[data-copy]')) {
-	button.addEventListener('click', async () => {
-		const status = $('[data-copy-status]');
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			status.textContent = 'Copied to clipboard.';
-		} catch {
-			status.textContent = 'Clipboard unavailable. Select the command to copy it.';
-		}
-	});
-}
-
+initCopyButtons();
 document.documentElement.dataset.botcore = 'ready';

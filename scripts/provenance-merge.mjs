@@ -585,15 +585,21 @@ export function resolve(git, root, { onlyOwn = false } = {}) {
 	return [...written, ...removed];
 }
 
-function isEntry() {
+function isEntry(moduleUrl) {
 	try {
-		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(moduleUrl));
 	} catch {
 		return false;
 	}
 }
 
-if (process.argv[1] && isEntry()) {
+/**
+ * Runs a merge command when its module is the one Node started; does nothing when it is imported.
+ * `run(git, root)` works on the checkout around the current folder and returns the lines to print.
+ * When it throws, `why(error)` returns the lines that say so and the exit code is 1.
+ */
+export function mergeCommand(moduleUrl, name, run, why) {
+	if (!process.argv[1] || !isEntry(moduleUrl)) return;
 	const git = (args, cwd) =>
 		execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
 			cwd,
@@ -603,12 +609,25 @@ if (process.argv[1] && isEntry()) {
 		});
 	try {
 		const root = git(['rev-parse', '--show-toplevel']).trim();
-		const onlyOwn = process.argv.includes('--only-own');
-		const written = resolve((args) => git(args, root), root, { onlyOwn });
-		console.log(`provenance-merge: merged and staged ${written.join(', ')}`);
+		for (const line of run((args) => git(args, root), root)) console.log(`${name}: ${line}`);
 	} catch (error) {
-		const why = error instanceof RecordConflict ? error.message : String(error.stderr || error);
-		console.error(`provenance-merge: ${why.trim().split('\n')[0]}`);
+		for (const line of why(error)) console.error(`${name}: ${line}`);
 		process.exitCode = 1;
 	}
 }
+
+/** Why a resolver stopped, in one line: its own refusal as written, else what git said. */
+export const refusal = (Refusal) => (error) => {
+	const why = error instanceof Refusal ? error.message : String(error.stderr || error);
+	return [why.trim().split('\n')[0]];
+};
+
+mergeCommand(
+	import.meta.url,
+	'provenance-merge',
+	(git, root) => {
+		const written = resolve(git, root, { onlyOwn: process.argv.includes('--only-own') });
+		return [`merged and staged ${written.join(', ')}`];
+	},
+	refusal(RecordConflict)
+);

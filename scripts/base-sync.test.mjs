@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { baseSync, PROVENANCE_TESTS, SyncStop } from './base-sync.mjs';
 import { encode, UNITS } from './provenance-merge.mjs';
 
@@ -163,6 +164,30 @@ function assertConcluded(s, merged = s.git(['rev-parse', 'refs/remotes/origin/ma
 }
 
 describe('base:sync', () => {
+	it('prints each line under its name from any folder, and exits 1 with why it stopped', (t) => {
+		const s = setup(t);
+		const script = fileURLToPath(new URL('./base-sync.mjs', import.meta.url));
+		const run = () =>
+			spawnSync(process.execPath, [script], { cwd: join(s.root, 'src'), encoding: 'utf8', env });
+		const done = run();
+		assert.equal(done.status, 0, done.stderr);
+		assert.equal(done.stderr, '');
+		const printed = done.stdout.trimEnd().split('\n');
+		assert.ok(printed.length > 1);
+		for (const line of printed) assert.match(line, /^base-sync: \S/);
+		s.write({ 'src/a.ts': 'uncommitted\n' });
+		const stopped = run();
+		assert.equal(stopped.status, 1);
+		assert.equal(stopped.stdout, '');
+		assert.equal(
+			stopped.stderr,
+			stop(s.sync)
+				.split('\n')
+				.map((line) => `base-sync: ${line}\n`)
+				.join('')
+		);
+	});
+
 	it('merges a moved base cleanly and says the lockfile changed', (t) => {
 		const s = setup(t);
 		s.commit({ 'src/b.ts': 'b\n' }, 'branch');

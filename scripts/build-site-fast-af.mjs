@@ -40,8 +40,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { execTool } from './release/exec-tool.mjs';
+import { bundleForSite } from './site-bundle.mjs';
 
-const ESBUILD = 'esbuild@0.28.2';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // FAST_AF_SOURCE and FAST_AF_NAME build a second bundle from another checkout,
 // for comparing a branch of the components with the one on the pages:
@@ -83,26 +83,8 @@ if (!upstream) throw new Error('provenance.json records no reconciliation with m
 const microsoftVersion = upstream.to_tag.split('_v')[1];
 
 function bundle(entry, outFile, banner) {
-	execTool(
-		'npx',
-		[
-			'--yes',
-			ESBUILD,
-			entry,
-			'--bundle',
-			'--format=esm',
-			'--platform=browser',
-			'--target=es2022',
-			'--minify',
-			'--legal-comments=none',
-			// A dropped side-effect import ships a bundle missing its setup (#5002).
-			'--log-override:ignored-bare-import=error',
-			`--banner:js=/* ${banner} Do not edit. */`,
-			`--outfile=${outFile}`,
-		],
-		// Run outside the repo so npx uses the pinned esbuild, not a workspace link.
-		{ stdio: 'inherit', cwd: tmpdir() }
-	);
+	// A dropped side-effect import ships a bundle missing its setup (#5002).
+	bundleForSite(entry, outFile, banner, ['--log-override:ignored-bare-import=error']);
 	const code = readFileSync(outFile);
 	return { bytes: code.length, gzip: gzipSync(code).length };
 }

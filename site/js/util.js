@@ -44,3 +44,33 @@ export function initTabs(tablist, onChange) {
 		select(tabs[(index + step + tabs.length) % tabs.length], true);
 	});
 }
+
+// The tool pages' copy buttons. Each copies the <code> beside it: [data-copy-inline] answers
+// on the button itself, [data-copy] in the page's [data-copy-status].
+export function initCopyButtons() {
+	const copy = (button) => navigator.clipboard.writeText(button.parentElement.querySelector('code').textContent);
+	for (const button of document.querySelectorAll('[data-copy-inline]')) {
+		button.addEventListener('click', async () => {
+			try {
+				await copy(button);
+				button.textContent = 'Copied';
+			} catch {
+				button.textContent = 'Select to copy';
+			}
+			setTimeout(() => {
+				button.textContent = 'Copy';
+			}, 2000);
+		});
+	}
+	for (const button of document.querySelectorAll('[data-copy]')) {
+		button.addEventListener('click', async () => {
+			const status = document.querySelector('[data-copy-status]');
+			try {
+				await copy(button);
+				status.textContent = 'Copied to clipboard.';
+			} catch {
+				status.textContent = 'Clipboard unavailable. Select the command to copy it.';
+			}
+		});
+	}
+}

@@ -4,7 +4,7 @@
 // and the validators further down are the ones from @lushly-dev/violet-core/css.
 
 import { escape, jsonHtml } from './cli-format.js';
-import { initTabs } from './util.js';
+import { initCopyButtons, initTabs } from './util.js';
 import * as violet from './vendor/violet.js';
 import { call, commandCount, inputSchema, listCommands, read, snapshot, start } from './violet-runtime.js';
 import { initVioletTerminal } from './violet-terminal.js';
@@ -144,33 +144,7 @@ async function renderHero() {
 	if (result.success) $('[data-hero-answer]').textContent = result.reasoning;
 }
 
-for (const button of $$('[data-copy-inline]')) {
-	button.addEventListener('click', async () => {
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			button.textContent = 'Copied';
-		} catch {
-			button.textContent = 'Select to copy';
-		}
-		setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 2000);
-	});
-}
-
-// ── copy an install line ───────────────────────────────────────
-
-for (const button of $$('[data-copy]')) {
-	button.addEventListener('click', async () => {
-		const status = $('[data-copy-status]');
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			status.textContent = 'Copied to clipboard.';
-		} catch {
-			status.textContent = 'Clipboard unavailable. Select the command to copy it.';
-		}
-	});
-}
+initCopyButtons();
 
 // ── Start, and start over ───────────────────────────────────────────────
 

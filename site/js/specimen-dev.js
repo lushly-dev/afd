@@ -8,7 +8,7 @@ import { BASES, basisCounts, loadBrief } from './specimen-brief.js';
 import { CHANNELS, SCENARIOS, call, commands, diff, observation, reading, start, tally } from './specimen-runtime.js';
 import { initSpecimenTerminal } from './specimen-terminal.js';
 import { browserName, el, renderTally, stateName } from './specimen-view.js';
-import { initTabs } from './util.js';
+import { initCopyButtons, initTabs } from './util.js';
 import './widows.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -124,19 +124,7 @@ async function renderHero() {
 	$('[data-hero-answer]').textContent = reading(result.data);
 }
 
-for (const button of $$('[data-copy-inline]')) {
-	button.addEventListener('click', async () => {
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			button.textContent = 'Copied';
-		} catch {
-			button.textContent = 'Select to copy';
-		}
-		setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 2000);
-	});
-}
+initCopyButtons();
 
 // ── one capture's manifest and completeness ────────────────────
 
@@ -286,20 +274,6 @@ function renderCommands() {
 			)
 		)
 	);
-}
-
-// ── copy an install line ───────────────────────────────────────
-
-for (const button of $$('[data-copy]')) {
-	button.addEventListener('click', async () => {
-		const status = $('[data-copy-status]');
-		try {
-			await navigator.clipboard.writeText($('code', button.parentElement).textContent);
-			status.textContent = 'Copied to clipboard.';
-		} catch {
-			status.textContent = 'Clipboard unavailable. Select the command to copy it.';
-		}
-	});
 }
 
 // ── Start ───────────────────────────────────────────────────────────────
