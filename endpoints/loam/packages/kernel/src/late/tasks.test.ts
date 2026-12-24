@@ -1792,6 +1792,29 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 		expect((await as('loam-inbound-two')).error?.code).toBe('NOT_FOUND');
 	});
 
+	it('cancels a task under the rule of the project it runs in, wherever it is called from', async () => {
+		const h = await bootHarness();
+		const atlas = await h.kernel.call<{ id: string }>('project-create', { name: 'Atlas' });
+		const project = atlas.data?.id as string;
+		await h.kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+		const start = async (scope: 'workspace' | { workspace: string; project: string }) => {
+			const started = await h.kernel.agent.call<{ task: TaskRecordV1 }>(
+				'task-start',
+				{ command: 'mail-read-long', input: {} },
+				{ scope }
+			);
+			expect(started.success, JSON.stringify(started.error)).toBe(true);
+			return { task: started.data?.task.id as string };
+		};
+		const there = await start({ workspace: 'personal', project });
+		const here = await start('workspace');
+		await h.kernel.call('autonomy-set', { level: 'project', project, mode: 'ask' });
+		const cancel = (task: { task: string }) =>
+			h.kernel.agent.call('task-cancel', task, { scope: 'workspace' });
+		expect((await cancel(there)).error?.code).toBe('CONFIRMATION_PENDING');
+		expect((await cancel(here)).success).toBe(true);
+	});
+
 	it('T-K12: an agent outside Loam is asked before a task of an app that is not trusted, and never given a finished one’s unit', async () => {
 		const start = { command: 'mail-read-long', input: {} };
 		const outside = async (labels: 'whole' | 'per-part') => {

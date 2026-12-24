@@ -225,6 +225,7 @@ export async function createLateParts(
 	let editor: EditorParts | undefined;
 	const tasks = createTasks({ deps, definitionOf: (name) => definitionOf(name) });
 	const copilot: CopilotParts = copilotPartsOf(createCopilotParts, deps, documents, {
+		linksOf: (document) => index.of(document),
 		settings: () => settings,
 		autonomy: () => autonomy,
 		confirmations: () => confirmations,
@@ -870,6 +871,7 @@ export async function createLateParts(
 				deps.scope.projects.get(scope.project)?.status === 'archived' &&
 				deps.isMutation(command),
 			chainOf: documentChainOf,
+			targetsOf: copilot.targetsOf,
 			// The settled person, and only while the adapter reports the same one: a sign-in the shell is still settling (its
 			// membership read in flight) is no one's yet, so a confirmed run fails closed (step 6's sixth round, B1).
 			// On a principal-gated server, reads `context.actor` (its freshly minted principal, phase 5, 10.1.5).

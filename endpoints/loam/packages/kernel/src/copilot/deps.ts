@@ -104,7 +104,8 @@ export interface CopilotDeps {
 	/** 4.2's resolution for one call (6.1), phase 4's `resolveAutonomy` over the rows and the person's cap. */
 	resolve?(
 		name: string,
-		context: CommandContext
+		context: CommandContext,
+		targets?: ReadonlyArray<string | null>
 	): Promise<{ mode: AutonomyModeV1; chain: ConfirmationAskedV1['chain'] } | undefined>;
 	/** A destructive or approval-held command, at most `ask` for an agent (6.1), by which. */
 	heldBy?(name: string): 'destructive' | 'approval' | undefined;
@@ -116,6 +117,12 @@ export interface CopilotDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/** The projects a shell command acts on beside its call's scope (6.1), supplied by `late/` as `shellPreflight` is. */
+	shellTargets?(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<ReadonlyArray<string | null> | undefined>;
 	/** Mail F8 (spec §6.3 steps 1–4): preflight `task-start` before autonomy and confirmation. */
 	taskPreflight?(
 		input: unknown,
@@ -217,6 +224,8 @@ export interface CopilotDeps {
 }
 
 export interface CopilotParts {
+	/** The projects a shell command acts on (6.1), which a confirmed run reads again; `late/` adds it. */
+	targetsOf?: CopilotDeps['shellTargets'];
 	/** The copilot commands (3.5 and 9.5 `copilot-delegate`). */
 	commands: ZodCommandDefinition[];
 	/** `copilot-port-refuse`, which `INTERNAL_COMMANDS` keeps out of every list. */

@@ -175,12 +175,12 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		workspace: deps.workspace,
 		...(deps.gated ? { gated: true } : {}),
 		health,
-		resolve: (name, context) => deps.resolve?.(name, context) ?? Promise.resolve(undefined),
+		resolve: (name, context, targets) =>
+			deps.resolve?.(name, context, targets) ?? Promise.resolve(undefined),
 		isMutation: deps.isMutation,
 		isMounted: deps.isMounted,
 		heldBy: (name) => deps.heldBy?.(name),
 		preflight: (name, context) => deps.preflight?.(name, context),
-		shellPreflight: deps.shellPreflight,
 		...gateHooksOf(deps),
 		loopExempt: async (id, name, input, context, sources) =>
 			name.startsWith('app-') &&

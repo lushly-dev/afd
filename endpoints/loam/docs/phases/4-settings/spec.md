@@ -515,6 +515,8 @@ export interface AutonomyRowV1 {
 
 **Amended (step 8), F8 for an instance row:** a project row for an instance also meets the workspace's row for that instance at write time, which resolution would lower it to.
 
+**Amended 2026-12-24:** an agent's call to a shell command that acts on another project than its scope is resolved for each, and the strictest result applies ([phase 5's 6.1](../5-copilot/spec.md#61-before-every-call)). `autonomy-get` answers for one project, so an agent reads such a call's mode by asking for each, by id, and for its scope.
+
 The result is `{ mode, from, ceilings, cap, chain: Array<{ id; mode; as: 'mode' | 'ceiling' | 'cap' }> }`, with only rows of projects the caller may enter.
 
 ### 4.3 Who sets it
