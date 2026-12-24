@@ -69,6 +69,7 @@ type Disposer = () => void | Promise<void>;
 
 /** Retained stories' runtime, loaded on first use so native pages do not carry it. */
 const storyRuntime = () => import('./story-runtime.js');
+const loadExpectations = () => import('./expectations.js');
 /** Clock pinning and in-page job driver runtime, loaded on first use. */
 const jobRuntime = () => import('./job-runtime.js');
 
@@ -125,7 +126,7 @@ async function validated(module: SpecimenModule, exportName: string) {
 	return validateSpecimen(
 		module,
 		exportName,
-		needsScenarioSupport(module[exportName]) ? await import('./expectations.js') : undefined
+		needsScenarioSupport(module[exportName]) ? await loadExpectations() : undefined
 	);
 }
 
@@ -304,7 +305,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 		// Only when asked, before the story's modules, so that an ordinary capture runs nothing extra.
 		if (!observed || formEvidence) return;
 		const [{ observeAttributes, observeFormEvidence }, { recordState }] = await Promise.all([
-			import('./expectations.js'),
+			loadExpectations(),
 			import('./state.js'),
 		]);
 		// The page's own `FormData`, before form evidence wraps it: a window's read is not a play's.
@@ -508,7 +509,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 			} else {
 				if (!element) throw new Error(`Target '${expectation.target}' did not resolve.`);
 				namedTargets.set(expectation.target, element);
-				const { expectOf } = await import('./expectations.js');
+				const { expectOf } = await loadExpectations();
 				detail = await expectOf(element, expectation, mountRoot);
 				kind =
 					'state' in expectation

@@ -21,6 +21,13 @@ As of 2026-12-07.
 - **Consumers.** AFD's FAST-AF stories (`violet-elements`' `test:stories`: every story, the story contract, the static build's budgets, `pack-check` and `pack-export`) and Lushly's stories ([lushly#2116](https://github.com/lushly-dev/lushly/issues/2116), done 2026-11-11). Loam keeps its first patterns and saved copies in Specimen ([#3891](https://github.com/lushly-dev/afd/pull/3891)). `specimen brief` reads packs with no server ([#5568](https://github.com/lushly-dev/afd/issues/5568)). Umbel's `components` plugin serves the packs Specimen builds.
 - **Agent surface.** `integrations/specimen-afd` defines the commands; `endpoints/specimen-cli` and `endpoints/specimen-server` (MCP over stdio, [#1320](https://github.com/lushly-dev/afd/pull/1320)) serve them, generated from the schemas since [#3122](https://github.com/lushly-dev/afd/pull/3122).
 
+## Bench shell with Vite 8.3.7
+
+In progress in [#5731](https://github.com/lushly-dev/afd/pull/5731) for #5658.
+On 2026-12-24, building the Violet Elements bench against the merge with `d5610062e`
+measured 71,533 bytes before sharing the lazy expectations import and 71,369 after.
+The limit remains 71,500 bytes. The same three callers load expectations on demand.
+
 ## The owner's decisions of 2026-12-22
 
 Specimen's goal is to help agents use components better. That a person can review the work is a smaller, second goal. A review of the area against it found that agents could not reach a brief: the `umbel` server that serves them needs a Rust build almost no checkout has, so in this repository it had failed to start in nearly every recent session. The owner decided:

@@ -5,7 +5,13 @@
  * reader and the ports load in stage B, after it (phase 2 specification, 2.2).
  */
 
-import { mountShell, parseRoute, renderNotice, type ShellIdentity } from '@lushly-dev/loam-chrome';
+import {
+	applyAppearance,
+	mountShell,
+	parseRoute,
+	renderNotice,
+	type ShellIdentity,
+} from '@lushly-dev/loam-chrome';
 import type { AppsLoad } from '@lushly-dev/loam-kernel';
 import { readBoot } from '@lushly-dev/loam-manifest';
 import themeCss from '@lushly-dev/loam-theme/loam-theme.css?inline';
@@ -16,7 +22,6 @@ import { lazyCopilot } from './copilot-lazy.js';
 import { captureDesktopInvoke } from './desktop-ipc.js';
 import { createHostKernel, mediaEnvironment, OTHER_TAB_NOTICE } from './host.js';
 import { type ProviderIdentity, probeIdentity } from './identity.js';
-import { applyPageAppearance } from './page-appearance.js';
 import { createSessionRefresh } from './session-refresh.js';
 
 const CANNOT_START = 'Loam cannot start';
@@ -65,6 +70,8 @@ async function refusalOf(raw: unknown): Promise<string> {
 	return ((await loadApps(raw)) as { refused: string }).refused;
 }
 
+const loadAuth = () => import('./auth.js');
+
 async function boot(): Promise<void> {
 	const raw: unknown = await fetch(new URL('deployment.json', base))
 		.then((response) => response.json())
@@ -102,12 +109,12 @@ async function boot(): Promise<void> {
 			});
 			return;
 		}
-		const [{ mountOAuthPage }, { createOAuthProvider }] = await Promise.all([
+		const [{ mountOAuthPage }, { applyPageAppearance, createOAuthProvider }] = await Promise.all([
 			import('@lushly-dev/loam-chrome/account'),
-			import('./auth.js'),
+			loadAuth(),
 		]);
 		// The person's appearance where this profile knows it, else the system's, as the shell would show (R9).
-		await applyPageAppearance(document, window);
+		await applyPageAppearance(document, window, applyAppearance);
 		await mountOAuthPage(document.body, {
 			themeCss,
 			base,
@@ -136,11 +143,11 @@ async function boot(): Promise<void> {
 			});
 			return;
 		}
-		const [{ mountLinkPage }, { createLinkProvider }] = await Promise.all([
+		const [{ mountLinkPage }, { applyPageAppearance, createLinkProvider }] = await Promise.all([
 			import('@lushly-dev/loam-chrome/account'),
-			import('./auth.js'),
+			loadAuth(),
 		]);
-		await applyPageAppearance(document, window);
+		await applyPageAppearance(document, window, applyAppearance);
 		await mountLinkPage(document.body, {
 			themeCss,
 			base,
@@ -164,7 +171,7 @@ async function boot(): Promise<void> {
 			authBase && `${authBase}/loam/whoami`,
 			async (current, from) => {
 				if (!authBase) throw new Error('This deployment names no provider path Loam can use');
-				const { createProviderAdapter } = await import('./auth.js');
+				const { createProviderAdapter } = await loadAuth();
 				return createProviderAdapter(authBase, current(), from);
 			}
 		);
@@ -182,10 +189,9 @@ async function boot(): Promise<void> {
 			// Recovery (5.7), from the `auth` chunk, which the sign-in dialog's "Can't sign in?" loads.
 			...(authBase
 				? {
-						recover: async (email: string) =>
-							(await import('./auth.js')).requestRecovery(authBase, email),
+						recover: async (email: string) => (await loadAuth()).requestRecovery(authBase, email),
 						recoverWith: async (provider: string) =>
-							(await import('./auth.js')).recoverWithProvider(authBase, provider),
+							(await loadAuth()).recoverWithProvider(authBase, provider),
 					}
 				: {}),
 		};
