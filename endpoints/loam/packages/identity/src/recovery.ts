@@ -115,14 +115,15 @@ export async function recoverPerson(
 	options: { keep?: string; now?: Date } = {}
 ): Promise<void> {
 	const now = options.now ?? new Date();
-	const sessions = await adapter.findMany<{ id: string; token: string }>({
+	await adapter.deleteMany({
 		model: 'session',
-		where: [{ field: 'userId', value: userId }],
+		where: [
+			{ field: 'userId', value: userId },
+			...(options.keep === undefined
+				? []
+				: [{ field: 'token', value: options.keep, operator: 'ne' }]),
+		],
 	});
-	for (const session of sessions) {
-		if (session.token !== options.keep)
-			await adapter.delete({ model: 'session', where: [{ field: 'id', value: session.id }] });
-	}
 	await adapter.update({
 		model: 'user',
 		where: [{ field: 'id', value: userId }],
@@ -173,8 +174,14 @@ const PASSWORD = { min: 8, max: 128 };
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
+type Counting = LinkAdapter & {
+	count(query: {
+		model: string;
+		where: { field: string; value: unknown; operator?: string }[];
+	}): Promise<number>;
+};
 type Transacting = LinkAdapter & {
-	transaction<R>(run: (trx: LinkAdapter) => Promise<R>): Promise<R>;
+	transaction<R>(run: (trx: Counting) => Promise<R>): Promise<R>;
 };
 
 /**
@@ -250,36 +257,41 @@ export function recoveryEndpoints(deps: RecoveryDeps) {
 					// Only to a verified address (5.7): an unverified one could be anyone's.
 					if (user?.emailVerified === true) {
 						const now = Date.now();
-						const rows = await adapter.findMany<RecoveryRow>({
-							model: RECOVERY_MODEL,
-							where: [{ field: 'userId', value: user.id }],
-						});
-						const recent = rows.filter((row) => timeOf(row.createdAt) > now - 3_600_000);
-						if (recent.length < RECOVERY_PER_HOUR) {
-							const token = newToken();
-							await adapter.transaction(async (trx) => {
-								// The new link first, then every other outstanding one cancelled by a conditional update: two requests racing
-								// leave at most one link outstanding, never two (5.7; the review of step 4's I4).
-								const made = await trx.create<{ id: string }>({
-									model: RECOVERY_MODEL,
-									data: {
-										userId: user.id,
-										tokenHash: tokenHash(token),
-										createdAt: new Date(now),
-										expiresAt: new Date(now + RECOVERY_LINK_MS),
-									},
-								});
-								await trx.updateMany({
-									model: RECOVERY_MODEL,
-									where: [
-										{ field: 'userId', value: user.id },
-										{ field: 'id', value: made.id, operator: 'ne' },
-										{ field: 'consumedAt', value: null },
-										{ field: 'cancelledAt', value: null },
-									],
-									update: { cancelledAt: new Date(now) },
-								});
+						const token = newToken();
+						const issued = await adapter.transaction(async (trx) => {
+							// Counted in the transaction that writes the link, so requests arriving together count each other.
+							const recent = await trx.count({
+								model: RECOVERY_MODEL,
+								where: [
+									{ field: 'userId', value: user.id },
+									{ field: 'createdAt', value: new Date(now - 3_600_000), operator: 'gt' },
+								],
 							});
+							if (recent >= RECOVERY_PER_HOUR) return false;
+							// The new link first, then every other outstanding one cancelled by a conditional update: two requests racing
+							// leave at most one link outstanding, never two (5.7; the review of step 4's I4).
+							const made = await trx.create<{ id: string }>({
+								model: RECOVERY_MODEL,
+								data: {
+									userId: user.id,
+									tokenHash: tokenHash(token),
+									createdAt: new Date(now),
+									expiresAt: new Date(now + RECOVERY_LINK_MS),
+								},
+							});
+							await trx.updateMany({
+								model: RECOVERY_MODEL,
+								where: [
+									{ field: 'userId', value: user.id },
+									{ field: 'id', value: made.id, operator: 'ne' },
+									{ field: 'consumedAt', value: null },
+									{ field: 'cancelledAt', value: null },
+								],
+								update: { cancelledAt: new Date(now) },
+							});
+							return true;
+						});
+						if (issued) {
 							// Sent in the background: its time is not the answer's.
 							const organization = await deps.organizationName().catch(() => 'the workspace');
 							void deps

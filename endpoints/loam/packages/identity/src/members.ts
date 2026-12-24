@@ -10,6 +10,7 @@ import { servedAvatarOrNull } from './avatar-import.js';
 import { type BindingAdapter, membershipDigest, readBinding } from './binding.js';
 import { linkRefusal } from './enrolment.js';
 import { isOwnerRole, loamRole } from './roles.js';
+import { allRows, oldestFirst } from './rows.js';
 
 /** How a person could restore their own access (5.7, D97): single sign-on where they have it, else email if verified. */
 export type RecoveryV1 = 'oidc' | 'email' | 'none';
@@ -65,10 +66,9 @@ export async function readAccount(adapter: Reads, deps: MembersDeps, id: string)
 	});
 	if (!user) throw notMember();
 	const binding = await readBinding(adapter, deps.workspace);
-	const members = await adapter.findMany<MemberRow>({
-		model: 'member',
-		where: [{ field: 'userId', value: id }],
-	});
+	const members = (
+		await allRows<MemberRow>(adapter, 'member', [{ field: 'userId', value: id }])
+	).sort(oldestFirst);
 	const organizations = [];
 	for (const member of members) {
 		const organization = await adapter.findOne<{ id: string; slug: string; name: string }>({
@@ -85,10 +85,11 @@ export async function readAccount(adapter: Reads, deps: MembersDeps, id: string)
 		});
 	}
 	const bound = organizations.find((organization) => organization.bound);
-	const accounts = await adapter.findMany<{ providerId: string }>({
-		model: 'account',
-		where: [{ field: 'userId', value: id }],
-	});
+	const accounts = (
+		await allRows<{ providerId: string; createdAt: Date }>(adapter, 'account', [
+			{ field: 'userId', value: id },
+		])
+	).sort(oldestFirst);
 	const passkey = await adapter.findOne<{ id: string }>({
 		model: 'passkey',
 		where: [{ field: 'userId', value: id }],
@@ -127,18 +128,21 @@ export async function readInvitations(
 ) {
 	// Only to a verified address: an invitation is accepted only by one (5.3).
 	if (user.emailVerified !== true) return [];
-	const rows = await adapter.findMany<{
+	const rows = await allRows<{
 		id: string;
 		organizationId: string;
 		email: string;
 		role: string;
 		status: string;
+		createdAt: Date;
 		expiresAt: Date;
-	}>({ model: 'invitation', where: [{ field: 'email', value: user.email.toLowerCase() }] });
-	const now = Date.now();
+	}>(adapter, 'invitation', [
+		{ field: 'email', value: user.email.toLowerCase() },
+		{ field: 'status', value: 'pending' },
+		{ field: 'expiresAt', value: new Date(), operator: 'gt' },
+	]);
 	const invitations = [];
-	for (const row of rows) {
-		if (row.status !== 'pending' || new Date(row.expiresAt).getTime() <= now) continue;
+	for (const row of rows.sort(oldestFirst)) {
 		const organization = await adapter.findOne<{ slug: string; name: string }>({
 			model: 'organization',
 			where: [{ field: 'id', value: row.organizationId }],

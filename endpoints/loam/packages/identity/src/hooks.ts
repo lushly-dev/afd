@@ -8,6 +8,8 @@ import { readBinding } from './binding.js';
 import { type ConnectionAdapter, suspendConnections } from './connected-agents.js';
 import { adapterOf, type LoamProviderState, memberOf, ownerRequired, refusal } from './plugin.js';
 import { rolesOf } from './roles.js';
+import { ownerCount } from './rows.js';
+import { endSessions } from './sessions.js';
 
 export interface MemberLike {
 	organizationId: string;
@@ -51,7 +53,7 @@ export async function revokeRemoved(
 	userId: string,
 	options?: { keepAvatar?: boolean }
 ): Promise<void> {
-	await state.context?.internalAdapter.deleteUserSessions(userId);
+	if (state.context) await endSessions(state.context, userId);
 	const adapter = state.context?.adapter as unknown as ConnectionAdapter | undefined;
 	if (adapter) {
 		await suspendConnections(adapter, userId);
@@ -69,13 +71,6 @@ export function createOrganizationHooks(state: LoamProviderState) {
 		const binding = await readBinding(adapterOf(state), state.workspace);
 		return binding ? binding.organizationId === organizationId : slug === state.organization;
 	};
-	const ownersOf = async (organizationId: string): Promise<number> =>
-		(
-			await adapterOf(state).findMany<{ role: string }>({
-				model: 'member',
-				where: [{ field: 'organizationId', value: organizationId }],
-			})
-		).filter((member) => rolesOf(member.role).includes('owner')).length;
 	const lastOwner = () =>
 		refusal(
 			'BAD_REQUEST',
@@ -89,7 +84,8 @@ export function createOrganizationHooks(state: LoamProviderState) {
 			"The workspace's organization is fixed: a deployer rebinds it on the server, never a person"
 		);
 	const isLastOwner = async (member: MemberLike) =>
-		rolesOf(member.role).includes('owner') && (await ownersOf(member.organizationId)) <= 1;
+		rolesOf(member.role).includes('owner') &&
+		(await ownerCount(adapterOf(state), member.organizationId)) <= 1;
 	state.lastOwner = async (member) => ((await isLastOwner(member)) ? lastOwner() : undefined);
 
 	return {

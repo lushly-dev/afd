@@ -312,7 +312,7 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 			oidc: [],
 			context: {
 				adapter,
-				internalAdapter: { deleteUserSessions: async (id: string) => void deleted.push(id) },
+				internalAdapter: { deleteSession: async (token: string) => void deleted.push(token) },
 			} as never,
 		};
 		return createOrganizationHooks(state);
@@ -398,7 +398,13 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 	it('revokes the sessions and connections of a person removed from the bound organization only', async () => {
 		const deleted: string[] = [];
 		const ended: string[] = [];
-		const hooks = hooksOver(owners(['owner']), deleted, ended);
+		const adapter = owners(['owner']);
+		adapter.tables.session = ['u5', 'u6'].map((userId) => ({
+			id: `session-${userId}`,
+			token: `token-${userId}`,
+			userId,
+		}));
+		const hooks = hooksOver(adapter, deleted, ended);
 		await hooks.afterRemoveMember({
 			user: { id: 'u5' },
 			organization: { id: 'org_1', slug: 'acme' },
@@ -407,13 +413,14 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 			user: { id: 'u6' },
 			organization: { id: 'org_2', slug: 'other' },
 		});
-		expect(deleted).toEqual(['u5']);
+		expect(deleted).toEqual(['token-u5']);
 		// Their avatar copy, connected agents, consents and refresh tokens revoked; nobody else's (step 7, #2774).
 		expect(ended.sort()).toEqual([
 			'loamAvatar:u5',
 			'loamConnectedAgent:u5',
 			'oauthConsent:u5',
 			'oauthRefreshToken:u5',
+			'session:u5',
 		]);
 	});
 });
