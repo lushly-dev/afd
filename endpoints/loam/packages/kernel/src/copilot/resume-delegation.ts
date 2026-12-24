@@ -4,6 +4,7 @@
  */
 
 import { directDelegationRefusalCapability } from './copilot-aux.js';
+import { endedCodeOf } from './delegation-helpers.js';
 import type { DelegationManager, TurnDelegationHandle } from './delegations.js';
 import { continuation } from './pending.js';
 import type {
@@ -213,12 +214,11 @@ export async function resumeDelegation(
 					: JSON.stringify({
 							success: false,
 							error: {
-								code:
-									settledDelegation.record.limitReason ??
-									settledDelegation.record.errorCode ??
-									(settledDelegation.record.stopReason === 'sponsor-access-lost'
-										? 'PROJECT_NOT_FOUND'
-										: 'COPILOT_STOPPED'),
+								code: endedCodeOf(
+									settledDelegation.record,
+									settledDelegation.record.errorCode,
+									'COPILOT_STOPPED'
+								),
 								message:
 									settledDelegation.record.limitReason === 'DELEGATION_LIMIT_EXCEEDED'
 										? 'The specialist reached its delegation budget limit'

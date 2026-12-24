@@ -1041,23 +1041,29 @@ function deeperThan(value: unknown, limit: number): boolean {
 	return false;
 }
 
-/** Manifest v4 `[[agents]]` rules (phase 5 specification, 9.5). */
+/**
+ * `[[agents]]` rules (phase 5 specification, 9.5). A mounted app's, from version 5 (#5634), name its server's tools as
+ * its manifest lists them, since its commands have no names before discovery.
+ */
 function agentRules(manifest: ManifestV5, found: Findings): void {
 	const agents = manifest.agents;
 	if (agents === undefined) return;
-	if (manifest.plugin.kind === 'mounted') {
+	const mounted = manifest.plugin.kind === 'mounted';
+	if (mounted && manifest.manifest_version < 5) {
 		found.refuse(
 			'MANIFEST_AGENTS_MOUNTED_FORBIDDEN',
 			'/agents',
-			'A mounted app cannot declare specialists under `[[agents]]`.',
-			'Remove `[[agents]]`, or move the specialist into a `native` or `view` app.'
+			'A mounted app may declare specialists under `[[agents]]` only from `manifest_version = 5`.',
+			'Set `manifest_version = 5`.'
 		);
 		return;
 	}
 	const allowedTools = new Set(
-		(manifest.commands ?? [])
-			.filter((command) => command.expose?.agent !== false)
-			.map((command) => command.name)
+		mounted
+			? (manifest.mount?.only ?? (manifest.mount?.tools ?? []).map(({ tool }) => tool))
+			: (manifest.commands ?? [])
+					.filter((command) => command.expose?.agent !== false)
+					.map((command) => command.name)
 	);
 	const seenIds = new Set<string>();
 	agents.forEach((agent, index) => {
@@ -1101,8 +1107,12 @@ function agentRules(manifest: ManifestV5, found: Findings): void {
 				found.refuse(
 					'MANIFEST_SPECIALIST_TOOL_INVALID',
 					`${base}/tools/${toolIndex}`,
-					`Specialist \`${agent.id}\` names tool \`${tool}\`, which is not an agent-exposed command declared in this manifest.`,
-					'List only `[[commands]]` names declared in this manifest whose `expose.agent` is not `false`.'
+					mounted
+						? `Specialist \`${agent.id}\` names tool \`${tool}\`, which this manifest does not list under \`mount\`.`
+						: `Specialist \`${agent.id}\` names tool \`${tool}\`, which is not an agent-exposed command declared in this manifest.`,
+					mounted
+						? "Name the server's tools as `mount.only` lists them, or `[[mount.tools]]` where there is no `only`."
+						: 'List only `[[commands]]` names declared in this manifest whose `expose.agent` is not `false`.'
 				);
 			}
 		});

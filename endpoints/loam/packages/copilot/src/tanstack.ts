@@ -41,7 +41,7 @@ export const CONFIRMATION_TOOL = Object.freeze({
 });
 
 /** 4.4's defaults, which phase 4's settings will set. */
-export const RUNTIME_LIMITS = Object.freeze({ iterations: 16, outputTokens: 16_384 });
+export const RUNTIME_LIMITS = Object.freeze({ iterations: 50, outputTokens: 16_384 });
 
 /** Phase 7's grading request (13.3): one model round, a short answer. The kernel's half bounds it again. */
 export const PICK_LIMITS = Object.freeze({ outputTokens: 1_024 });

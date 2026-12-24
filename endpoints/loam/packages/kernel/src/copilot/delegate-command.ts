@@ -261,13 +261,7 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 
 			// Validate specialist existence and input schema BEFORE creating any session.
 			const specialist = delegations.findSpecialist(input.specialist, targetScope);
-			if (!specialist) {
-				return fail(
-					'SPECIALIST_NOT_FOUND',
-					`No eligible specialist '${input.specialist}' is available in this scope`,
-					'Check installed ready apps with app-get to list available specialists'
-				);
-			}
+			if (!specialist) return delegations.specialistNotFound(input.specialist);
 			const validatedInput = delegations.validateSpecialistInput(specialist, input.input);
 			if (!validatedInput.ok) return validatedInput.error;
 

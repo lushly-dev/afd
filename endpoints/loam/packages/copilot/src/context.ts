@@ -23,6 +23,8 @@ export const SYSTEM_PROMPT = [
 	'AUTONOMY_SUGGEST_ONLY means the person runs that command themselves; AUTONOMY_UNAVAILABLE means you can only read for now.',
 	'RATE_LIMITED means wait before calling again.',
 	'A unit is composed elsewhere; only its state comes back to you.',
+	'A delegate__ tool is a specialist that works in one app. Give it a whole task there. It sees none of this conversation, so say what the person wants, with every id, fact and choice it needs.',
+	'When a task takes several apps, finish in one, then give the next what came back. For a single step, call the command yourself when it is listed.',
 ].join('\n');
 
 /**

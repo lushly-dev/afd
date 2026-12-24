@@ -127,11 +127,11 @@ export type SpecialistBudgetV1 = NonNullable<SpecialistManifestV1['budget']>;
 
 /** Default per-delegation budget for a manifest specialist (phase 5 specification, 9.5). */
 export const SPECIALIST_BUDGET_DEFAULTS_V1: Readonly<Required<SpecialistBudgetV1>> = Object.freeze({
-	calls: 10,
-	rounds: 4,
-	inputTokens: 100_000,
-	outputTokens: 4_096,
-	seconds: 60,
+	calls: 100,
+	rounds: 40,
+	inputTokens: 2_000_000,
+	outputTokens: 65_536,
+	seconds: 1_200,
 });
 
 /** A code a manifest's refusal or warning can carry. */

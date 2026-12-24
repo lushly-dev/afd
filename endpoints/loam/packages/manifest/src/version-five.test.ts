@@ -86,6 +86,84 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 		]);
 	});
 
+	it('#5634: versions 4 and 5 hold a specialist to the same limits', () => {
+		const [four, five] = ([4, 5] as const).map(
+			(version) =>
+				(readSchema('app-manifest', version) as unknown as { $defs: Record<string, unknown> }).$defs
+		);
+		expect(four?.specialist).toEqual(five?.specialist);
+		expect(four?.specialistBudget).toEqual(five?.specialistBudget);
+	});
+
+	it('#5634: a mounted app declares specialists from version 5, with the tools its manifest lists', () => {
+		const pictures = (version: number, mount: object, tools: string[], budget?: object) =>
+			readManifest({
+				manifest_version: version,
+				protocol: 1,
+				afd_contract: '1.0',
+				plugin: {
+					id: 'pictures',
+					title: 'Pictures',
+					version: '0.1.0',
+					description: 'Makes and edits pictures.',
+					kind: 'mounted',
+					domains: ['pictures'],
+				},
+				mount: { prefix: 'pictures', transport: 'http', ...mount },
+				agents: [
+					{
+						id: 'retoucher',
+						title: 'Retoucher',
+						description: 'Finishes a picture',
+						instructions: 'Read the picture, then change it.',
+						tools,
+						...(budget ? { budget } : {}),
+					},
+				],
+			});
+		const listed = { tools: [{ tool: 'picture-crop' }, { tool: 'picture-list' }] };
+		expect(codes(pictures(5, listed, ['picture-list', 'picture-crop']))).toEqual([]);
+		const narrowed = { ...listed, only: ['picture-list'] };
+		expect(codes(pictures(5, narrowed, ['picture-list']))).toEqual([]);
+		// One the manifest does not list, one `only` leaves out, and a command's name in place of its tool's.
+		for (const [mount, tool] of [
+			[listed, 'picture-delete'],
+			[narrowed, 'picture-crop'],
+			[listed, 'pictures-picture-list'],
+			[{}, 'picture-list'],
+		] as const)
+			expect(codes(pictures(5, mount, [tool])), tool).toEqual([
+				['MANIFEST_SPECIALIST_TOOL_INVALID', 'agents[0].tools[0]'],
+			]);
+		expect(codes(pictures(4, listed, ['picture-list']))).toEqual([
+			['MANIFEST_AGENTS_MOUNTED_FORBIDDEN', 'agents'],
+		]);
+		// A name as long as one may be, and one character longer, which the desktop's reader refuses too.
+		const named = (length: number) => {
+			const only = ['p'.repeat(length)];
+			return codes(pictures(5, { only }, only));
+		};
+		expect(named(128)).toEqual([]);
+		expect(named(129)).not.toEqual([]);
+		// What one task may use, at its most and one past it.
+		const most = {
+			calls: 200,
+			rounds: 50,
+			inputTokens: 4_000_000,
+			outputTokens: 131_072,
+			seconds: 1_800,
+		};
+		expect(codes(pictures(5, listed, ['picture-list'], most))).toEqual([]);
+		for (const [key, value] of Object.entries(most))
+			expect(pictures(5, listed, ['picture-list'], { ...most, [key]: value + 1 }).ok, key).toBe(
+				false
+			);
+		const many = Array.from({ length: 125 }, (_, index) => `picture-${index}`);
+		const all = { tools: many.map((tool) => ({ tool })) };
+		expect(codes(pictures(5, all, many.slice(0, 124)))).toEqual([]);
+		expect(pictures(5, all, many).ok).toBe(false);
+	});
+
 	it('#5633: a mounted tool says whether it sends anything out, from version 5', () => {
 		const mounted = (manifest_version: number, sends: unknown) => ({
 			manifest_version,

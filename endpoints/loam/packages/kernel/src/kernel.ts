@@ -1257,8 +1257,8 @@ export async function createKernelParts(
 			...seen,
 		};
 		emit(event);
-		// Live revocation of agent-member delegations on committed membership/project/agent changes (9.5, T41, D179).
-		const revoking = event.success ? lateParts?.copilot.onCommitted?.(name) : undefined;
+		// Live revocation of delegations on committed membership/project/agent/app changes (9.5, T41, D179, #5634).
+		const revoking = lateParts?.copilot.onCommitted?.(name, event.success);
 		if (revoking) await revoking;
 		// A change of person stops every copilot turn and removes its runtimes (phase 5 specification, 3.2). A `local`
 		// deployment marks no `actorChanged` (its records are everyone's), yet its person changes on a sign-in or a

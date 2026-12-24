@@ -31,6 +31,7 @@ import type {
 } from '../types.js';
 import { declaredPartsOf } from './entry.js';
 import { boundRecorded, type MountedHost } from './mounted.js';
+import { giveWay, shownSpecialist, specialistsOf } from './specialists.js';
 import { type AppsHost, layoutNamesOf } from './types.js';
 
 /** One entry of the deployment, whatever became of it. */
@@ -70,9 +71,8 @@ export interface AppRecord {
 		| 'grants'
 		| 'contexts'
 		| 'skills'
-		| 'specialists'
 	>;
-	/** Full runtime specialist descriptors with instructions and compiled validators (9.5). */
+	/** The specialists its manifest declares, with their instructions and compiled validators; {@link specialistsOf} says which are live (9.5). */
 	readonly specialistDefs: readonly AppSpecialistRuntimeV1[];
 	/** Its commands' full names, empty when refused. */
 	commands: readonly string[];
@@ -218,6 +218,11 @@ export function createOperations(
 	host: AppsHost
 ): Operations {
 	const { state, overlays } = host;
+	const enabled = (record: AppRecord) =>
+		host.scope.workspaceApps.get(record.instance)?.overrides.enabled !== false;
+	/** Only a ready app that is turned on has any (phase 5 specification, 9.5). */
+	const liveSpecialists = (record: AppRecord) =>
+		stateOf(record, host) === 'ready' && enabled(record) ? specialistsOf(record) : [];
 
 	/**
 	 * Leave the active app (section 8): atomically and before the next app's surfaces render, its
@@ -309,11 +314,7 @@ export function createOperations(
 		// A disabled instance is not discovered until it is enabled (4.1).
 		mountedInstances: () =>
 			[...records.values()]
-				.filter(
-					(record) =>
-						startable(record) &&
-						host.scope.workspaceApps.get(record.instance)?.overrides.enabled !== false
-				)
+				.filter((record) => startable(record) && enabled(record))
 				.map((record) => record.instance),
 		summaries: () =>
 			[...records.values()]
@@ -322,15 +323,9 @@ export function createOperations(
 		specialists: () =>
 			[...records.values()]
 				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
-				.flatMap((record) =>
-					stateOf(record, host) === 'ready'
-						? record.specialistDefs.map((specialist) => ({
-								...specialist,
-								tools: [...specialist.tools],
-								budget: { ...specialist.budget },
-							}))
-						: []
-				),
+				.flatMap(liveSpecialists),
+		giveWay: (listed, specialists, max, first) =>
+			giveWay(listed, specialists, max, first, (name) => host.owners().get(name)?.instance),
 		detail(instance, project) {
 			const record = records.get(instance);
 			if (!record) return unknownApp(instance);
@@ -339,15 +334,7 @@ export function createOperations(
 			return success({
 				...summary,
 				...record.detail,
-				// Specialists are exposed only for ready apps (phase 5 specification, 9.5).
-				specialists:
-					summary.state === 'ready'
-						? record.detail.specialists.map((specialist) => ({
-								...specialist,
-								tools: [...specialist.tools],
-								budget: { ...specialist.budget },
-							}))
-						: [],
+				specialists: liveSpecialists(record).map(shownSpecialist),
 				// A closed surface is not created (5.3): the chrome makes only what `surfaces` names.
 				surfaces: record.detail.surfaces.filter((surface) => gates[surface]?.open !== false),
 				gates,

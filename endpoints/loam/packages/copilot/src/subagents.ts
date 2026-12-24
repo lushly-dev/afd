@@ -501,7 +501,7 @@ export async function buildSpecialistSubagents(options: {
 	const maxCalls =
 		typeof options.limits?.delegations === 'number' && options.limits.delegations >= 1
 			? Math.floor(options.limits.delegations)
-			: 4;
+			: 8;
 	const timeoutMs =
 		typeof options.limits?.seconds === 'number' && options.limits.seconds >= 1
 			? Math.floor(options.limits.seconds) * 1000

@@ -20,7 +20,12 @@ import { servedCommands } from '../inbound/index.js';
 import { redactJournalRecord } from '../journal-redact.js';
 import type { McpToolCallResult } from '../types.js';
 import { unitMode } from './enforce.js';
-import { createCopilotHost, type PortLike, type RuntimePortsV1 } from './host.js';
+import {
+	createCopilotHost,
+	MODEL_PORT_LIMITS,
+	type PortLike,
+	type RuntimePortsV1,
+} from './host.js';
 import { createTaint, OUTCOME_LABELS_TABLE } from './taint.js';
 import type {
 	CopilotAgentCapabilityV1,
@@ -1092,7 +1097,7 @@ describe('P5-A7: the composer’s rounds count toward its unit, not the turn’s
 		return { host, sent, settled, texts, ask, submit };
 	}
 
-	it('takes a composing unit’s requests, four of them, within 8,192 output tokens, and leaves the turn’s 16 rounds whole', async () => {
+	it('takes a composing unit’s requests, four of them, within 8,192 output tokens, and leaves the turn’s rounds whole', async () => {
 		const { host, sent, ask } = setup();
 		for (let round = 0; round < UNIT_LIMITS.rounds; round++)
 			expect((await ask({ unit: 'unt_1' }, UNIT_BODY)).key).toBe('done');
@@ -1104,8 +1109,9 @@ describe('P5-A7: the composer’s rounds count toward its unit, not the turn’s
 			error: { code: 'COPILOT_PORT_REFUSED' },
 		});
 		expect(sent.map((body) => body.max_tokens)).toEqual([8_192, 8_191, 8_190, 8_189]);
-		// The turn's own 16 rounds are all left.
-		for (let round = 0; round < 16; round++) expect((await ask({})).key).toBe('done');
+		// The turn's own rounds are all left.
+		for (let round = 0; round < MODEL_PORT_LIMITS.rounds; round++)
+			expect((await ask({})).key).toBe('done');
 		expect(sent.slice(4).every((body) => body.max_tokens === 16_384)).toBe(true);
 		expect(await ask({})).toMatchObject({ error: { code: 'COPILOT_PORT_REFUSED' } });
 		host.reset();

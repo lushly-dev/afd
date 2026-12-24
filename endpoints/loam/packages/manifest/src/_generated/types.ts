@@ -1781,7 +1781,7 @@ export interface ManifestV4 {
 		instructions: string;
 		/**
 		 * @minItems 1
-		 * @maxItems 32
+		 * @maxItems 124
 		 */
 		tools: [string, ...string[]];
 		input_schema?:
@@ -2285,7 +2285,7 @@ export interface ManifestV5 {
 		instructions: string;
 		/**
 		 * @minItems 1
-		 * @maxItems 32
+		 * @maxItems 124
 		 */
 		tools: [string, ...string[]];
 		input_schema?:
@@ -4364,7 +4364,7 @@ export interface PackManifestV1 {
 		description: string;
 		instructions: string;
 		/**
-		 * @maxItems 32
+		 * @maxItems 124
 		 */
 		tools: {
 			tool: string;

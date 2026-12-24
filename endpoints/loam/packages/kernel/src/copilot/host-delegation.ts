@@ -56,7 +56,8 @@ export interface ActiveChildPorts {
 	readonly streams: Map<string, AbortController>;
 	readonly pendingAgentCalls: Set<number>;
 	readonly ledger: ChildExchangeLedger;
-	readonly detachSignals: () => void;
+	/** Runs once, as its ports close. */
+	readonly onClose: () => void;
 	rounds: number;
 	inputTokens: number;
 	outputTokens: number;
@@ -111,6 +112,8 @@ export interface HostDelegationBridge {
 		outputTokens: number;
 	};
 	readonly onClosed: (child: ActiveChildPorts, reason?: ChildCloseReason) => void;
+	/** Send the conversation an event of Loam's own: a specialist's call, which the runtime sends no event of. */
+	readonly show: (event: Record<string, string> & { type: string }) => void;
 }
 
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
@@ -390,7 +393,7 @@ export function closeChildPorts(
 	terminal: ChildCloseReason = { code: 'COPILOT_STOPPED', message: 'Delegation closed' }
 ): void {
 	if (child.closed) return;
-	child.detachSignals();
+	child.onClose();
 	for (const id of child.pendingAgentCalls) {
 		try {
 			child.agentPort.postMessage({
@@ -461,9 +464,22 @@ export function openChildPorts(
 	const onCapAbort = () => closeAndNotify(terminalFromSignal(capability.signal));
 	const onRunAbort = () =>
 		closeAndNotify({ code: 'COPILOT_STOPPED', message: 'Parent turn stopped' });
-	const detachSignals = () => {
+	/** The calls drawn as running, by id. */
+	const shown = new Set<string>();
+	const showEnd = (toolCallId: string, success: boolean, failed: boolean) => {
+		if (!shown.delete(toolCallId)) return;
+		bridge.show({
+			type: 'TOOL_CALL_RESULT',
+			toolCallId,
+			content: `{"success":${success}}`,
+			...(failed ? { state: 'output-error' } : {}),
+		});
+	};
+	const onClose = () => {
 		capability.signal.removeEventListener('abort', onCapAbort);
 		bridge.run.signal.removeEventListener('abort', onRunAbort);
+		// A call still out when its specialist is stopped ends here, and what it answers later is not shown.
+		for (const id of shown) showEnd(id, false, true);
 	};
 
 	const child: ActiveChildPorts = {
@@ -473,7 +489,7 @@ export function openChildPorts(
 		streams: new Map(),
 		pendingAgentCalls: new Set(),
 		ledger: createChildExchangeLedger(),
-		detachSignals,
+		onClose,
 		rounds: capability.initialSpent?.rounds ?? 0,
 		inputTokens: capability.initialSpent?.inputTokens ?? 0,
 		outputTokens: capability.initialSpent?.outputTokens ?? 0,
@@ -495,6 +511,25 @@ export function openChildPorts(
 		capability.signal.addEventListener('abort', onCapAbort, { once: true });
 		bridge.run.signal.addEventListener('abort', onRunAbort, { once: true });
 	}
+
+	/** A specialist's call, drawn in the conversation as it starts and as it ends (9.5): its command, never what it holds. */
+	const shownCall = async (
+		name: string,
+		call: () => ReturnType<typeof capability.call>
+	): Promise<unknown> => {
+		// The host's own count, so a delegation that goes on after a confirmation never uses an id again.
+		const toolCallId = `${capability.id}/${bridge.nextStreamId()}`;
+		shown.add(toolCallId);
+		bridge.show({ type: 'TOOL_CALL_START', toolCallId, toolCallName: name });
+		bridge.show({ type: 'TOOL_CALL_END', toolCallId });
+		const result = await call();
+		showEnd(
+			toolCallId,
+			result.success,
+			!result.success && result.error?.code !== 'CONFIRMATION_PENDING'
+		);
+		return result;
+	};
 
 	// Trusted child agent port half: unconditionally attributes every call to `capability`.
 	child.agentPort.onmessage = async ({ data }) => {
@@ -544,7 +579,11 @@ export function openChildPorts(
 			) {
 				ledgerToolName = message.name;
 				ledgerCanonicalInput = canonicalJson(input ?? {});
-				result = await capability.call(message.name, input);
+				const { name } = message;
+				const call = () => capability.call(name, input);
+				// Any other name is the runtime's own words, and is refused.
+				const listed = capability.tools.some((tool) => tool.name === name);
+				result = await (listed ? shownCall(name, call) : call());
 			} else {
 				result = await bridge.refuseChildAgent(
 					capability,
@@ -555,8 +594,9 @@ export function openChildPorts(
 		} else {
 			if (typeof message.notification === 'string') {
 				ledgerToolName = 'confirmation-get';
-				ledgerCanonicalInput = canonicalJson({ notification: message.notification });
-				result = await capability.confirmation(message.notification);
+				const { notification } = message;
+				ledgerCanonicalInput = canonicalJson({ notification });
+				result = await shownCall(ledgerToolName, () => capability.confirmation(notification));
 			} else {
 				result = await bridge.refuseChildAgent(capability, 'A notification id must be a string', [
 					'notification',
@@ -605,7 +645,13 @@ export function openChildPorts(
 		}
 		const id = message.id as number;
 		const run = bridge.run;
-		if (!bridge.live() || child.closed || capability.waiting?.() || capability.signal.aborted) {
+		if (
+			!bridge.live() ||
+			child.closed ||
+			capability.waiting?.() ||
+			capability.signal.aborted ||
+			capability.revoked?.()
+		) {
 			return refuseModel(id, 'No delegation is running');
 		}
 		if (message.provider !== run.provider.id) return refuseModel(id, "Not this session's provider");

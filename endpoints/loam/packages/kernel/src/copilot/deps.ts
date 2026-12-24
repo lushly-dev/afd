@@ -6,7 +6,7 @@ import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-d
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ConfirmationAskedV1, ResourceLinkV1, RunV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
-import type { AppSpecialistRuntimeV1 } from '../apps-runtime.js';
+import type { AppSpecialistRuntimeV1, AppsRuntime } from '../apps-runtime.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
@@ -179,6 +179,8 @@ export interface CopilotDeps {
 	turnLimits?(): CopilotTurnLimitsV1 | undefined;
 	/** Ready apps' specialists with instructions and compiled input validators (9.5). */
 	specialists?(): AppSpecialistRuntimeV1[];
+	/** A full list of the copilot's, less the commands of apps that give way to their specialists (4.5). Absent: none do. */
+	giveWay?: AppsRuntime['giveWay'];
 	/** Whether an app instance is enabled and may open in `project` (9.5). Absent: allowed. */
 	canOpenApp?(instance: string, project?: string): boolean;
 	/** Resolve a project reference (id or slug) to its project id, or undefined if missing (9.5). */
@@ -248,9 +250,9 @@ export interface CopilotParts {
 	/**
 	 * Live revocation hook called after committed commands (9.5, T41, D179): returns a Promise only for the 6
 	 * revocation mutators (`project-update`, `membership-settle`, `agent-member-settle`, `agent-member-update`,
-	 * `agent-member-withdraw`, `agent-member-remove`), stopping affected agent-member delegations immediately.
+	 * `agent-member-withdraw`, `agent-member-remove`, `workspace-app-set`, `app-instance-refresh`), stopping affected delegations.
 	 */
-	onCommitted?(command: string): Promise<void> | undefined;
+	onCommitted?(command: string, success?: boolean): Promise<void> | undefined;
 	/** Told by phase 4's confirmations when an agent's confirmation is raised or ends (6.3, 3.5, 10.1.2). */
 	observe(
 		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn' | 'expired',

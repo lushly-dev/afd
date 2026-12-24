@@ -36,7 +36,7 @@ export const PACK_LIMITS_V1 = Object.freeze({
 	maxCommandParameters: 16,
 	maxSpecialists: 16,
 	maxSpecialistInstructionsBytes: 8_192,
-	maxSpecialistTools: 32,
+	maxSpecialistTools: 124,
 	maxSpecialistSchemaBytes: 16_384,
 	maxSpecialistSchemaDepth: 6,
 	maxCandidateConnectors: 32,
@@ -731,11 +731,11 @@ function validateBudget(
 		refuse(`${at}.${extra}`, `Unexpected key \`${extra}\` in specialist budget.`);
 	}
 	const bounds: ReadonlyArray<[keyof SpecialistBudgetV1, number, number]> = [
-		['calls', 1, 20],
-		['rounds', 1, 8],
-		['inputTokens', 1_000, 250_000],
-		['outputTokens', 256, 16_384],
-		['seconds', 5, 300],
+		['calls', 1, 200],
+		['rounds', 1, 50],
+		['inputTokens', 1_000, 4_000_000],
+		['outputTokens', 256, 131_072],
+		['seconds', 5, 1_800],
 	];
 	for (const [key, min, max] of bounds) {
 		const value = raw[key];

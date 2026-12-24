@@ -37,10 +37,10 @@ export const COPILOT_TURN_SETTLE = 'copilot-turn-settle';
 export const MESSAGE_WAIT_MS = 50_000;
 
 export const TURN_LIMITS = Object.freeze({
-	calls: 40,
-	iterations: 16,
-	seconds: 600,
-	inputTokens: 1_000_000,
+	calls: 200,
+	iterations: 50,
+	seconds: 1_800,
+	inputTokens: 4_000_000,
 	outputTokens: 16_384,
 });
 

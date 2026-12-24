@@ -187,27 +187,27 @@
 				"calls": {
 					"type": "integer",
 					"minimum": 1,
-					"maximum": 20
+					"maximum": 200
 				},
 				"rounds": {
 					"type": "integer",
 					"minimum": 1,
-					"maximum": 8
+					"maximum": 50
 				},
 				"inputTokens": {
 					"type": "integer",
 					"minimum": 1000,
-					"maximum": 250000
+					"maximum": 4000000
 				},
 				"outputTokens": {
 					"type": "integer",
 					"minimum": 256,
-					"maximum": 16384
+					"maximum": 131072
 				},
 				"seconds": {
 					"type": "integer",
 					"minimum": 5,
-					"maximum": 300
+					"maximum": 1800
 				}
 			},
 			"additionalProperties": false
@@ -239,7 +239,7 @@
 				},
 				"tools": {
 					"type": "array",
-					"maxItems": 32,
+					"maxItems": 124,
 					"items": {
 						"$ref": "#/$defs/pinnedTool"
 					}

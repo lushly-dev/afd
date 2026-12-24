@@ -81,14 +81,14 @@ export interface PanelEventV1 {
 /** 4.2 and 4.4's bounds on the model port. */
 export const MODEL_PORT_LIMITS = Object.freeze({
 	/** 4.4's `copilot.turn.iterations`: model requests per turn, counted here, not by the runtime. */
-	rounds: 16,
+	rounds: 50,
 	/** One provider request at a time per session: a runtime cannot fan requests out. */
 	concurrent: 1,
 	bodyBytes: 4 * 1024 * 1024,
 	streamBytes: 16 * 1024 * 1024,
 	streamMs: 10 * 60 * 1000,
 	outputTokens: 16_384,
-	inputTokens: 1_000_000,
+	inputTokens: 4_000_000,
 });
 
 const REPLY_MAX = 65_536;
@@ -100,7 +100,7 @@ const JOINING_IDS = ['messageId', 'parentMessageId', 'toolCallId'];
  * refused message is answered and no longer journaled and the turn fails; and events it can send the panel, after
  * which the turn stops at its limit (3.2).
  */
-export const PORT_BUDGETS = Object.freeze({ refusals: 20, events: 20_000 });
+export const PORT_BUDGETS = Object.freeze({ refusals: 20, events: 100_000 });
 
 export interface CopilotHostOptionsV1 {
 	launcher: RuntimeLauncherV1;
@@ -329,6 +329,9 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				return childCap.refuse(reason, keys);
 			},
 			limits: MODEL_PORT_LIMITS,
+			show: (event) => {
+				if (state.run === run && state.live) emit(run.session.id, { runId: run.runId, event });
+			},
 			onClosed: (child, reason) => {
 				if (state.activeChild === child) state.activeChild = undefined;
 				state.settledChildren.set(child.capability.id, child.capability);
@@ -829,6 +832,12 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 					end(state, run, { state: 'stopped', stoppedBy: 'limit' });
 					return;
 				}
+				// A specialist's calls are the host's own to show (9.5): the runtime never says one, nor uses its ids.
+				if (
+					copy.type.startsWith('TOOL_CALL') &&
+					(run.directDelegation || copy.toolCallId?.startsWith('dlg_'))
+				)
+					continue;
 				// A run's ids are the kernel's, never the runtime's.
 				if ('runId' in copy) copy.runId = run.runId;
 				if ('threadId' in copy) copy.threadId = run.session.id;

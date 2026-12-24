@@ -109,18 +109,6 @@ export function baseRecord(
 			})),
 			contexts: (manifest?.contexts ?? []).map((context) => context.name),
 			skills: (manifest?.skills ?? []).map((skill) => skill.name),
-			specialists: (manifest?.agents ?? []).map((agent) => ({
-				id: agent.id,
-				qualifiedId: `${entry.instance}/${agent.id}`,
-				title: agent.title,
-				description: agent.description,
-				tools: [...agent.tools],
-				budget: {
-					...SPECIALIST_BUDGET_DEFAULTS_V1,
-					...(agent.budget ?? {}),
-				},
-				hasInputSchema: agent.input_schema !== undefined,
-			})),
 		},
 		specialistDefs: (manifest?.agents ?? []).map((agent) => {
 			let compiled: ZodType | undefined;

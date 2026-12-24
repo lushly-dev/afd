@@ -417,13 +417,13 @@ export const COPILOT_TURN_KEY_ORDER = Object.freeze([
 ] as const);
 
 export const COPILOT_TURN_SECTION_DEFAULTS = Object.freeze({
-	calls: 40,
-	iterations: 16,
-	seconds: 600,
-	inputTokens: 1_000_000,
+	calls: 200,
+	iterations: 50,
+	seconds: 1_800,
+	inputTokens: 4_000_000,
 	outputTokens: 16_384,
 	units: 100,
-	delegations: 4,
+	delegations: 8,
 });
 
 /**
@@ -442,25 +442,25 @@ export const COPILOT_TURN_SECTION: SettingSectionV1 = Object.freeze({
 			calls: {
 				type: 'integer',
 				title: 'Command calls per turn',
-				description: 'From 1 to 200.',
+				description: 'From 1 to 1,000.',
 				minimum: 1,
-				maximum: 200,
+				maximum: 1_000,
 				default: COPILOT_TURN_SECTION_DEFAULTS.calls,
 			},
 			iterations: {
 				type: 'integer',
 				title: 'Model rounds per turn',
-				description: 'From 1 to 50.',
+				description: 'From 1 to 200.',
 				minimum: 1,
-				maximum: 50,
+				maximum: 200,
 				default: COPILOT_TURN_SECTION_DEFAULTS.iterations,
 			},
 			seconds: {
 				type: 'integer',
 				title: 'Wall-clock seconds per turn',
-				description: 'From 10 to 1,800.',
+				description: 'From 10 to 7,200.',
 				minimum: 10,
-				maximum: 1_800,
+				maximum: 7_200,
 				default: COPILOT_TURN_SECTION_DEFAULTS.seconds,
 			},
 			inputTokens: {
@@ -490,9 +490,9 @@ export const COPILOT_TURN_SECTION: SettingSectionV1 = Object.freeze({
 			delegations: {
 				type: 'integer',
 				title: 'Specialist delegations per turn',
-				description: 'From 1 to 16.',
+				description: 'From 1 to 32.',
 				minimum: 1,
-				maximum: 16,
+				maximum: 32,
 				default: COPILOT_TURN_SECTION_DEFAULTS.delegations,
 			},
 		},

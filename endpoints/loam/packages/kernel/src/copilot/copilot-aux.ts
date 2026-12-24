@@ -7,6 +7,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
+import type { AppSpecialistRuntimeV1 } from '../apps-runtime.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { DirectTurnOps } from './delegate-command.js';
 import {
@@ -89,11 +90,13 @@ export const copilotScopeOf = (context: CommandContext): { project?: string } =>
  * 4.5's list: agent commands (app/mounted before shell so installed tools stay within TOOLS_MAX = 128). A profile's own
  * tools come first (phase 7's section 8: a builder session's `BUILDER_TOOLS`), then the shell's `automation-*` commands
  * (#4720) so deployments past the 128-tool cap keep them visible, and `drops` leaves out what the session may not list.
+ * Past the cap, whole apps give way to their specialists (`apps/specialists.ts`' `giveWay`, #5634), so their commands
+ * stay in reach, where the list would have ended before the last ones.
  */
 export function buildCopilotTools(
 	deps: CopilotDeps,
 	toolsMax: number,
-	specialistCount = 0,
+	specialists: ReadonlyArray<Pick<AppSpecialistRuntimeV1, 'tools' | 'pack'>> = [],
 	drops: (name: string) => boolean = () => false,
 	first: readonly string[] = []
 ): ToolDescriptorV1[] {
@@ -106,7 +109,7 @@ export function buildCopilotTools(
 					: 3
 				: 2;
 	const ordered = [...deps.agentCommands()].sort((a, b) => rank(a.name) - rank(b.name));
-	return listTools(
+	const listed = listTools(
 		ordered,
 		(name) =>
 			deps.internal(name) ||
@@ -118,8 +121,10 @@ export function buildCopilotTools(
 			CHROME_ONLY.includes(name) ||
 			drops(name),
 		(name) => (deps.isMounted(name) ? (deps.mountOf?.(name) ?? null) : undefined),
-		Math.max(1, toolsMax - 1 - specialistCount)
+		Number.POSITIVE_INFINITY
 	);
+	const max = Math.max(1, toolsMax - 1 - specialists.length);
+	return (deps.giveWay?.(listed, specialists, max, first) ?? listed).slice(0, max);
 }
 
 /** A turn's spending across its runs (4.4). */
