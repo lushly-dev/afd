@@ -689,7 +689,7 @@ pub fn rollback_pending(
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if systemd_user_active() {
-            disable_and_remove_systemd(&svc);
+            disable_and_remove_systemd(&svc, true);
         } else {
             let _ = stop_engine_run(data, id, custom_data_dir, true);
             remove_launch_descriptor(data, id, true);
@@ -782,6 +782,16 @@ pub fn unregister_service(
     custom_data_dir: Option<&Path>,
     id: &str,
 ) -> Result<(), PluginError> {
+    unregister(data, custom_data_dir, id, true)
+}
+
+/// [`unregister_service`]; without `wait`, `systemd` is not waited for while it stops the engine.
+fn unregister(
+    data: &Path,
+    custom_data_dir: Option<&Path>,
+    id: &str,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] wait: bool,
+) -> Result<(), PluginError> {
     let svc = service_id(id, custom_data_dir)?;
     if let Some(test_dir) = test_service_dir(custom_data_dir) {
         let _ = stop_engine_run(data, id, custom_data_dir, false);
@@ -810,7 +820,7 @@ pub fn unregister_service(
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if systemd_user_active() {
-            disable_and_remove_systemd(&svc);
+            disable_and_remove_systemd(&svc, wait);
         }
         let _ = stop_engine_run(data, id, custom_data_dir, false);
         let _ = stop_engine_run(data, id, custom_data_dir, true);
@@ -1053,13 +1063,17 @@ fn write_test_service_descriptors(
     Ok(())
 }
 
-fn remove_test_service_descriptors(test_dir: &Path, svc: &str) {
-    for name in [
+fn test_service_descriptors(svc: &str) -> [String; 4] {
+    [
         format!("dev.lushly.loam.plugin.{svc}.plist"),
         format!("loam-plugin-{svc}.service"),
         format!("loam-plugin-{svc}.desktop"),
         format!("LoamPlugin.{svc}.run"),
-    ] {
+    ]
+}
+
+fn remove_test_service_descriptors(test_dir: &Path, svc: &str) {
+    for name in test_service_descriptors(svc) {
         let _ = std::fs::remove_file(test_dir.join(name));
     }
 }
@@ -1266,10 +1280,12 @@ fn write_and_enable_systemd(svc: &str, spec: &ServiceSpec<'_>) -> Result<(), Plu
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn disable_and_remove_systemd(svc: &str) {
+fn disable_and_remove_systemd(svc: &str, wait: bool) {
     let unit_name = format!("loam-plugin-{svc}.service");
     let _ = Command::new("systemctl")
-        .args(["--user", "disable", "--now", &unit_name])
+        .args(["--user", "disable", "--now"])
+        .args((!wait).then_some("--no-block"))
+        .arg(&unit_name)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1461,6 +1477,10 @@ mod windows_registry {
         }
     }
 }
+
+#[path = "service_retire.rs"]
+mod retire;
+pub use retire::retire;
 
 #[cfg(test)]
 #[path = "service_tests.rs"]

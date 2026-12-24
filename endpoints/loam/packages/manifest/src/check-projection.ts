@@ -52,14 +52,26 @@ function admitted(value: unknown): boolean {
 
 /**
  * Whether a version 4 projection's `host` is one `projection.v4.json` admits (phase 6 specification, 3.3):
- * none, or a kind, with `kernel: 'api/kernel'` exactly when the kind is `hosted`, and no other key.
+ * none, or a kind, with `kernel: 'api/kernel'` exactly when the kind is `hosted`, and no other key but `skills` and, in
+ * the desktop's version 4 alone, `unreadable_plugins` (#5670): the plugins it left out, at least one and none twice.
  */
-function hostAdmitted(value: unknown): boolean {
+function hostAdmitted(value: unknown, version: unknown): boolean {
 	if (value === undefined) return true;
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-	const { kind, kernel, skills, ...rest } = value as Record<string, unknown>;
+	const {
+		kind,
+		kernel,
+		skills,
+		unreadable_plugins: unreadable,
+		...rest
+	} = value as Record<string, unknown>;
 	if (Object.keys(rest).length > 0) return false;
 	if (skills !== undefined && typeof skills !== 'boolean') return false;
+	if (unreadable !== undefined) {
+		if (version !== 4 || kind !== 'desktop' || !Array.isArray(unreadable)) return false;
+		if (unreadable.length === 0 || new Set(unreadable).size !== unreadable.length) return false;
+		if (!unreadable.every((id) => typeof id === 'string' && PLUGIN_ID.test(id))) return false;
+	}
 	if (kind === 'hosted') return kernel === 'api/kernel';
 	return (kind === 'static' || kind === 'desktop') && kernel === undefined;
 }
@@ -207,7 +219,7 @@ export function checkProjection(json: unknown): ProjectionRead | ProjectionSchem
 	const version = rest.deployment_version;
 	if (version === 3 || version === 4 || version === 5) {
 		if (!admitted(identity)) return refusedAt('identity');
-		if (version === 3 ? host !== undefined : !hostAdmitted(host)) return refusedAt('host');
+		if (version === 3 ? host !== undefined : !hostAdmitted(host, version)) return refusedAt('host');
 		if (copilot !== undefined && (version === 3 || !copilotAdmitted(copilot)))
 			return refusedAt('copilot');
 		if (packs !== undefined && (version !== 5 || !packsAdmitted(packs))) return refusedAt('packs');

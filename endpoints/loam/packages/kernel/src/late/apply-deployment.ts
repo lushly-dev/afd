@@ -11,7 +11,7 @@ export interface AppliedProjection {
 	workspace: { id: string; name: string };
 	apps: readonly object[];
 	/** A version 4 projection's host (phase 6 specification, 3.3). */
-	host?: { kind: 'static' | 'hosted' | 'desktop' };
+	host?: { kind: 'static' | 'hosted' | 'desktop'; unreadable_plugins?: readonly string[] };
 	/** Hosted routing rules version recorded for replay parity (phase 5 specification, 10.1.7). */
 	hostedRoutingVersion?: number;
 }

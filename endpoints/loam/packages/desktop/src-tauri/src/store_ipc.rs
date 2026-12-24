@@ -103,5 +103,7 @@ pub(crate) fn locked_startup(bundled: site::Lookup) -> StartupResult {
         models: Err(store::LOCKED),
         inbound: false,
         reconciled: false,
+        unreadable: Vec::new(),
+        engines_may_be_running: Vec::new(),
     }
 }

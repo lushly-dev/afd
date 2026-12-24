@@ -1393,11 +1393,12 @@ export async function createLateParts(
 			} catch (cause) {
 				reportLate(cause);
 			}
-			// Removed/changed experiments settled before any enable can run (5.1, I6).
+			// Removed/changed experiments settled before any enable can run (5.1, I6); none is removed while a plugin is left
+			// out, as the projection's host says (#5670).
 			// On a hosted browser, skip before `trust.begin()` so pre-existing browser-local entries are migrated first (10.1.3).
 			try {
-				const changed =
-					replaying || trust?.servesPhase4() ? undefined : await experiments?.settleChanges();
+				const kept = replaying || trust?.servesPhase4();
+				const changed = kept ? undefined : await experiments?.settleChanges(projection.host);
 				if (changed) await run('experiment-settle', changed);
 			} catch (cause) {
 				reportLate(cause);

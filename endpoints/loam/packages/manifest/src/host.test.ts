@@ -346,3 +346,49 @@ describe('P8-S3: optional host.skills boolean across v4 and v5 deployments and p
 		}
 	});
 });
+
+describe('#5670: optional host.unreadable_plugins, version 4 desktop projections alone', () => {
+	const admitted = [
+		{ kind: 'desktop', unreadable_plugins: ['mail'] },
+		{ kind: 'desktop', skills: false, unreadable_plugins: ['a', 'mail-2'] },
+	];
+	const refused = [
+		{ kind: 'desktop', unreadable_plugins: [] },
+		{ kind: 'desktop', unreadable_plugins: ['mail', 'mail'] },
+		{ kind: 'desktop', unreadable_plugins: ['Mail'] },
+		{ kind: 'desktop', unreadable_plugins: [1] },
+		{ kind: 'desktop', unreadable_plugins: 'mail' },
+		{ kind: 'static', unreadable_plugins: ['mail'] },
+		{ kind: 'hosted', kernel: 'api/kernel', unreadable_plugins: ['mail'] },
+	];
+
+	it('the schema and readProjection agree on every case', () => {
+		const ajv = schemaAjv();
+		for (const version of [4, 5] as const) {
+			const validate = ajv.getSchema(readSchema('projection', version).$id);
+			if (!validate) throw new Error(`projection.v${version}.json is not compiled`);
+			for (const [hosts, ok] of [
+				[admitted, version === 4],
+				[refused, false],
+			] as const) {
+				for (const host of hosts) {
+					const json = { ...PROJECTION, deployment_version: version, host };
+					const said = `v${version} ${JSON.stringify(host)}`;
+					expect(readProjection(json).ok, said).toBe(ok);
+					expect(validate(json), said).toBe(ok);
+				}
+			}
+		}
+	});
+
+	it('no deployment file may say it: only the desktop writes it', () => {
+		expect(readDeployment(file({ kind: 'desktop', unreadable_plugins: ['mail'] })).ok).toBe(false);
+	});
+
+	it('has stage B read the projection though it lists no app', () => {
+		const read = (host: unknown) => readBoot({ ...PROJECTION, apps: [], host })?.hasPacks;
+		expect(read({ kind: 'desktop', unreadable_plugins: ['mail'] })).toBe(true);
+		expect(read({ kind: 'desktop' })).toBeUndefined();
+		expect(read({ kind: 'desktop', unreadable_plugins: [] })).toBeUndefined();
+	});
+});

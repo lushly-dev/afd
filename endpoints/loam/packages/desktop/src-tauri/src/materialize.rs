@@ -14,6 +14,7 @@ use crate::js_json::{self, Json};
 use crate::models::{KeyRef, Kind, Provider};
 use crate::mounts::read_owner_only;
 use crate::plugin_manifest::{self, AuthMode};
+use crate::unreadable::{Unreadable, keep_fallback_keys};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -96,6 +97,8 @@ pub struct Materialized {
     /// startup reconciliation detects uncommitted app-only JS upgrades even when `deployment.json`,
     /// `generation`, and filenames are identical.
     bundles_marker: String,
+    /// The plugins left out because their manifests can't be read (#5670).
+    pub unreadable: Vec<Unreadable>,
     packages: Vec<Package>,
 }
 
@@ -156,6 +159,18 @@ fn read_regular(path: &Path, max: usize) -> Result<Vec<u8>, &'static str> {
         .read_to_end(&mut bytes)
         .map_err(|_| INVALID)?;
     (bytes.len() <= max).then_some(bytes).ok_or(INVALID)
+}
+
+/// An installed bundle, by its plugin's id and its digest, and its manifest's bytes, unread: a real directory under `<data>/plugins/` and a regular
+/// file in it, no link anywhere, within its bound. Anything else is [`INVALID`], which fails the desktop closed.
+pub(crate) fn installed_manifest(
+    data: &Path,
+    plugin: &str,
+    bundle: &str,
+) -> Result<(PathBuf, Vec<u8>), &'static str> {
+    let root = directory_under(data, ["plugins", plugin, bundle])?;
+    let bytes = read_regular(&root.join("plugin-manifest.json"), MANIFEST_MAX)?;
+    Ok((root, bytes))
 }
 
 /// Every file under a package's directory, relative: regular files and directories only, no link anywhere.
@@ -798,10 +813,20 @@ pub fn project_with_fallbacks(
     let mut built: Vec<Built> = Vec::new();
     let mut instances = HashSet::new();
     let mut domains = HashSet::new();
+    let mut unreadable = Vec::new();
     for plugin in &state.plugins {
-        let root = directory_under(data, ["plugins", &plugin.id, &plugin.bundle_sha256])?;
-        let bytes = read_regular(&root.join("plugin-manifest.json"), MANIFEST_MAX)?;
-        let (manifest, ordered) = plugin_manifest::read(&bytes).ok_or(INVALID)?;
+        let (root, bytes) = installed_manifest(data, &plugin.id, &plugin.bundle_sha256)?;
+        // Left out alone (#5670): nothing of it is read further, and its record stays in the state.
+        let (manifest, ordered) = match plugin_manifest::read_or_reason(&bytes) {
+            Ok(read) => read,
+            Err(reason) => {
+                unreadable.push(Unreadable {
+                    id: plugin.id.clone(),
+                    reason,
+                });
+                continue;
+            }
+        };
         if manifest.plugin.id != plugin.id {
             return Err(INVALID);
         }
@@ -957,14 +982,18 @@ pub fn project_with_fallbacks(
         ("id", Json::str(&state.workspace.id)),
         ("name", Json::str(&state.workspace.name)),
     ]);
-    let host = if state.skills_emit {
-        Json::obj([("kind", Json::str("desktop"))])
-    } else {
-        Json::obj([
-            ("kind", Json::str("desktop")),
-            ("skills", Json::Bool(false)),
-        ])
-    };
+    let mut host = vec![("kind".to_owned(), Json::str("desktop"))];
+    if !state.skills_emit {
+        host.push(("skills".to_owned(), Json::Bool(false)));
+    }
+    // So the kernel does not take a left out plugin's apps as removed. Absent when there is none, so every other
+    // projection and generation stays as it was.
+    if !unreadable.is_empty() {
+        unreadable.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids = unreadable.iter().map(|each| Json::str(&each.id)).collect();
+        host.push(("unreadable_plugins".to_owned(), Json::Arr(ids)));
+    }
+    let host = Json::Obj(host);
     // Each provider's id, kind and model, never its key or endpoint (phase 5 specification, 4.1).
     let copilot = state.copilot.as_ref().map(|copilot| {
         let default = copilot
@@ -1078,6 +1107,7 @@ pub fn project_with_fallbacks(
         mounts: js_json::pretty(&mounts),
         frame_src,
         bundles_marker,
+        unreadable,
         packages: built.into_iter().map(|app| app.package).collect(),
     })
 }
@@ -1324,6 +1354,7 @@ pub fn reconcile(
     shell_build: &str,
 ) -> Result<(Materialized, bool), &'static str> {
     let built = project(data, state, profile)?;
+    keep_fallback_keys(data, state, &built.unreadable)?;
     let mut rewrote = false;
     if site_needs_reconcile(data, &built, shell_build) {
         swap_site(data, &built, shell_build)?;
@@ -1375,6 +1406,7 @@ pub fn commit_with_fallbacks(
     if state_bytes.len() > desktop_state::FILE_MAX {
         return Err(INVALID);
     }
+    keep_fallback_keys(data, state, &built.unreadable)?;
     swap_site(data, &built, shell_build)?;
     for (name, bytes) in [
         ("mounts.json", built.mounts.as_bytes()),

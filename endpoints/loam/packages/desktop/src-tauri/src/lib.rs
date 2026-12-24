@@ -40,6 +40,7 @@ pub mod store_backup;
 pub mod store_ipc;
 pub mod store_json;
 pub mod store_query;
+pub mod unreadable;
 pub mod updater;
 
 use models::{Emit, Models};
@@ -112,6 +113,10 @@ pub struct StartupResult {
     /// True when managed-mode startup reconciled one or more generated artifacts against
     /// committed `desktop-state.json`.
     pub reconciled: bool,
+    /// The plugins left out because their manifests can't be read (#5670).
+    pub unreadable: Vec<unreadable::Unreadable>,
+    /// Of those, the ones whose engine could not be confirmed stopped.
+    pub engines_may_be_running: Vec<String>,
 }
 
 fn cli_startup(data: &std::path::Path, bundled: site::Lookup) -> StartupResult {
@@ -132,6 +137,8 @@ fn cli_startup(data: &std::path::Path, bundled: site::Lookup) -> StartupResult {
         models: providers,
         inbound,
         reconciled: false,
+        unreadable: Vec::new(),
+        engines_may_be_running: Vec::new(),
     }
 }
 
@@ -146,6 +153,8 @@ fn fail_closed_startup(code: &'static str, bundled: site::Lookup) -> StartupResu
         models: Err(code),
         inbound: false,
         reconciled: false,
+        unreadable: Vec::new(),
+        engines_may_be_running: Vec::new(),
     }
 }
 
@@ -198,15 +207,20 @@ pub fn startup_prepare(
                 models: Ok(Vec::new()),
                 inbound: false,
                 reconciled: false,
+                unreadable: Vec::new(),
+                engines_may_be_running: Vec::new(),
             }
         }
         Ok(desktop_state::Mode::Managed(Some(mut state))) => {
             if let Err(code) = desktop_state::sweep_orphans(data) {
                 return fail_closed_startup(code, bundled);
             }
+            // First, so nothing below starts or runs the engine of a plugin whose manifest can't be read (#5670).
+            let custom_dir = keychain::custom_data_dir();
+            let engines_may_be_running =
+                unreadable::retire_engines(data, &state, custom_dir.as_deref());
             // Retry any pending token revocations automatically on startup (amendment 7.4)
             // and rotate plugin stderr logs / refresh Windows HKCU Run paths (6.1 & 6.2).
-            let custom_dir = keychain::custom_data_dir();
             if !state.pending_revocations.is_empty() {
                 plugins::retry_pending_revocations_under_lock(data, &mut state);
             }
@@ -216,6 +230,16 @@ pub fn startup_prepare(
                     Ok(outcome) => outcome,
                     Err(code) => return fail_closed_startup(code, bundled),
                 };
+            for unreadable::Unreadable { id, reason } in &built.unreadable {
+                eprintln!(
+                    "loam-desktop: plugin {id} is left out: {reason}; its saved record and data are kept"
+                );
+                if engines_may_be_running.contains(id) {
+                    eprintln!(
+                        "loam-desktop: plugin {id}'s engine could not be confirmed stopped; it may still be running"
+                    );
+                }
+            }
             let site = match site::Site::try_managed(&data.join("site"), bundled, built.frame_src) {
                 Ok(site) => site,
                 Err(bundled) => return fail_closed_startup(materialize::FAILED, bundled),
@@ -238,6 +262,8 @@ pub fn startup_prepare(
                 models: providers,
                 inbound,
                 reconciled,
+                unreadable: built.unreadable,
+                engines_may_be_running,
             }
         }
     }
@@ -792,10 +818,9 @@ pub fn run() {
             app.manage(InboundState::default());
             app.manage(DataDirectory(data.clone()));
             app.manage(Arc::new(Models::new(startup.models)));
-            app.manage(Arc::new(setup_window::SetupState::new(
-                bundled_factory,
-                failed_closed,
-            )));
+            let mut setup = setup_window::SetupState::new(bundled_factory, failed_closed);
+            setup.engines_may_be_running = startup.engines_may_be_running;
+            app.manage(Arc::new(setup));
             app.manage(Arc::new(notices_window::NoticesState::new()));
             app.set_menu(menu(&handle)?)?;
             app.on_menu_event(|app, event| match event.id().as_ref() {

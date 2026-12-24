@@ -337,3 +337,39 @@ fn systemd_enable_refuses_temp_exec_and_uses_fake_dir_and_stub_runner() {
         "unit file must be cleaned up when systemctl enable fails"
     );
 }
+
+#[test]
+fn a_unit_counts_as_stopped_only_when_systemd_says_so_or_there_was_none() {
+    use super::retire::systemd_stopped;
+    for had_unit in [false, true] {
+        for stopped in ["inactive\n", "failed\n", "unknown\n"] {
+            assert!(systemd_stopped(had_unit, Some(stopped)));
+        }
+        for other in ["active\n", "activating\n", "deactivating\n", "reloading\n"] {
+            assert!(!systemd_stopped(had_unit, Some(other)), "{other:?}");
+        }
+        // No answer: the user manager can't be reached, or `systemctl` can't be run.
+        for unanswered in [None, Some(""), Some("\n")] {
+            assert_eq!(systemd_stopped(had_unit, unanswered), !had_unit);
+        }
+    }
+}
+
+#[test]
+fn a_supervisor_reads_what_to_run_only_once_it_holds_the_slot() {
+    // `retire` removes the descriptor and then finds the slot free, so a supervisor must not hold one it read before.
+    let data = crate::test_dir();
+    let data = data.path();
+    let held = crate::engine_run::hold_slot(data, "mail", Some(data));
+    assert_eq!(
+        crate::engine_run::supervise(data, "mail", Some(data), false),
+        0,
+        "the slot decides first"
+    );
+    drop(held);
+    assert_eq!(
+        crate::engine_run::supervise(data, "mail", Some(data), false),
+        1,
+        "then the missing descriptor"
+    );
+}

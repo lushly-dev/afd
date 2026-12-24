@@ -8,7 +8,8 @@ use crate::plugin_manifest::{AuthMode, Target};
 use crate::plugins::{
     InstalledPluginSummaryV1, PendingRevocationSummaryV1, PluginHost, RotateTokenResult,
     ServiceAction, ServiceActionResult, UninstallResult, installed_plugin_manifest,
-    read_managed_state, read_mounts_bearer, resolve_binary_path, utc_timestamp_now,
+    read_managed_state, read_mounts_bearer, resolve_binary_path, unreadable_error,
+    utc_timestamp_now,
 };
 use crate::plugins_engine::{
     ProbeOutcome, pair_engine, poll_engine_health_blocking, probe_error, unpair_engine,
@@ -20,6 +21,7 @@ use crate::plugins_error::{
 };
 use crate::service::{self, ServiceSpec};
 use crate::site;
+use crate::unreadable;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -94,6 +96,8 @@ pub fn uninstall(host: &PluginHost<'_>, plugin_id: &str) -> Result<UninstallResu
             } else {
                 let _ = (host.keychain.delete)(&kc_service, &format!("{app}.{tok_id}"));
             }
+        } else if file_fallback {
+            unreadable::delete_fallback_key(host.data, &state, &installed, &tok_id);
         }
         if let Some(binary) = binary_opt {
             if unpair_engine(&binary, &tok_id).is_ok() {
@@ -215,14 +219,24 @@ fn verify_and_unpair_revocation(
         return Err(PluginError::from_code(PLUGIN_PAIR_FAILED));
     }
 
-    unpair_engine(&entry.binary_path, &entry.token_id)?;
-    state.pending_revocations.remove(pos);
-
-    let version_dir = canonical_bin
+    let version = canonical_bin
         .strip_prefix(&canonical_parent)
         .ok()
         .and_then(|rel| rel.components().next())
-        .map(|comp| canonical_parent.join(comp.as_os_str()));
+        .map(|comp| comp.as_os_str().to_owned());
+    // `unpair` runs the engine's own program, so it waits until the manifests of the bundle it is from, and of the one
+    // installed now, can both be read (#5670). An uninstalled plugin's bundle stays for as long as its token does.
+    let installed = state.plugins.iter().find(|p| p.id == entry.plugin_id);
+    let readable = |bundle: &str| unreadable::readable(data, &entry.plugin_id, bundle);
+    let from = version.as_deref().and_then(|name| name.to_str());
+    if !from.is_some_and(readable) || !installed.is_none_or(|p| readable(&p.bundle_sha256)) {
+        return Err(unreadable_error(&entry.plugin_id));
+    }
+
+    unpair_engine(&entry.binary_path, &entry.token_id)?;
+    state.pending_revocations.remove(pos);
+
+    let version_dir = version.map(|name| canonical_parent.join(name));
 
     Ok(RevocationCleanup {
         canonical_parent,
@@ -560,6 +574,8 @@ pub fn list_installed(
             engine_port: installed.engine.as_ref().map(|e| e.port),
             token_id: installed.engine.as_ref().and_then(|e| e.token_id.clone()),
             has_engine: installed.engine.is_some(),
+            unreadable: unreadable::refusal(host.data, installed).ok().flatten(),
+            engine_may_be_running: false,
         });
     }
     let revocations = state

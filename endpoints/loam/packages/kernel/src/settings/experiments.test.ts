@@ -5,10 +5,19 @@
  * the pure rules are in `experiment-rules.test.ts`; P4-E2's sweep in `scope/settings-sweep.test.ts`.
  */
 
+import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { IdentityV1, ManifestV5, ProjectionV3, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import {
+	type BootProjectionV2,
+	type IdentityV1,
+	type ManifestV5,
+	type ProjectionV3,
+	type ProjectionV4,
+	readBoot,
+} from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createKernel } from '../kernel.js';
 import type { MembershipV1 } from '../scope/access.js';
 import {
 	createScopedWorkspace,
@@ -17,7 +26,7 @@ import {
 	scopedDeployment,
 	scopedPackages,
 } from '../scope/fixtures.js';
-import { createFixturePorts, replayKernel } from '../testing.js';
+import { createFixedEnvironment, createFixturePorts, replayKernel } from '../testing.js';
 import { PROBE_DOCUMENTS_DEFINITION, PROBE_DOCUMENTS_MANIFEST } from '../testing-documents.js';
 import type { AppDetail, AppSummary, LoamKernel } from '../types.js';
 import { EXPERIMENT_TABLE } from './experiments.js';
@@ -119,6 +128,21 @@ const tableOf = async (store: DataAdapter) =>
 	(await store.list<{ kind?: string }>(EXPERIMENT_TABLE)).data.filter(
 		(row) => row.kind !== 'declared'
 	);
+/** `store`, whose first list of `table` is refused. */
+const failingOnce = (store: DataAdapter, table: string): DataAdapter => {
+	let failed = false;
+	return new Proxy(store, {
+		get(target, key) {
+			const value = Reflect.get(target, key, target);
+			if (typeof value !== 'function') return value;
+			return (...given: unknown[]) => {
+				if (key !== 'list' || given[0] !== table || failed) return value.apply(target, given);
+				failed = true;
+				return Promise.reject(new Error('The table could not be read'));
+			};
+		},
+	});
+};
 const notices = async (store: DataAdapter) =>
 	(await store.list<{ source: string; title: string; kind?: string }>(NOTIFICATION_TABLE)).data
 		.filter((row) => row.source === 'shell' && row.kind !== 'confirmation')
@@ -868,6 +892,71 @@ describe("P4-E5: the reviews' cases (step 9)", () => {
 		await first.kernel.call('experiment-enable', { experiment: PANE, audience: 'workspace' });
 		await first.kernel.dispose();
 		await workspace({ store, empty: true, deployment: scopedDeployment() });
+		expect((await tableOf(store)).map(({ kind }) => kind)).toEqual(['removed', 'removed']);
+	});
+
+	it('keeps every choice while the desktop leaves a plugin out, and settles a real removal at the next whole start (#5670)', async () => {
+		const store = new MemoryAdapter();
+		const first = await workspace({ store });
+		await first.kernel.call('experiment-enable', { experiment: PANE, audience: 'workspace' });
+		await first.kernel.call('experiment-enable', { experiment: BETA, audience: 'person' });
+		await first.kernel.dispose();
+		const without = (host: object) =>
+			({ ...scopedDeployment(), generation: 'without', deployment_version: 4, host }) as never;
+		// Someone removes the probe plugin while another plugin, `mail`, can't be read: the kernel can't tell whose it was.
+		for (let start = 0; start < 2; start++) {
+			const away = await workspace({
+				store,
+				empty: true,
+				deployment: without({ kind: 'desktop', unreadable_plugins: ['mail'] }),
+			});
+			await away.kernel.dispose();
+			expect((await tableOf(store)).map(({ kind }) => kind)).toEqual([undefined]);
+		}
+		// The same when the plugin left out was the only one, so the page's boot record lists no app.
+		const projection = {
+			...(without({ kind: 'desktop', unreadable_plugins: ['probe'] }) as object),
+			apps: [],
+		} as never;
+		for (const given of [
+			{
+				boot: readBoot(projection) as BootProjectionV2,
+				appsLoader: async () => ({ deployment: projection, ports: ports() }),
+			},
+			{ deployment: projection, ports: ports() },
+			// The first read of the table fails, and the settle with it.
+			{ deployment: projection, ports: ports(), store: failingOnce(store, EXPERIMENT_TABLE) },
+		]) {
+			const alone = await createKernel({
+				store,
+				storeKind: 'memory',
+				journal: new MemoryJournalSink(),
+				auth: new MockAuthAdapter(),
+				environment: createFixedEnvironment(),
+				host: 'test',
+				...given,
+			});
+			expect((await alone.call('experiment-list')).success).toBe(true);
+			// A change of person settles again, with nothing said of the host.
+			await alone.call('auth-sign-in', {
+				method: 'credentials',
+				email: 'a@example.com',
+				password: 'x',
+			});
+			await alone.call('experiment-list');
+			await alone.dispose();
+			expect((await tableOf(store)).map(({ kind }) => kind)).toEqual([undefined]);
+		}
+		// Back, both are as they were.
+		const back = await workspace({ store, empty: true });
+		expect((await list(back.kernel)).map(({ fullId, on }) => [fullId, on])).toEqual([
+			[BETA, true],
+			[PANE, true],
+		]);
+		await back.kernel.dispose();
+		// Gone for good, with nothing left out: removed.
+		const gone = await workspace({ store, empty: true, deployment: without({ kind: 'desktop' }) });
+		await gone.kernel.dispose();
 		expect((await tableOf(store)).map(({ kind }) => kind)).toEqual(['removed', 'removed']);
 	});
 

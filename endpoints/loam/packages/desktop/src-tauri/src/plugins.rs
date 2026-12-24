@@ -26,7 +26,7 @@ use crate::plugins_error::{
     DESKTOP_CLI_MANAGED, DESKTOP_MATERIALIZE_FAILED, DESKTOP_STATE_INVALID,
     PLUGIN_ALREADY_INSTALLED, PLUGIN_CONFLICT, PLUGIN_HASH_MISMATCH, PLUGIN_KEY_TOO_LONG,
     PLUGIN_KEYCHAIN_UNAVAILABLE, PLUGIN_PAIR_FAILED, PLUGIN_PROPOSAL_EXPIRED,
-    PLUGIN_TARGET_UNSUPPORTED, PluginError,
+    PLUGIN_TARGET_UNSUPPORTED, PLUGIN_UNREADABLE, PluginError,
 };
 pub(crate) use crate::plugins_ops::retry_pending_revocations_under_lock;
 pub use crate::plugins_ops::{
@@ -229,6 +229,12 @@ pub struct InstalledPluginSummaryV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
     pub has_engine: bool,
+    /// Why this Loam can't read its manifest, when it can't (#5670): the plugin is left out until it can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+    /// It is left out, and at startup its engine could not be confirmed stopped.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub engine_may_be_running: bool,
 }
 
 /// Sanitized summary of a retryable pending revocation.
@@ -370,6 +376,11 @@ pub(crate) fn read_managed_state(data: &Path) -> Result<DesktopState, PluginErro
     }
 }
 
+/// What is refused because `plugin`'s installed manifest can't be read (#5670).
+pub(crate) fn unreadable_error(plugin: &str) -> PluginError {
+    PluginError::with_key(PLUGIN_UNREADABLE, plugin)
+}
+
 pub(crate) fn installed_plugin_manifest(
     data: &Path,
     plugin: &InstalledPlugin,
@@ -380,8 +391,8 @@ pub(crate) fn installed_plugin_manifest(
         .join(&plugin.bundle_sha256);
     let bytes = std::fs::read(root.join("plugin-manifest.json"))
         .map_err(|_| PluginError::from_code(DESKTOP_STATE_INVALID))?;
-    let (manifest, _) = crate::plugin_manifest::read(&bytes)
-        .ok_or_else(|| PluginError::from_code(DESKTOP_STATE_INVALID))?;
+    let (manifest, _) =
+        crate::plugin_manifest::read(&bytes).ok_or_else(|| unreadable_error(&plugin.id))?;
     let mut app_ids = HashSet::new();
     let mut domains = HashSet::new();
     for app in &manifest.apps {
@@ -686,6 +697,16 @@ pub fn confirm(
         let _ = std::fs::remove_dir_all(&pending.staging_dir);
         return Err(PluginError::from_code(PLUGIN_PROPOSAL_EXPIRED));
     }
+    // Conflicts with a plugin left out can't be checked, so nothing is installed or upgraded until it can be read
+    // (#5670). Inspect refuses it too; this is for one that became unreadable since.
+    if let Some(other) = state
+        .plugins
+        .iter()
+        .find(|other| !matches!(crate::unreadable::refusal(host.data, other), Ok(None)))
+    {
+        let _ = std::fs::remove_dir_all(&pending.staging_dir);
+        return Err(unreadable_error(&other.id));
+    }
     let new_app_ids: HashSet<&str> = pending
         .manifest
         .apps
@@ -800,6 +821,8 @@ pub fn confirm(
             engine_port: None,
             token_id: None,
             has_engine: false,
+            unreadable: None,
+            engine_may_be_running: false,
         });
     };
 
@@ -1268,6 +1291,8 @@ pub fn confirm(
         engine_port: Some(port),
         token_id: final_token_id,
         has_engine: true,
+        unreadable: None,
+        engine_may_be_running: false,
     })
 }
 
