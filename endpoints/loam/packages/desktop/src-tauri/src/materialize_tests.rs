@@ -618,7 +618,11 @@ fn an_older_loams_refusal_changes_no_saved_state_and_upgrading_again_restores_ev
     let data = crate::test_dir();
     let mut state = install(data.path(), &golden);
     state.copilot = None;
-    let profile = golden_profile(&golden);
+    // A start accepts only this computer's own sandbox origin, not the fixture's.
+    let profile = Profile {
+        sandbox_origin: crate::site::sandbox_origin(),
+        ..golden_profile(&golden)
+    };
     commit(data.path(), &state, &profile, SHELL_BUILD_ID).unwrap();
     let manifest = data
         .path()
