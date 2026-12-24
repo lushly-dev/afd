@@ -327,12 +327,12 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			'afd-batch',
 			'afd-pipe',
 			'specimen-brief',
+			'specimen-page-check',
 			'design-states',
 			'design-card-list',
 			'decision-record',
 			'specimen-review',
 			'specimen-validate',
-			'panel-walk',
 			'panel-review',
 		]);
 		expect(
@@ -346,12 +346,6 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		).toEqual({
 			defaultBytes: 32768,
 			maxBytes: 98304,
-		});
-		expect(
-			hybridTools.find((t) => t.name === 'panel-walk')?._meta?.['dev.afd/outputBudget']
-		).toEqual({
-			defaultBytes: 24576,
-			maxBytes: 65536,
 		});
 		expect(
 			hybridTools.find((t) => t.name === 'design-card-list')?._meta?.['dev.afd/outputBudget']
@@ -1168,6 +1162,28 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		}
 	});
 
+	it('tells an agent how to run a command the hybrid list leaves out', async () => {
+		const { url } = await mountHandler();
+		const { json } = await postMcp(url, {
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'server/discover',
+			params: {
+				_meta: {
+					'io.modelcontextprotocol/protocolVersion': MODERN,
+					'io.modelcontextprotocol/clientCapabilities': urlCaps(),
+				},
+			},
+		});
+		const { instructions } = json.result as { instructions: string };
+		// The instructions send agents to commands the list leaves out, such as decision-check.
+		expect((await listTools(url)).map((tool) => tool.name)).not.toContain('decision-check');
+		expect(instructions).toContain('decision-check');
+		for (const tool of ['afd-discover', 'afd-detail', 'afd-call']) {
+			expect(instructions).toContain(tool);
+		}
+	});
+
 	it('exposes panel-walk over MCP with modality enforcement and outputBudget metadata', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'specimen-mcp-panel-walk-'));
 		try {
@@ -1187,7 +1203,7 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 					},
 				})
 			);
-			const { url } = await mountHandler({ dir });
+			const { url } = await mountHandler({ dir, toolStrategy: 'individual' });
 			const listed = await listTools(url);
 			const walkTool = listed.find((t) => t.name === 'panel-walk');
 			expect(walkTool?._meta?.['dev.afd/outputBudget']).toEqual({
@@ -1209,8 +1225,11 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 				code: 'MODALITY_FORBIDDEN',
 			});
 
+			// The default list leaves panel-walk out, so an agent there runs it through afd-call.
+			const { url: hybridUrl } = await mountHandler({ dir });
+			expect((await listTools(hybridUrl)).map((tool) => tool.name)).not.toContain('panel-walk');
 			const ok = mcpResult(
-				await callTool(url, 'panel-walk', {
+				await callViaAfd(hybridUrl, 'panel-walk', {
 					job: 'checkout-out-of-stock',
 					persona: 'p-sr',
 					modality: 'screen-reader',

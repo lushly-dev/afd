@@ -734,7 +734,8 @@ command-level error code on `specimen-pattern-fork`/`compare`/`merge`.)*
   `decision-record`, `specimen-review`, `specimen-validate`, `panel-walk`, `panel-review`,
   `design-release`) or categorized `grouped` (`specimen`, `design`, `panel`, `decision`), leaving
   the rest reachable via `afd-discover` / `afd-detail`. (2026-12-22, #5568: `specimen-brief` leads
-  the list, so `design-release` is reached through `afd-call`.)
+  the list, so `design-release` is reached through `afd-call`. 2026-12-24: `specimen-page-check`
+  follows it, so `panel-walk`, which `panel-review` runs for its members, is too.)
 
 ### 5.2 What a model is told (with no skill installed)
 - **Self-guiding `nextSteps`:** `design-states`, `panel-review`, `design-release`,
