@@ -11,10 +11,14 @@
  * call takes the kernel's own path: its queue, phase 3's rules, the autonomy gate and confirmations (phase 5's 6.1,
  * phase 4's 7.2), and the journal.
  *
- * **What it serves** (D138): a shell command in {@link DESKTOP_MCP_COMMANDS}, and an app's own command, native or
- * view, whose definition sets `expose.mcp: true`, each registered and exposed to the agent interface, as 10.8's "app
- * commands" reads. Never a mounted instance's command, page state, or a human, owner, session or internal command.
- * `SHELL_EXPOSE` does not change.
+ * **What it serves** (D138, D252): a shell command in {@link DESKTOP_MCP_COMMANDS}; an app's own command, native or
+ * view, whose definition sets `expose.mcp: true`; and every mounted instance's command that is open to agents, the set
+ * Loam's own agent reaches (#5633). Each is registered and exposed to the agent interface. Never page state, or a human,
+ * owner, session or internal command. An app that is disabled, refused or unable to open in the scope the list was asked
+ * for is left out of it, and its commands' calls are the kernel's to refuse. `SHELL_EXPOSE` does not change.
+ *
+ * **What it withholds:** a unit (phase 5's 7.3), which an app hands to a writer that sees nothing else. An outside
+ * agent's context is its own, so it is told where the answer went instead.
  *
  * **What it labels** (phase 5's 5.1, #4181): every `tools/call` result carries `dev.loam/labels` beside its `data`, as
  * the copilot's gate reads them, so an outside agent can tell content written by someone else from Loam's own claims.
@@ -28,6 +32,7 @@ import {
 	createDirectToolSurface,
 	type DirectCommandRegistry,
 } from '@lushly-dev/afd-server/direct';
+import type { InboundRulesV1 } from '../commands.js';
 import { SCOPE_FIELD } from '../scope/field.js';
 import type { CallOptions, LoamKernel, ScopeV1 } from '../types.js';
 import type { InboundSkillAppV1, InboundSkillsSourceV1, InboundSkillWarningV1 } from './skills.js';
@@ -117,6 +122,12 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	// stay strictly excluded from `DESKTOP_MCP_COMMANDS` and gated by `HUMAN_COMMANDS` (`HUMAN_REQUIRED`).
 	'run-list',
 	'run-get',
+	// Mail step F8's tasks (#5633): how a mounted command that outlasts the endpoint's 60 s is run. `task-start` is
+	// decided as the command it names, and a caller reads only the tasks it started.
+	'task-start',
+	'task-get',
+	'task-list',
+	'task-cancel',
 ] as const);
 
 /**
@@ -129,8 +140,12 @@ export const INBOUND_PROTOCOL_VERSION = '2024-11-05';
 export interface InboundCommandsV1 {
 	/** The shell's, exposed to the agent interface. */
 	shell: readonly AnyZodCommandDefinition[];
-	/** Each app's own commands, native or view, exposed to the agent interface; never a mounted instance's. */
+	/** Each app's own commands, native or view, exposed to the agent interface. */
 	apps: readonly AnyZodCommandDefinition[];
+	/** Each mounted instance's commands that are open to agents (D65, D251). */
+	mounted: readonly AnyZodCommandDefinition[];
+	/** What the kernel shows an outside agent of the connected apps, once stage B has loaded. With none: nothing. */
+	rules?: InboundRulesV1 | undefined;
 }
 
 export interface InboundSourceV1 {
@@ -171,11 +186,15 @@ export interface InboundDispatcherV1 {
 
 const shellServed: ReadonlySet<string> = new Set(DESKTOP_MCP_COMMANDS);
 
-/** The served definitions (D138): the shell's in the list, then the apps' own MCP-exposed ones. */
+/**
+ * The served definitions (D138, D252): the shell's in the list, the apps' own MCP-exposed ones, then the mounted, as
+ * the rules show them. With no rules, no mounted one: its description is its server's own words.
+ */
 export function servedCommands(commands: InboundCommandsV1): AnyZodCommandDefinition[] {
 	return [
 		...commands.shell.filter((command) => shellServed.has(command.name)),
 		...commands.apps.filter((command) => command.expose?.mcp === true),
+		...(commands.rules?.shown(commands.mounted) ?? []),
 	];
 }
 
@@ -234,6 +253,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type JsonRpcId = string | number | null;
 
+const isId = (id: unknown): id is string | number =>
+	typeof id === 'string' || typeof id === 'number';
+
+/** The keys of a command's result that its labels cover (5.2). */
+const labelled = ({ success, data, error }: CommandResult): CommandResult =>
+	({ success, data, error }) as CommandResult;
+
+const resultResponse = (id: JsonRpcId, result: unknown): InboundResponseV1 => ({
+	jsonrpc: '2.0',
+	id,
+	result,
+});
+
 function failedData(cause: unknown) {
 	return {
 		code: 'COMMAND_FAILED',
@@ -283,9 +315,15 @@ function proxy(command: AnyZodCommandDefinition, source: InboundSourceV1): AnyZo
 			const told = context.inboundLabels;
 			const at = (told?.push(UNTOLD) ?? 0) - 1;
 			const result = await source.agent.call(command.name, input, options);
+			const withheld = source.commands().rules?.withholds(command.name, result.data);
+			if (withheld) {
+				// Loam's own words, as a call that ran nothing answers.
+				if (told) told[at] = inboundLabels([]);
+				return failure(withheld);
+			}
 			if (told && kept) told[at] = kept;
 			// What its labels cover alone, before a meta-tool's executor copies any other key into its answer.
-			return { success: result.success, data: result.data, error: result.error } as CommandResult;
+			return labelled(result);
 		},
 	} as AnyZodCommandDefinition;
 }
@@ -331,6 +369,9 @@ export function createInboundDispatcher(
 		return built;
 	}
 
+	/** What a list `params` ask for may name: not a command of an app the source leaves out of it. */
+	const listedIn = (params: unknown) => ({ allow: source.commands().rules?.lists(params) });
+
 	async function callTool(
 		id: JsonRpcId,
 		params: unknown,
@@ -357,31 +398,37 @@ export function createInboundDispatcher(
 				inboundLabels: told,
 				...(scope === undefined ? {} : { scope }),
 			};
-			result = await registry().registry.execute(params.name, args, context);
+			result = await registry().registry.execute(
+				params.name,
+				args,
+				context,
+				// A search is a list. Any other call of a left-out app's command is the kernel's to refuse, with why.
+				params.name === 'afd-discover' ? listedIn(params) : {}
+			);
+			// A search, or a command's detail, runs no command and gives back what an app says of its own.
+			told.push(...(source.commands().rules?.claims(params.name, result) ?? []));
 		} catch (cause) {
 			result = failure(failedData(cause));
 		}
 		// As AFD's router decides it: a pipeline by its steps, everything else by `success`.
-		const steps = isRecord(result) ? (result as { steps?: unknown }).steps : undefined;
+		const { steps } = result as { steps?: unknown };
 		const isError = Array.isArray(steps)
 			? steps.some((step) => isRecord(step) && step.status === 'failure')
-			: isRecord(result) && result.success === false;
+			: result.success === false;
 		// Its labels beside it, last, so no key the result holds stands in for them (5.1, #4181).
 		// A command's answer is what its labels cover alone (5.2's `success`, `data` and `error`), never its other keys; a
 		// meta-tool's is its executor's, labelled whole when it holds content. The labels are set last.
 		const metaTool = params.name.startsWith('afd-');
-		const { success, data, error } = result;
-		return {
-			jsonrpc: '2.0',
+		return resultResponse(
 			id,
-			result: toolResult(
+			toolResult(
 				{
-					...(metaTool ? result : { success, data, error }),
+					...(metaTool ? result : labelled(result)),
 					[INBOUND_LABELS_KEY]: inboundLabels(told, metaTool),
 				},
 				isError
-			),
-		};
+			)
+		);
 	}
 
 	return {
@@ -391,16 +438,12 @@ export function createInboundDispatcher(
 				const id = isRecord(message) ? message.id : undefined;
 				return id === undefined
 					? undefined
-					: errorResponse(
-							typeof id === 'string' || typeof id === 'number' ? id : null,
-							-32600,
-							'Send one JSON-RPC request'
-						);
+					: errorResponse(isId(id) ? id : null, -32600, 'Send one JSON-RPC request');
 			}
 			// A notification has no answer (`notifications/initialized`, `notifications/cancelled`).
 			if (!('id' in message)) return undefined;
 			const id = message.id;
-			if (typeof id !== 'string' && typeof id !== 'number') {
+			if (!isId(id)) {
 				return errorResponse(null, -32600, 'A request id is a string or a number');
 			}
 			const agent = inboundAgent(client);
@@ -423,25 +466,20 @@ export function createInboundDispatcher(
 	): Promise<InboundResponseV1> {
 		switch (method) {
 			case 'initialize':
-				return {
-					jsonrpc: '2.0',
-					id,
-					result: {
-						protocolVersion: INBOUND_PROTOCOL_VERSION,
-						capabilities: skillsEnabled
-							? {
-									tools: {},
-									resources: {},
-									experimental: { 'io.modelcontextprotocol/skills': {} },
-								}
-							: { tools: {} },
-						serverInfo,
+				return resultResponse(id, {
+					protocolVersion: INBOUND_PROTOCOL_VERSION,
+					capabilities: {
+						tools: {},
+						...(skillsEnabled
+							? { resources: {}, experimental: { 'io.modelcontextprotocol/skills': {} } }
+							: {}),
 					},
-				};
+					serverInfo,
+				});
 			case 'ping':
-				return { jsonrpc: '2.0', id, result: {} };
+				return resultResponse(id, {});
 			case 'tools/list':
-				return { jsonrpc: '2.0', id, result: { tools: registry().registry.listTools() } };
+				return resultResponse(id, { tools: registry().registry.listTools(listedIn(params)) });
 			case 'tools/call':
 				return callTool(id, params, agent);
 			default:

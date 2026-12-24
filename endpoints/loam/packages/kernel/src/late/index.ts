@@ -84,7 +84,7 @@ import { overBound } from '../settings/input-bound.js';
 import type { ActionVerdict } from '../settings/notifications.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
-import { buildMcpOptions } from './mcp-options.js';
+import { buildMcpOptions, inboundRules } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
@@ -150,6 +150,7 @@ export async function createLateParts(
 			createExperiments,
 			createConfirmations,
 			bucketOf,
+			clientOpener,
 			createKeybindingCommands,
 			createLimitCommands,
 			KEYBINDING_RESOLVER,
@@ -673,17 +674,12 @@ export async function createLateParts(
 		return openerOf(context, isHumanGesture);
 	};
 	/**
-	 * A caller to its confirmations (phase 5's 6.1): as {@link callOpener}, but a named client of the desktop's inbound
-	 * endpoint (phase 6's 10.8, #3574) has a bucket of its own, so its five pending, its decline windows and its reads are
-	 * not another client's. The name is the client's own word, so the push rate keeps the bucket every agent name shares,
-	 * and `PERSON_LIMIT` bounds every client's confirmations together.
+	 * A caller to its confirmations (phase 5's 6.1): as {@link callOpener}, but a call by a client of the desktop's inbound
+	 * endpoint is that client's, one an app makes for it too ({@link clientOpener}). The name is the client's own word, so
+	 * the push rate keeps the bucket every agent name shares.
 	 */
-	const confirmationOpener = (context: CommandContext) => {
-		const opener = callOpener(context);
-		return opener.kind === 'agent' && opener.owner.id.startsWith('agent:loam-inbound-')
-			? { ...opener, bucket: opener.bucket + opener.owner.id.slice('agent'.length) }
-			: opener;
-	};
+	const confirmationOpener = (context: CommandContext) =>
+		clientOpener(callOpener(context), context.actor);
 	// The push rate (phase 4 specification, 6.1, 10.2): the agents' toasts and every source's notices, one object.
 	const pushRate = createPushRate();
 	/**
@@ -1338,6 +1334,7 @@ export async function createLateParts(
 			new Set(
 				apps.filter((app) => !app.available || app.state === 'refused').map((app) => app.instance)
 			),
+		inboundRules: (apps) => inboundRules(deps, apps, copilot.listed),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
 		pagehideSaves,

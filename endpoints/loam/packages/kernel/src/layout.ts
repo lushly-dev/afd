@@ -284,7 +284,7 @@ export function validateLayoutState(value: unknown): LayoutValidation {
 				return invalid(
 					`${part}.${name}`,
 					`A complete layout state needs ${part}.${name}`,
-					'Pass a complete layout state, as layout-get returns it, or omit replace to merge a partial one'
+					'Pass all that layout-get returns, or omit replace to merge a part'
 				);
 			}
 		}

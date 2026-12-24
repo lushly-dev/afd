@@ -5,7 +5,7 @@
  * it unless a module it already loads names it.
  */
 
-import type { CommandResult } from '@lushly-dev/afd-core';
+import type { Actor, CommandResult } from '@lushly-dev/afd-core';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { ProjectV1, WorkspaceAppV1 } from './scope/records.js';
 import type { AutonomyRowV1 } from './settings/autonomy-rules.js';
@@ -16,6 +16,17 @@ import type { SettingRowV1 } from './settings/types.js';
 export const SERVER_NOTIFICATION_PREFIX = 'sntf_';
 export const SERVER_NOTIFICATION_ID = /^sntf_[a-z0-9]{16}$/;
 export const ANY_NOTIFICATION_ID = /^s?ntf_[a-z0-9]{16}$/;
+
+/**
+ * Whether `actor` is an agent on the desktop's inbound endpoint (phase 6, 10.8), `inbound/index.ts`'s `INBOUND_AGENT` or a
+ * named client's: whose calls to an app nobody trusted always ask, and whose questions are its client's alone.
+ */
+export const isOutsideAgent = (actor: Actor | undefined): actor is Actor & { kind: 'agent' } =>
+	actor?.kind === 'agent' && /^loam-inbound(?:-|$)/.test(actor.id ?? '');
+
+/** The app that raised the confirmation in `bucket`: its own, or one it raised for an agent outside Loam (`clientOpener`). */
+export const raisingApp = (bucket: string | undefined): string | undefined =>
+	` ${bucket ?? ''}`.split(' app:').slice(1).pop();
 
 /** The eleven phase 6 step 5 / #2781 writes routed unconditionally before step 16 (phase 5, 10.1.7). */
 export const ROUTED_WRITES_V1: readonly string[] = Object.freeze([

@@ -10,6 +10,7 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import { type CallsV1, grantedInstances } from '../call-grant.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
+import { raisingApp } from '../trust-records.js';
 import { type AccessActorV1, personOf } from './access.js';
 import { canOpen } from './main-state.js';
 import type { ScopeV1 } from './records.js';
@@ -91,7 +92,7 @@ export async function canOpenInboxTarget(
 	if (caller !== undefined) {
 		const apps = deps.apps();
 		const target = apps.owners.get(row.confirmation?.command ?? '')?.instance;
-		if (row.cbucket === `app:${caller}` || target === caller) return undefined;
+		if (raisingApp(row.cbucket) === caller || target === caller) return undefined;
 		return target !== undefined && grantedOf(apps, caller).has(target) ? undefined : notFound();
 	}
 	const session = (context as { copilotSession?: unknown }).copilotSession;

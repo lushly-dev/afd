@@ -263,6 +263,40 @@ describe('P5-B3: canOpenInboxTarget, by concrete instance', () => {
 				?.code
 		).toBe('NOTIFICATION_NOT_FOUND');
 	});
+
+	it('lets an app open a confirmation it raised, for the person or for an agent outside Loam, never another app’s (#5633)', async () => {
+		const store = new MemoryAdapter();
+		for (const [id, cbucket] of [
+			['ntf_person', 'app:desk'],
+			['ntf_outside', 'agents:local:loam-inbound-sketcher app:desk'],
+			['ntf_client', 'agents:local:loam-inbound-sketcher'],
+		])
+			await store.create('notification', {
+				id,
+				workspace: 'personal',
+				person: 'local',
+				kind: 'confirmation',
+				scope: WS,
+				cbucket,
+				confirmation: { command: 'mail-draft-send' },
+			} as never);
+		const apps = {
+			owners: new Map([['mail-draft-send', { app: 'mail', instance: 'mail', apps: true }]]),
+			detail: () => ({ success: true, data: { grants: [] } }),
+			port: () => ({ manifest: { calls: [] } }),
+		} as unknown as AppsRuntime;
+		const scope = { workspace: { id: 'personal' }, allows: () => true } as unknown as ScopeRuntime;
+		const refused = async (id: string, caller: string) =>
+			(
+				await canOpenInboxTarget({ store, scope, apps: () => apps }, id, { caller } as never, {
+					requireConfirmation: true,
+				})
+			)?.error?.code;
+		expect(await refused('ntf_person', 'desk')).toBeUndefined();
+		expect(await refused('ntf_outside', 'desk')).toBeUndefined();
+		expect(await refused('ntf_outside', 'shelf')).toBe('NOTIFICATION_NOT_FOUND');
+		expect(await refused('ntf_client', 'desk')).toBe('NOTIFICATION_NOT_FOUND');
+	});
 });
 
 describe('P5-B3: shell-open under autonomy and taint (enforce.ts)', () => {

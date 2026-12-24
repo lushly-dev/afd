@@ -20,7 +20,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import { type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
-import { HOSTED_TAINT_SOURCES } from '../trust-records.js';
+import { HOSTED_TAINT_SOURCES, isOutsideAgent } from '../trust-records.js';
 import type { Health, HealthKeyV1 } from './health.js';
 import type { CopilotTraceV1 } from './types.js';
 
@@ -264,6 +264,14 @@ export function gateHooksOf(
 	};
 }
 
+/** What a confirmation keeps of the copilot call that raised it: its session, its turn's or delegation's group, and trace. */
+const tracedAs = (trace: CopilotTraceV1 | undefined) =>
+	trace && {
+		session: trace.session,
+		group: `${trace.session}/${trace.turn}${trace.delegation ? `/${trace.delegation}` : ''}`,
+		trace: { ...trace },
+	};
+
 export function createEnforcement(deps: EnforcementDeps): Enforcement {
 	const { store, health, shellPreflight } = deps;
 	/** The sources that lower a call: each but a trusted app, read now, so an app no longer trusted counts again. */
@@ -349,15 +357,29 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		(deps.instanceOf(name) === undefined ? shellPreflight?.(name, input, context) : undefined);
 
 	/**
+	 * Whether an outside agent's call is asked for whatever the rows say. What that agent has read marks no session, since
+	 * its model is not Loam's (phase 6's 10.8), so a mounted app that is not trusted is asked for as 5.3 asks a session
+	 * that has read it (#5633).
+	 */
+	const outsideAsks = (call: CommandContext, name: string, input: unknown): boolean => {
+		if (!isOutsideAgent(call.actor) || !deps.isMounted(name)) return false;
+		const instance = deps.instanceOf(name);
+		return (
+			instance !== undefined && deps.trusts?.(instance) !== true && lowers(name, input, [instance])
+		);
+	};
+
+	/**
 	 * A call an app makes while running a command the copilot called (L2, 5.3): it carries the trace, and taint lowers it
 	 * by the same rule, with the calling app as the caller, so the confirmations' gate asks the person, saying why.
-	 * Untainted, it runs as the app's call. A run a person confirmed runs as confirmed.
+	 * Untainted, it runs as the app's call. A run a person confirmed runs as confirmed. One an outside agent called carries
+	 * no trace, and is asked for as that agent's own call of an app that is not trusted is (phase 6's 10.8).
 	 */
 	async function nestedGate(
 		name: string,
 		input: unknown,
 		call: CommandContext & KernelFieldContext & { confirmation?: string },
-		trace: CopilotTraceV1,
+		trace: CopilotTraceV1 | undefined,
 		next: () => Promise<CommandResult>
 	): Promise<CommandResult> {
 		delete call.taint;
@@ -376,7 +398,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
 		const sources = Array.isArray(recordedTaint)
 			? (recordedTaint as string[])
-			: await deps.taintOf(trace.session);
+			: trace
+				? await deps.taintOf(trace.session)
+				: [];
 		if (sources.length > 0) call.taint = [...sources];
 		const named = counted(sources);
 		const tainted = named.length > 0 && lowers(targetName, targetInput, named);
@@ -386,7 +410,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			deps.heldBy(targetName) ??
 			(deps.sends?.(targetName) === true && (await deps.resolve(targetName, call))?.mode !== 'act'
 				? 'sends'
-				: undefined);
+				: outsideAsks(call, targetName, targetInput)
+					? 'outside'
+					: undefined);
 		if (!tainted && held === undefined) return next();
 		if (!deps.enterable(call)) return deps.projectNotFound();
 		if (!taskTarget) {
@@ -405,17 +431,13 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		(call as unknown as Record<symbol, unknown>)[ENFORCED] = {
 			ask: true,
 			asked,
-			session: trace.session,
-			group: trace.delegation
-				? `${trace.session}/${trace.turn}/${trace.delegation}`
-				: `${trace.session}/${trace.turn}`,
-			trace: { ...trace },
+			...tracedAs(trace),
 			...(taskTarget ? { taskTarget } : {}),
 		};
 		const result = await next();
 		// The turn waits for it as for its own (3.5, the review's B8): only an id phase 4's gate issued for this very call.
 		const raised = (call as unknown as Record<symbol, unknown>)[RAISED];
-		if (typeof raised === 'string') deps.nestedRaised(trace, raised);
+		if (trace && typeof raised === 'string') deps.nestedRaised(trace, raised);
 		return result;
 	}
 
@@ -441,11 +463,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// The decision is this gate's alone to journal (#1936): never a caller's, nor one an outer call left.
 		delete call.autonomy;
 		delete call.taint;
-		if (
-			(call.interface !== 'agent' && !(deps.gated && call.interface === 'mcp')) ||
-			call.parent !== undefined ||
-			call.caller !== undefined
-		)
+		const nested = call.parent !== undefined || call.caller !== undefined;
+		if (nested && isOutsideAgent(call.actor)) return nestedGate(name, input, call, undefined, next);
+		if ((call.interface !== 'agent' && !(deps.gated && call.interface === 'mcp')) || nested)
 			return next();
 		// The shell's run of a call a person confirmed: the confirmations' gate checks its id against the act that holds it.
 		if (call.confirmation !== undefined) {
@@ -538,6 +558,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const held = deps.heldBy(targetName);
 		if (held) {
 			chain.push({ id: held, mode: 'ask', as: 'ceiling' });
+			if (mode === 'act') mode = 'ask';
+		}
+		if (outsideAsks(call, targetName, targetInput)) {
+			chain.push({ id: 'outside', mode: 'ask', as: 'ceiling' });
 			if (mode === 'act') mode = 'ask';
 		}
 		// Taint (5.3): a tainted session's call outside what its sources vouch for is at most `ask`, whatever the rows say.
@@ -702,15 +726,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				ask: mode === 'ask',
 				asked,
 				...(hosted?.session !== undefined ? { session: hosted.session } : {}),
-				...(trace !== undefined
-					? {
-							session: trace.session,
-							group: trace.delegation
-								? `${trace.session}/${trace.turn}/${trace.delegation}`
-								: `${trace.session}/${trace.turn}`,
-							trace: { ...trace },
-						}
-					: {}),
+				...tracedAs(trace),
 				...(taskTarget ? { taskTarget } : {}),
 			};
 			if (mode === 'act' && deps.isMutation(targetName) && !deps.declares(targetName))

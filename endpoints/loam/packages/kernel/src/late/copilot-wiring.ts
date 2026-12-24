@@ -157,7 +157,7 @@ export function mountProjectRefusal(
 export function genericAskedOf(
 	command: { name: string; title?: string | undefined; destructive?: boolean | undefined },
 	instance: string,
-	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | undefined,
+	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | 'outside' | undefined,
 	/** The sources a taint names, when taint asked (5.3). */
 	tainted?: readonly string[]
 ): { prompt: string; instance: string; title: string; danger: boolean } {
@@ -173,7 +173,9 @@ export function genericAskedOf(
 							? 'Agents ask before a command that sends something out.'
 							: held === 'unsaid'
 								? 'The app does not say what this command changes, so agents ask before they run it.'
-								: 'Your autonomy setting asks before agents run this.',
+								: held === 'outside'
+									? 'Agents outside Loam ask before they use an app that is not trusted.'
+									: 'Your autonomy setting asks before agents run this.',
 		instance,
 		title: (command.title ?? command.name).slice(0, 120),
 		danger: held === 'destructive' || command.destructive === true,
@@ -760,10 +762,11 @@ export function genericAskedFor(
 		enforced.asked.chain.find((step) => ids.includes(step.id))?.id as Parameters<
 			typeof genericAskedOf
 		>[2];
-	// What no setting changes first; then taint, which the sources say; then a trusted app's own label (#5633).
+	// What no setting changes first; then taint, which the sources say; then a trusted app's own label, or an outside
+	// agent's use of an app that is not trusted (#5633).
 	const held =
 		named('destructive', 'approval') ??
-		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid'));
+		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid', 'outside'));
 	return genericAskedOf(
 		definition,
 		instance ?? 'shell',

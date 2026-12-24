@@ -47,10 +47,11 @@ export function rowWords(
 	return row.command === undefined ? `${app}, every command` : `${app}: ${row.command}`;
 }
 
-/** A trusted app's own label, where it is what asks (#5633), as the end of `Bounded to Ask first by …`. */
+/** What asks where no row does (#5633): a trusted app's own label, or trust itself. The end of `Bounded to Ask first by …`. */
 const LABEL_WORDS: Readonly<Record<string, string>> = {
 	sends: 'the app’s own label: it sends something out',
 	unsaid: 'the app’s own label: it does not say what it changes',
+	outside: 'the app not being trusted, for an agent outside Loam',
 };
 
 /** One step of `autonomy-get`'s chain in words: the row that decided the mode, a bound, or the person's cap. */

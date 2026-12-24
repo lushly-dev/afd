@@ -193,8 +193,9 @@ export function createConfirmationReadCommands(
 		input: noInput,
 		jsonSchema: noJson,
 		async handler(_input, context) {
-			const caller = bucketOf(deps.openerOf(context));
-			if (caller === undefined || !caller.startsWith('app:')) {
+			const opener = deps.openerOf(context);
+			const caller = bucketOf(opener);
+			if (opener.kind !== 'app') {
 				return helpers.fail(
 					'CALL_NOT_GRANTED',
 					'Only an app lists the confirmations it raised',

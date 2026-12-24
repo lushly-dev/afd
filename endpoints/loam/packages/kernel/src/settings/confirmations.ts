@@ -65,6 +65,7 @@ export {
 	type AskedFor,
 	bucketOf,
 	CONFIRMATION_TTL_MS,
+	clientOpener,
 	DECLINE_WINDOW_MS,
 	ENDED_KEPT,
 	KERNEL_ONLY_FIELDS,
@@ -689,7 +690,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				ckey: key,
 				...((any) => (any === undefined ? {} : { cdkey: any }))(sessionless.get(call)),
 				...(call.actor !== undefined ? { cactor: jsonOf(call.actor) as Actor } : {}),
-				...(opener.kind === 'agent' && call.actor?.kind === 'agent'
+				...('bucket' in opener && call.actor?.kind === 'agent'
 					? { raiserAgent: call.actor.id }
 					: {}),
 				ciface:

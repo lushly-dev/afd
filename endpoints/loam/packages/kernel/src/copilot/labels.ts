@@ -575,3 +575,16 @@ export function listTools(
 	}
 	return tools;
 }
+
+/** Mounted commands alone as {@link listTools} gives them, for an agent outside Loam (phase 6's 10.8). */
+export const mountedListing =
+	(deps: {
+		mountOf?(name: string): Omit<MountedToolV1, 'name' | 'description' | 'inputSchema'> | undefined;
+	}) =>
+	(commands: Parameters<typeof listTools>[0]) =>
+		listTools(
+			commands,
+			() => false,
+			(name) => deps.mountOf?.(name) ?? null,
+			Number.POSITIVE_INFINITY
+		);
