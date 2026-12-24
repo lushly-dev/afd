@@ -20,6 +20,7 @@ mod read;
 mod report;
 mod review_apply;
 mod review_page;
+mod review_resume;
 mod review_stage;
 mod scenarios;
 mod surfaces;

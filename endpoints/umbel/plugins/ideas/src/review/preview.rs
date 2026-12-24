@@ -196,7 +196,7 @@ pub(crate) fn text(
         heading(review, part, items),
         staged_by(items),
         if items.iter().any(|s| s.plan.is_some()) {
-            "Confirm to finish the pending affirmations. Undo any completed ones separately."
+            "Confirm to finish the pending decisions. Undo any completed ones separately."
         } else {
             "To leave one out, say so to the agent, which unstages it; then confirm the new digest."
         }

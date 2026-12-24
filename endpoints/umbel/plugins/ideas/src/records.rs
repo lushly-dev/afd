@@ -131,6 +131,8 @@ pub(crate) struct Idea {
     pub(crate) wordings: u64,
     pub(crate) into: Option<String>,
     pub(crate) sightings: u64,
+    pub(crate) transfer: Option<(String, u64)>,
+    pub(crate) progress: std::collections::BTreeMap<String, u64>,
     pub(crate) seen: Vec<String>,
     pub(crate) staged: Option<String>,
     pub(crate) created_at: String,
@@ -146,6 +148,8 @@ impl Idea {
             wordings: 1,
             into: None,
             sightings,
+            transfer: None,
+            progress: Default::default(),
             seen: Vec::new(),
             staged: None,
             created_at: created_at.to_owned(),
@@ -153,7 +157,7 @@ impl Idea {
     }
 
     pub(crate) fn to_json(&self) -> Value {
-        json!({
+        let mut body = json!({
             "id": self.id,
             "state": self.state,
             "held": self.held,
@@ -163,7 +167,14 @@ impl Idea {
             "seen": self.seen,
             "staged": self.staged,
             "createdAt": self.created_at,
-        })
+        });
+        if let Some(t) = &self.transfer {
+            body["foldTransfer"] = json!(t);
+        }
+        if !self.progress.is_empty() {
+            body["reviewProgress"] = json!(self.progress);
+        }
+        body
     }
 
     pub(crate) fn parse(body: &Value) -> Option<Self> {
@@ -173,6 +184,13 @@ impl Idea {
             held: body.get("held")?.as_u64()?,
             wordings: body.get("wordings")?.as_u64()?,
             into: body.get("into").and_then(Value::as_str).map(str::to_owned),
+            transfer: body
+                .get("foldTransfer")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            progress: match body.get("reviewProgress") {
+                Some(v) => serde_json::from_value(v.clone()).ok()?,
+                None => Default::default(),
+            },
             sightings: body.get("sightings")?.as_u64()?,
             seen: body
                 .get("seen")
@@ -206,6 +224,7 @@ impl Idea {
 #[derive(Debug, Clone)]
 pub(crate) struct StoredIdea {
     pub(crate) idea: Idea,
+    pub(crate) rev: u64,
     pub(crate) hash: ContentHash,
     pub(crate) access: Vec<String>,
 }
@@ -215,6 +234,7 @@ pub(crate) fn read_idea(cx: &Cx, call: &Call, id: &str) -> Result<Option<StoredI
     Ok(read(cx, call, IDEA, id)?.and_then(|found| {
         Idea::parse(&found.record.body).map(|idea| StoredIdea {
             idea,
+            rev: found.record.rev,
             hash: found.record.content_hash,
             access: found.record.envelope.access,
         })

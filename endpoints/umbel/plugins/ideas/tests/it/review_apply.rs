@@ -1328,3 +1328,84 @@ fn refused_decision_does_not_change_staged_by() {
         data(&before)["proposals"][0]["stagedBy"]
     );
 }
+
+#[test]
+fn a_fold_counts_once_even_when_captures_race_its_mark() {
+    let a = Stub::default();
+    let b = Stub::default();
+    let cap = a.call("ideas-capture",json!({"ideas":BEDS[..2].iter().map(|s| json!({"statement":s,"type":"principle"})).collect::<Vec<_>>()}));
+    let ideas = &data(&cap)["ideas"];
+    let keep = ideas[1]["id"].as_str().unwrap();
+    let stage = a.call("ideas-review-stage",json!({"proposals":[{"decide":"duplicate","idea":ideas[0]["id"],"keep":keep,"reason":"Same bed."}]}));
+    let input = json!({"review":data(&stage)["review"],"part":"*","digest":data(&stage)["digest"]});
+    b.state.lock().unwrap().records = a.state.lock().unwrap().records.clone();
+    b.state.lock().unwrap().draws = a.state.lock().unwrap().draws;
+    a.state.lock().unwrap().fail_mark = Some(0);
+    b.state.lock().unwrap().fail_keep = Some(keep.to_string());
+    for (stub, n) in [(&a, 1), (&b, 2)] {
+        let result = stub.page("ideas-review-apply", input.clone(), "local", &[]);
+        assert_eq!(result["success"], false);
+
+        stub.state.lock().unwrap().match_identical = true;
+        for _ in 0..n {
+            let out = stub.call(
+                "ideas-capture",
+                json!({"ideas":[{"statement":BEDS[1],"type":"principle"}]}),
+            );
+            assert_eq!(data(&out)["sightings"], 1, "{out}");
+        }
+    }
+    for (stub, expected) in [(&a, 3), (&b, 4)] {
+        data(&stub.page("ideas-review-apply", input.clone(), "local", &[]));
+        assert_eq!(stub.body("idea", keep).unwrap()["sightings"], expected);
+    }
+}
+
+#[test]
+fn undoing_two_folds_into_one_keep_counts_each_member_once() {
+    let a = Stub::default();
+    let b = Stub::default();
+    let cap = a.call("ideas-capture",json!({"ideas":BEDS[..3].iter().map(|s| json!({"statement":s,"type":"principle"})).collect::<Vec<_>>()}));
+    let ideas = &data(&cap)["ideas"];
+    let keep = ideas[2]["id"].as_str().unwrap();
+    let confirm = |proposals: Value| {
+        let stage = a.call(
+            "ideas-review-stage",
+            json!({"review":"new","proposals":proposals}),
+        );
+        json!({"review":data(&stage)["review"],"part":"*","digest":data(&stage)["digest"]})
+    };
+    let folds = confirm(json!((0..2).map(|i| json!({"decide":"duplicate","idea":ideas[i]["id"],"keep":keep,"reason":"Same bed."})).collect::<Vec<_>>()));
+    let folded = a.person("ideas-review-apply", folds.clone());
+    assert_eq!(data(&folded)["applied"]["duplicate"], 2);
+    assert_eq!(a.body("idea", keep).unwrap()["sightings"], 3);
+    let input = confirm(json!([undo(folds["review"].as_str().unwrap())]));
+    b.state.lock().unwrap().records = a.state.lock().unwrap().records.clone();
+    b.state.lock().unwrap().draws = a.state.lock().unwrap().draws;
+    // The first reversal is complete in both. Stop either side of the second subtraction.
+    a.state.lock().unwrap().stop_keep = Some((keep.to_owned(), 2));
+    b.state.lock().unwrap().stop_undone = Some(2);
+    for stub in [&a, &b] {
+        let out = stub.person("ideas-review-apply", input.clone());
+        assert_eq!(out["success"], false, "{out}");
+    }
+    b.state.lock().unwrap().match_identical = true;
+    let captured = b.call(
+        "ideas-capture",
+        json!({"ideas":[{"statement":BEDS[2],"type":"principle"}]}),
+    );
+    assert_eq!(data(&captured)["sightings"], 1);
+    // Public counts coincide. Only the internal ordinal distinguishes the steps.
+    for stub in [&a, &b] {
+        assert_eq!(stub.body("idea", keep).unwrap()["sightings"], 2);
+    }
+    assert_ne!(
+        a.body("idea", keep).unwrap()["reviewProgress"],
+        b.body("idea", keep).unwrap()["reviewProgress"]
+    );
+    for (stub, expected) in [(&a, 1), (&b, 2)] {
+        let out = stub.person("ideas-review-apply", input.clone());
+        assert_eq!(data(&out)["applied"]["undo"], 1);
+        assert_eq!(stub.body("idea", keep).unwrap()["sightings"], expected);
+    }
+}

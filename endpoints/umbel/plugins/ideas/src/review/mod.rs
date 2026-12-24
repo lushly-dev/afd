@@ -16,6 +16,7 @@ mod affirm;
 pub(crate) mod apply;
 pub(crate) mod parts;
 pub(crate) mod preview;
+mod receipts;
 pub(crate) mod report;
 pub(crate) mod show;
 pub(crate) mod stage;

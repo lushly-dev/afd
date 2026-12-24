@@ -16,6 +16,10 @@
 
 use std::collections::BTreeSet;
 
+use super::{
+    receipts::{Change, Receipt},
+    undo::Step,
+};
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Level, Outcome, success};
 use umbel_store::Origin;
@@ -23,9 +27,7 @@ use umbel_store::lane::{Decision, RecordRef, Standing};
 
 use super::parts::confirmed;
 use super::preview::decision_input;
-use super::{
-    Proposal, Stored, by_decide, close_if_empty, find_all, set_role, update_idea, write_proposal,
-};
+use super::{Proposal, by_decide, close_if_empty, find_all, set_role, update_idea};
 use crate::pack::Pack;
 use crate::pending::{key, pending};
 use crate::records::{
@@ -42,7 +44,7 @@ pub(crate) const TERMINAL_PREVIEW_CHARS: usize = 6000;
 pub(super) type Applied = Result<Value, &'static str>;
 
 /// Whether a wording reads affirmed to the caller.
-fn affirmed(cx: &Cx, call: &Call, id: &str) -> Result<Option<bool>, HostError> {
+pub(super) fn affirmed(cx: &Cx, call: &Call, id: &str) -> Result<Option<bool>, HostError> {
     Ok(read(cx, call, WORDING, id)?.map(|record| {
         record
             .label
@@ -59,48 +61,62 @@ pub(super) fn decide(cx: &Cx, call: &Call, id: &str, decision: Decision) -> Resu
 
 /// Apply one proposal (8.5's table); its effect, for its undo, or why it was skipped.
 pub(super) fn apply_one(
-    cx: &Cx,
-    call: &Call,
+    receipt: &Receipt<'_>,
     p: &Proposal,
-    level: &str,
-    at: &str,
+    step: &Step,
 ) -> Result<Applied, HostError> {
-    if p.decide == "undo" {
-        return super::undo::apply(cx, call, p, level, at);
-    }
+    let (cx, call, at) = (receipt.cx, receipt.call, receipt.at);
     let id = p.idea.as_deref().unwrap_or_default();
     let Some(stored) = read_idea(cx, call, id)? else {
         return Ok(Err("not-readable"));
     };
     let idea = &stored.idea;
-    if idea.state != "live" || Some(idea.held) != p.version {
+    if !step.eligible {
+        return Ok(Err("idea-changed"));
+    }
+    if p.decide == "reword" && idea.held == step.next && idea.state == "live" {
+        let new = idea.held_id();
+        if read(cx, call, WORDING, &new)?.is_some_and(|r| {
+            r.record.body["proposal"] == p.id
+                && r.record.body["statement"].as_str() == p.statement.as_deref()
+        }) {
+            return Ok(Ok(json!({"from":p.version,"to":step.next,"wording":new})));
+        }
+    }
+    if Some(idea.held) != p.version
+        || !(idea.state == "live"
+            || p.decide == "decline" && idea.state == "declined"
+            || p.decide == "duplicate" && idea.state == "folded" && idea.into == p.keep)
+    {
         return Ok(Err("idea-changed"));
     }
     let held = idea.held_id();
-    let Some(was_affirmed) = affirmed(cx, call, &held)? else {
+    let Some(now) = affirmed(cx, call, &held)? else {
         return Ok(Err("not-readable"));
     };
     match p.decide.as_str() {
         "affirm" => {
-            if was_affirmed {
+            if step.affirmed {
                 return Ok(Err("already"));
             }
-            decide(cx, call, &held, Decision::Affirm)?;
-            Ok(Ok(json!({ "wording": held })))
+            if !now {
+                decide(cx, call, &held, Decision::Affirm)?;
+            }
+            Ok(Ok(json!({"wording":held})))
         }
         "decline" => {
-            if was_affirmed {
+            if step.affirmed && now {
                 decide(cx, call, &held, Decision::Withdraw)?;
             }
             set_role(cx, call, &held, "declined", at)?;
             update_idea(cx, call, id, at, |idea| {
-                idea.state = "declined".to_owned();
+                idea.state = "declined".into();
                 true
             })?;
-            Ok(Ok(json!({ "wording": held, "withdrew": was_affirmed })))
+            Ok(Ok(json!({"wording":held,"withdrew":step.affirmed})))
         }
-        "reword" => reword(cx, call, p, idea, at),
-        "duplicate" => duplicate(cx, call, p, &stored, was_affirmed, at),
+        "reword" if idea.wordings + 1 == step.next => reword(cx, call, p, idea, at),
+        "duplicate" => duplicate(receipt, p, &stored, step, now),
         _ => Ok(Err("idea-changed")),
     }
 }
@@ -163,7 +179,9 @@ fn reword(
             return Ok(Err("idea-changed"));
         }
     }
-    decide(cx, call, &new_id, Decision::Affirm)?;
+    if affirmed(cx, call, &new_id)? != Some(true) {
+        decide(cx, call, &new_id, Decision::Affirm)?;
+    }
     set_role(cx, call, &old_id, "superseded", at)?;
     update_idea(cx, call, &idea.id, at, |idea| {
         idea.held = n;
@@ -176,95 +194,77 @@ fn reword(
 /// Fold an idea into the one kept: its wordings `folded`, its state `folded`, `into` set, and
 /// the kept idea's sightings gain its own.
 fn duplicate(
-    cx: &Cx,
-    call: &Call,
+    receipt: &Receipt<'_>,
     p: &Proposal,
     stored: &crate::records::StoredIdea,
-    was_affirmed: bool,
-    at: &str,
+    step: &Step,
+    now: bool,
 ) -> Result<Applied, HostError> {
+    let (cx, call, at) = (receipt.cx, receipt.call, receipt.at);
     let idea = &stored.idea;
     let keep = p.keep.as_deref().unwrap_or_default();
     let Some(kept) = read_idea(cx, call, keep)? else {
         return Ok(Err("not-readable"));
     };
-    if kept.idea.state != "live" {
+    let resumed = idea.state == "folded"
+        && idea
+            .transfer
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == receipt.owner);
+    if idea.state == "folded" && !resumed {
+        return Ok(Err("idea-changed"));
+    }
+    if !resumed
+        && let Some((owner, _)) = &idea.transfer
+        && !super::receipts::finished(cx, call, owner)?
+    {
+        return Ok(Err("idea-changed"));
+    }
+    if !resumed && kept.idea.state != "live" {
         return Ok(Err("keep-changed"));
     }
     if !access_admits_all(&stored.access, &kept.access) {
         return Ok(Err("keep-narrower"));
     }
-    let mut roles: Vec<(u64, String)> =
-        find_all(cx, call, WORDING, vec![key("/idea", &[idea.id.as_str()])])?
-            .iter()
-            .filter_map(|record| Wording::parse(&record.record.body))
-            .filter(|wording| wording.idea == idea.id)
-            .map(|wording| (wording.n, wording.role))
-            .collect();
-    roles.sort();
-    if was_affirmed {
+    let roles = &step.roles;
+    let was_affirmed = step.affirmed;
+    if was_affirmed && now {
         decide(cx, call, &idea.held_id(), Decision::Withdraw)?;
     }
-    for (n, role) in &roles {
+    // Claim this exact transfer and save the count at the actual fold,
+    // including captures and earlier folds into this idea in the same part.
+    let Some(folded) = update_idea(cx, call, &idea.id, at, |source| {
+        if source.state != "live" || source.held != idea.held || source.transfer != idea.transfer {
+            return false;
+        }
+        source.transfer = Some((receipt.owner.to_owned(), source.sightings));
+        source.state = "folded".into();
+        source.into = Some(keep.to_owned());
+        true
+    })?
+    else {
+        return Ok(Err("not-readable"));
+    };
+    let Some((owner, sightings)) = folded.transfer else {
+        return Ok(Err("idea-changed"));
+    };
+    if owner != receipt.owner || folded.state != "folded" || folded.into != p.keep {
+        return Ok(Err("idea-changed"));
+    }
+    for (n, role) in roles {
         if role != "folded" {
             set_role(cx, call, &wording_id(&idea.id, *n), "folded", at)?;
         }
     }
-    update_idea(cx, call, &idea.id, at, |folded| {
-        folded.state = "folded".to_owned();
-        folded.into = Some(keep.to_owned());
-        true
-    })?;
-    let sightings = idea.sightings;
-    update_idea(cx, call, keep, at, |kept| {
-        kept.sightings += sightings;
-        true
-    })?;
+    receipt.change(keep, Change::Add(step.ordinal, sightings))?;
     Ok(Ok(json!({
+        "foldedBy":receipt.owner,
         "roles": roles.iter().map(|(n, role)| json!([n, role])).collect::<Vec<_>>(),
         "withdrew": was_affirmed,
         "sightings": sightings,
         "keep": keep,
         "held": idea.held,
     })))
-}
-
-/// Mark a proposal of the part as the person decided it.
-#[allow(clippy::too_many_arguments)]
-fn mark(
-    cx: &Cx,
-    call: &Call,
-    stored: &Stored,
-    state: &str,
-    level: &str,
-    at: &str,
-    effect: Option<Value>,
-    skipped_for: Option<&str>,
-) -> Result<(), HostError> {
-    let decided = |base: &Stored| {
-        let mut proposal = base.proposal.clone();
-        proposal.state = state.to_owned();
-        proposal.decided_at = Some(at.to_owned());
-        proposal.decided = Some(json!({ "level": level }));
-        proposal.effect = effect.clone();
-        proposal.skipped_for = skipped_for.map(str::to_owned);
-        proposal
-    };
-    match write_proposal(cx, call, stored, &decided(stored), Origin::UserStated, at) {
-        Ok(_) => Ok(()),
-        // Changed while the call applied it: unstaged by an agent meanwhile. What was done is
-        // marked all the same, unless another apply marked it first.
-        Err(HostError::Conflict { .. }) => {
-            match super::read_proposal(cx, call, &stored.proposal.id)? {
-                Some(again) if matches!(again.proposal.state.as_str(), "staged" | "unstaged") => {
-                    write_proposal(cx, call, &again, &decided(&again), Origin::UserStated, at)
-                        .map(drop)
-                }
-                _ => Ok(()),
-            }
-        }
-        Err(error) => Err(error),
-    }
 }
 
 /// `ideas-review-apply`.
@@ -309,46 +309,52 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         }
     }
     let at = now(cx)?;
-    let mut applied = Vec::new();
-    let mut pulled = Vec::new();
-    let mut skipped = Vec::new();
-    if items.iter().all(|s| s.proposal.decide == "affirm") {
-        let result = super::affirm::Batch {
-            cx,
-            call,
-            level: &level,
-            at: &at,
-            part: &part,
-            digest: &digest,
-            excluded: &excluded,
-        }
-        .run(items, &ideas)
-        .map_err(host)?;
-        applied = result.applied;
-        pulled = result.pulled;
-        skipped = result.skipped;
-    } else {
-        for stored in &items {
-            let p = &stored.proposal;
-            if excluded.contains(&p.id) {
-                mark(cx, call, stored, "pulled", &level, &at, None, None).map_err(host)?;
-                pulled.push(json!({ "proposal": p.id, "idea": p.idea, "decide": p.decide }));
-                continue;
-            }
-            match apply_one(cx, call, p, &level, &at).map_err(host)? {
-                Ok(effect) => {
-                    mark(cx, call, stored, "applied", &level, &at, Some(effect), None)
-                        .map_err(host)?;
-                    applied.push(p.decide.clone());
-                }
-                Err(reason) => {
-                    mark(cx, call, stored, "skipped", &level, &at, None, Some(reason))
-                        .map_err(host)?;
-                    skipped.push(json!({ "proposal": p.id, "reason": reason }));
+    if items.is_empty() || items.iter().any(|s| s.plan.is_some()) {
+        // Confirmation can refresh the digest of the remaining proposals.
+        // Their plans still identify siblings marked before the interruption.
+        for row in super::parts::completed(cx, call, &review, &part, |d| {
+            d == digest
+                || items
+                    .iter()
+                    .filter_map(|s| s.plan.as_ref())
+                    .any(|p| p.matches(call, &part, d))
+        })
+        .map_err(host)?
+        {
+            let receipt = Receipt {
+                cx,
+                call,
+                owner: &row.proposal.id,
+                at: &at,
+                hash: &row.hash,
+            };
+            if let Some(keys) = row
+                .proposal
+                .effect
+                .as_ref()
+                .and_then(|e| e["completion"]["keeps"].as_array())
+            {
+                for k in keys.iter().filter_map(Value::as_str) {
+                    receipt.change(k, Change::Cleanup).map_err(host)?;
                 }
             }
         }
     }
+    let super::affirm::ResultSet {
+        applied,
+        pulled,
+        skipped,
+    } = super::affirm::Batch {
+        cx,
+        call,
+        level: &level,
+        at: &at,
+        part: &part,
+        digest: &digest,
+        excluded: &excluded,
+    }
+    .run(items, &ideas)
+    .map_err(host)?;
     close_if_empty(cx, call, &review, &at).map_err(host)?;
     cx.log(
         Level::Info,
@@ -369,4 +375,15 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         "level": level,
         "pending": pending,
     })))
+}
+
+pub(super) fn roles(cx: &Cx, call: &Call, id: &str) -> Result<Vec<(u64, String)>, HostError> {
+    let mut roles: Vec<(u64, String)> = find_all(cx, call, WORDING, vec![key("/idea", &[id])])?
+        .iter()
+        .filter_map(|record| Wording::parse(&record.record.body))
+        .filter(|wording| wording.idea == id)
+        .map(|wording| (wording.n, wording.role))
+        .collect();
+    roles.sort();
+    Ok(roles)
 }

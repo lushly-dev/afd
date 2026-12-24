@@ -46,12 +46,34 @@ fn affirmed(record: &LaneRecord) -> Value {
         )
 }
 
+/// Recovery information is local to a live review, never portable.
+fn portable(kind: &str, body: &Value) -> Value {
+    let mut body = body.clone();
+    if kind == IDEA
+        && let Some(map) = body.as_object_mut()
+    {
+        map.remove("reviewProgress");
+        map.remove("foldTransfer");
+    }
+    if kind == PROPOSAL
+        && let Some(effect) = body.get_mut("effect").and_then(Value::as_object_mut)
+    {
+        effect.remove("completion");
+        effect.remove("completedBy");
+        effect.remove("foldedBy");
+    }
+    if kind == PROPOSAL && body["state"] == "staged" {
+        body["effect"] = Value::Null;
+    }
+    body
+}
+
 /// An item of the archive.
 fn item(kind: &str, record: &LaneRecord) -> Value {
     json!({
         "kind": kind,
         "id": record.record.id,
-        "body": record.record.body,
+        "body": portable(kind,&record.record.body),
         "affirmed": affirmed(record),
     })
 }
@@ -70,7 +92,7 @@ fn without_restored(body: &Value) -> Value {
 /// applied again, and nothing it stages skips the scan, the caps or another review's claim.
 /// The manifest's digest is taken over the same form, so an archive still restores to its own.
 fn as_imported(kind: &str, body: &Value) -> Value {
-    let mut body = body.clone();
+    let mut body = portable(kind, body);
     if kind == PROPOSAL
         && let Some(map) = body.as_object_mut()
     {
