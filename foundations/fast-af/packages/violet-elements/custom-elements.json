@@ -39612,6 +39612,33 @@
               "default": "new LazyFallbackPositionController()"
             },
             {
+              "kind": "field",
+              "name": "#focusedAtToggle",
+              "privacy": "private",
+              "type": {
+                "text": "Element | null"
+              },
+              "default": "null",
+              "description": "What had focus as the menu last opened or closed."
+            },
+            {
+              "kind": "method",
+              "name": "#focusFirstOnNextFrame",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "wanted",
+                  "default": "() => true"
+                }
+              ],
+              "description": "Focuses the first item on the next frame, so the panel is rendered, unless a keyboard open\n(or a key pressed since) already placed focus; the toggle event is async and would otherwise\noverride it."
+            },
+            {
               "kind": "method",
               "name": "#focusItem",
               "privacy": "private",
@@ -39629,6 +39656,23 @@
                 }
               ],
               "description": "Moves focus to the item at the given index."
+            },
+            {
+              "kind": "method",
+              "name": "#focusLeft",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "description": "Whether focus has moved since the menu opened, to an element outside the menu."
+            },
+            {
+              "kind": "field",
+              "name": "#handleBeforeToggle",
+              "privacy": "private",
+              "description": "Starts each opening and each close with no active item and no type-ahead. `beforetoggle` is\nnot queued as `toggle` is, so this holds for a reopening in the same task too (#5676)."
             },
             {
               "kind": "field",
@@ -45417,6 +45461,32 @@
           "declaration": {
             "name": "violetSelectExtensions",
             "module": "src/select/violet-select.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/shared/active-element.ts",
+      "declarations": [
+        {
+          "kind": "function",
+          "name": "deepActiveElement",
+          "return": {
+            "type": {
+              "text": "Element | null"
+            }
+          },
+          "description": "The focused element, descending through open shadow roots, so focus can be compared with, or\nrestored to, an element that lives inside another component's shadow tree."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "deepActiveElement",
+          "declaration": {
+            "name": "deepActiveElement",
+            "module": "src/shared/active-element.ts"
           }
         }
       ]

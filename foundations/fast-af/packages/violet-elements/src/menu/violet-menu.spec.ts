@@ -474,3 +474,127 @@ describe("violet-menu's open state (#4226)", () => {
     expect(document.activeElement).toBe(trigger);
   });
 });
+
+/**
+ * A close and a reopening in one task reach the menu as one merged `toggle`, from open to open
+ * (#5676). A busy page does this to a person who chooses an item and opens the menu again.
+ */
+describe("violet-menu closed and opened again in one task (#5676)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const press = (target: Element, key: string) =>
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  // Each reopening, the item it focuses, and the item an Arrow Down straight after it reaches.
+  // Enter leaves focus on the trigger until the next frame, so there that key makes the first
+  // move. The browser turns Enter on a button into a click, which a dispatched key does not do.
+  const reopenings: Array<[string, (trigger: HTMLButtonElement) => void, number, number]> = [
+    ["Enter", (trigger) => trigger.click(), 0, 0],
+    ["Arrow Down", (trigger) => press(trigger, "ArrowDown"), 0, 1],
+    ["Arrow Up", (trigger) => press(trigger, "ArrowUp"), 2, 0],
+  ];
+
+  /** An open menu with focus on its second item, listening for `open-change` from here on. */
+  async function openOnSecondItem() {
+    const menu = await renderMenu(`
+            <violet-menu label="Actions">
+                <button slot="trigger" type="button">Open</button>
+                <violet-menu-item>First</violet-menu-item>
+                <violet-menu-item>Second</violet-menu-item>
+                <violet-menu-item>Third</violet-menu-item>
+            </violet-menu>
+            <button id="after" type="button">After</button>
+        `);
+    const trigger = menu.querySelector("button") as HTMLButtonElement;
+    const items = [...menu.querySelectorAll("violet-menu-item")];
+    trigger.focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await untilOpen(menu);
+    await settled();
+    expect(document.activeElement).toBe(items[1]);
+    return { menu, trigger, items, heard: listen(menu, ["open-change"]) };
+  }
+
+  it.each(reopenings)("focuses the right item when %s reopens it", async (_key, reopen, item) => {
+    const { menu, trigger, items, heard } = await openOnSecondItem();
+    press(items[1], "Enter");
+    expect(document.activeElement).toBe(trigger);
+    reopen(trigger);
+    await settled();
+
+    expect(menu.open).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(items[item]);
+    expect(heard).toEqual([]);
+
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(items[(item + 1) % 3]);
+  });
+
+  it.each(reopenings)("keeps a key pressed straight after %s reopens it", async (...row) => {
+    const [, reopen, , next] = row;
+    const { trigger, items, heard } = await openOnSecondItem();
+    press(items[1], "Escape");
+    reopen(trigger);
+    press(document.activeElement as Element, "ArrowDown");
+    expect(document.activeElement).toBe(items[next]);
+    await settled();
+
+    expect(document.activeElement).toBe(items[next]);
+    expect(heard).toEqual([]);
+  });
+
+  it("leaves focus where a Tab straight after the reopening takes it", async () => {
+    const { trigger, items } = await openOnSecondItem();
+    const after = document.querySelector<HTMLButtonElement>("#after")!;
+    press(items[1], "Enter");
+    trigger.click();
+    after.focus();
+    await settled();
+    expect(document.activeElement).toBe(after);
+  });
+
+  it("starts type-ahead afresh", async () => {
+    const { trigger, items } = await openOnSecondItem();
+    press(items[1], "f");
+    press(items[0], "Escape");
+    press(trigger, "ArrowDown");
+    press(items[0], "t");
+    expect(document.activeElement).toBe(items[2]);
+  });
+
+  it("focuses the first item after an opening that closed in the same task", async () => {
+    const { menu, trigger, items } = await openOnSecondItem();
+    menu.hide();
+    await settled();
+    press(trigger, "ArrowUp");
+    press(items[2], "Escape");
+    await settled();
+    expect(menu.open).toBe(false);
+
+    trigger.click();
+    await settled();
+    expect(document.activeElement).toBe(items[0]);
+  });
+
+  it("focuses the first item after a key that reached the menu as it closed", async () => {
+    const { menu, trigger, items } = await openOnSecondItem();
+    menu.hide();
+    press(items[1], "ArrowDown");
+    await settled();
+    trigger.focus();
+    trigger.click();
+    await settled();
+    expect(document.activeElement).toBe(items[0]);
+  });
+
+  it("focuses the first item after the open menu moved in the document", async () => {
+    const { menu, trigger, items } = await openOnSecondItem();
+    document.body.append(menu);
+    trigger.focus();
+    trigger.click();
+    await settled();
+    expect(document.activeElement).toBe(items[0]);
+  });
+});
