@@ -87,6 +87,15 @@ class HttpError extends Error {
 	}
 }
 
+/** The path of the request, or a 400 when its target is not a URL (`//`, `//a:b`). */
+function requestPath(req: IncomingMessage): string {
+	try {
+		return new URL(req.url || '/', 'http://localhost').pathname;
+	} catch {
+		throw new HttpError(400, 'INVALID_PATH', 'Request path is not valid');
+	}
+}
+
 /**
  * Parse request body as a JSON object, enforcing a size limit.
  * An empty body yields `{}`.
@@ -101,7 +110,7 @@ async function parseBody(req: IncomingMessage, maxBytes: number): Promise<Record
 		throw tooLargeError();
 	}
 
-	const raw = await new Promise<string>((resolve, reject) => {
+	const chunks = await new Promise<Buffer[]>((resolve, reject) => {
 		const chunks: Buffer[] = [];
 		let size = 0;
 		let tooLarge = false;
@@ -115,12 +124,11 @@ async function parseBody(req: IncomingMessage, maxBytes: number): Promise<Record
 			}
 			chunks.push(chunk);
 		});
-		req.on('end', () =>
-			tooLarge ? reject(tooLargeError()) : resolve(Buffer.concat(chunks).toString('utf8')),
-		);
+		req.on('end', () => (tooLarge ? reject(tooLargeError()) : resolve(chunks)));
 		req.on('error', reject);
 	});
 
+	const raw = Buffer.concat(chunks).toString('utf8');
 	if (raw.trim() === '') return {};
 
 	let parsed: unknown;
@@ -214,8 +222,10 @@ export async function createApiServer(
 		status = 200,
 		extraHeaders: Record<string, string> = {},
 	): void => {
+		// Before the headers, so a value JSON cannot hold still becomes a 500.
+		const body = JSON.stringify(data);
 		res.writeHead(status, { 'Content-Type': 'application/json', ...extraHeaders });
-		res.end(JSON.stringify(data));
+		res.end(body);
 	};
 
 	const fail = (
@@ -227,44 +237,47 @@ export async function createApiServer(
 	): void => send(res, { success: false, error: { code, message } }, status, headers);
 
 	const server = createServer(async (req, res) => {
-		const path = new URL(req.url || '/', 'http://localhost').pathname;
-		const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-
-		// Defend against DNS rebinding when only reachable via loopback.
-		if (loopback) {
-			const hostHeader = req.headers.host ?? '';
-			const hostname = hostHeader.startsWith('[')
-				? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
-				: hostHeader.split(':')[0];
-			if (!isLoopbackHost(hostname)) {
-				fail(res, 403, 'FORBIDDEN_HOST', 'Unexpected Host header');
-				return;
-			}
-		}
-
-		// Browser requests must come from an allow-listed origin.
 		const corsHeaders: Record<string, string> = { Vary: 'Origin' };
-		if (origin !== undefined) {
-			if (!allowedOrigins.has(origin)) {
-				fail(res, 403, 'FORBIDDEN_ORIGIN', 'Origin not allowed', corsHeaders);
+
+		// The whole handler is in one `try`, so every error is answered in its `catch`.
+		try {
+			const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+
+			// Defend against DNS rebinding when only reachable via loopback.
+			if (loopback) {
+				const hostHeader = req.headers.host ?? '';
+				const hostname = hostHeader.startsWith('[')
+					? hostHeader.slice(0, hostHeader.indexOf(']') + 1)
+					: hostHeader.split(':')[0];
+				if (!isLoopbackHost(hostname)) {
+					fail(res, 403, 'FORBIDDEN_HOST', 'Unexpected Host header');
+					return;
+				}
+			}
+
+			// Browser requests must come from an allow-listed origin.
+			if (origin !== undefined) {
+				if (!allowedOrigins.has(origin)) {
+					fail(res, 403, 'FORBIDDEN_ORIGIN', 'Origin not allowed', corsHeaders);
+					return;
+				}
+				corsHeaders['Access-Control-Allow-Origin'] = origin;
+			}
+
+			const path = requestPath(req);
+
+			// Handle CORS preflight
+			if (req.method === 'OPTIONS') {
+				res.writeHead(204, {
+					...corsHeaders,
+					'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+					'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
+					'Access-Control-Max-Age': '600',
+				});
+				res.end();
 				return;
 			}
-			corsHeaders['Access-Control-Allow-Origin'] = origin;
-		}
 
-		// Handle CORS preflight
-		if (req.method === 'OPTIONS') {
-			res.writeHead(204, {
-				...corsHeaders,
-				'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-				'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
-				'Access-Control-Max-Age': '600',
-			});
-			res.end();
-			return;
-		}
-
-		try {
 			// Health check (unauthenticated, reveals nothing sensitive)
 			if (path === '/api/health' && req.method === 'GET') {
 				send(res, { status: 'ok', timestamp: new Date().toISOString() }, 200, corsHeaders);
@@ -372,8 +385,11 @@ export async function createApiServer(
 				fail(res, error.status, error.code, error.message, headers);
 				return;
 			}
-			const message = error instanceof Error ? error.message : String(error);
-			fail(res, 500, 'EXECUTION_ERROR', message, corsHeaders);
+			// The body never completed: the caller left, or Node has already answered (400 or 408).
+			if (req.destroyed && !req.complete) return;
+			// The details go to the operator's log, never to the caller.
+			console.error('Violet API request failed:', error);
+			fail(res, 500, 'EXECUTION_ERROR', 'Internal server error', corsHeaders);
 		}
 	});
 
