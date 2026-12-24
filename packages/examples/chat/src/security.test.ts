@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createMcpHandler } from '@lushly-dev/afd-server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import { allCommands } from './commands/index.js';
 import { createChatMcpOptions, demoOrigins, type Env, loadChatConfig } from './config.js';
@@ -192,6 +192,24 @@ describe('WebSocket server', () => {
 		expect(await event).toEqual({ closeCode: 1009 });
 	});
 
+	it.each(['/', '/rooms/general', '/rooms/general?token=unknown'])(
+		'keeps serving when a client refused on %s sends an oversized message',
+		async (path) => {
+			// Only the server's own listener may take the error: one added here would hide its absence.
+			const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+			onTestFinished(() => logged.mockRestore());
+			const { port } = await start({ maxPayload: 1024, demoDir: demoFixture() });
+			const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+			ws.on('error', () => {});
+			ws.once('open', () => ws.send('x'.repeat(4096)));
+
+			await vi.waitFor(() =>
+				expect(logged).toHaveBeenCalledWith('WebSocket error:', expect.any(RangeError))
+			);
+			expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+		}
+	);
+
 	it('uses a 16 KiB maxPayload by default', async () => {
 		await start();
 		expect(realtime?.wss.options.maxPayload).toBe(16 * 1024);
@@ -287,6 +305,36 @@ describe('WebSocket server', () => {
 		expect(demoFile('/assets/.hidden.js', dir)).toBeUndefined();
 		expect(demoFile('/demo.js', dir)).toBeUndefined();
 		expect(demoFile('/', new URL('file:///demo'))?.file.href).toBe('file:///demo/index.html');
+	});
+
+	it('answers 400 to an invalid request path and keeps serving', async () => {
+		const { port } = await start({ demoDir: demoFixture() });
+		// Sent raw: neither `fetch` nor `WebSocket` keeps the path as written.
+		const rawStatus = (path: string, headers: Record<string, string> = {}) =>
+			new Promise<number>((resolve, reject) => {
+				const req = httpRequest({ host: '127.0.0.1', port, path, headers }, (res) => {
+					res.resume();
+					resolve(res.statusCode ?? 0);
+				});
+				req.on('upgrade', (res, socket) => {
+					socket.destroy();
+					resolve(res.statusCode ?? 0);
+				});
+				req.on('error', reject);
+				req.end();
+			});
+		const upgrade = {
+			Connection: 'Upgrade',
+			Upgrade: 'websocket',
+			'Sec-WebSocket-Version': '13',
+			'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+		};
+
+		for (const path of ['//', '//a:b']) {
+			expect(await rawStatus(path, upgrade), `${path} upgrade`).toBe(400);
+			expect(await rawStatus(path), path).toBe(400);
+		}
+		expect(await rawStatus('/')).toBe(200);
 	});
 
 	it('refuses a Host header that does not name this server (DNS rebinding)', async () => {

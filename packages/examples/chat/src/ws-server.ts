@@ -168,6 +168,15 @@ export function demoFile(pathname: string, demoDir: URL): { file: URL; type: str
 	return { file: new URL(`assets/${asset}`, demoDir), type };
 }
 
+/** The parsed request target, or `undefined` for one `URL` refuses, such as `//`. */
+function requestUrl(req: IncomingMessage): URL | undefined {
+	try {
+		return new URL(req.url ?? '/', 'http://localhost');
+	} catch {
+		return undefined;
+	}
+}
+
 /** Whether an upgrade or page request comes from an allowed browser origin (or no browser). */
 export function isOriginAllowed(origin: string | undefined, allowed: readonly string[]): boolean {
 	if (origin === undefined) return true; // non-browser clients send no Origin
@@ -205,8 +214,12 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 			sendText(res, 403, 'Host not allowed');
 			return;
 		}
-		const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
-		const entry = demoFile(pathname, demoDir);
+		const url = requestUrl(req);
+		if (!url) {
+			sendText(res, 400, 'Invalid path');
+			return;
+		}
+		const entry = demoFile(url.pathname, demoDir);
 		if (req.method !== 'GET' || !entry) {
 			sendText(res, 404, 'Not found. Connect with WebSocket to /rooms/:roomId');
 			return;
@@ -242,6 +255,8 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 				done(false, 403, 'Host not allowed');
 			} else if (!isOriginAllowed(origin, allowedOrigins)) {
 				done(false, 403, 'Origin not allowed');
+			} else if (!requestUrl(req)) {
+				done(false, 400, 'Invalid path');
 			} else {
 				done(true);
 			}
@@ -249,12 +264,19 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 	});
 
 	wss.on('connection', async (ws: WebSocket, req: IncomingMessage) => {
+		// First, so that a client refused below is covered until its socket has closed.
+		let sessionId: string | undefined;
+		ws.on('error', (error) => {
+			const from = sessionId ? ` for session ${sessionId}` : '';
+			console.error(`WebSocket error${from}:`, error);
+		});
+
 		// Parse URL
-		const url = new URL(req.url ?? '/', 'ws://localhost');
-		const pathParts = url.pathname.split('/').filter(Boolean);
+		const url = requestUrl(req);
+		const pathParts = url?.pathname.split('/').filter(Boolean) ?? [];
 
 		// Expect /rooms/:roomId
-		if (pathParts[0] !== 'rooms' || !pathParts[1]) {
+		if (!url || pathParts[0] !== 'rooms' || !pathParts[1]) {
 			sendError(ws, 'Invalid path. Use /rooms/:roomId');
 			ws.close(4000, 'Invalid path');
 			return;
@@ -299,6 +321,7 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 		}
 
 		// Mark session as connected
+		sessionId = session.id;
 		chatService.markConnected(session.id);
 
 		// Add to room
@@ -410,11 +433,6 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 				nickname: session.nickname,
 				timestamp: Date.now(),
 			});
-		});
-
-		// Handle errors
-		ws.on('error', (error) => {
-			console.error(`WebSocket error for session ${session.id}:`, error);
 		});
 	});
 

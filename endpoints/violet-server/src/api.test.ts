@@ -1,7 +1,8 @@
-import { type Server, request } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
+import { type IncomingMessage, type Server, request } from 'node:http';
+import { type AddressInfo, connect } from 'node:net';
 import { registry } from '@lushly-dev/violet-afd';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApiServer, isLoopbackHost, isServedOverHttp } from './api.js';
 
 interface ReplyJson {
@@ -47,6 +48,24 @@ function call(
 	});
 }
 
+/** Send a GET with this exact request target, which an HTTP client might rewrite, and read the reply. */
+function rawGet(server: Server, target: string, headers = 'Host: localhost'): Promise<string> {
+	const { port } = server.address() as AddressInfo;
+	return new Promise((resolve, reject) => {
+		let reply = '';
+		const socket = connect(port, '127.0.0.1', () =>
+			socket.write(`GET ${target} HTTP/1.1\r\n${headers}\r\nConnection: close\r\n\r\n`),
+		);
+		socket.setEncoding('utf8');
+		socket.on('data', (chunk) => {
+			reply += chunk;
+		});
+		socket.on('end', () => resolve(reply));
+		socket.on('error', reject);
+		socket.setTimeout(2000, () => socket.destroy(new Error(`No answer to GET ${target}`)));
+	});
+}
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 const post = (server: Server, payload: unknown, headers: Record<string, string> = {}) =>
 	call(server, 'POST', '/api/command', {
@@ -63,6 +82,7 @@ describe('REST API server', () => {
 	};
 
 	afterEach(async () => {
+		vi.restoreAllMocks();
 		await Promise.all(
 			servers.splice(0).map((s) => new Promise<void>((resolve) => s.close(() => resolve()))),
 		);
@@ -187,6 +207,66 @@ describe('REST API server', () => {
 	});
 
 	describe('request validation', () => {
+		it.each(['//', '///', '//a:b', 'http://['])(
+			'returns 400 for the unreadable path %s',
+			async (target) => {
+				const server = await start({ token: 's3cret' });
+				const reply = await rawGet(server, target);
+				expect(reply).toMatch(/^HTTP\/1\.1 400 /);
+				expect(reply).toContain('INVALID_PATH');
+				expect((await call(server, 'OPTIONS', target)).status).toBe(400);
+				expect((await call(server, 'GET', '/api/health')).status).toBe(200);
+			},
+		);
+
+		it('checks the Host and Origin headers before the path', async () => {
+			const server = await start();
+			const get = (headers: string) => rawGet(server, '//', headers);
+			expect(await get('Host: evil.example')).toContain('FORBIDDEN_HOST');
+			const refused = await get('Host: localhost\r\nOrigin: https://evil.example');
+			expect(refused).toContain('FORBIDDEN_ORIGIN');
+			expect(refused).not.toContain('Access-Control-Allow-Origin');
+			const allowed = await get('Host: localhost\r\nOrigin: http://localhost:3000');
+			expect(allowed).toContain('INVALID_PATH');
+			expect(allowed).toContain('Access-Control-Allow-Origin: http://localhost:3000');
+		});
+
+		it('returns a 500 without the details when handling a request throws', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const execute = vi.spyOn(registry, 'execute');
+			const server = await start();
+			const thrown = new Error('private detail');
+			execute.mockRejectedValueOnce(thrown);
+			// A result JSON cannot hold, so writing the reply is what throws.
+			execute.mockResolvedValueOnce({ success: true, data: 1n });
+			for (let i = 0; i < 2; i++) {
+				const res = await post(server, { command: 'violet-node-list', input: {} });
+				expect(res.status).toBe(500);
+				expect(res.json()).toEqual({
+					success: false,
+					error: { code: 'EXECUTION_ERROR', message: 'Internal server error' },
+				});
+			}
+			expect(log).toHaveBeenCalledWith(expect.any(String), thrown);
+			expect((await call(server, 'GET', '/api/health')).status).toBe(200);
+		});
+
+		it('does not log a caller that leaves before its body is complete', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const server = await start();
+			const { port } = server.address() as AddressInfo;
+			const arrived = once(server, 'request');
+			const socket = connect(port, '127.0.0.1', () =>
+				socket.write('POST /api/command HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n{'),
+			);
+			const [req] = (await arrived) as [IncomingMessage];
+			const closed = new Promise((resolve) => req.once('close', resolve));
+			socket.destroy();
+			await closed;
+			await new Promise(setImmediate);
+			expect(log).not.toHaveBeenCalled();
+		});
+
 		it('returns 413 for oversized bodies', async () => {
 			const server = await start({ maxBodyBytes: 256 });
 			const res = await post(server, {
