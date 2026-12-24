@@ -22,6 +22,8 @@ import {
 	APPROVER_PROTOCOL,
 	type CallsV1,
 	DISCOVERY_LIMITS,
+	type EngineIdentity,
+	type EngineIdentityMeta,
 	type MembershipV1,
 	MOUNTED_VIEW_LIMITS,
 	type ProjectV1,
@@ -106,6 +108,8 @@ export interface RelayInstance {
 	url: string;
 	bearer?: string;
 	manifest: CatalogInstance['manifest'];
+	/** What the instance is told of the session's person, when its entry names `account` in `caller_identity` (#5639). */
+	identity?: Pick<EngineIdentity, 'subscription'>;
 }
 
 export interface RelayOptions {
@@ -539,6 +543,8 @@ export function createRelay(options: RelayOptions): Relay {
 		binding: Binding | undefined;
 		/** The server's own token, for the call a person approved (phase 5, 7.2). */
 		approval?: string;
+		/** What the instance is told of the person (#5639). */
+		account?: EngineIdentityMeta;
 		/** Whether to forward the MCP Tasks extension on the rebuilt request (Mail F8 §7.3 step 2, R-T2). */
 		forwardTasks?: boolean;
 		/**
@@ -568,7 +574,8 @@ export function createRelay(options: RelayOptions): Relay {
 			message,
 			decision,
 			request.approval,
-			request.forwardTasks === true
+			request.forwardTasks === true,
+			request.account
 		);
 		const pageVersion = single(incoming, 'mcp-protocol-version');
 		const headers = requestHeaders({
@@ -1051,6 +1058,28 @@ export function createRelay(options: RelayOptions): Relay {
 				decision = decideMessage(message, await contextNow(message.caller));
 			}
 			if (isRefusal(decision)) return refuse(decision);
+			if (decision.kind === 'command') {
+				outcome.command = decision.command.tool;
+				if (decision.scope) outcome.scope = decision.scope;
+				else delete outcome.scope;
+				if (decision.claimedCaller) outcome.claimedCaller = decision.claimedCaller;
+				else delete outcome.claimedCaller;
+			}
+			// The account an instance asks to be told (#5639), from the session's person and never from the page. Read before
+			// a slot, a session or an approval is taken, so a failure costs none of them and nothing is forwarded.
+			let account: EngineIdentityMeta | undefined;
+			if (instance.identity && (decision.kind === 'command' || decision.kind === 'subscribe')) {
+				try {
+					account = await instance.identity.subscription(person);
+				} catch {
+					return refuse(
+						refusal(
+							'MOUNT_ACCOUNT_UNAVAILABLE',
+							"The instance's ID for this account could not be read"
+						)
+					);
+				}
+			}
 			if (decision.kind === 'subscribe') {
 				outcome.scope = decision.scope;
 				// Step 16: any supplied `Mcp-Session-Id` must name this person's own binding at this instance.
@@ -1096,7 +1125,13 @@ export function createRelay(options: RelayOptions): Relay {
 					read.expiresAt !== undefined
 						? Math.min(maxLifetimeDeadline, read.expiresAt)
 						: maxLifetimeDeadline;
-				const rebuilt = rebuildMessage(message, { ...decision, uris: admittedUris });
+				const rebuilt = rebuildMessage(
+					message,
+					{ ...decision, uris: admittedUris },
+					undefined,
+					false,
+					account
+				);
 				const headers = requestHeaders({
 					rebuilt,
 					...(instance.bearer !== undefined ? { bearer: instance.bearer } : {}),
@@ -1194,13 +1229,6 @@ export function createRelay(options: RelayOptions): Relay {
 				outcome.status = streamed.status;
 				if (streamed.code !== undefined) outcome.code = streamed.code;
 				return;
-			}
-			if (decision.kind === 'command') {
-				outcome.command = decision.command.tool;
-				if (decision.scope) outcome.scope = decision.scope;
-				else delete outcome.scope;
-				if (decision.claimedCaller) outcome.claimedCaller = decision.claimedCaller;
-				else delete outcome.claimedCaller;
 			}
 			// Mail F8 §7.3 step 2 (R-T2, R-T6): a task-declaring `tools/call` is allowed only for an
 			// eligible command (`tasks = true`, command decision, no `preview`, `task: optional|required`,
@@ -1301,6 +1329,7 @@ export function createRelay(options: RelayOptions): Relay {
 					decision,
 					binding,
 					...(approval !== undefined ? { approval } : {}),
+					...(account ? { account } : {}),
 					...(taskCreate && commandDecision && activeTaskSlot
 						? {
 								forwardTasks: true,

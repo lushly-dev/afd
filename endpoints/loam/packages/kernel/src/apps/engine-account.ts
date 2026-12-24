@@ -8,9 +8,9 @@
  * same after a sign-out and a sign-in. Loam shows it in no command, view, log or journal, and the workspace export
  * leaves it out. It is a row of a table no other code reads, so a Loam from before it starts on the same store.
  *
- * Both values come from the call the kernel is running, never from its input or a view's `_meta`. A `local` account is a
- * label, not a verified identity, and the calling app is not proof of anything either: an engine decides no permission
- * by them.
+ * Both values come from the call the kernel is running, never from its input or a view's `_meta`; on a hosted deployment
+ * the relay sends the account alone, from its own read of the session. A `local` account is a label, not a verified
+ * identity, and the calling app is not proof of anything either: an engine decides no permission by them.
  */
 
 import type { CommandContext } from '@lushly-dev/afd-core';
@@ -61,7 +61,7 @@ export const refuseIdentityClaim = () =>
 export interface EngineIdentity {
 	/** For a tool call or a task start. Rejects `MOUNT_ACCOUNT_UNAVAILABLE` when the ID cannot be read or kept. */
 	call(context: CommandContext): Promise<EngineIdentityMeta>;
-	/** For a view's subscription by `person`: the account alone. */
+	/** The account alone, for a view's subscription by `person` and for each call the hosted relay forwards. */
 	subscription(person: string | undefined): Promise<EngineIdentityMeta>;
 }
 
@@ -72,7 +72,7 @@ export interface EngineIdentityOptions {
 	store: DataAdapter;
 	workspace: string;
 	source: 'local' | 'provider';
-	/** Through the hosted relay, which builds an engine's metadata itself: the page then sends none of this. */
+	/** Set in a page whose calls go through the hosted relay, which adds the account itself: the page sends none of this. */
 	relayed: boolean;
 	/** The app of a loaded instance. */
 	appOf(instance: string): string | undefined;

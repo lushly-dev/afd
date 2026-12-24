@@ -63,8 +63,7 @@ export const MOUNT_FAILURES: Readonly<
 	MOUNT_ACCOUNT_UNAVAILABLE: {
 		message:
 			'Loam could not get the private ID that tells the engine which account is asking, so nothing was sent',
-		suggestion:
-			'Run it again. If it keeps failing, restart Loam. If it still fails, report the problem.',
+		suggestion: 'Run it again. If it keeps failing, restart Loam or ask whoever runs its server.',
 		retryable: true,
 	},
 	MOUNT_KEYCHAIN_MISSING: {

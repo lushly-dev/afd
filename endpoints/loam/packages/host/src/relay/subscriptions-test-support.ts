@@ -412,7 +412,11 @@ export async function expectCloseWithin(
 	}
 }
 
-export async function createHostSubHarness(prefix = 'loam-host-sub-'): Promise<HostSubHarness> {
+export async function createHostSubHarness(
+	prefix = 'loam-host-sub-',
+	/** The instance's `caller_identity`, which a version 5 deployment alone takes (#5639). */
+	callerIdentity?: readonly string[]
+): Promise<HostSubHarness> {
 	const suiteRoot = await realpath(await mkdtemp(join(tmpdir(), prefix)));
 	if (process.platform === 'win32') restrictAcls([suiteRoot]);
 
@@ -512,10 +516,11 @@ export async function createHostSubHarness(prefix = 'loam-host-sub-'): Promise<H
 		`bearer_file = ${JSON.stringify(bearerFile)}`,
 		'views = true',
 		'audience = "team"',
+		...(callerIdentity ? [`caller_identity = ${JSON.stringify(callerIdentity)}`] : []),
 		'',
 	].join('\n');
 
-	const deployment = await deploymentFile(suiteRoot, toml);
+	const deployment = await deploymentFile(suiteRoot, toml, callerIdentity ? 5 : 4);
 	const dist = await fixtureDist(suiteRoot);
 	const report = await runBootstrap({
 		form: 'dev',

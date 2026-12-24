@@ -184,6 +184,13 @@ describe('D184 hosted lifecycle: account export and account deletion', { timeout
 					`loam.settings~${cyId}`,
 					JSON.stringify({ id: `loam.settings~${cyId}`, value: { density: 'comfortable' } })
 				);
+			// The IDs an engine knows Bea and Cy by, as the relay keeps them (#5639).
+			for (const person of [beaId, cyId]) {
+				const row = { id: `acme~~mail~mail~${person}`, account: `acct_of_${person}` };
+				seedDb
+					.prepare('INSERT INTO records (tbl, id, value) VALUES (?, ?, ?)')
+					.run('engine-account', row.id, JSON.stringify(row));
+			}
 		} finally {
 			seedDb.close();
 		}
@@ -215,6 +222,7 @@ describe('D184 hosted lifecycle: account export and account deletion', { timeout
 		}
 		expect(exportResp.body).not.toContain(PASSWORD);
 		expect(exportResp.body).not.toContain('sntf_cy_1');
+		expect(exportResp.body).not.toContain('acct_of_');
 		expect(exportResp.body).not.toContain('olu@acme.example');
 
 		// 4. Sole owner Olu cannot delete their account.
@@ -260,6 +268,10 @@ describe('D184 hosted lifecycle: account export and account deletion', { timeout
 					.prepare("SELECT id FROM records WHERE tbl = 'settings' AND id = ?")
 					.get(`loam.settings~${cyId}`)
 			).toBeDefined();
+
+			expect(checkDb.prepare("SELECT id FROM records WHERE tbl = 'engine-account'").all()).toEqual([
+				{ id: `acme~~mail~mail~${cyId}` },
+			]);
 
 			const vaultRow = JSON.parse(
 				(

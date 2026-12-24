@@ -168,14 +168,16 @@ function refusedAt(key: 'identity' | 'host' | 'copilot' | 'packs'): ProjectionSc
 
 /**
  * `apps` with each mounted entry's valid `caller_identity`, and the `plugin` written with it, removed; any other stays,
- * for the validator to refuse.
+ * for the validator to refuse. On a hosted deployment, whose relay sends the account alone, only `account` is valid.
  */
-function withoutCallerIdentity(apps: unknown): unknown {
+function withoutCallerIdentity(apps: unknown, hosted: boolean): unknown {
 	if (!Array.isArray(apps)) return apps;
 	return apps.map((app) => {
 		if (!app || typeof app !== 'object' || !Object.hasOwn(app, 'caller_identity')) return app;
 		const { caller_identity, plugin, ...base } = app;
-		return callerIdentityOf(caller_identity) &&
+		const named = callerIdentityOf(caller_identity);
+		return named &&
+			!(hosted && (named.includes('calling-app') || plugin !== undefined)) &&
 			(plugin === undefined || (typeof plugin === 'string' && PLUGIN_ID.test(plugin))) &&
 			base.transport &&
 			(base.boot === undefined || base.boot?.kind === 'mounted')
@@ -231,10 +233,10 @@ export function checkProjection(json: unknown): ProjectionRead | ProjectionSchem
 			});
 		}
 		// Nor of caller identity (#5639): on a mounted entry, in version 4 on the desktop alone, whose own materializer
-		// writes it (a hand-written file takes it from version 5), and never on a hosted deployment.
+		// writes it (a hand-written file takes it from version 5).
 		const kind = (host as { kind?: unknown } | undefined)?.kind;
-		if ((version === 5 ? kind !== 'hosted' : version === 4 && kind === 'desktop') && rest.apps)
-			rest.apps = withoutCallerIdentity(rest.apps);
+		if ((version === 5 || (version === 4 && kind === 'desktop')) && rest.apps)
+			rest.apps = withoutCallerIdentity(rest.apps, kind === 'hosted');
 		checked = { ...rest, deployment_version: 2 };
 		if (
 			rest.sandbox_origin === 'loam-sandbox://localhost' &&

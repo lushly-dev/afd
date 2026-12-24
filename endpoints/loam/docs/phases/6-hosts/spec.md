@@ -805,6 +805,7 @@ export const HOSTED_MCP_COMMANDS = ['shell-info-get', 'workspace-get', 'workspac
    - `initialize`: `params.protocolVersion` (a string) and `params.clientInfo` (`{ name, version }` strings).
    - `server/discover` and any modern-era request: in `params._meta`, `io.modelcontextprotocol/protocolVersion` (a string) and `io.modelcontextprotocol/clientInfo` (`{ name, version }` strings).
    - Every request: `params._meta.progressToken` (a string or a safe integer), when present.
+   - Every message: `dev.loam/account` or `dev.loam/callingApp` in `params._meta`, or in `arguments.meta` of `afd-call` and `afd-detail`, is `400` `REQUEST_INVALID`, whatever it holds: the relay alone says whose call it is ([#5639](https://github.com/lushly-dev/afd/issues/5639)).
    - `notifications/cancelled`: `params.requestId`, a string or a safe integer, and an optional string `params.reason`.
 8. **The scope the message carries.** From `params._meta["dev.loam/scope"]`, and **for `afd-call` and `afd-detail` only**, from `arguments.meta["dev.loam/scope"]`: AFD lifts `meta` only for the exact `AFD_META_TOOL_NAMES` (`meta-argument.ts:65`), so a first-class tool's `arguments.meta` is never read as scope, by AFD or by the relay. A `null` or missing value is absent, as AFD reads it. **Each present value is parsed with the kernel's strict `SCOPE_V1`** (`scope/field.ts:16`), and its `workspace` must be the deployment's; anything else is `400` `REQUEST_INVALID`. Present in both places, the two parsed values must be equal, or `400` `REQUEST_INVALID`. The result is **the message's scope**, or none.
 
@@ -845,6 +846,7 @@ export const HOSTED_MCP_COMMANDS = ['shell-info-get', 'workspace-get', 'workspac
 13. **`_meta`, rebuilt:**
     - For command calls the relay rebuilds [D244’s caller kind and workspace folder](../5-copilot/mounted-workspace.approach.md#wire-contract). A page cannot supply either upstream field.
     - `dev.loam/scope` is the scope the relay decided (step 11), or absent when none was decided (steps 10 and 11.0).
+    - `dev.loam/account`, for an entry with `caller_identity = ["account"]` ([#5639](https://github.com/lushly-dev/afd/issues/5639)), on a command call, a task start and a subscription alone: the session's person (step 3), by the random ID the server's store keeps for that person and instance. When it can't be read or written, the relay answers `503` `MOUNT_ACCOUNT_UNAVAILABLE` and forwards nothing. The relay then checks that the account still exists: if it was deleted during the call, the relay removes the ID and refuses the same way. The calling app is never sent, because only the page names it.
     - `progressToken` is kept when step 7 read it. Nothing else of AFD's: the kernel never sends `dev.afd/outputBudget`, so it is dropped.
     - On a modern-era request, `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientInfo` are kept as step 7 read them, and `io.modelcontextprotocol/clientCapabilities` is `{}`, since the page declares none (phase 1) and the relay answers no server request (step 15).
     - Every other key is dropped: `dev.loam/caller` (consumed only by step 9 and never forwarded upstream, #3836), every other `io.modelcontextprotocol/*` key, the trace-context keys (`traceparent`, `tracestate`), and anything else.
@@ -902,7 +904,7 @@ Phase 5 left two things of a mounted instance to the desktop until this relay co
 
 | Answer | `mount.ts` and the kernel | What the failed call returns |
 | --- | --- | --- |
-| `Loam-Relay-Refusal: 1` with a code in `CODES` (400, 403, 404, 413, 429, 502, 504) | A `MountRefusal` carrying **that code only**, with the kernel's own message and suggestion | That code: `PROJECT_NOT_FOUND`, `WORKSPACE_NOT_MEMBER`, `MOUNT_PROJECT_NOT_LISTED`, `MOUNT_SPACE_PINNED`, `MOUNT_COMMAND_NOT_EXPOSED` and the rest, as themselves. `REQUEST_NOT_SAME_ORIGIN` is not retryable: it means a shell bug or a forged request |
+| `Loam-Relay-Refusal: 1` with a code in `CODES` (400, 403, 404, 413, 429, 502, 503, 504) | A `MountRefusal` carrying **that code only**, with the kernel's own message and suggestion | That code: `PROJECT_NOT_FOUND`, `WORKSPACE_NOT_MEMBER`, `MOUNT_PROJECT_NOT_LISTED`, `MOUNT_SPACE_PINNED`, `MOUNT_COMMAND_NOT_EXPOSED` and the rest, as themselves. `REQUEST_NOT_SAME_ORIGIN` is not retryable: it means a shell bug or a forged request |
 | `Loam-Relay-Refusal: 1`, `401`, code `UNAUTHORIZED` | The kernel's `refreshSession()` (below) | afd-auth's `UNAUTHORIZED`, with "Sign in again" |
 | `Loam-Relay-Refusal: 1`, `401`, code `AGENT_CANNOT_SIGN_IN` | `refreshSession()`, which signs the session out | `AGENT_CANNOT_SIGN_IN` |
 | `Loam-Relay-Refusal: 1`, `404` `MOUNT_SESSION_UNKNOWN` | Closes the transport; the next `request` reconnects first (step 16) | `MOUNT_SESSION_UNKNOWN`, retryable |
@@ -918,7 +920,7 @@ Phase 5 left two things of a mounted instance to the desktop until this relay co
 - **`request`** calls `transport.connect()` before sending when the transport closed for `MOUNT_SESSION_UNKNOWN` (step 16).
 - **`refreshSession()`** is the one refresh both the relay's 401 and `server-call.ts`'s 401 call. `late-identity` (phase 3) exposes it on the kernel, and it runs phase 3's 4.3 refresh at once: `adapter.refresh()`, then `session-settle` if the person changed or the session is gone.
 
-**The kernel's codes.** `failureOf` accepts only the closed `MountFailureCode` set (`mounted.ts:52-58`, `:120-126`). So implementation step 6 widens `MountFailureCode`, `CODES` and `MOUNT_FAILURES` with the relay's codes, each with the kernel's own message, suggestion and `retryable`: `REQUEST_NOT_SAME_ORIGIN`, `REQUEST_INVALID`, `REQUEST_TOO_LARGE`, `INSTANCE_UNKNOWN`, `MOUNT_BATCH_REFUSED`, `MOUNT_METHOD_REFUSED`, `MOUNT_COMMAND_NOT_EXPOSED`, `MOUNT_PROJECT_NOT_LISTED`, `MOUNT_SPACE_PINNED`, `MOUNT_SESSION_UNKNOWN`, `MOUNT_LIMIT`, `WORKSPACE_NOT_MEMBER`, `PROJECT_NOT_FOUND`, `UNAUTHORIZED` and `AGENT_CANNOT_SIGN_IN`. **`MountFailureCode` is an `Extract` of `LoamKernelErrorCode` (`errors.ts:13`), so every one of them also joins `LoamKernelErrorCode`**, where phases 2 and 3 have not already added it.
+**The kernel's codes.** `failureOf` accepts only the closed `MountFailureCode` set (`mounted.ts:52-58`, `:120-126`). So implementation step 6 widens `MountFailureCode`, `CODES` and `MOUNT_FAILURES` with the relay's codes, each with the kernel's own message, suggestion and `retryable`: `REQUEST_NOT_SAME_ORIGIN`, `REQUEST_INVALID`, `REQUEST_TOO_LARGE`, `INSTANCE_UNKNOWN`, `MOUNT_BATCH_REFUSED`, `MOUNT_METHOD_REFUSED`, `MOUNT_COMMAND_NOT_EXPOSED`, `MOUNT_PROJECT_NOT_LISTED`, `MOUNT_SPACE_PINNED`, `MOUNT_SESSION_UNKNOWN`, `MOUNT_LIMIT`, `WORKSPACE_NOT_MEMBER`, `PROJECT_NOT_FOUND`, `MOUNT_ACCOUNT_UNAVAILABLE`, `UNAUTHORIZED` and `AGENT_CANNOT_SIGN_IN`. **`MountFailureCode` is an `Extract` of `LoamKernelErrorCode` (`errors.ts:13`), so every one of them also joins `LoamKernelErrorCode`**, where phases 2 and 3 have not already added it.
 
 ### 8.2 The tools the relay knows
 
@@ -1352,6 +1354,7 @@ Each code has a suggestion and a unit or exit test. Host codes are in `@lushly-d
 | `REQUEST_INVALID`, `REQUEST_TOO_LARGE` | 6.2, 8.1 | `400`, `413`, nothing run | Per row |
 | afd-auth's `UNAUTHORIZED`, phase 3's `AGENT_CANNOT_SIGN_IN` | 6.2 row 3, 8.1 row 3 | `401`; the browser runs its session refresh | Sign in again |
 | `SERVER_COMMAND_NOT_SERVED` | 6.2 | `404` | None: the shell sends only `SERVER_COMMANDS` |
+| `MOUNT_ACCOUNT_UNAVAILABLE` | 8.1 step 13 | `503`, nothing forwarded; the code reaches the kernel | Try again; if it keeps failing, report it to whoever runs this server |
 | `SERVER_UNAVAILABLE` | 6.1 | A failure, retryable, journaled; nothing written | Try again; the hosted server did not answer |
 | `TRUST_RECORDS_TOO_LARGE` | 6.3 | Journaled; the copy unchanged; a status notice | Archive projects; the limit is 2 MiB |
 | `INSTANCE_UNKNOWN` | 8.1, 10.4 | `404` | Check the deployment's instances |

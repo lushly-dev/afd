@@ -137,12 +137,12 @@ export async function fixtureDist(root: string): Promise<string> {
 /** The table a deployment file for the hosted server names (phase 6 specification, 3.3). */
 export const HOSTED = '[host]\nkind = "hosted"\n\n';
 
-/** A version 4 deployment file for the hosted server at `root/loam.deployment.toml`. */
-export async function deploymentFile(root: string, body = ''): Promise<string> {
+/** A deployment file, version 4 unless told otherwise, for the hosted server at `root/loam.deployment.toml`. */
+export async function deploymentFile(root: string, body = '', version = 4): Promise<string> {
 	const path = join(root, 'loam.deployment.toml');
 	await writeFile(
 		path,
-		`deployment_version = 4\n\n${HOSTED}${body}${body.includes('[apps') ? '' : '\n[apps]\n'}`
+		`deployment_version = ${version}\n\n${HOSTED}${body}${body.includes('[apps') ? '' : '\n[apps]\n'}`
 	);
 	return path;
 }

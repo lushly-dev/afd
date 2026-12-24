@@ -78,7 +78,8 @@ const listenBody = (
 async function open(
 	entryExtra: Record<string, unknown> = { views: true },
 	relayExtra: Partial<RelayOptions> = {},
-	limitsExtra: Record<string, unknown> = {}
+	limitsExtra: Record<string, unknown> = {},
+	identity?: RelayOptions['instances'][number]['identity']
 ): Promise<void> {
 	await relay?.close();
 	relay = createRelay({
@@ -99,6 +100,7 @@ async function open(
 				url: fixtureUrl,
 				bearer: BEARER,
 				manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				...(identity ? { identity } : {}),
 			},
 		],
 		session: async (incoming): Promise<SessionRead> => {
@@ -440,6 +442,40 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 		});
 		expect(JSON.stringify(journal)).not.toContain('notes://state/project/prj_atlas');
 		expect(JSON.stringify(journal)).not.toContain(BEARER);
+	});
+
+	it("#5639: tells an instance that asks which account subscribes, and opens nothing while its ID can't be read", async () => {
+		const account = {
+			'dev.loam/account': { state: 'signed-in', id: `acct_${'0'.repeat(32)}`, source: 'provider' },
+		} as const;
+		let fail = true;
+		const asked: unknown[] = [];
+		await open(
+			{ views: true },
+			{},
+			{},
+			{
+				async subscription(person) {
+					asked.push(person);
+					if (fail) throw new Error('disk');
+					return account;
+				},
+			}
+		);
+		const body = listenBody(['notes://state/workspace']);
+		const refused = await postRaw(body);
+		expect([refused.status, JSON.parse(refused.text).code]).toEqual([
+			503,
+			'MOUNT_ACCOUNT_UNAVAILABLE',
+		]);
+		expect(sent).toEqual([]);
+		fail = false;
+		const stream = await openStream(body);
+		expect(stream.status).toBe(200);
+		expect(JSON.parse(sent[0]?.body ?? '{}').params._meta).toMatchObject(account);
+		expect(asked).toEqual(['usr_bea', 'usr_bea']);
+		stream.abort();
+		await stream.done;
 	});
 
 	it('enforces per-person/per-scope authorization, relay canSubscribe, and cross-project isolation', async () => {

@@ -105,11 +105,15 @@ beforeAll(async () => {
 				'space = { atlas = "main" }',
 			]),
 			await entry('vaulted', team, TOKENS.team, ['audience = "team"', 'projects = ["vault"]']),
-			await entry('grouped', grouped, TOKENS.grouped, ['audience = "team"']),
+			await entry('grouped', grouped, TOKENS.grouped, [
+				'audience = "team"',
+				'caller_identity = ["account"]',
+			]),
 			await entry('hostile', hostile, TOKENS.hostile, ['audience = "team"']),
 			await entry('legacy', legacy, TOKENS.legacy, ['audience = "team"', 'projects = ["atlas"]']),
 			await entry('scopes', scopes, TOKENS.scopes, ['audience = "team"'])
-		),
+			// `caller_identity` is version 5's (#5639).
+		).replace('deployment_version = 4', 'deployment_version = 5'),
 		basePath: BASE,
 		clients: [{ name: CLIENT, redirect: REDIRECT }],
 		organization: { slug: 'acme', name: 'Acme' },
@@ -471,6 +475,47 @@ describe('P6-H6: the hosted relay', () => {
 		});
 		expect(reached).toEqual([]);
 		expect(grouped.ran.map((ran) => ran.command)).not.toContain('notes-delete');
+	});
+
+	it('#5639: an instance that asks for the account is told each person by an ID of its own, kept in the server store alone, and one that does not is told nothing', async () => {
+		const accountIn = (fixture: Fixture) =>
+			bodyOf(posts(fixture).at(-1)).params?._meta?.['dev.loam/account'];
+		const told = async (person: ShellPage) => {
+			const answered = await callIn(person.page, 'grouped-notes-list', {});
+			expect(answered.success, JSON.stringify(answered.error)).toBe(true);
+			expect(bodyOf(posts(grouped).at(-1)).params._meta).not.toHaveProperty([
+				'dev.loam/callingApp',
+			]);
+			return accountIn(grouped) as { id: string };
+		};
+		const first = await told(bea);
+		expect(first).toEqual({
+			state: 'signed-in',
+			id: expect.stringMatching(/^acct_[0-9a-f]{32}$/),
+			source: 'provider',
+		});
+		expect(await told(bea)).toEqual(first);
+		const other = await told(olu);
+		expect(other.id).not.toBe(first.id);
+		expect((await callIn(bea.page, 'team-notes-get', {}, ids.atlas)).success).toBe(true);
+		expect(accountIn(team)).toBeUndefined();
+		// A page that names an account itself is refused, and the instance is not reached.
+		const from = grouped.log.length;
+		const claimed = toolCall('afd-call', { command: 'notes-list' }, { 'dev.loam/account': other });
+		expect(codeOf(await relay(bea, 'grouped', claimed))).toEqual({
+			status: 400,
+			code: 'REQUEST_INVALID',
+			marked: '1',
+		});
+		expect(grouped.log.slice(from)).toEqual([]);
+		// No journal, log, served file or page holds an ID.
+		const { found } = await scanSecrets(
+			host,
+			opened.map(({ page }) => page),
+			[first.id, other.id]
+		);
+		expect(found.filter((place) => !place.includes('loam.sqlite'))).toEqual([]);
+		expect(found).not.toEqual([]);
 	});
 
 	it("P6-H6: a member of project A's first-class call with `arguments.meta` set to A and no `_meta` reaches the instance at workspace level, with no scope", async () => {

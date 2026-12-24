@@ -26,6 +26,7 @@ export const RELAY_CODES = Object.freeze({
 	MOUNT_RESULT_INVALID: 502,
 	MOUNT_UNREACHABLE: 502,
 	MOUNT_TIMEOUT: 504,
+	MOUNT_ACCOUNT_UNAVAILABLE: 503,
 	SERVER_UNAVAILABLE: 503,
 } as const);
 
@@ -52,6 +53,8 @@ const SUGGESTIONS: Readonly<Record<RelayCode, string>> = {
 	MOUNT_RESULT_INVALID: "Report this to the instance's owner",
 	MOUNT_UNREACHABLE: 'Is the instance running? Try again',
 	MOUNT_TIMEOUT: 'Try again; the instance was slow',
+	MOUNT_ACCOUNT_UNAVAILABLE:
+		'Try again; if it keeps failing, report it to whoever runs this server',
 	SERVER_UNAVAILABLE: 'Try again; the hosted server did not answer',
 };
 

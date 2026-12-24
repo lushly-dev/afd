@@ -39,7 +39,12 @@ import {
 	type ServerKernel,
 } from '@lushly-dev/loam-identity';
 import type { KernelEnvironment, KernelPorts } from '@lushly-dev/loam-kernel';
-import type { CallsV1, ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
+import {
+	type CallsV1,
+	createEngineIdentity,
+	type ProjectV1,
+	type WorkspaceAppV1,
+} from '@lushly-dev/loam-kernel/mounted';
 import {
 	type IdentityV1,
 	type ManifestV5,
@@ -67,6 +72,7 @@ import { type HostLogWriter, logHostEvent, recordRequestActor } from './log.js';
 import type { ModuleRouteHandler } from './module.js';
 import { createHostServices, type MintedServices } from './module-services.js';
 import type { HostProvider } from './provider.js';
+import { whileAccountExists } from './relay/identity.js';
 import { createRelay, type Relay, type RelayInstance } from './relay/route.js';
 import { serveSite } from './site.js';
 import { buildHostedSkillCatalog } from './skills.js';
@@ -908,12 +914,31 @@ function openRelay(options: {
 	const baseUrl = `${options.origin}${options.basePath}`;
 	const ports = serverPorts(options.site, baseUrl);
 	const access = new Map(options.mounts.map((mount) => [mount.instance, mount]));
+	// The provider's one connection runs a deletion's transaction to its end first, so a user it lacks is gone for good.
+	const userExists = async (person: string) =>
+		(await (
+			await provider.auth.$context
+		).adapter.findOne({
+			model: 'user',
+			where: [{ field: 'id', value: person }],
+		})) !== null;
 	const instances: RelayInstance[] = options.projection.apps.flatMap((entry): RelayInstance[] => {
 		const mount = access.get(entry.instance);
 		if (entry.transport !== 'http' || !mount) return [];
+		// The IDs an instance knows its people by (#5639), in the server's own store, where an account's deletion finds them.
+		const identity = createEngineIdentity({
+			entry,
+			record: { instance: entry.instance, app: entry.app },
+			store,
+			workspace: provider.workspace,
+			source: 'provider',
+			relayed: false,
+			appOf: () => undefined,
+		});
 		return [
 			{
 				entry,
+				...(identity ? { identity: whileAccountExists(identity, store, userExists) } : {}),
 				url: mount.url,
 				...(mount.bearer !== undefined ? { bearer: mount.bearer } : {}),
 				async manifest(): Promise<ManifestV5> {

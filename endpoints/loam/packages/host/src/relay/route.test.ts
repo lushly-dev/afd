@@ -14,9 +14,15 @@ import { type JournalRecord, success } from '@lushly-dev/afd-core';
 import { createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
 import { createWorkspaceFile } from '@lushly-dev/loam-deployment/mounted-workspace';
 import type { LoamKernelErrorCode } from '@lushly-dev/loam-kernel';
-import type { MountFailureCode, ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
+import {
+	createEngineIdentity,
+	type MountFailureCode,
+	type ProjectV1,
+	type WorkspaceAppV1,
+} from '@lushly-dev/loam-kernel/mounted';
 import type { ProjectionAppV1, ProjectionAppV4 } from '@lushly-dev/loam-manifest';
 import { SERVER_LIMITS_V1, type ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
+import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { RelayCode } from './refusals.js';
@@ -104,7 +110,8 @@ let relay: Relay;
 function openRelay(
 	limits: Partial<ServerLimitsV1> = {},
 	extra: Partial<ProjectionAppV1> & { workspace_folder?: string } = {},
-	clock?: () => number
+	clock?: () => number,
+	identity?: RelayOptions['instances'][number]['identity']
 ): Relay {
 	const options: RelayOptions = {
 		origin: ORIGIN,
@@ -116,6 +123,7 @@ function openRelay(
 				url: fixtureUrl,
 				bearer: BEARER,
 				manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				...(identity ? { identity } : {}),
 			},
 		],
 		async session(incoming) {
@@ -511,6 +519,105 @@ describe('P6-E5: decided and rebuilt, against a real AFD instance', () => {
 		expect(forwarded?.headers['mcp-protocol-version']).toBeUndefined();
 		expect(JSON.stringify(answer)).not.toContain(BEARER);
 		expect(answer.headers['cache-control']).toBe('no-store');
+	});
+
+	describe('an instance that asks for the account (#5639)', () => {
+		const metaOf = (request: { body: string } | undefined) =>
+			JSON.parse(request?.body ?? '{}').params?._meta;
+		const last = () => metaOf(sent.at(-1));
+		const store = () => new MemoryAdapter();
+		const asking = (from: DataAdapter) =>
+			createEngineIdentity({
+				entry: { caller_identity: ['account'] },
+				record: { instance: 'work', app: 'notes' },
+				store: from,
+				workspace: WORKSPACE,
+				source: 'provider',
+				relayed: false,
+				appOf: () => undefined,
+			});
+		async function reopen(from: DataAdapter): Promise<void> {
+			await relay.close();
+			relay = openRelay({}, {}, undefined, asking(from));
+			await relay.catalogs.rediscover('work');
+			// The relay's own discovery is no person's.
+			expect(sent.filter(({ body }) => body.includes('dev.loam/account'))).toEqual([]);
+			sent.length = 0;
+		}
+
+		it("is told the session's person by a random ID, the same on each call, and no calling app", async () => {
+			await reopen(store());
+			const told = async (person: string, message: unknown = call('notes-get')) => {
+				expect((await send(message, { person })).status).toBe(200);
+				expect(last()).not.toHaveProperty(['dev.loam/callingApp']);
+				return last()['dev.loam/account'];
+			};
+			const bea = await told('usr_bea');
+			expect(bea).toEqual({
+				state: 'signed-in',
+				id: expect.stringMatching(/^acct_[0-9a-f]{32}$/),
+				source: 'provider',
+			});
+			// An agent's call is its person's, whose session it runs in.
+			const agent = { _meta: { 'dev.loam/agentRequest': true } };
+			expect(await told('usr_bea', call('notes-get', {}, agent))).toEqual(bea);
+			expect(await told('usr_bea', call('afd-call', { command: 'notes-list' }))).toEqual(bea);
+			const olu = await told('usr_olu');
+			expect(olu.id).not.toBe(bea.id);
+			expect(JSON.stringify(journal)).not.toContain('acct_');
+		});
+
+		it('is told nothing with discovery or a session message, and one that asks for nothing gets the request it always got', async () => {
+			await reopen(store());
+			await send(call('afd-help'));
+			await send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+			await send(initialize());
+			expect(sent).toHaveLength(3);
+			expect(sent.filter(({ body }) => body.includes('dev.loam/account'))).toEqual([]);
+			await relay.close();
+			relay = openRelay();
+			await relay.catalogs.rediscover('work');
+			await send(call('notes-get'));
+			expect(last()).toEqual({ 'dev.loam/callerKind': 'person' });
+		});
+
+		it("is not reached while the ID can't be read: 503, journaled by its code, and the next call passes", async () => {
+			const broken = store();
+			const get = broken.get.bind(broken);
+			let fail = true;
+			broken.get = ((table: string, id: string) =>
+				fail ? Promise.reject(new Error(`no ${id}`)) : get(table, id)) as typeof broken.get;
+			await reopen(broken);
+			const refused = await send(call('notes-get'));
+			expect(refusalOf(refused)).toEqual({
+				status: 503,
+				code: 'MOUNT_ACCOUNT_UNAVAILABLE',
+				marked: '1',
+			});
+			expect(refused.body).not.toContain('usr_bea');
+			expect(sent).toEqual([]);
+			expect(journal.at(-1)).toMatchObject({
+				command: 'mount-relay',
+				input: { command: 'notes-get' },
+				result: { success: false, error: { code: 'MOUNT_ACCOUNT_UNAVAILABLE' } },
+			});
+			fail = false;
+			expect((await send(call('notes-get'))).status).toBe(200);
+		});
+
+		it('is not reached by a page that names an account, and no ID is made for the attempt', async () => {
+			const kept = store();
+			await reopen(kept);
+			const claimed = {
+				'dev.loam/account': { state: 'signed-in', id: 'acct_1', source: 'provider' },
+			};
+			expect(refusalOf(await send(call('notes-get', {}, { _meta: claimed })))).toMatchObject({
+				status: 400,
+				code: 'REQUEST_INVALID',
+			});
+			expect(sent).toEqual([]);
+			expect((await kept.list('engine-account')).data).toEqual([]);
+		});
 	});
 
 	it('P6-E5: a non-member of the project is refused before forwarding: PROJECT_NOT_FOUND, journaled with no argument', async () => {

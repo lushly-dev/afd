@@ -711,6 +711,33 @@ describe('#3836: expose.apps-only mounted commands with server-verified caller g
 		expect(body.params._meta['dev.loam/caller']).toBeUndefined();
 	});
 
+	it('#5639: adds the account to a command call, a task start and a subscription, and to no other message', () => {
+		const account = {
+			'dev.loam/account': { state: 'signed-in', id: 'acct_1', source: 'provider' },
+		} as const;
+		const modern = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
+		const sentWith = (parsed: ParsedMessage, decision: unknown, tasks = false) =>
+			JSON.parse(rebuildMessage(parsed, decision as Decision, undefined, tasks, account).body)
+				.params?._meta?.['dev.loam/account'];
+		const run = message({ name: 'notes-get', _meta: modern });
+		const command = decideMessage(run, context());
+		expect(sentWith(run, command)).toEqual(account['dev.loam/account']);
+		expect(sentWith(run, command, true)).toEqual(account['dev.loam/account']);
+		const as = (method: string, extra: object = {}) =>
+			({ method, id: 1, modern: { protocolVersion: '2026-07-28' }, ...extra }) as ParsedMessage;
+		const watch = { kind: 'subscribe', uris: ['a://b'], scope: { workspace: WORKSPACE } };
+		expect(sentWith(as('subscriptions/listen'), watch)).toEqual(account['dev.loam/account']);
+		for (const [parsed, decision] of [
+			[message({ name: 'afd-help', _meta: modern }), { kind: 'discovery', tool: 'afd-help' }],
+			[as('tasks/get', { taskId: 't' }), { kind: 'task' }],
+			[as('tasks/cancel', { taskId: 't' }), { kind: 'task' }],
+			[as('server/discover'), { kind: 'workspace' }],
+			[as('resources/read', { uri: 'ui://notes/board' }), { kind: 'workspace' }],
+			[as('resources/list'), { kind: 'workspace' }],
+		] as const)
+			expect(sentWith(parsed, decision), parsed.method).toBeUndefined();
+	});
+
 	it('refuses expose.apps-only commands without a valid, enabled, matching server-side grant', () => {
 		const callMsg = message({
 			name: 'afd-call',

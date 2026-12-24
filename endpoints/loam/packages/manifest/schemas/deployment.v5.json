@@ -315,7 +315,7 @@
 					"type": "boolean"
 				},
 				"caller_identity": {
-					"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. A deployer's opt-in, from version 5. Not served on a hosted deployment yet (DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE). A Loam from before this key refuses the file, so upgrade Loam first.",
+					"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. A deployer's opt-in, from version 5. A hosted deployment takes `account` alone (DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE), because there only the page says which app is asking. A Loam from before this key refuses the file, so upgrade Loam first.",
 					"type": "array",
 					"minItems": 1,
 					"maxItems": 2,

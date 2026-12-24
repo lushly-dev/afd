@@ -14,7 +14,7 @@ import { SERVER_LIMITS_V1 } from '@lushly-dev/loam-manifest/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { APPROVAL_HANDLE } from './approvals.js';
-import { createRelay, type Relay } from './route.js';
+import { createRelay, type Relay, type RelayInstance } from './route.js';
 
 const ORIGIN = 'https://loam.test';
 const WORKSPACE = 'acme';
@@ -65,7 +65,11 @@ let listed = true;
 /** How long the workspace's record of it takes to read. */
 let slow = 0;
 
-async function open(extra: Record<string, unknown> = {}, limits = {}): Promise<void> {
+async function open(
+	extra: Record<string, unknown> = {},
+	limits = {},
+	identity?: RelayInstance['identity']
+): Promise<void> {
 	await relay?.close();
 	relay = createRelay({
 		origin: ORIGIN,
@@ -85,6 +89,7 @@ async function open(extra: Record<string, unknown> = {}, limits = {}): Promise<v
 				url: fixtureUrl,
 				bearer: BEARER,
 				manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				...(identity ? { identity } : {}),
 			},
 		],
 		session: async (incoming) => ({ person: String(incoming.headers['x-test-person']) }),
@@ -272,6 +277,30 @@ describe("#3571: a person's approval over the relay (phase 5, 7.2)", () => {
 		expect(sent).toHaveLength(before);
 		expect(ran).toHaveLength(1);
 		expect(journal.at(-1)?.result).toMatchObject({ error: { code: 'REQUEST_INVALID' } });
+	});
+
+	it("keeps an approval while the account's ID can't be read, and runs the command once after (#5639)", async () => {
+		let fail = false;
+		await open(
+			RELEASED,
+			{},
+			{
+				async subscription() {
+					if (fail) throw new Error('disk');
+					return {};
+				},
+			}
+		);
+		const bea = await shell();
+		const handle = tokenOf(await bea.send({ id: 'n1' })) as string;
+		const before = sent.length;
+		fail = true;
+		await expect(bea.send({ id: 'n1' }, handle)).rejects.toThrow();
+		expect(refusal()).toBe('MOUNT_ACCOUNT_UNAVAILABLE');
+		expect(sent).toHaveLength(before);
+		fail = false;
+		expect(await bea.send({ id: 'n1' }, handle)).toMatchObject({ success: true });
+		expect(ran).toEqual([{ id: 'n1' }]);
 	});
 
 	it("forwards nothing for another input, another person, an expired handle, or the server's own token", async () => {
