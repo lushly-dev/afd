@@ -4,7 +4,7 @@
  * request headers it sets. No field, `_meta` key or header of the page's passes unless a rule here names it.
  */
 
-import { APPROVAL_META_KEY } from '@lushly-dev/loam-kernel/mounted';
+import { APPROVAL_META_KEY, type EngineIdentityMeta } from '@lushly-dev/loam-kernel/mounted';
 import type { Decision } from './decide.js';
 import {
 	CLIENT_CAPABILITIES_KEY,
@@ -30,10 +30,12 @@ function metaOf(
 	message: ParsedMessage,
 	scope: object | undefined,
 	approval?: string,
-	forwardTasks = false
+	forwardTasks = false,
+	account?: EngineIdentityMeta
 ): Record<string, unknown> | undefined {
 	const meta: Record<string, unknown> = {};
 	if (scope) meta[SCOPE_KEY] = scope;
+	if (account) meta['dev.loam/account'] = account['dev.loam/account'];
 	if (approval !== undefined) meta[APPROVAL_META_KEY] = approval;
 	if (message.progressToken !== undefined) meta.progressToken = message.progressToken;
 	if (message.modern) {
@@ -76,16 +78,18 @@ function toolParams(
 
 /**
  * Step 12: the message the relay sends for `message`, which the relay decided as `decision`. `approval` is the server's
- * own token, which the relay held and the person's handle named (phase 5, 7.2): never anything the page sent.
+ * own token, which the relay held and the person's handle named (phase 5, 7.2): never anything the page sent. `account`
+ * is what an instance that asks for it is told of the session's person (#5639), on a command call or a subscription.
  */
 export function rebuildMessage(
 	message: ParsedMessage,
 	decision: Decision,
 	approval?: string,
-	forwardTasks = false
+	forwardTasks = false,
+	account?: EngineIdentityMeta
 ): RebuiltMessage {
-	const scope =
-		decision.kind === 'command' || decision.kind === 'subscribe' ? decision.scope : undefined;
+	const scoped = decision.kind === 'command' || decision.kind === 'subscribe';
+	const scope = scoped ? decision.scope : undefined;
 	const allowTasks =
 		forwardTasks &&
 		((message.method === 'tools/call' && decision.kind === 'command') ||
@@ -95,7 +99,8 @@ export function rebuildMessage(
 		message,
 		scope,
 		decision.kind === 'command' ? approval : undefined,
-		allowTasks
+		allowTasks,
+		scoped ? account : undefined
 	);
 	const envelope = (params: Record<string, unknown> | undefined): string =>
 		JSON.stringify({

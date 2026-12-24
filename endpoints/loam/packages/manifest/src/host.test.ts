@@ -95,22 +95,27 @@ describe('P6-E1: the deployment, version 4', () => {
 		expect(read.ok === false && read.refusals[0]?.suggestion).toContain('`api`, `mcp`');
 	});
 
-	it('refuses `caller_identity` on a hosted instance by name, and takes it on the others (#5639)', () => {
+	it('takes only `account` in `caller_identity` on a hosted instance, and either value on the others (#5639)', () => {
 		const work = {
 			app: 'work',
 			package: 'work',
 			audience: 'person',
 			transport: 'http',
 			url: 'https://work.example/mcp',
-			caller_identity: ['account'],
 		};
-		const told = (kind: string) =>
-			findings({ ...file({ kind }, undefined, { apps: { work } }), deployment_version: 5 })
-				.refusals;
-		expect(told('hosted')).toEqual([
-			['DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE', 'apps.work.caller_identity'],
-		]);
-		for (const kind of ['static', 'desktop']) expect(told(kind), kind).toEqual([]);
+		const told = (kind: string, ...caller_identity: string[]) =>
+			findings({
+				...file({ kind }, undefined, { apps: { work: { ...work, caller_identity } } }),
+				deployment_version: 5,
+			}).refusals;
+		expect(told('hosted', 'account')).toEqual([]);
+		for (const list of [['calling-app'], ['account', 'calling-app']])
+			expect(told('hosted', ...list), `${list}`).toEqual([
+				['DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE', 'apps.work.caller_identity'],
+			]);
+		for (const kind of ['static', 'desktop'])
+			for (const list of [['account'], ['calling-app'], ['account', 'calling-app']])
+				expect(told(kind, ...list), `${kind} ${list}`).toEqual([]);
 	});
 
 	it("P6-E1: reserves the workspace id the identity path's first segment takes, as version 3 does", () => {

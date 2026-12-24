@@ -76,7 +76,7 @@ An engine that keeps records per person, or per app, can ask to be told who each
 caller_identity = ["account", "calling-app"]
 ```
 
-Name either value or both, each once; the order means nothing. Left out, the engine gets exactly the request it got before. The person sees what it asks for when they install the plugin, and again on any update that adds or removes a value. An engine set up by hand takes the same key on its instance in `loam.deployment.toml`, in `deployment_version = 5` only. A hosted deployment refuses it for now.
+Name either value or both, each once; the order means nothing. Left out, the engine gets exactly the request it got before. The person sees what it asks for when they install the plugin, and again on any update that adds or removes a value. An engine set up by hand takes the same key on its instance in `loam.deployment.toml`, in `deployment_version = 5` only. A hosted deployment takes `account` alone and refuses `calling-app`: only the page says which app is asking there, and the server can't check it.
 
 | Value | `_meta` key | What it holds |
 |---|---|---|
@@ -85,12 +85,13 @@ Name either value or both, each once; the order means nothing. Left out, the eng
 
 - **Where they come.** Command calls and task starts carry both, and a view's resource subscription carries the account. Discovery and task polling carry neither, so never serve one account's content from an address someone could guess.
 - **A missing value means unknown, not signed out.** Keep the workspace and project behaviour, and refuse what is private to an account.
-- **The ID is random**, one per person and engine. It stays the same after signing out and in, and when the plugin is updated. Another plugin's engine, another computer or another deployment gets a different one, and it holds no name or email. An agent counts as the person it acts for. For an engine set up by hand, the ID belongs to the instance: give another engine another instance name.
+- **The ID is random**, one per person and engine. It stays the same after signing out and in, and when the plugin is updated. Another plugin's engine or another deployment gets a different one, and so does another computer unless both use the same hosted server. It holds no name or email. An agent counts as the person it acts for. For an engine set up by hand, the ID belongs to the instance: give another engine another instance name.
 - **Don't return the ID** in a result, a page or a log. Loam shows it nowhere itself, but it shows and records what your commands answer.
 - **`source: "local"`** is a label the person typed, not a verified identity. You may keep local accounts' records apart, but don't describe that as protection between people who share a computer.
 - **The calling app is a label.** Never use it to decide what is allowed. `shell` means that no app made the call: it covers a person in Loam, the copilot and an outside agent. `dev.loam/callerKind` says whether it was an agent or a person.
 - **A page or app that sets either value itself** is refused.
 - **Records from before** have no account. Never give them to the first account that appears.
+- **On a hosted deployment** the server adds the account from the person's own sign-in session and keeps the IDs in its own store. `source` is always `provider`, and `dev.loam/callingApp` is always missing. Deleting the account deletes its IDs, but the engine isn't told.
 - **If Loam can't read its record of the ID**, it refuses the call with `MOUNT_ACCOUNT_UNAVAILABLE`, which can be retried, and the engine sees nothing.
 
 **Say this in the plugin's release notes.** A Loam older than this key can't read a manifest that has it. It refuses to install the bundle. If a person installs it and then goes back to an older Loam, that Loam starts with every plugin, mount and model provider turned off. No plugin or record is deleted, and updating Loam again brings the plugins back with their settings and the same account IDs. Two things are lost: which app was open, and any experiment someone turned on or off in a plugin's app, which must be set again. While the older Loam runs, its own workspace export includes the account IDs, because it does not know to leave them out. If the engine is still useful without an account, you may also offer a bundle without the key, under its own version number.

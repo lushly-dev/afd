@@ -256,7 +256,7 @@
 					"type": "boolean"
 				},
 				"caller_identity": {
-					"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. The reader refuses it on a hosted deployment.",
+					"description": "Which facts about each call Loam tells this engine (#5639): `account`, a private ID for the signed-in account, made for this engine alone and never a name or email address, and `calling-app`, which app is asking. Left out, the engine gets neither, and its requests stay as they were. On a hosted deployment the reader takes `account` alone.",
 					"type": "array",
 					"minItems": 1,
 					"maxItems": 2,

@@ -207,14 +207,14 @@ function instanceRefusals(id: string, entry: Instance, host: HostKindV1): Deploy
 			);
 		}
 	}
-	// Caller identity (#5639) is told to an engine Loam calls directly. The hosted relay sends none yet, so a hosted
+	// The hosted relay knows the account from its own session (#5639). The page alone names the calling app, so a hosted
 	// entry that asks for it is refused rather than left without what it was promised.
-	if (entry.caller_identity !== undefined && host === 'hosted') {
+	if (host === 'hosted' && entry.caller_identity?.includes('calling-app')) {
 		refuse(
 			'DEPLOYMENT_CALLER_IDENTITY_UNAVAILABLE',
 			'/caller_identity',
-			'A hosted deployment does not tell its instances who is calling yet.',
-			'Remove `caller_identity`, or serve this instance on a desktop.'
+			'A hosted deployment cannot tell an instance which app is calling, because only the page says so.',
+			'Name `account` alone, or serve this instance on a desktop.'
 		);
 	}
 	return refusals;

@@ -2,10 +2,17 @@
  * @fileoverview `@lushly-dev/loam-kernel/mounted` (phase 6 specification, 8.2): the parts of the mounted kind the hosted
  * relay runs in Node, so it decides exactly as the browser's kernel does, without the kernel root's other modules, which
  * assume a page. Each is the kernel's own, never a copy: discovery, the meta-tool filter, the projects and the pinned
- * space, the scope's schema, discovery's limits, the access decision, and what a released approval, a mounted view and
- * the templates of its images are.
+ * space, the scope's schema, discovery's limits, the access decision, the account ID an instance is told, and what a
+ * released approval, a mounted view and the templates of its images are.
  */
 
+export {
+	claimsIdentity,
+	createEngineIdentity,
+	ENGINE_ACCOUNT_TABLE,
+	type EngineIdentity,
+	type EngineIdentityMeta,
+} from './apps/engine-account.js';
 export {
 	type CatalogCommandV1,
 	DISCOVERY_LIMITS,

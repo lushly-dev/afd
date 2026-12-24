@@ -564,12 +564,12 @@ describe('readProjection', () => {
 		expect(readProjection(grant('../other')).ok).toBe(false);
 	});
 
-	it('accepts caller_identity on a desktop projection of either version, and never on a hosted one (#5639)', () => {
+	it('accepts caller_identity on a desktop projection of either version, and `account` alone on a hosted one (#5639)', () => {
 		const told = (version: number, kind: string, caller_identity: unknown, plugin?: unknown) =>
 			readProjection({
 				...EMPTY,
 				deployment_version: version,
-				host: { kind },
+				host: kind === 'hosted' ? { kind, kernel: 'api/kernel' } : { kind },
 				...(version === 5 ? { identity: { mode: 'local' } } : {}),
 				apps: [
 					{ ...PROJECTION.apps[1], caller_identity, ...(plugin === undefined ? {} : { plugin }) },
@@ -582,7 +582,12 @@ describe('readProjection', () => {
 		expect(told(4, 'desktop', ['account'], 'a~b').ok).toBe(false);
 		expect(told(4, 'desktop', undefined, 'mail-pro').ok).toBe(false);
 		expect(told(4, 'static', ['account']).ok).toBe(false);
-		expect(told(5, 'hosted', ['account']).ok).toBe(false);
+		expect(told(5, 'hosted', ['account']).ok).toBe(true);
+		expect(told(4, 'hosted', ['account']).ok).toBe(false);
+		// Only the page names the calling app, so the relay sends none; and no installed plugin is hosted.
+		expect(told(5, 'hosted', ['calling-app']).ok).toBe(false);
+		expect(told(5, 'hosted', ['account', 'calling-app']).ok).toBe(false);
+		expect(told(5, 'hosted', ['account'], 'mail-pro').ok).toBe(false);
 		for (const list of [[], ['account', 'account'], ['email'], 'account'])
 			expect(told(5, 'desktop', list).ok, JSON.stringify(list)).toBe(false);
 	});

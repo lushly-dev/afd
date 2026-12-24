@@ -190,6 +190,47 @@ describe('P6-E5: the parse (8.1 steps 5 to 8)', () => {
 			);
 	});
 
+	it('#5639: refuses a message that says which account or app is calling, on every method and wherever AFD reads it', () => {
+		const modern = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' };
+		const tasks = {
+			'io.modelcontextprotocol/clientCapabilities': {
+				extensions: { 'io.modelcontextprotocol/tasks': {} },
+			},
+		};
+		for (const key of ['dev.loam/account', 'dev.loam/callingApp']) {
+			const _meta = { ...modern, [key]: { state: 'signed-out' } };
+			for (const [method, params] of [
+				['tools/call', { name: 'x', _meta }],
+				['tools/call', { name: 'x', _meta: { [key]: null } }],
+				['tools/call', { name: 'afd-call', arguments: { command: 'x', meta: _meta } }],
+				['tools/call', { name: 'afd-detail', arguments: { command: 'x', meta: _meta } }],
+				['server/discover', { _meta }],
+				['ping', { _meta }],
+				['resources/read', { uri: 'ui://notes/board', _meta }],
+				['resources/list', { _meta }],
+				['subscriptions/listen', { notifications: { resourceSubscriptions: ['a://b'] }, _meta }],
+				['tasks/get', { taskId: 't1', _meta: { ..._meta, ...tasks } }],
+			] as const) {
+				const read = (body: unknown) =>
+					parseMessage(JSON.stringify(body), {
+						depth: DISCOVERY_LIMITS.depth,
+						workspace: WORKSPACE,
+						views: true,
+						tasks: true,
+					});
+				const body = { jsonrpc: '2.0', id: 1, method, params };
+				expect(read(body), `${method} ${key}`).toMatchObject({ code: 'REQUEST_INVALID' });
+				// The key alone is why: the same message without it is read.
+				const without = JSON.parse(JSON.stringify(body), (name, value) =>
+					name === key ? undefined : value
+				);
+				expect(read(without), `${method} without ${key}`).not.toHaveProperty('code');
+			}
+			// A command's own argument of that name is its data.
+			expect(codeOf(call({ name: 'x', arguments: { [key]: 1 } }))).toBeUndefined();
+		}
+	});
+
 	it('#3836: reads dev.loam/caller from _meta and afd-call arguments.meta, and refuses malformed or conflicting callers', () => {
 		expect(parse(call({ name: 'x', _meta: { 'dev.loam/caller': 'notes' } }))).toMatchObject({
 			caller: 'notes',

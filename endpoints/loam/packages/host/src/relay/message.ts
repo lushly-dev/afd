@@ -7,6 +7,7 @@
 import {
 	APPROVAL_META_KEY,
 	APPROVER_PROTOCOL,
+	claimsIdentity,
 	holdsApprovalKey,
 	SCOPE_V1,
 	type ScopeV1,
@@ -229,6 +230,13 @@ export function parseMessage(
 	if (params !== undefined && !isRecord(params)) return invalid('`params` is not an object');
 	const meta = params?._meta;
 	if (meta !== undefined && !isRecord(meta)) return invalid('`params._meta` is not an object');
+	// The relay alone says whose call this is (#5639): a page that names either value is refused, wherever AFD reads it.
+	const lifted =
+		typeof params?.name === 'string' && META_LIFTED.has(params.name) && isRecord(params.arguments)
+			? { _meta: params.arguments.meta }
+			: undefined;
+	if (claimsIdentity(params) || claimsIdentity(lifted))
+		return invalid('The message says which account or app is calling');
 	// Step 7: the fields the relay reads, each for its type.
 	if (meta && 'progressToken' in meta) {
 		if (!isId(meta.progressToken))
