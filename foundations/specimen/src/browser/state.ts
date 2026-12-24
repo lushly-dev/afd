@@ -1,6 +1,6 @@
 import type { StateEventRecord, StateRecord, StateWatch, StateWindowRecord } from '../types.js';
 import { describe, tagKey } from './plugins.js';
-import { realDelay } from './real-timers.js';
+import { nextFrame, realDelay } from './real-timers.js';
 
 /**
  * The `state` channel (`component-state@1`): a play's `person` and `script` windows and its
@@ -19,8 +19,6 @@ const QUIET_MS = 100;
 /** Past this, a page that never stops emitting is recorded as it stands. */
 const MAX_SETTLE_MS = 5000;
 const NATIVE_PAIR = ['input', 'change'];
-
-const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 /** A value as the channel compares it: a `File` by its name, size and type. */
 export function describeState(value: unknown, depth = 0): unknown {
@@ -100,8 +98,8 @@ export function recordState(
 		for (const type of types) element.addEventListener(type, listener);
 		try {
 			await run();
-			await frame();
-			await frame();
+			await nextFrame();
+			await nextFrame();
 			const deadline = performance.now() + MAX_SETTLE_MS;
 			for (;;) {
 				const seen = events.length;

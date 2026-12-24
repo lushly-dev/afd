@@ -99,7 +99,7 @@ A run reports `passed`, `failed` (by `render`, `play` or `a11y`), `skipped` or `
 
 A story runs in one chain, as under Storybook's runner: render, then play, then the accessibility check, with no frame between them, so a component that renders on its next frame is seen as Storybook's run sees it. A custom element a story leaves undefined does not hold it up; the capture records it.
 
-That timing can miss what a component draws on its next frame, such as a FAST component applying its args: Storybook's check runs before then. `test: { settledAccessibility: true }` adds a second check once the story has settled, with its elements defined, its fonts loaded and two frames drawn, under the same policy. The run reports it as `settled`, beside `a11y`, and a violation there fails the story as `settled-a11y`. With it on, `specimen-a11y` and a capture's `channels.a11y.axe` report the settled check. It is off by default, so runs agree with Storybook's. AFD's own FAST-AF stories turn it on.
+That timing can miss what a component draws on its next frame, such as a FAST component applying its args: Storybook's check runs before then. `test: { settledAccessibility: true }` adds a second check once the story has settled, with its elements defined, its fonts loaded, two frames drawn and its short transitions and animations ended, under the same policy. It waits up to a second for them, inside open shadow roots too, and as long again before the capture, because the check restarts the page's own keyframe animations. One with longer left, such as a spinner, is not waited for. The run reports it as `settled`, beside `a11y`, and a violation there fails the story as `settled-a11y`. With it on, `specimen-a11y` and a capture's `channels.a11y.axe` report the settled check. It is off by default, so runs agree with Storybook's. AFD's own FAST-AF stories turn it on.
 
 An uncaught error or unhandled rejection from when the story's module loads until its last check fails the story as `error`, naming the message, where Storybook's Vitest addon fails the run. The same two cases are left out as under Vitest: an event with no error value, such as a ResizeObserver notice, and any event of a kind the page listens for itself, which is how a story says it expects one. One raised after the last check is not recorded, because the story's page closes then.
 
@@ -568,7 +568,7 @@ Each story in the file is a page, checked whatever its test tags say, and gets:
 - **`notChecked`**: what the check could not look at, such as content in a closed shadow root or a theme the project's preview does not apply. A command that finds nothing wrong warns about each, so a gap does not pass for a clean page.
 - **`screenshot`**: the path of a picture under `.specimen/pages/`, or `null` when the page did not draw. The check does not judge how a page looks.
 
-A page is looked at once, as soon as it settles after its `play`: what it adds later is not seen, so wait for it in a `play`.
+A page is looked at once, as soon as it settles after its `play` and its short transitions and animations have ended: what it adds later is not seen, so wait for it in a `play`.
 
 `data.valid` is whether it found nothing wrong, and the CLI exits 1 when it is `false`. A page with faults, or a file that does not parse or exports no story, is still a successful command; a missing file, or a missing browser, is a failed one. Plain HTML pages, an application's own pages and native specimen modules are not checked.
 
