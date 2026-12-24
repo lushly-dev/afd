@@ -76,6 +76,10 @@ pub fn batch_tool() -> Value {
                             "minimum": 1,
                             "maximum": 9_007_199_254_740_991_u64,
                         },
+                        "atomic": {
+                            "description": "Execute sequentially with up-front validation and reverse-order undo rollback on first failure",
+                            "type": "boolean",
+                        },
                     },
                 },
                 "confirm": { "description": CONFIRM_NAMES, "type": "array", "items": { "type": "string" } },
@@ -223,6 +227,7 @@ fn check_schema(tool: &str) -> Value {
                         "stopOnError": { "type": "boolean" },
                         "timeout": { "type": "number", "minimum": 0 },
                         "parallelism": { "type": "integer", "minimum": 1 },
+                        "atomic": { "type": "boolean" },
                     },
                 },
                 "confirm": { "type": "array", "items": { "type": "string" } },

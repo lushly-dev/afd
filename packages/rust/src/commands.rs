@@ -44,6 +44,8 @@ pub use hooks::{DispatchError, DispatchErrorStage};
 // The MCP server sets these on a request's context.
 #[cfg(feature = "server")]
 pub(crate) use context::ScopeCheck;
+#[cfg(feature = "server")]
+pub(crate) use context::UndoCheck;
 // The unit tests set the two filters a server would.
 #[cfg(any(feature = "server", test))]
 pub(crate) use context::{ToolSurface, Visibility};
@@ -51,6 +53,7 @@ pub(crate) use context::{ToolSurface, Visibility};
 type BatchExecutionFuture<'a> =
     Pin<Box<dyn Future<Output = (usize, BatchCommandResult<serde_json::Value>)> + Send + 'a>>;
 
+mod batch_atomic;
 mod definition;
 mod execute;
 mod registry;

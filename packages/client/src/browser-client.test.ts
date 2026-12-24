@@ -236,3 +236,148 @@ describe('McpClient reads structuredContent', () => {
 		expect(batch.reasoning).toBe('Ran 0 commands');
 	});
 });
+
+describe('atomic batch host-support pre-flight (#276)', () => {
+	async function atomicServer(seen: Seen[], advertiseAtomic: boolean) {
+		const make = () => {
+			const mcp = new Server(
+				{ name: 'atomic-test', version: '1.0.0' },
+				{ capabilities: { tools: {} } }
+			);
+			mcp.setRequestHandler('tools/list', async () => {
+				const optionProps: Record<string, Record<string, string>> = {
+					stopOnError: { type: 'boolean' },
+				};
+				if (advertiseAtomic) optionProps.atomic = { type: 'boolean' };
+				return {
+					tools: [
+						{
+							name: 'afd-batch',
+							inputSchema: {
+								type: 'object',
+								properties: {
+									commands: { type: 'array' },
+									options: {
+										type: 'object',
+										properties: optionProps,
+									},
+								},
+							},
+						},
+					],
+				};
+			});
+			mcp.setRequestHandler('tools/call', async (request) => {
+				seen.push({
+					name: request.params.name,
+					meta: request.params._meta as Record<string, unknown> | undefined,
+				});
+				return {
+					content: [{ type: 'text', text: 'ok' }],
+					structuredContent: {
+						...BATCH,
+						summary: { ...BATCH.summary, atomic: true, rolledBack: 0, notRolledBack: [] },
+					},
+				};
+			});
+			return mcp;
+		};
+		const handler = createMcpHandler(make);
+		const http = createServer(toNodeHandler(handler));
+		await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+		cleanups.push(async () => {
+			await handler.close();
+			http.closeAllConnections();
+			await new Promise<void>((resolve) => http.close(() => resolve()));
+		});
+		return `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+	}
+
+	it('BrowserMcpClient refuses atomic batch locally when host lacks support signal', async () => {
+		const seen: Seen[] = [];
+		const client = await connected(await atomicServer(seen, false));
+		const result = await client.batch([{ command: 'todo-create', input: {} }], { atomic: true });
+		expect(result.success).toBe(false);
+		expect(result.error?.code).toBe('UNSUPPORTED_OPTION');
+		expect(result.summary).toMatchObject({ atomic: true, rolledBack: 0, notRolledBack: [] });
+		expect(seen).toEqual([]);
+	});
+
+	it('BrowserMcpClient sends atomic batch when afd-batch advertises options.atomic', async () => {
+		const seen: Seen[] = [];
+		const client = await connected(await atomicServer(seen, true));
+		const result = await client.batch([{ command: 'todo-create', input: {} }], { atomic: true });
+		expect(result.success).toBe(true);
+		expect(seen.map((s) => s.name)).toEqual(['afd-batch']);
+	});
+
+	it('McpClient refuses atomic batch locally when host lacks support signal', async () => {
+		const seen: Seen[] = [];
+		const client = new McpClient({
+			url: await atomicServer(seen, false),
+			autoReconnect: false,
+			timeout: 5000,
+		});
+		cleanups.push(() => client.disconnect());
+		await client.connect();
+		const result = await client.batch([{ command: 'todo-create', input: {} }], { atomic: true });
+		expect(result.success).toBe(false);
+		expect(result.error?.code).toBe('UNSUPPORTED_OPTION');
+		expect(seen).toEqual([]);
+	});
+
+	it('McpClient sends atomic batch when afd-batch advertises options.atomic', async () => {
+		const seen: Seen[] = [];
+		const client = new McpClient({
+			url: await atomicServer(seen, true),
+			autoReconnect: false,
+			timeout: 5000,
+		});
+		cleanups.push(() => client.disconnect());
+		await client.connect();
+		const result = await client.batch([{ command: 'todo-create', input: {} }], { atomic: true });
+		expect(result.success).toBe(true);
+		expect(seen.map((s) => s.name)).toEqual(['afd-batch']);
+	});
+
+	it('generic callTool/call enforces atomic-batch host check and probe errors fail closed without OUTCOME_UNKNOWN', async () => {
+		const seen: Seen[] = [];
+		const url = await atomicServer(seen, false);
+		const client = new McpClient({ url, autoReconnect: false, timeout: 5000 });
+		cleanups.push(() => client.disconnect());
+		await client.connect();
+
+		const viaCall = await client.call('afd-batch', {
+			commands: [{ command: 'todo-create', input: {} }],
+			options: { atomic: true },
+		});
+		expect(viaCall.success).toBe(false);
+		expect(viaCall.error?.code).toBe('UNSUPPORTED_OPTION');
+		expect(seen).toEqual([]);
+
+		const browser = await connected(url);
+		const browserViaCall = await browser.call('afd-batch', {
+			commands: [{ command: 'todo-create', input: {} }],
+			options: { atomic: true },
+		});
+		expect(browserViaCall.success).toBe(false);
+		expect(browserViaCall.error?.code).toBe('UNSUPPORTED_OPTION');
+		expect(seen).toEqual([]);
+
+		// Probe failure on tools/list must fail closed with UNSUPPORTED_OPTION, never OUTCOME_UNKNOWN.
+		const failingListClient = new McpClient({ url, autoReconnect: false, timeout: 5000 });
+		cleanups.push(() => failingListClient.disconnect());
+		await failingListClient.connect();
+		(failingListClient as unknown as { tools: unknown[] }).tools = [];
+		(failingListClient as unknown as { listTools: () => Promise<unknown> }).listTools =
+			async () => {
+				throw new Error('500 internal probe error');
+			};
+		const probeFail = await failingListClient.batch([{ command: 'todo-create', input: {} }], {
+			atomic: true,
+		});
+		expect(probeFail.success).toBe(false);
+		expect(probeFail.error?.code).toBe('UNSUPPORTED_OPTION');
+		expect(seen).toEqual([]);
+	});
+});

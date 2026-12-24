@@ -257,6 +257,9 @@ private:
     [[nodiscard]] CommandResult execute_impl(std::string_view name, const Json& input,
                                              CommandContext context,
                                              bool check_output_budget) const;
+    [[nodiscard]] std::optional<CommandError>
+    validate_command_for_atomic(std::string_view name, const Json& input,
+                                CommandContext context) const;
     using FrozenMiddleware = std::vector<std::shared_ptr<const CommandMiddleware>>;
     [[nodiscard]] CommandResult
     run_chain(const RegisteredCommand& command, const Json& input, CommandContext& context,

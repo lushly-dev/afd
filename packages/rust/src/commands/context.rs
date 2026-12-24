@@ -58,8 +58,24 @@ impl Visibility {
 pub(crate) struct ScopeCheck(pub(crate) Arc<ScopeCheckFn>);
 
 /// What a [`ScopeCheck`] calls.
-pub(crate) type ScopeCheckFn =
-    dyn Fn(&str, &serde_json::Value, &Credentials) -> Option<CommandError> + Send + Sync;
+pub(crate) type ScopeCheckFn = dyn Fn(&CommandDefinition, &serde_json::Value, &Credentials) -> Option<CommandError>
+    + Send
+    + Sync;
+
+/// Pre-execution check for an atomic batch rollback undo call (confirmations and host-verified
+/// relay checks, `spec/atomic-batch.md`, A9).
+#[derive(Clone)]
+pub(crate) struct UndoCheck(pub(crate) Arc<UndoCheckFn>);
+
+/// What an [`UndoCheck`] calls.
+pub(crate) type UndoCheckFn =
+    dyn Fn(&str, &serde_json::Value) -> Option<CommandError> + Send + Sync;
+
+impl fmt::Debug for UndoCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UndoCheck(..)")
+    }
+}
 
 impl fmt::Debug for ScopeCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -277,6 +293,8 @@ pub(crate) struct ServerCall {
     /// Who the transport says the caller is, for the idempotency step (`spec/idempotency.md`,
     /// S3). Only the MCP server sets it.
     pub(crate) idempotency_caller: Option<crate::idempotency::step::IdempotencyCaller>,
+    /// Pre-execution confirmation/human-relay guard for atomic rollback undo calls.
+    pub(crate) check_undo: Option<UndoCheck>,
     /// Shared lifecycle guard attached by [`McpServer::with_task_guard`](crate::server::McpServer::with_task_guard)
     /// so handlers that offload work onto a blocking thread can retain the guard until that worker
     /// returns even if the task runner future is cancelled and dropped.
@@ -326,6 +344,7 @@ static NO_SERVER_CALL: ServerCall = ServerCall {
     before_task_handler: None,
     instance_guard: None,
     idempotency_caller: None,
+    check_undo: None,
     lifecycle_guard: None,
 };
 

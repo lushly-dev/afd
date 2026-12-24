@@ -421,6 +421,15 @@
 			"note": "`maxBatchSize = 500`, `maxBatchParallelism = 16`, `checkBatchLimits` (#2128)",
 			"evidence": ["packages/core/src/command-execution.ts", "spec/vectors/batch-controls.json"]
 		},
+		"exec.batch-atomic": {
+			"status": "yes",
+			"note": "`options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276)",
+			"evidence": [
+				"packages/core/src/batch-atomic.ts",
+				"packages/server/src/atomic-batch-node.ts",
+				"packages/server/src/atomic-batch-vectors.test.ts"
+			]
+		},
 		"exec.pipeline-variables": {
 			"status": "yes",
 			"evidence": [

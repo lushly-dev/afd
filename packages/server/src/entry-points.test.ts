@@ -626,6 +626,12 @@ describe('@lushly-dev/afd-server/direct', () => {
 			expect(stepBundle.errors.map((message) => message.text)).toEqual([]);
 			expect(modulesInOutput(stepBundle).some((path) => IDEMPOTENCY_STEP.test(path))).toBe(true);
 
+			// Atomic batches (`spec/atomic-batch.md`) belong to Node servers only; no `/direct`
+			// bundle imports any atomic batch module.
+			const ATOMIC_BATCH = /src\/atomic-(batch-node|meta-tool)\.ts$|core\/dist\/batch-atomic\.js$/;
+			expect(host.filter((path) => ATOMIC_BATCH.test(path))).toEqual([]);
+			expect(modulesInOutput(approvalBundle).filter((path) => ATOMIC_BATCH.test(path))).toEqual([]);
+
 			// The router and the tool list load no Node.js built-in since the confirmation gate moved
 			// out of confirmations.ts, so the surface bundles for the browser too.
 			expect(surfaceBundle.errors.map((message) => message.text)).toEqual([]);
@@ -634,6 +640,7 @@ describe('@lushly-dev/afd-server/direct', () => {
 			expect(surface.some((path) => path.endsWith('src/tools.ts'))).toBe(true);
 			expect(surface.filter((path) => /^node:|modelcontextprotocol/.test(path))).toEqual([]);
 			expect(surface.filter((path) => IDEMPOTENCY_STEP.test(path))).toEqual([]);
+			expect(surface.filter((path) => ATOMIC_BATCH.test(path))).toEqual([]);
 		},
 		BUNDLE_TIMEOUT_MS
 	);

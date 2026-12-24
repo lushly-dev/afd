@@ -187,6 +187,12 @@ Expected<BatchRequest, CommandError> parse_batch_request(const Json& request) {
                                             ? static_cast<std::int64_t>(parallelism->get<double>())
                                             : parallelism->get<std::int64_t>();
         }
+        if (const auto atomic = options->find("atomic"); atomic != options->end()) {
+            if (!atomic->is_boolean()) {
+                return unexpected(invalid_batch_error());
+            }
+            batch_options.atomic = atomic->get<bool>();
+        }
         parsed.options = batch_options;
     }
     if (!valid_request(parsed)) {
@@ -226,6 +232,7 @@ void to_json(Json& out, const BatchOptions& options) {
     detail::put(out, "stopOnError", options.stop_on_error);
     detail::put(out, "timeout", options.timeout);
     detail::put(out, "parallelism", options.parallelism);
+    detail::put(out, "atomic", options.atomic);
 }
 
 void to_json(Json& out, const BatchRequest& request) {
@@ -296,11 +303,24 @@ BatchResult create_failed_batch_result(CommandError error, BatchTiming timing) {
     return batch;
 }
 
+static BatchResult stamp_atomic_failure(BatchResult batch, bool atomic) {
+    if (atomic) {
+        batch.summary.atomic = true;
+        batch.summary.rolled_back = 0;
+        batch.summary.not_rolled_back = std::vector<std::string>{};
+    }
+    return batch;
+}
+
 BatchResult execute_batch(const Json& request, const CommandExecutor& execute,
                           const CommandContext& context, const ExecutorOptions& options) {
+    const bool atomic_requested =
+        request.is_object() && request.contains("options") && request["options"].is_object() &&
+        request["options"].contains("atomic") && request["options"]["atomic"].is_boolean() &&
+        request["options"]["atomic"].get<bool>();
     auto parsed = parse_batch_request(request);
     if (!parsed) {
-        return rejected(*clock_of(options));
+        return stamp_atomic_failure(rejected(*clock_of(options)), atomic_requested);
     }
     return execute_batch(*parsed, execute, context, options);
 }
@@ -308,15 +328,18 @@ BatchResult execute_batch(const Json& request, const CommandExecutor& execute,
 BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& execute,
                           const CommandContext& context, const ExecutorOptions& options) {
     const auto clock = clock_of(options);
+    const bool atomic_requested = request.options && request.options->atomic.value_or(false);
     if (!valid_request(request)) {
-        return rejected(*clock);
+        return stamp_atomic_failure(rejected(*clock), atomic_requested);
     }
     if (auto limit_error =
             check_batch_limits(request, options.max_batch_size, options.max_batch_parallelism)) {
         const std::string now = wire::iso8601_utc(clock->wall_ms());
-        return create_failed_batch_result(
-            std::move(*limit_error),
-            {.total_ms = 0, .average_ms = 0, .started_at = now, .completed_at = now});
+        return stamp_atomic_failure(
+            create_failed_batch_result(
+                std::move(*limit_error),
+                {.total_ms = 0, .average_ms = 0, .started_at = now, .completed_at = now}),
+            atomic_requested);
     }
     const std::string started_at = wire::iso8601_utc(clock->wall_ms());
     const double start = clock->steady_ms();
@@ -332,12 +355,14 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         auto generated = detail::new_trace_id();
         if (!generated) {
             const std::string now = wire::iso8601_utc(clock->wall_ms());
-            return create_failed_batch_result(
-                create_error(error_codes::COMMAND_EXECUTION_ERROR,
-                             "Cannot draw a trace id: the secure random source failed",
-                             {.suggestion = "The system random source failed; try again later",
-                              .retryable = true}),
-                {.total_ms = 0, .average_ms = 0, .started_at = now, .completed_at = now});
+            return stamp_atomic_failure(
+                create_failed_batch_result(
+                    create_error(error_codes::COMMAND_EXECUTION_ERROR,
+                                 "Cannot draw a trace id: the secure random source failed",
+                                 {.suggestion = "The system random source failed; try again later",
+                                  .retryable = true}),
+                    {.total_ms = 0, .average_ms = 0, .started_at = now, .completed_at = now}),
+                atomic_requested);
         }
         batch_trace = std::move(*generated);
     }
@@ -360,6 +385,343 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
                       .retryable = false});
 
     const auto& commands = request.commands;
+    if (batch_options.atomic.value_or(false)) {
+        const auto fail_pre = [&](CommandError err) {
+            const double elapsed = clock->steady_ms() - start;
+            BatchResult res = create_failed_batch_result(
+                std::move(err), {.total_ms = detail::round2(elapsed),
+                                 .average_ms = 0,
+                                 .started_at = started_at,
+                                 .completed_at = wire::iso8601_utc(clock->wall_ms())});
+            res.summary.atomic = true;
+            res.summary.rolled_back = 0;
+            res.summary.not_rolled_back = std::vector<std::string>{};
+            ResultMetadata meta;
+            meta.trace_id = batch_trace;
+            res.metadata = std::move(meta);
+            return res;
+        };
+        if (!options.validate_command) {
+            return fail_pre(create_error(
+                error_codes::UNSUPPORTED_OPTION,
+                "Atomic batches require a host with up-front command validation",
+                {.suggestion =
+                     "Use a CommandRegistry or server with atomic-batch support, or omit atomic",
+                 .retryable = false}));
+        }
+        const auto stop_pre = [&]() -> std::optional<CommandError> {
+            if (context.cancellation.is_cancelled()) {
+                return cancelled_error;
+            }
+            if (deadline && clock->steady_ms() >= *deadline) {
+                return timeout_error;
+            }
+            return std::nullopt;
+        };
+        if (auto stopped_early = stop_pre()) {
+            return fail_pre(std::move(*stopped_early));
+        }
+
+        for (std::size_t idx = 0; idx < commands.size(); ++idx) {
+            if (auto stopped_now = stop_pre()) {
+                return fail_pre(std::move(*stopped_now));
+            }
+            CommandContext val_ctx = context;
+            val_ctx.trace_id = batch_trace;
+            detail::derive_item_idempotency_key(context, val_ctx, IdempotencyRequestKind::batch,
+                                                idx);
+            const Json input = commands[idx].input.value_or(Json());
+            std::optional<CommandError> val_err;
+#if AFD_HAS_EXCEPTIONS
+            try {
+                val_err = options.validate_command(commands[idx].command, input, val_ctx);
+            } catch (const std::exception& e) {
+                val_err = execution_failure(e.what(), options.dev_mode).error;
+            } catch (...) {
+                val_err = execution_failure("Unknown exception", options.dev_mode).error;
+            }
+#else
+            val_err = options.validate_command(commands[idx].command, input, val_ctx);
+#endif
+            if (val_err) {
+                Json details = val_err->details && val_err->details->is_object() ? *val_err->details
+                                                                                 : Json::object();
+                details["commandId"] = commands[idx].id.value_or("cmd-" + std::to_string(idx));
+                details["commandIndex"] = idx;
+                details["command"] = commands[idx].command;
+                val_err->details = std::move(details);
+                return fail_pre(std::move(*val_err));
+            }
+        }
+        if (auto after_val = stop_pre()) {
+            return fail_pre(std::move(*after_val));
+        }
+
+        const auto run_single_atomic = [&](std::string_view cmd_name, const Json& input,
+                                           CommandContext item_ctx,
+                                           bool& did_timeout) -> CommandResult {
+            if (deadline && clock->steady_ms() >= *deadline) {
+                did_timeout = true;
+                return failure(timeout_error);
+            }
+            CancellationSource cancellation(context.cancellation, deadline, clock);
+            item_ctx.cancellation = cancellation.token();
+            auto item_trace = detail::new_trace_id();
+            if (!item_trace) {
+                return failure(
+                    create_error(error_codes::COMMAND_EXECUTION_ERROR,
+                                 "Cannot draw a trace id: the secure random source failed",
+                                 {.suggestion = "The system random source failed; try again later",
+                                  .retryable = true}));
+            }
+            item_ctx.trace_id = std::move(*item_trace);
+            CommandResult res = settle(execute, cmd_name, input, item_ctx, options.dev_mode);
+            if (deadline && clock->steady_ms() >= *deadline) {
+                did_timeout = true;
+                cancellation.cancel();
+                return failure(timeout_error);
+            }
+            return res;
+        };
+
+        std::vector<std::optional<BatchCommandResult>> atomic_results(commands.size());
+        std::optional<std::size_t> failed_index;
+        bool atomic_timed_out = false;
+        bool atomic_cancelled = false;
+        for (std::size_t idx = 0; idx < commands.size(); ++idx) {
+            const std::string entry_id = commands[idx].id.value_or("cmd-" + std::to_string(idx));
+            if (auto pre = stop_pre()) {
+                if (pre->code == error_codes::BATCH_TIMEOUT) {
+                    atomic_timed_out = true;
+                } else {
+                    atomic_cancelled = true;
+                }
+                failed_index = idx;
+                atomic_results[idx] =
+                    BatchCommandResult{entry_id, static_cast<std::int64_t>(idx),
+                                       commands[idx].command, failure(std::move(*pre)), 0};
+                break;
+            }
+            const double item_start = clock->steady_ms();
+            CommandContext item_ctx = context;
+            detail::derive_item_idempotency_key(context, item_ctx, IdempotencyRequestKind::batch,
+                                                idx);
+            const Json input = commands[idx].input.value_or(Json());
+            bool item_timeout = false;
+            CommandResult res =
+                run_single_atomic(commands[idx].command, input, std::move(item_ctx), item_timeout);
+            if (item_timeout) {
+                atomic_timed_out = true;
+            }
+            const bool ok = res.success;
+            atomic_results[idx] =
+                BatchCommandResult{entry_id, static_cast<std::int64_t>(idx), commands[idx].command,
+                                   std::move(res), detail::round2(clock->steady_ms() - item_start)};
+            if (!ok) {
+                failed_index = idx;
+                break;
+            }
+        }
+
+        const auto make_atomic_batch = [&](std::vector<BatchCommandResult> entries,
+                                           std::int64_t rolled_back_count,
+                                           std::vector<std::string> not_rolled_back_ids) {
+            const double total_ms = clock->steady_ms() - start;
+            ResultMetadata meta;
+            meta.trace_id = batch_trace;
+            const auto count = static_cast<double>(entries.size());
+            BatchResult batch =
+                create_batch_result(std::move(entries),
+                                    {.total_ms = detail::round2(total_ms),
+                                     .average_ms = detail::round2(total_ms / count),
+                                     .started_at = started_at,
+                                     .completed_at = wire::iso8601_utc(clock->wall_ms())},
+                                    std::move(meta));
+            batch.summary.atomic = true;
+            batch.summary.rolled_back = rolled_back_count;
+            batch.summary.not_rolled_back = std::move(not_rolled_back_ids);
+            return batch;
+        };
+
+        if (!failed_index) {
+            std::vector<BatchCommandResult> ok_entries;
+            ok_entries.reserve(commands.size());
+            for (auto& entry : atomic_results) {
+                ok_entries.push_back(std::move(*entry));
+            }
+            return make_atomic_batch(std::move(ok_entries), 0, {});
+        }
+
+        std::vector<BatchCommandResult> completed;
+        completed.reserve(commands.size());
+        for (std::size_t idx = 0; idx < commands.size(); ++idx) {
+            if (atomic_results[idx]) {
+                completed.push_back(std::move(*atomic_results[idx]));
+                continue;
+            }
+            completed.push_back({commands[idx].id.value_or("cmd-" + std::to_string(idx)),
+                                 static_cast<std::int64_t>(idx), commands[idx].command,
+                                 failure(atomic_timed_out ? timeout_error
+                                         : (atomic_cancelled || context.cancellation.is_cancelled())
+                                             ? cancelled_error
+                                             : skipped_error),
+                                 0});
+        }
+
+        const auto undo_of = [](const BatchCommandResult& entry) -> std::optional<std::string> {
+            if (!entry.result.undo_command || detail::is_blank(*entry.result.undo_command)) {
+                return std::nullopt;
+            }
+            return *entry.result.undo_command;
+        };
+        const auto skip_read_only = [&](std::size_t idx) -> bool {
+            return !undo_of(completed[idx]).has_value() && options.is_read_only &&
+                   options.is_read_only(commands[idx].command);
+        };
+        const auto unrolled_from = [&](std::size_t from) -> std::vector<std::string> {
+            std::vector<std::string> ids;
+            for (std::size_t m = from + 1; m-- > 0;) {
+                if (!skip_read_only(m)) {
+                    ids.push_back(completed[m].id);
+                }
+            }
+            return ids;
+        };
+
+        std::int64_t rolled_back = 0;
+        std::vector<std::string> not_rolled_back;
+        std::optional<CommandError> rollback_error;
+        for (std::size_t j = *failed_index; j-- > 0;) {
+            const auto& entry = completed[j];
+            const auto undo_cmd = undo_of(entry);
+            if (!undo_cmd) {
+                if (skip_read_only(j)) {
+                    continue;
+                }
+                rollback_error = create_error(
+                    error_codes::COMMAND_EXECUTION_ERROR,
+                    "Entry '" + entry.id + "' (" + entry.command +
+                        ") has no undoCommand and is not marked read-only",
+                    {.suggestion = "Return undoCommand/undoArgs or mark read-only commands with "
+                                   "mutation: false",
+                     .retryable = false});
+                not_rolled_back = unrolled_from(j);
+                break;
+            }
+            if (auto stopped_now = stop_pre()) {
+                rollback_error = std::move(*stopped_now);
+                not_rolled_back = unrolled_from(j);
+                break;
+            }
+            CommandContext undo_ctx =
+                options.prepare_undo_context ? options.prepare_undo_context(context) : context;
+            if (!options.prepare_undo_context) {
+                undo_ctx.approval.reset();
+            }
+            detail::derive_undo_idempotency_key(context, undo_ctx, j);
+            const Json undo_args = entry.result.undo_args.value_or(Json::object());
+            if (options.check_undo) {
+                std::optional<CommandError> check_err;
+#if AFD_HAS_EXCEPTIONS
+                try {
+                    check_err = options.check_undo(*undo_cmd, undo_args, context);
+                } catch (const std::exception& e) {
+                    check_err = execution_failure(e.what(), options.dev_mode).error;
+                } catch (...) {
+                    check_err = execution_failure("Unknown exception", options.dev_mode).error;
+                }
+#else
+                check_err = options.check_undo(*undo_cmd, undo_args, context);
+#endif
+                if (check_err) {
+                    rollback_error = std::move(*check_err);
+                    not_rolled_back = unrolled_from(j);
+                    break;
+                }
+                if (auto after_check = stop_pre()) {
+                    rollback_error = std::move(*after_check);
+                    not_rolled_back = unrolled_from(j);
+                    break;
+                }
+            }
+            bool undo_timed_out = false;
+            CommandResult undo_res =
+                run_single_atomic(*undo_cmd, undo_args, std::move(undo_ctx), undo_timed_out);
+            if (undo_res.success) {
+                ++rolled_back;
+                continue;
+            }
+            if (undo_timed_out) {
+                rollback_error = timeout_error;
+            } else if (undo_res.error) {
+                rollback_error = std::move(*undo_res.error);
+            } else {
+                rollback_error = create_error(
+                    error_codes::COMMAND_EXECUTION_ERROR, "Undo command '" + *undo_cmd + "' failed",
+                    {.suggestion = "Inspect notRolledBack entries and reconcile manually",
+                     .retryable = false});
+            }
+            not_rolled_back = unrolled_from(j);
+            break;
+        }
+
+        const auto& failed_entry = completed[*failed_index];
+        const std::optional<CommandError> trigger = failed_entry.result.error;
+        const std::string label = failed_entry.id + " (" + failed_entry.command + ")";
+        const bool uncertain_entry = trigger && (trigger->code == error_codes::BATCH_TIMEOUT ||
+                                                 trigger->code == error_codes::COMMAND_CANCELLED);
+        const std::string outcome_note =
+            uncertain_entry ? " (entry may still have taken effect)" : "";
+        std::string joined_unrolled;
+        for (std::size_t k = 0; k < not_rolled_back.size(); ++k) {
+            if (k > 0) {
+                joined_unrolled += ", ";
+            }
+            joined_unrolled += not_rolled_back[k];
+        }
+        const std::string reasoning =
+            not_rolled_back.empty()
+                ? "Atomic batch failed at " + label + outcome_note + ": rolled back " +
+                      std::to_string(rolled_back) + " prior command" + (rolled_back == 1 ? "" : "s")
+                : "Atomic batch failed at " + label + outcome_note + ": rolled back " +
+                      std::to_string(rolled_back) + " prior, " +
+                      std::to_string(not_rolled_back.size()) + " not rolled back (" +
+                      joined_unrolled + ")";
+        const std::string suggestion =
+            not_rolled_back.empty()
+                ? (uncertain_entry ? "Check whether " + label + " took effect before retrying"
+                                   : (trigger && trigger->suggestion
+                                          ? *trigger->suggestion
+                                          : "Fix the failing command and retry the atomic batch"))
+                : (uncertain_entry ? "Check whether " + label +
+                                         " took effect and reconcile entries not rolled back (" +
+                                         joined_unrolled + ") before retrying"
+                                   : "Reconcile entries not rolled back (" + joined_unrolled +
+                                         ") before retrying");
+        Json details = {
+            {"failedCommandId", failed_entry.id},    {"failedCommandIndex", failed_entry.index},
+            {"failedCommand", failed_entry.command}, {"rolledBack", rolled_back},
+            {"notRolledBack", not_rolled_back},
+        };
+        if (rollback_error) {
+            details["rollbackError"] = Json(*rollback_error);
+        }
+        const bool retryable = not_rolled_back.empty() && !uncertain_entry
+                                   ? trigger && trigger->retryable.value_or(false)
+                                   : false;
+        const std::string err_code =
+            trigger ? trigger->code : std::string(error_codes::COMMAND_EXECUTION_ERROR);
+
+        BatchResult batch =
+            make_atomic_batch(std::move(completed), rolled_back, std::move(not_rolled_back));
+        batch.success = false;
+        batch.confidence = 0;
+        batch.reasoning = reasoning;
+        batch.error = create_error(
+            err_code, reasoning,
+            {.suggestion = suggestion, .retryable = retryable, .details = std::move(details)});
+        return batch;
+    }
     std::vector<std::optional<BatchCommandResult>> results(commands.size());
     std::atomic<bool> stopped{false};
     std::atomic<bool> timed_out{false};

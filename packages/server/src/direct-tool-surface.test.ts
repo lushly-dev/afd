@@ -127,7 +127,33 @@ const meta = (context: string | null) => ({
 
 async function mcpTools(base: string, context: string | null) {
 	const { result } = await modern(base, 'tools/list', meta(context));
-	return (result as { tools: unknown[] }).tools;
+	const tools = (result as { tools: Array<Record<string, unknown>> }).tools;
+	// Node MCP servers advertise `options.atomic` on `afd-batch`, whereas `/direct` intentionally
+	// omits it and refuses `options.atomic: true` (#276). Assert that distinction explicitly and
+	// compare the remaining tool surface identically.
+	return tools.map((tool) => {
+		if (tool.name !== 'afd-batch') return tool;
+		const schema = tool.inputSchema as {
+			properties?: { options?: { properties?: Record<string, unknown> } };
+		};
+		const optProps = schema.properties?.options?.properties;
+		expect(optProps).toHaveProperty('atomic');
+		if (!optProps) return tool;
+		const { atomic: _atomic, ...restOpts } = optProps;
+		return {
+			...tool,
+			inputSchema: {
+				...schema,
+				properties: {
+					...schema.properties,
+					options: {
+						...schema.properties?.options,
+						properties: restOpts,
+					},
+				},
+			},
+		};
+	});
 }
 
 async function mcpCall(base: string, tool: string, args: unknown, context: string | null) {

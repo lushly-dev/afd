@@ -68,7 +68,21 @@
 				"total": { "type": "integer", "minimum": 0 },
 				"successCount": { "type": "integer", "minimum": 0 },
 				"failureCount": { "type": "integer", "minimum": 0 },
-				"skippedCount": { "type": "integer", "minimum": 0 }
+				"skippedCount": { "type": "integer", "minimum": 0 },
+				"atomic": {
+					"description": "True when the batch ran with options.atomic: true; omitted on ordinary batches.",
+					"type": "boolean"
+				},
+				"rolledBack": {
+					"description": "Number of completed entries successfully undone during atomic rollback; omitted on ordinary batches.",
+					"type": "integer",
+					"minimum": 0
+				},
+				"notRolledBack": {
+					"description": "IDs of completed entries that could not be rolled back (in reverse unwinding order); omitted on ordinary batches.",
+					"type": "array",
+					"items": { "type": "string" }
+				}
 			}
 		},
 		"BatchTiming": {

@@ -376,6 +376,18 @@
 			"conformance": [],
 			"errorCodes": [],
 			"capabilities": ["mcp.resource-subscriptions"]
+		},
+		{
+			"id": "atomic-batch",
+			"title": "Atomic batches",
+			"version": "1.0",
+			"optIn": "Always, when the host supports opt-in atomic batches (options.atomic: true)",
+			"pages": ["spec/atomic-batch.md"],
+			"vectors": ["spec/vectors/atomic-batch.json"],
+			"fixtures": [],
+			"conformance": [],
+			"errorCodes": [],
+			"capabilities": ["exec.batch-atomic"]
 		}
 	],
 	"parts": [

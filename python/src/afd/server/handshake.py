@@ -297,6 +297,7 @@ def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]
             active[profile_id] = ver
 
     _add("app-calls")
+    _add("atomic-batch")
     _add("output-budgets")
     _add("streaming")
     if any(approval_process_state(mw) is not None for mw in server._middleware):

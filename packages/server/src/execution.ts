@@ -30,6 +30,7 @@ import {
 	isActorKind,
 	withContextDefaults,
 } from '@lushly-dev/afd-core';
+import { executeOrdinaryBatch } from '@lushly-dev/afd-core/internal/bare-batch';
 import { commandNotAllowed } from '@lushly-dev/afd-core/internal/direct-allow';
 import { setDispatchId, takeDispatchId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import {
@@ -176,7 +177,7 @@ function runHook(hook: () => unknown, onHookError: (error: unknown) => void): vo
 	}
 }
 
-export function createExecutionEngine(deps: ExecutionDeps) {
+export function createDirectExecutionEngine(deps: ExecutionDeps) {
 	const { commandMap, middleware, devMode, onCommand, onError } = deps;
 	const surface: CallableSurface = {
 		metaTools: deps.metaTools ?? true,
@@ -465,7 +466,7 @@ export function createExecutionEngine(deps: ExecutionDeps) {
 	 */
 	function executeBatch(request: BatchRequest, context: CommandContext = {}): Promise<BatchResult> {
 		// Each item runs under the key derived from the request's (spec/idempotency.md, K4).
-		return executeCoreBatch(request, executeCommand, requestIdempotencyContext(context), {
+		return executeOrdinaryBatch(request, executeCommand, requestIdempotencyContext(context), {
 			devMode,
 			maxBatchSize: deps.maxBatchSize,
 			maxBatchParallelism: deps.maxBatchParallelism,
@@ -525,4 +526,18 @@ export function createExecutionEngine(deps: ExecutionDeps) {
 	}
 
 	return { executeCommand, executeBatch, executePipeline, executeStream };
+}
+
+export function createExecutionEngine(deps: ExecutionDeps) {
+	const base = createDirectExecutionEngine(deps);
+	function executeBatch(request: BatchRequest, context: CommandContext = {}): Promise<BatchResult> {
+		return executeCoreBatch(request, base.executeCommand, requestIdempotencyContext(context), {
+			devMode: deps.devMode,
+			...(deps.maxBatchSize !== undefined && { maxBatchSize: deps.maxBatchSize }),
+			...(deps.maxBatchParallelism !== undefined && {
+				maxBatchParallelism: deps.maxBatchParallelism,
+			}),
+		});
+	}
+	return { ...base, executeBatch };
 }

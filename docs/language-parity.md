@@ -66,6 +66,7 @@ one is N/A in that language by design (C++ serves no HTTP). Rendered from
 | `http` 1.0 | Yes | Yes | Yes | N/A |
 | `server-card` 1.0 | No | No | Yes | N/A |
 | `resource-subscriptions` 1.0 | Yes | Yes | Yes | Yes |
+| `atomic-batch` 1.0 | Yes | Yes | Yes | Yes |
 <!-- generated:spec-registry:languages:end -->
 
 ## How parity is checked today
@@ -203,6 +204,7 @@ through `elicitInput` and `McpClient.callWithUndo`. These options are specific t
 | Capability | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
 | Batch executor with the reference defaults (`stopOnError` false, parallelism 1, whole-batch deadline) | Yes: `maxBatchSize = 500`, `maxBatchParallelism = 16`, `checkBatchLimits` (#2128) | Yes ([#1535](https://github.com/lushly-dev/afd/issues/1535)): public `execute_batch` (`afd`, `afd.core`, `afd.server`) and `execute_batch()` on `CommandRegistry`, `MCPServer`, `SimpleRegistry` and `MockServer`; limits 500/16 (`check_batch_limits`), `stop_on_error` drains in-flight, caller cancellation stops scheduling (#2129) | Yes: `CommandRegistry::execute_batch`, with `max_batch_size = 500`, `max_batch_parallelism = 16` and `check_batch_limits`; caller cancellation stops scheduling (#2130) | Yes: `max_batch_size = 500`, `max_batch_parallelism = 16` and `check_batch_limits` (#2131) |
+| Atomic batches ([`spec/atomic-batch.md`](../spec/atomic-batch.md), #276): opt-in `options.atomic: true`, up-front validation, sequential execution, reverse-order undo rollback, and `atomic-batch` 1.0 support signal | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276) | Yes: `BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) | Yes: `BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) |
 | Pipeline variables per `spec/pipeline-variables.md`: `$prev`, `$first`, `$steps`, `$input`, `$$`, the `__` guard, caps of 64 and 1024 | Yes | Yes (core) | Yes | Yes |
 | `when` conditions | Yes | Yes | Yes | Yes (as validated JSON) |
 | Pipeline aggregation (confidence, reasoning, warnings, sources, alternatives) | Yes | Yes | Yes | Yes (internal helpers) |

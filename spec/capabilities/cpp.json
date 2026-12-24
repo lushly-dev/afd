@@ -426,6 +426,14 @@
 				"packages/cpp/tests/batch_vectors_test.cpp"
 			]
 		},
+		"exec.batch-atomic": {
+			"status": "yes",
+			"note": "`BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276)",
+			"evidence": [
+				"packages/cpp/src/batch_execution.cpp",
+				"packages/cpp/tests/atomic_batch_vectors_test.cpp"
+			]
+		},
 		"exec.pipeline-variables": {
 			"status": "yes",
 			"evidence": [

@@ -338,6 +338,7 @@ export function serverContractFor(
 	};
 	// Always-on profiles supported in full by TypeScript.
 	add('app-calls');
+	add('atomic-batch');
 	add('output-budgets');
 	add('streaming');
 	// Opt-in profiles active on this server instance.

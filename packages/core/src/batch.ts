@@ -66,6 +66,12 @@ export interface BatchOptions {
 	 * Default is sequential (1). Set higher for independent commands.
 	 */
 	parallelism?: number;
+
+	/**
+	 * Execute sequentially with up-front validation and reverse-order undo rollback
+	 * on the first failure (`spec/atomic-batch.md`). Default is `false`.
+	 */
+	atomic?: boolean;
 }
 
 /**
@@ -169,6 +175,21 @@ export interface BatchSummary {
 	 * Number of skipped commands (when stopOnError is true).
 	 */
 	skippedCount: number;
+
+	/**
+	 * True when the batch ran with `options.atomic: true`; omitted on ordinary batches.
+	 */
+	atomic?: boolean;
+
+	/**
+	 * Number of completed entries successfully undone during atomic rollback; omitted on ordinary batches.
+	 */
+	rolledBack?: number;
+
+	/**
+	 * IDs of completed entries that could not be rolled back (in reverse unwinding order); omitted on ordinary batches.
+	 */
+	notRolledBack?: string[];
 }
 
 /**

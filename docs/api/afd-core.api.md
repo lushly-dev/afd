@@ -57,6 +57,7 @@ export interface BatchOptions {
 	stopOnError?: boolean;
 	timeout?: number;
 	parallelism?: number;
+	atomic?: boolean;
 }
 export interface BatchRequest {
 	commands: BatchCommand[];
@@ -78,6 +79,9 @@ export interface BatchSummary {
 	successCount: number;
 	failureCount: number;
 	skippedCount: number;
+	atomic?: boolean;
+	rolledBack?: number;
+	notRolledBack?: string[];
 }
 export interface BatchTiming {
 	totalMs: number;
@@ -307,6 +311,10 @@ export interface ExecutorOptions {
 	devMode?: boolean;
 	maxBatchSize?: number;
 	maxBatchParallelism?: number;
+	validateCommand?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
+	isReadOnly?: (name: string) => boolean;
+	prepareUndoContext?: (context: CommandContext) => CommandContext;
+	checkUndo?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
 }
 export interface ExposeOptions {
 	palette?: boolean;
@@ -1167,6 +1175,32 @@ export function appCallGranted(command: { expose?: ExposeOptions; } | undefined,
 export function callNotGranted(): CommandError;
 ```
 
+## `./internal/bare-batch`
+
+```ts
+export const DEFAULT_MAX_BATCH_PARALLELISM: 16;
+export const DEFAULT_MAX_BATCH_SIZE: 500;
+export interface ExecutorOptions {
+	devMode?: boolean;
+	maxBatchSize?: number;
+	maxBatchParallelism?: number;
+	validateCommand?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
+	isReadOnly?: (name: string) => boolean;
+	prepareUndoContext?: (context: CommandContext) => CommandContext;
+	checkUndo?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
+}
+export interface StreamExecutorOptions extends ExecutorOptions {
+	timeout?: number;
+}
+export function checkBatchLimits(request: BatchRequest, limits?: Pick<ExecutorOptions, 'maxBatchSize' | 'maxBatchParallelism'>): CommandError | undefined;
+export function executeBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions): Promise<BatchResult>;
+export function executeOrdinaryBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions): Promise<BatchResult>;
+export function executeStream<TOutput = unknown>(commandName: string, input: unknown, execute: CommandExecutor, context?: CommandContext, options?: StreamExecutorOptions): AsyncGenerator<StreamChunk<TOutput>, void, unknown>;
+export function executionFailure(error: unknown, devMode?: boolean): CommandResult<never>;
+export function failedBatchRequest(timing?: Parameters<typeof createFailedBatchResult>[1], details?: CommandError['details'], suggestion?: string): BatchResult;
+export function roundBatchMs(ms: number): number;
+```
+
 ## `./internal/canonical-json`
 
 ```ts
@@ -1228,6 +1262,7 @@ export function requestIdempotencyContext(context: CommandContext): CommandConte
 export function resolveIdempotencyKey(context: CommandContext | undefined): CallIdempotencyKey;
 export function withDerivedIdempotencyKey(context: CommandContext, kind: 'batch' | 'pipeline', index: number): CommandContext;
 export function withEngineIdempotencyKey(context: CommandContext, key: string | undefined): CommandContext;
+export function withUndoIdempotencyKey(context: CommandContext, index: number): CommandContext;
 ```
 
 ## `./journal-file`

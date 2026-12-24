@@ -17,6 +17,7 @@ import type {
 	McpToolCallResult,
 	PipelineRequest,
 	PipelineResult,
+	ServerContract,
 } from '@lushly-dev/afd-core';
 import { failure, success } from '@lushly-dev/afd-core';
 import { isOutcomeUnknown, toCommandError } from './client-errors.js';
@@ -96,6 +97,86 @@ export function callFailure<T>(
 		return failure(outcomeUnknownError(cause, 'call'));
 	}
 	return failure(cause);
+}
+
+/**
+ * Whether a host advertises support for `options.atomic: true` (`spec/atomic-batch.md`, A3):
+ * either via `_meta["dev.afd/contract"].profiles["atomic-batch"]` or via
+ * `afd-batch`'s `inputSchema.properties.options.properties.atomic`.
+ */
+export function supportsAtomicBatch(
+	contract: ServerContract | undefined,
+	tools: readonly McpTool[]
+): boolean {
+	if (contract?.profiles?.['atomic-batch'] !== undefined) {
+		return true;
+	}
+	const batchTool = tools.find((tool) => tool.name === 'afd-batch');
+	const schema = batchTool?.inputSchema as Record<string, unknown> | undefined;
+	const props = schema?.properties as Record<string, unknown> | undefined;
+	const options = props?.options as Record<string, unknown> | undefined;
+	const optionProps = options?.properties as Record<string, unknown> | undefined;
+	const atomicProp = optionProps?.atomic;
+	return typeof atomicProp === 'object' && atomicProp !== null && !Array.isArray(atomicProp);
+}
+
+/** Whether a `tools/call` invocation asks `afd-batch` for `options.atomic === true`. */
+export function isAtomicBatchCall(name: string, args: unknown): boolean {
+	if (name !== 'afd-batch' || typeof args !== 'object' || args === null) return false;
+	const options = (args as { options?: unknown }).options;
+	return (
+		typeof options === 'object' &&
+		options !== null &&
+		(options as { atomic?: unknown }).atomic === true
+	);
+}
+
+/**
+ * Failed `BatchResult` returned before sending `afd-batch` when the connected host does not
+ * advertise atomic batch support (`spec/atomic-batch.md`, A4).
+ */
+export function atomicBatchUnsupportedResult<T>(
+	commands: BatchCommand[],
+	startedAt: string
+): BatchResult<T> {
+	const result = createBatchFailure<T>(
+		commands,
+		startedAt,
+		{
+			code: 'UNSUPPORTED_OPTION',
+			message:
+				'Connected host does not advertise atomic batch support (atomic-batch profile or afd-batch options.atomic)',
+			suggestion:
+				'Upgrade the server to a version supporting atomic-batch 1.0, or omit atomic: true; nothing was sent or executed',
+			retryable: false,
+		},
+		'Batch was not executed: connected host does not advertise atomic batch support'
+	);
+	return {
+		...result,
+		summary: {
+			total: 0,
+			successCount: 0,
+			failureCount: 0,
+			skippedCount: 0,
+			atomic: true,
+			rolledBack: 0,
+			notRolledBack: [],
+		},
+	};
+}
+
+/** `McpToolCallResult` wrapper for {@link atomicBatchUnsupportedResult} at the `callTool` boundary. */
+export function atomicBatchUnsupportedToolResult(
+	commands: BatchCommand[],
+	startedAt: string
+): McpToolCallResult {
+	const payload = atomicBatchUnsupportedResult(commands, startedAt);
+	return {
+		content: [{ type: 'text', text: JSON.stringify(payload) }],
+		structuredContent: payload as unknown as Record<string, unknown>,
+		isError: true,
+	};
 }
 
 /** The `BatchResult` of an `afd-batch` answer. */

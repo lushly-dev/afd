@@ -37,14 +37,18 @@ import {
 	type StreamableHttpTransportOptions,
 } from './streamable-http-transport.js';
 import {
+	atomicBatchUnsupportedResult,
+	atomicBatchUnsupportedToolResult,
 	batchFailure,
 	batchResult,
 	callFailure,
 	callResult,
+	isAtomicBatchCall,
 	isReadOnlyTool,
 	pipeFailure,
 	pipeResult,
 	SERVER_DEADLINE_MARGIN_MS,
+	supportsAtomicBatch,
 } from './tool-outcomes.js';
 
 /** Node and browser timers fire at once for delays above 2^31 - 1 ms. */
@@ -151,6 +155,19 @@ export class BrowserMcpClient {
 		return this.transport?.getServerContract();
 	}
 
+	private async checkAtomicBatchSupport(): Promise<boolean> {
+		if (supportsAtomicBatch(this.getServerContract(), this.tools)) return true;
+		if (this.tools.length === 0) {
+			try {
+				const listed = await this.request<McpToolsListResult>('tools/list', undefined, {});
+				this.tools = Array.isArray(listed?.tools) ? listed.tools : [];
+			} catch {
+				return false;
+			}
+		}
+		return supportsAtomicBatch(this.getServerContract(), this.tools);
+	}
+
 	/**
 	 * Run a command. Never rejects: every outcome is a `CommandResult`, including
 	 * `NOT_CONNECTED`, a refusal with its AFD code, and `OUTCOME_UNKNOWN` (`retryable: false`)
@@ -161,6 +178,12 @@ export class BrowserMcpClient {
 		args: Record<string, unknown> = {},
 		options: BrowserCallOptions = {}
 	): Promise<CommandResult<T>> {
+		if (isAtomicBatchCall(name, args) && this.isConnected()) {
+			if (!(await this.checkAtomicBatchSupport())) {
+				const cmds = Array.isArray(args.commands) ? (args.commands as BatchCommand[]) : [];
+				return callResult<T>(atomicBatchUnsupportedToolResult(cmds, new Date().toISOString()));
+			}
+		}
 		// Read before sending, so a later tool list cannot change how this call's failure reads.
 		const readOnly = isReadOnlyTool(this.tools.find((tool) => tool.name === name));
 		const meta = {
@@ -188,6 +211,11 @@ export class BrowserMcpClient {
 	): Promise<BatchResult<T>> {
 		const startedAt = new Date().toISOString();
 		try {
+			if (options?.atomic === true && this.isConnected()) {
+				if (!(await this.checkAtomicBatchSupport())) {
+					return atomicBatchUnsupportedResult<T>(commands, startedAt);
+				}
+			}
 			const result = await this.request<McpToolCallResult>(
 				'tools/call',
 				{ name: 'afd-batch', arguments: { commands, options } },

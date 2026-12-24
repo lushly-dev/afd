@@ -199,8 +199,14 @@ class BatchOptions(WireModel):
     stop_on_error: StrictBool = False
     timeout: int | float | None = Field(default=None, ge=0, allow_inf_nan=False)
     parallelism: int = Field(default=1, ge=1)
+    atomic: StrictBool | None = None
 
     model_config = ConfigDict(**WIRE_MODEL_CONFIG, extra="forbid")
+
+    @field_validator("atomic", mode="before")
+    @classmethod
+    def _atomic_not_null(cls, value: Any, info: ValidationInfo) -> Any:
+        return omitted_not_null(value, info)
 
     @field_validator("timeout", "parallelism", mode="before")
     @classmethod
@@ -277,6 +283,9 @@ class BatchSummary(WireModel):
     success_count: int = Field(ge=0)
     failure_count: int = Field(ge=0)
     skipped_count: int = Field(ge=0)
+    atomic: bool | None = None
+    rolled_back: int | None = Field(default=None, ge=0)
+    not_rolled_back: list[str] | None = None
 
 
 class BatchTiming(WireModel):

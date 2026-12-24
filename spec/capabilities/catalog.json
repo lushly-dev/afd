@@ -251,6 +251,10 @@
 			"label": "Batch executor with the reference defaults (`stopOnError` false, parallelism 1, whole-batch deadline)"
 		},
 		{
+			"id": "exec.batch-atomic",
+			"label": "Atomic batches ([`spec/atomic-batch.md`](../spec/atomic-batch.md), #276): opt-in `options.atomic: true`, up-front validation, sequential execution, reverse-order undo rollback, and `atomic-batch` 1.0 support signal"
+		},
+		{
 			"id": "exec.pipeline-variables",
 			"label": "Pipeline variables per `spec/pipeline-variables.md`: `$prev`, `$first`, `$steps`, `$input`, `$$`, the `__` guard, caps of 64 and 1024"
 		},
@@ -737,6 +741,9 @@
 			"rows": [
 				{
 					"capability": "exec.batch"
+				},
+				{
+					"capability": "exec.batch-atomic"
 				},
 				{
 					"capability": "exec.pipeline-variables"
@@ -1470,6 +1477,17 @@
 				{
 					"capability": "mcp.resource-subscriptions",
 					"label": "Resource subscriptions (RS1 to RS5) and [`vectors/resource-subscriptions.json`](./vectors/resource-subscriptions.json)"
+				}
+			]
+		},
+		{
+			"id": "spec.atomic-batch.status",
+			"file": "spec/atomic-batch.md",
+			"firstColumn": "Capability",
+			"rows": [
+				{
+					"capability": "exec.batch-atomic",
+					"label": "Atomic batches (A1 to A12) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json)"
 				}
 			]
 		}

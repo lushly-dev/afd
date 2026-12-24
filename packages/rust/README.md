@@ -147,6 +147,16 @@ A handler that panics yields a `COMMAND_EXECUTION_ERROR` result for its own comm
 [Command registry](#command-registry)); the other results of the batch are kept. The same applies
 to pipeline steps, including a panic in the `CommandExecutor` callback itself.
 
+Opt-in `BatchOptions::new().with_atomic(true)` enables undo-based rollback
+([`spec/atomic-batch.md`](../../spec/atomic-batch.md)): every entry is validated up front, execution
+is sequential (effective concurrency 1 even if `parallelism` > 1), and on failure completed
+mutating entries are undone in reverse order as ordinary calls (skipping entries explicitly marked
+read-only via `mutation = Some(false)`, stopping at the first undo failure or missing undo, and
+reporting `summary.atomic`, `summary.rolledBack`, and `summary.notRolledBack`). Servers advertise
+`"atomic-batch": { "version": "1.0" }` in `_meta["dev.afd/contract"].profiles` and `options.properties.atomic` in
+`afd-batch`'s `inputSchema`; older hosts that omit both may ignore unknown options and run an
+ordinary batch, so callers must check support before relying on `atomic: true`.
+
 ## Pipelines
 
 Step inputs can reference earlier results. Resolution follows

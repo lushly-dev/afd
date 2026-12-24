@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { batchTool as atomicBatchTool } from './atomic-meta-tool.js';
 import {
 	batchArgsSchema,
 	batchTool,
@@ -228,7 +229,12 @@ describe('meta-tool definitions', () => {
 		const shared = JSON.parse(
 			readFileSync(new URL('../../../spec/meta-tools.json', import.meta.url), 'utf8')
 		);
-		expect([callTool, batchTool, pipeTool, discoverTool, detailTool]).toEqual(shared);
+		expect([callTool, atomicBatchTool, pipeTool, discoverTool, detailTool]).toEqual(shared);
+		// The `/direct` batch tool omits `options.atomic` since `/direct` does not support atomic batches.
+		const directOptionProps = (
+			batchTool.inputSchema.properties as { options?: { properties?: Record<string, unknown> } }
+		)?.options?.properties;
+		expect(directOptionProps).not.toHaveProperty('atomic');
 	});
 
 	it('accept every batch envelope the shared validator accepts', () => {

@@ -126,6 +126,16 @@ pub struct BatchOptions {
     /// (Rust extension; ignored by other hosts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_failures: Option<usize>,
+
+    /// Opt-in atomic mode (`spec/atomic-batch.md`): validate all entries up
+    /// front, execute sequentially, and unwind completed entries via
+    /// `undoCommand` in reverse order on first failure. Defaults to `false`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::wire::non_null"
+    )]
+    pub atomic: Option<bool>,
 }
 
 impl BatchOptions {
@@ -158,9 +168,20 @@ impl BatchOptions {
         self
     }
 
+    /// Enable or disable atomic batch execution (`spec/atomic-batch.md`).
+    pub fn with_atomic(mut self, atomic: bool) -> Self {
+        self.atomic = Some(atomic);
+        self
+    }
+
     /// Whether execution stops at the first failure (default `false`).
     pub fn stops_on_error(&self) -> bool {
         self.stop_on_error.unwrap_or(false)
+    }
+
+    /// Whether atomic batch execution is enabled (default `false`).
+    pub fn is_atomic(&self) -> bool {
+        self.atomic.unwrap_or(false)
     }
 }
 
@@ -305,6 +326,18 @@ pub struct BatchSummary {
 
     /// Number of skipped commands (after a stop).
     pub skipped_count: usize,
+
+    /// Present (`Some(true)`) only for atomic batches (`spec/atomic-batch.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atomic: Option<bool>,
+
+    /// Number of completed entries successfully rolled back (present only for atomic batches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back: Option<usize>,
+
+    /// Entry IDs that were not rolled back after rollback stopped (present only for atomic batches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_rolled_back: Option<Vec<String>>,
 }
 
 impl BatchSummary {
@@ -320,6 +353,9 @@ impl BatchSummary {
             success_count,
             failure_count,
             skipped_count,
+            atomic: None,
+            rolled_back: None,
+            not_rolled_back: None,
         }
     }
 

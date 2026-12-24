@@ -139,12 +139,18 @@ fn pipeline_failure(error: &CommandError) -> Value {
     })
 }
 
-fn batch_failure(error: CommandError) -> Result<CallToolResponse, ErrorData> {
+fn batch_failure_with_atomic(
+    error: CommandError,
+    atomic: bool,
+) -> Result<CallToolResponse, ErrorData> {
     let started_at = chrono::Utc::now().to_rfc3339();
-    tool_result(
-        &crate::create_failed_batch_result::<Value>(error, &started_at),
-        true,
-    )
+    let mut failed = crate::create_failed_batch_result::<Value>(error, &started_at);
+    if atomic {
+        failed.summary.atomic = Some(true);
+        failed.summary.rolled_back = Some(0);
+        failed.summary.not_rolled_back = Some(Vec::new());
+    }
+    tool_result(&failed, true)
 }
 
 /// `args` without a top-level `confirm`, which the executors do not know.
@@ -751,6 +757,13 @@ impl Call<'_> {
 
     async fn afd_batch(&self, args: Map<String, Value>) -> Result<CallToolResponse, ErrorData> {
         const USAGE: &str = "Provide { commands: [...] } with command objects";
+        let atomic_requested = args
+            .get("options")
+            .and_then(Value::as_object)
+            .and_then(|opts| opts.get("atomic"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let fail_batch = |error: CommandError| batch_failure_with_atomic(error, atomic_requested);
         let invalid = |suggestion: String, details: Option<&CommandError>| {
             let mut error = CommandError::new(
                 error_codes::INVALID_BATCH_REQUEST,
@@ -760,7 +773,7 @@ impl Call<'_> {
             if let Some(details) = details.and_then(|error| error.details.clone()) {
                 error = error.with_details(details);
             }
-            batch_failure(error)
+            fail_batch(error)
         };
         if let Err(error) = meta_tools::check_args("afd-batch", Value::Object(args.clone())) {
             return invalid(
@@ -780,7 +793,7 @@ impl Call<'_> {
             Err(_) => return invalid(USAGE.to_owned(), None),
         };
         if let Some(error) = self.server.inner.registry.check_batch_limits(&request) {
-            return batch_failure(error);
+            return fail_batch(error);
         }
         let steps: Vec<Step> = request
             .commands
@@ -790,17 +803,17 @@ impl Call<'_> {
         if let Some(error) =
             self.task_only_steps(&steps, error_codes::INVALID_BATCH_REQUEST, "batch")
         {
-            return batch_failure(error);
+            return fail_batch(error);
         }
         if let Some(error) = self.host_verified_steps(&steps) {
-            return batch_failure(error);
+            return fail_batch(error);
         }
         let principal = self.principal();
         let round = self.round(&steps, principal.as_deref()).await;
         match self
             .confirm(
                 &steps,
-                acknowledged,
+                acknowledged.clone(),
                 "repeat the afd-batch with confirm: [the command names]",
                 &round,
                 principal.as_deref(),
@@ -808,14 +821,100 @@ impl Call<'_> {
             .await
         {
             Decision::Proceed => {}
-            Decision::Refuse(error) => return batch_failure(error),
+            Decision::Refuse(error) => return fail_batch(error),
             Decision::Ask(response) => return Ok(response),
             Decision::Internal => return Err(confirmation_internal()),
         }
         let registry = &self.server.inner.registry;
+        let check_undo = if request.options.as_ref().is_some_and(|o| o.is_atomic()) {
+            let server = self.server.clone();
+            let known = self.known.clone();
+            let step_ctx = self.step_context();
+            let credentials = step_ctx.credentials.clone();
+            let undo_scope = authz::undo_scope_check(self.server, credentials.as_ref());
+            let ack_meta = self
+                .context
+                .meta
+                .get("dev.afd/confirm")
+                .and_then(Value::as_bool)
+                == Some(true);
+            let ack = acknowledged.clone();
+            Some(crate::commands::UndoCheck(Arc::new(
+                move |undo_name: &str, undo_input: &Value| {
+                    let undo_cmd = server.inner.registry.get(undo_name)?;
+                    // Never leak existence or prompt text of unexposed or hidden commands: let the
+                    // ordinary execution engine answer `COMMAND_NOT_FOUND` (M6, A9).
+                    if !undo_cmd.expose.mcp || !known.as_ref().is_none_or(|k| k.allows(&undo_cmd)) {
+                        return None;
+                    }
+                    if let (Some(check), Some(creds)) = (&undo_scope, &credentials) {
+                        if let Some(err) = (check.0)(&undo_cmd, undo_input, creds) {
+                            return Some(err);
+                        }
+                    }
+                    if undo_cmd.is_host_verified() {
+                        return Some(
+                            CommandError::new(
+                                error_codes::CONFIRMATION_REQUIRED,
+                                format!("Undo '{undo_name}' requires host-verified confirmation"),
+                            )
+                            .with_suggestion(format!("Confirm and run '{undo_name}' manually"))
+                            .with_retryable(false),
+                        );
+                    }
+                    if server.inner.confirmations.mode != super::ConfirmationMode::Off {
+                        if let Some(prompt) = undo_cmd.confirm_prompt.as_deref() {
+                            if server.inner.confirmations.mode
+                                == super::ConfirmationMode::RequireHuman
+                            {
+                                return Some(
+                                    CommandError::new(
+                                        error_codes::CONFIRMATION_REQUIRED,
+                                        format!("Undo '{undo_name}' requires human confirmation"),
+                                    )
+                                    .with_suggestion(format!(
+                                        "Confirm and run '{undo_name}' manually"
+                                    ))
+                                    .with_retryable(false),
+                                );
+                            }
+                            let is_acked = ack_meta
+                                || match &ack {
+                                    Acknowledgement::All => true,
+                                    Acknowledgement::Names(names) => names.contains(undo_name),
+                                    Acknowledgement::None => false,
+                                };
+                            if !is_acked {
+                                return Some(
+                                    CommandError::new(
+                                        error_codes::CONFIRMATION_REQUIRED,
+                                        format!(
+                                            "Undo '{undo_name}' requires confirmation: {prompt}"
+                                        ),
+                                    )
+                                    .with_suggestion(format!(
+                                        "Include '{undo_name}' in confirm or run it manually"
+                                    ))
+                                    .with_retryable(false),
+                                );
+                            }
+                        }
+                    }
+                    None
+                },
+            )))
+        } else {
+            None
+        };
+        let attach_undo = |mut ctx: CommandContext| {
+            if let Some(check) = &check_undo {
+                ctx.server_mut().check_undo = Some(check.clone());
+            }
+            ctx
+        };
         let Some(steps) = self.batch_up_front(&request) else {
             let result = registry
-                .execute_batch_with_context(request, self.step_context())
+                .execute_batch_with_context(request, attach_undo(self.step_context()))
                 .await;
             return tool_result(&result, !result.success);
         };
@@ -823,12 +922,12 @@ impl Call<'_> {
         let call = UpFrontCall::new("afd-batch", &request, false);
         let outcome = self
             .run_up_front(call, steps, &round, |context| {
-                registry.execute_batch_with_context(request.clone(), context)
+                registry.execute_batch_with_context(request.clone(), attach_undo(context))
             })
             .await;
         match outcome {
             UpFrontOutcome::Ran(result) => tool_result(&result, !result.success),
-            UpFrontOutcome::Refused(error) => batch_failure(error),
+            UpFrontOutcome::Refused(error) => fail_batch(error),
             UpFrontOutcome::Ask(response) => Ok(response),
             UpFrontOutcome::Internal => Err(confirmation_internal()),
         }
@@ -1198,9 +1297,16 @@ pub(crate) async fn route(
     // M6 after routing: every call that carries credentials is decided again, after the hook and
     // before the confirmation gate, so a missing scope reaches neither a handler nor a person.
     let args = request.arguments.clone().unwrap_or_default();
+    let atomic_batch_requested = name == "afd-batch"
+        && args
+            .get("options")
+            .and_then(Value::as_object)
+            .and_then(|opts| opts.get("atomic"))
+            .and_then(Value::as_bool)
+            == Some(true);
     if let Some(error) = authz::call_refusal(server, name, &args, base.credentials.as_deref()) {
         return match name {
-            "afd-batch" => batch_failure(error),
+            "afd-batch" => batch_failure_with_atomic(error, atomic_batch_requested),
             "afd-pipe" => tool_result(&pipeline_failure(&error), true),
             _ => refused(error),
         };
@@ -1230,7 +1336,7 @@ pub(crate) async fn route(
     if invalid_key {
         let error = crate::invalid_idempotency_key_error();
         return match name {
-            "afd-batch" => batch_failure(error),
+            "afd-batch" => batch_failure_with_atomic(error, atomic_batch_requested),
             "afd-pipe" => tool_result(&pipeline_failure(&error), true),
             _ => refused(error),
         };

@@ -26,6 +26,7 @@ import { formatOption, headerOption } from './options.js';
 
 interface BatchCliOptions extends ConnectFlags {
 	stopOnError: boolean;
+	atomic: boolean;
 	timeout: string;
 	parallel: string;
 	format: OutputFormat;
@@ -76,6 +77,11 @@ export function registerBatchCommand(program: Command): void {
 			'JSON array of commands: [{"command":"name","input":{}},...] or file path'
 		)
 		.option('-s, --stop-on-error', 'Stop execution on first error', false)
+		.option(
+			'--atomic',
+			'Validate all entries up front, execute sequentially, and roll back via undoCommand on first failure',
+			false
+		)
 		.option('-t, --timeout <ms>', 'Timeout for entire batch in milliseconds', '30000')
 		.option('-p, --parallel <n>', 'Maximum parallel commands (1 = sequential)', '1')
 		.addOption(formatOption())
@@ -100,6 +106,7 @@ export function registerBatchCommand(program: Command): void {
 				stopOnError: options.stopOnError,
 				timeout: Number.parseInt(options.timeout, 10),
 				parallelism: Number.parseInt(options.parallel, 10),
+				...(options.atomic ? { atomic: true } : {}),
 			};
 
 			const spinner = progress(
@@ -180,6 +187,15 @@ function printBatchResult<T>(
 	}
 	if (summary.skippedCount > 0) {
 		console.log(`  Skipped:  ${chalk.dim(terminalText(summary.skippedCount))}`);
+	}
+	if (summary.atomic) {
+		console.log(`  Atomic:   ${terminalText('true')}`);
+		console.log(`  Rolled back: ${terminalText(summary.rolledBack ?? 0)}`);
+		if (summary.notRolledBack && summary.notRolledBack.length > 0) {
+			console.log(
+				`  Not rolled back: ${chalk.red(terminalText(summary.notRolledBack.join(', ')))}`
+			);
+		}
 	}
 
 	// Timing

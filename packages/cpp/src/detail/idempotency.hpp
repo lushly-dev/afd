@@ -77,6 +77,11 @@ void set_engine_idempotency_key(CommandContext& context, const std::optional<std
 void derive_item_idempotency_key(const CommandContext& request, CommandContext& item,
                                  IdempotencyRequestKind kind, std::size_t index);
 
+/// The key for an atomic batch rollback undo call for entry `index` (`<key>:undo:<index>`,
+/// `spec/atomic-batch.md`, A12), marked as engine-derived.
+void derive_undo_idempotency_key(const CommandContext& request, CommandContext& item,
+                                 std::size_t index);
+
 /// The call the step acts on, prepared before middleware runs (S4).
 struct PreparedIdempotencyCall {
     std::string command;

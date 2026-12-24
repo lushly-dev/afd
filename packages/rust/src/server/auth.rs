@@ -819,8 +819,8 @@ pub(crate) fn known(
     }))
 }
 
-/// The decision at execute time (M6, "At execution"), when a resolver is installed: the
-/// registry asks it for every command it runs with credentials, on the validated input.
+/// The decision at execute time (M6, "At execution"), when the authorization has a resolver.
+/// Without one, the request decision already enforced the static scopes before dispatch.
 pub(crate) fn execution_check(auth: &Arc<Authorization>) -> Option<ScopeCheck> {
     auth.resolver.as_ref()?;
     let auth = Arc::clone(auth);
@@ -837,6 +837,25 @@ pub(crate) fn execution_check(auth: &Arc<Authorization>) -> Option<ScopeCheck> {
             }
         },
     )))
+}
+
+/// Static + resolver scope check used exclusively for atomic batch undo rollback (`spec/atomic-batch.md`, A9),
+/// where the undo command name was not known at HTTP request admission time.
+pub(crate) fn undo_scope_check(auth: &Arc<Authorization>) -> ScopeCheck {
+    let auth = Arc::clone(auth);
+    ScopeCheck(Arc::new(
+        move |command, input, credentials| match scopes::undo_decision(
+            &auth,
+            command,
+            input,
+            credentials,
+        ) {
+            scopes::RequestDecision::Proceed => None,
+            scopes::RequestDecision::Forbidden(missing) => {
+                Some(insufficient_scope(&auth, &missing))
+            }
+        },
+    ))
 }
 
 /// The Streamable HTTP service behind its bearer layer, as
@@ -935,5 +954,64 @@ impl McpServer {
     /// never affected: they always need admitted credentials.
     pub fn with_trusted_transport(self) -> Self {
         self.with(|inner| inner.trusted_transport = true)
+    }
+}
+
+#[cfg(test)]
+mod atomic_scope_tests {
+    use super::*;
+    use crate::{CommandDefinition, CommandHandler, CommandResult};
+
+    struct DummyVerifier;
+
+    #[async_trait]
+    impl TokenVerifier for DummyVerifier {
+        async fn verify(
+            &self,
+            _token: &str,
+            _request: &http::request::Parts,
+        ) -> Result<Credentials, AuthRefusal> {
+            Err(AuthRefusal::new(RuleCode::TokenMalformed))
+        }
+    }
+
+    struct DummyHandler;
+
+    #[async_trait]
+    impl CommandHandler for DummyHandler {
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: crate::CommandContext,
+        ) -> CommandResult<serde_json::Value> {
+            crate::success(serde_json::json!({}))
+        }
+    }
+
+    #[test]
+    fn ordinary_execution_check_stays_resolver_only_while_undo_enforces_static_scopes() {
+        let meta =
+            ProtectedResource::new("https://example.test/mcp", ["https://auth.example.test"])
+                .unwrap();
+        let auth = Arc::new(Authorization::new(meta, DummyVerifier).unwrap());
+        // Ordinary execution_check must be None without a resolver (unchanged from main).
+        assert!(execution_check(&auth).is_none());
+
+        // Atomic undo scope check enforces static scopes even without a resolver.
+        let cmd = CommandDefinition::new("item-undo", "Undo", vec![], DummyHandler)
+            .with_scopes(["todo:admin"]);
+        let creds = Credentials::new(
+            "https://auth.example.test",
+            "u1",
+            "c1",
+            "https://example.test/mcp",
+            1,
+            i64::MAX,
+        )
+        .with_scopes(["todo:write"]);
+        let check = undo_scope_check(&auth);
+        let err = (check.0)(&cmd, &serde_json::json!({}), &creds)
+            .expect("missing static scope on undo must be refused");
+        assert_eq!(err.code, crate::errors::error_codes::INSUFFICIENT_SCOPE);
     }
 }

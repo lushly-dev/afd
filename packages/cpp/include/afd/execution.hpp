@@ -39,6 +39,18 @@ struct ExecutorOptions {
     std::size_t max_batch_size = default_max_batch_size;
     /// Maximum `options.parallelism` accepted in a single batch (default: 16).
     std::size_t max_batch_parallelism = default_max_batch_parallelism;
+    /// Up-front validator for atomic batches (`spec/atomic-batch.md`, A5). Appended last.
+    std::function<std::optional<CommandError>(std::string_view name, const Json& input,
+                                              const CommandContext& context)>
+        validate_command;
+    /// Whether the registry explicitly marks `name` read-only (`mutation == false`).
+    std::function<bool(std::string_view name)> is_read_only;
+    /// Prepare a clean context for an atomic rollback undo call (`spec/atomic-batch.md`, A9).
+    std::function<CommandContext(const CommandContext& context)> prepare_undo_context;
+    /// Pre-execution check for an atomic rollback undo call (e.g., MCP confirmation gate).
+    std::function<std::optional<CommandError>(std::string_view name, const Json& input,
+                                              const CommandContext& context)>
+        check_undo;
 };
 
 } // namespace v0_3

@@ -7,6 +7,7 @@ add_executable(
     approval_test.cpp
     approval_vectors_test.cpp
     approver_client_vectors_test.cpp
+    atomic_batch_vectors_test.cpp
     batch_test.cpp
     batch_vectors_test.cpp
     bootstrap_test.cpp
@@ -68,7 +69,10 @@ endif()
 target_include_directories(afd_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # main.cpp compiles doctest's implementation; in a unity build it must not share a translation
 # unit with a test file that included doctest.h first.
-set_source_files_properties(main.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+# idempotency_vectors_test.cpp has a file-scope `using namespace idempotency_vectors;` that
+# exposes `engine` and triggers `-Werror,-Wshadow` when batched with `journal_secret_test.cpp`.
+set_source_files_properties(main.cpp idempotency_vectors_test.cpp
+                            PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 afd_configure_target(afd_tests)
 
 # The golden wire fixtures every AFD implementation round-trips (spec/wire/README.md).

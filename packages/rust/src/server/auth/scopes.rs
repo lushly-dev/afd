@@ -343,7 +343,7 @@ pub(crate) fn call_decision(
 /// required scopes.
 pub(crate) fn execution_decision(
     auth: &Authorization,
-    command: &str,
+    command: &CommandDefinition,
     input: &Value,
     credentials: &Credentials,
 ) -> RequestDecision {
@@ -351,7 +351,34 @@ pub(crate) fn execution_decision(
         return RequestDecision::Proceed;
     };
     let required = static_decision(&auth.required_scopes, &[], &credentials.scopes);
-    let decision = merge(required, resolver.resolve(command, input, credentials));
+    let decision = merge(
+        required,
+        resolver.resolve(&command.name, input, credentials),
+    );
+    request_decision(&[decision])
+}
+
+/// Scope decision for an atomic batch undo command (`spec/atomic-batch.md`, A9), enforcing both
+/// static `command.scopes` (with `required_scopes`) and any dynamic resolver.
+pub(crate) fn undo_decision(
+    auth: &Authorization,
+    command: &CommandDefinition,
+    input: &Value,
+    credentials: &Credentials,
+) -> RequestDecision {
+    let Some(resolver) = &auth.resolver else {
+        let decision = static_decision(
+            &auth.required_scopes,
+            command.scopes.as_deref().unwrap_or(&[]),
+            &credentials.scopes,
+        );
+        return request_decision(&[decision]);
+    };
+    let required = static_decision(&auth.required_scopes, &[], &credentials.scopes);
+    let decision = merge(
+        required,
+        resolver.resolve(&command.name, input, credentials),
+    );
     request_decision(&[decision])
 }
 

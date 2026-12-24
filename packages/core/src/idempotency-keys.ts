@@ -127,3 +127,19 @@ export function withDerivedIdempotencyKey(
 	}
 	return withEngineIdempotencyKey(context, deriveIdempotencyKey(key.key, kind, index));
 }
+
+/**
+ * The context of an atomic batch undo call for completed entry `index` (`spec/atomic-batch.md`,
+ * A12): runs under engine-derived key `<key>:undo:<index>`, without a key when the request had
+ * none or inherited it (K6), and unchanged with an invalid one.
+ */
+export function withUndoIdempotencyKey(context: CommandContext, index: number): CommandContext {
+	const key = resolveIdempotencyKey(context);
+	if (key.kind === 'invalid') return context;
+	if (key.kind === 'none') {
+		return context.idempotencyKey === undefined
+			? context
+			: withEngineIdempotencyKey(context, undefined);
+	}
+	return withEngineIdempotencyKey(context, `${key.key}:undo:${index}`);
+}

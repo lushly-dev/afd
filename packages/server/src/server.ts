@@ -19,6 +19,11 @@ import { needsAdmission } from './approval-admission.js';
 import { canonicalOrUndefined } from './approval-crypto.js';
 import { approvalProcessState } from './approval-process-state.js';
 import { upFrontApproval } from './approval-relay.js';
+import {
+	swapAtomicBatchTool,
+	wrapEngineForAtomic,
+	wrapRouterForAtomic,
+} from './atomic-batch-node.js';
 import { assertAuthMiddlewareRecognisesTokens } from './auth-middleware-check.js';
 import { createContextCommands, getBootstrapCommands } from './bootstrap/registry.js';
 import { assertValidCommandNames, assertValidFirstClassTools } from './command-names.js';
@@ -387,9 +392,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		},
 		clear: clearRelayEvidence,
 	};
-	// The in-process lane (`server.execute`): it reaches commands without the router, so its
-	// refusals never name a meta-tool (`spec/recovery.md`, "Engine errors").
-	const engine = createExecutionEngine({
+	const engineDeps: ExecutionDeps = {
 		commandMap,
 		middleware: commandMiddleware,
 		metaTools: false,
@@ -404,7 +407,10 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		maxValidationIssues,
 		relay: relayHooks,
 		...stepDeps,
-	});
+	};
+	// The in-process lane (`server.execute`): it reaches commands without the router, so its
+	// refusals never name a meta-tool (`spec/recovery.md`, "Engine errors").
+	const engine = wrapEngineForAtomic(createExecutionEngine(engineDeps), { deps: engineDeps });
 
 	const remoteCommands = registeredCommands.filter((command) => isMcpExposed(command));
 	// Checked here, so a bad `auth` option fails a stdio server too; the layer is built for HTTP.
@@ -430,6 +436,15 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		const ran = checkApprovedAtRun(command, approved.input, maxValidationIssues);
 		return ran.success ? { ...checked, data: approved.input } : ran;
 	};
+	const checkExecutionScope = options.auth
+		? (commandName: string, input: unknown, context: CommandContext) => {
+				const view = scopeViewOf(context);
+				const decision = view?.decideCommands([{ command: commandName, input }]);
+				return view && decision && decision !== 'proceed'
+					? view.insufficientScope(decision.forbidden)
+					: undefined;
+			}
+		: undefined;
 	const remoteDeps: ExecutionDeps = {
 		commandMap: remoteCommandMap,
 		// MCP authorization (spec/authorization.md, M6): a resolver decides every command again at
@@ -461,7 +476,10 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		...stepDeps,
 	};
 	// The MCP lanes: the router serves the meta-tools there, so a refusal may name them.
-	const remoteEngine = createExecutionEngine(remoteDeps);
+	const remoteEngine = wrapEngineForAtomic(createExecutionEngine(remoteDeps), {
+		deps: remoteDeps,
+		checkExecutionScope,
+	});
 	const exposedCommandNames = new Set(remoteCommands.map((c) => c.name));
 	const confirmations = createConfirmationGate(options.confirmations ?? 'off', remoteCommands);
 	const defaultActor = options.actor ?? { kind: 'agent' as const };
@@ -475,36 +493,11 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		maxValidationIssues,
 		onError,
 	});
-	const routeToolCall = createToolRouter({
-		executeCommand: remoteEngine.executeCommand,
-		executeBatch: remoteEngine.executeBatch,
-		executePipeline: remoteEngine.executePipeline,
-		commands: remoteCommands,
-		toolStrategy,
-		groupByFn,
-		devMode,
-		allCommands: remoteCommands,
-		exposedCommandNames,
-		contextState,
-		confirmations,
-		humanRelay,
-		idempotency,
-		maxBatchSize,
-		maxBatchParallelism,
-		...(scopeQualifier !== undefined && { scopeQualifier }),
-	});
-	/**
-	 * What only the HTTP `/rpc`, `/batch` and `/stream` routes use, built when HTTP is served: an
-	 * engine whose refusals name no meta-tool, since those routes serve none, and only `afd-help`
-	 * when it is registered and callable (`spec/recovery.md`, "Engine errors"); the same router
-	 * stages on it; and the mutations GET streaming refuses.
-	 */
-	const httpRouting = () => {
-		const httpEngine = createExecutionEngine({ ...remoteDeps, metaTools: false });
-		const restRouter = createToolRouter({
-			executeCommand: httpEngine.executeCommand,
-			executeBatch: httpEngine.executeBatch,
-			executePipeline: httpEngine.executePipeline,
+	const routeToolCall = wrapRouterForAtomic(
+		createToolRouter({
+			executeCommand: remoteEngine.executeCommand,
+			executeBatch: remoteEngine.executeBatch,
+			executePipeline: remoteEngine.executePipeline,
 			commands: remoteCommands,
 			toolStrategy,
 			groupByFn,
@@ -517,8 +510,43 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 			idempotency,
 			maxBatchSize,
 			maxBatchParallelism,
-			metaTools: false,
+			...(scopeQualifier !== undefined && { scopeQualifier }),
+		}),
+		{ commands: remoteCommands, confirmations, humanRelay, contextState }
+	);
+	/**
+	 * What only the HTTP `/rpc`, `/batch` and `/stream` routes use, built when HTTP is served: an
+	 * engine whose refusals name no meta-tool, since those routes serve none, and only `afd-help`
+	 * when it is registered and callable (`spec/recovery.md`, "Engine errors"); the same router
+	 * stages on it; and the mutations GET streaming refuses.
+	 */
+	const httpRouting = () => {
+		const httpDeps: ExecutionDeps = { ...remoteDeps, metaTools: false };
+		const httpEngine = wrapEngineForAtomic(createExecutionEngine(httpDeps), {
+			deps: httpDeps,
+			checkExecutionScope,
 		});
+		const restRouter = wrapRouterForAtomic(
+			createToolRouter({
+				executeCommand: httpEngine.executeCommand,
+				executeBatch: httpEngine.executeBatch,
+				executePipeline: httpEngine.executePipeline,
+				commands: remoteCommands,
+				toolStrategy,
+				groupByFn,
+				devMode,
+				allCommands: remoteCommands,
+				exposedCommandNames,
+				contextState,
+				confirmations,
+				humanRelay,
+				idempotency,
+				maxBatchSize,
+				maxBatchParallelism,
+				metaTools: false,
+			}),
+			{ commands: remoteCommands, confirmations, humanRelay, contextState }
+		);
 		const mutationNames = new Set(
 			remoteCommands.filter((command) => command.mutation === true).map((command) => command.name)
 		);
@@ -539,9 +567,11 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		contexts: contexts?.map((context) => context.name),
 	});
 	const boundGetToolsList = (context: CommandContext = {}) =>
-		toolsList(
-			listedCommands(remoteCommands, context),
-			resolveContextState(context, contextState)?.getActive()
+		swapAtomicBatchTool(
+			toolsList(
+				listedCommands(remoteCommands, context),
+				resolveContextState(context, contextState)?.getActive()
+			)
 		);
 
 	const listedApprovalCommands = new Set<string>();

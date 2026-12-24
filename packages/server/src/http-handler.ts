@@ -15,7 +15,6 @@ import {
 	createFailedBatchResult,
 	failedBatchRequest,
 	failure,
-	isBatchRequest,
 	truncateName,
 } from '@lushly-dev/afd-core';
 import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
@@ -26,6 +25,11 @@ import {
 	type DecodedCall,
 } from './admission.js';
 import type { ApproverPredicate } from './approver.js';
+import {
+	isAtomicOptionRequested,
+	isAtomicOrOrdinaryBatchRequest,
+	stampAtomicFailureResult,
+} from './atomic-batch-node.js';
 import type { ContextState } from './bootstrap/afd-context.js';
 import { httpConfirmationChannel } from './confirmation-gate.js';
 import { bindConfirmationChannel } from './confirmations.js';
@@ -729,8 +733,11 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 		}
 		if (url.pathname === '/batch' && req.method === 'POST') {
 			const request = await readJsonBody(req, maxBodyBytes);
-			if (!isBatchRequest(request)) {
-				json(res, 400, failedBatchRequest());
+			const atomicRequested = isAtomicOptionRequested(request);
+			const formatFailure = (result: ReturnType<typeof createFailedBatchResult>) =>
+				atomicRequested ? stampAtomicFailureResult(result) : result;
+			if (!isAtomicOrOrdinaryBatchRequest(request)) {
+				json(res, 400, formatFailure(failedBatchRequest()));
 				return;
 			}
 			const limitError = checkBatchLimits(request, {
@@ -738,7 +745,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 				maxBatchParallelism: deps.maxBatchParallelism,
 			});
 			if (limitError) {
-				json(res, 400, createFailedBatchResult(limitError, {}));
+				json(res, 400, formatFailure(createFailedBatchResult(limitError, {})));
 				return;
 			}
 			// Decoded as `afd-batch`. `_meta` carries the request's values; `confirm` and `meta` are
@@ -757,7 +764,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 				res,
 				200,
 				outcome.kind === 'refused'
-					? createFailedBatchResult(outcome.error, {})
+					? formatFailure(createFailedBatchResult(outcome.error, {}))
 					: restResult(outcome)
 			);
 			return;

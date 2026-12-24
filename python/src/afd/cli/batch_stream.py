@@ -466,6 +466,13 @@ def batch_text(result: dict[str, Any], *, verbose: bool = False) -> list[str]:
         lines.append(f"  Failed:   {click.style(terminal_text(summary['failureCount']), fg='red')}")
     if skipped > 0:
         lines.append(f"  Skipped:  {_dim(terminal_text(summary['skippedCount']))}")
+    if summary.get("atomic"):
+        lines.append(f"  Atomic:   {terminal_text('true')}")
+        lines.append(f"  Rolled back: {terminal_text(summary.get('rolledBack', 0))}")
+        not_rolled = summary.get("notRolledBack") or []
+        if not_rolled:
+            joined = ", ".join(str(item) for item in not_rolled)
+            lines.append(f"  Not rolled back: {click.style(terminal_text(joined), fg='red')}")
 
     lines += ["", click.style("Timing:", bold=True)]
     lines.append(f"  Total:    {terminal_text(timing.get('totalMs'))}ms")

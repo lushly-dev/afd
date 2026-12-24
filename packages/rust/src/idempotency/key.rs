@@ -126,6 +126,18 @@ pub(crate) fn derived_context(
     }
 }
 
+/// The context for an atomic batch rollback undo call for entry `index`: derives
+/// `<key>:undo:<index>` as an engine-set key when the request carried a valid key
+/// (`spec/atomic-batch.md`, A12).
+pub(crate) fn undo_derived_context(context: CommandContext, index: usize) -> CommandContext {
+    match resolve(&context) {
+        CallKey::Invalid => context,
+        CallKey::None if context.idempotency_key.is_none() => context,
+        CallKey::None => with_engine_key(context, None),
+        CallKey::Key { key, .. } => with_engine_key(context, Some(format!("{key}:undo:{index}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

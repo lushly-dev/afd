@@ -230,6 +230,17 @@ The request waits for the batch `timeout` or pipeline `timeoutMs` plus a 5 secon
 (`SERVER_DEADLINE_MARGIN_MS`), and never less than the client `timeout`, so the server's own
 timeout result arrives first.
 
+Passing `{ atomic: true }` opts into undo-based rollback ([`spec/atomic-batch.md`](../../spec/atomic-batch.md)):
+the host validates every entry up front, runs sequentially, and rolls completed mutating entries back
+in reverse order via `undoCommand`/`undoArgs` if any entry fails. Before sending an atomic batch,
+`McpClient` and `BrowserMcpClient` check that the host advertises the `atomic-batch` contract profile
+or `options.properties.atomic` in `afd-batch`'s `inputSchema`. Against an older host that advertises
+neither (which might otherwise ignore unknown options and run an ordinary batch), the client refuses
+locally with `UNSUPPORTED_OPTION` and runs nothing. In-process `@lushly-dev/afd-server/direct`
+registries and bare `DirectTransport` registries do not support atomic batches: they omit `atomic`
+from `afd-batch`'s schema and refuse `{ atomic: true }` with `INVALID_BATCH_REQUEST` before running
+any command.
+
 If the server rejected the request (a JSON-RPC error, an HTTP 4xx) or the client was not
 connected, nothing ran and the result is a definite failure. If the request timed out or the
 connection failed after it was sent, the server may already have run some commands, so the

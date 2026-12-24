@@ -47,6 +47,8 @@ export {
 	isBatchRequest,
 	isBatchResult,
 } from './batch.js';
+// Batch and stream executors (shared by the registry and hosts such as the MCP server)
+export { executeBatch } from './batch-atomic.js';
 // Names of the tools an AFD server provides itself
 export {
 	AFD_BOOTSTRAP_COMMAND_NAMES,
@@ -58,13 +60,11 @@ export {
 // Clock and random sources for handlers
 export type { Clock, ClockInstant, ManualClock, RandomSource } from './clock.js';
 export { fixedClock, seededRandom, systemClock, systemRandom } from './clock.js';
-// Batch and stream executors (shared by the registry and hosts such as the MCP server)
 export type { ExecutorOptions, StreamExecutorOptions } from './command-execution.js';
 export {
 	checkBatchLimits,
 	DEFAULT_MAX_BATCH_PARALLELISM,
 	DEFAULT_MAX_BATCH_SIZE,
-	executeBatch,
 	executeStream,
 	executionFailure,
 	failedBatchRequest,

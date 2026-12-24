@@ -13,13 +13,13 @@ import {
 	type BatchRequest,
 	type CommandContext,
 	type CommandExecutor,
-	executeBatch,
 	executePipeline,
 	executionFailure,
 	isPipelineResult,
 	type PipelineRequest,
 	truncateName,
 } from '@lushly-dev/afd-core';
+import { executeOrdinaryBatch } from '@lushly-dev/afd-core/internal/bare-batch';
 import type { DirectRegistry } from './direct-types.js';
 import { raceWithAbort } from './request-abort.js';
 import type { Transport } from './transport.js';
@@ -307,8 +307,9 @@ export class DirectTransport implements Transport {
 			return { payload: result, isError };
 		}
 		if (name === 'afd-batch') {
-			// SAFETY: executeBatch validates the whole envelope with isBatchRequest() before running.
-			const batch = await executeBatch(args as unknown as BatchRequest, execute, {
+			// SAFETY: executeOrdinaryBatch validates the whole envelope with isBatchRequest() before running
+			// and refuses options.atomic: true (no up-front validator on a bare registry without a tool surface).
+			const batch = await executeOrdinaryBatch(args as unknown as BatchRequest, execute, {
 				...base,
 				signal,
 			});

@@ -33,6 +33,10 @@ struct BatchOptions {
     /// How many commands may run at once (a positive integer). The runner decides whether they
     /// actually overlap.
     std::optional<std::int64_t> parallelism;
+    /// Opt-in atomic mode (`spec/atomic-batch.md`): up-front validation, sequential execution,
+    /// and reverse-order undo rollback on first failure. Appended last for ABI/aggregate
+    /// compatibility.
+    std::optional<bool> atomic;
 };
 
 struct BatchRequest {
@@ -83,6 +87,12 @@ struct BatchSummary {
     std::int64_t success_count = 0;
     std::int64_t failure_count = 0;
     std::int64_t skipped_count = 0;
+    /// Present (`true`) only for atomic batches (`spec/atomic-batch.md`). Appended last.
+    std::optional<bool> atomic;
+    /// Count of prior entries successfully rolled back (present only for atomic batches).
+    std::optional<std::int64_t> rolled_back;
+    /// Entry IDs not rolled back after rollback stopped (present only for atomic batches).
+    std::optional<std::vector<std::string>> not_rolled_back;
 };
 
 /// Batch timing; timestamps are ISO 8601 (`wire::iso8601_utc`).

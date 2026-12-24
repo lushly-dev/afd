@@ -111,7 +111,11 @@ Json batch_tool() {
                  {{"description", "Maximum commands to run concurrently (default 1)"},
                   {"type", "integer"},
                   {"minimum", 1},
-                  {"maximum", 9007199254740991}}}}}}},
+                  {"maximum", 9007199254740991}}},
+                {"atomic",
+                 {{"description", "Execute sequentially with up-front validation and reverse-order "
+                                  "undo rollback on first failure"},
+                  {"type", "boolean"}}}}}}},
             {"confirm",
              {{"description", confirm_names}, {"type", "array"}, {"items", {{"type", "string"}}}}},
             {"meta", meta_object()}}},

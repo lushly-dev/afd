@@ -6,9 +6,11 @@
 #include "afd/command.hpp"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace afd {
@@ -47,6 +49,7 @@ struct CallState {
     std::shared_ptr<const IdempotencyKeyMark> idempotency_key_mark;
     std::shared_ptr<const IdempotencyConnection> idempotency_connection;
     std::shared_ptr<IdempotencyNote> idempotency_note;
+    std::function<std::optional<CommandError>(std::string_view, const Json&)> check_undo;
 };
 
 [[nodiscard]] inline const CallState* read_call_state(const CommandContext& context) noexcept {

@@ -1137,6 +1137,7 @@ impl McpServer {
             }
         };
         add("app-calls");
+        add("atomic-batch");
         add("output-budgets");
         add("streaming");
         if self.inner.registry.approval_process_state().installed {

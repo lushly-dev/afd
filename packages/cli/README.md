@@ -252,9 +252,14 @@ afd:connected> exit
 # Several commands in one request (exit code 2 if any command failed; 1 with AFD_FORMAT set)
 afd batch '[{"command":"todo-create","input":{"title":"A"}},{"command":"todo-list"}]'
 
+# Opt-in atomic batch: validates up front, runs sequentially, and rolls back via undoCommand on failure
+afd batch '[{"command":"todo-create","input":{"title":"A"}},{"command":"todo-create","input":{"title":"B"}}]' --atomic
+
 # Stream a command's results with progress
 afd stream export-run format=csv
 ```
+
+`afd batch --atomic` sets `options.atomic: true` ([`spec/atomic-batch.md`](../../spec/atomic-batch.md)). Before sending, the client checks that the host advertises the `atomic-batch` contract profile (`_meta["dev.afd/contract"].profiles["atomic-batch"]`) or `options.properties.atomic` on `afd-batch`'s `inputSchema`; against an older host that advertises neither, the CLI refuses locally with `UNSUPPORTED_OPTION` so the batch is never silently executed as an ordinary batch.
 
 ### Scenarios
 

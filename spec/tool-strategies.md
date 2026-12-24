@@ -381,7 +381,7 @@ same `_meta["dev.afd/contract"]` member on `InitializeResult`.
 | `confirmations` | `confirmPrompt` is enforced on this surface |
 | `http` | This exchange is served over Streamable HTTP |
 | `plugin-manifest` | The host loads plugins through AFD |
-| `output-budgets`, `streaming`, `app-calls` | Always, when the language implements the profile in full |
+| `atomic-batch`, `output-budgets`, `streaming`, `app-calls` | Always, when the language implements the profile in full |
 
 3. **Forward compatibility.** Clients MUST ignore unrecognized fields and MUST keep unrecognized
    profile IDs without failing. A plain MCP client that ignores `_meta` MUST continue to complete

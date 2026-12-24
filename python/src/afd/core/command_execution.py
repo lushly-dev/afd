@@ -19,7 +19,7 @@ import logging
 import math
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +32,7 @@ from afd.core.batch import (
     BatchOptions,
     BatchRequest,
     BatchResult,
+    BatchSummary,
     BatchTiming,
     batch_limit_problems,
     create_batch_result,
@@ -39,7 +40,7 @@ from afd.core.batch import (
 )
 from afd.core.builtin_names import AFD_META_TOOL_NAMES
 from afd.core.errors import CommandError
-from afd.core.idempotency_keys import with_derived_idempotency_key
+from afd.core.idempotency_keys import with_derived_idempotency_key, with_undo_idempotency_key
 from afd.core.result import (
     CommandResult,
     ResultMetadata,
@@ -75,6 +76,14 @@ class ExecutorOptions:
     dev_mode: bool = False
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE
     max_batch_parallelism: int = DEFAULT_MAX_BATCH_PARALLELISM
+    validate_command: Callable[[str, Any, CommandContext], Any] | None = field(
+        default=None, kw_only=True
+    )
+    is_read_only: Callable[[str], bool] | None = field(default=None, kw_only=True)
+    prepare_undo_context: Callable[[CommandContext], CommandContext] | None = field(
+        default=None, kw_only=True
+    )
+    check_undo: Callable[[str, Any, CommandContext], Any] | None = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -414,19 +423,46 @@ async def execute_batch(
     started_at = datetime.now(UTC).isoformat()
     base_context = context if context is not None else CoreCommandContext()
 
+    raw_opts_probe = (
+        request.get("options")
+        if isinstance(request, Mapping)
+        else getattr(request, "options", None)
+    )
+    atomic_requested = (
+        raw_opts_probe.get("atomic") is True
+        if isinstance(raw_opts_probe, Mapping)
+        else getattr(raw_opts_probe, "atomic", None) is True
+    )
+
+    def _stamp_atomic_failure(failed: BatchResult[Any]) -> BatchResult[Any]:
+        if not atomic_requested:
+            return failed
+        failed.summary = BatchSummary(
+            total=0,
+            success_count=0,
+            failure_count=0,
+            skipped_count=0,
+            atomic=True,
+            rolled_back=0,
+            not_rolled_back=[],
+        )
+        return failed
+
     if not isinstance(request, BatchRequest):
         payload = request
         raw_options = request.get("options") if isinstance(request, dict) else None
         if isinstance(raw_options, dict) and "timeoutMs" in raw_options:
             if "timeout" in raw_options:
-                return _invalid_batch("Specify only one of timeout or timeoutMs")
+                return _stamp_atomic_failure(
+                    _invalid_batch("Specify only one of timeout or timeoutMs")
+                )
             raw_options = dict(raw_options)
             raw_options["timeout"] = raw_options.pop("timeoutMs")
             payload = {**request, "options": raw_options}
         try:
             request = BatchRequest.model_validate(payload, context=WIRE_ENVELOPE)
         except PydanticValidationError as exc:
-            return _invalid_batch(describe_validation_error(exc))
+            return _stamp_atomic_failure(_invalid_batch(describe_validation_error(exc)))
 
     problems = batch_problems(
         request,
@@ -435,13 +471,15 @@ async def execute_batch(
         reject_meta_tools=reject_meta_tools,
     )
     if problems:
-        return _invalid_batch(
-            problems,
-            suggestion=(
-                f"Send 1 to {max_batch_size} commands with parallelism at most "
-                f"{max_batch_parallelism}. Batch only commands: call afd-batch, "
-                "afd-pipe, afd-call, afd-discover and afd-detail as separate tool calls."
-            ),
+        return _stamp_atomic_failure(
+            _invalid_batch(
+                problems,
+                suggestion=(
+                    f"Send 1 to {max_batch_size} commands with parallelism at most "
+                    f"{max_batch_parallelism}. Batch only commands: call afd-batch, "
+                    "afd-pipe, afd-call, afd-discover and afd-detail as separate tool calls."
+                ),
+            )
         )
 
     from afd.core.dispatch_id import trace_id_entropy_error, try_create_trace_id
@@ -457,11 +495,13 @@ async def execute_batch(
     else:
         batch_trace_id = try_create_trace_id()
         if batch_trace_id is None:
-            return create_failed_batch_result(
-                trace_id_entropy_error(),
-                total_ms=(time.perf_counter() - start_time) * 1000,
-                started_at=started_at,
-                completed_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            return _stamp_atomic_failure(
+                create_failed_batch_result(
+                    trace_id_entropy_error(),
+                    total_ms=(time.perf_counter() - start_time) * 1000,
+                    started_at=started_at,
+                    completed_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                )
             )
     results: list[BatchCommandResult[Any] | None] = [None] * total
     in_flight: dict[asyncio.Task[CommandResult[Any]], tuple[int, float]] = {}
@@ -498,6 +538,422 @@ async def execute_batch(
     batch_watcher: asyncio.Task[None] | None = None
     if deadline is not None:
         batch_deadline_event, batch_watcher = _link_deadline_signal(base_context)
+
+    if batch_opts.atomic is True:
+
+        def _fail_atomic_pre(err: CommandError) -> BatchResult[Any]:
+            failed = create_failed_batch_result(
+                err,
+                total_ms=(time.perf_counter() - start_time) * 1000,
+                started_at=started_at,
+            )
+            failed.summary = BatchSummary(
+                total=0,
+                success_count=0,
+                failure_count=0,
+                skipped_count=0,
+                atomic=True,
+                rolled_back=0,
+                not_rolled_back=[],
+            )
+            failed.metadata = ResultMetadata(trace_id=batch_trace_id)
+            return failed
+
+        def _stop_pre() -> CommandError | None:
+            if _caller_cancelled(base_context):
+                return cancelled_error
+            if deadline is not None and time.perf_counter() >= deadline:
+                return timeout_error
+            return None
+
+        async def _maybe_await(val: Any) -> Any:
+            if inspect.isawaitable(val):
+                return await val
+            return val
+
+        def _build_item_context(src_ctx: Any, trace_id: str | None) -> Any:
+            extra_src = getattr(src_ctx, "extra", None)
+            actor_src = getattr(src_ctx, "actor", None)
+            updates: dict[str, Any] = {
+                "trace_id": trace_id,
+                "extra": copy_extra(extra_src) if isinstance(extra_src, Mapping) else {},
+                "actor": copy.copy(actor_src) if actor_src is not None else None,
+            }
+            if batch_deadline_event is not None:
+                updates.update(deadline_signal_updates(src_ctx, batch_deadline_event))
+            return clone_context_with(src_ctx, **updates)
+
+        async def _await_with_deadline(coro: Awaitable[Any]) -> tuple[Any, bool]:
+            if deadline is None:
+                return await coro, False
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                if batch_deadline_event is not None:
+                    batch_deadline_event.set()
+                if inspect.iscoroutine(coro):
+                    coro.close()
+                return None, True
+            task = asyncio.ensure_future(coro)
+            try:
+                done, _ = await asyncio.wait({task}, timeout=remaining)
+                if not done:
+                    if batch_deadline_event is not None:
+                        batch_deadline_event.set()
+                    await _cancel_timed_out((task,))
+                    return None, True
+                value = task.result()
+                if time.perf_counter() >= deadline:
+                    if batch_deadline_event is not None:
+                        batch_deadline_event.set()
+                    return None, True
+                return value, False
+            except BaseException:
+                if not task.done():
+                    await _cancel_and_wait((task,))
+                raise
+
+        async def _run_single_atomic(
+            cmd_name: str,
+            cmd_input: Any,
+            item_ctx: Any,
+            *,
+            is_undo: bool = False,
+        ) -> tuple[CommandResult[Any], bool]:
+            if deadline is not None and time.perf_counter() >= deadline:
+                return CommandResult(success=False, error=timeout_error), True
+            item_trace = try_create_trace_id()
+            if item_trace is None:
+                return CommandResult(success=False, error=trace_id_entropy_error()), False
+            ctx_with_trace = _build_item_context(item_ctx, item_trace)
+            if is_undo:
+                with contextlib.suppress(AttributeError, TypeError):
+                    ctx_with_trace._is_undo_call = True
+            task = asyncio.ensure_future(
+                _settle_batch_item(executor, cmd_name, cmd_input, ctx_with_trace, dev_mode)
+            )
+            try:
+                if deadline is None:
+                    return await task, False
+                remaining = max(0.0, deadline - time.perf_counter())
+                done, _ = await asyncio.wait({task}, timeout=remaining)
+                if not done:
+                    if batch_deadline_event is not None:
+                        batch_deadline_event.set()
+                    await _cancel_timed_out((task,))
+                    return CommandResult(success=False, error=timeout_error), True
+                settled = task.result()
+                if time.perf_counter() >= deadline:
+                    if batch_deadline_event is not None:
+                        batch_deadline_event.set()
+                    return CommandResult(success=False, error=timeout_error), True
+                return settled, False
+            except BaseException:
+                if not task.done():
+                    await _cancel_and_wait((task,))
+                raise
+
+        try:
+            if exec_opts.validate_command is None:
+                return _fail_atomic_pre(
+                    CommandError(
+                        code="UNSUPPORTED_OPTION",
+                        message="Atomic batches require a host with up-front command validation",
+                        suggestion="Use a server with atomic-batch support or omit atomic",
+                        retryable=False,
+                    )
+                )
+
+            early_stop = _stop_pre()
+            if early_stop is not None:
+                return _fail_atomic_pre(early_stop)
+
+            # Up-front validation of every entry (A5).
+            for idx, item in enumerate(commands):
+                stopped_now = _stop_pre()
+                if stopped_now is not None:
+                    return _fail_atomic_pre(stopped_now)
+                val_ctx = with_derived_idempotency_key(
+                    _build_item_context(base_context, batch_trace_id), "batch", idx
+                )
+                try:
+                    val_call = exec_opts.validate_command(item.command, item.input, val_ctx)
+                    if inspect.isawaitable(val_call):
+                        val_err, val_timed_out = await _await_with_deadline(val_call)
+                        if val_timed_out:
+                            return _fail_atomic_pre(timeout_error)
+                    else:
+                        val_err = val_call
+                except Exception as exc:
+                    val_err = execution_failure(exc, dev_mode=dev_mode).error
+                if val_err is not None:
+                    merged_details = dict(val_err.details or {})
+                    merged_details.update(
+                        {
+                            "commandId": item.id or f"cmd-{idx}",
+                            "commandIndex": idx,
+                            "command": item.command,
+                        }
+                    )
+                    return _fail_atomic_pre(val_err.model_copy(update={"details": merged_details}))
+
+            after_val_stop = _stop_pre()
+            if after_val_stop is not None:
+                return _fail_atomic_pre(after_val_stop)
+
+            # Sequential forward execution (A6).
+            failed_index = -1
+            atomic_cancelled = False
+            for idx, item in enumerate(commands):
+                pre = _stop_pre()
+                if pre is not None:
+                    if pre is timeout_error:
+                        timed_out = True
+                    else:
+                        atomic_cancelled = True
+                    failed_index = idx
+                    results[idx] = BatchCommandResult(
+                        id=item.id or f"cmd-{idx}",
+                        index=idx,
+                        command=item.command,
+                        result=CommandResult(success=False, error=pre),
+                        duration_ms=0,
+                    )
+                    break
+                item_started = time.perf_counter()
+                derived_ctx = with_derived_idempotency_key(base_context, "batch", idx)
+                res, did_timeout = await _run_single_atomic(item.command, item.input, derived_ctx)
+                if did_timeout:
+                    timed_out = True
+                record(idx, res, item_started)
+                if not res.success:
+                    failed_index = idx
+                    break
+
+            def _make_atomic_batch(
+                entries: list[BatchCommandResult[Any]],
+                rolled_back_count: int,
+                not_rolled_back_ids: list[str],
+            ) -> BatchResult[Any]:
+                elapsed_ms = (time.perf_counter() - start_time) * 1000
+                timing_obj = BatchTiming(
+                    total_ms=elapsed_ms,
+                    average_ms=elapsed_ms / len(entries),
+                    started_at=started_at,
+                    completed_at=datetime.now(UTC).isoformat(),
+                )
+                batch_res = create_batch_result(
+                    entries, timing_obj, metadata=ResultMetadata(trace_id=batch_trace_id)
+                )
+                batch_res.summary = batch_res.summary.model_copy(
+                    update={
+                        "atomic": True,
+                        "rolled_back": rolled_back_count,
+                        "not_rolled_back": not_rolled_back_ids,
+                    }
+                )
+                return batch_res
+
+            if failed_index == -1:
+                return _make_atomic_batch([r for r in results if r is not None], 0, [])
+
+            completed_entries: list[BatchCommandResult[Any]] = []
+            for idx, item_result in enumerate(results):
+                if item_result is None:
+                    item = commands[idx]
+                    skipped_err = (
+                        timeout_error
+                        if timed_out
+                        else cancelled_error
+                        if atomic_cancelled or _caller_cancelled(base_context)
+                        else CommandError(
+                            code="COMMAND_SKIPPED",
+                            message="Command skipped because batch execution stopped after a failure",
+                            suggestion="Disable stopOnError to execute every command",
+                        )
+                    )
+                    item_result = BatchCommandResult(
+                        id=item.id or f"cmd-{idx}",
+                        index=idx,
+                        command=item.command,
+                        result=CommandResult(success=False, error=skipped_err),
+                        duration_ms=0,
+                    )
+                completed_entries.append(item_result)
+
+            def _undo_of(entry: BatchCommandResult[Any]) -> str | None:
+                uc = entry.result.undo_command
+                return uc if isinstance(uc, str) and uc.strip() else None
+
+            def _skip_read_only(idx: int) -> bool:
+                return (
+                    _undo_of(completed_entries[idx]) is None
+                    and exec_opts.is_read_only is not None
+                    and exec_opts.is_read_only(commands[idx].command) is True
+                )
+
+            def _unrolled_from(start_j: int) -> list[str]:
+                return [
+                    completed_entries[m].id
+                    for m in range(start_j, -1, -1)
+                    if not _skip_read_only(m)
+                ]
+
+            rolled_back = 0
+            not_rolled_back: list[str] = []
+            rollback_error: CommandError | None = None
+            for j in range(failed_index - 1, -1, -1):
+                entry = completed_entries[j]
+                undo_cmd = _undo_of(entry)
+                if undo_cmd is None:
+                    if _skip_read_only(j):
+                        continue
+                    rollback_error = CommandError(
+                        code="COMMAND_EXECUTION_ERROR",
+                        message=(
+                            f"Entry '{entry.id}' ({entry.command}) has no undoCommand "
+                            "and is not marked read-only"
+                        ),
+                        suggestion=(
+                            "Return undoCommand/undoArgs or mark read-only commands with "
+                            "mutation=False"
+                        ),
+                        retryable=False,
+                    )
+                    not_rolled_back = _unrolled_from(j)
+                    break
+
+                stopped_now = (
+                    timeout_error
+                    if timed_out
+                    else cancelled_error
+                    if atomic_cancelled
+                    else _stop_pre()
+                )
+                if stopped_now is not None:
+                    rollback_error = stopped_now
+                    not_rolled_back = _unrolled_from(j)
+                    break
+
+                if exec_opts.prepare_undo_context is not None:
+                    base_undo = exec_opts.prepare_undo_context(base_context)
+                else:
+                    base_undo = clone_context_with(base_context, approval=None)
+                undo_ctx = with_undo_idempotency_key(base_undo, j)
+                with contextlib.suppress(AttributeError, TypeError):
+                    undo_ctx._is_undo_call = True
+                undo_args = {} if entry.result.undo_args is None else entry.result.undo_args
+
+                if exec_opts.check_undo is not None:
+                    check_timed_out = False
+                    try:
+                        check_call = exec_opts.check_undo(undo_cmd, undo_args, undo_ctx)
+                        if inspect.isawaitable(check_call):
+                            check_err, check_timed_out = await _await_with_deadline(check_call)
+                        else:
+                            check_err = check_call
+                    except Exception as exc:
+                        check_err = execution_failure(exc, dev_mode=dev_mode).error
+                    if check_timed_out:
+                        rollback_error = timeout_error
+                        not_rolled_back = _unrolled_from(j)
+                        break
+                    if check_err is not None:
+                        rollback_error = check_err
+                        not_rolled_back = _unrolled_from(j)
+                        break
+                    after_check = _stop_pre()
+                    if after_check is not None:
+                        rollback_error = after_check
+                        not_rolled_back = _unrolled_from(j)
+                        break
+
+                undo_res, undo_timed_out = await _run_single_atomic(
+                    undo_cmd, undo_args, undo_ctx, is_undo=True
+                )
+                if undo_res.success:
+                    rolled_back += 1
+                    continue
+                rollback_error = (
+                    timeout_error
+                    if undo_timed_out
+                    else undo_res.error
+                    or CommandError(
+                        code="COMMAND_EXECUTION_ERROR",
+                        message=f"Undo command '{undo_cmd}' failed",
+                        suggestion="Inspect notRolledBack entries and reconcile manually",
+                        retryable=False,
+                    )
+                )
+                not_rolled_back = _unrolled_from(j)
+                break
+
+            failed_entry = completed_entries[failed_index]
+            trigger = failed_entry.result.error
+            batch_out = _make_atomic_batch(completed_entries, rolled_back, not_rolled_back)
+            batch_out.success = False
+            batch_out.confidence = 0
+            label = f"{failed_entry.id} ({failed_entry.command})"
+            uncertain_entry = trigger is not None and trigger.code in (
+                "BATCH_TIMEOUT",
+                "COMMAND_CANCELLED",
+            )
+            outcome_note = " (entry may still have taken effect)" if uncertain_entry else ""
+            plural = "" if rolled_back == 1 else "s"
+            if not not_rolled_back:
+                batch_out.reasoning = (
+                    f"Atomic batch failed at {label}{outcome_note}: "
+                    f"rolled back {rolled_back} prior command{plural}"
+                )
+            else:
+                batch_out.reasoning = (
+                    f"Atomic batch failed at {label}{outcome_note}: "
+                    f"rolled back {rolled_back} prior, {len(not_rolled_back)} not rolled back "
+                    f"({', '.join(not_rolled_back)})"
+                )
+            if not not_rolled_back:
+                suggestion_text = (
+                    f"Check whether {label} took effect before retrying"
+                    if uncertain_entry
+                    else (
+                        trigger.suggestion
+                        if trigger is not None and trigger.suggestion
+                        else "Fix the failing command and retry the atomic batch"
+                    )
+                )
+            else:
+                joined = ", ".join(not_rolled_back)
+                suggestion_text = (
+                    f"Check whether {label} took effect and reconcile entries not rolled back "
+                    f"({joined}) before retrying"
+                    if uncertain_entry
+                    else f"Reconcile entries not rolled back ({joined}) before retrying"
+                )
+            err_details: dict[str, Any] = {
+                "failedCommandId": failed_entry.id,
+                "failedCommandIndex": failed_entry.index,
+                "failedCommand": failed_entry.command,
+                "rolledBack": rolled_back,
+                "notRolledBack": not_rolled_back,
+            }
+            if rollback_error is not None:
+                err_details["rollbackError"] = rollback_error.model_dump(
+                    by_alias=True, exclude_none=True
+                )
+            batch_out.error = CommandError(
+                code=trigger.code if trigger is not None else "COMMAND_EXECUTION_ERROR",
+                message=batch_out.reasoning,
+                suggestion=suggestion_text,
+                retryable=(
+                    bool(trigger.retryable)
+                    if trigger is not None and not not_rolled_back and not uncertain_entry
+                    else False
+                ),
+                details=err_details,
+            )
+            return batch_out
+        finally:
+            if batch_watcher is not None and not batch_watcher.done():
+                batch_watcher.cancel()
 
     try:
         while True:
