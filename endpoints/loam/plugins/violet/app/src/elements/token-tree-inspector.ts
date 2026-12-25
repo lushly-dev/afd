@@ -32,7 +32,7 @@ export interface LineageEntry {
 export interface PendingChange {
 	operation: 'override';
 	token: string;
-	value: string;
+	value: string | number;
 }
 
 interface PreviewSummary {
@@ -242,6 +242,12 @@ function parseSelection(raw: unknown): { node: string; token: string } {
 	return { node: id.slice(0, hash), token: id.slice(hash + 1) };
 }
 
+/** The value the field's text stands for: a number again when the token holds one and the text is one. */
+function parseDraft(text: string, holdsNumber: boolean): string | number {
+	const parsed = holdsNumber && text.trim() !== '' ? Number(text) : Number.NaN;
+	return Number.isFinite(parsed) ? parsed : text;
+}
+
 export class TokenTreeInspector extends FASTElement implements LoamEditorElementV1 {
 	context?: AppContextV1;
 	declare document?: DocumentRefV1;
@@ -259,6 +265,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	declare error: string;
 
 	#applyInput: Record<string, unknown> | null = null;
+	#holdsNumber = false;
 	#turn = 0;
 	#stageTurn = 0;
 	#unsubscribeSelection: (() => void) | null = null;
@@ -342,6 +349,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 			this.lineage = [];
 			this.resolvedFrom = '';
 			this.draftValue = '';
+			this.#holdsNumber = false;
 			return;
 		}
 		const res = await this.context.client.call<{
@@ -358,11 +366,16 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		if (!res.success || !res.data) {
 			this.error = res.error?.message ?? 'Could not read token lineage';
 			this.lineage = [];
+			this.#holdsNumber = false;
 			return;
 		}
 		this.error = '';
 		this.resolvedFrom = res.data.from;
 		this.draftValue = formatTokenValue(res.data.value);
+		// The chain too: a weight given by name, or stored as text, goes back to a number.
+		this.#holdsNumber = [res.data, ...res.data.chain].some(
+			(step) => typeof step.value === 'number'
+		);
 		this.lineage = res.data.chain.map((step) => ({
 			node: step.node,
 			operation: step.operation,
@@ -378,7 +391,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		const targetNode = this.selectedNode;
 		const targetToken = this.selectedToken;
 		if (!docId || !this.context || !targetNode || !targetToken) return;
-		const nextValue = overrideValue ?? this.draftValue;
+		const nextValue = parseDraft(overrideValue ?? this.draftValue, this.#holdsNumber);
 		const existingIndex = this.pending.findIndex((item) => item.token === targetToken);
 		if (existingIndex === -1 && this.pending.length >= MAX_PENDING_CHANGES) {
 			this.error = `At most ${MAX_PENDING_CHANGES} changes can be batched in one preview; apply or cancel before adding another.`;
