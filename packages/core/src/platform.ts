@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { killProcessTree } from './process-tree.js';
 import { prepareSpawn } from './windows-spawn.js';
 
 export type { PreparedSpawn, PrepareSpawnOptions } from './windows-spawn.js';
@@ -49,11 +50,18 @@ export enum ExecErrorCode {
 /** Default for {@link ExecOptions.maxOutputBytes}: 10 MiB per stream. */
 export const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
+/** How long exec() waits for a stopped command's output to close before it returns anyway. */
+const STOP_GRACE_MS = 1000;
+
 /** Options for cross-platform exec */
 export interface ExecOptions {
 	/** Working directory */
 	cwd?: string;
-	/** Timeout in milliseconds */
+	/**
+	 * Timeout in milliseconds. When it passes, the process and the processes it started are
+	 * killed and the result has `errorCode` `TIMEOUT`. The result comes within about a second,
+	 * even if a process that could not be killed still holds the output open.
+	 */
 	timeout?: number;
 	/** Enable debug logging of commands (default: false) */
 	debug?: boolean;
@@ -62,7 +70,7 @@ export interface ExecOptions {
 	/**
 	 * Maximum bytes captured from each of stdout and stderr (default:
 	 * {@link DEFAULT_MAX_OUTPUT_BYTES}, 10 MiB). When either stream exceeds it,
-	 * the process is killed and the result has `errorCode`
+	 * the process is stopped as on a timeout and the result has `errorCode`
 	 * `OUTPUT_LIMIT_EXCEEDED`, with the output captured up to the limit.
 	 */
 	maxOutputBytes?: number;
@@ -163,19 +171,41 @@ export function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResu
 		let timedOut = false;
 		let outputLimitExceeded = false;
 		let timeoutId: ReturnType<typeof setTimeout> | undefined;
+		let graceId: ReturnType<typeof setTimeout> | undefined;
+		// `close` waits for every process that holds the output, so it cannot be relied on here.
+		const stop = () => {
+			if (!child || graceId) return;
+			const stopped = child;
+			graceId = setTimeout(() => {
+				for (const stream of stopped.stdio) stream?.destroy();
+				stopped.unref();
+				finishClosed(stopped.exitCode, stopped.signalCode);
+			}, STOP_GRACE_MS);
+			killProcessTree(stopped);
+		};
 		const onOverflow = () => {
-			if (outputLimitExceeded) return;
+			if (outputLimitExceeded || timedOut) return;
 			outputLimitExceeded = true;
-			child?.kill('SIGKILL');
+			stop();
 		};
 		const stdout = createOutputCapture(maxOutputBytes, onOverflow);
 		const stderr = createOutputCapture(maxOutputBytes, onOverflow);
 		const finish = (exitCode: number, errorCode?: ExecErrorCode, stderrText = stderr.text()) => {
-			if (timeoutId) clearTimeout(timeoutId);
+			clearTimeout(timeoutId);
+			clearTimeout(graceId);
 			const durationMs = Date.now() - startTime;
 			resolve(
 				createExecResult(stdout.text().trim(), stderrText.trim(), exitCode, durationMs, errorCode)
 			);
+		};
+
+		const finishClosed = (code: number | null, signal: NodeJS.Signals | null) => {
+			const exitCode = code ?? 1;
+			if (outputLimitExceeded) finish(exitCode, ExecErrorCode.OUTPUT_LIMIT_EXCEEDED);
+			else if (timedOut) finish(exitCode, ExecErrorCode.TIMEOUT);
+			else if (signal) finish(exitCode, ExecErrorCode.SIGNAL);
+			else if (exitCode !== 0) finish(exitCode, ExecErrorCode.EXIT_CODE);
+			else finish(0);
 		};
 
 		try {
@@ -193,7 +223,7 @@ export function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResu
 			if (options.timeout && options.timeout > 0) {
 				timeoutId = setTimeout(() => {
 					timedOut = true;
-					spawned.kill('SIGKILL');
+					stop();
 				}, options.timeout);
 			}
 
@@ -201,17 +231,12 @@ export function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResu
 			spawned.stderr?.on('data', (data: Buffer) => stderr.write(data));
 
 			spawned.on('error', (error: Error) => {
+				// A refused kill also lands here: the command ran, and the grace period ends the wait.
+				if (graceId) return;
 				finish(1, ExecErrorCode.SPAWN_FAILED, error.message);
 			});
 
-			spawned.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-				const exitCode = code ?? 1;
-				if (outputLimitExceeded) finish(exitCode, ExecErrorCode.OUTPUT_LIMIT_EXCEEDED);
-				else if (timedOut) finish(exitCode, ExecErrorCode.TIMEOUT);
-				else if (signal) finish(exitCode, ExecErrorCode.SIGNAL);
-				else if (exitCode !== 0) finish(exitCode, ExecErrorCode.EXIT_CODE);
-				else finish(0);
-			});
+			spawned.on('close', finishClosed);
 		} catch (error) {
 			const durationMs = Date.now() - startTime;
 			const message = error instanceof Error ? error.message : String(error);
