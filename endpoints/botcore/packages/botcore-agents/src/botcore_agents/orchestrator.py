@@ -157,11 +157,13 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         del self._agents[name]
         await self._autosave_if_configured(f"agent_delete:{name}")
 
+        # agent_create takes only configured names, so it cannot bring back a role instance.
+        can_undo = name in self._config.agents
         return success(
             data={"name": name, "deleted": True},
             reasoning=f"Agent {name!r} deleted from the pool",
-            undo_command="agent_create",
-            undo_args={"name": name},
+            undo_command="agent_create" if can_undo else None,
+            undo_args={"name": name} if can_undo else None,
         )
 
     async def start_agent(self, name: str) -> CommandResult[dict]:
