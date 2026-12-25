@@ -108,6 +108,38 @@ describe('startInbound (10.8)', () => {
 		stop();
 	});
 
+	it('holds a project for the connection the host names beside the message, and for no other (#5682)', async () => {
+		const workspace = await createScopedWorkspace();
+		made.push(workspace);
+		await workspace.kernel.appsReady;
+		const { target, calls } = frame();
+		const stop = await startInbound(target, workspace, () => {});
+		let id = 0;
+		const send = async (connection: string, method: string, params: unknown) => {
+			const issued = ++id;
+			target.dispatchEvent(
+				new CustomEvent(INBOUND_EVENT, {
+					detail: {
+						id: issued,
+						client: 'one',
+						connection,
+						message: { jsonrpc: '2.0', id: issued, method, params },
+					},
+				})
+			);
+			await until(() => calls.some((call) => call.args.id === issued));
+			return JSON.stringify(calls.find((call) => call.args.id === issued)?.args.message);
+		};
+		const [one, two] = ['a'.repeat(22), 'b'.repeat(22)] as const;
+		for (const connection of [one, two]) await send(connection, 'initialize', {});
+		const set = { name: 'connection-project-set', arguments: { project: 'atlas' } };
+		expect(await send(one, 'tools/call', set)).toContain('"slug":"atlas"');
+		const get = { name: 'connection-project-get', arguments: {} };
+		expect(await send(one, 'tools/call', get)).toContain('"state":"project"');
+		expect(await send(two, 'tools/call', get)).toContain('"state":"workspace"');
+		stop();
+	});
+
 	it('asks again while the host refuses its ready, and says nothing after a failed stage B', async () => {
 		const workspace = await createScopedWorkspace();
 		made.push(workspace);

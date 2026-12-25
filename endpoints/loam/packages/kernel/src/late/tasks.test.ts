@@ -273,6 +273,16 @@ afterEach(async () => {
 	vi.useRealTimers();
 });
 
+/** The id of a `mail-sync` task started now. */
+async function started(h: Awaited<ReturnType<typeof bootHarness>>): Promise<string> {
+	const made = await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+		command: 'mail-sync',
+		input: {},
+	});
+	expect(made.success, JSON.stringify(made.error)).toBe(true);
+	return (made.data as { task: TaskRecordV1 }).task.id;
+}
+
 async function bootHarness(opts: HarnessOptions = {}) {
 	let clockMs = Date.parse('2026-12-08T09:00:00Z');
 	const clock = opts.clock ?? (() => clockMs);
@@ -1424,6 +1434,99 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 		const dropped = await h.kernel.call('task-get', { task: fin.id });
 		expect(dropped.error?.code).toBe('NOT_FOUND');
 		expect(await h.store.get(TASK_TABLE, fin.id)).toBeNull();
+	});
+
+	it('T-K7: keeps the earlier end a server names for a task, on a read and on a cancel, and ignores one it cannot use', async () => {
+		const HOUR = 3_600_000;
+		const MADE = -10_000;
+		type Says = { ttlMs?: unknown; createdAt?: unknown };
+		// What the server says, with its creation time as an offset from the task's start; when Loam's record then ends.
+		const cases: ReadonlyArray<[label: string, says: Says, ends: number]> = [
+			['a sooner end', { ttlMs: 60_000, createdAt: MADE }, 50_000],
+			['a later end', { ttlMs: 2 * HOUR, createdAt: MADE }, HOUR],
+			['no time left', { ttlMs: 0, createdAt: MADE }, MADE],
+			['no creation time', { ttlMs: 60_000 }, 60_000],
+			['an unreadable creation time', { ttlMs: 60_000, createdAt: 'soon' }, 60_000],
+			['no ttl', { createdAt: MADE }, HOUR],
+			['a ttl that is no number', { ttlMs: '60000', createdAt: MADE }, HOUR],
+			['a negative ttl', { ttlMs: -1, createdAt: MADE }, HOUR],
+			['an unsafe ttl', { ttlMs: 2 ** 53, createdAt: MADE }, HOUR],
+		];
+		for (const [label, { createdAt, ...says }, ends] of cases) {
+			for (const [command, status, stored, expected] of [
+				['task-get', 'completed', true, ends],
+				['task-get', 'working', true, HOUR],
+				['task-get', 'working', false, label.includes('ttl') ? undefined : ends],
+				['task-cancel', 'cancelled', true, ends],
+				['task-cancel', 'working', true, HOUR],
+			] as const) {
+				// With no end of its own to keep, a running task takes the server's, however late.
+				const want = !stored && label === 'a later end' ? 2 * HOUR + MADE : expected;
+				const h = await bootHarness();
+				const id = await started(h);
+				const { upstreamExpiresAt, ...row } = (await h.store.get<StoredTaskV1>(
+					TASK_TABLE,
+					id
+				)) as StoredTaskV1;
+				expect(upstreamExpiresAt).toBe(row.createdAt + HOUR);
+				if (!stored) {
+					await h.store.remove(TASK_TABLE, id);
+					await h.store.create(TASK_TABLE, row);
+				}
+				const answer = {
+					status,
+					...says,
+					...(typeof createdAt === 'number'
+						? { createdAt: new Date(row.createdAt + createdAt).toISOString() }
+						: createdAt === undefined
+							? {}
+							: { createdAt }),
+					...(status === 'completed' ? { result: asResult({ success: true, data: {} }) } : {}),
+				} as unknown as McpTaskState;
+				h.fixture.onGetTask = async () => answer;
+				h.fixture.onCancelTask = async () => answer;
+				h.advance(5_000);
+				const at = `${command}, ${status}, ${stored ? 'an end kept' : 'none kept'}: ${label}`;
+				expect((await h.kernel.call(command, { task: id })).success, at).toBe(true);
+				const kept = (await h.store.get<StoredTaskV1>(TASK_TABLE, id))?.upstreamExpiresAt;
+				expect(kept === undefined ? undefined : kept - row.createdAt, at).toBe(want);
+			}
+		}
+	});
+
+	it('T-K7: a cancel of a task the server no longer knows settles it as unreadable, once', async () => {
+		for (const lost of [
+			'the server forgot it',
+			'it has no id there',
+			'the cancel answers nothing',
+		]) {
+			const h = await bootHarness();
+			const id = await started(h);
+			if (lost === 'the server forgot it') h.fixture.tasks.clear();
+			if (lost === 'it has no id there') {
+				const { upstream: _, ...row } = (await h.store.get<StoredTaskV1>(
+					TASK_TABLE,
+					id
+				)) as StoredTaskV1;
+				await h.store.remove(TASK_TABLE, id);
+				await h.store.create(TASK_TABLE, row);
+			}
+			if (lost === 'the cancel answers nothing') h.fixture.onCancelTask = async () => undefined;
+			h.advance(5_000);
+			const first = await h.kernel.call('task-cancel', { task: id });
+			const row = await h.store.get<StoredTaskV1>(TASK_TABLE, id);
+			if (lost === 'the cancel answers nothing') {
+				expect(first.success, lost).toBe(true);
+				expect(row, lost).toMatchObject({ state: 'working', cancelRequested: true });
+				continue;
+			}
+			expect(first.error?.code, lost).toBe('HOST_LOAM_TASK_UNREADABLE');
+			expect(first.error?.suggestion, lost).toContain('mail-status');
+			expect(row, lost).toMatchObject({ state: 'unreadable', settled: true, lastReadAt: h.now() });
+			expect((await h.kernel.call('task-cancel', { task: id })).error, lost).toEqual(first.error);
+			const settles = (await h.journal.read()).filter((entry) => entry.command === 'task-settle');
+			expect(settles, lost).toHaveLength(1);
+		}
 	});
 
 	it('T-K8: 9th running on one instance -> RATE_LIMITED; 33rd evicts oldest finished or refuses; instance RATE_LIMITED passes through', async () => {

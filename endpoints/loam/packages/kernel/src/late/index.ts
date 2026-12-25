@@ -84,7 +84,7 @@ import { overBound } from '../settings/input-bound.js';
 import type { ActionVerdict } from '../settings/notifications.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
-import { buildMcpOptions, inboundRules } from './mcp-options.js';
+import { buildMcpOptions, inboundFacts } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
@@ -1336,7 +1336,7 @@ export async function createLateParts(
 			new Set(
 				apps.filter((app) => !app.available || app.state === 'refused').map((app) => app.instance)
 			),
-		inboundRules: (apps) => inboundRules(deps, apps, copilot.listed),
+		inboundFacts: (apps) => inboundFacts(deps, apps, copilot.listed),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
 		pagehideSaves,

@@ -143,6 +143,7 @@ describe('the dispatcher (10.8)', () => {
 					experimental: { 'io.modelcontextprotocol/skills': {} },
 				},
 				serverInfo: { name: 'loam-desktop', version: '0.1.0' },
+				instructions: expect.stringContaining('connection-project-set'),
 			},
 		});
 		expect(await inbound.handle(request('ping'))).toEqual({ jsonrpc: '2.0', id: next, result: {} });
@@ -178,7 +179,10 @@ describe('the dispatcher (10.8)', () => {
 		// The shell's served commands are the list's names the kernel registers for agents; then the one app command.
 		const registered = new Set(workspace.registries.agent.listCommandNames());
 		const apps = ['dual-where', 'solo-put'];
-		expect(served.filter((name) => !apps.includes(name)).sort()).toEqual(
+		// The dispatcher's own two aside (#5682).
+		const own = ['connection-project-get', 'connection-project-set'];
+		expect(served.filter((name) => own.includes(name))).toEqual(own);
+		expect(served.filter((name) => ![...apps, ...own].includes(name)).sort()).toEqual(
 			DESKTOP_MCP_COMMANDS.filter((name) => registered.has(name)).sort()
 		);
 		expect(served.filter((name) => apps.includes(name)).sort()).toEqual(apps);

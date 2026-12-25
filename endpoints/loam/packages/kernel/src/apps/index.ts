@@ -90,8 +90,14 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		limits,
 		// One quota for every store of an instance, so each instance's writes run one at a time (section 11).
 		storeQuota: createStoreQuota(rest.store, limits),
-		// The internal and boot-only names too, so no app's or discovered tool's command can take one (3.6).
-		taken: new Set([...rest.taken, ...INTERNAL_COMMANDS]),
+		// The internal and boot-only names too, so no app's or discovered tool's command can take one (3.6), and the
+		// desktop's inbound dispatcher's own (phase 6 specification, 10.8).
+		taken: new Set([
+			...rest.taken,
+			...INTERNAL_COMMANDS,
+			'connection-project-get',
+			'connection-project-set',
+		]),
 		commandRows(instance) {
 			const { commands, rows } = palette();
 			const summaries = new Map(rows.map((row) => [row.name, row]));

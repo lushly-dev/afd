@@ -7,11 +7,12 @@
  * JSON-RPC's method-not-found, so AFD's client falls back to `initialize`. **The tools are proxies:** a direct registry
  * built with `interface: 'mcp'` and `createDirectToolSurface()`, whose entries carry the kernel's names, schemas and
  * metadata, and whose handlers call the kernel's agent interface as the agent `loam-inbound`, or as
- * `loam-inbound-<client>` for a client whose session names it (#3574), with the scope from `_meta` (phase 2's 9.2). The tools, the meta-tools and their descriptions are what an AFD MCP server lists, and every
- * call takes the kernel's own path: its queue, phase 3's rules, the autonomy gate and confirmations (phase 5's 6.1,
- * phase 4's 7.2), and the journal.
+ * `loam-inbound-<client>` for a client whose session names it (#3574), with the scope from `_meta` (phase 2's 9.2), or
+ * else its connection's project (`connection.ts`, #5682). The tools, the meta-tools and their descriptions are what an
+ * AFD MCP server lists, and every call takes the kernel's own path: its queue, phase 3's rules, the autonomy gate and
+ * confirmations (phase 5's 6.1, phase 4's 7.2), and the journal.
  *
- * **What it serves** (D138, D252): a shell command in {@link DESKTOP_MCP_COMMANDS}; an app's own command, native or
+ * **What it serves** (D138, D252, D254): its own `connection-project-get` and `connection-project-set`; a shell command in {@link DESKTOP_MCP_COMMANDS}; an app's own command, native or
  * view, whose definition sets `expose.mcp: true`; and every mounted instance's command that is open to agents, the set
  * Loam's own agent reaches (#5633). Each is registered and exposed to the agent interface. Never page state, or a human,
  * owner, session or internal command. An app that is disabled, refused or unable to open in the scope the list was asked
@@ -32,9 +33,18 @@ import {
 	createDirectToolSurface,
 	type DirectCommandRegistry,
 } from '@lushly-dev/afd-server/direct';
-import type { InboundRulesV1 } from '../commands.js';
+import type { InboundFactsV1 } from '../commands.js';
 import { SCOPE_FIELD } from '../scope/field.js';
 import type { CallOptions, LoamKernel, ScopeV1 } from '../types.js';
+import {
+	CONNECTION_ID,
+	choosesProject,
+	createConnections,
+	type InboundConnectionV1,
+	refusedInside,
+	reworded,
+} from './connection.js';
+import { type InboundRulesV1, inboundRules } from './rules.js';
 import type { InboundSkillAppV1, InboundSkillsSourceV1, InboundSkillWarningV1 } from './skills.js';
 
 export type { InboundSkillAppV1, InboundSkillsSourceV1, InboundSkillWarningV1 };
@@ -136,6 +146,10 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
  */
 export const INBOUND_PROTOCOL_VERSION = '2024-11-05';
 
+/** `initialize`'s `instructions`: what an agent that has not read `use-loam` must know before its first change. */
+const INSTRUCTIONS =
+	'Calls run in the workspace until you choose a project with connection-project-set, once for this connection.';
+
 /** The kernel's commands behind its agent interface, as `KernelParts.inboundCommands()` gives them. */
 export interface InboundCommandsV1 {
 	/** The shell's, exposed to the agent interface. */
@@ -144,9 +158,13 @@ export interface InboundCommandsV1 {
 	apps: readonly AnyZodCommandDefinition[];
 	/** Each mounted instance's commands that are open to agents (D65, D251). */
 	mounted: readonly AnyZodCommandDefinition[];
-	/** What the kernel shows an outside agent of the connected apps, once stage B has loaded. With none: nothing. */
-	rules?: InboundRulesV1 | undefined;
+	/** What the rules for an outside agent read, once stage B has loaded. With none, no connected app is served. */
+	facts?: InboundFactsV1 | undefined;
 }
+
+/** The rules `commands` are served under (`rules.ts`). */
+const rulesOf = ({ facts }: InboundCommandsV1): InboundRulesV1 | undefined =>
+	facts && inboundRules(facts);
 
 export interface InboundSourceV1 {
 	/** The kernel's agent interface, which every proxy calls. */
@@ -177,9 +195,14 @@ export type InboundResponseV1 =
 export interface InboundDispatcherV1 {
 	/**
 	 * The answer to one message, or `undefined` for a notification, which has none. `client` is the name the host took
-	 * from the request's session, never from the message.
+	 * from the request's session, never from the message, and `connection` the id it minted for that session: with
+	 * none, a client that began before Loam minted them, or sends no session, which can hold no project (#5682).
 	 */
-	handle(message: unknown, client?: unknown): Promise<InboundResponseV1 | undefined>;
+	handle(
+		message: unknown,
+		client?: unknown,
+		connection?: unknown
+	): Promise<InboundResponseV1 | undefined>;
 	/** The served commands' names, in the registry's order, for tests and the record. */
 	served(): string[];
 }
@@ -194,7 +217,7 @@ export function servedCommands(commands: InboundCommandsV1): AnyZodCommandDefini
 	return [
 		...commands.shell.filter((command) => shellServed.has(command.name)),
 		...commands.apps.filter((command) => command.expose?.mcp === true),
-		...(commands.rules?.shown(commands.mounted) ?? []),
+		...(rulesOf(commands)?.shown(commands.mounted) ?? []),
 	];
 }
 
@@ -289,22 +312,31 @@ function errorResponse(
 type ProxyContext = {
 	scope?: ScopeV1;
 	inboundAgent?: string;
+	/** The connection the call came over, whose project it runs in when it names no scope (#5682). */
+	inboundConnection?: InboundConnectionV1 | undefined;
 	/** Each command's labels, in the order the commands started (#4181). */
 	inboundLabels?: InboundLabelsV1[];
 };
 
 /** A proxy of `command`: its name, schema and metadata, served over MCP, its handler the kernel's agent interface. */
-function proxy(command: AnyZodCommandDefinition, source: InboundSourceV1): AnyZodCommandDefinition {
+function proxy(
+	command: AnyZodCommandDefinition,
+	source: InboundSourceV1,
+	connections: ReturnType<typeof createConnections>
+): AnyZodCommandDefinition {
 	return {
 		...command,
 		expose: { ...command.expose, mcp: true },
 		handler: async (input: unknown, context: ProxyContext) => {
+			// The call's own scope, else its connection's project, else the workspace, as on the hosted server: never what
+			// the person has open, and never the workspace in place of a project nobody can name (#5682).
+			const scope = context.scope ?? connections.scopeOf(command.name, context.inboundConnection);
+			if (typeof scope === 'object' && 'success' in scope) return scope;
 			// Desktop loopback clients run as `loam-inbound` or `loam-inbound-<client>` acting `onBehalfOf` the signed-in desktop person
 			// (never a scoped `agt_*` agent member); `HUMAN_COMMANDS` (`run-share`, `run-stop`) stay unreachable.
 			const options: CallOptions = {
 				agent: context.inboundAgent ?? INBOUND_AGENT,
-				// No scope in `_meta` is the workspace, as on the hosted server, never what the person has open.
-				scope: context.scope ?? 'workspace',
+				scope,
 				onLabels: (labels: ResultLabelsV1) => {
 					kept = { mode: labels.mode, sources: labels.sources };
 				},
@@ -315,7 +347,7 @@ function proxy(command: AnyZodCommandDefinition, source: InboundSourceV1): AnyZo
 			const told = context.inboundLabels;
 			const at = (told?.push(UNTOLD) ?? 0) - 1;
 			const result = await source.agent.call(command.name, input, options);
-			const withheld = source.commands().rules?.withholds(command.name, result.data);
+			const withheld = rulesOf(source.commands())?.withholds(command.name, result.data);
 			if (withheld) {
 				// Loam's own words, as a call that ran nothing answers.
 				if (told) told[at] = inboundLabels([]);
@@ -323,7 +355,11 @@ function proxy(command: AnyZodCommandDefinition, source: InboundSourceV1): AnyZo
 			}
 			if (told && kept) told[at] = kept;
 			// What its labels cover alone, before a meta-tool's executor copies any other key into its answer.
-			return labelled(result);
+			return labelled(
+				(kept?.mode ?? 'trusted') === 'trusted'
+					? reworded(command.name, result, !context.scope && !!context.inboundConnection)
+					: result
+			);
 		},
 	} as AnyZodCommandDefinition;
 }
@@ -337,6 +373,7 @@ export function createInboundDispatcher(
 	options: InboundDispatcherOptions = {}
 ): InboundDispatcherV1 {
 	const serverInfo = options.serverInfo ?? { name: 'loam-desktop', version: '0.1.0' };
+	const connections = createConnections(() => rulesOf(source.commands()));
 	const skillsEnabled = options.skills?.enabled !== false;
 	let skillHandler:
 		| Promise<(id: string | number, method: string, params: unknown) => InboundResponseV1>
@@ -360,26 +397,32 @@ export function createInboundDispatcher(
 			built = {
 				from,
 				registry: createDirectRegistry(
-					served.map((command) => proxy(command, source)),
+					[
+						...connections.commands,
+						...served.map((command) => proxy(command, source, connections)),
+					],
 					{ interface: 'mcp', contextFields: [SCOPE_FIELD], tools: createDirectToolSurface() }
 				),
-				names: served.map((command) => command.name),
+				names: [...connections.commands, ...served].map((command) => command.name),
 			};
 		}
 		return built;
 	}
 
 	/** What a list `params` ask for may name: not a command of an app the source leaves out of it. */
-	const listedIn = (params: unknown) => ({ allow: source.commands().rules?.lists(params) });
+	const listedIn = (params: unknown) => ({ allow: rulesOf(source.commands())?.lists(params) });
 
 	async function callTool(
 		id: JsonRpcId,
 		params: unknown,
-		agent: string
+		agent: string,
+		connection: string | undefined
 	): Promise<InboundResponseV1> {
 		if (!isRecord(params) || typeof params.name !== 'string') {
 			return errorResponse(id, -32602, 'tools/call needs params.name, a string');
 		}
+		const choosing = connection !== undefined && choosesProject(params.name, params.arguments);
+		if (choosing) connections.forget(connection);
 		const args = params.arguments ?? {};
 		if (!isRecord(args)) {
 			return errorResponse(id, -32602, 'tools/call params.arguments must be an object');
@@ -396,20 +439,25 @@ export function createInboundDispatcher(
 			const context = {
 				inboundAgent: agent,
 				inboundLabels: told,
-				...(scope === undefined ? {} : { scope }),
+				inboundConnection: connection === undefined ? undefined : connections.arrive(connection),
+				// `null` names none (`spec/context-fields.md`), so one in the `meta` argument stands.
+				...(scope === undefined || scope === null ? {} : { scope }),
 			};
-			result = await registry().registry.execute(
-				params.name,
-				args,
-				context,
-				// A search is a list. Any other call of a left-out app's command is the kernel's to refuse, with why.
-				params.name === 'afd-discover' ? listedIn(params) : {}
-			);
+			result =
+				(refusedInside(params.name, args) as CommandResult | undefined) ??
+				(await registry().registry.execute(
+					params.name,
+					args,
+					context,
+					// A search is a list. Any other call of a left-out app's command is the kernel's to refuse, with why.
+					params.name === 'afd-discover' ? listedIn(params) : {}
+				));
 			// A search, or a command's detail, runs no command and gives back what an app says of its own.
-			told.push(...(source.commands().rules?.claims(params.name, result) ?? []));
+			told.push(...(rulesOf(source.commands())?.claims(params.name, result) ?? []));
 		} catch (cause) {
 			result = failure(failedData(cause));
 		}
+		if (choosing && !result.success) result = connections.unchosen(connection, result);
 		// As AFD's router decides it: a pipeline by its steps, everything else by `success`.
 		const { steps } = result as { steps?: unknown };
 		const isError = Array.isArray(steps)
@@ -433,7 +481,7 @@ export function createInboundDispatcher(
 
 	return {
 		served: () => [...registry().names],
-		async handle(message, client) {
+		async handle(message, client, connection) {
 			if (!isRecord(message) || typeof message.method !== 'string') {
 				const id = isRecord(message) ? message.id : undefined;
 				return id === undefined
@@ -447,10 +495,15 @@ export function createInboundDispatcher(
 				return errorResponse(null, -32600, 'A request id is a string or a number');
 			}
 			const agent = inboundAgent(client);
-			if (agent === undefined)
+			const issued =
+				connection === undefined ||
+				(typeof connection === 'string' && CONNECTION_ID.test(connection));
+			if (agent === undefined || !issued)
 				return errorResponse(id, -32600, 'Not a session Loam issued; send initialize again');
 			try {
-				return await answer(id, message.method, message.params, agent);
+				// By both parts of the session, so an id sent with another client's name is another connection.
+				const key = connection === undefined ? undefined : `${connection}.${client ?? ''}`;
+				return await answer(id, message.method, message.params, agent, key);
 			} catch (cause) {
 				// Never a request left unanswered: the client would wait out the host's 60 s.
 				return errorResponse(id, -32603, 'Loam could not answer', failedData(cause));
@@ -462,10 +515,12 @@ export function createInboundDispatcher(
 		id: string | number,
 		method: string,
 		params: unknown,
-		agent: string
+		agent: string,
+		connection: string | undefined
 	): Promise<InboundResponseV1> {
 		switch (method) {
 			case 'initialize':
+				if (connection !== undefined) connections.begin(connection);
 				return resultResponse(id, {
 					protocolVersion: INBOUND_PROTOCOL_VERSION,
 					capabilities: {
@@ -475,13 +530,14 @@ export function createInboundDispatcher(
 							: {}),
 					},
 					serverInfo,
+					instructions: INSTRUCTIONS,
 				});
 			case 'ping':
 				return resultResponse(id, {});
 			case 'tools/list':
 				return resultResponse(id, { tools: registry().registry.listTools(listedIn(params)) });
 			case 'tools/call':
-				return callTool(id, params, agent);
+				return callTool(id, params, agent, connection);
 			default:
 				if (skillsEnabled && /^(?:skills|resources)\//.test(method)) {
 					return (await loadSkills())(id, method, params);

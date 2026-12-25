@@ -120,4 +120,6 @@ During install, `loam-desktop`:
 
 When desktop inbound MCP (`loam-desktop mcp` / `loam-inbound`) is enabled, Loam emits its shell skill (`use-loam`) plus every installed plugin's validated `[[skills]]` under `skill://<plugin.id>/<skill-name>/...` (disable emission by setting `"skillsEmit": false` in `desktop-state.json` or `[host] skills = false` in CLI-written desktop deployments).
 
+An agent connected this way starts in the workspace. It says once which project it works in, with `connection-project-set`, and its later calls on that connection run there. After Loam reloads or restarts, a call that names no scope of its own is refused until the agent chooses again. Each `afd call` is a new connection, so it starts in the workspace: use `afd shell`, or name the scope on each call with `--meta`.
+
 For desktop SQLite backups, restore, and data directory locations, see [The desktop's store file](desktop-store.md).

@@ -1,6 +1,6 @@
 /**
  * P6-D6 (phase 6 specification, 10.8 and 19): the desktop's inbound MCP endpoint against the running app. `tools/list`
- * is `DESKTOP_MCP_COMMANDS` the kernel registers and AFD's meta-tools; `document-open` and the human and owner commands
+ * is `DESKTOP_MCP_COMMANDS` the kernel registers, the two connection commands and AFD's meta-tools; `document-open` and the human and owner commands
  * are not listed and their calls are refused; `project-create` is journaled under `loam-inbound` and seen by the shell,
  * and with `access` is `HUMAN_REQUIRED`; a call the person must confirm answers `CONFIRMATION_PENDING`, runs only once
  * confirmed, and `confirmation-get` reads it; every HTTP check answers before anything is forwarded; `503` through a
@@ -24,6 +24,7 @@ import {
 	packApp,
 	pageText,
 	reloadLeaving,
+	reloadPage,
 	storedText,
 	untilPageLeft,
 } from './harness';
@@ -43,6 +44,8 @@ import {
 } from './inbound';
 
 const META_TOOLS = ['afd-call', 'afd-batch', 'afd-pipe', 'afd-discover', 'afd-detail'];
+/** The dispatcher's own: the project a connection works in. */
+const CONNECTION_COMMANDS = ['connection-project-get', 'connection-project-set'];
 
 describe('P6-D6: inbound MCP', () => {
 	let desktop: Desktop;
@@ -67,19 +70,24 @@ describe('P6-D6: inbound MCP', () => {
 		]);
 	});
 
-	it('P6-D6: tools/list is DESKTOP_MCP_COMMANDS and the meta-tools; document-open and the human commands are refused', async () => {
+	it('P6-D6: tools/list is DESKTOP_MCP_COMMANDS, the two connection commands and the meta-tools; document-open and the human commands are refused', async () => {
 		const listed = await call(connection, rpc('tools/list'));
 		expect(listed.status).toBe(200);
 		const names = (JSON.parse(listed.body).result.tools as Array<{ name: string }>).map(
 			(entry) => entry.name
 		);
-		const served = new Set<string>([...DESKTOP_MCP_COMMANDS, ...META_TOOLS]);
+		const served = new Set<string>([
+			...DESKTOP_MCP_COMMANDS,
+			...CONNECTION_COMMANDS,
+			...META_TOOLS,
+		]);
 		expect(names.filter((name) => !served.has(name))).toEqual([]);
 		for (const name of [
 			'project-create',
 			'project-list',
 			'document-list',
 			'confirmation-get',
+			...CONNECTION_COMMANDS,
 			...META_TOOLS,
 		])
 			expect(names, name).toContain(name);
@@ -109,21 +117,24 @@ describe('P6-D6: inbound MCP', () => {
 		expect((await desktop.call('project-get', { project: 'asked-first' })).success).toBe(true);
 	});
 
+	/** The session `initialize` answers a client called `name` with. */
+	const begin = async (name: string) =>
+		(
+			await call(
+				connection,
+				rpc('initialize', {
+					protocolVersion: '2025-06-18',
+					capabilities: {},
+					clientInfo: { name, version: '1' },
+				})
+			)
+		).headers['mcp-session-id'] as string;
+
 	it('P6-D6: a client is its name: its session keeps its confirmations its own, and one never issued is 404', async () => {
-		const begin = async (name: string) =>
-			(
-				await call(
-					connection,
-					rpc('initialize', {
-						protocolVersion: '2025-06-18',
-						capabilities: {},
-						clientInfo: { name, version: '1' },
-					})
-				)
-			).headers['mcp-session-id'] as string;
 		const one = await begin('Client One');
 		const two = await begin('client-two');
-		expect([one, two]).toEqual(['client-one', 'client-two']);
+		expect(one).toMatch(/^[\w-]{22}\.client-one$/);
+		expect(two).toMatch(/^[\w-]{22}\.client-two$/);
 		const ask = async (session: string) => {
 			const answer = await tool(
 				connection,
@@ -309,6 +320,58 @@ describe('P6-D6: inbound MCP', () => {
 		expect(statuses.at(-1)).toBe(503);
 		// The token survived the reload: it is the run's.
 		expect(readConnection(desktop.data)?.token).toBe(connection.token);
+	});
+
+	it('P6-D6: a client that never sends _meta says once which project it works in, and again after a reload', async () => {
+		const made = await desktop.call('project-create', { name: 'Outside work' });
+		const project = (made.data as { id: string }).id;
+		const one = await begin('One tool');
+		const two = await begin('One tool');
+		const run = async (session: string, name: string, args: Record<string, unknown> = {}) =>
+			(await tool(connection, name, args, undefined, session)).result;
+		const get = async (session: string) => (await run(session, 'connection-project-get')).data;
+		const choose = () => run(one, 'connection-project-set', { project: 'outside-work' });
+		const held = { state: 'project', project: { id: project, slug: 'outside-work' } };
+		expect((await choose()).data).toEqual(held);
+		// Two connections with one name each hold their own.
+		expect([await get(one), await get(two)]).toEqual([held, { state: 'workspace', project: null }]);
+		expect((await run(one, 'document-list')).success).toBe(true);
+		// A project that is not there leaves none chosen, never the last one.
+		const missing = await run(one, 'connection-project-set', { project: 'nowhere' });
+		expect(missing.success).toBe(false);
+		expect(await get(one)).toEqual({ state: 'unset', project: null });
+		expect((await choose()).data).toEqual(held);
+		// The new page knows no connection, and refuses rather than going on in the workspace.
+		await reloadPage(desktop);
+		await untilReady(connection);
+		for (const session of [one, two]) {
+			const refused = await run(session, 'document-list');
+			expect(refused.error?.code).toBe('HOST_LOAM_CONNECTION_PROJECT_UNSET');
+			expect((await run(session, 'project-list')).success).toBe(true);
+		}
+		expect((await choose()).data).toEqual(held);
+		expect((await run(one, 'document-list')).success).toBe(true);
+		const text = await storedText(desktop.browser);
+		const ran = (
+			JSON.parse(text) as Array<{
+				rows?: Array<{
+					command?: string;
+					actor?: { id?: string };
+					context?: { scope?: { project?: string } };
+				}>;
+			}>
+		)
+			.flatMap((each) => each.rows ?? [])
+			.filter(
+				({ command, actor }) => command === 'document-list' && actor?.id === 'loam-inbound-one-tool'
+			);
+		// Both that ran did so in the project; the two refused after the reload are not there.
+		expect(ran.map(({ context }) => context?.scope?.project)).toEqual([project, project]);
+		// Its id is in no DOM, store, journal entry or log.
+		const [id] = one.split('.') as [string];
+		expect(await pageText(desktop.browser)).not.toContain(id);
+		expect(text).not.toContain(id);
+		expect(desktop.stderr.lines.join('\n')).not.toContain(id);
 	});
 
 	it('P6-D6: the token is in no DOM, store, journal entry or log', async () => {

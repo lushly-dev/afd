@@ -17,7 +17,6 @@ import {
 	setup,
 	trust,
 } from '../copilot/fixtures/trusted-app.js';
-import { inboundRules } from '../late/mcp-options.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { LoamKernel } from '../types.js';
 import {
@@ -27,6 +26,7 @@ import {
 	type InboundDispatcherV1,
 	type InboundLabelsV1,
 } from './index.js';
+import { inboundRules } from './rules.js';
 
 afterEach(disposeAll);
 
@@ -156,8 +156,8 @@ describe('a project the person may not enter, named by an agent outside Loam (#5
 				project === 'atlas' || project === 'secret',
 			allows: (_actor: unknown, at: ScopeV1) => at.project === 'atlas',
 		};
-		const deps = { scope, auth: new MockAuthAdapter(), clock: Date };
-		const rules = inboundRules(deps as never, apps as never, () => []);
+		const facts = { scope, auth: new MockAuthAdapter(), clock: Date, apps, listed: () => [] };
+		const rules = inboundRules(facts as never);
 		const lists = (project: string) =>
 			rules.lists(meta({ workspace: 'personal', project }))('pictures-picture-list');
 		expect(['atlas', 'secret', 'none'].map(lists)).toEqual([true, false, false]);

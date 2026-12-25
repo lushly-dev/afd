@@ -222,7 +222,7 @@ Codes belonging to optional contract profiles. Each entry in `vectors/error-code
 | Code | Meaning | Retryable | Layers |
 | --- | --- | --- | --- |
 | `COMMAND_NOT_IN_CONTEXT` | The command exists but is outside the active context | No | Server engine, router; the C++ and Python registries |
-| `SESSION_REQUIRED` | `afd-context-enter` or `afd-context-exit` was called over HTTP without an MCP session to hold the context | No | Router (context tools) |
+| `SESSION_REQUIRED` | A command that keeps something for the caller's MCP session was called without one: `afd-context-enter` or `afd-context-exit` over HTTP, or a host's own command | No | Router (context tools); Loam's inbound endpoint |
 | `CONTEXT_NOT_FOUND` | `afd-context-enter` named a context the server does not configure, an in-process call's active context (TypeScript `activeContext`) named one the registry does not configure, or `_meta["dev.afd/context"]` on an AFD HTTP route (`/rpc`, `/batch`, `/stream`) without a session named one the server does not configure | No | Router (context tools); server engine (`createDirectRegistry`); HTTP routes' admission (TypeScript) |
 | `CONTEXT_DEPTH_EXCEEDED` | The context stack is full (16 levels by default) | No | Router (context tools) |
 
