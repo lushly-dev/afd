@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.98"
 publish = false
 license = "MIT"
-description = "Loam Mail's engine on Windows: files and directories only their owner can use, behind safe functions"
+description = "Loam Mail's engine on Windows: owner-only files, kept sign-ins and a hidden prompt, behind safe functions"
 repository = "https://github.com/lushly-dev/afd"
 
 [lib]
@@ -17,7 +17,9 @@ windows-sys = { version = "0.61", features = [
 	"Win32_Foundation",
 	"Win32_Security",
 	"Win32_Security_Authorization",
+	"Win32_Security_Credentials",
 	"Win32_Storage_FileSystem",
+	"Win32_System_Console",
 	"Win32_System_SystemServices",
 	"Win32_System_Threading",
 ] }

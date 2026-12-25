@@ -377,11 +377,41 @@ fn a_locked_keychain_is_known_before_a_password_is_typed() {
     .unwrap();
     assert_eq!(status, EXIT_FAILED);
     let err = String::from_utf8(err).unwrap();
-    assert!(err.contains("the keychain refused"), "{err}");
+    let refused = format!("{} refused", loam_mail::secrets::STORE);
+    assert!(err.contains(&refused), "{err}");
+    assert!(
+        err.contains(loam_mail::secrets::REFUSED_SUGGESTION),
+        "{err}"
+    );
     assert_eq!(
         person.asked,
         vec!["Go ahead? [y/N] "],
         "no password was asked"
     );
     assert_eq!(fixture.accounts(), 0);
+}
+
+/// Two accounts to the store, though Windows ignores case in the names of what
+/// Credential Manager keeps.
+#[cfg(windows)]
+#[test]
+fn addresses_that_differ_in_case_keep_a_sign_in_each() {
+    use loam_mail::secrets::{Keychain, account_key};
+
+    /// Removes the test's sign-in even when the test fails.
+    struct Removed(String);
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = Keychain.delete(&self.0);
+        }
+    }
+
+    let [capital, small] = ["J", "j"].map(|letter| {
+        let address = format!("{letter}{}@example.com", std::process::id());
+        Removed(account_key("test", &address))
+    });
+    Keychain.set(&capital.0, "one").unwrap();
+    Keychain.set(&small.0, "two").unwrap();
+    Keychain.delete(&small.0).unwrap();
+    assert_eq!(Keychain.get(&capital.0), Ok(Some("one".to_string())));
 }

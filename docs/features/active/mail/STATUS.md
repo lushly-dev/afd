@@ -194,6 +194,8 @@ waits for Gmail has a line of its own.
 
 - F9b: V9 (`ReplySetsView` and `views-replysets.ts`) adopts `<loam-batch-review>` with `toBatchV1`, `previewPart` and `actPart` (deleting the legacy F7k preview/send path and porting its tests to the kit path), delegates `ceiling.ts` and `LOAM_CODES` to `@lushly-dev/loam-sdk`, adds the `mail-f9-forty` and `mail-f9-partial` engine seeds, moves the three `--tag f9` scenarios into `docs/scenarios/app/` for `loam-plugins.yml`, and adds desktop acceptance test A-T16 in `endpoints/loam/packages/desktop/test/mail.test.ts` (part of [#4076](https://github.com/lushly-dev/afd/issues/4076)). Merged in [#4837](https://github.com/lushly-dev/afd/pull/4837).
 
+- Windows, accounts and the install file ([#6023](https://github.com/lushly-dev/afd/issues/6023)): sign-ins in Windows Credential Manager, the app-specific password typed unseen at a Windows console, `windows-x64` in `loam-plugin.toml`, and `app/scripts/build-plugin.mjs`, which builds the `.loam-plugin` that P8-C1 installs. Merged in [#6042](https://github.com/lushly-dev/afd/pull/6042). The owner asked for it on 2026-12-25, to use Mail first on Windows; Gmail sending, HTML messages and attachments come after.
+
 - G, composition with a connected Umbel ([#2006](https://github.com/lushly-dev/afd/issues/2006)). F6 merged in [#2430](https://github.com/lushly-dev/afd/pull/2430). This work still needs a connected Umbel instance (see the [headless Loam app](https://github.com/lushly-dev/afd/issues/1208)).
 
 ## Verification

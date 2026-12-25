@@ -222,7 +222,7 @@ pub fn provider_failure(error: &ProviderError) -> CommandError {
                 "Run `loam-mail mail-account-add` for the account at a terminal to sign in again and allow Mail to change it.",
             ),
         ProviderError::Keychain => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
-            .with_suggestion("Unlock the keychain, then try again."),
+            .with_suggestion(crate::secrets::REFUSED_SUGGESTION),
         ProviderError::NoCredential => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
             .with_suggestion("Store the account's sign-in, then try again."),
         ProviderError::TooDeep => CommandError::new("PROVIDER_UNAVAILABLE", error.to_string())
@@ -939,10 +939,11 @@ pub fn approval_summary(
                 )
             };
             Some(format!(
-                "Remove the {provider} account {}: delete its {} and the {} only it has shown from the store on this computer{drafts}{replysets}{unknown_sends}, and its sign-in from the keychain. Nothing changes at {provider}; adding the account again syncs its mail again",
+                "Remove the {provider} account {}: delete its {} and the {} only it has shown from the store on this computer{drafts}{replysets}{unknown_sends}, and its sign-in from {}. Nothing changes at {provider}; adding the account again syncs its mail again",
                 preview.account.address,
                 counted(preview.mailboxes, "mailbox", "mailboxes"),
                 counted(preview.messages, "message", "messages"),
+                crate::secrets::STORE,
             ))
         }
         crate::screening::ACCEPT => crate::screening::approval_summary(engine, input),
@@ -1022,7 +1023,7 @@ impl CommandHandler for AccountAdd {
             Err(error) => {
                 return failure(
                     CommandError::new("SIGN_IN_REQUIRED", error.to_string())
-                        .with_suggestion("Unlock the keychain, then try again."),
+                        .with_suggestion(crate::secrets::REFUSED_SUGGESTION),
                 );
             }
         }

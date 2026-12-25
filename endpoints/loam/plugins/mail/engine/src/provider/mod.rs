@@ -78,7 +78,11 @@ impl fmt::Display for ProviderError {
                 "the stored sign-in may read the account but not change it"
             ),
             Self::NoCredential => write!(f, "there is no stored sign-in for the account"),
-            Self::Keychain => write!(f, "the keychain refused to give the account's sign-in"),
+            Self::Keychain => write!(
+                f,
+                "{} refused to give the account's sign-in",
+                crate::secrets::STORE
+            ),
             Self::Unavailable(what) => write!(f, "the provider could not be reached: {what}"),
             Self::Limit(what) => write!(f, "the provider's limit was reached: {what}"),
             Self::RateLimitExhausted(what) => {

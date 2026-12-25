@@ -342,7 +342,7 @@ jobs:
         run: pnpm -F @lushly-dev/loam-desktop build:app
       # P5-A9 mounts the real engine here too (#3575): its private files, the tokens `test-world` makes among them,
       # are their owner's alone on Windows through `loam_mail_windows`, which only this job compiles and tests.
-      - name: The mail engine's owner-only files
+      - name: The mail engine's owner-only files and kept sign-ins
         working-directory: endpoints/loam/plugins/mail/engine
         shell: pwsh
         run: |
@@ -350,12 +350,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p loam_mail_windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --features test-doubles --test approver_tokens --test test_doubles --test read --test serve
+          cargo test --locked --features test-doubles --test accounts --test approver_tokens --test test_doubles --test read --test serve
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # By their whole names and counted: a filter that matches nothing passes.
           $tests = @(
             "home::tests::a_directory_of_something_elses_files_is_refused_and_left_open"
             "index::tests::its_directory_is_the_owners_alone_new_or_found_open"
+            "secrets::tests::a_sign_in_is_kept_in_credential_manager"
             "store::tests::the_directory_and_its_files_are_the_owners_alone"
             "store::tests::a_directory_that_was_open_to_others_is_closed"
             "store::tests::files_opened_to_others_in_a_private_directory_are_closed"

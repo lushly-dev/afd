@@ -20,19 +20,8 @@
  */
 
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import {
-	chmod,
-	copyFile,
-	mkdir,
-	mkdtemp,
-	readdir,
-	readFile,
-	rm,
-	symlink,
-	writeFile,
-} from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
@@ -87,16 +76,6 @@ interface PromptOverlay {
 }
 
 type MailAction = 'found' | 'ready' | 'sent' | 'state' | 'type' | 'press';
-
-function runnerTarget(): string {
-	if (process.platform === 'linux' && process.arch === 'x64') return 'linux-x64';
-	if (process.platform === 'linux' && process.arch === 'arm64') return 'linux-arm64';
-	if (process.platform === 'win32' && process.arch === 'x64') return 'windows-x64';
-	if (process.platform === 'win32' && process.arch === 'arm64') return 'windows-arm64';
-	if (process.platform === 'darwin' && process.arch === 'arm64') return 'darwin-arm64';
-	if (process.platform === 'darwin' && process.arch === 'x64') return 'darwin-x64';
-	throw new Error(`Unsupported runner target: ${process.platform}-${process.arch}`);
-}
 
 /**
  * Isolated platform application-data base that survives `apply_clean_env` unchanged so
@@ -227,64 +206,22 @@ async function startTestWorld(mailHome: string, outDir: string): Promise<TestWor
 	}
 }
 
-async function sha256File(path: string): Promise<string> {
-	const bytes = await readFile(path);
-	return createHash('sha256').update(bytes).digest('hex');
-}
-
-/** Stages `endpoints/loam/plugins/mail/` with this runner's built `loam-mail` binary and packs `.loam-plugin`. */
+/** Mail's `.loam-plugin` with this runner's built `loam-mail`, made by the script a person's install file comes from. */
 async function buildMailPluginArchive(scratch: string): Promise<string> {
-	const target = runnerTarget();
-	const artifactName = process.platform === 'win32' ? 'loam-mail.exe' : 'loam-mail';
-	const artifactRel = `engines/${target}/${artifactName}`;
-	const mailSrc = join(scratch, 'mail-plugin-src');
-	await mkdir(join(mailSrc, 'apps'), { recursive: true });
-	await mkdir(join(mailSrc, 'engines', target), { recursive: true });
-
-	const packedMount = await appPack({
-		dir: join(LOAM, 'plugins/mail/mount'),
-		out: join(mailSrc, 'apps/mail'),
-	});
-	if (!packedMount.out) {
-		throw new Error(`mail mount appPack failed: ${JSON.stringify(packedMount.report.refusals)}`);
-	}
-	const packedApp = await appPack({
-		dir: join(LOAM, 'plugins/mail/app'),
-		out: join(mailSrc, 'apps/mailapp'),
-	});
-	if (!packedApp.out) {
-		throw new Error(`mailapp appPack failed: ${JSON.stringify(packedApp.report.refusals)}`);
-	}
-
-	const destBinary = join(mailSrc, 'engines', target, artifactName);
-	await copyFile(mailBinary(), destBinary);
-	if (process.platform !== 'win32') await chmod(destBinary, 0o755);
-	const engineSha = await sha256File(destBinary);
-
-	const template = await readFile(join(LOAM, 'plugins/mail/loam-plugin.toml'), 'utf8');
-	const artifactBlock =
-		/\[engine\.artifacts\."darwin-arm64"\]\r?\npath = "[^"]+"\r?\nsha256 = "[0-9a-f]{64}"/;
-	if (!artifactBlock.test(template)) {
-		throw new Error(
-			'Could not locate [engine.artifacts."darwin-arm64"] block in mail loam-plugin.toml'
-		);
-	}
-	const stagedManifest = template.replace(
-		artifactBlock,
-		`[engine.artifacts."${target}"]\npath = "${artifactRel}"\nsha256 = "${engineSha}"`
+	const out = join(scratch, 'mail.loam-plugin');
+	const built = spawnSync(
+		process.execPath,
+		[
+			join(LOAM, 'plugins/mail/app/scripts/build-plugin.mjs'),
+			'--engine',
+			mailBinary(),
+			'--out',
+			out,
+		],
+		{ encoding: 'utf8' }
 	);
-	await writeFile(join(mailSrc, 'loam-plugin.toml'), stagedManifest, 'utf8');
-
-	const checked = await pluginCheck({ dir: mailSrc });
-	if (!checked.ok) {
-		throw new Error(`mail pluginCheck failed: ${JSON.stringify(checked.refusals)}`);
-	}
-	const archiveOut = join(scratch, 'mail.loam-plugin');
-	const packed = await pluginPack({ dir: mailSrc, out: archiveOut });
-	if (!packed.out) {
-		throw new Error(`mail pluginPack failed: ${JSON.stringify(packed.report.refusals)}`);
-	}
-	return packed.out;
+	if (built.status !== 0) throw new Error(`build-plugin.mjs failed: ${built.stderr}`);
+	return out;
 }
 
 /** Links workspace packages offline so a scaffolded `loam app new` app builds via local Vite. */

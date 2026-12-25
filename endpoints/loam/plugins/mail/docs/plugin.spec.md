@@ -856,7 +856,7 @@ What the person does on the desktop, once Loam's phase 5 steps 4 and 5 accept th
 Loam's desktop transport speaks MCP 2026-07-28, and the engine has the changes of section 18:
 
 1. Run `loam-mail serve --port 7461` (a port the person chooses; the entry names it).
-2. At the engine's terminal, on macOS, the one platform where the engine can add an account today:
+2. At the engine's terminal:
    `loam-mail mail-token-create '{"name":"Loam","role":"approver"}' --out <file>`, and approve.
 3. Write the instance in `loam.deployment.toml` (below), with `[host] kind = "desktop"`, then run
    `loam deployment check` and `loam deployment write --host desktop --dist <the app's bundled dist> --out <app data>/site --mounts-out <app data>/mounts.json`
@@ -957,8 +957,8 @@ writes both.
 Three things keep the real `loam-mail serve` from running against made-up mail outside the
 engine's own test process today:
 
-- **Sign-ins** are kept in the macOS keychain only (`secrets.rs`); on any other platform adding an
-  account says there is no keychain yet. The engine's tests use an in-memory store
+- **Sign-ins** are kept in the macOS keychain, and in Windows Credential Manager since [#6023](https://github.com/lushly-dev/afd/issues/6023)
+  (`secrets.rs`); on any other platform adding an account says there is no keychain yet. The engine's tests use an in-memory store
   (`secrets::InMemory`) that the binary does not have. Loam's desktop suite runs on Linux
   (`loam-desktop.yml`, `ubuntu-latest`).
 - **The provider's address is fixed:** `main.rs` builds its connector with `Endpoint::icloud()`
@@ -1117,9 +1117,10 @@ gives it a path with no terminal first. For mail it must provide:
 - **The service at sign-in** (phase 5's Q2), per operating system: implemented in `loam-desktop`
   step 9c/9d (`launchd` LaunchAgent, Windows `HKCU\...\Run` + `engine-run`, Linux `systemd --user`
   / XDG Autostart) and driven from `host-setup`'s Plugins screen.
-- **Windows and Linux.** The engine keeps credentials in the macOS keychain only (its section 2;
-  section 12.4's test source is for tests and is never installed). The desktop lane runs on
-  Windows and Linux too, so mail there needs a keychain store per platform first. Its private
+- **Windows and Linux.** The engine keeps credentials in the macOS keychain and, since
+  [#6023](https://github.com/lushly-dev/afd/issues/6023), in Windows Credential Manager, so the
+  bundle ships for `darwin-arm64` and `windows-x64`. Linux needs a store of its own first (section
+  12.4's test source is for tests and is never installed). Its private
   files, `--out` included, are the owner's alone on every platform since [#3575](https://github.com/lushly-dev/afd/issues/3575).
 - **Upgrades:** a new engine binary is a new install (7.4); the data directory is kept.
 
