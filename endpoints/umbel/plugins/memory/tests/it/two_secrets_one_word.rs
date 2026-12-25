@@ -27,3 +27,43 @@ async fn a_password_and_a_token_with_an_ampersand_between_are_masked() {
     assert!(!text.contains(TOKEN), "{text}");
     assert!(!text.contains(PASSWORD), "the password was stored: {text}");
 }
+
+/// The second secret is a later field that the first one's match does not take in (#5956).
+#[tokio::test]
+async fn a_password_after_a_token_and_a_space_is_masked() {
+    for (text, want) in [
+        (
+            format!("{{\"token\":\"{TOKEN}\",\"password\": \"{PASSWORD}\"}}"),
+            "{\"token\":\"[REDACTED:github-token]\",\"[REDACTED:credential-assignment]",
+        ),
+        (
+            format!("token={TOKEN};password= {PASSWORD} user=bob"),
+            "token=[REDACTED:github-token];[REDACTED:credential-assignment] user=bob",
+        ),
+        (
+            format!("{{token:{TOKEN},password: {PASSWORD}, user: bob}}"),
+            "{token:[REDACTED:github-token],[REDACTED:credential-assignment] user: bob}",
+        ),
+        (
+            format!("token=abcdefgh1234;password= {PASSWORD} user=bob"),
+            "[REDACTED:credential-assignment] user=bob",
+        ),
+        (
+            format!("password={TOKEN}:{PASSWORD}:{TOKEN}"),
+            "password=[REDACTED:github-token][REDACTED:github-token]",
+        ),
+    ] {
+        let once = stored(&text).await;
+        assert_eq!(once, want, "{text}");
+        assert_eq!(stored(&once).await, once, "a second pass changed {once}");
+    }
+}
+
+#[tokio::test]
+async fn a_field_after_a_token_that_is_no_credential_is_kept() {
+    let text = format!("https://h/cb?token={TOKEN}&state=overview&token_type=bearer-token");
+    assert_eq!(
+        stored(&text).await,
+        "https://h/cb?token=[REDACTED:github-token]&state=overview&token_type=bearer-token"
+    );
+}
