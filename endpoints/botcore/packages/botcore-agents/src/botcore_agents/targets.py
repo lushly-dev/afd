@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from afd import CommandResult, error, success
 
+from .errors import agent_not_found
 from .models import AgentHealth, AgentState
 
 if TYPE_CHECKING:
@@ -129,7 +130,7 @@ class TargetResolutionMixin:
             agent = resolved.data["name"]
 
         if agent not in self._agents:
-            return error("AGENT_NOT_FOUND", f"Agent {agent!r} does not exist")
+            return agent_not_found(agent)
 
         if refusal := self._lifecycle.refusal(agent, "task"):
             return refusal

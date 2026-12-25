@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "80140641bb25a15c1bf2b053eae3ce67155eb1b6d087d68402312c0d40b82a06",
+  "current_import_sha256": "3000b45bd4854199d8bbfbe0747c8924e7372aa5aa17721d06c7139070dbb00b",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Refuse overlapping agent stop, start, delete and state load (#5831)"
+  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Refuse overlapping agent stop, start, delete and state load (#5831); Suggestions on not-found and state errors (lushly-dev/afd#5863)"
 }

@@ -2,9 +2,9 @@
   "path": "packages/botcore-agents/src/botcore_agents/state.py",
   "upstream_sha256": "b20a8dc05d57fc15ccf8342e904d88ce0fdd04c518762ffbe77c79b3ec76a57c",
   "staged_sha256": "b20a8dc05d57fc15ccf8342e904d88ce0fdd04c518762ffbe77c79b3ec76a57c",
-  "current_import_sha256": "9534d7303c191e1bfea71ce2f720ab25d2c912b9e4761ac91d574e6429e8eb5a",
+  "current_import_sha256": "19aaf5dc77d5f90b7825f0d0050f1221ff876967e274d97780147464f591513a",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Normalize imports under package Ruff rules; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Refuse overlapping agent stop, start, delete and state load (#5831)"
+  "import_reason": "Normalize imports under package Ruff rules; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Refuse overlapping agent stop, start, delete and state load (#5831); Suggestions on not-found and state errors (lushly-dev/afd#5863)"
 }

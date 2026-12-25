@@ -18,6 +18,7 @@ from botcore_llm.commands import llm_session_create, llm_session_destroy
 
 from .capabilities import ConnectorIntegrationUnavailable, resolve_connector_commands
 from .config import AgentConfig, AgentsPluginConfig
+from .errors import agent_not_found, task_not_found
 from .lifecycle import AgentLifecycle
 from .models import AgentHealth, AgentState, Task
 from .state import OrchestratorPersistenceMixin
@@ -138,7 +139,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     async def delete_agent(self, name: str) -> CommandResult[dict]:
         """Delete a stopped agent from the pool."""
         if name not in self._agents:
-            return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+            return agent_not_found(name)
 
         if refusal := self._lifecycle.refusal(name, "delete"):
             return refusal
@@ -166,7 +167,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     async def start_agent(self, name: str) -> CommandResult[dict]:
         """Start an agent by creating an LLM session."""
         if name not in self._agents:
-            return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+            return agent_not_found(name)
 
         if refusal := self._lifecycle.refusal(name, "start"):
             return refusal
@@ -236,7 +237,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     async def stop_agent(self, name: str) -> CommandResult[dict]:
         """Stop an agent and destroy its LLM session."""
         if name not in self._agents:
-            return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+            return agent_not_found(name)
 
         if refusal := self._lifecycle.refusal(name, "stop"):
             return refusal
@@ -336,7 +337,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     def get_agent_status(self, name: str) -> CommandResult[dict]:
         """Return health snapshot for an agent."""
         if name not in self._agents:
-            return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+            return agent_not_found(name)
 
         state = self._agents[name]
         now = datetime.now(UTC)
@@ -353,7 +354,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     def get_task(self, task_id: str) -> CommandResult[dict]:
         """Return task details."""
         if task_id not in self._tasks:
-            return error("TASK_NOT_FOUND", f"No task with id {task_id!r}")
+            return task_not_found(task_id)
 
         task = self._tasks[task_id]
         data = task.model_dump(mode="json")
@@ -367,7 +368,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     def heartbeat(self, name: str) -> CommandResult[dict]:
         """Update agent heartbeat and return health."""
         if name not in self._agents:
-            return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+            return agent_not_found(name)
 
         state = self._agents[name]
         if state.health.status == "stopped":

@@ -31,6 +31,7 @@ from afd.core.streaming import (
 )
 from botcore_llm.chat_stream import llm_chat_stream
 
+from .errors import task_not_found
 from .models import Task
 
 if TYPE_CHECKING:
@@ -237,7 +238,7 @@ async def stream_resume(
     """Resume a pending or assigned task and stream its execution, as ``stream_assign``."""
     task = orch._tasks.get(task_id)
     if task is None:
-        yield _error_chunk(error("TASK_NOT_FOUND", f"No task with id {task_id!r}"))
+        yield _error_chunk(task_not_found(task_id))
         return
     if task.status not in {"pending", "assigned"}:
         yield _error_chunk(
