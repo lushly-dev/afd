@@ -21,6 +21,16 @@ As of 2026-12-07.
 - **Consumers.** AFD's FAST-AF stories (`violet-elements`' `test:stories`: every story, the story contract, the static build's budgets, `pack-check` and `pack-export`) and Lushly's stories ([lushly#2116](https://github.com/lushly-dev/lushly/issues/2116), done 2026-11-11). Loam keeps its first patterns and saved copies in Specimen ([#3891](https://github.com/lushly-dev/afd/pull/3891)). `specimen brief` reads packs with no server ([#5568](https://github.com/lushly-dev/afd/issues/5568)). Umbel's `components` plugin serves the packs Specimen builds.
 - **Agent surface.** `integrations/specimen-afd` defines the commands; `endpoints/specimen-cli` and `endpoints/specimen-server` (MCP over stdio, [#1320](https://github.com/lushly-dev/afd/pull/1320)) serve them, generated from the schemas since [#3122](https://github.com/lushly-dev/afd/pull/3122).
 
+## Site bundle
+
+Merged in #5892 (2026-12-25). `scripts/build-site-specimen.mjs` could
+not bundle `specimen-afd` for the site, because the commands had come to import four names its shim lacked.
+The shim is now `scripts/site-specimen-shim.mjs`, and `scripts/build-site-specimen.test.mjs` fails when a
+name is missing or the bundle would need Node. The list filter moved to `src/list-filter.ts` so the site
+can bundle it; `pattern-gates.ts` still exports it. The committed bundle and captures are not regenerated:
+the bundle is from `2.2.0-preview.4` and the captures from `2.2.0-preview.6` (capture
+version 0.9), and a new bundle refuses those captures, so they must be replaced together.
+
 ## Bench shell with Vite 8.3.7
 
 In progress in [#5731](https://github.com/lushly-dev/afd/pull/5731) for #5658.

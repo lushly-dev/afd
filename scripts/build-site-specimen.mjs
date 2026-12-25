@@ -131,17 +131,8 @@ const specimenDist = join(root, 'foundations/specimen/dist');
 // Inside the package, so its other imports resolve.
 const entryFile = join(packageDir, '.site-entry.mjs');
 // The commands import Specimen's main entry, which also loads the bench and with it Vite and
-// Playwright. They use two things from it: the comparison and the schemas. Both are plain code.
-const shimDir = join(packageDir, '.site-shim');
-mkdirSync(shimDir, { recursive: true });
-writeFileSync(
-	join(shimDir, 'index.js'),
-	`export { diffObservations } from ${JSON.stringify(join(specimenDist, 'diff.js'))};\n`
-);
-writeFileSync(
-	join(shimDir, 'schema.js'),
-	`export * from ${JSON.stringify(join(specimenDist, 'schema.js'))};\n`
-);
+// Playwright. The shim gives them what they use from it, without those.
+const shim = join(root, 'scripts/site-specimen-shim.mjs');
 writeFileSync(
 	entryFile,
 	`export { createSpecimenCommands, executeSpecimenCommand, executeSpecimenDiff } from ${JSON.stringify(join(packageDir, 'dist/index.js'))};\n`
@@ -152,11 +143,13 @@ try {
 		entryFile,
 		outFile,
 		`@lushly-dev/specimen-afd ${version}, bundled for the Specimen pages by scripts/build-site-specimen.mjs.`,
-		[`--alias:@lushly-dev/specimen=${shimDir}`]
+		[
+			`--alias:@lushly-dev/specimen=${shim}`,
+			`--alias:@lushly-dev/specimen/schema=${join(specimenDist, 'schema.js')}`,
+		]
 	);
 } finally {
 	rmSync(entryFile, { force: true });
-	rmSync(shimDir, { recursive: true, force: true });
 }
 
 console.log(`Bundled specimen-afd ${version} → site/js/vendor/specimen.js`);

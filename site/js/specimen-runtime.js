@@ -98,40 +98,33 @@ export const captureUrl = (id) => new URL(`${id}.json`, CAPTURES).href;
 
 let entries = [];
 
-/** A tab cannot start the host, and says so the way a command reports any failure. */
-function needsHost(operation) {
-	return () => {
-		throw Object.assign(
-			new Error(
-				`${operation} renders in Chromium through Specimen's native host, and a browser tab cannot start one. This page holds captures the host wrote earlier; list and diff work on those.`
-			),
-			{ code: 'SPECIMEN_HOST_REQUIRED' }
-		);
-	};
+/** A tab has no host and no project, and says so the way a command reports any failure. */
+async function needsHost() {
+	throw Object.assign(
+		new Error(
+			"This command needs Specimen's native host or the project's files, and a browser tab has neither. This page holds captures the host wrote earlier; list and diff work on those."
+		),
+		{
+			code: 'SPECIMEN_HOST_REQUIRED',
+			suggestion: 'Run it with the specimen CLI or its MCP server, inside the project.',
+		}
+	);
 }
 
-/** The bench the commands are given: the project's list, and nothing that needs a browser. */
-const bench = {
+/** Compare whole observations. A tab has no working directory for the command to fall back on. */
+const compare = (request) => executeSpecimenDiff(request, { root: '/' });
+
+/** The bench the commands are given: the project's list, its comparison, and nothing else. */
+const works = {
 	list: () => entries,
-	validate: needsHost('validate'),
-	render: needsHost('render'),
-	run: needsHost('run'),
-	runSuite: needsHost('run'),
-	a11y: needsHost('a11y'),
-	themes: needsHost('themes'),
-	profile: needsHost('profile'),
-	contract: needsHost('contract'),
-	suggest: needsHost('suggest'),
-	coverage: needsHost('coverage'),
-	matrix: needsHost('matrix'),
-	recordBaseline: needsHost('baseline'),
-	inspect: needsHost('inspect'),
-	migrate: needsHost('migrate'),
-	build: needsHost('build'),
-	pack: needsHost('pack'),
-	packCheck: needsHost('pack-check'),
-	packExport: needsHost('pack-export'),
+	async diff(request) {
+		const { success, data, error } = await compare(request);
+		if (!success) throw Object.assign(new Error(error.message), error);
+		return data;
+	},
 };
+// Every other operation refuses, those Specimen adds later included.
+const bench = new Proxy(works, { get: (known, name) => known[name] ?? needsHost });
 
 /** Every Specimen command, as defined: name, description and input schema. */
 export const commands = createSpecimenCommands(bench);
@@ -149,7 +142,7 @@ export const call = (name, input = {}) => executeSpecimenCommand(bench, name, in
 export async function diff(leftId, rightId, options = {}) {
 	const [left, right] = await Promise.all([observation(leftId), observation(rightId)]);
 	const started = performance.now();
-	const result = await executeSpecimenDiff({ left, right, ...options });
+	const result = await compare({ left, right, ...options });
 	return { result, left, right, ms: performance.now() - started };
 }
 
