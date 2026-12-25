@@ -97,7 +97,11 @@ tests written against the memory adapter describe production behavior:
   filters, sorting, `limit` and `offset` to SQLite (`json_extract`), using expression indexes
   declared via `indexes: { table: ['field', ['f1', 'f2']] }`. `IndexedDbAdapter` pushes `list()`
   filtering, sorting, `limit` and `offset` to IndexedDB index cursors using `indexes` (and
-  `version` when upgrading an existing database).
+  `version` when upgrading an existing database). It pushes only a numeric sort with a
+  `limit`: a text sort, `sort: 'id'` included, reads every matching record so its order is the other
+  adapters'. Tied
+  records stay in ID order in both, and in insertion order in `MemoryAdapter`. A descending page
+  reads every record that ties with one of its own, so it gains little on a field with few values.
 - **`IndexedDbAdapter` lands a batch of blind writes on unload.** It requests every `POST`
   without `createOnly` and every `DELETE` at once, caches its open `IDBDatabase` handle so the
   transaction starts without awaiting a microtask, and commits a batch of only blind writes
