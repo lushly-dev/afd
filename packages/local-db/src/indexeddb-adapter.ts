@@ -776,46 +776,25 @@ async function queryStore(
 	}
 
 	const sort = params.sort;
-	const direction: IDBCursorDirection = params.order === 'desc' ? 'prev' : 'next';
-	const tableDirection: IDBCursorDirection = sort === 'id' ? direction : 'next';
 	const effectiveOffset = offset ?? 0;
 
-	// Fast path 1: no filters and no sort (or sort by primary key `id`) → use the `table` index cursor.
-	if (allFilters.length === 0 && (sort === undefined || sort === 'id')) {
+	// Fast path 1: no filters and no sort → use the `table` index cursor. A requested `sort: 'id'` goes
+	// through `queryRows`: IndexedDB orders text by code unit, not as `localeCompare` does.
+	if (allFilters.length === 0 && sort === undefined) {
 		const tableIndex = store.index(TABLE_INDEX);
-		if (limit === undefined && effectiveOffset === 0 && tableDirection === 'next') {
+		if (limit === undefined && effectiveOffset === 0) {
 			const rows = await readTable(store, table);
 			return { data: rows, total: rows.length };
 		}
 		const total = await settle(tableIndex.count(table), 'count records');
-		const data = await readCursorPage(tableIndex, table, tableDirection, effectiveOffset, limit);
+		const data = await readCursorPage(tableIndex, table, 'next', effectiveOffset, limit);
 		return { data, total };
 	}
 
-	// Build a lookup of exact-field-tuple indexes present on the store so compound sort ranges
-	// can verify completeness against an exact equality index before trusting the compound index.
-	const exactIndexByKey = new Map<string, IndexedDbIndexSpec>();
-	for (const spec of indexSpecs) {
-		if (store.indexNames.contains(spec.name)) {
-			exactIndexByKey.set(spec.fields.join(','), spec);
-		}
-	}
-
-	let bestComplete:
-		| {
-				spec: IndexedDbIndexSpec;
-				prefixValues: string[];
-				coversSort: boolean;
-				prefixSpec?: IndexedDbIndexSpec;
-				score: number;
-		  }
-		| undefined;
-	let bestNarrow:
-		| {
-				spec: IndexedDbIndexSpec;
-				prefixValues: string[];
-		  }
-		| undefined;
+	type Candidate = { spec: IndexedDbIndexSpec; prefixValues: string[] };
+	// Each `bestComplete` candidate covers every filter, so the first is as good as any.
+	let bestComplete: Candidate | undefined;
+	let bestNarrow: Candidate | undefined;
 
 	for (const spec of indexSpecs) {
 		if (!store.indexNames.contains(spec.name)) continue;
@@ -832,29 +811,12 @@ async function queryStore(
 			matchedCount === spec.fields.length - 1 &&
 			spec.fields[matchedCount] === sort;
 
-		// Full equality + numeric sort pushdown via compound range: only eligible when we can prove
-		// completeness (against `TABLE_INDEX` when `matchedCount === 0`, or an exact-prefix index).
-		if (allFiltersCovered && coversSort && keyRange) {
-			const prefixSpec =
-				matchedCount > 0
-					? exactIndexByKey.get(spec.fields.slice(0, matchedCount).join(','))
-					: undefined;
-			if (matchedCount === 0 || prefixSpec) {
-				const score = 100 + matchedCount;
-				if (!bestComplete || score > bestComplete.score) {
-					bestComplete = { spec, prefixValues, coversSort: true, prefixSpec, score };
-				}
-			}
-		} else if (
-			allFiltersCovered &&
-			matchedCount === spec.fields.length &&
-			(sort === undefined || sort === 'id')
-		) {
+		if (allFiltersCovered && coversSort) {
+			// Full equality + numeric sort pushdown via compound range.
+			bestComplete ??= { spec, prefixValues };
+		} else if (allFiltersCovered && matchedCount === spec.fields.length && sort === undefined) {
 			// Full equality match on exact index key (every matching row is guaranteed in the index).
-			const score = 50 + matchedCount;
-			if (!bestComplete || score > bestComplete.score) {
-				bestComplete = { spec, prefixValues, coversSort: false, score };
-			}
+			bestComplete ??= { spec, prefixValues };
 		} else if (matchedCount > 0 && matchedCount === spec.fields.length) {
 			// Exact full-key equality index that narrows the candidate set without dropping any row.
 			if (!bestNarrow || matchedCount > bestNarrow.prefixValues.length) {
@@ -865,50 +827,60 @@ async function queryStore(
 
 	if (bestComplete) {
 		const index = store.index(bestComplete.spec.name);
-		if (bestComplete.coversSort && keyRange) {
+		const prefix: IDBValidKey[] = [table, ...bestComplete.prefixValues];
+		if (sort === undefined) {
+			// Exact equality key lookup.
+			const total = await settle(index.count(prefix), 'count indexed records');
+			const data = await readCursorPage(index, prefix, 'next', effectiveOffset, limit);
+			return { data, total };
+		}
+		const descending = params.order === 'desc';
+		// Only an index on exactly the filters, or the table when there are none, says how many rows match.
+		const exact =
+			allFilters.length === 0
+				? { name: TABLE_INDEX, key: table }
+				: bestNarrow?.prefixValues.length === allFilters.length
+					? { name: bestNarrow.spec.name, key: [table, ...bestNarrow.prefixValues] }
+					: undefined;
+		// Without a `limit`, the general path is quicker: it reads every match at once.
+		if (keyRange && exact && limit !== undefined) {
 			// `[-Infinity, Infinity]` covers every finite number and nothing else in IDB key order,
 			// so matching counts prove both (1) no row is missing the sort field and (2) every sort
 			// value is numeric (matching `queryRows`'s `compareSortValues` identically).
-			const numericRange = keyRange.bound(
-				[table, ...bestComplete.prefixValues, -Infinity],
-				[table, ...bestComplete.prefixValues, Number.POSITIVE_INFINITY]
-			);
-			const indexedCount = await settle(index.count(numericRange), 'count indexed records');
-			const expectedCount =
-				bestComplete.prefixValues.length === 0
-					? await settle(store.index(TABLE_INDEX).count(table), 'count records')
-					: await settle(
-							store
-								.index((bestComplete.prefixSpec as IndexedDbIndexSpec).name)
-								.count([table, ...bestComplete.prefixValues]),
-							'count prefix records'
-						);
-			if (indexedCount === expectedCount) {
-				const data = await readCursorPage(index, numericRange, direction, effectiveOffset, limit);
-				return { data, total: indexedCount };
-			}
-			// Some matching row lacks the sort field or has a non-numeric sort value: narrow via the
-			// exact-prefix index when available, otherwise fall back to reading the table.
-			if (bestComplete.prefixSpec) {
-				const stored = await settle<StoredRecord[]>(
-					store.index(bestComplete.prefixSpec.name).getAll([table, ...bestComplete.prefixValues]),
-					'list indexed records'
+			const highest = [...prefix, Number.POSITIVE_INFINITY];
+			const range = keyRange.bound([...prefix, -Infinity], highest);
+			const total = await settle(index.count(range), 'count indexed records');
+			const matching = await settle(store.index(exact.name).count(exact.key), 'count records');
+			if (total === matching) {
+				const page = await readCursorPage(
+					index,
+					range,
+					descending ? 'prev' : 'next',
+					effectiveOffset,
+					limit
 				);
-				const { rows: data, total } = queryRows(
-					stored.map((entry) => entry.row),
-					params
+				if (!descending || page.length === 0) return { data: page, total };
+				// A `prev` cursor also reverses the ID order of tied records, so it only finds which values
+				// the page holds. Read all their records, in ID order within each value, for `queryRows` to sort.
+				const keyOf = (row: Row | undefined) => [...prefix, row?.[sort]];
+				const first = keyOf(page[0]);
+				const above = await settle(
+					index.count(keyRange.bound(first, highest, true)),
+					'count records'
 				);
+				const values = keyRange.bound(keyOf(page.at(-1)), first);
+				const rows = await readCursorPage(index, values, 'next', 0, undefined);
+				const { rows: data } = queryRows(rows, {
+					sort,
+					order: 'desc',
+					offset: effectiveOffset - above,
+					limit,
+				});
 				return { data, total };
 			}
-			const rows = await readTable(store, table);
-			const { rows: data, total } = queryRows(rows, params);
-			return { data, total };
 		}
-		// Exact equality key lookup (no sort, or sort === 'id').
-		const key: IDBValidKey = [table, ...bestComplete.prefixValues];
-		const total = await settle(index.count(key), 'count indexed records');
-		const data = await readCursorPage(index, key, tableDirection, effectiveOffset, limit);
-		return { data, total };
+		// Otherwise, such as when a row has no numeric sort value, use the longest exact index, in
+		// `bestNarrow`, or the table.
 	}
 
 	// Exact full-key index narrowing: read only the matching slice (in ID order) instead of the whole table.
