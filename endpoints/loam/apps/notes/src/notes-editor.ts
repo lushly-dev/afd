@@ -35,6 +35,12 @@ interface Found {
 	title: string;
 }
 
+/** What a note holds. */
+interface NoteContent {
+	text: string;
+	embeds: string[];
+}
+
 /** A failed command as a rejection, with its code and suggestion, so the shell's toast can say them. */
 function refusal(
 	error: { code?: string; message?: string; suggestion?: string } | undefined
@@ -260,25 +266,35 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	declare counted: string;
 	/** Each embedded document's title, for its Remove button's name. */
 	declare titles: Record<string, string>;
-	/** The text as last read or saved: the draft is dirty when it differs. */
-	#saved = '';
+	/** The text as last read or saved: the draft is dirty when it differs, as it does from null, an unknown one. */
+	#saved: string | null = '';
 	/** The embeds as last read or saved, as a key. */
 	#savedEmbeds = '';
 	/** The caret when the picker opened, where a link goes. */
 	#caret: [number, number] = [0, 0];
 	#finding = 0;
-	/** The stored text a conflict found, until a person chooses. */
+	/** The other text a conflict found, until a person chooses. */
 	#theirs = '';
+	/** What the note held when last read or saved, not `#theirs` once a save has replaced that; null when unknown. */
+	#note: NoteContent | null = null;
 	#selection = '';
-	/** The text a save in flight is writing: its own event's re-read may land before the save returns. */
-	#saving: string | null = null;
+	/** What a save in flight is writing: its own event's re-read may land before the save returns. */
+	#saving: NoteContent | null = null;
+	/** A re-read during the save in flight found something other than what it is writing. */
+	#met = false;
 	/** The save in flight: one at a time, so two never overlap and a re-read never meets a half-written draft. */
 	#writing: Promise<void> = Promise.resolve();
 	#reading: Promise<void> | null = null;
+	/** The re-reads under way, which a save waits for: one may hold text the save has since replaced. */
+	#rereads: Promise<void> = Promise.resolve();
 	/** Whether the note has been read: until then a save would write over text the person never saw. */
 	#loaded = false;
 	/** The first read found text under what was already typed: a save waits for the person to choose. */
 	#unseen = false;
+	/** The conflict arrived while a save ran, which did not settle it: a later save waits for the person too. */
+	#arrived = false;
+	/** Whether the shell was last told that the note is unsaved. */
+	#told = false;
 	/** Why the last read failed, for a save that needed it. */
 	#failure: { code?: string; message?: string } | undefined;
 
@@ -308,14 +324,18 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	}
 
 	get dirty(): boolean {
-		return this.draft !== this.#saved || this.embeds.join(' ') !== this.#savedEmbeds;
+		return (
+			this.draft !== this.#saved ||
+			this.embeds.join(' ') !== this.#savedEmbeds ||
+			(this.#arrived && this.conflict)
+		);
 	}
 
 	#control(): HTMLTextAreaElement | null {
 		return this.area?.shadowRoot?.querySelector('textarea') ?? null;
 	}
 
-	async #content(): Promise<{ text: string; embeds: string[] } | undefined> {
+	async #content(): Promise<NoteContent | undefined> {
 		const id = this.document?.id;
 		if (!id || !this.context) return undefined;
 		const result = await this.context.client.call<{ text: string; embeds?: string[] }>(
@@ -337,8 +357,14 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		const { text } = content;
 		const first = !this.#loaded;
 		const edited = this.dirty;
-		// Embeds follow the store while this draft has not changed them.
 		const embeds = content.embeds.join(' ');
+		const held = this.#note;
+		this.#note = content;
+		if (this.#saving) {
+			this.#meet(content, this.#saving);
+			return;
+		}
+		// Embeds follow the store while this draft has not changed them.
 		if (first || this.embeds.join(' ') === this.#savedEmbeds) {
 			this.#savedEmbeds = embeds;
 			// Before the first read this holds only what the person added, which is kept.
@@ -361,31 +387,55 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			if (edited && !this.dirty) this.#report();
 			return;
 		}
+		// The note still holds what a save wrote over the other text, which only this conflict now has.
+		if (this.#arrived && text === (held ? held.text : this.#saved) && text !== this.#theirs) return;
 		// The store holds the draft itself, as after this editor's own save: clean, with no conflict.
 		if (text === this.draft) {
 			this.#saved = text;
-			this.#unseen = false;
-			this.conflict = false;
+			this.#settle();
 			this.#report();
 			return;
 		}
 		// The other change was undone: no conflict is left, unless the person has yet to see the stored text.
 		if (text === this.#saved) {
 			this.#theirs = text;
-			if (!this.#unseen) this.conflict = false;
+			if (!this.#unseen) this.#settle();
 			return;
 		}
-		if (text === this.#saving) return;
 		if (!this.dirty) {
 			this.#saved = text;
-			this.#unseen = false;
-			this.conflict = false;
+			this.#settle();
 			this.#replace(text);
 			return;
 		}
 		// Neither loses text until a person chooses (D7).
 		this.#theirs = text;
 		this.conflict = true;
+	}
+
+	/** A re-read while a save runs: it changes no draft, and other text is a conflict the save does not settle. */
+	#meet({ text, embeds }: NoteContent, saving: NoteContent): void {
+		if (text === saving.text && embeds.join(' ') === saving.embeds.join(' ')) return;
+		this.#met = true;
+		if (text === saving.text) return;
+		// The text the save began from: nothing else changed, or the other change was undone.
+		if (text === this.#saved) this.#settle();
+		else if (!this.conflict || text !== this.#theirs) this.#arrive(text);
+	}
+
+	#arrive(text: string): void {
+		this.#theirs = text;
+		this.#arrived = true;
+		this.conflict = true;
+		// A tab the shell takes for saved closes without asking.
+		if (!this.#told) this.#report();
+	}
+
+	/** No conflict is left. */
+	#settle(): void {
+		this.#unseen = false;
+		this.#arrived = false;
+		this.conflict = false;
 	}
 
 	/** The draft becomes `text`, the caret kept by offset. */
@@ -403,9 +453,10 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	}
 
 	#report(): void {
+		this.#told = this.dirty;
 		this.dispatchEvent(
 			new CustomEvent(EDITOR_DIRTY_EVENT, {
-				detail: { dirty: this.dirty },
+				detail: { dirty: this.#told },
 				bubbles: true,
 				composed: true,
 			})
@@ -435,7 +486,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 
 	/** A save would write over text the person has not seen, and they have not chosen yet. */
 	get #undecided(): boolean {
-		return this.#unseen && this.conflict;
+		return (this.#unseen || this.#arrived) && this.conflict;
 	}
 
 	/**
@@ -479,19 +530,67 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		}
 		const text = this.draft;
 		const embeds = [...this.embeds];
-		this.#saving = text;
-		let result: Awaited<ReturnType<AppContextV1['client']['call']>>;
+		const before = this.#savedEmbeds.split(' ');
+		const sent: NoteContent = { text, embeds };
+		this.#saving = sent;
+		this.#met = false;
+		let known = true;
+		let note = sent;
 		try {
-			result = await this.context.client.call('notes-content-set', { document: id, text, embeds });
+			const result = await this.context.client.call('notes-content-set', {
+				document: id,
+				text,
+				embeds,
+			});
+			if (!result.success) throw refusal(result.error);
+			await this.#reread();
+			// Whether the other change came before this save or after it, only the note can say.
+			while (this.#met) {
+				this.#met = false;
+				const held = await this.#content();
+				if (held) this.#note = held;
+				known = held !== undefined;
+				await this.#reread();
+				note = this.#note ?? note;
+			}
 		} finally {
 			this.#saving = null;
 		}
-		if (!result.success) throw refusal(result.error);
 		this.#saved = text;
-		this.#savedEmbeds = embeds.join(' ');
-		this.conflict = false;
-		this.#report();
-		await this.#link(id, text, embeds);
+		this.#savedEmbeds = (known ? note : sent).embeds.join(' ');
+		// Read back, the note's embeds, with what this save added and without what it removed.
+		if (known && note !== sent && this.embeds.join(' ') === embeds.join(' ')) {
+			this.embeds = [
+				...note.embeds.filter((each) => embeds.includes(each) || !before.includes(each)),
+				...embeds.filter((each) => !before.includes(each) && !note.embeds.includes(each)),
+			].slice(0, MAX_EMBEDS);
+		}
+		this.#note = known ? note : null;
+		if (note.text !== text && note.text === this.draft) {
+			this.#saved = known ? note.text : null;
+			this.#settle();
+		} else if (note.text !== text) this.#arrive(note.text);
+		else if (!this.#arrived) this.#settle();
+		if (!this.#undecided) this.#report();
+		// The links are of what the note holds: text that replaced this save's is its own writer's to link.
+		if (known && note.text === text) await this.#link(id, text, note.embeds);
+		// Resolved, the shell would let a closing editor go, and the choice with it.
+		if (this.#undecided) {
+			throw refusal({
+				code: 'CONFLICT',
+				message: 'This note changed elsewhere while it was being saved',
+				suggestion: 'Choose Keep mine or Use theirs.',
+			});
+		}
+	}
+
+	/** Every re-read asked for so far, and any asked for meanwhile, has answered. */
+	async #reread(): Promise<void> {
+		let seen: Promise<void>;
+		do {
+			seen = this.#rereads;
+			await seen;
+		} while (seen !== this.#rereads);
 	}
 
 	/**
@@ -591,23 +690,21 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 
 	/** Another call changed the note: an agent's, another editor's save, an undo, or this one's (5.7). */
 	documentChanged(_change: DocumentChangeV1): void {
-		void this.#read();
+		this.#rereads = Promise.allSettled([this.#rereads, this.#read()]).then(() => {});
 	}
 
 	/** Keep the draft: the stored text is what it now differs from, and the next save writes it over. */
 	keepMine(): void {
-		this.#unseen = false;
-		this.#saved = this.#theirs;
-		this.conflict = false;
+		this.#saved = this.#note?.text ?? null;
+		this.#settle();
 		this.#report();
 	}
 
-	/** Take the stored text, and the draft is clean. */
+	/** Take the other text. The draft is clean, or an unsaved edit when a save had replaced that text. */
 	useTheirs(): void {
-		this.#unseen = false;
-		this.#saved = this.#theirs;
+		this.#saved = this.#note?.text ?? null;
 		this.#replace(this.#theirs);
-		this.conflict = false;
+		this.#settle();
 		this.#report();
 	}
 
