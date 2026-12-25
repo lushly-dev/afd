@@ -476,7 +476,8 @@ export function parseSpecimenArgs(
 	for (let i = 0; i < args.length; i++) {
 		if (i === actionIndex) continue;
 		const item = args[i];
-		if (!item) continue;
+		// Skipping it would leave no id, which for many commands means every specimen.
+		if (!item) throw new Error(`An argument to ${action} is empty; it needs a value`);
 		if (!item.startsWith('--')) {
 			positionals.push(item);
 			continue;
