@@ -470,12 +470,16 @@ class AFDLinter:
             if not file_path.is_file():
                 continue
 
+            # Match below the linted folder only: the folders above it say
+            # nothing about its content (a checkout in .claude/worktrees/).
+            relative = file_path.relative_to(path)
+
             # Skip by directory name
-            if any(skip in file_path.parts for skip in self.SKIP_DIRS):
+            if any(skip in relative.parts for skip in self.SKIP_DIRS):
                 continue
 
             # Skip by path pattern (substring)
-            path_str = str(file_path)
+            path_str = str(relative)
             if any(pattern in path_str for pattern in self.SKIP_PATH_PATTERNS):
                 continue
 
