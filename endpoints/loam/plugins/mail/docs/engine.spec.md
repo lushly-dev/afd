@@ -137,7 +137,7 @@ Each crate's maintenance history was not read.
 | `async-imap` | 0.12 | MIT or Apache-2.0 | IMAP | Checked by step B3. With `imap-proto` 0.17 it parses `VANISHED`, `HIGHESTMODSEQ`, `MODSEQ` and the `COPYUID` code, and it has `UID EXPUNGE`. It has no call that opens a mailbox with QRESYNC, and it sets aside on a bounded channel, dropping when full, any response its own calls do not expect. So the engine uses it for the connection, the sign-in and the parser, sends its own commands and reads every response itself. `imap-codec` is not needed |
 | `rustls`, `tokio-rustls`, `rustls-native-certs` | 0.23, 0.26, 0.8 | MIT, Apache-2.0 or ISC | TLS to the provider, with the operating system's certificates | Added by step B3, with `ring` rather than the default `aws-lc-rs`, which needs CMake to build |
 | `lettre` | 0.11 | MIT | SMTP, from phase D | Not added: step D3's second part spoke SMTP submission directly over `tokio` and `rustls` (reusing IMAP's TLS setup) for exact control over the handover boundary (`.\r\n` written -> `unknown`) with no new dependency |
-| `keyring-core`, `apple-native-keyring-store` | 1, 1 | MIT or Apache-2.0 | The operating system's keychain | Step B3 took these in place of `keyring` 4.2, which advises an application that knows its platforms to link them directly. macOS only for now: on another platform adding an account says there is no keychain yet |
+| `keyring-core`, `apple-native-keyring-store` | 1, 1 | MIT or Apache-2.0 | The operating system's keychain | Step B3 took these in place of `keyring` 4.2, which advises an application that knows its platforms to link them directly. macOS only: Windows is called directly, from `engine/windows` ([3.1](#31-the-data-directory)), and on another platform adding an account says there is no keychain yet |
 | `getrandom` | 0.4 | MIT or Apache-2.0 | The approval middleware's key, made afresh for each process; the tokens of [3.3](#33-callers); the SMTP Message-ID | Already in the lockfile through `tantivy` and `rmcp` (by `uuid` and `rand`). #1846 moved the engine's own dependency from 0.3 to 0.4 without changing its calls |
 | `tokio` | 1 | MIT | Running a command from the command line; the `afd` crate's deadlines use it; the connection to the provider; the server | Step B5 added `rt-multi-thread`, `io-std` and `sync` to `rt`, `time`, `net`, `io-util`, `signal` and `macros` |
 | `axum`, `tower` | 0.8, 0.5 | MIT | The server's routes and the layer in front of them ([3.4](#34-the-http-surface)) | Added by step B5, new to the lockfile with the crates they bring; `axum` without its default features, with `http1` and `tokio`. The MCP SDK's HTTP service is a `tower` service that `axum` mounts |
@@ -189,7 +189,12 @@ need `unsafe` code, which the engine forbids, so they are in a crate of their ow
 
 Account credentials and refresh tokens are in the keychain, never in this directory. On macOS
 an account's sign-in is a generic password in the person's login keychain, with the service
-`loam-mail` and the account `<provider>:<address>`. The tokens
+`loam-mail` and the account `<provider>:<address>`. On Windows ([#6023](https://github.com/lushly-dev/afd/issues/6023))
+it is a generic credential in Credential Manager named `loam-mail/<provider>:<address>`, kept on
+this computer and never roamed. Windows compares those names without regard to case, so a capital
+letter is written as `^` and its small one, and it keeps at most 2,560 bytes of UTF-16, more than a
+password or a Gmail sign-in takes. Linux has no store yet:
+adding an account there says so. The tokens
 agents present are stored as hashes. `cli.token` is the one secret kept here in clear, because the
 command line has to read it. Whoever can read it can read the mail beside it, and can also act
 as the person toward a running server ([3.5](#35-commands-only-a-person-may-run)).
@@ -3123,6 +3128,7 @@ Beside the proposal's [section 12](../../../../../docs/features/active/mail/mail
 - Syncing drafts with the provider.
 - Encryption of the engine's own (M21).
 - Task support on any command but `mail-sync`.
-- Windows and Linux are not excluded, and nothing here is specific to macOS but the path named
-  in [3.1](#31-the-data-directory). Linux runs every test. On Windows, Loam's desktop workflow runs
-  the owner-only files' tests and the engine's test build against Loam (P5-A9), daily and by hand.
+- Windows and Linux are not excluded. Linux runs every test but the Windows ones, and has no store for a sign-in yet
+  ([3.1](#31-the-data-directory)). On Windows, Loam's desktop workflow runs the tests of the
+  owner-only files and kept sign-ins, and the engine's test build against Loam (P5-A9), daily and by
+  hand.

@@ -572,7 +572,7 @@ pub(super) fn send_provider_failure(error: &ProviderError) -> CommandError {
             .with_suggestion("Sign in to the account again."),
         ProviderError::ReadOnly => crate::commands::provider_failure(error),
         ProviderError::Keychain => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
-            .with_suggestion("Unlock the keychain, then try again."),
+            .with_suggestion(crate::secrets::REFUSED_SUGGESTION),
         ProviderError::NoCredential => CommandError::new("SIGN_IN_REQUIRED", error.to_string())
             .with_suggestion("Store the account's sign-in, then try again."),
         ProviderError::Limit(_) => CommandError::new("PROVIDER_LIMIT", error.to_string())

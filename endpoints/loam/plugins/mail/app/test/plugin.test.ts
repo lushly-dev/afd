@@ -19,6 +19,7 @@ import {
 	readAppManifest,
 } from '@lushly-dev/loam-cli';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildPlugin, enginePath, engineTarget, manifestFor } from '../scripts/build-plugin.mjs';
 import { APP_READS, CHANGES, DECISIONS, HELD, NEVER, PART_SENDS, READS, WRITES } from './grant.js';
 
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -26,6 +27,8 @@ const MAIL_ROOT = join(APP_ROOT, '..');
 const MOUNT_ROOT = join(MAIL_ROOT, 'mount');
 const PLUGIN_TOML = join(MAIL_ROOT, 'loam-plugin.toml');
 const README = join(MAIL_ROOT, 'README.md');
+/** Where Mail ships: the platforms its engine can keep a sign-in on (`engine/src/secrets.rs`). */
+const SHIPPED = ['darwin-arm64', 'windows-x64'];
 
 /** One command's table of an instance entry: its exposure's flags and its preview, if it has one. */
 interface EntryCommand {
@@ -85,6 +88,16 @@ function entryOf(text: string, prefix: string): Map<string, EntryCommand> {
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
+/** The header of a Windows program for x64, all that says which platform it is for. */
+function windowsEngine(): Buffer {
+	const program = Buffer.alloc(72);
+	program.write('MZ', 0, 'latin1');
+	program.writeUInt32LE(64, 60);
+	program.write('PE', 64, 'latin1');
+	program.writeUInt16LE(0x8664, 68);
+	return program;
+}
+
 const scratchDirs: string[] = [];
 
 afterEach(async () => {
@@ -129,7 +142,7 @@ describe('mail loam-plugin.toml', () => {
 			await writeFile(join(appOut, 'dist', 'native.js'), 'export default {};\n');
 		}
 
-		// Stage a fixture engine binary matching the supported artifact declared in `loam-plugin.toml`.
+		// Stage a fixture engine binary for every platform `loam-plugin.toml` ships on.
 		const rawToml = await readFile(PLUGIN_TOML, 'utf8');
 		const placeholderDigest = '0'.repeat(64);
 		const fixtureBytes = Buffer.from('#!/bin/sh\necho loam-mail 0.1.0\n');
@@ -137,10 +150,12 @@ describe('mail loam-plugin.toml', () => {
 		const stagedToml = rawToml.replaceAll(placeholderDigest, fixtureDigest);
 		await writeFile(join(sourceDir, 'loam-plugin.toml'), stagedToml);
 
-		const full = join(sourceDir, 'engines', 'darwin-arm64', 'loam-mail');
-		await mkdir(dirname(full), { recursive: true });
-		await writeFile(full, fixtureBytes);
-		await chmod(full, 0o755);
+		for (const target of SHIPPED) {
+			const full = join(sourceDir, enginePath(target));
+			await mkdir(dirname(full), { recursive: true });
+			await writeFile(full, fixtureBytes);
+			await chmod(full, 0o755);
+		}
 
 		// 1. Check the staged plugin source.
 		const checked = await pluginCheck({ dir: sourceDir });
@@ -148,6 +163,7 @@ describe('mail loam-plugin.toml', () => {
 		expect(checked.ok).toBe(true);
 		expect(checked.form).toBe('source');
 		expect(checked.manifest?.plugin.id).toBe('mail');
+		expect(checked.engines?.map(({ target }) => target).sort()).toEqual(SHIPPED);
 		expect(checked.manifest?.engine?.auth.mode).toBe('approver');
 		expect(checked.manifest?.engine?.mount?.approvals).toBe('shell');
 		expect(checked.manifest?.engine?.mount?.labels).toBe('per-part');
@@ -199,6 +215,68 @@ describe('mail loam-plugin.toml', () => {
 		expect(recheckedArchive.refusals).toEqual([]);
 		expect(recheckedArchive.form).toBe('archive');
 		expect(recheckedArchive.bundleSha256).toBe(checked.bundleSha256);
+	}, 10_000);
+
+	it('build-plugin names the one platform it was given, with its own checksum', async () => {
+		const template = await readFile(PLUGIN_TOML, 'utf8');
+		const digest = 'ab'.repeat(32);
+		const manifest = manifestFor(template, 'windows-x64', digest);
+		expect(manifest.match(/^\[engine\.artifacts\..+$/gm)).toEqual([
+			'[engine.artifacts."windows-x64"]',
+		]);
+		expect(manifest).toContain(
+			`path = "engines/windows-x64/loam-mail.exe"\nsha256 = "${digest}"\n`
+		);
+		expect(manifest).not.toContain('0'.repeat(64));
+		expect(entryOf(manifest, 'engine.mount.commands')).toEqual(
+			entryOf(template, 'engine.mount.commands')
+		);
+		expect(() => manifestFor('[plugin]\n', 'windows-x64', digest)).toThrow('no [engine.artifacts');
+		expect(enginePath('linux-x64')).toBe('engines/linux-x64/loam-mail');
+	});
+
+	it('build-plugin reads the platform from the engine, and refuses what is not one', () => {
+		const elf = Buffer.alloc(64);
+		elf.writeUInt32BE(0x7f454c46, 0);
+		elf.writeUInt16LE(0xb7, 18);
+		expect(engineTarget(elf)).toBe('linux-arm64');
+		const machO = Buffer.alloc(64);
+		machO.writeUInt32LE(0xfeedfacf, 0);
+		machO.writeUInt32LE(0x0100000c, 4);
+		expect(engineTarget(machO)).toBe('darwin-arm64');
+		expect(engineTarget(windowsEngine())).toBe('windows-x64');
+		const other = windowsEngine();
+		other.writeUInt16LE(0x014c, 68); // 32-bit x86
+		for (const program of [other, Buffer.from('the engine'), Buffer.alloc(64)])
+			expect(() => engineTarget(program)).toThrow('not a program for a platform');
+	});
+
+	it('build-plugin makes a .loam-plugin that loam plugin check accepts', async () => {
+		const scratch = await mkdtemp(join(tmpdir(), 'loam-mail-build-plugin-'));
+		scratchDirs.push(scratch);
+		const engine = join(scratch, 'built-engine');
+		await writeFile(engine, windowsEngine());
+		await expect(
+			buildPlugin({ engine, out: join(APP_ROOT, 'dist', `mail${PLUGIN_ARCHIVE_EXTENSION}`) })
+		).rejects.toThrow('which is packed');
+		const out = join(scratch, 'new', `mail${PLUGIN_ARCHIVE_EXTENSION}`);
+		const building = buildPlugin({ engine, out });
+		if (!existsSync(join(APP_ROOT, 'dist', 'native.js'))) {
+			await expect(building).rejects.toThrow('ENTRY_NOT_BUILT');
+			return;
+		}
+		const built = await building;
+		const checked = await pluginCheck({ dir: built.out });
+		expect(checked.refusals).toEqual([]);
+		expect(checked.form).toBe('archive');
+		expect(checked.bundleSha256).toBe(built.bundleSha256);
+		expect(checked.engines).toEqual([
+			{
+				target: 'windows-x64',
+				path: 'engines/windows-x64/loam-mail.exe',
+				sha256: sha256(windowsEngine()),
+			},
+		]);
 	}, 10_000);
 
 	it("A-T1: every command the mail app calls has its entry, the same in loam-plugin.toml and the README's hand entry, and the grant holds nothing it must not", async () => {

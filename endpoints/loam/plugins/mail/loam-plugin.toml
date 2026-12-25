@@ -1,6 +1,6 @@
 # Loam Mail plugin bundle manifest (phase 5 no-terminal amendment, section 4; D166).
-# Staging a bundle for `loam plugin pack` packs `mount/` -> `apps/mail`, `app/` -> `apps/mailapp`,
-# places each target's release `loam-mail` binary under `engines/<target>/`, and fills in its SHA-256.
+# `app/scripts/build-plugin.mjs` packs `mount/` -> `apps/mail` and `app/` -> `apps/mailapp`, places one
+# target's release `loam-mail` binary under `engines/<target>/`, and names that target with its SHA-256.
 plugin_manifest_version = 1
 
 [plugin]
@@ -25,11 +25,15 @@ kind = "http-service"
 mount_app = "mail"
 service_mode = "login"
 
-# Placeholder digest replaced with the built target's SHA-256 when staging a release bundle.
-# Mail currently ships on macOS (`darwin-arm64`) only; `windows-x64` and `linux-x64` join
-# once their platform keychains land (docs/plugin.spec.md §14).
+# Each placeholder digest is replaced with the built target's SHA-256 when a bundle is built.
+# Mail ships where it can keep a sign-in: macOS and Windows. `linux-x64` joins once it has a
+# store there (docs/plugin.spec.md §14).
 [engine.artifacts."darwin-arm64"]
 path = "engines/darwin-arm64/loam-mail"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[engine.artifacts."windows-x64"]
+path = "engines/windows-x64/loam-mail.exe"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [engine.auth]

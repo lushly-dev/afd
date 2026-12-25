@@ -27,7 +27,7 @@ F3, F4 and F5: accounts, tokens (agent and approver), sync, threads/messages/att
 and screening, stream/burst/proposed stories, selections, per-account policies, undoable mailbox
 changes and proposals, drafts, SMTP send, unsubscribe, grounded records, reply sets, and the Loam
 mount package. Whatever came from mail, a file's bytes included, sits in a part of a result
-labelled `"trust": "content"`. It syncs an iCloud account over IMAP. To add one, at a terminal on macOS, with an
+labelled `"trust": "content"`. It syncs an iCloud account over IMAP. To add one, at a terminal on macOS or Windows, with an
 [app-specific password](https://support.apple.com/en-us/102654):
 
 ```sh
@@ -39,8 +39,13 @@ cargo run --release -- mail-search '{"query": "invoice"}'
 ```
 
 `mail-account-add` is a person's command: it says what it will do and asks, then asks for the
-password without showing it, keeps it in the login keychain (service `loam-mail`), and signs in
-to check it. Run from a script, it fails with `PERSON_REQUIRED`. So far it has:
+password without showing it, keeps it in the login keychain (service `loam-mail`) or, on Windows,
+in Credential Manager (`loam-mail/icloud:<the address>`, a capital letter written as `^` and its
+small one), and signs in to check it. Run from a script, it fails with `PERSON_REQUIRED`. On Windows
+use PowerShell: Git Bash's own window cannot hide a password, and the command refuses there. In
+Windows PowerShell 5.1, write each `"` of the input as `\"`.
+
+So far it has:
 
 - **The data directory** (`src/home.rs`): where it is, and the lock that lets one process own it.
 - **The log** (`src/log.rs`): each message's bytes as the provider returned them, one compressed
@@ -64,7 +69,7 @@ to check it. Run from a script, it fails with `PERSON_REQUIRED`. So far it has:
   no protocol, and its IMAP implementation, which only reads.
 - **Sync** (`src/sync.rs`): a pass over an account, mailboxes taking turns, resumable after any
   stop; `src/store/sync.rs` is what it reads and records in the store.
-- **The keychain** (`src/secrets.rs`): where an account's sign-in is kept.
+- **The keychain** (`src/secrets.rs`): where an account's sign-in is kept. Linux has no store yet.
 - **The commands** (`src/commands.rs`, the read commands in `src/read.rs`, the sender
   commands in `src/senders.rs`, screening's in `src/screening.rs` and the stories' in
   `src/stories.rs`, over `src/engine.rs`); a message's body is fetched when it is opened
@@ -124,7 +129,7 @@ for the full contract.
    loam-mail serve --port 7461
    ```
 
-2. At the engine's terminal on macOS, mint an approver token for Loam and approve the hold:
+2. At the engine's terminal, mint an approver token for Loam and approve the hold:
 
    ```sh
    loam-mail mail-token-create '{"name":"Loam","role":"approver"}' --out <token-file>
@@ -358,6 +363,22 @@ Loam's desktop suite mounts the engine with this entry on every Linux and Window
 against a test build seeded by `loam-mail test-world --seed loam-desktop`, with the mail app beside it.
 
 ## Plugin bundle & no-terminal pairing (Loam step 9)
+
+To build the install file for this computer (macOS or Windows) and install it in Loam's desktop app:
+
+```sh
+pnpm -F "@lushly-dev/loam-app-mail..." -F "!@lushly-dev/loam-host" build
+pnpm -F @lushly-dev/loam-app-mail run pack:plugin   # builds the release engine; writes plugins/mail/dist/mail.loam-plugin
+loam-desktop plugin install endpoints/loam/plugins/mail/dist/mail.loam-plugin
+```
+
+Loam's Plugins window installs the same file. An account is still added at a terminal, with the
+installed engine; the command goes to the engine already running. In Windows PowerShell 5.1:
+
+```powershell
+$mail = (Resolve-Path "$env:APPDATA\dev.lushly.loam\plugins\mail\*\engines\windows-x64\loam-mail.exe").Path
+& $mail mail-account-add '{\"provider\": \"icloud\", \"address\": \"you@icloud.com\"}'
+```
 
 `loam-plugin.toml` declares the Mail plugin bundle (`apps/mail`, `apps/mailapp`, `loam-mail`
 `http-service` artifacts, `auth.mode = "approver"`, `labels = "per-part"`, `approvals = "shell"`,

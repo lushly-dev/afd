@@ -29,7 +29,7 @@ const PERSON_BUDGET: u64 = 1 << 40;
 
 use crate::PROGRAM;
 use crate::commands::{CredentialKind, credential_for};
-use crate::secrets::Secrets;
+use crate::secrets::{REFUSED_SUGGESTION, Secrets, SecretsError};
 
 /// Exit status of a run that did what was asked.
 pub const EXIT_OK: u8 = 0;
@@ -516,7 +516,7 @@ fn run_command(
                     let before = match secrets.get(&ask.key) {
                         Ok(before) => before,
                         Err(error) => {
-                            writeln!(err, "{PROGRAM}: {error}. Nothing was done.")?;
+                            writeln!(err, "{PROGRAM}: {}", refusal(&error))?;
                             return Ok(EXIT_FAILED);
                         }
                     };
@@ -553,7 +553,7 @@ fn run_command(
                     // Kept just before the sign-in that checks it, which
                     // Ctrl-C can stop; it is put back below if it does.
                     if let Err(error) = secrets.set(&ask.key, &secret) {
-                        writeln!(err, "{PROGRAM}: {error}. Nothing was done.")?;
+                        writeln!(err, "{PROGRAM}: {}", refusal(&error))?;
                         return Ok(EXIT_FAILED);
                     }
                     kept = Some((ask.key, before));
@@ -740,6 +740,15 @@ pub fn stopped() -> impl std::future::Future<Output = ()> + Send + 'static {
             () = arrives(terminate) => {}
         }
     }
+}
+
+/// Why no sign-in was kept or read, and what the person can do about it.
+fn refusal(error: &SecretsError) -> String {
+    let advice = match error {
+        SecretsError::Refused => format!(" {REFUSED_SUGGESTION}"),
+        SecretsError::Unsupported => String::new(),
+    };
+    format!("{error}. Nothing was done.{advice}")
 }
 
 /// What completes when the person presses Ctrl-C. A signal that cannot be

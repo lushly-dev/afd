@@ -126,8 +126,21 @@ pub(crate) fn read_without_echo() -> std::io::Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
+/// Reads a line from standard input with the console's echo off, and puts the
+/// echo back, also when Ctrl-C ends the program.
+#[cfg(windows)]
+pub(crate) fn read_without_echo() -> std::io::Result<String> {
+    let line = loam_mail_windows::read_line_hidden().map_err(|error| match error.kind() {
+        std::io::ErrorKind::Unsupported => std::io::Error::other(
+            "this window cannot hide a password; use PowerShell or Command Prompt in Windows Terminal",
+        ),
+        _ => error,
+    })?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 /// Without a way to turn the echo off, no secret is read.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn read_without_echo() -> std::io::Result<String> {
     Err(std::io::Error::other(
         "this platform's terminal cannot hide a password yet",

@@ -842,8 +842,8 @@ E8 and E9 only narrow what a change or a selection touches and change no exposur
 **Loam follow-ups, open, that the app meets:** an inactive app's confirmation is answered in the
 inbox, whose preview collapses runs of spaces and shows default-ignorable characters as themselves
 (phase 5's follow-up from #2137's final check); the slot keeps them. Mail's plugin bundle ships an
-engine for `darwin-arm64` only (`loam-plugin.toml`, plugin 14), so the app is useful on macOS
-alone until the engine's Windows and Linux stores exist.
+engine for `darwin-arm64` and `windows-x64` (`loam-plugin.toml`, plugin 14), so the app is useful on
+macOS and Windows, and on Linux once the engine has a store for sign-ins there.
 
 ## 12. Points this amendment reads one way
 
