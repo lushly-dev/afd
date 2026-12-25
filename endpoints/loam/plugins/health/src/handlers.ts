@@ -40,6 +40,7 @@ export const REPORT_ID_PATTERN = /^hr_[a-z0-9]{12}$/;
 
 export interface ImportReportInput {
 	id?: string;
+	importedAt?: number;
 	payload?: string;
 	report?: Record<string, unknown>;
 	source?: string;
@@ -224,6 +225,14 @@ async function handleImport(
 			suggestion: 'Grant `clock` to the Health app in the deployment configuration.',
 		});
 	}
+	if (input.id === undefined && input.importedAt !== undefined) {
+		return failure({
+			code: 'VALIDATION_ERROR',
+			message: 'An import time (`importedAt`) was given without the `id` of a removed report.',
+			suggestion:
+				'Leave out `importedAt` to import a new report; it is only used with `id` to restore a removed report.',
+		});
+	}
 	if (input.id === undefined && !context.random) {
 		return failure({
 			code: 'APP_GRANT_MISSING',
@@ -291,7 +300,7 @@ async function handleImport(
 			suggestion: 'Call health-report-import again to draw a new report id.',
 		});
 	}
-	const importedAt = context.now();
+	const importedAt = input.importedAt ?? context.now();
 	const stored: StoredHealthReport = {
 		id,
 		source,
@@ -435,6 +444,7 @@ async function handleRemove(
 			undoCommand: 'health-report-import',
 			undoArgs: {
 				id: record.id,
+				importedAt: record.importedAt,
 				report: record.report,
 				source: record.source,
 				stripPaths: record.pathsStripped,
