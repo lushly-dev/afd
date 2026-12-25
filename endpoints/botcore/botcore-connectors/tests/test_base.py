@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, patch
+
 import httpx
 import pytest
 import respx
@@ -255,6 +257,58 @@ class TestRetry:
         assert result.error.code == "SERVICE_ERROR"
         # 1 initial + 2 retries = 3 total
         assert route.call_count == 3
+
+    LOST_ANSWERS = [
+        httpx.ReadTimeout("no answer"),
+        httpx.ReadError("connection reset"),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        *(httpx.Response(status, json={}) for status in (500, 502, 503, 504)),
+    ]
+    NOT_ACTED_ON = [
+        httpx.ConnectError("refused"),
+        httpx.ConnectTimeout("no connection"),
+        httpx.Response(429, json={}),
+    ]
+
+    async def _call(self, method: str, first: Exception | httpx.Response):
+        """Call once against a service whose first outcome is *first* and whose next is a 200."""
+        with respx.mock, patch("botcore_connectors.base.asyncio.sleep", AsyncMock()):
+            route = respx.route(method=method, url=f"{BASE}/items").mock(
+                side_effect=[first, httpx.Response(200, json={"ok": True})]
+            )
+            async with ConnectorBase(ConnectorContext(base_url=BASE)) as c:
+                result = await c.api_call(method, "/items", json={})
+            return result, route.call_count
+
+    @pytest.mark.parametrize("method", ["POST", "PATCH"])
+    @pytest.mark.parametrize("lost", LOST_ANSWERS, ids=repr)
+    async def test_write_with_lost_answer_is_not_resent(
+        self, method: str, lost: Exception | httpx.Response
+    ) -> None:
+        result, sent = await self._call(method, lost)
+
+        assert sent == 1
+        assert result.error is not None
+        assert result.error.code == "OUTCOME_UNKNOWN"
+        assert result.error.retryable is False
+        assert "check whether the item exists" in result.error.suggestion
+
+    @pytest.mark.parametrize("refused", NOT_ACTED_ON, ids=repr)
+    async def test_write_not_acted_on_is_resent(self, refused: Exception | httpx.Response) -> None:
+        result, sent = await self._call("POST", refused)
+
+        assert result.success is True
+        assert sent == 2
+
+    @pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+    @pytest.mark.parametrize("lost", LOST_ANSWERS, ids=repr)
+    async def test_repeatable_method_with_lost_answer_is_resent(
+        self, method: str, lost: Exception | httpx.Response
+    ) -> None:
+        result, sent = await self._call(method, lost)
+
+        assert result.success is True
+        assert sent == 2
 
 
 # ---------------------------------------------------------------------------

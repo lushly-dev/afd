@@ -21,12 +21,19 @@ from botcore_connectors.errors import (
     github_auth_missing,
     map_status_to_error,
     network_error,
+    outcome_unknown,
 )
 
 logger = logging.getLogger(__name__)
 
 # Network errors get fewer retries than HTTP errors (per spec).
 _MAX_NETWORK_RETRIES = 2
+
+# Sending one of these twice can do the work twice.
+_UNREPEATABLE_METHODS = frozenset({"POST", "PATCH"})
+
+# Failures raised before any of the request was sent.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class ConnectorContext(BaseModel):
@@ -152,8 +159,13 @@ class ConnectorBase:
         params: dict[str, str] | None,
         headers: dict[str, str],
     ) -> CommandResult[dict[str, Any]]:
-        """Retry loop with rate-limit gating."""
+        """Retry loop with rate-limit gating.
+
+        A method that is not safe to repeat is sent again only when the service certainly
+        did not act on it; otherwise the result is ``OUTCOME_UNKNOWN``.
+        """
         ctx = self.context
+        repeatable = method.upper() not in _UNREPEATABLE_METHODS
         last_result: CommandResult[dict[str, Any]] | None = None
         network_failures = 0
 
@@ -164,7 +176,13 @@ class ConnectorBase:
 
             try:
                 response = await self._send(method, path, json, params, headers)
-            except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
+            except (
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,  # the server closed the connection without answering
+            ) as exc:
+                if not repeatable and not isinstance(exc, _NOT_SENT):
+                    return outcome_unknown(f"Network error: {exc}")
                 network_failures += 1
                 last_result = network_error(exc)
                 if network_failures > _MAX_NETWORK_RETRIES:
@@ -176,6 +194,10 @@ class ConnectorBase:
                 return _success_from_response(response)
 
             last_result = _error_from_response(response)
+
+            if not repeatable and response.status_code >= 500:
+                assert last_result.error is not None  # noqa: S101
+                return outcome_unknown(last_result.error.message)
 
             if response.status_code not in RETRYABLE_STATUS_CODES:
                 return last_result

@@ -107,6 +107,19 @@ def network_error(exc: Exception) -> CommandResult[dict[str, Any]]:
     )
 
 
+def outcome_unknown(detail: str) -> CommandResult[dict[str, Any]]:
+    """A write got no usable answer, so the service may or may not have done it."""
+    return error(
+        "OUTCOME_UNKNOWN",
+        f"The outcome of this request is unknown: {detail}",
+        suggestion=(
+            "The service may have done this already; check whether the item exists before "
+            "trying again"
+        ),
+        retryable=False,
+    )
+
+
 def github_auth_missing() -> CommandResult[dict[str, Any]]:
     """No GitHub credentials could be resolved."""
     return error(
