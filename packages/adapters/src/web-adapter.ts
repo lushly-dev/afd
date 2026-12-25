@@ -289,9 +289,11 @@ export const WebAdapter = {
 			}
 		}
 
-		// Confidence
+		// Confidence and reasoning, either of which can be given alone
 		if (result.confidence !== undefined) {
 			sections.push(this.renderConfidence(result.confidence, result.reasoning, options));
+		} else if (result.reasoning) {
+			sections.push(`<pre>${spanWriter(options)(result.reasoning, StatusType.MUTED)}</pre>`);
 		}
 
 		// Warnings

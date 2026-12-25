@@ -20,6 +20,8 @@ exports[`styling > renderCommandResult, package results > leaves the default out
 <pre><span style="color: var(--afd-warning, #f59e0b); font-weight: bold;">1 warning(s):</span><br><span style="color: var(--afd-warning, #f59e0b);">  ⚠ &lt;span style=&quot;color: red&quot; onclick=&quot;x()&quot;&gt;&quot; style=&quot;color: red&lt;/span&gt;</span></pre>"
 `;
 
+exports[`styling > renderCommandResult, reasoning alone > leaves the default output unchanged 1`] = `"<pre><span style="color: var(--afd-muted, #6b7280);">&lt;span style=&quot;color: red&quot; onclick=&quot;x()&quot;&gt;&quot; style=&quot;color: red&lt;/span&gt;</span></pre>"`;
+
 exports[`styling > renderConfidence, high > leaves the default output unchanged 1`] = `"<pre><span style="color: var(--afd-success, #22c55e); font-weight: bold;">Confidence: 90%</span> <span style="color: var(--afd-success, #22c55e);">██████████████████░░</span><br><span style="color: var(--afd-muted, #6b7280);">&lt;span style=&quot;color: red&quot; onclick=&quot;x()&quot;&gt;&quot; style=&quot;color: red&lt;/span&gt;</span></pre>"`;
 
 exports[`styling > renderConfidence, low > leaves the default output unchanged 1`] = `"<pre><span style="color: var(--afd-error, #ef4444); font-weight: bold;">Confidence: 10%</span> <span style="color: var(--afd-error, #ef4444);">██░░░░░░░░░░░░░░░░░░</span></pre>"`;
