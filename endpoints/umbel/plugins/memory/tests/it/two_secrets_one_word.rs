@@ -27,3 +27,48 @@ async fn a_password_and_a_token_with_an_ampersand_between_are_masked() {
     assert!(!text.contains(TOKEN), "{text}");
     assert!(!text.contains(PASSWORD), "the password was stored: {text}");
 }
+
+/// The second secret is the field after a masked one (#5956).
+#[tokio::test]
+async fn a_password_after_a_token_is_masked() {
+    for text in [
+        format!("token={TOKEN}&password={PASSWORD}"),
+        format!("{{\"token\":\"{TOKEN}\",\"password\":\"{PASSWORD}\"}}"),
+        format!("{{\"token\":\"{TOKEN}\",\"password\": \"{PASSWORD}\"}}"),
+        format!("token=abcdefgh1234;password= {PASSWORD}"),
+    ] {
+        let text = stored(&text).await;
+        assert!(!text.contains(PASSWORD), "the password was stored: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_credential_between_two_others_is_masked() {
+    for (text, want) in [
+        (
+            format!(
+                "{{\"password\":\"first-{PASSWORD}\",\"secret\":\"{PASSWORD}\",\"token\":\"{TOKEN}\"}}"
+            ),
+            "{\"[REDACTED:credential-assignment]\",\"[REDACTED:credential-assignment][REDACTED:github-token]\"}",
+        ),
+        (
+            format!("token={TOKEN}&password={PASSWORD}&api_key={TOKEN}&page=2"),
+            "token=[REDACTED:github-token]&[REDACTED:credential-assignment][REDACTED:github-token]&page=2",
+        ),
+        (
+            format!("password={TOKEN}:{PASSWORD}:{TOKEN}"),
+            "password=[REDACTED:github-token][REDACTED:github-token]",
+        ),
+    ] {
+        assert_eq!(stored(&text).await, want, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_field_after_a_token_that_is_no_credential_is_kept() {
+    let text = format!("https://h/cb?token={TOKEN}&state=overview&token_type=bearer-token");
+    assert_eq!(
+        stored(&text).await,
+        "https://h/cb?token=[REDACTED:github-token]&state=overview&token_type=bearer-token"
+    );
+}
