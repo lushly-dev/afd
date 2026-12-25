@@ -1,7 +1,7 @@
 # Loam hosted server OCI image (phase 6 specification, section 11.2).
 #
-# Base image: node:26-trixie-slim pinned by its multi-arch OCI index digest (recorded 2026-12-01;
-# updated by Dependabot's Docker ecosystem in .github/dependabot.yml).
+# Base image: node:26-trixie-slim pinned by its multi-arch OCI index digest, which
+# Dependabot's Docker ecosystem updates (.github/dependabot.yml).
 # Build from the repository root:
 #   docker build -f endpoints/loam/packages/host/Containerfile -t loam-host:local .
 
