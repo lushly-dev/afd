@@ -31,7 +31,8 @@ pub trait PluginFiles {
     /// byte order.
     ///
     /// # Errors
-    /// A sentence saying why `rel` is not a directory inside the root.
+    /// A sentence saying why `rel` is not a directory inside the root, or which symlink under it
+    /// leaves the root or links back to a directory that leads to it.
     fn list(&self, rel: &str) -> Result<Vec<String>, String>;
 }
 
@@ -97,18 +98,39 @@ impl DirFiles {
     /// The number of files and their total bytes under the directory `rel`.
     ///
     /// # Errors
-    /// A sentence when `rel` is not a directory in the root or a symlink inside it leaves it.
+    /// A sentence when `rel` is not a directory in the root, or a symlink inside it leaves it or
+    /// links back to a directory that leads to it.
     pub fn tree(&self, rel: &str) -> Result<(usize, u64), String> {
         let dir = self.resolve(rel)?;
         if !dir.is_dir() {
             return Err(format!("`{rel}` is not a directory"));
         }
         let mut totals = (0usize, 0u64);
-        self.walk(&dir, &mut totals)?;
+        self.walk(&mut vec![dir], &mut totals)?;
         Ok(totals)
     }
 
-    fn walk(&self, dir: &Path, totals: &mut (usize, u64)) -> Result<(), String> {
+    /// Add `next`, which `entry` resolved to, to `open`, the directories being read from the
+    /// first down. One already there, or above one, would be read for ever.
+    fn enter(&self, open: &mut Vec<PathBuf>, entry: &Path, next: PathBuf) -> Result<(), String> {
+        if open.iter().any(|dir| dir.starts_with(&next)) {
+            // Relative to the root: an override's refusal reaches agents, which are not told where
+            // the workspace is.
+            let link = entry.strip_prefix(&self.root).unwrap_or(entry);
+            return Err(format!(
+                "`{}` links back to a directory that leads to it",
+                link.display()
+            ));
+        }
+        open.push(next);
+        Ok(())
+    }
+
+    /// Total the last directory of `open`, which holds it and those it was reached through.
+    fn walk(&self, open: &mut Vec<PathBuf>, totals: &mut (usize, u64)) -> Result<(), String> {
+        let Some(dir) = open.last() else {
+            return Ok(());
+        };
         let entries = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -124,7 +146,9 @@ impl DirFiles {
                 return Err(format!("{} is not a UTF-8 file name", path.display()));
             }
             if resolved.is_dir() {
-                self.walk(&resolved, totals)?;
+                self.enter(open, &path, resolved)?;
+                self.walk(open, totals)?;
+                open.pop();
             } else {
                 totals.0 += 1;
                 totals.1 += fs::metadata(&resolved).map_or(0, |meta| meta.len());
@@ -167,14 +191,23 @@ impl PluginFiles for DirFiles {
             return Err(format!("`{rel}` is not a directory"));
         }
         let mut names = Vec::new();
-        self.collect(&dir, &dir, &mut names)?;
+        self.collect(&dir, &mut vec![dir.clone()], &mut names)?;
         names.sort();
         Ok(names)
     }
 }
 
 impl DirFiles {
-    fn collect(&self, base: &Path, dir: &Path, names: &mut Vec<String>) -> Result<(), String> {
+    /// List the last directory of `open`, which holds it and those it was reached through.
+    fn collect(
+        &self,
+        base: &Path,
+        open: &mut Vec<PathBuf>,
+        names: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let Some(dir) = open.last() else {
+            return Ok(());
+        };
         let entries = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         for entry in entries.flatten() {
             let resolved = fs::canonicalize(entry.path())
@@ -186,7 +219,9 @@ impl DirFiles {
                 ));
             }
             if resolved.is_dir() {
-                self.collect(base, &resolved, names)?;
+                self.enter(open, &entry.path(), resolved)?;
+                self.collect(base, open, names)?;
+                open.pop();
             } else if let Ok(relative) = resolved.strip_prefix(base) {
                 let text = relative
                     .components()

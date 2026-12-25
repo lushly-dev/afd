@@ -522,6 +522,27 @@ async fn a_changed_override_is_checked_again_and_refused_while_it_breaks_a_rule(
     assert_eq!(read.data.unwrap()["text"], "fixed a");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_override_that_links_back_to_itself_after_seal_refuses_the_call_only() {
+    let dir = workspace_with("");
+    let over = override_dir(dir.path(), "second");
+    write(&over, "pack.toml", &pack_toml("2.0.0"));
+    write(&over, "data/a.txt", "second a");
+    let host = seal(dir.path(), |b| b.with_compiled(Packer::new())).unwrap();
+    assert!(list_result(&host, "second").await.success);
+
+    std::os::unix::fs::symlink(&over, over.join("data/loop")).unwrap();
+    let refused = list_result(&host, "second").await;
+    assert!(!refused.success, "{refused:?}");
+    let message = refused.error.unwrap().message;
+    assert!(message.contains("PACK_INVALID"), "{message}");
+    assert!(message.contains("data/loop"), "{message}");
+    let root = dir.path().to_string_lossy().into_owned();
+    assert!(!message.contains(&root), "{message}");
+    assert!(list_result(&host, "main").await.success);
+}
+
 #[tokio::test]
 async fn one_call_keeps_the_copy_it_found_first() {
     let dir = workspace_with("");

@@ -9,7 +9,7 @@ Plugins can ship two kinds of static content alongside (or instead of) executabl
 A pack is a directory declared in `[[packs]]` with a `pack.toml` (`pack_version = 1`) and subdirectories such as `data/`, `templates/`, and `prompts/`.
 
 - **Isolation:** A pack is readable **only by the plugin that owns it** (through its `packs` grant, `cx.pack_read(pack_id, path)`). Other plugins cannot read another plugin's packs.
-- **Per-space overrides:** Deployers can override any file of a plugin's pack for a specific space by placing a replacement pack directory at `<workspace>/spaces/<space>/packs/<instance>/<pack_id>/`. The host validates overrides on read with the same `PACK_INVALID` rules (`pack_version`, size limits, no symlinks escaping the pack root).
+- **Per-space overrides:** Deployers can override any file of a plugin's pack for a specific space by placing a replacement pack directory at `<workspace>/spaces/<space>/packs/<instance>/<pack_id>/`. The host validates overrides on read with the same `PACK_INVALID` rules (`pack_version`, size limits, no symlinks escaping the pack root or looping back).
 - **Checking packs:** `plugin check` runs `check_pack` on every declared pack (validating `pack.toml`, paths, and byte/file caps).
 
 ## Skills

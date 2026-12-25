@@ -1307,7 +1307,7 @@ description = "Salutations hello-greet uses."   # required
   keeps that copy for its other reads (D222): a new, changed or removed
   override is served without a restart.
 - **Limits:** at most 1 000 files and 64 MiB per pack; no symlink leaves the
-  pack; file names are UTF-8.
+  pack or links back to a directory that leads to it; file names are UTF-8.
 - **Validation** (`PACK_INVALID`, naming the path): the schema, the id and
   plugin match, the limits. An invalid override fails the instance's load
   (`required` decides as in section 6); one that becomes invalid after `seal`
@@ -1329,7 +1329,8 @@ skill's `name` equals its directory's last segment and starts with the plugin
 id followed by `-`, or equals the plugin id, so two plugins never ship one
 name (the Skills extension requires that same-named skills never silently
 replace one another). At most 512 files and 16 MiB per skill (the extension's
-limits). Skills are untrusted content: the host serves the bytes and never
+limits), and no symlink in it links back to a directory that leads to it.
+Skills are untrusted content: the host serves the bytes and never
 reads instructions from them. They are delivered three ways (architecture
 section 5, R4):
 
