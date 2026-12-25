@@ -2,7 +2,7 @@
  * @fileoverview Tests for chat commands
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { chatService } from '../../services/chat.js';
 import { chatConnect } from '../connect.js';
 import { chatDisconnect } from '../disconnect.js';
@@ -135,6 +135,23 @@ describe('chat-disconnect', () => {
 		expect(result.success).toBe(false);
 		expect(result.error?.code).toBe('SESSION_NOT_FOUND');
 	});
+
+	it('says what to do when the session cannot be closed', async () => {
+		const { id: sessionId } = chatService.createSession({
+			roomId: 'general',
+			userId: 'test-user',
+			nickname: 'TestUser',
+		});
+		const endSession = vi.spyOn(chatService, 'endSession').mockReturnValue(undefined);
+		try {
+			const result = await chatDisconnect.handler({ sessionId }, {});
+
+			expect(result.error?.code).toBe('SESSION_NOT_FOUND');
+			expect(result.error?.suggestion).toContain('chat-status');
+		} finally {
+			endSession.mockRestore();
+		}
+	});
 });
 
 describe('chat-poll', () => {
@@ -223,6 +240,31 @@ describe('chat-send', () => {
 		// Poll to see the message
 		const pollResult = await chatPoll.handler({ roomId: 'general', limit: 50 }, {});
 		expect(pollResult.data?.messages[0]?.sender).toBe('TestUser');
+	});
+
+	it.each(['nonexistent', ''])('refuses the unknown session "%s"', async (sessionId) => {
+		const sent = vi.fn();
+		const stop = chatService.onMessage(sent);
+		try {
+			const result = await chatSend.handler({ roomId: 'general', text: 'Hello', sessionId }, {});
+
+			expect(result.error?.code).toBe('SESSION_NOT_FOUND');
+			expect(result.error?.suggestion).toContain('chat-connect');
+			expect(result.error?.suggestion).toContain('leave out sessionId');
+			expect(chatService.getMessages({ roomId: 'general' }), 'saved').toEqual([]);
+			expect(sent, 'sent to the room').not.toHaveBeenCalled();
+		} finally {
+			stop();
+		}
+	});
+
+	it('sends as "Agent" without a session', async () => {
+		const result = await chatSend.handler({ roomId: 'general', text: 'Hello' }, {});
+
+		expect(result.success).toBe(true);
+		expect(chatService.getMessages({ roomId: 'general' })).toMatchObject([
+			{ nickname: 'Agent', text: 'Hello' },
+		]);
 	});
 });
 

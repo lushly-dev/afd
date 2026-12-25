@@ -48,7 +48,11 @@ export const chatDisconnect = defineCommand<typeof inputSchema, DisconnectResult
 		});
 
 		if (!closedSession) {
-			return failure(createError('SESSION_NOT_FOUND', 'Failed to close session'));
+			return failure(
+				createError('SESSION_NOT_FOUND', 'Failed to close session', {
+					suggestion: 'Use chat-status to check whether the session still exists',
+				})
+			);
 		}
 
 		return success<DisconnectResult>(
