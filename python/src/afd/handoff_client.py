@@ -26,11 +26,12 @@ Example:
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import (
@@ -905,6 +906,25 @@ class SseHandoffHandler:
         )
 
 
+async def _event_stream_lines(response: Any) -> AsyncIterator[str]:
+    """Yield a response's lines, ended only at CR, LF or CRLF as the event-stream format says.
+
+    ``httpx``'s ``aiter_lines()`` also ends a line at U+2028, U+2029 and U+0085, which JSON
+    may hold unescaped.
+    """
+    newlines = io.IncrementalNewlineDecoder(None, translate=True)
+    parts: list[str] = []
+    async for text in response.aiter_text():
+        first, *rest = newlines.decode(text).split("\n")
+        parts.append(first)
+        for start in rest:
+            yield "".join(parts)
+            parts = [start]
+    # The rest: a line whose CR was held back in case an LF followed it, or an unended one.
+    if newlines.decode("", final=True) or any(parts):
+        yield "".join(parts)
+
+
 class _SseConnection(_StreamConnection):
     """Internal SSE HandoffConnection: a streaming GET read by ``httpx``.
 
@@ -942,7 +962,7 @@ class _SseConnection(_StreamConnection):
         from afd.core.sse import SseDecoder
 
         decoder = SseDecoder()
-        async for line in self._response.aiter_lines():
+        async for line in _event_stream_lines(self._response):
             event = decoder.decode(line)
             if event is not None:
                 self._emit_message(_decode_message(event.data))

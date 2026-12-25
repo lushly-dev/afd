@@ -520,6 +520,42 @@ class TestSseConnection:
         assert "tok-1" not in requests[0]["line"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "messages", "errors"),
+        [
+            pytest.param(
+                b"data: 1\r\rdata: 2\r\n\r\ndata: 3\n\ndata: 4\r\r",
+                [1, 2, 3, 4],
+                [],
+                id="line-ends",
+            ),
+            pytest.param(
+                b"data: " + b"x" * (1024 * 1024),
+                [],
+                ["SSE event exceeds 1048576 bytes"],
+                id="oversized-line-cut-off",
+            ),
+        ],
+    )
+    async def test_reads_every_line_of_the_body(self, body, messages, errors):
+        async def respond(headers, writer, reader):
+            writer.write(_SSE_HEAD + body)
+            await writer.drain()
+
+        server, port, _ = await _sse_server(respond)
+        recorder = _Recorder()
+        async with server:
+            await connect_handoff(
+                {"protocol": "sse", "endpoint": f"http://127.0.0.1:{port}/events"},
+                recorder.options(),
+            )
+            await _until(lambda: recorder.disconnects)
+
+        assert recorder.messages == messages
+        assert [str(error) for error in recorder.errors] == errors
+        assert all(isinstance(error, ValueError) for error in recorder.errors)
+
+    @pytest.mark.asyncio
     async def test_close_stops_an_open_stream(self):
         ended = asyncio.Event()
 
