@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_write_retry.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ebb81df05e86edff082a0e5f83b5682bd026b719f053df16e3c65b19c483966b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Do not resend a connector write whose answer was lost (lushly-dev/afd#5747)"
+}
