@@ -79,6 +79,8 @@ The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:s
 
 ## Session log
 
+- **2026-12-25** ([#5713](https://github.com/lushly-dev/afd/issues/5713), in progress): the CLI refuses an empty argument, where it dropped one, so `specimen baseline ""` recorded a new baseline for every specimen (`parseSpecimenArgs` in `endpoints/specimen-cli/src/schema-cli.ts`). `endpoints/specimen-cli/src/empty-positional.test.ts` failed before the fix and passes after it.
+
 - **2026-12-24** ([#5705](https://github.com/lushly-dev/afd/issues/5705), in progress): the native host quotes the ARIA snapshot line of an element with a name and no children when YAML would misread it, as Playwright 1.65.1 does: an empty text field, an element with no children, and one whose only text repeats its name (`element()` in `foundations/specimen/host/src/aria.rs`). Snapshots with such names differ from earlier ones. `foundations/specimen/host/tests/aria_childless_key.rs` failed before the fix and passes after it; no browser was used for that test.
 
 - **2026-12-24**: the MCP server lists `specimen-page-check` beside `specimen-brief`, so an agent sees its options without a lookup. It takes the place of `panel-walk`, which is reached through `afd-call`: `panel-review` runs walks itself.
