@@ -29,6 +29,8 @@ export interface Session {
 	nickname: string;
 	token: string;
 	state: SessionState;
+	/** How many of the room's `participants` this session still accounts for. */
+	timesCounted: number;
 	expiresAt: Date;
 	connectedAt?: Date;
 	lastActivity?: Date;
