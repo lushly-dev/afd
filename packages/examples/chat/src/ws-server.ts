@@ -347,19 +347,12 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 							return;
 						}
 
-						const saved = chatService.saveMessage({
+						// Every connection in the room sends it on (see onMessage below)
+						chatService.saveMessage({
 							roomId,
 							sessionId: session.id,
 							nickname: session.nickname,
 							text,
-						});
-
-						roomManager.broadcast(roomId, {
-							type: 'message',
-							id: saved.id,
-							sender: session.nickname,
-							text,
-							timestamp: saved.createdAt.getTime(),
 						});
 						break;
 					}
@@ -388,6 +381,18 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 			}
 		});
 
+		// Send on every message saved to the room, from a WebSocket or from chat-send
+		const stopMessages = chatService.onMessage((message) => {
+			if (message.roomId !== roomId) return;
+			send(ws, {
+				type: 'message',
+				id: message.id,
+				sender: message.nickname,
+				text: message.text,
+				timestamp: message.createdAt.getTime(),
+			});
+		});
+
 		// Close this connection when chat-disconnect ends its session
 		const stopListening = chatService.onSessionEnd((endedId) => {
 			if (endedId === session.id) ws.close(1000, 'Session ended');
@@ -395,6 +400,7 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 
 		// Handle disconnect
 		ws.on('close', async () => {
+			stopMessages();
 			stopListening();
 			chatService.markDisconnected(session.id);
 			roomManager.leave(roomId, ws);
