@@ -309,10 +309,8 @@ def define_command(
         async def validated_handler(
             validated_input: Any, context: Any | None = None
         ) -> CommandResult[Any]:
-            if accepts_context:
-                result: CommandResult[Any] = await func(validated_input, context)
-                return result
-            result = await func(validated_input)
+            call = func(validated_input, context) if accepts_context else func(validated_input)
+            result: CommandResult[Any] = await call
             return result
 
         if input_schema is not None:
