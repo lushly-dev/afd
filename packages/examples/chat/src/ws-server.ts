@@ -323,6 +323,8 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 
 		// Handle messages
 		ws.on('message', async (data: Buffer) => {
+			// Messages can still arrive while the connection is closing
+			if (ws.readyState !== ws.OPEN) return;
 			try {
 				const msg = JSON.parse(data.toString()) as ClientMessage;
 
@@ -379,8 +381,14 @@ export function createWebSocketServer(options: WebSocketServerOptions = {}): Cha
 			}
 		});
 
+		// Close this connection when chat-disconnect ends its session
+		const stopListening = chatService.onSessionEnd((endedId) => {
+			if (endedId === session.id) ws.close(1000, 'Session ended');
+		});
+
 		// Handle disconnect
 		ws.on('close', async () => {
+			stopListening();
 			chatService.markDisconnected(session.id);
 			roomManager.leave(roomId, ws);
 

@@ -1,5 +1,5 @@
 /**
- * @fileoverview What chat-disconnect does to the room's count of people.
+ * @fileoverview What chat-disconnect does to the room and to the session's WebSocket.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -81,5 +81,36 @@ describe('chat-disconnect', () => {
 		expect(people(), 'the new WebSocket is still open').toBe(1);
 		await leave(current);
 		expect(people(), 'nobody is left').toBe(0);
+	});
+
+	it("closes the session's WebSocket", async () => {
+		const ada = await session('Ada');
+		const socket = await join(ada);
+		const closed = new Promise((resolve) => socket.once('close', () => resolve('closed')));
+		await chatDisconnect.handler({ sessionId: ada.sessionId }, {});
+		const waited = new Promise((resolve) => setTimeout(resolve, 500, 'still open'));
+		expect(await Promise.race([closed, waited]), 'the WebSocket stays open').toBe('closed');
+	});
+
+	it('closes every WebSocket of the ended session and no other', async () => {
+		const ada = await join(await session('Ada'));
+		const bo = await session('Bo');
+		const sockets = [await join(bo), await join(bo)];
+		await chatDisconnect.handler({ sessionId: bo.sessionId }, {});
+		await expect.poll(() => realtime.wss.clients.size).toBe(1);
+		await expect
+			.poll(() => sockets.map((s) => s.readyState))
+			.toEqual([WebSocket.CLOSED, WebSocket.CLOSED]);
+		expect(ada.readyState, 'Ada is still connected').toBe(WebSocket.OPEN);
+		expect(people()).toBe(1);
+	});
+
+	it('drops a message that arrives once the session has ended', async () => {
+		const ada = await session('Ada');
+		const socket = await join(ada);
+		await chatDisconnect.handler({ sessionId: ada.sessionId }, {});
+		socket.send(JSON.stringify({ type: 'message', text: 'too late' }));
+		await expect.poll(() => realtime.wss.clients.size).toBe(0);
+		expect(chatService.getMessages({ roomId: 'general' })).toEqual([]);
 	});
 });
