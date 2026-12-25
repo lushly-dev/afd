@@ -7,11 +7,13 @@ has room. ``AgentOrchestrator`` mixes it in.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from afd import CommandResult, error, success
+from botcore_llm.session import turn_may_be_running
 
-from .errors import agent_not_found
+from .errors import agent_not_found, restart_needed
 from .models import AgentHealth, AgentState
 
 if TYPE_CHECKING:
@@ -30,6 +32,10 @@ class TargetResolutionMixin:
 
         async def start_agent(self, name: str) -> CommandResult[dict]: ...
 
+        async def stop_agent(self, name: str) -> CommandResult[dict]: ...
+
+        async def delete_agent(self, name: str) -> CommandResult[dict]: ...
+
     async def _resolve_agent_for_role(self, role: str) -> CommandResult[dict]:
         """Find an idle agent for *role*, or spawn a new instance.
 
@@ -44,6 +50,7 @@ class TargetResolutionMixin:
                 state.config.role == role
                 and name not in self._lifecycle
                 and state.health.status in ("idle", "busy")
+                and not turn_may_be_running(state.session_id)
                 and len(state.active_tasks) < state.config.max_concurrent_tasks
             ):
                 return success(
@@ -62,6 +69,9 @@ class TargetResolutionMixin:
 
         # 3. Check pool capacity
         if len(self._agents) >= self._config.max_agents:
+            for name, state in self._agents.items():
+                if state.config.role == role and turn_may_be_running(state.session_id):
+                    return self._lifecycle.refusal(name, "task") or restart_needed(name)
             return error(
                 "MAX_AGENTS_REACHED",
                 f"Agent pool is full ({self._config.max_agents} max) "
@@ -76,7 +86,11 @@ class TargetResolutionMixin:
         state = AgentState(config=agent_config, health=health)
         self._agents[instance_name] = state
 
-        start_result = await self.start_agent(instance_name)
+        try:
+            start_result = await self.start_agent(instance_name)
+        except asyncio.CancelledError:
+            await asyncio.shield(self._discard_instance(instance_name, state))
+            raise
         if not start_result.success:
             # Clean up the created-but-failed-to-start agent
             del self._agents[instance_name]
@@ -91,6 +105,17 @@ class TargetResolutionMixin:
             data={"name": instance_name, "spawned": True},
             reasoning=f"Spawned new agent {instance_name!r} for role {role!r}",
         )
+
+    async def _discard_instance(self, name: str, state: AgentState) -> None:
+        """Remove an instance whose assignment was cancelled before it got the task."""
+        # The cancel can come after the session opened, when another task may have taken it.
+        if self._agents.get(name) is not state or state.active_tasks:
+            return
+        if state.health.status != "stopped":
+            await self.stop_agent(name)
+        # Refused if another caller is stopping it, or has started it again; then it is theirs.
+        if self._agents.get(name) is state:
+            await self.delete_agent(name)
 
     def _find_role_config(self, role: str) -> AgentConfig | None:
         """Return the first configured agent template matching *role*.
@@ -142,6 +167,9 @@ class TargetResolutionMixin:
                 f"Agent {agent!r} is not started",
                 suggestion="Use agent_start, then repeat this call",
             )
+
+        if turn_may_be_running(state.session_id):
+            return restart_needed(agent)
 
         if len(state.active_tasks) >= state.config.max_concurrent_tasks:
             return error(

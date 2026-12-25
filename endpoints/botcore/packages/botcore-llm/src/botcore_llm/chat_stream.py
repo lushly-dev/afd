@@ -25,7 +25,7 @@ from afd.core.streaming import (
     is_error_chunk,
 )
 
-from .session import get_session_registry
+from .session import SessionEntry, get_session_registry
 
 logger = logging.getLogger(__name__)
 
@@ -59,12 +59,16 @@ def _error_chunk(
     )
 
 
-async def _abort_turn(session: Any, session_id: str) -> bool:
-    """Abort the session's running turn; False if the runtime did not answer the abort."""
+async def _abort_turn(entry: SessionEntry) -> bool:
+    """Abort the session's running turn; False if the runtime did not answer the abort.
+
+    The session's entry remembers an unanswered abort, for a caller whose stream has closed.
+    """
     try:
-        await asyncio.wait_for(session.abort(), _ABORT_TIMEOUT)
+        await asyncio.wait_for(entry.session.abort(), _ABORT_TIMEOUT)
     except Exception:
-        logger.warning("Failed to abort chat turn in session %s", session_id)
+        logger.warning("Failed to abort chat turn in session %s", entry.session.session_id)
+        entry.turn_may_be_running = True
         return False
     return True
 
@@ -128,7 +132,7 @@ async def llm_chat_stream(
         except TimeoutError:
             # The SDK only stops waiting. Abort here, not when the consumer next reads the
             # stream, and before the failure is reported, so a retry does not run beside it.
-            abort_answered = await _abort_turn(session, session_id)
+            abort_answered = await _abort_turn(entry)
             raise
 
     unsubscribe = session.on(on_event)
@@ -219,7 +223,7 @@ async def llm_chat_stream(
             turn.cancel()
             with contextlib.suppress(BaseException):
                 await turn
-            await _abort_turn(session, session_id)
+            await _abort_turn(entry)
 
 
 def chat_result(chunk: StreamChunk) -> CommandResult[dict] | None:

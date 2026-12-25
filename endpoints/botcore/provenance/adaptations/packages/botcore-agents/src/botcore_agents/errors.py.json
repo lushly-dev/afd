@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "8094537ea59ef6aab370d17320603d65aa1ef83cf161a0670a70da9c50aed9c3",
+  "current_import_sha256": "008e63b4628065b54e89dbb38d7f92f9df13843efa88073d6e401f3d3dad2a15",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Suggestions on not-found and state errors (lushly-dev/afd#5863)"
+  "import_reason": "Suggestions on not-found and state errors (lushly-dev/afd#5863); Bound agent_start and report an unconfirmed task_cancel (#5881)"
 }
