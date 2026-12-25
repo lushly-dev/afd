@@ -321,6 +321,33 @@ async fn update_checks_for_changes_before_existence_and_names_its_undo() {
 }
 
 #[tokio::test]
+async fn update_names_every_change() {
+    let registry = registry();
+    for (updates, changes) in [
+        (json!({ "completed": true }), "status to completed"),
+        (json!({ "completed": false }), "status to pending"),
+        (
+            json!({
+                "title": "Net the kale",
+                "description": "Fine mesh",
+                "completed": true,
+                "priority": "high"
+            }),
+            "title to \"Net the kale\", description, status to completed, priority to high",
+        ),
+    ] {
+        let mut input = updates;
+        input["id"] = json!(create(&registry, "Net the brassicas").await);
+        let result = call(&registry, "todo-update", input).await;
+        let title = result["data"]["title"].as_str().expect("title");
+        assert_eq!(
+            result["reasoning"],
+            format!("Updated {changes} for todo \"{title}\"")
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_toggle_names_the_previous_state_as_its_undo() {
     let registry = registry();
     let id = create(&registry, "Task").await;
