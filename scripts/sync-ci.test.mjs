@@ -542,3 +542,17 @@ test('botcore-factory Linux type check runs both host and win32 mypy passes and 
 		]
 	);
 });
+
+test("Botcore's Type check covers its source and the connectors, in CI and locally", () => {
+	const wf = parseWorkflow(readFileSync(join(repoRoot, '.github/workflows/botcore.yml'), 'utf8'));
+	const command = 'uv run --frozen mypy src botcore-connectors/src';
+	const typeCheck = wf.jobs['core-and-package'].steps.find((step) => step.name === 'Type check');
+	assert.equal(typeCheck?.run, command);
+
+	const botcore = SUITES.find((suite) => suite.workflow === 'botcore.yml');
+	const projected = botcore.steps.filter((step) => step.origin?.step === 'Type check');
+	assert.deepEqual(
+		projected.map((step) => ({ cwd: step.cwd, run: step.run })),
+		[{ cwd: 'endpoints/botcore', run: command }]
+	);
+});

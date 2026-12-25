@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import pytest
 import respx
 from afd import CommandResult
 
@@ -508,6 +509,31 @@ class TestGithubPrReview:
         sig = inspect.signature(cmd)
         assert "pr_number" in sig.parameters
         assert "pull_number" not in sig.parameters
+
+
+# ---------------------------------------------------------------------------
+# Writes answered without details
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("name", "args", "done"),
+    [
+        ("github_issue_create", ("Bug",), "Created issue in octocat/hello-world"),
+        ("github_issue_comment", (1, "Seen"), "Commented on octocat/hello-world#1"),
+        ("github_pr_create", ("Fix", "fix", "main"), "Created PR in octocat/hello-world"),
+        ("github_pr_review", (1, "APPROVE"), "Reviewed PR octocat/hello-world#1"),
+    ],
+)
+async def test_a_write_answered_with_null_succeeds_and_says_so(
+    github_commands: GitHubCommandSet, name: str, args: tuple[str | int, ...], done: str
+) -> None:
+    respx.post(url__startswith=GH).mock(return_value=httpx.Response(201, content=b"null"))
+    result = await _cmd_by_name(github_commands, name)(*args, repo="octocat/hello-world")
+    assert result.success is True
+    assert result.data is None
+    assert result.reasoning.startswith(f"{done}, but GitHub returned no details")
 
 
 # ---------------------------------------------------------------------------

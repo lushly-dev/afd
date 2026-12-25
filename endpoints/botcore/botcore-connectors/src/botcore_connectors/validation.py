@@ -71,6 +71,8 @@ class PaginationParams:
     """Immutable pagination parameters."""
 
     __slots__ = ("_page", "_page_size")
+    _page: int
+    _page_size: int
 
     def __init__(self, page: int = 1, page_size: int = 30) -> None:
         object.__setattr__(self, "_page", max(1, page))

@@ -222,8 +222,8 @@ class GitHubConnector(ConnectorBase):
             command=f"{method} {path}",
             args=audit_args,
             result_status=status,
-            latency_ms=meta.execution_time_ms if meta else 0.0,
-            trace_id=meta.trace_id if meta else "",
+            latency_ms=(meta.execution_time_ms if meta else None) or 0.0,
+            trace_id=(meta.trace_id if meta else None) or "",
         )
 
         return result

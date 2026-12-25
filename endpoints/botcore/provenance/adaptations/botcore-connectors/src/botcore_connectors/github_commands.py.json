@@ -2,9 +2,9 @@
   "path": "botcore-connectors/src/botcore_connectors/github_commands.py",
   "upstream_sha256": "534dae4ec1fe6ce6b05939b6afd06afa3d6f9de1a62e80c57444e3bbf0db3c2a",
   "staged_sha256": "534dae4ec1fe6ce6b05939b6afd06afa3d6f9de1a62e80c57444e3bbf0db3c2a",
-  "current_import_sha256": "ebdb53e6a63ff6070bce87aab43386e9ae6e107d79a9167fd9f9075705e68488",
+  "current_import_sha256": "d6a2e9110cb17d61788705edca29d29ff3726677e9d62c047a73a5f1452e5e6a",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Read merged from merged_at when GitHub lists pull requests (lushly-dev/afd#5749); List only issues, reading further GitHub pages past pull requests (lushly-dev/afd#5751); Ask GitHub's issue search for issues only and refuse pull request queries (lushly-dev/afd#5927)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Read merged from merged_at when GitHub lists pull requests (lushly-dev/afd#5749); List only issues, reading further GitHub pages past pull requests (lushly-dev/afd#5751); Ask GitHub's issue search for issues only and refuse pull request queries (lushly-dev/afd#5927); Type-check botcore-connectors (lushly-dev/afd#5845)"
 }

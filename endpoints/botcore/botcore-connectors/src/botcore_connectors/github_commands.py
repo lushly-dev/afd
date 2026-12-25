@@ -132,6 +132,14 @@ def _map_review(raw: dict[str, Any]) -> ReviewResult:
     )
 
 
+def _without_details(
+    result: CommandResult[dict[str, Any]], done: str
+) -> CommandResult[dict[str, Any]]:
+    """The result of a write that GitHub accepted with a JSON ``null`` body."""
+    note = f"{done}, but GitHub returned no details; check there before sending it again"
+    return result.model_copy(update={"reasoning": note})
+
+
 # ---------------------------------------------------------------------------
 # Repo resolution
 # ---------------------------------------------------------------------------
@@ -198,7 +206,7 @@ def _build_issue_commands(
         labels: list[str] | None = None,
         assignees: list[str] | None = None,
         repo: str | None = None,
-    ) -> CommandResult[dict[str, Any]]:
+    ) -> CommandResult[IssueResult] | CommandResult[dict[str, Any]]:
         resolved = resolve_repo(repo, connector.default_repo)
         if isinstance(resolved, CommandResult):
             return resolved
@@ -221,6 +229,8 @@ def _build_issue_commands(
         result = await connector.gh_api_call("POST", f"/repos/{resolved}/issues", json=payload)
         if result.error is not None:
             return result
+        if result.data is None:
+            return _without_details(result, f"Created issue in {resolved}")
 
         return success(
             data=_map_issue(result.data),
@@ -234,7 +244,7 @@ def _build_issue_commands(
         repo: str | None = None,
         page: int = 1,
         page_size: int = 30,
-    ) -> CommandResult[dict[str, Any]]:
+    ) -> CommandResult[list[IssueResult]] | CommandResult[dict[str, Any]]:
         resolved = resolve_repo(repo, connector.default_repo)
         if isinstance(resolved, CommandResult):
             return resolved
@@ -255,7 +265,7 @@ def _build_issue_commands(
             if result.error is not None:
                 return result
 
-            items = result.data if isinstance(result.data, list) else []
+            items: list[dict[str, Any]] = result.data if isinstance(result.data, list) else []
             issues += [item for item in items if "pull_request" not in item]
             if len(items) < pagination.page_size:
                 break
@@ -272,7 +282,7 @@ def _build_issue_commands(
         body: str,
         *,
         repo: str | None = None,
-    ) -> CommandResult[dict[str, Any]]:
+    ) -> CommandResult[CommentResult] | CommandResult[dict[str, Any]]:
         resolved = resolve_repo(repo, connector.default_repo)
         if isinstance(resolved, CommandResult):
             return resolved
@@ -290,6 +300,8 @@ def _build_issue_commands(
         )
         if result.error is not None:
             return result
+        if result.data is None:
+            return _without_details(result, f"Commented on {resolved}#{issue_number}")
 
         return success(
             data=_map_comment(result.data),
@@ -310,7 +322,7 @@ def _build_pr_commands(
         body: str | None = None,
         draft: bool = False,
         repo: str | None = None,
-    ) -> CommandResult[dict[str, Any]]:
+    ) -> CommandResult[PRResult] | CommandResult[dict[str, Any]]:
         resolved = resolve_repo(repo, connector.default_repo)
         if isinstance(resolved, CommandResult):
             return resolved
@@ -334,6 +346,8 @@ def _build_pr_commands(
         result = await connector.gh_api_call("POST", f"/repos/{resolved}/pulls", json=payload)
         if result.error is not None:
             return result
+        if result.data is None:
+            return _without_details(result, f"Created PR in {resolved}")
 
         return success(
             data=_map_pr(result.data),
@@ -348,7 +362,7 @@ def _build_pr_commands(
         repo: str | None = None,
         page: int = 1,
         page_size: int = 30,
-    ) -> CommandResult[dict[str, Any]]:
+    ) -> CommandResult[list[PRResult]] | CommandResult[dict[str, Any]]:
         resolved = resolve_repo(repo, connector.default_repo)
         if isinstance(resolved, CommandResult):
             return resolved
@@ -364,7 +378,7 @@ def _build_pr_commands(
         if result.error is not None:
             return result
 
-        items = result.data if isinstance(result.data, list) else []
+        items: list[dict[str, Any]] = result.data if isinstance(result.data, list) else []
         return success(
             data=[_map_pr(item) for item in items],
             reasoning=f"Listed {len(items)} PRs from {resolved}",
@@ -376,7 +390,7 @@ def _build_pr_commands(
         *,
         body: str | None = None,
         repo: str | None = None,
-    ) -> CommandResult[dict[str, Any]]:
+    ) -> CommandResult[ReviewResult] | CommandResult[dict[str, Any]]:
         resolved = resolve_repo(repo, connector.default_repo)
         if isinstance(resolved, CommandResult):
             return resolved
@@ -400,6 +414,8 @@ def _build_pr_commands(
         )
         if result.error is not None:
             return result
+        if result.data is None:
+            return _without_details(result, f"Reviewed PR {resolved}#{pr_number}")
 
         return success(
             data=_map_review(result.data),
