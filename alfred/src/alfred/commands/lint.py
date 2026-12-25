@@ -26,7 +26,7 @@ async def alfred_lint(
     and ambient time or randomness in command handlers.
 
     Args:
-        path: Directory to lint. Defaults to current working directory.
+        path: Directory or single file to lint. Defaults to current working directory.
         exclude_story_test_files: Skip the UI-directory rules on story and
             unit/spec test files. Defaults to the linter's default (True).
         rule_path_excludes: Rule id to path substrings whose findings for
@@ -44,7 +44,7 @@ async def alfred_lint(
     if not target.exists():
         return error(
             "NOT_FOUND",
-            f"Directory '{target}' not found",
+            f"Path '{target}' not found",
             suggestion=f"Check the path exists: {target.resolve()}",
         )
 
