@@ -40,14 +40,16 @@ async def test_a_403_with_no_requests_left_is_a_rate_limit() -> None:
     assert code == "GITHUB_RATE_LIMITED", f"a used-up rate limit is reported as {code}"
 
 
-async def _refusals(headers: dict[str, str], path: str, calls: int = 1) -> tuple[list[Any], int]:
+async def _refusals(
+    headers: dict[str, str], path: str, calls: int = 1, message: str = "refused"
+) -> tuple[list[Any], int]:
     """The errors of `calls` calls that GitHub answers 403, and how many it received."""
     sent = 0
 
     def refuse(_request: httpx.Request) -> httpx.Response:
         nonlocal sent
         sent += 1
-        return httpx.Response(403, headers=headers, json={"message": "refused"})
+        return httpx.Response(403, headers=headers, json={"message": message})
 
     connector = GitHubConnector(GitHubConnectorConfig())
     connector._client = httpx.AsyncClient(
@@ -81,3 +83,40 @@ async def test_a_403_with_retry_after_is_a_secondary_rate_limit() -> None:
     (error,), _ = await _refusals(headers, "/repos/octocat/hello-world/issues")
     assert error.code == "GITHUB_RATE_LIMITED"
     assert error.suggestion == "Wait 60 seconds before trying again"
+
+
+SECONDARY_LIMIT = "You have exceeded a secondary rate limit"
+
+
+@pytest.mark.parametrize("path", ["/repos/octocat/hello-world/issues", "/search/code"])
+async def test_a_403_that_names_the_secondary_limit_is_a_rate_limit(path: str) -> None:
+    message = f"{SECONDARY_LIMIT}. Please wait a few minutes before you try again."
+    (error,), sent = await _refusals({"X-RateLimit-Remaining": "4900"}, path, message=message)
+    assert error.code == "GITHUB_RATE_LIMITED", f"a secondary limit is reported as {error.code}"
+    assert error.suggestion == "Wait 60 seconds before trying again"
+    assert error.retryable is True
+    assert error.message == f"HTTP 403: {message}"
+    assert sent == 1
+
+
+async def test_retry_after_wins_over_the_minute_for_an_unstated_wait() -> None:
+    headers = {"X-RateLimit-Remaining": "4900", "Retry-After": "90"}
+    (error,), sent = await _refusals(headers, "/search/code", message=SECONDARY_LIMIT)
+    assert error.code == "GITHUB_RATE_LIMITED"
+    assert error.suggestion == "Wait 90 seconds before trying again"
+    assert sent == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Resource not accessible by integration",
+        "Your plan does not include this; it would exceed the spending limit",
+    ],
+)
+async def test_a_403_for_a_permission_stays_forbidden(message: str) -> None:
+    path = "/repos/octocat/hello-world/issues"
+    (error,), sent = await _refusals({"X-RateLimit-Remaining": "4900"}, path, message=message)
+    assert error.code == "FORBIDDEN"
+    assert error.retryable is False
+    assert sent == 1
