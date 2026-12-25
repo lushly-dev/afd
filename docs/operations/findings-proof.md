@@ -75,6 +75,7 @@ script's own failure.
    | A workspace package's file its `test` script does not run (a browser or e2e test, or a package with no `test` script) | the workflow whose step runs the package's script that does | that suite's setup and build steps, then that step (`health-dashboard.yml`'s `test:browser`, `loam.yml`'s `test:walk`); supported Vitest scripts (without `pre`/`post` hooks; leading `&&` prerequisites such as `build:host` run as `setup` steps through `pnpm`, so a prerequisite failure or timeout reports `failed-otherwise` with the `--timeout` hint, and chained multi-config runs such as Loam web's `test:browser` run only the matching Vitest config(s)) run narrowed to the target test file(s) with `--coverage.enabled=false`, while unsupported runners run unchanged |
    | A lane package's file | the workflow whose steps name it | its setup and build steps, then the test steps that name the package and run a script that may run the file |
    | A Python test | the suite whose step folder holds it | its setup and build steps (a build in another folder too), then the `pytest` step that collects the file. `--prove-added` runs only files with added cases, relative to the step folder and respecting its explicit paths or configured `testpaths` and its `--ignore` options. Review replays run the full step. |
+   | A test of a Botcore sibling package, or an integration scenario | `botcore.yml (<package folder>: package_tests.py)`, one check per package | its setup and build steps, then `python scripts/package_tests.py --only <files>`, which runs those files with the package's own process, folder, path and arguments, without its coverage floor |
    | A Rust file | the suite whose step folder holds it | its setup and build steps, then its `cargo test` steps |
    | A C++ test file | the suite whose `ctest` step folder holds it | its configure and build on the reviewed state, then a targeted rebuild (`cmake --build ... --target <target>`) and `ctest` filtered to that target |
 
@@ -91,9 +92,8 @@ script's own failure.
 
    Lints, format checks and type checks are not run: they would fail for other reasons than the
    defect. A file no planned step runs is `could-not-replay`, with why: a tooling test the gate's
-   list leaves out, which no gate would run; a Python test only a driver runs
-   (`python scripts/package_tests.py` runs each package's pytest from its own folder, so its output
-   names a case by a path that cannot be told from another package's); and a C++ file that is not
+   list leaves out, which no gate would run; a file `package_tests.py` refuses, by name, as in none
+   of its packages, and any file it runs when the reviewed state's copy has no `--only`; and a C++ file that is not
    a source of any CTest test target under the suite's CMake project (for a newly added C++ test
    file, pass its `CMakeLists.txt` with `--with`).
 4. All of a tree's findings whose tests belong to one check are proven in one run. A finding
@@ -115,7 +115,9 @@ script's own failure.
    ok|FAILED` row under the `Running` line of one of the crate's own test binaries, the C++ test
    target's active case list (`ctest --show-only=json-v1` and `--list-test-cases` / `--list-tests` /
    `--gtest_list_tests`) with a completed run, the test file named in a pytest step's output (`-rA` is
-   added to `pytest` so it lists the cases that passed), a narrowed vitest step's passed mark on the
+   added to `pytest` so it lists the cases that passed), a case's own row in `package_tests.py`'s
+   output (`--prove-added` reports a case with none, skipped or in the `live` tier, as
+   `could-not-replay`), a narrowed vitest step's passed mark on the
    file's own line (`✓ <file> > <case>` or `✓ <file> (<n> tests)`: `--reporter=verbose --no-color`
    replaces any reporter the step forwards, since vitest 5 out of a terminal prints only the summary
    for a passing file and a coloured project name loses its `|name|` form, and green counts, a

@@ -483,6 +483,13 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
  */
 const PNPM_PREFIX = /^((?:[A-Za-z]:)?[^\s:/\\]*[/\\][^\s:]*) [\w:.-]+: /gm;
 
+/** The cases a `pytest -rA` summary says ran; a skipped or deselected case has no such row. */
+function pytestCasesRun(log) {
+	const [, ...summaries] = cleanOutput(log).split(/^=+ short test summary info =+$/m);
+	const rows = /^(?:PASSED|FAILED|XFAIL|XPASS) (\S+?\.py::.+?)(?: - .*)?$/gm;
+	return [...(summaries.at(-1) ?? '').matchAll(rows)].map((match) => slashed(match[1]));
+}
+
 /** Output stripped of its leading `$ <label>` header, ANSI escapes, CRLF and `pnpm -r` prefixes. */
 function cleanOutput(log) {
 	return log
@@ -749,4 +756,43 @@ export function commandResult(ran, reader, log, { command } = {}) {
 	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
 		return { result: 'failed-otherwise', why: 'the disk is full' };
 	return { result: 'failed-as-expected' };
+}
+
+/** A check stopped at the step time limit (lushly-dev/afd#3665). */
+export const timedOutResult = (step, ran) => ({
+	result: 'timed-out',
+	why: `the check did not finish on the reviewed state: ${step.label} ${ended(ran)}`,
+});
+
+export const passed = (job) => ({
+	result: 'passed-without-the-change',
+	why: 'the check passed on the reviewed state',
+	cases: job.cases ? bounded(job.cases) : [],
+});
+
+export const notRun = (job) => ({
+	// A test driver lists each case it ran, so with none listed they were skipped or left out.
+	result: job.casesRun ? 'could-not-replay' : 'failed-otherwise',
+	why: `nothing in the check's output shows that ${job.tests.join(', ')} ran`,
+});
+
+/** Why a test driver replayed nothing: it refused the files (exit 64), or pytest ran no case (5). */
+export function driverRefusal(ran, text) {
+	if (ran.code === 64)
+		return `not supported: ${/^package_tests: not supported: (.*)$/m.exec(text)?.[1] ?? 'the test driver refused the files'}`;
+	return ran.code === 5
+		? `the test driver ran none of the cases (${/^== (.*)$/m.exec(text)?.[1] ?? 'no package named'}): they are deselected there`
+		: null;
+}
+
+/**
+ * The jobs whose file a test driver ran, each given the cases that ran (`casesRun`). Only a case's
+ * own row shows it: the command line names the file too.
+ */
+export function driverRuns(text, jobs) {
+	const cases = pytestCasesRun(text);
+	return [...jobs].filter((job) => {
+		job.casesRun = cases;
+		return cases.some((name) => belongsTo(name, job.rels));
+	});
 }

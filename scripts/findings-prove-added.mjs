@@ -12,6 +12,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { checkPath } from './findings.mjs';
 import { executeProofSession, gitIn, stepEnvironment } from './findings-prove.mjs';
+import { extractTestCases } from './report-test-changes-proof.mjs';
 
 const REGULAR_FILE_MODES = new Set(['100644', '100755']);
 
@@ -78,6 +79,21 @@ function toolingForHead(root, head) {
 	const read = readBlobAtRef(root, head, 'scripts/run-tooling-tests.mjs');
 	if (read.error) return null;
 	return parseToolingList(read.bytes.toString('utf8'));
+}
+
+/**
+ * The cases of a file a test driver ran that its output does not show running (skipped, or left
+ * out by the driver's own selection), so the report never counts one as passed.
+ */
+function casesNotRun(file, job) {
+	if (!job?.casesRun) return [];
+	const ran = (name) =>
+		job.rels.some((rel) =>
+			job.casesRun.some((row) => row === `${rel}::${name}` || row.startsWith(`${rel}::${name}[`))
+		);
+	return extractTestCases({ name: 'Python' }, job.files.get(file).toString('utf8'))
+		.filter((entry) => !ran(entry.name))
+		.map((entry) => `${file}::${entry.name}`);
 }
 
 /**
@@ -244,6 +260,7 @@ export async function proveAddedFiles({
 				cases: entry.cases ?? [],
 				failedCases: entry.failedCases ?? [],
 				addedCases: entry.addedCases ?? [],
+				skippedCases: casesNotRun(file, entry.job),
 				rels: entry.job?.rels ?? [file],
 			});
 		}

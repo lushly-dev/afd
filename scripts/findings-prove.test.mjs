@@ -27,6 +27,7 @@ import {
 	scriptCollects,
 	scriptIn,
 	stepKind,
+	suitesOf,
 	verboseVitest,
 	vitestGlobs,
 	vitestRuns,
@@ -70,6 +71,7 @@ import {
 	writeInside,
 } from './findings-prove.mjs';
 import { proveAddedFiles } from './findings-prove-added.mjs';
+import { driverRuns } from './findings-prove-classify.mjs';
 import * as findingsRust from './findings-rust.mjs';
 import {
 	blank,
@@ -583,10 +585,33 @@ export default { test: { include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'
 			botcore.steps.some((step) => step.kind === 'build' && /afd-testing/.test(step.label))
 		);
 		assert.ok(botcore.steps.some((step) => /pytest tests\//.test(step.label)));
-		// A file only the sibling packages' driver runs cannot be told apart in its output.
-		assert.match(
-			checkFor(repository, 'endpoints/botcore/tests/integration/test_x.py').reason,
-			/only a test driver runs/
+		// A file only the sibling packages' driver runs is a check of its own package's (#5846).
+		const siblings = gitIn(repository)(['ls-files', '-z', '--', 'endpoints/botcore/**/test_*.py'])
+			.split('\0')
+			.filter((path) => path && !/^endpoints\/botcore\/tests\/(?!integration\/)/.test(path));
+		const checks = new Map(siblings.map((path) => [path, checkFor(repository, path)]));
+		assert.deepEqual(
+			[...new Set([...checks.values()].map((check) => check.reason ?? check.id))].sort(),
+			[
+				'botcore-factory.yml (endpoints/botcore/plugins/botcore-factory)',
+				'botcore.yml (endpoints/botcore/botcore-connectors: package_tests.py)',
+				'botcore.yml (endpoints/botcore/packages/botcore-agents: package_tests.py)',
+				'botcore.yml (endpoints/botcore/packages/botcore-llm: package_tests.py)',
+				'botcore.yml (endpoints/botcore/packages/botcore-memory: package_tests.py)',
+				'botcore.yml (endpoints/botcore/plugins/botcore-teams: package_tests.py)',
+				'botcore.yml (endpoints/botcore: package_tests.py)',
+			]
+		);
+		const connectors = checks.get('endpoints/botcore/botcore-connectors/tests/test_auth.py');
+		assert.equal(connectors.cwd, 'endpoints/botcore/botcore-connectors');
+		assert.ok(connectors.steps.some((step) => step.kind === 'setup'));
+		const driver = connectors.steps.find((step) => step.driver);
+		assert.equal(driver.cwd, 'endpoints/botcore');
+		assert.equal(
+			findingsChecks.driverProofStep(driver, [
+				{ tests: ['endpoints/botcore/botcore-connectors/tests/test_auth.py'] },
+			]).label,
+			'uv run --frozen python scripts/package_tests.py --only botcore-connectors/tests/test_auth.py'
 		);
 		assert.deepEqual(checkFor(repository, 'packages/rust/src/builtin_names.rs').rust.binaries, [
 			'afd',
@@ -4209,6 +4234,139 @@ describe('proveAddedFiles & report-test-changes --prove-added', () => {
 		});
 		assert.equal(byFile.get(files[0]).result, 'passed-without-the-change');
 		assert.equal(byFile.get(files[1]).result, 'failed-otherwise');
+	});
+
+	it('reads the cases a test driver ran from its summary alone, on any platform (#5846)', () => {
+		const ran = (log) =>
+			driverRuns(log, [{ rels: ['tests/test_a.py'] }]).map((job) => job.casesRun);
+		const summary = '=== short test summary info ===\r\n';
+		assert.deepEqual(ran(`${summary}PASSED tests\\test_a.py::test_ok\r\n`), [
+			['tests/test_a.py::test_ok'],
+		]);
+		assert.deepEqual(ran('PASSED tests/test_a.py::test_printed\n'), []);
+		assert.deepEqual(
+			ran(`PASSED tests/test_a.py::test_printed\n${summary}SKIPPED [1] tests/test_a.py:3: no\n`),
+			[]
+		);
+	});
+
+	it('replays the tests of Botcore’s sibling packages through their own driver (#5846)', {
+		skip: needs({ uv: hasUv }),
+	}, async () => {
+		assertTools({ uv: hasUv });
+		const fx = fixture();
+		const write = (files) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+				writeFileSync(join(fx.root, path), text);
+			}
+		};
+		// One package of each kind the driver runs, the integration scenarios and a gate of its own.
+		const siblings = ['botcore-connectors', 'packages/botcore-llm', 'plugins/botcore-teams'];
+		const at = (path) => `endpoints/botcore/${path}`;
+		const source = (dir) => at(`${dir}/src/pkg_${dir.split('-').at(-1)}.py`);
+		const driver = at('scripts/package_tests.py');
+		const kept = 'def test_kept():\n    pass\n';
+		write({
+			'pnpm-workspace.yaml': 'packages: []\n',
+			'.github/workflows/botcore.yml':
+				'on:\n  pull_request:\n    paths:\n      - "endpoints/botcore/**"\n',
+			'scripts/affected/suites.generated.mjs': `export const SUITES = [{
+				workflow: 'botcore.yml', tools: ['uv'], steps: [
+					'pytest tests/ --ignore=tests/integration -q', 'python scripts/package_tests.py',
+				].map((run) => ({ cwd: 'endpoints/botcore',
+					run: 'uv run --no-project --with pytest==8.4.2 ' + run }))
+			}];`,
+			[driver]: readFileSync(join(repository, driver), 'utf8'),
+			[at('plugins/botcore-factory/tests/test_own.py')]: kept,
+			[at('plugins/botcore-teams/pyproject.toml')]:
+				'[tool.pytest.ini_options]\n[tool.coverage.report]\nfail_under = 80\n',
+			[at('tests/integration/conftest.py')]:
+				'def pytest_configure(config):\n    config.addinivalue_line("markers", "live: real LLM")\n',
+		});
+		for (const dir of siblings)
+			write({ [source(dir)]: 'LIMIT = 1\n', [at(`${dir}/tests/test_same.py`)]: kept });
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'siblings']);
+
+		const live = '@pytest.mark.live\ndef test_live():\n    raise AssertionError\n';
+		write({
+			[at('plugins/botcore-factory/tests/test_own.py')]: `${kept}\n\ndef test_other():\n    pass\n`,
+			[at('tests/integration/test_mixed.py')]:
+				`import pytest\n\ndef test_mocked():\n    pass\n\n${live}`,
+			[at('tests/integration/test_real.py')]: `import pytest\n\n${live}`,
+			// The core tests' own pytest step runs in the scenarios' folder: two checks, not one.
+			[at('tests/test_core.py')]: 'def test_core():\n    pass\n',
+			[at('scripts/test_stray.py')]: 'def test_stray():\n    pass\n',
+			[at('botcore-connectors/tests/test_new.py')]: 'def test_new_file():\n    pass\n',
+		});
+		for (const dir of siblings) {
+			const name = source(dir).split('/').at(-1).slice(0, -3);
+			write({
+				[source(dir)]: 'LIMIT = 2\n',
+				// Every package's file has this name, so only its folder tells the cases apart.
+				[at(`${dir}/tests/test_same.py`)]: `import pytest\nimport ${name}\n\n${kept}
+def test_fixed():\n    assert ${name}.LIMIT == 2\n
+def test_vacuous():\n    assert ${name}.LIMIT\n
+@pytest.mark.skipif(True, reason="never here")\ndef test_absent():\n    pass\n`,
+			});
+		}
+		fx.git(['add', '.']);
+
+		const env = join(tmpdir(), `afd-prove-reader-env-${process.pid}`);
+		const real = botcoreFrom(repository, env);
+		const fake = fakeBotcore(fx.root, []);
+		temporary.push(env, `${fx.root}-siblings-proofs`);
+		const { mergeBase } = reportTestChanges({ root: fx.root, base: 'HEAD' });
+		const prover = (args) =>
+			proveAddedFiles({
+				...args,
+				botcore: (argv, options) =>
+					argv[0] === 'failing-tests-read' ? real(argv, options) : fake(argv, options),
+				proofRoot: `${fx.root}-siblings-proofs`,
+				err: () => {},
+			});
+		const proof = await proveAddedTests({ root: fx.root, base: 'HEAD', mergeBase, prover });
+		const found = Object.fromEntries(
+			proof.cases.map((entry) => [`${entry.file.slice(18)}::${entry.name}`, entry])
+		);
+		const results = Object.fromEntries(
+			Object.entries(found).map(([name, entry]) => [name, entry.result])
+		);
+		assert.deepEqual(results, {
+			...Object.fromEntries(
+				siblings.flatMap((dir) => [
+					[`${dir}/tests/test_same.py::test_fixed`, 'failed-as-expected'],
+					[`${dir}/tests/test_same.py::test_vacuous`, 'passed-without-the-change'],
+					[`${dir}/tests/test_same.py::test_absent`, 'could-not-replay'],
+				])
+			),
+			'botcore-connectors/tests/test_new.py::test_new_file': 'passed-without-the-change',
+			'plugins/botcore-factory/tests/test_own.py::test_other': 'could-not-replay',
+			'tests/integration/test_mixed.py::test_mocked': 'passed-without-the-change',
+			'tests/integration/test_mixed.py::test_live': 'could-not-replay',
+			'tests/integration/test_real.py::test_live': 'could-not-replay',
+			'tests/test_core.py::test_core': 'passed-without-the-change',
+			'scripts/test_stray.py::test_stray': 'could-not-replay',
+		});
+		assert.match(found['scripts/test_stray.py::test_stray'].why, /scripts\/test_stray\.py/);
+		assert.match(
+			found['plugins/botcore-factory/tests/test_own.py::test_other'].why,
+			/not supported: plugins\/botcore-factory/
+		);
+		// Alone, a file of live cases leaves pytest nothing to run (exit 5): not a pass either.
+		const alone = at('tests/integration/test_real.py');
+		const { byFile } = await prover({ root: fx.root, mergeBase, files: [alone] });
+		assert.equal(byFile.get(alone).result, 'could-not-replay');
+		assert.match(byFile.get(alone).why, /tests\/integration \(not live\)/);
+
+		// A reviewed state whose driver cannot run named files would run every package instead.
+		write({ [driver]: 'raise SystemExit("ran everything")\n' });
+		const named = checkFor(fx.root, at('botcore-connectors/tests/test_new.py'), {
+			suites: await suitesOf(fx.root),
+		});
+		assert.match(named.reason, /cannot run named files/);
+		assert.match(named.reason, /botcore-connectors\/tests\/test_new\.py/);
 	});
 
 	it('proves real added cases and catches a planted tautology in the same file against base', async () => {

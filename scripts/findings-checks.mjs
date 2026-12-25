@@ -117,6 +117,43 @@ export function pytestProofStep(step, jobs, worktree) {
 	return { kind: step.kind, cwd: step.cwd, file, args, label: [file, ...args].join(' ') };
 }
 
+const DRIVER = /\bpython\s+(\S*tests?\.py)\b/;
+
+/**
+ * The check of a file only a test driver runs (Botcore's `scripts/package_tests.py`), from the
+ * driver's own `check`: one per package, since the driver's output names a case from the folder
+ * that holds the package's `tests`. Which files a package holds, and how they run, stays the
+ * driver's to say. `{ reason }` when the reviewed state's driver cannot run named files.
+ */
+function driverCheck(worktree, path, check) {
+	const step = check.steps.find((entry) => entry.kind === 'test');
+	const script = posix.join(step.cwd, DRIVER.exec(step.shell)[1]);
+	let source = '';
+	try {
+		source = readFileSync(join(worktree, script), 'utf8');
+	} catch {}
+	if (!source.includes('"--only"'))
+		return {
+			reason: `only ${script} runs ${path}, and the reviewed state's copy cannot run named files (--only)`,
+		};
+	const within = posix.relative(step.cwd, path);
+	const holder = /^(?:(.*?)\/)?tests\//.exec(within);
+	if (!holder) return { reason: `${path} is in no tests folder, so ${script} does not run it` };
+	const cwd = posix.join(step.cwd, holder[1] ?? '');
+	const steps = check.steps.map((entry) => (entry === step ? { ...entry, driver: true } : entry));
+	// The driver's name keeps the scenarios apart from the core tests, which share their folder.
+	const id = `${check.id.replace(/ \(.*\)$/, '')} (${cwd}: ${posix.basename(script)})`;
+	return { ...check, id, cwd, steps };
+}
+
+/** A test driver's step limited to the jobs' files, whatever asked for the proof. */
+export function driverProofStep(step, jobs) {
+	const [file, ...args] = tokenizeSimpleCommand(step.shell);
+	const tests = jobs.flatMap((job) => job.tests).map((path) => posix.relative(step.cwd, path));
+	args.push('--only', ...tests);
+	return { ...step, shell: undefined, file, args, label: [file, ...args].join(' ') };
+}
+
 /**
  * The names cargo gives the test binaries that hold a crate file's unit tests, as Botcore's reader
  * reads them (dashes as underscores): the library's or package's, or a `src/bin` file's own.
@@ -938,15 +975,11 @@ export function checkFor(
 			entries,
 			(step) => local(step) && pytestRuns(step.run, posix.relative(step.cwd, path))
 		);
-		// A driver (scripts/package_tests.py) runs each package's pytest from its own folder, so its
-		// output names a case by a path that cannot be told from another package's.
-		if (!check)
-			return {
-				reason: entries.some(({ step }) => local(step) && stepKind(step.run) === 'test')
-					? `only a test driver runs ${path}, and its output does not name the file's cases by their path`
-					: `no pytest step pnpm verify plans runs ${path}`,
-			};
-		return { ...check, python: true };
+		if (check) return { ...check, python: true };
+		const driver = fromSuite(entries, (step) => local(step) && DRIVER.test(step.run));
+		return driver
+			? driverCheck(worktree, path, driver)
+			: { reason: `no pytest step pnpm verify plans runs ${path}` };
 	}
 	if (/\.(?:c|cc|cpp|cxx|h|hh|hpp)$/.test(path)) {
 		const check = fromSuite(
