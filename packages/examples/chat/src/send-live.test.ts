@@ -2,6 +2,7 @@
  * @fileoverview Whether a message sent with chat-send reaches the people connected to the room.
  */
 
+import { createDirectRegistry } from '@lushly-dev/afd-server';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { chatConnect, chatSend } from './commands/index.js';
@@ -33,6 +34,12 @@ async function join(nickname: string, roomId = 'general', at = port) {
 	});
 	return { socket, texts };
 }
+
+/** Call chat-send with its input checked first, as the server does. */
+const sendAsAgent = (text: string) =>
+	createDirectRegistry([chatSend]).execute('chat-send', { roomId: 'general', text });
+
+const savedTexts = () => chatService.getMessages({ roomId: 'general' }).map((m) => m.text);
 
 const aMoment = () => new Promise((resolve) => setTimeout(resolve, 300));
 
@@ -68,4 +75,22 @@ it('sends each message once to everyone in its room and to nobody else', async (
 	} finally {
 		await second.close();
 	}
+});
+
+it('refuses a chat-send of only spaces, tabs and line breaks', async () => {
+	const ada = await join('Ada');
+	const sent = await sendAsAgent(' \t\r\n');
+	await aMoment();
+	expect(savedTexts(), 'saved').toEqual([]);
+	expect(ada.texts, 'Ada').toEqual([]);
+	expect(sent.error?.code).toBe('VALIDATION_ERROR');
+});
+
+it('trims a chat-send before counting, saving and sending it', async () => {
+	const ada = await join('Ada');
+	const longest = 'x'.repeat(2000);
+	expect((await sendAsAgent(' \tHello Ada\n ')).success).toBe(true);
+	expect((await sendAsAgent(`  ${longest}  `)).success, '2,000 characters once trimmed').toBe(true);
+	await expect.poll(() => ada.texts).toEqual(['Hello Ada', longest]);
+	expect(savedTexts()).toEqual(['Hello Ada', longest]);
 });
