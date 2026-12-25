@@ -7,7 +7,8 @@
 //! selectors (a tag, a class, an id, or a tag with a class or an id); a rule
 //! with any other selector, or inside an at-rule such as `@media`, is not
 //! applied. `!important` is honoured. What hides text is the [`HIDING`]
-//! table, which grows with each case found.
+//! table, which grows with each case found, and the colour, `visibility` and
+//! `font-size` that text inherits.
 //!
 //! Hostile HTML is bounded before it is parsed: past [`TAG_LIMIT`] tags or
 //! [`NESTING_LIMIT`] open elements the rest is not read, and at most
@@ -113,8 +114,6 @@ pub enum Hiding {
     Starts(&'static str, &'static str),
     /// The property is a number no larger than this (opacity).
     AtMost(&'static str, f64),
-    /// The property is a font size too small to read.
-    TinyText(&'static str),
     /// The property is zero, and `overflow` is `hidden`.
     Collapsed(&'static str),
     /// The property is a length far to the left or above the page.
@@ -122,11 +121,11 @@ pub enum Hiding {
 }
 
 /// The styles that hide text (the specification's 6.2): data, so that a
-/// case found in mail is a line added here and a test.
+/// case found in mail is a line added here and a test. `visibility` and
+/// `font-size`, which a descendant can replace, are read in `Reader::walk`.
 pub const HIDING: &[Hiding] = &[
     Hiding::Is("display", "none"),
     Hiding::AtMost("opacity", 0.05),
-    Hiding::TinyText("font-size"),
     Hiding::Collapsed("height"),
     Hiding::Collapsed("max-height"),
     Hiding::Collapsed("width"),
@@ -139,6 +138,19 @@ pub const HIDING: &[Hiding] = &[
     Hiding::Starts("clip", "rect(0"),
     Hiding::Starts("clip-path", "inset(50%"),
     Hiding::Starts("transform", "scale(0"),
+];
+
+/// Font sizes by name, which do not depend on the parent's.
+const SIZE_NAMES: &[&str] = &[
+    "xx-small",
+    "x-small",
+    "small",
+    "medium",
+    "large",
+    "x-large",
+    "xx-large",
+    "xxx-large",
+    "initial",
 ];
 
 /// Elements whose content is never rendered: not text at all.
@@ -202,6 +214,11 @@ struct Inherited {
     hidden: bool,
     /// `visibility`, which a descendant can set back to visible.
     invisible: bool,
+    /// The font size is too small to read, which a descendant's own size
+    /// replaces.
+    tiny: bool,
+    /// `tiny` at the root element, which a size in `rem` is relative to.
+    root_tiny: bool,
     color: Option<String>,
     /// The colour behind the text; `None` when unknown, as under an image.
     background: Option<String>,
@@ -304,6 +321,7 @@ impl Reader {
                 let text = contents.borrow();
                 let hidden = inherited.hidden
                     || inherited.invisible
+                    || inherited.tiny
                     || same_colour(inherited.color.as_deref(), inherited.background.as_deref());
                 let target = if hidden {
                     &mut self.reading.hidden
@@ -370,6 +388,12 @@ impl Reader {
                     Some("visible") => here.invisible = false,
                     _ => {}
                 }
+                if let Some(size) = value("font-size") {
+                    here.tiny = tiny(size, inherited);
+                }
+                if tag == "html" {
+                    here.root_tiny = here.tiny;
+                }
                 if hides(&declared) {
                     here.hidden = true;
                 }
@@ -384,7 +408,10 @@ impl Reader {
                     let before_visible = self.reading.visible.len();
                     self.children(node, &here, depth);
                     let shown = self.reading.visible[before_visible..].to_string();
-                    if !(here.hidden || here.invisible) {
+                    // A link too small to read is still seen when text in it
+                    // sets its own size.
+                    let unseen = here.tiny && shown.trim().is_empty();
+                    if !(here.hidden || here.invisible || unseen) {
                         self.link(&target, &shown);
                     }
                 } else {
@@ -506,9 +533,6 @@ fn hides(declared: &HashMap<String, Declared>) -> bool {
         Hiding::AtMost(property, limit) => value(property)
             .and_then(length)
             .is_some_and(|(number, _)| number <= limit),
-        Hiding::TinyText(property) => value(property)
-            .and_then(length)
-            .is_some_and(|(number, unit)| tiny(number, &unit)),
         Hiding::Collapsed(property) => {
             overflow_hidden
                 && value(property)
@@ -521,15 +545,32 @@ fn hides(declared: &HashMap<String, Declared>) -> bool {
     })
 }
 
-/// Whether a font size is too small to read: under 2 pixels or points, or
-/// under 0.15 of the inherited size.
-fn tiny(number: f64, unit: &str) -> bool {
-    match unit {
+/// Whether a `font-size` is too small to read: under 2 pixels or points, or
+/// under 0.15 of the size it is relative to. A relative size is too small
+/// when that size is. A browser drops a size it cannot read, and in standards
+/// mode one with no unit, so neither replaces a parent's that is too small.
+fn tiny(size: &str, parent: &Inherited) -> bool {
+    if SIZE_NAMES.contains(&size) {
+        return false;
+    }
+    let Some((number, unit)) = length(size) else {
+        return parent.tiny;
+    };
+    let well_formed = size.strip_suffix(unit.as_str()).is_some_and(|number| {
+        number.ends_with(|c: char| c.is_ascii_digit()) && number.parse::<f64>().is_ok()
+    });
+    let small = match unit.as_str() {
         "" | "px" | "pt" => number < 2.0,
         "em" | "rem" => number < 0.15,
         "%" => number < 15.0,
         _ => false,
-    }
+    };
+    small
+        || match unit.as_str() {
+            "px" | "pt" if well_formed => false,
+            "rem" if well_formed => parent.root_tiny,
+            _ => parent.tiny,
+        }
 }
 
 /// Whether a position puts its content off the page.
