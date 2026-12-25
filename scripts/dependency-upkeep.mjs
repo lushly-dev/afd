@@ -21,7 +21,8 @@
  * The report counts each open pull request once when `ci-ok` on its current head has failed for
  * at least FAILING_HOURS, timed from the first failure on that head (never from the pull
  * request's age), or when an update held for review (major, mixed, unknown, or refused by the auto-merge rule) has waited
- * REVIEW_HOURS since it opened without an approval. It is closed at zero only after a complete
+ * REVIEW_HOURS since it opened without an approval, or when a routine one has been green for
+ * UNQUEUED_HOURS and is still open. It is closed at zero only after a complete
  * read; a partial read updates it and closes nothing.
  *
  * Uses only GitHub's REST API (githubApi) and GITHUB_TOKEN. Pure functions are exported for the tests.
@@ -36,6 +37,7 @@ export const ECOSYSTEMS = new Set(['npm_and_yarn', 'uv', 'cargo', 'github_action
 export const REQUIRED_CHECK = 'ci-ok';
 export const FAILING_HOURS = 72;
 export const REVIEW_HOURS = 168;
+export const UNQUEUED_HOURS = 72;
 export const REPORT_MARKER = '<!-- dependency-upkeep-report-v1 -->';
 export const REPORT_LABELS = ['type:chore', 'area:ci', 'status:planned', 'execution:integrative'];
 export const RECREATE_COMMAND = '@dependabot recreate';
@@ -330,7 +332,7 @@ export function autoMergeDecision({ pr, commits, files, expectedHead }) {
 
 /**
  * The required check's state on one head from every run of it there (`filter=all`): `missing`,
- * `pending`, `passing` or `failing` with `since`, the first failure after the last pass.
+ * `pending`, or `passing` or `failing` with `since`, the first such result after the last other one.
  */
 export function requiredCheckState(runs = []) {
 	const done = runs
@@ -339,15 +341,17 @@ export function requiredCheckState(runs = []) {
 	if (!done.length) return { state: 'missing' };
 	const last = done.at(-1);
 	if (last.status !== 'completed') return { state: 'pending' };
-	if (PASSED.has(last.conclusion)) return { state: 'passing' };
-	if (!FAILED.has(last.conclusion)) return { state: 'missing', note: `last ${last.conclusion}` };
+	const [same, other, state] = PASSED.has(last.conclusion)
+		? [PASSED, FAILED, 'passing']
+		: [FAILED, PASSED, 'failing'];
+	if (!same.has(last.conclusion)) return { state: 'missing', note: `last ${last.conclusion}` };
 	let since = last.completed_at;
 	for (let i = done.length - 1; i >= 0; i--) {
 		const run = done[i];
-		if (run.status === 'completed' && FAILED.has(run.conclusion)) since = run.completed_at;
-		else if (run.status === 'completed' && PASSED.has(run.conclusion)) break;
+		if (run.status === 'completed' && same.has(run.conclusion)) since = run.completed_at;
+		else if (run.status === 'completed' && other.has(run.conclusion)) break;
 	}
-	return { state: 'failing', since };
+	return { state, since };
 }
 
 /**
@@ -397,6 +401,12 @@ export function needsFix(pr, now) {
 			since: pr.createdAt,
 			label: 'review',
 		};
+	if (!held && pr.check?.state === 'passing' && hoursSince(pr.check.since, now) >= UNQUEUED_HOURS)
+		return {
+			reason: 'routine, green, still open (#5812)',
+			since: pr.check.since,
+			label: 'unqueued',
+		};
 	return null;
 }
 
@@ -405,7 +415,7 @@ const day = (iso) => (iso ? iso.slice(0, 10) : 'unknown');
 export function buildReport({ rows, missing, errors, complete, now, runUrl }) {
 	const lines = [
 		REPORT_MARKER,
-		'Kept by `.github/workflows/dependency-upkeep-weekly.yml` (#5111). Each open Dependabot pull request is listed once: `ci-ok` failing on its current head for at least 72 hours, or an update held for review (major, mixed, unknown, or refused by the auto-merge rule) waiting at least 168 hours.',
+		'Kept by `.github/workflows/dependency-upkeep-weekly.yml` (#5111). Each open Dependabot pull request is listed once: `ci-ok` failing on its current head for at least 72 hours, an update held for review (major, mixed, unknown, or refused by the auto-merge rule) waiting at least 168 hours, or a routine update green for at least 72 hours and still open. The workflow token cannot put a pull request in the merge queue (#5812), so queue one of that last group by hand unless it is queued already or conflicted.',
 		'',
 		`- **Read:** ${new Date(now).toISOString()}${runUrl ? ` ([run](${runUrl}))` : ''}`,
 		`- **Read complete:** ${complete ? 'yes' : 'no, so this count is a floor and the report stays open'}`,

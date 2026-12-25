@@ -24,6 +24,7 @@ import {
 	runAutoMerge,
 	runWeekly,
 	supersededBy,
+	UNQUEUED_HOURS,
 	WORKFLOW_BOT,
 } from './dependency-upkeep.mjs';
 
@@ -489,10 +490,18 @@ const run = (conclusion, startedHoursAgo, status = 'completed') => ({
 	completed_at: hoursAgo(startedHoursAgo - 0.5),
 });
 
-test('required check state times a failure from its first failure on the head', () => {
+test('required check state times a failing or passing head from its first such result', () => {
 	assert.deepEqual(requiredCheckState([]), { state: 'missing' });
 	assert.equal(requiredCheckState([run(null, 1, 'in_progress')]).state, 'pending');
-	assert.equal(requiredCheckState([run('failure', 10), run('success', 2)]).state, 'passing');
+	assert.deepEqual(
+		requiredCheckState([
+			run('success', 90),
+			run('failure', 10),
+			run('success', 5),
+			run('success', 2),
+		]),
+		{ state: 'passing', since: hoursAgo(4.5) }
+	);
 	assert.deepEqual(
 		requiredCheckState([run('success', 100), run('failure', 80), run('failure', 5)]),
 		{
@@ -557,6 +566,22 @@ test('both age boundaries, and PR age never stands in for failure time', () => {
 	]);
 	assert.equal(both.count, 1);
 	assert.match(both.issue.body, /`ci-ok` failing/);
+});
+
+test('a routine update green for 72 hours and still open is reported (#3747, #5812)', () => {
+	const plan = (over) =>
+		planWeekly({ prs: [record(1, over)], issues: [], complete: true, now: NOW });
+	const green = (hours) => ({ state: 'passing', since: hoursAgo(hours) });
+	const due = plan({ held: false, check: green(UNQUEUED_HOURS) });
+	assert.equal(due.count, 1);
+	assert.match(due.issue.body, /\| routine, green, still open \(#5812\) \| 2026-12-13 \| 3\.0 \|/);
+	assert.equal(plan({ held: false, check: green(UNQUEUED_HOURS - 0.01) }).count, 0);
+	// A held update keeps its own reason and its own wait.
+	assert.equal(plan({ classification: 'major', check: green(900) }).count, 0);
+	// Asking Dependabot to recreate a conflicted one does not hide it: it may refuse, as on #5265.
+	const conflicted = plan({ mergeable: false, check: green(900) });
+	assert.equal(conflicted.count, 1);
+	assert.equal(conflicted.comments.length, 1);
 });
 
 test('recreate is asked once per conflicted head', () => {
