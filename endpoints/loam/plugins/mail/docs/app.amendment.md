@@ -378,7 +378,8 @@ specified here.
   the account E6 names for it, which the view says.
 - **Within the limits** each call runs inside the call, or as the server's work when larger, and its
   result names the operation. The app keeps the ids of every operation the last action made; Undo
-  undoes each (`mail-operation-undo`), and V7 shows each one's progress.
+  undoes each (`mail-operation-undo`), and V7 shows each one's progress. An id whose undo failed in
+  a way that offers Retry is kept for the next Undo (#5723).
 - **Over a limit** a result is the operation in `proposed`, and so is an undo over a limit. The view
   says so in the engine's terms ("waiting for your approval"), reads `mail-operation-show` for its
   preview and digest, and offers Approve, which calls `mail-operation-approve`. The person then

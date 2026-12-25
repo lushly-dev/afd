@@ -499,15 +499,21 @@ export class Changes {
 		this.#changed();
 	}
 
-	/** Undo: undoes every operation the last action made. The undos are not undone in turn. */
+	/**
+	 * Undo: undoes every operation the last action made. The undos are not undone in turn. An operation whose undo
+	 * failed in a way that offers Retry stays for the next Undo (#5723).
+	 */
 	async undo(): Promise<void> {
 		if (this.#locked || this.last.length === 0) return;
 		this.#busy(true);
-		const operations = this.last;
-		this.last = [];
 		this.outcomes = [];
 		try {
-			for (const operation of operations) await this.#undo(operation);
+			// `last` is not emptied first: `settle` may start a new set meanwhile, which a failed undo must not join.
+			for (const operation of [...this.last]) {
+				const said = await this.#undo(operation);
+				if (said && said.offer !== 'retry')
+					this.last = this.last.filter((each) => each !== operation);
+			}
 		} finally {
 			this.#busy(false);
 		}
