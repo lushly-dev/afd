@@ -50,6 +50,7 @@ mod import;
 mod invalidate;
 mod list;
 mod maintain;
+mod mask;
 mod owned;
 mod pipeline;
 mod policy;
