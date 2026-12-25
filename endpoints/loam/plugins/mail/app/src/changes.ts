@@ -501,7 +501,8 @@ export class Changes {
 
 	/**
 	 * Undo: undoes every operation the last action made. The undos are not undone in turn. An operation whose undo
-	 * failed in a way that offers Retry stays for the next Undo (#5723).
+	 * failed in a way that offers Retry stays for the next Undo (#5723), and so does one refused only because too many
+	 * changes wait for approval (#5914). The offer `waiting` alone doesn't keep it: an undo that already waits has it too.
 	 */
 	async undo(): Promise<void> {
 		if (this.#locked || this.last.length === 0) return;
@@ -511,7 +512,7 @@ export class Changes {
 			// `last` is not emptied first: `settle` may start a new set meanwhile, which a failed undo must not join.
 			for (const operation of [...this.last]) {
 				const said = await this.#undo(operation);
-				if (said && said.offer !== 'retry')
+				if (said && said.offer !== 'retry' && said.code !== 'POLICY_LIMIT')
 					this.last = this.last.filter((each) => each !== operation);
 			}
 		} finally {

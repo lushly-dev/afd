@@ -75,6 +75,44 @@ describe('Undo after a failure that may pass', () => {
 		expect(named('mail-operation-undo')).toHaveLength(1);
 	});
 
+	it('undoes the change on a second press when the first found five changes waiting for approval', async () => {
+		const { changes, undos } = await archived([failed('POLICY_LIMIT', 'five waiting'), undone]);
+		await changes.undo();
+		expect(changes.outcomes).toEqual([
+			{
+				operation: 70,
+				text: 'Not undone: Five changes are already waiting for your approval',
+				tone: 'danger',
+				offer: 'waiting',
+			},
+		]);
+		await changes.undo();
+		expect(undos()).toBe(2);
+		expect(changes.last).toEqual([]);
+	});
+
+	it('leaves nothing to undo when an undo of the change already waits for approval', async () => {
+		const { client, named } = scripted({
+			'mail-archive': [ok(op(70, 'done'))],
+			'mail-operation-undo': [failed('INVALID_INPUT', 'an undo of operation 70 already waits')],
+			'mail-operation-list': [
+				ok({
+					operations: [op(80, 'proposed', { command: 'mail-operation-undo', undoOf: 70 })],
+					nextCursor: null,
+				}),
+			],
+		});
+		const changes = new Changes(client);
+		await changes.apply({ kind: 'archive' }, [{ account: 1, messages: [1] }]);
+		await changes.undo();
+		expect(changes.outcomes[0]).toMatchObject({
+			text: 'Not undone: An undo of this is waiting for your approval',
+			offer: 'waiting',
+		});
+		await changes.undo();
+		expect(named('mail-operation-undo')).toHaveLength(1);
+	});
+
 	it('does not put a failed undo in the set an approval started meanwhile', async () => {
 		const held = deferred();
 		const changes = new Changes(held.client);
