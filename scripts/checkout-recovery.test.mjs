@@ -2,8 +2,8 @@
  * Checkouts that outlive a stalled GitHub connection (lushly-dev/afd#5395).
  *
  * actions/checkout retries its fetch and nothing else, so file contents must come with the fetch,
- * and the five-minute queue job repeats a checkout only when its first fetch stalled: it has read
- * all it received, and next to nothing more arrives (#5815).
+ * and the five-minute queue job repeats a checkout only when its first fetch stalled or crawls: it
+ * has read all it received, and far less than normal, or nothing, goes on arriving (#5815, #5899).
  * The scope jobs, whose `affected.mjs gate` steps read the diff, fetch enough of it at once (#5398).
  * The queue step runs here as queue.yml holds it, against real Git processes.
  */
@@ -67,6 +67,7 @@ const first = queue.steps.find((step) => step.id === 'first');
 const repeat = checkouts(queue).find((step) => step.if.includes('steps.first'));
 const named = (name) => queue.steps.find((step) => step.name === name);
 const allow = named('Allow one repeat of a stalled checkout');
+const again = named('Say that the repeat failed too');
 const confirm = named('Confirm the commit under test');
 
 const git = (cwd, ...args) =>
@@ -181,16 +182,19 @@ describe('the queue job repeats a checkout once, inside its budget', () => {
 	it('repeats the same checkout, and only after the step that allows it', () => {
 		const merge = "github.event_name == 'merge_group'";
 		// Skipped on any other event, so neither step runs there.
-		const again = "steps.first.outcome == 'failure'";
+		const failed = "steps.first.outcome == 'failure'";
 		assert.equal(first['continue-on-error'], true);
 		assert.equal(checkouts(queue).length, 3, 'the two attempts, and the one for a push to main');
 		assert.deepEqual([repeat.uses, repeat.with], [first.uses, first.with]);
 		// A status function in an `if` would run the step in a cancelled job.
-		assert.deepEqual([first.if, allow.if, repeat.if, confirm.if], [merge, again, again, merge]);
-		const order = [first, allow, repeat, confirm].map((step) => queue.steps.indexOf(step));
+		assert.deepEqual([first.if, allow.if, repeat.if, confirm.if], [merge, failed, failed, merge]);
+		// `failure()` is false in a cancelled job, and only a repeat that ran can have failed.
+		assert.equal(again.if, "failure() && steps.second.outcome == 'failure'");
+		assert.equal(repeat.id, 'second');
+		const order = [first, allow, repeat, again, confirm].map((step) => queue.steps.indexOf(step));
 		assert.deepEqual(
 			order,
-			[0, 1, 2, 3].map((index) => order[0] + index)
+			[0, 1, 2, 3, 4].map((index) => order[0] + index)
 		);
 		// Only the first attempt may fail and let the job go on.
 		assert.deepEqual(
@@ -210,13 +214,14 @@ describe('the queue job repeats a checkout once, inside its budget', () => {
 		assert.ok(age > cap - 10 && age < cap, `${age} seconds`);
 	});
 
-	it('takes keepalives for a stall and a single full packet for progress', () => {
-		const { WINDOW_SECONDS: seconds, PROGRESS_BYTES: bytes } = allow.env;
-		// Long enough that a server's pause or a slow line is not taken for a stall.
+	it('sets the speed limit far below a normal fetch and well above the slow one', () => {
+		const { WINDOW_SECONDS: seconds, SLOW_BYTES_PER_SECOND: limit } = allow.env;
+		// Long enough that a server's pause is not taken for its speed.
 		assert.ok(Number(seconds) >= 30, `${seconds} seconds`);
-		// Git's server sends one each 5 seconds while it has no pack: 36 bytes over HTTP/2 and TLS.
-		assert.ok(Number(bytes) > 2 * 36 * Math.ceil(Number(seconds) / 5), `${bytes} bytes`);
-		assert.ok(Number(bytes) < 1200, `${bytes} bytes`);
+		// The slowest of 215 merge-group fetches on 2026-12-25: 47,019,404 bytes in 9.83 seconds.
+		assert.ok(Number(limit) * 9 < 47_019_404 / 9.83, `${limit} bytes a second`);
+		// The fetch that failed #5891's merge group, over its last half minute.
+		assert.ok(Number(limit) > (2 * (16_024_521 - 11_069_001)) / 30, `${limit} bytes a second`);
 	});
 });
 
@@ -235,7 +240,6 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 				...step.env,
 				STALL_SECONDS: '1',
 				WINDOW_SECONDS: '1',
-				PROGRESS_BYTES: '100',
 				DELAY_SECONDS: '0',
 				GITHUB_WORKSPACE: workspace,
 				RUNNER_TEMP: temp,
@@ -303,9 +307,10 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 
 	/**
 	 * Serves a repository whose pack stops after its first `sent` bytes until `release` is called.
-	 * Until then it answers with `keepalive`, twice a second.
+	 * Until then it answers with `keepalive`, twice a second, or with `drip` more bytes of the pack,
+	 * ten times a second.
 	 */
-	function halting({ base }, { sent = 100_000, keepalive } = {}) {
+	function halting({ base }, { sent = 100_000, keepalive, drip } = {}) {
 		const { path } = upstream(base);
 		writeFileSync(join(path, 'large.bin'), randomBytes(2 ** 22));
 		git(path, 'add', '.');
@@ -326,11 +331,18 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 			const { stdout } = spawnSync('git', [...args, path], { env, input, maxBuffer: 2 ** 24 });
 			if (stdout.length < 100_000) return response.end(stdout);
 			response.write(stdout.subarray(0, sent));
-			const alive = keepalive && setInterval(() => response.write(keepalive), 500);
+			let at = sent;
+			const more = () => {
+				response.write(stdout.subarray(at, at + drip));
+				at += drip;
+			};
+			const alive =
+				(keepalive && setInterval(() => response.write(keepalive), 500)) ||
+				(drip && setInterval(more, 100));
 			response.on('close', () => clearInterval(alive));
 			await released;
 			clearInterval(alive);
-			response.end(stdout.subarray(sent));
+			response.end(stdout.subarray(at));
 		});
 		return { server, release };
 	}
@@ -359,7 +371,7 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		assert.match(allowed.output, measured);
 		assert.ok(!running());
 		assert.deepEqual(readdirSync(workspace), []);
-		assert.deepEqual(readdirSync(temp), []);
+		assert.deepEqual(readdirSync(temp), ['measure-checkout.sh']);
 
 		const { url, head, path } = upstream(base);
 		git(workspace, 'init', '-q');
@@ -374,11 +386,17 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	const measured =
 		/^git-remote-http \d+: \d+ s old, 1 connection\(s\), last data (\d+ ms ago|never), \d+ bytes unread, \d+ received$/m;
 
+	/** The bytes received that the step printed of that process, at its first and second look. */
+	const received = (output) =>
+		[...output.matchAll(/, (\d+) received$/gm)]
+			.map(([, bytes]) => Number(bytes))
+			.filter((bytes) => bytes > 0);
+
 	/** The step refuses, says what it measured, and leaves what the first attempt left. */
 	const refuses = async (folders, env, printed = measured) => {
 		const refused = await run(allow, folders, env);
 		assert.equal(refused.status, 1, refused.output);
-		assert.match(refused.output, /::error::The checkout failed, and not on a stalled first fetch/);
+		assert.match(refused.output, /::error::The checkout failed, and not on a stalled /);
 		assert.match(refused.output, printed);
 		// The logs are public: no address, and nothing of the request.
 		assert.doesNotMatch(refused.output, /127\.0\.0\.1|https?:/);
@@ -409,15 +427,17 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		}
 	});
 
-	it('refuses, and leaves alone, a fetch that is slow but still receiving', async (t) => {
+	it('refuses, and leaves alone, a fetch still receiving at a normal speed', async (t) => {
 		const folders = scratch(t);
-		const slow = createHttpServer((_, response) => {
+		// Two megabytes a second, four times the limit.
+		const refs = `0032${'1'.repeat(40)} HEAD\n`.repeat(4000);
+		const steady = createHttpServer((_, response) => {
 			response.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' });
 			response.write('001e# service=git-upload-pack\n0000');
-			const drip = setInterval(() => response.write(`0032${'1'.repeat(40)} HEAD\n`), 100);
+			const drip = setInterval(() => response.write(refs), 100);
 			response.on('close', () => clearInterval(drip));
 		});
-		const running = await orphan(t, folders.workspace, slow, 'http');
+		const running = await orphan(t, folders.workspace, steady, 'http');
 		await refuses(folders);
 		assert.ok(running());
 	});
@@ -455,6 +475,62 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		assert.deepEqual(readdirSync(folders.workspace), []);
 	});
 
+	/** The speed of the fetch that failed #5891's merge group: 165,000 bytes a second. */
+	const crawl = { drip: 16_500 };
+
+	it('stops a very slow fetch that has read all it received', async (t) => {
+		const folders = scratch(t);
+		const { server } = halting(folders, crawl);
+		const running = await orphan(t, folders.workspace, server, 'http');
+		// Long enough to receive more than the limit allows in one second.
+		const allowed = await run(allow, folders, { WINDOW_SECONDS: '5' });
+		assert.equal(allowed.status, 0, allowed.output);
+		assert.match(
+			allowed.output,
+			/::warning::The first fetch stalled or was very slow \(\d+ bytes a second/
+		);
+		assert.ok(!running());
+		assert.deepEqual(readdirSync(folders.workspace), []);
+		const [before, after] = received(allowed.output);
+		assert.ok(
+			after - before > Number(allow.env.SLOW_BYTES_PER_SECOND),
+			`${before} bytes, then ${after}`
+		);
+	});
+
+	it('stops a fetch seen between data arriving and Git reading it', async (t) => {
+		const folders = scratch(t);
+		const running = await stall(t, folders.workspace);
+		// An `ss` that sees unread bytes at all but the second look of every three. Were each process
+		// looked at once, the fetch, third after the two that started it, would be seen so.
+		const bin = join(folders.base, 'bin');
+		mkdirSync(bin);
+		const real = execFileSync('bash', ['-c', 'command -v ss'], { encoding: 'utf8' }).trim();
+		const looks = join(folders.base, 'looks');
+		const shim = `#!/bin/bash
+			echo >> '${looks}'
+			[ $(($(wc -l < '${looks}') % 3)) -eq 2 ] && unread=0 || unread=16508
+			'${real}' "$@" | awk -v unread=$unread '/^[^ \\t-]/ { $2 += unread } { print }'\n`;
+		writeFileSync(join(bin, 'ss'), shim, { mode: 0o755 });
+		const allowed = await run(allow, folders, { PATH: `${bin}:${process.env.PATH}` });
+		assert.equal(allowed.status, 0, allowed.output);
+		assert.ok(!running());
+	});
+
+	it('says that a second slow fetch fails the job, and what it measured', async (t) => {
+		const folders = scratch(t);
+		await stall(t, folders.workspace);
+		assert.equal((await run(allow, folders)).status, 0);
+		const { server } = halting(folders, crawl);
+		const running = await orphan(t, folders.workspace, server, 'http');
+		const failed = await run(again, folders);
+		assert.equal(failed.status, 1, failed.output);
+		assert.match(failed.output, /::error::The repeated checkout failed too, so this job fails\./);
+		assert.match(failed.output, measured);
+		assert.doesNotMatch(failed.output, /127\.0\.0\.1|https?:/);
+		assert.ok(running(), 'nothing is stopped or repeated again');
+	});
+
 	it('stops a fetch whose server answers with keepalives and sends no pack', async (t) => {
 		const folders = scratch(t);
 		// Git's server says that a pack follows, then sends empty packets while it prepares it.
@@ -466,9 +542,7 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		assert.ok(!running());
 		assert.deepEqual(readdirSync(folders.workspace), []);
 		// The server was still answering while the step watched.
-		const [before, after] = [...allowed.output.matchAll(/, (\d+) received$/gm)]
-			.map(([, bytes]) => Number(bytes))
-			.filter((bytes) => bytes > 0);
+		const [before, after] = received(allowed.output);
 		assert.ok(after > before, `${before} bytes, then ${after}`);
 	});
 

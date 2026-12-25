@@ -35,10 +35,10 @@ jobs:
       run: ${{ steps.paths.outputs.run }}
     steps:
       # Git waits 300 seconds on a connection that stalls, which is this whole job (#5395). So the
-      # first checkout has a minute, and one whose first fetch stalled is repeated once, from
-      # an empty workspace. No filter: file contents come with the fetch, so the action's checkout
-      # and the steps after it read nothing remote. A group's base is a few commits back; one more
-      # than 99 back is missing, and then the workflow runs (#5815).
+      # first checkout has a minute, and one whose first fetch stalled or was very slow is repeated
+      # once, from an empty workspace. No filter: file contents come with the fetch, so the action's
+      # checkout and the steps after it read nothing remote. A group's base is a few commits back; one
+      # more than 99 back is missing, and then the workflow runs (#5815).
       - id: first
         if: github.event_name == 'merge_group'
         timeout-minutes: 1
@@ -49,12 +49,15 @@ jobs:
           persist-credentials: false
       # The cap ends the action but not the Git processes it started, so a stall is still there to
       # see: the first fetch is running, has read all it received, and over a further half minute
-      # receives less than one full packet. That is judged by bytes and not by the last time any
-      # arrived, because GitHub can send keepalives (36 bytes each 5 seconds) and never the pack.
-      # Anything else fails here: a fetch that ended (a bad ref, a refusal, a wrong commit), one
-      # still receiving, one a slow runner is still unpacking (it has data left to read, or has
-      # closed its connection), or one the action itself retried, which it does after at least 10
-      # seconds and so is too young. A cancelled job stops before this step.
+      # receives far less than normal. That is judged by bytes and not by the last time any arrived,
+      # because GitHub can send keepalives and never the pack (#5815), or a pack so slowly that it
+      # would take minutes (#5899). The limit is about a tenth of the slowest of 215 merge-group
+      # fetches on 2026-12-25 (47 MB in 1.5 to 9.8 seconds), and three times the speed of the one that
+      # failed #5891's group. Anything else fails here: a fetch that ended (a bad ref, a refusal, a
+      # wrong commit, or one that finished within that half minute), one receiving faster than the
+      # limit, one a slow runner is still unpacking (it has data left to read, or has closed its
+      # connection), or one the action itself retried, which it does after at least 10 seconds and so
+      # is too young. A cancelled job stops before this step.
       # The script names nothing of this job, so another can hold the same one: its first attempt
       # needs the cap, STALL_SECONDS just under that cap, and time left in the job for the window.
       - name: Allow one repeat of a stalled checkout
@@ -63,7 +66,7 @@ jobs:
         env:
           STALL_SECONDS: '55'
           WINDOW_SECONDS: '30'
-          PROGRESS_BYTES: '1000'
+          SLOW_BYTES_PER_SECOND: '500000'
           DELAY_SECONDS: '10'
         run: |
           workspace=$(realpath "${GITHUB_WORKSPACE:?}")
@@ -75,12 +78,14 @@ jobs:
             done
           }
           # A line for each: its id, name and age in seconds, then over its connections their number,
-          # the bytes left to read, the bytes ever received, and the milliseconds since the last.
+          # the bytes left to read, the bytes ever received, and the milliseconds since the last. Of
+          # three quick looks it takes the one with the fewest bytes left: a look can fall between data
+          # arriving and Git reading it, while a slow runner is behind at every one.
           measure() {
             local pid process
             for pid in $(ours); do
               process=$(ps -o comm=,etimes= -p "$pid") || continue
-              echo "$pid" $process $(ss -Htnpi | grep -A1 "pid=$pid," | awk '
+              echo "$pid" $process $(for _ in 1 2 3; do ss -Htnpi | grep -A1 "pid=$pid," | awk '
                 function field(name) {
                   return match($0, name ":[0-9]+") ? substr($0, RSTART + length(name) + 1) + 0 : 0
                 }
@@ -90,7 +95,9 @@ jobs:
                   quiet = field("lastrcv")
                   if (!seen++ || quiet < least) least = quiet
                 }
-                END { print links + 0, unread + 0, received + 0, least + 0 }')
+                END { print links + 0, unread + 0, received + 0, least + 0 }'
+                sleep 0.03
+              done | sort -n -k 2,2 | sed -n 1p)
             done
           }
           # The logs are public: numbers only, and never an address.
@@ -110,19 +117,23 @@ jobs:
           }
           before=$(measure)
           report "$before"
-          stalled=''
+          speeds=''
           if [ -n "$(waiting "$before")" ]; then
             sleep "$WINDOW_SECONDS"
             after=$(measure)
             echo "After $WINDOW_SECONDS more seconds:"
             report "$after"
-            stalled=$(awk -v least="$PROGRESS_BYTES" '
+            # The bytes a second of each that waits at both looks and is under the limit.
+            speeds=$(awk -v limit="$SLOW_BYTES_PER_SECOND" -v seconds="$WINDOW_SECONDS" '
               NR == FNR { had[$1] = $2; next }
-              $1 in had && $2 >= had[$1] && $2 - had[$1] < least { print $1 }
+              $1 in had && $2 >= had[$1] {
+                speed = int(($2 - had[$1]) / seconds)
+                if (speed < limit) print speed
+              }
             ' <(waiting "$before") <(waiting "$after"))
           fi
-          if [ -z "$stalled" ]; then
-            echo '::error::The checkout failed, and not on a stalled first fetch, so it is not repeated.'
+          if [ -z "$speeds" ]; then
+            echo '::error::The checkout failed, and not on a stalled or very slow first fetch, so it is not repeated.'
             exit 1
           fi
           # Nothing of the first attempt reaches the second: its processes, files or credentials.
@@ -138,14 +149,25 @@ jobs:
           fi
           rm -f "${RUNNER_TEMP:?}"/git-credentials-*.config
           find "$workspace" -mindepth 1 -delete
-          echo '::warning::The first fetch stalled. Repeating the checkout once.'
+          # For the step that measures a repeat that failed.
+          { declare -p workspace; declare -f ours measure report; } > "$RUNNER_TEMP/measure-checkout.sh"
+          echo "::warning::The first fetch stalled or was very slow (${speeds//$'\n'/, } bytes a second). Repeating the checkout once."
           sleep "$DELAY_SECONDS"
-      - if: steps.first.outcome == 'failure'
+      - id: second
+        if: steps.first.outcome == 'failure'
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 100
           persist-credentials: false
+      - name: Say that the repeat failed too
+        if: failure() && steps.second.outcome == 'failure'
+        shell: bash
+        run: |
+          source "${RUNNER_TEMP:?}/measure-checkout.sh"
+          report "$(measure)"
+          echo '::error::The repeated checkout failed too, so this job fails. A git-remote-http listed above is a fetch that was not done when its time ran out. If none is, the checkout says why it failed.'
+          exit 1
       - name: Confirm the commit under test
         if: github.event_name == 'merge_group'
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
