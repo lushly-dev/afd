@@ -1627,6 +1627,13 @@ Recorded, not replayable (architecture section 8).
     instance the replay checks the `calls` grant and `expose.apps` against the recorded catalog, not the
     connection. A question the replay asks otherwise is `REPLAY_DIVERGED`
     ([#5694](https://github.com/lushly-dev/afd/issues/5694)).
+  - A question answered or withdrawn again while the call its first confirm started still ran is journaled before
+    that confirm. The replay holds the question for that one action as the live confirm did, once the journal holds
+    the confirmed run (and, for an action journaled after that run, the confirm), so the action answers as it did
+    live, does not run the call again and does not change how it ended. The clock readings of the two say whether
+    the run had stored its outcome yet; a withdrawal running at that moment, or an answer as a group's confirm
+    passes to its next question, may have either answer, and no other
+    ([#5834](https://github.com/lushly-dev/afd/issues/5834)).
   - Everything else re-executes and is compared.
 
   So a journal with mounted calls replays with Umbel stopped. Each such entry's status is `same`, and the kernel's
