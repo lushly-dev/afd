@@ -16,6 +16,7 @@ import {
 } from '../context-scope.js';
 import { scopeViewOf } from '../scope-view.js';
 import type { ContextConfig } from '../server-types.js';
+import { builtinCommand } from './described-command.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONTEXT STATE
@@ -85,12 +86,14 @@ export function createAfdContextListCommand(
 	contextState: ContextState
 ): CommandDefinition<z.infer<typeof listInputSchema>, ContextListOutput> {
 	return {
-		name: 'afd-context-list',
-		description: 'List all configured contexts with descriptions, priorities, and triggers',
-		category: 'bootstrap',
-		tags: ['bootstrap', 'read', 'safe', 'context'],
-		mutation: false,
-		version: '1.0.0',
+		...builtinCommand(
+			'afd-context-list',
+			'List all configured contexts with descriptions, priorities, and triggers',
+			false,
+			'read',
+			'safe',
+			'context'
+		),
 		parameters: [],
 
 		async handler(_input, context) {
@@ -143,12 +146,13 @@ export function createAfdContextEnterCommand(
 	contextState: ContextState
 ): CommandDefinition<z.infer<typeof enterInputSchema>, ContextEnterOutput> {
 	return {
-		name: 'afd-context-enter',
-		description: 'Enter a context to scope available tools',
-		category: 'bootstrap',
-		tags: ['bootstrap', 'write', 'context'],
-		mutation: true,
-		version: '1.0.0',
+		...builtinCommand(
+			'afd-context-enter',
+			'Enter a context to scope available tools',
+			true,
+			'write',
+			'context'
+		),
 		parameters: [
 			{ name: 'context', type: 'string', required: true, description: 'Context name to enter' },
 		],
@@ -231,12 +235,13 @@ export function createAfdContextExitCommand(
 	contextState: ContextState
 ): CommandDefinition<z.infer<typeof exitInputSchema>, ContextExitOutput> {
 	return {
-		name: 'afd-context-exit',
-		description: 'Exit the current context, popping back to the previous one',
-		category: 'bootstrap',
-		tags: ['bootstrap', 'write', 'context'],
-		mutation: true,
-		version: '1.0.0',
+		...builtinCommand(
+			'afd-context-exit',
+			'Exit the current context, popping back to the previous one',
+			true,
+			'write',
+			'context'
+		),
 		parameters: [],
 
 		async handler(_input, context) {

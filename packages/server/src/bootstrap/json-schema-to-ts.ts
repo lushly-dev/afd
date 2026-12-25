@@ -7,17 +7,15 @@
  * Anything else, including `$ref`, becomes `unknown`.
  */
 
+import { isRecord } from '../is-record.js';
+
 const MAX_DEPTH = 32;
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 type Schema = Record<string, unknown>;
 
-function isSchema(value: unknown): value is Schema {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function schemaList(value: unknown): Schema[] | undefined {
-	return Array.isArray(value) && value.length > 0 ? value.filter(isSchema) : undefined;
+	return Array.isArray(value) && value.length > 0 ? value.filter(isRecord) : undefined;
 }
 
 function literal(value: unknown): string {
@@ -55,20 +53,20 @@ function union(members: string[], separator: ' | ' | ' & '): string {
 }
 
 function objectType(schema: Schema, indent: string, depth: number): string {
-	const properties = isSchema(schema.properties) ? schema.properties : {};
+	const properties = isRecord(schema.properties) ? schema.properties : {};
 	const required = new Set(Array.isArray(schema.required) ? schema.required : []);
 	const inner = `${indent}\t`;
 	const lines: string[] = [];
 	for (const [key, value] of Object.entries(properties)) {
 		const name = IDENTIFIER.test(key) ? key : JSON.stringify(key);
 		const optional = required.has(key) ? '' : '?';
-		const description = isSchema(value) ? value.description : undefined;
+		const description = isRecord(value) ? value.description : undefined;
 		lines.push(
 			`${comment(description, inner)}${inner}${name}${optional}: ${toType(value, inner, depth + 1)};`
 		);
 	}
 	const extra = schema.additionalProperties;
-	if (isSchema(extra)) {
+	if (isRecord(extra)) {
 		lines.push(`${inner}[key: string]: ${toType(extra, inner, depth + 1)};`);
 	} else if (extra === true) {
 		lines.push(`${inner}[key: string]: unknown;`);
@@ -79,16 +77,14 @@ function objectType(schema: Schema, indent: string, depth: number): string {
 function typeKeyword(type: unknown, schema: Schema, indent: string, depth: number): string {
 	switch (type) {
 		case 'string':
-			return 'string';
 		case 'number':
+		case 'boolean':
+		case 'null':
+			return type;
 		case 'integer':
 			return 'number';
-		case 'boolean':
-			return 'boolean';
-		case 'null':
-			return 'null';
 		case 'array':
-			return isSchema(schema.items)
+			return isRecord(schema.items)
 				? `Array<${toType(schema.items, indent, depth + 1)}>`
 				: 'unknown[]';
 		case 'object':
@@ -105,7 +101,7 @@ function typeKeyword(type: unknown, schema: Schema, indent: string, depth: numbe
  * @param indent - Indentation of the line the type starts on
  */
 export function toType(schema: unknown, indent = '', depth = 0): string {
-	if (!isSchema(schema) || depth > MAX_DEPTH) return 'unknown';
+	if (!isRecord(schema) || depth > MAX_DEPTH) return 'unknown';
 	if ('const' in schema) return literal(schema.const);
 	if (Array.isArray(schema.enum) && schema.enum.length > 0) {
 		return union(schema.enum.map(literal), ' | ');
@@ -130,7 +126,7 @@ export function toType(schema: unknown, indent = '', depth = 0): string {
 			' | '
 		);
 	}
-	if (schema.type === undefined && isSchema(schema.properties)) {
+	if (schema.type === undefined && isRecord(schema.properties)) {
 		return objectType(schema, indent, depth);
 	}
 	return typeKeyword(schema.type, schema, indent, depth);

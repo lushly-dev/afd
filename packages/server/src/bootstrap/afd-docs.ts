@@ -8,6 +8,7 @@ import { approvalMode, success } from '@lushly-dev/afd-core';
 import { z } from 'zod';
 import { defineCommand, jsonSchemaToParameters, type ZodCommandDefinition } from '../schema.js';
 import {
+	builtinCommand,
 	type DescribedCommand,
 	describableCommands,
 	type GetDescribedCommands,
@@ -51,12 +52,7 @@ export function createAfdDocsCommand(
 	getCommands: GetDescribedCommands
 ): ZodCommandDefinition<typeof inputSchema, DocsOutput> {
 	return defineCommand({
-		name: 'afd-docs',
-		description: 'Get detailed documentation for commands',
-		category: 'bootstrap',
-		tags: ['bootstrap', 'read', 'safe'],
-		mutation: false,
-		version: '1.0.0',
+		...builtinCommand('afd-docs', 'Get detailed documentation for commands', false, 'read', 'safe'),
 		expose: { mcp: true },
 		input: inputSchema,
 
@@ -77,72 +73,59 @@ export function createAfdDocsCommand(
 
 			// Generate markdown
 			const lines: string[] = [];
-			lines.push('# Command Documentation');
-			lines.push('');
+			const paragraph = (text: string) => lines.push(text, '');
+			paragraph('# Command Documentation');
 
 			// Group by category
 			const byCategory: Record<string, DescribedCommand[]> = {};
 			for (const cmd of commands) {
 				const category = cmd.category || 'General';
-				if (!byCategory[category]) {
-					byCategory[category] = [];
-				}
+				byCategory[category] ??= [];
 				byCategory[category].push(cmd);
 			}
 
 			for (const [category, cmds] of Object.entries(byCategory).sort()) {
-				lines.push(`## ${category}`);
-				lines.push('');
+				paragraph(`## ${category}`);
 
 				for (const cmd of cmds.sort((a, b) => a.name.localeCompare(b.name))) {
-					lines.push(`### \`${cmd.name}\``);
-					lines.push('');
-					lines.push(cmd.description);
-					lines.push('');
+					paragraph(`### \`${cmd.name}\``);
+					paragraph(cmd.description);
 
 					// Tags
 					if (cmd.tags && cmd.tags.length > 0) {
-						lines.push(`**Tags:** ${cmd.tags.map((t) => `\`${t}\``).join(', ')}`);
-						lines.push('');
+						paragraph(`**Tags:** ${cmd.tags.map((t) => `\`${t}\``).join(', ')}`);
 					}
 
 					// Mutation info
 					if (cmd.mutation !== undefined) {
-						lines.push(`**Mutation:** ${cmd.mutation ? 'Yes' : 'No (read-only)'}`);
-						lines.push('');
+						paragraph(`**Mutation:** ${cmd.mutation ? 'Yes' : 'No (read-only)'}`);
 					}
 
 					// Safety metadata
 					if (cmd.destructive !== undefined) {
-						lines.push(`**Destructive:** ${cmd.destructive ? 'Yes' : 'No'}`);
-						lines.push('');
+						paragraph(`**Destructive:** ${cmd.destructive ? 'Yes' : 'No'}`);
 					}
 					if (cmd.confirmPrompt) {
-						lines.push(`**Confirmation prompt:** ${cmd.confirmPrompt}`);
-						lines.push('');
+						paragraph(`**Confirmation prompt:** ${cmd.confirmPrompt}`);
 					}
 					if (cmd.undoable !== undefined) {
-						lines.push(`**Undoable:** ${cmd.undoable ? 'Yes' : 'No'}`);
-						lines.push('');
+						paragraph(`**Undoable:** ${cmd.undoable ? 'Yes' : 'No'}`);
 					}
 					const approval = approvalMode(cmd.approval);
 					if (approval) {
-						lines.push(`**Approval:** ${approval}`);
-						lines.push('');
+						paragraph(`**Approval:** ${approval}`);
 					}
 					if (cmd.outputBudget) {
-						lines.push(
+						paragraph(
 							`**Output budget:** default ${cmd.outputBudget.defaultBytes} bytes, max ${cmd.outputBudget.maxBytes} bytes`
 						);
-						lines.push('');
 					}
 
 					// Parameters
 					const parameters =
 						cmd.parameters ?? (cmd.jsonSchema ? jsonSchemaToParameters(cmd.jsonSchema) : []);
 					if (parameters.length > 0) {
-						lines.push('**Parameters:**');
-						lines.push('');
+						paragraph('**Parameters:**');
 						lines.push('| Name | Type | Required | Description |');
 						lines.push('|------|------|----------|-------------|');
 						for (const param of parameters) {
@@ -154,8 +137,7 @@ export function createAfdDocsCommand(
 						lines.push('');
 					}
 
-					lines.push('---');
-					lines.push('');
+					paragraph('---');
 				}
 			}
 

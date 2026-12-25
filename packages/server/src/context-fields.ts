@@ -169,12 +169,13 @@ export function applyContextFields(
 			}
 			continue;
 		}
+		const invalid = `Context field '${field.name}' is not valid`;
 		try {
 			const parsed = safeParse(field.schema, value, { reportInput: true });
 			if (!parsed.success) {
 				return fieldFailure(
 					field,
-					`Context field '${field.name}' is not valid`,
+					invalid,
 					parsed.error.issues.map((issue) => ({
 						path: issue.path.map(String).join('.'),
 						message: issueMessage(issue),
@@ -184,7 +185,7 @@ export function applyContextFields(
 			values[field.name] = parsed.data;
 		} catch (error) {
 			options.onError?.(error);
-			return fieldFailure(field, `Context field '${field.name}' is not valid`, [
+			return fieldFailure(field, invalid, [
 				{
 					path: '',
 					message: options.devMode

@@ -199,6 +199,7 @@ export function createDirectToolSurface(options: DirectToolSurfaceOptions = {}):
 					if (!lifted.ok) return lifted;
 					const meta = lifted.meta as Record<string, unknown>;
 					const requested = meta[CONTEXT_META_KEY];
+					const idempotencyKey = meta[AFD_IDEMPOTENCY_KEY_META_KEY];
 					const liftedBudget = Object.hasOwn(meta, AFD_OUTPUT_BUDGET_META_KEY)
 						? (meta[AFD_OUTPUT_BUDGET_META_KEY] as OutputBudgetAsk | undefined)
 						: outputBudget;
@@ -210,10 +211,7 @@ export function createDirectToolSurface(options: DirectToolSurfaceOptions = {}):
 						// `meta` sends applies.
 						context: {
 							...contextFieldValues(host.contextFields, meta),
-							...(meta[AFD_IDEMPOTENCY_KEY_META_KEY] !== undefined &&
-								meta[AFD_IDEMPOTENCY_KEY_META_KEY] !== null && {
-									idempotencyKey: meta[AFD_IDEMPOTENCY_KEY_META_KEY] as string,
-								}),
+							...(idempotencyKey != null && { idempotencyKey: idempotencyKey as string }),
 							...(context.idempotencyKey !== null && resolveIdempotencyKey(context).kind === 'none'
 								? withEngineIdempotencyKey(context, undefined)
 								: context),
@@ -234,17 +232,15 @@ export function createDirectToolSurface(options: DirectToolSurfaceOptions = {}):
 				},
 
 				listTools(listStrategy = strategy, activeContext, allow) {
-					if (!allow) {
-						return getToolsList(listed, listStrategy, undefined, activeContext, {
-							firstClassTools,
-						});
-					}
 					// The commands first, so grouped tools list only the actions allow permits; then the
 					// tool names, which allow checks as DirectClient does.
-					const visible = listed.filter((command) => directAllows(allow, command.name));
-					return getToolsList(visible, listStrategy, undefined, activeContext, {
+					const visible = allow
+						? listed.filter((command) => directAllows(allow, command.name))
+						: listed;
+					const tools = getToolsList(visible, listStrategy, undefined, activeContext, {
 						firstClassTools,
-					}).filter((tool) => directAllows(allow, tool.name));
+					});
+					return allow ? tools.filter((tool) => directAllows(allow, tool.name)) : tools;
 				},
 			};
 		},

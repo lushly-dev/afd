@@ -9,6 +9,7 @@ import {
 	isMcpExposed,
 } from '@lushly-dev/afd-core';
 import { CONTEXT_COMMAND_NAMES } from './bootstrap/registry.js';
+import { groupCommands } from './command-groups.js';
 import { commandAction, commandGroup, filterByContext, type GroupByFn } from './command-routing.js';
 import { type ConfirmationMode, declaresConfirmInput } from './confirmations.js';
 import {
@@ -163,21 +164,6 @@ function groupedTool(groupName: string, pieces: readonly GroupedPiece[]): McpToo
 		},
 		_meta: { actions: pieces.map((piece) => piece.entry) },
 	};
-}
-
-/** `cmds` in groups, by first appearance, each in list order. */
-function groupCommands(
-	cmds: readonly AnyZodCommandDefinition[],
-	groupOf: (cmd: AnyZodCommandDefinition) => string
-): Map<string, AnyZodCommandDefinition[]> {
-	const groups = new Map<string, AnyZodCommandDefinition[]>();
-	for (const cmd of cmds) {
-		const group = groupOf(cmd);
-		const members = groups.get(group);
-		if (members) members.push(cmd);
-		else groups.set(group, [cmd]);
-	}
-	return groups;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

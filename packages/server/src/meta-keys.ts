@@ -8,6 +8,8 @@
  * refused, so an extra entry can never replace an entry the server sets itself.
  */
 
+import { isRecord } from './is-record.js';
+
 /** The MCP Apps key. Its value must be an object, and a `resourceUri` in it a `ui://` string. */
 export const MCP_APPS_META_KEY = 'ui';
 
@@ -46,7 +48,7 @@ export function checkMetaEntry(key: string, value: unknown, allowUi: boolean): s
 	if (key === MCP_APPS_META_KEY) {
 		const uri = (value as { resourceUri?: unknown } | null)?.resourceUri;
 		if (!allowUi) return why('is not allowed here (it belongs on a tool or a read)');
-		if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+		if (!isRecord(value)) {
 			return why('must hold an object');
 		}
 		return uri === undefined || (typeof uri === 'string' && uri.startsWith('ui://'))
@@ -80,7 +82,7 @@ export function checkMetaEntry(key: string, value: unknown, allowUi: boolean): s
  */
 export function assertToolMeta(command: string, toolMeta: unknown): void {
 	if (toolMeta === undefined) return;
-	if (toolMeta === null || typeof toolMeta !== 'object' || Array.isArray(toolMeta)) {
+	if (!isRecord(toolMeta)) {
 		throw new Error(`command "${command}": toolMeta must be an object of _meta key to JSON value`);
 	}
 	for (const [key, value] of Object.entries(toolMeta)) {

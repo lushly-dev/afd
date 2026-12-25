@@ -200,29 +200,21 @@ export function checkOutputBudgetResult(
 		});
 	}
 
-	const report = { limitBytes, usedBytes };
-	if (usedBytes > limitBytes) {
-		const warning: Warning = {
-			code: 'OUTPUT_BUDGET_EXCEEDED',
-			message: `The result is ${usedBytes} bytes, over this call's output budget of ${limitBytes} bytes; the change was made`,
-			severity: 'caution',
-			details: { limitBytes, actualBytes: usedBytes },
-		};
-		return {
-			...result,
-			warnings: [...(result.warnings ?? []), warning],
-			metadata: {
-				...result.metadata,
-				[AFD_OUTPUT_BUDGET_META_KEY]: report,
-			},
-		};
-	}
-
+	const warning: Warning | undefined =
+		usedBytes > limitBytes
+			? {
+					code: 'OUTPUT_BUDGET_EXCEEDED',
+					message: `The result is ${usedBytes} bytes, over this call's output budget of ${limitBytes} bytes; the change was made`,
+					severity: 'caution',
+					details: { limitBytes, actualBytes: usedBytes },
+				}
+			: undefined;
 	return {
 		...result,
+		...(warning && { warnings: [...(result.warnings ?? []), warning] }),
 		metadata: {
 			...result.metadata,
-			[AFD_OUTPUT_BUDGET_META_KEY]: report,
+			[AFD_OUTPUT_BUDGET_META_KEY]: { limitBytes, usedBytes },
 		},
 	};
 }

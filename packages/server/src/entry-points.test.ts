@@ -504,6 +504,10 @@ const HOST_IMPORTS =
  *   102,019 with the change rebased onto `5a8f47aa0`, with esbuild 0.28.2; the host raised to
  *   61,200, the tool surface within 102,200. The approval and every-export bundles already
  *   carried it.
+ *   Shared helpers in place of repeated code (#5942): the built-in commands' common fields, the
+ *   router's refusals, the grouping loop and the argument descriptions are each bundled once. No
+ *   ceiling changed. Measured on `main` at `40ae24a7a` 61,143 / 77,206 / 102,200 / 141,029 bytes
+ *   and 60,949 / 77,009 / 100,086 / 138,921 after, with esbuild 0.28.2.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.

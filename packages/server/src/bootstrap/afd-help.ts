@@ -12,7 +12,11 @@ import { type DescribedContextField, describeContextFields } from '../context-fi
 import { defineCommand, type ZodCommandDefinition } from '../schema.js';
 import { scopeViewOf } from '../scope-view.js';
 import type { ToolStrategy } from '../server-types.js';
-import { describableCommands, type GetDescribedCommands } from './described-command.js';
+import {
+	builtinCommand,
+	describableCommands,
+	type GetDescribedCommands,
+} from './described-command.js';
 
 const inputSchema = z.object({
 	filter: z.string().optional().describe('Tag filter: e.g., "todo" or "read"'),
@@ -76,12 +80,13 @@ export function createAfdHelpCommand(
 	toolSurface?: ToolSurface
 ): ZodCommandDefinition<typeof inputSchema, HelpOutput> {
 	return defineCommand({
-		name: 'afd-help',
-		description: 'List all available commands with tags and grouping',
-		category: 'bootstrap',
-		tags: ['bootstrap', 'read', 'safe'],
-		mutation: false,
-		version: '1.0.0',
+		...builtinCommand(
+			'afd-help',
+			'List all available commands with tags and grouping',
+			false,
+			'read',
+			'safe'
+		),
 		expose: { mcp: true },
 		input: inputSchema,
 
@@ -149,9 +154,7 @@ export function createAfdHelpCommand(
 			const groupedByCategory: Record<string, CommandInfo[]> = {};
 			for (const cmd of commandInfos) {
 				const category = cmd.category || 'uncategorized';
-				if (!groupedByCategory[category]) {
-					groupedByCategory[category] = [];
-				}
+				groupedByCategory[category] ??= [];
 				groupedByCategory[category].push(cmd);
 			}
 
