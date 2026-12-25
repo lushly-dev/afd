@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-llm/tests/test_client_concurrent_start.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "d7b4aba63c91f8b81266402fe99886ee1d141f290797d44cf30d9140e289d5c8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Start one Copilot client when several first calls arrive at once (lushly-dev/afd#5737)"
+}
