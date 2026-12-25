@@ -161,11 +161,25 @@ export function registerScenarioCommand(program: Command): void {
 
 			try {
 				await mkdir(dirname(outputPath), { recursive: true });
-				await writeFile(outputPath, SAMPLE_SCENARIO, 'utf-8');
+				await writeFile(outputPath, SAMPLE_SCENARIO, { encoding: 'utf-8', flag: 'wx' });
 				printSuccess(`Created sample scenario: ${options.output}`);
 				printInfo('Edit the file to match your API commands, then run:');
 				console.log(chalk.cyan(`  afd scenario run ${options.output}`));
 			} catch (error) {
+				// mkdir also fails with EEXIST, when a parent of the path is a file.
+				const { code, syscall } = error as NodeJS.ErrnoException;
+				if (code === 'EEXIST' && syscall === 'open') {
+					return exitWithFailure(
+						{
+							code: 'ALREADY_EXISTS',
+							message: `${options.output} already exists, so it was left as it is`,
+							suggestion: 'Choose another path with --output, or move the existing file first',
+							retryable: false,
+						},
+						exitCodes().failure,
+						'text'
+					);
+				}
 				printError('Failed to create scenario file', error instanceof Error ? error : undefined);
 				process.exit(1);
 			}
