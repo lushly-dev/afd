@@ -32,7 +32,8 @@ function isMissingFile(error: unknown): boolean {
  * A last line without a newline is a write that did not finish (a crash mid-append). Reads skip
  * it when it is not a complete entry, and the first append removes it before writing; a
  * complete entry that only lacks its newline is kept and the newline is added. The first append
- * reads the whole existing file once, to find the last `seq`.
+ * reads the whole existing file once, to find the last `seq`, and so does the append after a
+ * write that failed, which may have left part of a line.
  *
  * @example
  * ```typescript
@@ -49,7 +50,7 @@ function isMissingFile(error: unknown): boolean {
  * ```
  */
 export class FileJournalSink implements JournalSink {
-	/** The last `seq` written, once the existing file has been read. */
+	/** The last `seq` written, once the existing file has been read; unset by a failed write. */
 	private lastSeq: number | undefined;
 	/** Serializes appends so lines and `seq` values stay in order. */
 	private queue: Promise<unknown> = Promise.resolve();
@@ -68,7 +69,10 @@ export class FileJournalSink implements JournalSink {
 				await mkdir(dirname(this.path), { recursive: true });
 			}
 			const entry: JournalEntry = { seq: baseSeq + 1, ...record };
-			await appendFile(this.path, `${prefix}${serializeJournalEntry(entry)}\n`, 'utf8');
+			const line = `${prefix}${serializeJournalEntry(entry)}\n`;
+			// Part of the line may land before a write fails: the next append then reads the file again.
+			this.lastSeq = undefined;
+			await appendFile(this.path, line, 'utf8');
 			this.lastSeq = entry.seq;
 			return entry;
 		});

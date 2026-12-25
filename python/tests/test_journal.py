@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 from typing import Any
@@ -259,6 +260,60 @@ class TestFileSink:
         sink = FileJournalSink(path)
         assert (await sink.append(_record())).seq == 6
         assert path.read_text().count("\n") == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("before", [0, 1])
+    async def test_a_part_written_append_does_not_spoil_the_next(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: int
+    ):
+        """A disk that fills up part-way through one write: some bytes land, then it fails (#5710)."""
+        path = tmp_path / "journal.jsonl"
+        path.write_text(serialize_journal([JournalEntry.from_record(1, _record())]))
+        sink = FileJournalSink(path)
+        for _ in range(before):
+            await sink.append(_record())
+
+        class FullDisk:
+            def __init__(self, file: Path, *_args: Any, **_options: Any) -> None:
+                self.file = file
+
+            def __enter__(self) -> FullDisk:
+                return self
+
+            def __exit__(self, *_error: object) -> None:
+                return None
+
+            def write(self, text: str) -> int:
+                with open(self.file, "a", encoding="utf-8", newline="") as file:
+                    file.write(text[:20])
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("afd.core.journal.open", FullDisk, raising=False)
+            with pytest.raises(OSError, match="No space left"):
+                await sink.append(_record())
+
+        assert (await sink.append(_record())).seq == before + 2
+        assert [entry.seq for entry in await sink.read()] == list(range(1, before + 3))
+
+    @pytest.mark.asyncio
+    async def test_a_failed_first_append_still_ends_an_unterminated_line(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        path = tmp_path / "journal.jsonl"
+        path.write_text(serialize_journal_entry(JournalEntry.from_record(1, _record())))
+        sink = FileJournalSink(path)
+
+        def refused(*_args: Any, **_options: Any) -> Any:
+            raise OSError(errno.EACCES, "Permission denied")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("afd.core.journal.open", refused, raising=False)
+            with pytest.raises(OSError, match="Permission denied"):
+                await sink.append(_record())
+
+        assert (await sink.append(_record())).seq == 2
+        assert [entry.seq for entry in await sink.read()] == [1, 2]
 
     @pytest.mark.asyncio
     async def test_reading_a_missing_file_is_empty(self, tmp_path: Path):

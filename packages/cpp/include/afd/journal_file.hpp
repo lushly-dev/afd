@@ -22,7 +22,8 @@ inline namespace v0_3 {
 ///
 /// A last line without a newline is a write that did not finish. Reads skip it when it is not a
 /// complete entry, and the first append removes it; a complete entry that only lacks its newline
-/// is kept and the newline is added. The first append reads the whole existing file once.
+/// is kept and the newline is added. The first append reads the whole existing file once, and so
+/// does the append after a write that failed, which may have left part of a line.
 /// Lines are read with `limits`, so an entry over them is refused on append.
 class FileJournalSink final : public JournalSink {
 public:
@@ -46,7 +47,7 @@ private:
     std::filesystem::path path_;
     ParseLimits limits_;
     std::mutex mutex_;
-    /// The last `seq` written, once the existing file has been read.
+    /// The last `seq` written, once the existing file has been read; unset by a failed write.
     std::optional<std::int64_t> last_seq_;
 };
 
