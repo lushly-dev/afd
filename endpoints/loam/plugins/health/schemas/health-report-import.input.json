@@ -7,6 +7,10 @@
 			"pattern": "^hr_[a-z0-9]{12}$",
 			"description": "Only to undo a removal: the removed report's id, which must not already exist in scope."
 		},
+		"importedAt": {
+			"type": "number",
+			"description": "Only with id, to undo a removal: the removed report's import time in epoch milliseconds."
+		},
 		"payload": {
 			"type": "string",
 			"minLength": 1,
