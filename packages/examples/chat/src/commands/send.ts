@@ -50,11 +50,17 @@ export const chatSend = defineCommand<typeof inputSchema, SendResult>({
 		let nickname = 'Agent';
 		let sessionId = input.sessionId;
 
-		if (sessionId) {
+		if (sessionId !== undefined) {
 			const session = chatService.getSession(sessionId);
-			if (session) {
-				nickname = session.nickname;
+			if (!session) {
+				return failure(
+					createError('SESSION_NOT_FOUND', 'Session does not exist', {
+						suggestion:
+							'Use chat-connect to create a new session, or leave out sessionId to send as "Agent"',
+					})
+				);
 			}
+			nickname = session.nickname;
 		} else {
 			// Create an anonymous session for this message
 			const session = chatService.createSession({
