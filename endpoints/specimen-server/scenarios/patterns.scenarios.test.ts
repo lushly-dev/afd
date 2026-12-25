@@ -212,7 +212,7 @@ const failures = (result: ScenarioResult) =>
 			failed: step.assertions
 				.filter((assertion) => !assertion.passed)
 				.map(({ path, expected, actual }) => ({ path, expected, actual })),
-			got: JSON.stringify(step.commandResult).slice(0, 2000),
+			got: step.commandResult && JSON.stringify(step.commandResult).slice(0, 2000),
 		}));
 
 describe('the Patterns scenarios, against the built commands', () => {
