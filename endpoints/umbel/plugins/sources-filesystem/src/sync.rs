@@ -1,6 +1,6 @@
 //! `sources-sync` (specification sections 5.2 and 5.5).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Value, json};
 use umbel_okf::frontmatter::{Declared, Problem};
@@ -298,6 +298,9 @@ struct Sync<'a> {
     all_ids: &'a [String],
     /// The ids of this collection's candidates.
     ids: HashSet<String>,
+    /// The paths that are no longer candidates but whose documents are stored, by document id. A
+    /// candidate with one of these ids (`README` renamed to `README.md`) takes the document over.
+    left: HashMap<String, Vec<String>>,
     digest: String,
     dry_run: bool,
     /// The caller's reader tokens when its positions are sealed (phase 5 section 9.3).
@@ -324,6 +327,8 @@ impl Sync<'_> {
 struct Work {
     report: Report,
     state: State,
+    /// The ids of the candidates that give no document: skipped, or gone before they were read.
+    without: HashSet<String>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -361,6 +366,16 @@ pub(crate) fn sync_collection(
         State::load(cx, space, id)?
     };
     let directories = Directories::load(cx, space, id, &entries, &mut budget.bytes);
+    let live: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
+    let mut left: HashMap<String, Vec<String>> = HashMap::new();
+    for (path, entry) in state.entries() {
+        if entry.stored.is_some()
+            && !live.contains(path.as_str())
+            && let Ok(doc) = document_id(id, path, collection.kind)
+        {
+            left.entry(doc).or_default().push(path.clone());
+        }
+    }
     let run = Sync {
         cx,
         space,
@@ -368,12 +383,17 @@ pub(crate) fn sync_collection(
         schema,
         all_ids,
         ids: candidates.iter().map(|c| c.id.clone()).collect(),
+        left,
         digest: collection.digest(&schema.bytes),
         dry_run,
         sealed,
         import,
     };
-    let mut work = Work { report, state };
+    let mut work = Work {
+        report,
+        state,
+        without: HashSet::new(),
+    };
     let mut previous: Option<&str> = None;
     let mut walked = true;
 
@@ -394,7 +414,10 @@ pub(crate) fn sync_collection(
             && seen.inherit == key
         {
             match &seen.skip {
-                Some(code) => work.report.skips.add(code, &candidate.path),
+                Some(code) => {
+                    work.report.skips.add(code, &candidate.path);
+                    work.without.insert(candidate.id.clone());
+                }
                 None => {
                     work.report.unchanged += 1;
                     if run.reads_stored(Some(seen)) {
@@ -435,7 +458,6 @@ pub(crate) fn sync_collection(
         // Only a walk that finished knows which files are gone. An import removes nothing: a
         // store-held collection's documents are the source, and a file missing from the folder
         // says nothing of its document.
-        let live: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
         let gone: Vec<(String, Entry)> = work
             .state
             .entries()
@@ -443,7 +465,15 @@ pub(crate) fn sync_collection(
             .map(|(path, entry)| (path.clone(), entry.clone()))
             .collect();
         for (path, entry) in gone {
-            run.remove(&path, &entry, &mut work)?;
+            // The document of a path that is gone stays when a file here holds its id now. A path
+            // still in the state then is one whose document that file has yet to take over (a dry
+            // run, or a lost race), so the next run must see it.
+            let kept = entry.stored.is_some()
+                && document_id(id, &path, collection.kind)
+                    .is_ok_and(|doc| run.ids.contains(&doc) && !work.without.contains(&doc));
+            if !kept {
+                run.remove(&path, &entry, &mut work)?;
+            }
         }
     }
     if !dry_run && import.is_none() {
@@ -493,6 +523,7 @@ impl Sync<'_> {
         work: &mut Work,
     ) -> Result<Step, HostError> {
         work.report.skips.add(code, &candidate.path);
+        work.without.insert(candidate.id.clone());
         // A file that stopped being a document takes its document with it, in a sync. An import
         // removes nothing: the document is the source.
         if let Some(seen) = seen
@@ -574,7 +605,10 @@ impl Sync<'_> {
         let bytes = match cx.content_read(space, &collection.info.id, &candidate.path) {
             Ok(bytes) => bytes,
             // The file vanished between the listing and the read: the next run sees it gone.
-            Err(HostError::NotFound(_)) => return Ok(Step::Go),
+            Err(HostError::NotFound(_)) => {
+                work.without.insert(candidate.id.clone());
+                return Ok(Step::Go);
+            }
             // The size passed the collection's cap, so this is the per-call cap: stop here.
             Err(HostError::TooLarge(_)) => return Ok(Step::Stop),
             Err(HostError::Io(_) | HostError::Invalid(_)) => {
@@ -767,7 +801,9 @@ impl Sync<'_> {
                 work,
             );
         }
-        let stored_before = seen.is_some_and(|seen| seen.stored.is_some());
+        let left = self.left.get(&candidate.id);
+        let taken_over = left.is_some();
+        let stored_before = taken_over || seen.is_some_and(|seen| seen.stored.is_some());
         let change = if stored_before { "updated" } else { "added" };
         let remember = |work: &mut Work| {
             work.state.set(
@@ -778,6 +814,11 @@ impl Sync<'_> {
                     ..self.entry(candidate, key)
                 },
             );
+            // Forgotten here, not when the walk ends: a run may stop first, and a path that then
+            // came back would pass for unchanged over this file's document.
+            for path in left.into_iter().flatten() {
+                work.state.remove(path);
+            }
         };
 
         if !self.dry_run {
@@ -790,10 +831,11 @@ impl Sync<'_> {
             };
             let written = match cx.doc_put(space, document.clone(), expect) {
                 Err(HostError::Conflict { current }) => {
-                    // Another process wrote this document since the state was read: retry once
-                    // against what is stored now.
+                    // Another process wrote this document since the state was read, or another
+                    // path left it: retry once against what is stored now. One taken over is
+                    // written even with the same text, since its path and access may differ.
                     let retry = match current.as_deref().map(ContentHash::parse) {
-                        Some(Ok(current)) if current == hash => {
+                        Some(Ok(current)) if current == hash && !taken_over => {
                             work.report.unchanged += 1;
                             work.report.readable.unchanged += usize::from(readable_document);
                             remember(work);
