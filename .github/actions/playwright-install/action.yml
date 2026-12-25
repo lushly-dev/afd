@@ -6,7 +6,8 @@ description: >-
   package at a few KB/s (#4033). On Linux every apt call is therefore bounded by one deadline
   inside the callers' 10-minute step limit: the packages download in attempts that switch to
   archive.ubuntu.com after a stall, apt resumes each partial file, and the install then unpacks
-  from its cache.
+  from its cache. The browsers' own download can crawl too, so each of its two attempts has a time
+  limit (#5895).
 
 inputs:
   package:
@@ -24,20 +25,77 @@ runs:
       env:
         PACKAGE: ${{ inputs.package }}
         BROWSERS: ${{ inputs.browsers }}
+        # Over three times the slowest install from 2026-12-20 to 2026-12-25. On Linux that was 32
+        # seconds of 122 (three browsers; Chromium takes about 8), and two attempts, with 10 seconds
+        # each to stop, leave apt 115 seconds of its download time below. Elsewhere Playwright's
+        # system packages are part of the attempt: up to 75 seconds on Windows, median 55, and 58
+        # on an Intel Mac. The download that failed #5870's merge group had 40% of its first file
+        # after 10 minutes.
+        ATTEMPT_SECONDS: ${{ runner.os == 'Linux' && '120' || '240' }}
+        PAUSE_SECONDS: '15'
       run: |
         # $BROWSERS and $missing are unquoted on purpose: they are lists.
         # shellcheck disable=SC2086
         playwright() { pnpm -F "$PACKAGE" exec playwright "$@"; }
 
+        log=$(mktemp)
+        # Playwright drops a connection that is silent for 30 seconds, but not one that trickles. This
+        # runs `playwright install` in a process group of its own and, at the limit, ends all of it, so
+        # that nothing goes on downloading or holds Playwright's lock. macOS has no `timeout`. Git Bash
+        # ends a Windows process with all it started; the tests cover Linux and macOS only.
+        limited_install() {
+          local pid end
+          set -m
+          (set +m; playwright install "$@" $BROWSERS 2>&1 | tee "$log") &
+          pid=$!
+          set +m
+          end=$((SECONDS + ATTEMPT_SECONDS))
+          while kill -0 -- "-$pid" 2>/dev/null; do
+            if [ "$SECONDS" -ge "$end" ]; then
+              kill -TERM -- "-$pid" 2>/dev/null || true
+              for _ in {1..20}; do
+                kill -0 -- "-$pid" 2>/dev/null || break
+                sleep 0.5
+              done
+              kill -KILL -- "-$pid" 2>/dev/null || true
+              return 124
+            fi
+            sleep 0.5
+          done
+          wait "$pid"
+        }
+        # Installs the browsers, with one repeat. Playwright keeps each browser it has finished, so the
+        # repeat fetches only the rest. A failure names the download that was open.
+        install_browsers() {
+          local attempt status reason download
+          for attempt in 1 2; do
+            status=0
+            limited_install "$@" || status=$?
+            if [ "$status" = 0 ]; then return 0; fi
+            reason='failed'
+            if [ "$status" = 124 ]; then reason="was stopped after $ATTEMPT_SECONDS seconds"; fi
+            # Without Playwright's colour codes, which Windows runners get.
+            download=$(awk '
+              { gsub(/\033\[[0-9;]*m/, "") }
+              /^Downloading / { open = $0 }
+              / downloaded to / { open = "" }
+              END { print open }' "$log")
+            reason="$reason (${download:-no download was open})"
+            if [ "$attempt" = 1 ]; then
+              echo "::warning::Playwright's browser install $reason; trying once more (#1674, #5895)"
+              sleep "$PAUSE_SECONDS"
+            fi
+          done
+          echo "::error::Playwright's browser install failed twice. The repeat $reason"
+          return 1
+        }
+
         if [ "$RUNNER_OS" != Linux ]; then
-          if playwright install --with-deps $BROWSERS; then exit 0; fi
-          echo "::warning::Playwright's install failed; trying once more (#1674)"
-          sleep 15
-          playwright install --with-deps $BROWSERS
+          install_browsers --with-deps
           exit
         fi
 
-        # Every caller gives this step 10 minutes. The apt work below ends by this deadline (plus
+        # Callers give this step 10 minutes; auth-browser.yml gives its whole job that. The apt work below ends by this deadline (plus
         # each call's 10-second kill grace): downloads stop 120 seconds before it, which leaves
         # time to unpack them, and the closing check (at most 70 seconds) still fits after it.
         deadline=$((SECONDS + 510))
@@ -65,11 +123,7 @@ runs:
         dry_run() { timeout -k 10 60 pnpm -F "$PACKAGE" exec playwright install-deps --dry-run $BROWSERS; }
 
         # The browsers themselves come from Playwright's CDN, not the apt mirror.
-        if ! playwright install $BROWSERS; then
-          echo "::warning::Playwright's browser download failed; trying once more"
-          sleep 15
-          playwright install $BROWSERS
-        fi
+        install_browsers
 
         if ! sudo timeout -k 10 60 apt-get update; then switch_mirror "Refreshing the package lists failed or stalled"; fi
         report=$(dry_run || true)
