@@ -186,7 +186,8 @@ pipeline.
 | `APPROVAL_UNAVAILABLE` | `no-approval-step` or `admission-mismatch`: the operator fixes the approval setup | `{ "kind": "external" }` |
 | `APPROVAL_UNAVAILABLE` | `input-not-canonical`: the caller sends the input in a form canonical JSON accepts | none |
 | `IDEMPOTENCY_KEY_REUSED` | Every case: the key is held for a call with another input, or (`reason: "rolled-back"`) was spent by an atomic batch that started to roll back, so the caller uses a new key | `{ "kind": "stop" }` |
-| `IDEMPOTENCY_IN_PROGRESS` | Every case: an earlier call with the key and input, or an earlier atomic batch under the key, is still running | `{ "kind": "retry", "afterMs": 1000 }` |
+| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with the key and input, or an earlier atomic batch under the key, is still running. Also an atomic batch that stopped at an entry another call is still running, when it can be resumed ([A14](./atomic-batch.md#a14-an-entry-that-another-call-is-still-running)) | `{ "kind": "retry", "afterMs": 1000 }` |
+| `IDEMPOTENCY_IN_PROGRESS` | An atomic batch that stopped at such an entry and cannot be resumed (A14), so the caller waits, then checks which entries are in effect | `{ "kind": "external" }` |
 | `OUTCOME_UNKNOWN` | From the idempotency step: an earlier call or atomic batch with the key started and nobody can say whether it was applied, so the caller checks the effect | `{ "kind": "external" }` |
 | `TIMEOUT` | The engine's deadline, on a call the idempotency step acted on: a repeat with the same key is answered from the store (R3) | `{ "kind": "retry" }` |
 | `TIMEOUT` | MCP Task `maxRunMs` when `stage === "not-started"`: nothing ran (`retryable: true`) | `{ "kind": "retry" }` |

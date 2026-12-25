@@ -1,6 +1,7 @@
 //! The guard of an atomic batch's idempotency key (`spec/atomic-batch.md`, A13) beyond the shared
 //! vectors: running and dropped batches, a store that fails, the record's lifetime and which caller
-//! a refusal reaches (#5692). Mirrors `packages/server/src/atomic-batch-guard.test.ts`.
+//! a refusal reaches (#5692). Also an entry that another call is still running (A14, #5938). Mirrors
+//! `packages/server/src/atomic-batch-guard.test.ts`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -75,6 +76,17 @@ fn answer(name: &str) -> CommandResult<Value> {
             },
         ),
         "always-fail" => failure(CommandError::new("CONFLICT", "No").with_suggestion("Fix it")),
+        "always-busy" => failure(
+            CommandError::new("BUSY", "Busy")
+                .with_suggestion("Wait")
+                .with_retryable(true),
+        ),
+        // Relays another service's refusal: its command declares nothing.
+        "relay-write" => failure(
+            CommandError::new("IDEMPOTENCY_IN_PROGRESS", "Running")
+                .with_suggestion("Wait")
+                .with_retryable(true),
+        ),
         _ => success(json!({})),
     }
 }
@@ -118,14 +130,24 @@ impl Host {
                     }),
             )
             .unwrap();
-        for name in ["credit-add", "credit-remove", "note-write", "always-fail"] {
+        for name in [
+            "credit-add",
+            "credit-remove",
+            "note-write",
+            "always-fail",
+            "always-busy",
+            "level-set",
+            "relay-write",
+        ] {
             let handler = Recorded {
                 name,
                 shared: Arc::clone(&shared),
             };
             let mut command = CommandDefinition::new(name, "Records its run", vec![], handler)
                 .with_mutation(true);
-            if keyed {
+            if name == "level-set" {
+                command = command.with_idempotency(IdempotencySupport::Natural);
+            } else if keyed && name != "relay-write" {
                 command = command.with_idempotency(IdempotencySupport::Keyed);
             }
             registry.register(command).unwrap();
@@ -626,4 +648,144 @@ async fn the_refusal_is_kept_when_middleware_runs_a_command_as_someone_else() {
     host.send_as(&ROLLS_BACK, "alice").await;
     let repeat = host.send_as(&ROLLS_BACK, "alice").await;
     assert_eq!(reason(&repeat), "rolled-back");
+}
+
+/// Sends `names` as an ordinary batch and, once its last entry runs, an atomic batch of them.
+/// Answers that batch's result.
+async fn while_last_runs(
+    host: &Host,
+    names: &'static [&'static str],
+    wait: i64,
+) -> BatchResult<Value> {
+    let seen = Arc::new(Mutex::new(None));
+    host.during(names[names.len() - 1], {
+        let (shared, seen) = (Arc::downgrade(&host.shared), Arc::clone(&seen));
+        hook(move |_| {
+            let (shared, seen) = (shared.upgrade().unwrap(), Arc::clone(&seen));
+            async move {
+                if seen.lock().unwrap().is_none() {
+                    shared.clock.advance(wait);
+                    let result = send(&shared.registry(), names, None, CommandContext::new()).await;
+                    *seen.lock().unwrap() = Some(result);
+                }
+            }
+        })
+    });
+    let commands = names
+        .iter()
+        .map(|name| BatchCommand::new(*name, json!({})))
+        .collect();
+    host.registry
+        .execute_batch_with_context(
+            BatchRequest::new(commands),
+            CommandContext::new().with_idempotency_key("order-1"),
+        )
+        .await;
+    let result = seen.lock().unwrap().take();
+    host.shared.during.lock().unwrap().clear();
+    result.expect("the last entry ran")
+}
+
+fn retryable(result: &BatchResult<Value>) -> Option<bool> {
+    result.error.as_ref().and_then(|error| error.retryable)
+}
+
+#[tokio::test]
+async fn an_entry_running_elsewhere_is_resumed_by_a_repeat_once_it_ends() {
+    for (names, ends, runs) in [
+        (&["credit-add", "note-write"], "", 1),
+        (&["credit-add", "always-fail"], "CONFLICT", 1),
+        (&["credit-add", "always-busy"], "BUSY", 2),
+    ] {
+        let host = Host::new();
+        let stopped = while_last_runs(&host, names, 0).await;
+        assert_eq!(code(&stopped), "IDEMPOTENCY_IN_PROGRESS", "{names:?}");
+        assert_eq!(retryable(&stopped), Some(true), "{names:?}");
+        let repeat = host.send(names).await;
+        assert_eq!(code(&repeat), ends, "{names:?}");
+        // The other call's credit is never undone.
+        let mut expected = vec![names[0]];
+        expected.extend(std::iter::repeat_n(names[1], runs));
+        assert_eq!(host.ran(), expected);
+    }
+}
+
+#[tokio::test]
+async fn the_other_calls_entries_stay_in_place_once_its_lease_is_over() {
+    let host = Host::new();
+    let late = while_last_runs(&host, &["credit-add", "note-write"], LEASE_MS + 1).await;
+    assert_eq!(code(&late), "OUTCOME_UNKNOWN");
+    assert_eq!(retryable(&late), Some(false));
+    assert_eq!(late.summary.not_rolled_back, Some(vec!["cmd-0".to_owned()]));
+    assert_eq!(host.ran(), ["credit-add", "note-write"]);
+}
+
+#[tokio::test]
+async fn an_entry_running_elsewhere_is_not_retryable_without_a_safe_repeat() {
+    // The key is not held for a caller whom only middleware names.
+    let named = Host::new();
+    named
+        .registry
+        .add_middleware(Arc::new(|_name, _input, mut context, next| {
+            Box::pin(async move {
+                context.actor = Some(Actor::new(ActorKind::Human).with_id("alice"));
+                next(context).await
+            })
+        }));
+    // A natural entry would run again.
+    let natural = Host::new();
+    for (host, names, ran) in [
+        (
+            &named,
+            &["credit-add", "note-write"],
+            vec!["credit-add", "note-write"],
+        ),
+        (
+            &natural,
+            &["level-set", "note-write"],
+            vec!["level-set", "note-write", "level-set"],
+        ),
+    ] {
+        let stopped = while_last_runs(host, names, 0).await;
+        assert_eq!(code(&stopped), "IDEMPOTENCY_IN_PROGRESS", "{names:?}");
+        assert_eq!(retryable(&stopped), Some(false), "{names:?}");
+        assert_eq!(
+            stopped.summary.not_rolled_back,
+            Some(vec!["cmd-0".to_owned()])
+        );
+        assert_eq!(host.ran(), ran);
+    }
+}
+
+#[tokio::test]
+async fn an_undeclared_entry_that_relays_the_code_is_rolled_back() {
+    let host = Host::new();
+    let result = host.send(&["credit-add", "relay-write"]).await;
+    assert_eq!(code(&result), "IDEMPOTENCY_IN_PROGRESS");
+    assert_eq!(retryable(&result), Some(false));
+    assert_eq!(result.summary.rolled_back, Some(1));
+    assert_eq!(host.ran(), ["credit-add", "relay-write", "credit-remove"]);
+}
+
+#[tokio::test]
+async fn a_replayed_entry_stays_when_only_middleware_names_the_caller() {
+    let host = Host::new();
+    host.registry.add_middleware(auth());
+    let commands = ROLLS_BACK
+        .iter()
+        .map(|name| BatchCommand::new(*name, json!({})))
+        .collect();
+    host.registry
+        .execute_batch_with_context(
+            BatchRequest::new(commands),
+            as_user("alice").with_idempotency_key("order-1"),
+        )
+        .await;
+    let result = send(&host.registry, &ROLLS_BACK, None, as_user("alice")).await;
+    assert_eq!(result.summary.rolled_back, Some(0));
+    assert_eq!(
+        result.summary.not_rolled_back,
+        Some(vec!["cmd-0".to_owned()])
+    );
+    assert_eq!(host.ran(), ROLLS_BACK);
 }

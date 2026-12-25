@@ -33,6 +33,8 @@ pub(crate) struct AtomicGuard {
     scope: String,
     principal: String,
     answer: Option<Box<CommandError>>,
+    /// Whether this batch made the reservation, also once it is settled.
+    reserved: bool,
     state: Mutex<State>,
 }
 
@@ -81,6 +83,7 @@ impl AtomicGuard {
             scope,
             principal,
             answer,
+            reserved: reservation.is_some(),
             state: Mutex::new(State {
                 reservation,
                 own: None,
@@ -115,6 +118,13 @@ impl AtomicGuard {
     pub(crate) fn refusal(&self) -> Option<CommandError> {
         let own = self.state().own == Some(true);
         self.answer.as_deref().filter(|_| own).cloned()
+    }
+
+    /// Whether this batch held the key and one of its calls has shown that the key is its
+    /// caller's, also once the hold has ended. Only then is a repeat under the key safe to advise
+    /// (A14).
+    pub(crate) fn held(&self) -> bool {
+        self.reserved && self.state().own == Some(true)
     }
 
     /// End the hold: `spent` when an undo call was started, which refuses every repeat under the

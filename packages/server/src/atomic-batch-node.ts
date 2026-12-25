@@ -282,6 +282,7 @@ export function wrapEngineForAtomic<
 					),
 			}),
 			isReadOnly: (name: string) => deps.commandMap.get(name)?.mutation === false,
+			idempotencyOf: (name: string) => deps.commandMap.get(name)?.idempotency,
 			prepareUndoContext: (callerContext: CommandContext) => {
 				const {
 					approval: _approval,

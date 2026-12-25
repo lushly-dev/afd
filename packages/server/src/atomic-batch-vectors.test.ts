@@ -50,23 +50,29 @@ interface ExecutionCase {
 	};
 }
 
+interface SequenceCall {
+	idempotencyKey: string;
+	request: BatchRequest;
+	/** Calls sent while this call's `item-hold` handler runs. */
+	during?: SequenceCall[];
+	expect: {
+		success: boolean;
+		errorCode?: string;
+		errorReason?: string;
+		retryable?: boolean;
+		recovery?: Record<string, unknown>;
+		errorMeta?: string;
+		suggestionContains?: string;
+		resultsLength?: number;
+		summary: Record<string, unknown>;
+		executed: string[];
+	};
+}
+
 interface SequenceCase {
 	id: string;
 	description: string;
-	calls: Array<{
-		idempotencyKey: string;
-		request: BatchRequest;
-		expect: {
-			success: boolean;
-			errorCode?: string;
-			errorReason?: string;
-			retryable?: boolean;
-			suggestionContains?: string;
-			resultsLength?: number;
-			summary: Record<string, unknown>;
-			executed: string[];
-		};
-	}>;
+	calls: SequenceCall[];
 }
 
 const VECTORS = loadVectors('atomic-batch') as {
@@ -81,6 +87,7 @@ function createFixtureHarness() {
 	let currentConcurrency = 0;
 	let peakConcurrency = 0;
 	let failedOnce = false;
+	const hold: { during?: () => Promise<void> } = {};
 
 	const track = (label: string, key?: string) => {
 		executed.push(label);
@@ -216,6 +223,7 @@ function createFixtureHarness() {
 			name: 'item-fail',
 			description: 'Command that always fails',
 			mutation: true,
+			idempotency: 'keyed',
 			expose: { mcp: true, agent: true },
 			input: z.object({ name: z.string().min(1) }),
 			handler: async (input, ctx) =>
@@ -225,6 +233,24 @@ function createFixtureHarness() {
 						code: 'CONFLICT',
 						message: `Failed on ${input.name}`,
 						suggestion: 'Resolve the conflict and retry',
+					});
+				}),
+		}),
+		defineCommand({
+			name: 'item-refuse',
+			description: 'Command that relays a refusal nobody may retry',
+			mutation: true,
+			idempotency: 'keyed',
+			expose: { mcp: true, agent: true },
+			input: z.object({ name: z.string().min(1) }),
+			handler: async (input, ctx) =>
+				withConcurrency(async () => {
+					track(`item-refuse:${input.name}`, ctx?.idempotencyKey);
+					return failure({
+						code: 'IDEMPOTENCY_IN_PROGRESS',
+						message: `Failed on ${input.name}`,
+						suggestion: 'Check the other call',
+						retryable: false,
 					});
 				}),
 		}),
@@ -248,6 +274,21 @@ function createFixtureHarness() {
 					});
 				}),
 		}),
+		defineCommand({
+			name: 'item-hold',
+			description: "Command that is still running while a call's `during` calls are sent",
+			mutation: true,
+			idempotency: 'keyed',
+			expose: { mcp: true, agent: true },
+			input: z.object({ name: z.string().min(1) }),
+			handler: async (input, ctx) => {
+				track(`item-hold:${input.name}`, ctx?.idempotencyKey);
+				const during = hold.during;
+				hold.during = undefined;
+				await during?.();
+				return success({ name: input.name });
+			},
+		}),
 	];
 
 	const journal = new MemoryJournalSink();
@@ -268,6 +309,7 @@ function createFixtureHarness() {
 			server.engine.executeBatch(request as BatchRequest, context),
 		dispose: () => server.dispose(),
 		journal,
+		hold,
 		executed,
 		idempotencyKeys,
 		getPeakConcurrency: () => peakConcurrency,
@@ -334,27 +376,41 @@ describe('atomic-batch execution vectors (#276)', () => {
 	}
 });
 
-describe('atomic-batch sequence vectors (#5692)', () => {
+describe('atomic-batch sequence vectors (#5692, #5938)', () => {
+	const runCall = async (
+		harness: ReturnType<typeof createFixtureHarness>,
+		call: SequenceCall
+	): Promise<void> => {
+		// What the call around this one has run so far, kept out of this call's list.
+		const outer = harness.executed.splice(0);
+		const { during } = call;
+		if (during) {
+			harness.hold.during = async () => {
+				for (const inner of during) await runCall(harness, inner);
+			};
+		}
+		const result = await harness.executeBatch(call.request, {
+			idempotencyKey: call.idempotencyKey,
+		});
+		expect(harness.hold.during).toBeUndefined();
+		expect(result.success).toBe(call.expect.success);
+		expect(result.error?.code).toBe(call.expect.errorCode);
+		expect(result.error?.retryable).toBe(call.expect.retryable);
+		expect(result.error?.details?.reason).toBe(call.expect.errorReason);
+		if (call.expect.recovery) expect(result.error?.recovery).toEqual(call.expect.recovery);
+		expect(result.error?.details?.meta).toBe(call.expect.errorMeta);
+		expect(result.error?.suggestion ?? '').toContain(call.expect.suggestionContains ?? '');
+		expect(result.results).toHaveLength(call.expect.resultsLength ?? call.request.commands.length);
+		expect(result.summary).toEqual(call.expect.summary);
+		expect(harness.executed.splice(0)).toEqual(call.expect.executed);
+		harness.executed.push(...outer);
+	};
+
 	for (const tc of VECTORS.sequences) {
 		it(tc.id, async () => {
 			const harness = createFixtureHarness();
 			try {
-				for (const call of tc.calls) {
-					harness.executed.length = 0;
-					const result = await harness.executeBatch(call.request, {
-						idempotencyKey: call.idempotencyKey,
-					});
-					expect(result.success).toBe(call.expect.success);
-					expect(result.error?.code).toBe(call.expect.errorCode);
-					expect(result.error?.retryable).toBe(call.expect.retryable);
-					expect(result.error?.details?.reason).toBe(call.expect.errorReason);
-					expect(result.error?.suggestion ?? '').toContain(call.expect.suggestionContains ?? '');
-					expect(result.results).toHaveLength(
-						call.expect.resultsLength ?? call.request.commands.length
-					);
-					expect(result.summary).toEqual(call.expect.summary);
-					expect(harness.executed).toEqual(call.expect.executed);
-				}
+				for (const call of tc.calls) await runCall(harness, call);
 			} finally {
 				harness.dispose();
 			}
@@ -420,7 +476,9 @@ describe('retry advice after a keyed rollback (A13, #5692)', () => {
 			atomic(entry('c0', 'item-unset-no-undo'), entry('c1', 'item-fail-once')),
 			key
 		);
-		expect(result.error?.suggestion).toBe('Reconcile entries not rolled back (c0) before retrying');
+		expect(result.error?.suggestion).toBe(
+			'Check which entries are in effect, and send only the missing ones with a new idempotency key'
+		);
 	});
 
 	const attempt = (

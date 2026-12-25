@@ -32,8 +32,8 @@ A command definition has an optional `idempotency` field
 | unset | Nothing | Nobody automatically, when the command declares `mutation: true` |
 
 - **D1. Declared, never derived.** Nothing is read from an unset field. A command without
-  `mutation: true` is not thereby `natural`: Python, Rust and C++ cannot tell an unset `mutation`
-  from `false`, so no rule here depends on that difference.
+  `mutation: true` is not thereby `natural`, and no rule here depends on whether `mutation` is unset
+  or `false`.
 - **D2. The annotation.** A command that declares `natural` reports the MCP tool annotation
   `idempotentHint: true`. No other value, and no default, reports the annotation
   ([annotations](./command-metadata.md#annotations)).
@@ -202,7 +202,10 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
   key (K4), so a repeated request replays the items that were stored and runs the ones that were
   not. A repeated atomic batch follows [A13](./atomic-batch.md#a13-a-rolled-back-key-is-spent) first:
   it is refused, and no item is replayed or run, while the first one runs, once it started an undo,
-  or when it never settled its key.
+  or when it never settled its key. An atomic batch that reaches an item another call is still running
+  undoes nothing ([A14](./atomic-batch.md#a14-an-entry-that-another-call-is-still-running)), and its
+  rollback leaves an item that was replayed in place
+  ([A8](./atomic-batch.md#a8-entries-with-no-undo-and-replayed-entries)).
 - **S11. Tasks.** The step does not act on a call that runs as an MCP task, and such a call is
   treated as carrying no key by R1 and R3: nothing repeats it automatically. Its task id lets the
   caller find it.
@@ -238,7 +241,7 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
 | Code | When | Retryable | Recovery |
 | --- | --- | --- | --- |
 | `IDEMPOTENCY_KEY_REUSED` | The key is held for another call (S5). The suggestion says to use a new key for a different call. With `details.reason: "rolled-back"`, an atomic batch under this key started to roll back ([A13](./atomic-batch.md#a13-a-rolled-back-key-is-spent)), and the suggestion says to send the batch with a new key | No | `{ "kind": "stop" }` |
-| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with this key and digest, or an earlier atomic batch under this key (A13), is still running (S5). The suggestion says to repeat the call shortly | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
+| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with this key and digest, or an earlier atomic batch under this key (A13), is still running (S5). The suggestion says to repeat the call shortly. For an atomic batch that stopped at an entry another call is still running, only when it can be resumed ([A14](./atomic-batch.md#a14-an-entry-that-another-call-is-still-running)) | Yes, except a batch that cannot be resumed | `{ "kind": "retry", "afterMs": 1000 }`; `{ "kind": "external" }` for that batch |
 | `OUTCOME_UNKNOWN` | An earlier call with this key and digest, or an earlier atomic batch under this key (A13), started and nobody can say whether it was applied (S6, S7). The suggestion says to check the effect, then use a new key if the call is still wanted | No | `{ "kind": "external" }` |
 | `INTERNAL_ERROR` | The store could not reserve the key (S12). The suggestion says that nothing ran and the key is not held, so the call may be repeated with the same key | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
 

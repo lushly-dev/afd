@@ -40,6 +40,7 @@ def _create_fixture_harness() -> dict[str, Any]:
     in_flight = 0
     peak_concurrency = 0
     failed_once = False
+    hold: dict[str, Any] = {"during": None}
 
     def track(call: str, key: str | None) -> None:
         executed.append(call)
@@ -209,6 +210,28 @@ def _create_fixture_harness() -> dict[str, Any]:
         return await with_concurrency(_run)
 
     @server.command(
+        name="item-refuse",
+        description="Relays a refusal nobody may retry",
+        input_schema=_NameInput,
+        mutation=True,
+        idempotency="keyed",
+        expose=mcp_expose,
+    )
+    async def item_refuse(inp: _NameInput, context: CommandContext | None = None) -> CommandResult:
+        async def _run() -> CommandResult:
+            track(f"item-refuse:{inp.name}", getattr(context, "idempotency_key", None))
+            return failure(
+                CommandError(
+                    code="IDEMPOTENCY_IN_PROGRESS",
+                    message=f"Failed on {inp.name}",
+                    suggestion="Check the other call",
+                    retryable=False,
+                )
+            )
+
+        return await with_concurrency(_run)
+
+    @server.command(
         name="item-fail-once",
         description="First call fails with a retryable error",
         input_schema=_NameInput,
@@ -233,8 +256,24 @@ def _create_fixture_harness() -> dict[str, Any]:
             )
         )
 
+    @server.command(
+        name="item-hold",
+        description="Still running while a call's `during` calls are sent",
+        input_schema=_NameInput,
+        mutation=True,
+        idempotency="keyed",
+        expose=mcp_expose,
+    )
+    async def item_hold(inp: _NameInput, context: CommandContext | None = None) -> CommandResult:
+        track(f"item-hold:{inp.name}", getattr(context, "idempotency_key", None))
+        during, hold["during"] = hold["during"], None
+        if during is not None:
+            await during()
+        return success({"name": inp.name})
+
     return {
         "server": server,
+        "hold": hold,
         "executed": executed,
         "idempotency_keys": idempotency_keys,
         "get_peak_concurrency": lambda: peak_concurrency,
@@ -287,30 +326,48 @@ async def test_execution_vectors(tc: dict[str, Any]) -> None:
         assert harness["idempotency_keys"] == exp["idempotencyKeys"]
 
 
+async def _run_sequence_call(harness: dict[str, Any], call: dict[str, Any]) -> None:
+    executed: list[str] = harness["executed"]
+    # What the call around this one has run so far, kept out of this call's list.
+    outer = executed.copy()
+    executed.clear()
+    if "during" in call:
+
+        async def during() -> None:
+            for inner in call["during"]:
+                await _run_sequence_call(harness, inner)
+
+        harness["hold"]["during"] = during
+    result: BatchResult = await harness["server"].execute(
+        "afd-batch", call["request"], CommandContext(idempotency_key=call["idempotencyKey"])
+    )
+    assert harness["hold"]["during"] is None
+    exp = call["expect"]
+    assert result.success is exp["success"]
+    assert len(result.results) == exp.get("resultsLength", len(call["request"]["commands"]))
+    if "errorCode" in exp:
+        assert result.error is not None
+        assert result.error.code == exp["errorCode"]
+        assert (result.error.details or {}).get("reason") == exp.get("errorReason")
+        assert result.error.retryable is exp["retryable"]
+        assert (result.error.details or {}).get("meta") == exp.get("errorMeta")
+        if "recovery" in exp:
+            wire = result.error.model_dump(by_alias=True, exclude_none=True)
+            assert wire["recovery"] == exp["recovery"]
+        assert exp["suggestionContains"] in (result.error.suggestion or "")
+    else:
+        assert result.error is None
+    assert result.model_dump(by_alias=True, exclude_none=True)["summary"] == exp["summary"]
+    assert executed == exp["executed"]
+    executed[:] = outer
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tc", VECTORS["sequences"], ids=lambda tc: tc["id"])
 async def test_sequence_vectors(tc: dict[str, Any]) -> None:
     harness = _create_fixture_harness()
     for call in tc["calls"]:
-        harness["executed"].clear()
-        result: BatchResult = await harness["server"].execute(
-            "afd-batch",
-            call["request"],
-            CommandContext(idempotency_key=call["idempotencyKey"]),
-        )
-        exp = call["expect"]
-        assert result.success is exp["success"]
-        assert len(result.results) == exp.get("resultsLength", len(call["request"]["commands"]))
-        if "errorCode" in exp:
-            assert result.error is not None
-            assert result.error.code == exp["errorCode"]
-            assert (result.error.details or {}).get("reason") == exp.get("errorReason")
-            assert result.error.retryable is exp["retryable"]
-            assert exp["suggestionContains"] in (result.error.suggestion or "")
-        else:
-            assert result.error is None
-        assert result.model_dump(by_alias=True, exclude_none=True)["summary"] == exp["summary"]
-        assert harness["executed"] == exp["executed"]
+        await _run_sequence_call(harness, call)
 
 
 async def _run_atomic(*commands: str, key: str | None) -> BatchResult:
@@ -350,7 +407,10 @@ async def test_keyed_batch_stays_retryable_when_no_undo_was_started() -> None:
     # The rollback stopped at an entry without an undo, before any undo call (A8).
     result = await _run_atomic("item-unset-no-undo", "item-fail-once", key="req-advice")
     assert result.error is not None
-    assert result.error.suggestion == "Reconcile entries not rolled back (c0) before retrying"
+    assert (
+        result.error.suggestion
+        == "Check which entries are in effect, and send only the missing ones with a new idempotency key"
+    )
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,7 @@ import { createBatchResult, createFailedBatchResult } from './batch.js';
 import type { CommandContext } from './commands.js';
 import { traceIdEntropyError, tryCreateTraceId } from './dispatch-id.js';
 import type { CommandError } from './errors.js';
+import type { IdempotencySupport } from './idempotency.js';
 import { withDerivedIdempotencyKey } from './idempotency-keys.js';
 import type { CommandExecutor } from './pipeline-executor.js';
 import { isBatchRequest } from './request-validation.js';
@@ -47,6 +48,11 @@ export interface AtomicBatchReservation {
 	 * key, else release it. Never rejects.
 	 */
 	settle(spent: boolean): Promise<void>;
+	/**
+	 * Whether this batch held the key and one of its calls has shown that the key is its caller's,
+	 * also once the hold has ended. Only then is a repeat under the key safe to advise (A14).
+	 */
+	held?(): boolean;
 }
 
 /**
@@ -92,6 +98,12 @@ export interface ExecutorOptions {
 	) => Promise<AtomicBatchReservation | undefined>;
 	/** Whether the registry explicitly marks `name` read-only (`mutation === false`). */
 	isReadOnly?: (name: string) => boolean;
+	/**
+	 * What the command `name` declares about repeats (`spec/idempotency.md`, D1). Without it, every
+	 * command counts as declaring nothing, so an atomic batch rolls back when an entry is still
+	 * running elsewhere (`spec/atomic-batch.md`, A14).
+	 */
+	idempotencyOf?: (name: string) => IdempotencySupport | undefined;
 	/** Prepare the context for an atomic rollback undo call (`spec/atomic-batch.md`, A9). */
 	prepareUndoContext?: (context: CommandContext) => CommandContext;
 	/** Pre-execution check for an atomic rollback undo call (e.g., MCP confirmation enforcement). */

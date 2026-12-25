@@ -1594,6 +1594,7 @@ class MCPServer:
             prepare_undo_context=self._prepare_undo_context,
             check_undo=check_undo,
             reserve_batch=None if step is None else partial(reserve_atomic_batch, step),
+            idempotency_of=partial(lane.declared_idempotency, self._find_command),
         )
 
     async def _execute_batch(

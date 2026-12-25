@@ -22,6 +22,7 @@ import {
 import type { CommandContext } from './commands.js';
 import { traceIdEntropyError, tryCreateTraceId } from './dispatch-id.js';
 import type { CommandError } from './errors.js';
+import { AFD_IDEMPOTENCY_KEY_META_KEY } from './idempotency.js';
 import {
 	resolveIdempotencyKey,
 	withDerivedIdempotencyKey,
@@ -33,6 +34,15 @@ import type { CommandResult } from './result.js';
 
 /** Failures of a forward entry that may still have taken effect, whether or not a key was sent. */
 const UNCERTAIN_CODES = ['BATCH_TIMEOUT', 'COMMAND_CANCELLED'];
+
+/** Failures that may also have taken effect, which matters where the advice is to use a new key. */
+const UNCERTAIN_UNDER_A_NEW_KEY = [
+	...UNCERTAIN_CODES,
+	'TIMEOUT',
+	'COMMAND_EXECUTION_ERROR',
+	'OUTCOME_UNKNOWN',
+	'IDEMPOTENCY_IN_PROGRESS',
+];
 
 function isAtomicBatchRequest(value: unknown): value is BatchRequest {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -407,6 +417,9 @@ export async function executeAtomicBatch(
 	const skipReadOnly = (idx: number) =>
 		!undoOf(completed[idx] as BatchCommandResult) &&
 		options.isReadOnly?.(commands[idx]?.command ?? '') === true;
+	/** Whether the idempotency step replayed the entry, so this batch did not apply it (A8). */
+	const isReplay = (entry: BatchCommandResult) =>
+		reservation !== undefined && entry.result.metadata?.idempotentReplay === true;
 	const unrolledFrom = (from: number) => {
 		const ids: string[] = [];
 		for (let m = from; m >= 0; m--) {
@@ -419,11 +432,29 @@ export async function executeAtomicBatch(
 	let notRolledBack: string[] = [];
 	let rollbackError: CommandError | undefined;
 	let undoStarted = false;
-	for (let j = failedIndex - 1; j >= 0; j--) {
+	const keyed = resolveIdempotencyKey(context).kind === 'key';
+	const idempotencyOf = (idx: number) => options.idempotencyOf?.(commands[idx]?.command ?? '');
+	const failedEntry = completed[failedIndex] as BatchCommandResult;
+	const trigger = failedEntry.result.error;
+	// A14: another call is still running the entry, and may count on the earlier ones: undo nothing.
+	const runsElsewhere =
+		keyed && trigger?.code === 'IDEMPOTENCY_IN_PROGRESS' && idempotencyOf(failedIndex) === 'keyed';
+	if (runsElsewhere) notRolledBack = unrolledFrom(failedIndex - 1);
+	for (let j = runsElsewhere ? -1 : failedIndex - 1; j >= 0; j--) {
 		const entry = completed[j] as BatchCommandResult;
+		if (skipReadOnly(j)) continue;
+		if (isReplay(entry)) {
+			rollbackError = {
+				code: 'COMMAND_EXECUTION_ERROR',
+				message: `Entry '${entry.id}' (${entry.command}) replayed an earlier call, so this batch did not apply it`,
+				suggestion: 'Leave the entry in place: the earlier call reported it as applied',
+				retryable: false,
+			};
+			notRolledBack = unrolledFrom(j);
+			break;
+		}
 		const undoCmd = undoOf(entry);
 		if (!undoCmd) {
-			if (skipReadOnly(j)) continue;
 			rollbackError = {
 				code: 'COMMAND_EXECUTION_ERROR',
 				message: `Entry '${entry.id}' (${entry.command}) has no undoCommand and is not marked read-only`,
@@ -499,31 +530,61 @@ export async function executeAtomicBatch(
 
 	await endHold(undoStarted);
 
-	const failedEntry = completed[failedIndex] as BatchCommandResult;
-	const trigger = failedEntry.result.error;
 	const batch = makeBatch(completed, rolledBack, notRolledBack);
 	batch.success = false;
 	batch.confidence = 0;
 	const label = `${failedEntry.id} (${failedEntry.command})`;
+	const details = {
+		failedCommandId: failedEntry.id,
+		failedCommandIndex: failedEntry.index,
+		failedCommand: failedEntry.command,
+		rolledBack,
+		notRolledBack,
+		...(rollbackError ? { rollbackError } : {}),
+	};
+	const unrolled = notRolledBack.join(', ');
+	if (runsElsewhere) {
+		// The other call may still apply the later entries, and a `natural` entry that runs again could
+		// overwrite one that is only replayed. So every entry must be answered by its key or change nothing.
+		const mayRepeat = (idx: number) => idempotencyOf(idx) === 'keyed' || skipReadOnly(idx);
+		const resumable =
+			reservation?.held?.() === true &&
+			trigger?.retryable === true &&
+			completed.every((_, idx) => mayRepeat(idx));
+		batch.reasoning = `Atomic batch stopped at ${label}, which is still running in another call: nothing was rolled back${unrolled ? `, still in effect: ${unrolled}` : ''}`;
+		batch.error = {
+			code: 'IDEMPOTENCY_IN_PROGRESS',
+			message: batch.reasoning,
+			suggestion: resumable
+				? `Send the same batch again shortly with the same idempotency key${unrolled ? `, and leave ${unrolled} in place until then` : ''}`
+				: missingOnly(`the call that is running ${label}`, true),
+			retryable: resumable,
+			recovery: resumable ? { kind: 'retry', afterMs: 1000 } : { kind: 'external' },
+			details: { ...details, meta: AFD_IDEMPOTENCY_KEY_META_KEY },
+		};
+		return batch;
+	}
 	// A repeat under a key whose rollback began would replay results that were undone (A13).
-	const keySpent = undoStarted && resolveIdempotencyKey(context).kind === 'key';
+	const keySpent = undoStarted && keyed;
+	// A rollback stops at the first one it reaches, so none of these was undone.
+	const replayed = completed.filter(
+		(entry, idx) => idx < failedIndex && isReplay(entry) && !skipReadOnly(idx)
+	);
+	// Undoing an entry left in place and repeating its key would replay it as a success (A13).
+	const leftInPlace = keyed && notRolledBack.length > 0 && (!undoStarted || replayed.length > 0);
 	// Under a new key nothing stops the failed entry from being applied twice.
-	const uncertainCodes = keySpent
-		? [
-				...UNCERTAIN_CODES,
-				'TIMEOUT',
-				'COMMAND_EXECUTION_ERROR',
-				'OUTCOME_UNKNOWN',
-				'IDEMPOTENCY_IN_PROGRESS',
-			]
-		: UNCERTAIN_CODES;
+	const uncertainCodes = keySpent || leftInPlace ? UNCERTAIN_UNDER_A_NEW_KEY : UNCERTAIN_CODES;
 	const uncertainEntry = trigger !== undefined && uncertainCodes.includes(trigger.code);
 	const outcomeNote = uncertainEntry ? ' (entry may still have taken effect)' : '';
-	const unrolled = notRolledBack.join(', ');
+	const unrolledNote = replayed.length
+		? `; in effect from an earlier call: ${replayed.map((entry) => entry.id).join(', ')}`
+		: keySpent
+			? `; reconcile ${unrolled} first`
+			: '';
 	batch.reasoning =
 		notRolledBack.length === 0
 			? `Atomic batch failed at ${label}${outcomeNote}: rolled back ${rolledBack} prior command${rolledBack === 1 ? '' : 's'}`
-			: `Atomic batch failed at ${label}${outcomeNote}: rolled back ${rolledBack} prior, ${notRolledBack.length} not rolled back (${unrolled})${keySpent ? `; reconcile ${unrolled} first` : ''}`;
+			: `Atomic batch failed at ${label}${outcomeNote}: rolled back ${rolledBack} prior, ${notRolledBack.length} not rolled back (${unrolled})${unrolledNote}`;
 	const checks = [
 		...(uncertainEntry ? [`check whether ${label} took effect`] : []),
 		...(notRolledBack.length > 0 ? [`reconcile entries not rolled back (${unrolled})`] : []),
@@ -532,22 +593,22 @@ export async function executeAtomicBatch(
 	batch.error = {
 		code: trigger?.code ?? 'COMMAND_EXECUTION_ERROR',
 		message: batch.reasoning,
-		suggestion: keySpent
-			? steps
-				? `${steps}, then send the batch again with a new idempotency key if nothing it did is still in effect`
-				: `Resolve the failure in the result of ${label}, then send the batch again with a new idempotency key`
-			: steps
-				? `${steps} before retrying`
-				: (trigger?.suggestion ?? 'Fix the failing command and retry the atomic batch'),
+		suggestion: leftInPlace
+			? missingOnly(label, uncertainEntry)
+			: keySpent
+				? steps
+					? `${steps}, then send the batch again with a new idempotency key if nothing it did is still in effect`
+					: `Resolve the failure in the result of ${label}, then send the batch again with a new idempotency key`
+				: steps
+					? `${steps} before retrying`
+					: (trigger?.suggestion ?? 'Fix the failing command and retry the atomic batch'),
 		retryable: !keySpent && !steps && (trigger?.retryable ?? false),
-		details: {
-			failedCommandId: failedEntry.id,
-			failedCommandIndex: failedEntry.index,
-			failedCommand: failedEntry.command,
-			rolledBack,
-			notRolledBack,
-			...(rollbackError ? { rollbackError } : {}),
-		},
+		details,
 	};
 	return batch;
+}
+
+/** What a caller does about a keyed batch whose entries stay in place (A13, A14). */
+function missingOnly(label: string, wait: boolean): string {
+	return `${wait ? `Wait for ${label} to end, then check` : 'Check'} which entries are in effect, and send only the missing ones with a new idempotency key`;
 }

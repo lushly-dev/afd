@@ -25,6 +25,7 @@ from afd.core.command_execution import (
 )
 from afd.core.commands import CommandContext
 from afd.core.errors import CommandError
+from afd.core.idempotency import IdempotencySupport
 from afd.core.pipeline import (
     PipelineRequest,
     PipelineResult,
@@ -63,6 +64,7 @@ async def execute_batch(
         Awaitable[AtomicBatchReservation | None],
     ]
     | None = None,
+    idempotency_of: Callable[[str], IdempotencySupport | None] | None = None,
 ) -> BatchResult[Any]:
     """Run a batch with partial-success (or opt-in atomic) semantics via the shared core batch executor."""
     return await _execute_core_batch(
@@ -78,6 +80,7 @@ async def execute_batch(
             prepare_undo_context=prepare_undo_context,
             check_undo=check_undo,
             reserve_batch=reserve_batch,
+            idempotency_of=idempotency_of,
         ),
         reject_meta_tools=True,
     )

@@ -151,8 +151,9 @@ Opt-in `BatchOptions::new().with_atomic(true)` enables undo-based rollback
 ([`spec/atomic-batch.md`](../../spec/atomic-batch.md)): every entry is validated up front, execution
 is sequential (effective concurrency 1 even if `parallelism` > 1), and on failure completed
 mutating entries are undone in reverse order as ordinary calls (skipping entries explicitly marked
-read-only via `mutation = Some(false)`, stopping at the first undo failure or missing undo, and
-reporting `summary.atomic`, `summary.rolledBack`, and `summary.notRolledBack`). Servers advertise
+read-only via `mutation = Some(false)`, stopping at the first undo failure, missing undo or entry the idempotency step replayed, and
+reporting `summary.atomic`, `summary.rolledBack`, and `summary.notRolledBack`). When an entry is still
+running in another call under the same idempotency key, nothing is undone (A14). Servers advertise
 `"atomic-batch": { "version": "1.0" }` in `_meta["dev.afd/contract"].profiles` and `options.properties.atomic` in
 `afd-batch`'s `inputSchema`; older hosts that omit both may ignore unknown options and run an
 ordinary batch, so callers must check support before relying on `atomic: true`.

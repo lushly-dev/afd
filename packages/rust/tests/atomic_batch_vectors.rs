@@ -52,7 +52,16 @@ fn mcp_expose() -> ExposeOptions {
     ExposeOptions::new().with_mcp(true)
 }
 
+/// Holds the first `item-hold` handler of an armed host until it is released.
+#[derive(Default)]
+struct Hold {
+    armed: AtomicBool,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
 struct Harness {
+    hold: Arc<Hold>,
     registry: CommandRegistry,
     executed: Arc<Mutex<Vec<String>>>,
     idempotency_keys: Arc<Mutex<Vec<Value>>>,
@@ -363,6 +372,50 @@ fn build_harness() -> Harness {
             )
             .unwrap();
     }
+    {
+        let executed = Arc::clone(&executed);
+        let keys = Arc::clone(&idempotency_keys);
+        let in_flight = Arc::clone(&in_flight);
+        let peak = Arc::clone(&peak);
+        registry
+            .register(
+                CommandDefinition::new(
+                    "item-refuse",
+                    "Relays a refusal nobody may retry",
+                    vec![name_param()],
+                    handler(move |input, ctx| {
+                        let executed = Arc::clone(&executed);
+                        let keys = Arc::clone(&keys);
+                        let in_flight = Arc::clone(&in_flight);
+                        let peak = Arc::clone(&peak);
+                        async move {
+                            let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                            peak.fetch_max(cur, Ordering::SeqCst);
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                            let name = input["name"].as_str().unwrap_or("").to_owned();
+                            let call = format!("item-refuse:{name}");
+                            executed.lock().unwrap().push(call.clone());
+                            if let Some(k) = ctx.idempotency_key.as_deref() {
+                                keys.lock().unwrap().push(json!({ "call": call, "key": k }));
+                            }
+                            in_flight.fetch_sub(1, Ordering::SeqCst);
+                            failure(
+                                CommandError::new(
+                                    error_codes::IDEMPOTENCY_IN_PROGRESS,
+                                    format!("Failed on {name}"),
+                                )
+                                .with_suggestion("Check the other call")
+                                .with_retryable(false),
+                            )
+                        }
+                    }),
+                )
+                .with_mutation(true)
+                .with_idempotency(IdempotencySupport::Keyed)
+                .with_expose(mcp_expose()),
+            )
+            .unwrap();
+    }
 
     {
         let executed = Arc::clone(&executed);
@@ -403,6 +456,37 @@ fn build_harness() -> Harness {
             .unwrap();
     }
 
+    let hold = Arc::new(Hold::default());
+    {
+        let executed = Arc::clone(&executed);
+        let hold = Arc::clone(&hold);
+        registry
+            .register(
+                CommandDefinition::new(
+                    "item-hold",
+                    "Still running while a call's `during` calls are sent",
+                    vec![name_param()],
+                    handler(move |input, _ctx| {
+                        let executed = Arc::clone(&executed);
+                        let hold = Arc::clone(&hold);
+                        async move {
+                            let name = input["name"].as_str().unwrap_or("").to_owned();
+                            executed.lock().unwrap().push(format!("item-hold:{name}"));
+                            if hold.armed.swap(false, Ordering::SeqCst) {
+                                hold.started.notify_one();
+                                hold.release.notified().await;
+                            }
+                            success(json!({ "name": name }))
+                        }
+                    }),
+                )
+                .with_mutation(true)
+                .with_idempotency(IdempotencySupport::Keyed)
+                .with_expose(mcp_expose()),
+            )
+            .unwrap();
+    }
+
     registry.add_middleware(
         create_approval_middleware(ApprovalMiddlewareOptions::new(
             "a".repeat(32),
@@ -412,6 +496,7 @@ fn build_harness() -> Harness {
     );
 
     Harness {
+        hold,
         registry,
         executed,
         idempotency_keys,
@@ -516,45 +601,75 @@ async fn sequence_vectors() {
         let id = tc["id"].as_str().unwrap();
         let harness = build_harness();
         for call in tc["calls"].as_array().expect("calls") {
-            harness.executed.lock().unwrap().clear();
-            let request: BatchRequest =
-                serde_json::from_value(call["request"].clone()).expect("parse request");
-            let ctx = CommandContext::new()
-                .with_idempotency_key(call["idempotencyKey"].as_str().unwrap());
-            let result = harness
-                .registry
-                .execute_batch_with_context(request, ctx)
-                .await;
-            let exp = &call["expect"];
-            assert_eq!(json!(result.success), exp["success"], "{id}");
-            let entries = call["request"]["commands"].as_array().unwrap().len() as u64;
-            let expected_results = exp["resultsLength"].as_u64().unwrap_or(entries);
-            assert_eq!(result.results.len() as u64, expected_results, "{id}");
-            assert_eq!(
-                result.error.is_some(),
-                exp.get("errorCode").is_some(),
-                "{id}"
-            );
-            if let Some(error) = result.error.as_ref() {
-                assert_eq!(json!(error.code), exp["errorCode"], "{id}");
-                assert_eq!(json!(error.retryable), exp["retryable"], "{id}");
-                let details = json!(error.details);
-                assert_eq!(details["reason"], exp["errorReason"], "{id}");
-                let suggestion = error.suggestion.as_deref().unwrap_or("");
-                assert!(
-                    suggestion.contains(exp["suggestionContains"].as_str().unwrap()),
-                    "{id}: {suggestion}"
-                );
-            }
-            let wire = serde_json::to_value(&result).expect("serialize result");
-            assert_eq!(wire["summary"], exp["summary"], "{id}");
-            assert_eq!(
-                json!(*harness.executed.lock().unwrap()),
-                exp["executed"],
-                "{id}"
-            );
+            run_sequence_call(&harness, id, call).await;
         }
     }
+}
+
+/// Run one call of a sequence, and its `during` calls while its `item-hold` handler runs.
+async fn run_sequence_call(harness: &Harness, id: &str, call: &Value) {
+    let send = |call: &Value| {
+        let request: BatchRequest =
+            serde_json::from_value(call["request"].clone()).expect("parse request");
+        let ctx =
+            CommandContext::new().with_idempotency_key(call["idempotencyKey"].as_str().unwrap());
+        harness.registry.execute_batch_with_context(request, ctx)
+    };
+    let Some(during) = call["during"].as_array() else {
+        let result = send(call).await;
+        let executed = std::mem::take(&mut *harness.executed.lock().unwrap());
+        check_sequence_call(id, call, &result, &executed);
+        return;
+    };
+    harness.hold.armed.store(true, Ordering::SeqCst);
+    let mut running = std::pin::pin!(send(call));
+    tokio::select! {
+        () = harness.hold.started.notified() => {}
+        _ = &mut running => panic!("{id}: the call ended before its item-hold handler ran"),
+    }
+    // What the outer call has run so far, kept out of each inner call's list.
+    let outer = std::mem::take(&mut *harness.executed.lock().unwrap());
+    for inner in during {
+        let result = send(inner).await;
+        let executed = std::mem::take(&mut *harness.executed.lock().unwrap());
+        check_sequence_call(id, inner, &result, &executed);
+    }
+    *harness.executed.lock().unwrap() = outer;
+    harness.hold.release.notify_one();
+    let result = running.await;
+    let executed = std::mem::take(&mut *harness.executed.lock().unwrap());
+    check_sequence_call(id, call, &result, &executed);
+}
+
+fn check_sequence_call(id: &str, call: &Value, result: &BatchResult<Value>, executed: &[String]) {
+    let exp = &call["expect"];
+    assert_eq!(json!(result.success), exp["success"], "{id}");
+    let entries = call["request"]["commands"].as_array().unwrap().len() as u64;
+    let expected_results = exp["resultsLength"].as_u64().unwrap_or(entries);
+    assert_eq!(result.results.len() as u64, expected_results, "{id}");
+    assert_eq!(
+        result.error.is_some(),
+        exp.get("errorCode").is_some(),
+        "{id}"
+    );
+    if let Some(error) = result.error.as_ref() {
+        assert_eq!(json!(error.code), exp["errorCode"], "{id}");
+        assert_eq!(json!(error.retryable), exp["retryable"], "{id}");
+        let details = json!(error.details);
+        assert_eq!(details["reason"], exp["errorReason"], "{id}");
+        assert_eq!(details["meta"], exp["errorMeta"], "{id}");
+        if let Some(recovery) = exp.get("recovery") {
+            assert_eq!(&json!(error.recovery), recovery, "{id}");
+        }
+        let suggestion = error.suggestion.as_deref().unwrap_or("");
+        assert!(
+            suggestion.contains(exp["suggestionContains"].as_str().unwrap()),
+            "{id}: {suggestion}"
+        );
+    }
+    let wire = serde_json::to_value(result).expect("serialize result");
+    assert_eq!(wire["summary"], exp["summary"], "{id}");
+    assert_eq!(json!(executed), exp["executed"], "{id}");
 }
 
 /// Run `commands` as entries c0, c1, ... of one atomic batch on a fresh host.
@@ -603,7 +718,7 @@ async fn keyed_batch_stays_retryable_when_no_undo_was_started() {
     let (error, _) = run_atomic(&commands, Some("req-advice")).await;
     assert_eq!(
         error.suggestion.as_deref(),
-        Some("Reconcile entries not rolled back (c0) before retrying")
+        Some("Check which entries are in effect, and send only the missing ones with a new idempotency key")
     );
 }
 

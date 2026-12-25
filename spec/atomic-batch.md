@@ -46,7 +46,7 @@ RFC 2119.
     expiry): `BatchResult.success` is `false`,
     `results` is `[]`, `error` carries the refusal, `summary.atomic` is `true`,
     `summary.rolledBack` is `0`, and `summary.notRolledBack` is `[]`.
-  - When a command fails during execution (triggering rollback): `BatchResult.success` is `false`,
+  - When a command fails during execution (triggering rollback, except under A14): `BatchResult.success` is `false`,
     `confidence` is `0`, `results` holds all `N` entries (completed entries, the failing entry,
     and unstarted entries), `summary` carries `atomic: true`, `rolledBack`, and `notRolledBack`,
     and `error` describes the failure and rollback outcome (with `details` naming the failing entry
@@ -119,10 +119,12 @@ If any entry fails up-front validation, **no command handler runs**; the batch r
 ### A7. Reverse-order unwinding and stop at first failure
 
 When forward execution stops at failing entry `k` (`k > 0`), the host unwinds completed entries
-`k-1, k-2, ..., 0` in strict reverse order:
+`k-1, k-2, ..., 0` in strict reverse order, unless A14 applies:
 
 - For each completed entry `j`:
-  - If `results[j].result.undoCommand` is a non-blank string, invoke that command with
+  - If the step replayed entry `j`, rollback stops there, whether or not it has an undo, unless A8
+    skips it as read-only.
+  - Otherwise, if `results[j].result.undoCommand` is a non-blank string, invoke that command with
     `results[j].result.undoArgs ?? {}` as an ordinary command call (A9).
   - If the undo call returns `success: true`, increment `summary.rolledBack` and continue to
     `j - 1`.
@@ -133,10 +135,11 @@ When forward execution stops at failing entry `k` (`k > 0`), the host unwinds co
 - An undo call is **started** once the host begins to make it, whatever its result. The host's own
   checks on the undo (approval, confirmation, scope, access) are part of making it, so an undo they
   refuse was started, and so was one that fails, times out or is cancelled at any point after they
-  begin. No undo is started when rollback stops before that: at an entry with no undo (A8), or
-  because the deadline had passed (A10) or the caller had cancelled (A11).
+  begin. No undo is started when rollback stops before that: at an entry with no undo or one that
+  was replayed (A8), or because the deadline had passed (A10) or the caller had cancelled (A11). None
+  is started under A14 either.
 
-### A8. Entries with no undo
+### A8. Entries with no undo, and replayed entries
 
 When a completed entry `j` has no `undoCommand` (absent, empty, or blank):
 
@@ -146,6 +149,17 @@ When a completed entry `j` has no `undoCommand` (absent, empty, or blank):
 - For any other command (`mutation: true`, `mutation` unset, or unknown to the registry), rollback
   **MUST STOP immediately**, and list `results[j].id` and every earlier completed entry not yet
   undone (excluding read-only entries with no `undoCommand`) in `summary.notRolledBack`.
+
+When a request carries an idempotency key and the host's idempotency step replayed a completed entry
+`j` (its result carries `idempotentReplay: true`,
+[`idempotency.md`, S9](./idempotency.md#the-engines-step)), an earlier call applied that entry and
+this batch did not. This holds whether or not the host still holds the batch's key (A13). Unless `j`
+is skipped as read-only above, rollback **MUST STOP immediately** there, whether or not the entry has
+an undo, and list it and every earlier completed entry not yet undone as for an entry with no undo.
+The `message` of a batch whose rollback stops there **MUST** name each replayed entry it lists as in effect from an
+earlier call, and **MUST NOT** ask the caller to reconcile it: another call may count on it. Removing
+an effect the batch did not make is worse than leaving a listed entry in place, so an entry that the
+caller's own earlier attempt applied stays too.
 
 ### A9. An undo is an ordinary call
 
@@ -223,8 +237,16 @@ When a request carries an idempotency key and any undo call was started (A7):
   `COMMAND_CANCELLED`, `TIMEOUT`, `COMMAND_EXECUTION_ERROR`, `OUTCOME_UNKNOWN` or
   `IDEMPOTENCY_IN_PROGRESS`), the suggestion **MUST** first say to check whether it did. Under a new
   key nothing stops it from being applied twice.
-- When `summary.notRolledBack` is not empty, the error's `message` **MUST** name those entries as the
-  ones to reconcile first.
+- When `summary.notRolledBack` is not empty and names no replayed entry (A8), the error's `message`
+  **MUST** name those entries as the ones to reconcile first.
+
+A14 gives its own advice for the batches it stops. For any other request that carries an idempotency
+key, when `summary.notRolledBack` is not empty and either no undo was started or a replayed entry is
+listed (A8), the listed entries stay in place. An entry the caller undoes by hand would then be
+replayed as a success under the same key, so the error **MUST** set `retryable: false`, and its
+`suggestion` **MUST** say to check which entries are in effect and send only the missing ones with a
+new key. When the entry that failed may still have taken effect, by the list above, the suggestion
+**MUST** first say to wait for it to end.
 
 An undo does not change the stored result of the call it undoes
 ([`idempotency.md`, S6](./idempotency.md#the-engines-step)), so a repeat that ran could replay an
@@ -296,7 +318,53 @@ This has two limits:
 A batch that never returned a result (the host crashed, or the batch was dropped) can no longer be
 resumed under its key. Its caller checks what was applied, then uses a new key.
 
-This rule changes nothing for a request without a key, or for one whose rollback started no undo.
+This rule changes nothing for a request without a key, or for one that left nothing in place and
+started no undo.
+
+### A14. An entry that another call is still running
+
+An entry's own key (A12) may be held by a call that is still running: the same entries sent as an
+ordinary batch, for example, or an earlier batch that no longer holds the batch's key. The entry then
+fails with `IDEMPOTENCY_IN_PROGRESS`, and the other call may count on the entries before it. So when
+the request carries an idempotency key, and entry `k` fails with `IDEMPOTENCY_IN_PROGRESS` and its
+command declares `idempotency: 'keyed'`:
+
+- The host **MUST NOT** start an undo. `summary.rolledBack` is `0`, and `summary.notRolledBack` lists
+  the completed entries in reverse order, without those A8 skips as read-only. Later entries receive
+  the error A6 gives them. The host releases the batch's key, as for any batch that started no undo
+  (A13).
+- `error.code` is `IDEMPOTENCY_IN_PROGRESS`, `error.details` also carries `meta`, naming the `_meta`
+  key, and the `message` **MUST** say that nothing was rolled back and name the entries still in
+  effect.
+- The batch is **resumable** when all of these hold:
+  - the host held the batch's key, and a call of the batch showed that the key is its caller's (A13);
+  - entry `k`'s own error is `retryable: true`;
+  - every entry's command, also of an entry that did not start, declares `keyed`, or is marked
+    read-only (`mutation === false`) and the entry has no undo. The other call may still apply a later
+    entry. A `natural` entry does not qualify: run again, it could overwrite the effect of an entry
+    that is only replayed.
+
+  The error of a resumable batch **MUST** set `retryable: true` and
+  `recovery: { "kind": "retry", "afterMs": 1000 }`, and its `suggestion` **MUST** say to send the same
+  batch again with the same key and to leave the listed entries in place until then. The repeat
+  replays them, and a rollback of it undoes none that it did not apply (A8).
+- Any other batch **MUST** set `retryable: false` and `recovery: { "kind": "external" }`, and its
+  `suggestion` **MUST** say to wait for the call that is running entry `k` to end, not only for the
+  entry, since that call may still apply later ones, then to check which entries are in effect and
+  send only the missing ones with a new key.
+
+A command that does not declare `keyed` and returns the code itself, such as one that relays another
+service's error, fails as with any other error, and the batch rolls back.
+
+**What A8 and A14 do not cover.** An undo can still remove an effect that another call counts on:
+
+- An entry this batch applied, which another call replayed before the batch rolled back, is undone.
+- A replay that carries no `idempotentReplay` looks like an effect of the batch. That is so for a
+  handler that keeps its own keys, for middleware that removes the member, and for a `natural`
+  command, which runs again.
+- The reverse holds too: a result to which middleware adds `idempotentReplay: true`, or that it forwards
+  from another call, counts as replayed, so the rollback stops there. The step removes the member from
+  a handler's own result (S9), so no handler or caller can set it.
 
 ## Conformance
 
@@ -304,10 +372,13 @@ This rule changes nothing for a request without a key, or for one whose rollback
 option type validation, ordinary-batch compatibility, up-front validation, sequential execution,
 full and partial rollback, read-only skipping vs non-read-only stopping, approval/access
 enforcement on undo, idempotency key derivation, and what a repeat under the same key gets after a
-full or partial rollback, a success and a failure with no undo (A13) across TypeScript, Python, Rust
-and C++. Each of its `sequences` runs its calls in order on one host that has the idempotency step.
+full or partial rollback, a success and a failure with no undo (A13), a rollback that reaches a
+replayed entry (A8) and an entry that another call is still running (A14) across TypeScript, Python,
+Rust and C++. Each of its `sequences` runs its calls in order on one host that has the idempotency
+step.
 The rest of A13 (running and unsettled batches, a failing store, the record's lifetime and which
-caller is refused) is covered by each language's own tests.
+caller is refused), and the cases of A14 that depend on the caller, a `natural` entry or how the other
+call ends, are covered by each language's own tests.
 Deadlines (`A10`), caller cancellation (`A11`), and host-support pre-flight checks (`A3`, `A4`)
 are covered by each language's dedicated timing, cancellation, and transport test suites.
 
@@ -316,5 +387,5 @@ are covered by each language's dedicated timing, cancellation, and transport tes
 <!-- generated:capabilities:spec.atomic-batch.status:start -->
 | Capability | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
-| Atomic batches (A1 to A13) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276) | Yes: `BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) | Yes: `BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) |
+| Atomic batches (A1 to A14) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276) | Yes: `BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) | Yes: `BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) |
 <!-- generated:capabilities:spec.atomic-batch.status:end -->
