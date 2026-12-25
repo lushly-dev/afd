@@ -5,6 +5,7 @@
 import type { Recovery } from '@lushly-dev/afd-core';
 import type { ZodType, z } from 'zod';
 import {
+	type $ZodCatch,
 	type $ZodDefault,
 	type $ZodIssue,
 	type $ZodNullable,
@@ -237,11 +238,20 @@ function getSchemaShape(schema: $ZodType): Readonly<Record<string, $ZodType>> | 
 	}
 }
 
+// Zod's own rule for a field's place in `required` in an input JSON Schema. `optin` is set
+// ('optional' or 'defaulted') when a field may be absent, and wrappers such as `nullable()` and
+// `readonly()` pass it on. An outermost `catch()` or `preprocess()` sets it too, and JSON Schema
+// looks past those to the declared type.
 function isRequiredField(schema: $ZodType): boolean {
 	const def = schema._zod.def;
-	if (def.type === 'optional' || def.type === 'default') return false;
-	if (def.type === 'pipe') return isRequiredField((def as $ZodPipe['_zod']['def']).in);
-	return true;
+	if (def.type === 'catch') {
+		return isRequiredField((def as $ZodCatch['_zod']['def']).innerType);
+	}
+	if (def.type === 'pipe') {
+		const { in: input, out } = def as $ZodPipe['_zod']['def'];
+		if (input._zod.def.type === 'transform') return isRequiredField(out);
+	}
+	return schema._zod.optin === undefined;
 }
 
 function topLevelField(path: string): string | undefined {
