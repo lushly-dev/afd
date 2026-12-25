@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.metadata
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -16,6 +18,8 @@ from conftest import REPO_ROOT
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+import botcore_factory
+import botcore_factory.gateway
 from botcore_factory import CELL_COMMANDS, FactoryPlugin
 from botcore_factory.commands import POLICIES
 from botcore_factory.lane_commands import LANE_POLICIES
@@ -92,6 +96,28 @@ def test_the_plugin_is_installed_under_factory_and_admitted_to_hosts():
     refusal = Refusal("TEST", "msg", "Run lane-status", recovery=call("lane-status")).result()
     assert refusal.error is not None
     assert refusal.error.recovery == Recovery(kind="call", command="lane-status")
+
+
+def test_an_updater_s_small_steps_do_not_load_the_lane():
+    """An update starts a process for each small step; loading every command in each made one
+    updater test spend most of its time on imports (#5954)."""
+    steps = "import botcore_factory.gateway.listen, botcore_factory.gateway.maintenance"
+    lane = {"botcore_factory.commands", "botcore_factory.lane", "botcore_factory.gateway.hosts"}
+    heavy = f"[m for m in sys.modules if m in {lane}]"
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", f"import sys\n{steps}\nprint({heavy})"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("package", [botcore_factory, botcore_factory.gateway])
+def test_every_public_name_loads_on_first_use(package):
+    assert all(getattr(package, name) is not None for name in package.__all__)
+    with pytest.raises(AttributeError, match="no attribute 'missing'"):
+        _ = package.missing
 
 
 def test_the_plugin_registers_commands_policies_and_a_docs_topic():

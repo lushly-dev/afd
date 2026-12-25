@@ -35,6 +35,9 @@ from botcore_factory import runtime
 #: but two that need a second writer racing the call: STATE_LOCKED (retry) and FOREMAN_LOST
 #: (a lease lost between its two checks). running and at-ceiling add only external refusals
 #: (DIRTY_WORKTREE, REVIEW_MISSING, PLAN_ABOVE_CEILING) and half again as many calls.
+# One worker runs this file (#5954): its tests read one shared run, which each worker would repeat.
+pytestmark = pytest.mark.xdist_group("small-worlds")
+
 WORLDS = ("fresh", "backlog", "ejected", "host-offline")
 DEPTH = 2
 

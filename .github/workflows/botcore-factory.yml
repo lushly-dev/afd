@@ -94,7 +94,9 @@ jobs:
     needs: queue
     if: needs.queue.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # About twice what each takes: Ubuntu runs the suite in parallel, Windows takes up to 24
+    # minutes (lushly-dev/afd#5365).
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 15 || 45 }}
     strategy:
       # Each platform reports its own result: a Linux failure must not hide a Windows one.
       fail-fast: false
@@ -147,4 +149,9 @@ jobs:
           uv run --frozen mypy src
           uv run --frozen mypy --platform win32 src
       - name: Test (units, and the jobs through AFD's TypeScript scenario runner)
+        env:
+          # A worker for each of the Linux runner's four cores. The updater tests, most of the
+          # suite's time, run only there and mostly wait on processes they start (#5954).
+          # loadgroup keeps each file marked xdist_group on one worker.
+          PYTEST_ADDOPTS: ${{ runner.os == 'Linux' && '-n 4 --dist loadgroup' || '' }}
         run: uv run --frozen pytest -q

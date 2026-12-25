@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/__init__.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "a15e8341401da95f4aed1fbec2ce888a1a9a385b45a94112bdf2c1aaae496a4e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Load the factory plugin's modules on first use, run its tests in parallel on Linux and drop a fixed 45 s wait (#5954)"
+}
