@@ -219,7 +219,7 @@ async def test_consume_no_changesets(workspace):
 
 
 async def test_consume_unreleased(workspace):
-    """Consuming without a version replaces the [Unreleased] section."""
+    """Consuming without a version adds to the [Unreleased] section."""
     cs_dir = workspace / ".changeset"
     cs_dir.mkdir()
     (cs_dir / "a.md").write_text("---\ntype: added\n---\n\n- **feat** -- new\n")
