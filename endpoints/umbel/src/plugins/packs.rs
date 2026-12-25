@@ -124,7 +124,8 @@ impl PackManifest {
 
 /// Check the pack directory `dir`: its `pack.toml` is valid and names `id` and `plugin`, it
 /// holds only `pack.toml` and the three subdirectories, no symlink leaves it or links back to a
-/// directory that leads to it, and it is within the limits.
+/// directory that leads to it, and it is within the limits. Loading checks a plugin's own pack from
+/// the plugin's root instead, where a link may lead elsewhere in the plugin.
 ///
 /// # Errors
 /// `PACK_INVALID` naming the pack's path.
@@ -137,7 +138,8 @@ pub fn check_pack(dir: &Path, id: &str, plugin: &str) -> Result<PackReport, Plug
 
 /// The rules of [`check_pack`] over the pack at `root` (`.` for the whole of `files`) in any
 /// [`PluginFiles`], so a compiled plugin's embedded pack is checked as a directory is,
-/// but for the folder limits, which only a directory has.
+/// but for the folder limits, which only a directory has. Loading, `plugin-check` and the doctor
+/// all check a plugin's own pack here, with `files` the plugin's, so they accept the same links.
 pub(crate) fn check_pack_files(
     files: &dyn PluginFiles,
     root: &str,
@@ -184,6 +186,17 @@ pub(crate) fn check_pack_files(
         files: listing.names.len(),
         bytes: listing.bytes,
     })
+}
+
+/// What a copy of the pack at `root` of `files` needs to load, as paths of `files`: the files it
+/// lists, and its `pack.toml`, which is not listed when it links out of the pack. Nor is anything
+/// else a link reaches outside the pack, which the check of a pack only counts.
+pub(crate) fn pack_paths(files: &dyn PluginFiles, root: &str) -> Result<Vec<String>, String> {
+    let mut names = files.list(root, LIMITS)?.names;
+    if !names.iter().any(|name| name == "pack.toml") && files.is_file(&join(root, "pack.toml")) {
+        names.push("pack.toml".to_owned());
+    }
+    Ok(names.iter().map(|name| join(root, name)).collect())
 }
 
 fn join(root: &str, name: &str) -> String {

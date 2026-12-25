@@ -130,6 +130,8 @@ mod plugin_directory_loop;
 mod plugin_instructions;
 mod plugin_mounted;
 #[cfg(feature = "cli")]
+mod plugin_pack_links;
+#[cfg(feature = "cli")]
 mod plugin_scaffold;
 mod plugin_spaces;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
