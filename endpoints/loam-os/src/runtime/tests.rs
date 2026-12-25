@@ -971,6 +971,8 @@ fn sizes_read_in_both_unit_families() {
     assert_eq!(parse_size(" 1.5GiB "), Some(1_610_612_736));
     assert_eq!(parse_size("N/A"), None);
     assert_eq!(parse_size("3 parsecs"), None);
+    assert_eq!(parse_size("1e+MB"), None);
+    assert_eq!(parse_size("1e+03parsecs"), None);
 }
 
 #[test]
@@ -982,6 +984,7 @@ fn disk_counts_only_what_carries_the_label() {
             {"Name":"loam-os-m-1-build","Labels":"a=b,dev.lushly.loam-os=m-1","Size":"48GB"}],
           "Containers":[
             {"Names":"loam-os-m-1","Labels":"dev.lushly.loam-os=m-1","Size":"1.2GB"},
+            {"Names":"loam-os-m-2","Labels":"dev.lushly.loam-os=m-2","Size":"1e+03MB"},
             {"Names":"other","Labels":"com.example=1","Size":"8GB"}]}"#,
     )
     .unwrap();
@@ -991,7 +994,10 @@ fn disk_counts_only_what_carries_the_label() {
     );
     assert_eq!(
         disk.containers,
-        BTreeMap::from([("loam-os-m-1".to_owned(), 1_200_000_000)])
+        BTreeMap::from([
+            ("loam-os-m-1".to_owned(), 1_200_000_000),
+            ("loam-os-m-2".to_owned(), 1_000_000_000)
+        ])
     );
     assert!(parse_disk("not json").is_err());
     assert!(

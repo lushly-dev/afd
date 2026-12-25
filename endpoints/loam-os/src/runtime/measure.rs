@@ -633,6 +633,11 @@ mod tests {
             parse_ps_sizes("1.957GB (virtual 3.2GB)\n0B (virtual 1GB)\n"),
             Some(1_957_000_000)
         );
+        // 999.6 MB, as Docker's three digits print it (#5702).
+        assert_eq!(
+            parse_ps_sizes("1e+03MB (virtual 3.2GB)\n1GB (virtual 1GB)\n"),
+            Some(2_000_000_000)
+        );
         assert_eq!(parse_ps_sizes(""), Some(0));
         assert_eq!(parse_ps_sizes("-1B\n"), None);
         assert_eq!(parse_ps_sizes("1 GB (virtual 3 GB)\n"), None);
