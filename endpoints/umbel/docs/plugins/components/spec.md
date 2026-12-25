@@ -843,8 +843,8 @@ override that breaks its rules for a pack (a `pack.toml` that does not parse or 
 refuses that call: the read returns `Invalid`, carrying the host's `PACK_INVALID` message. This plugin answered every read failure it did not know as `PACK_UNREADABLE`,
 "a file the pack listed could not be read", retryable, which fits a copy swapped mid-call, not an override that
 stays broken until a deployer fixes it. A read the host refuses as `Invalid` is now `PACK_INVALID`, not
-retryable, with `details` `{"source": "host"}` and a fixed message and suggestion: correct or remove what the
-host's log names in the override at `spaces/<space>/packs/components/library/`, or remove the override to serve the
+retryable, with `details` `{"source": "host"}` and a fixed message and suggestion: correct what the host's log names
+in the pack; a space's override is at `spaces/<space>/packs/components/library/`, and removing it serves the
 plugin's default. The same answer covers the plugin's own pack, should it stop listing within the rules
 after the host loaded it. An export that lands while the host lists the pack can get this answer once; calling again
 serves the new copy. Re-exporting is not suggested: `pack-export` refuses a target holding a stray file and keeps the
