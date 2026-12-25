@@ -7,12 +7,17 @@
 
 import { spawn } from 'node:child_process';
 import type { CommandResult } from '@lushly-dev/afd-core';
+import { killProcessTree } from '@lushly-dev/afd-core/internal/process-tree';
 import { prepareSpawn } from '@lushly-dev/afd-core/platform';
 import type { StepError } from '../types/report.js';
 import { createStepError } from '../types/report.js';
 
 /** JavaScript entry points that Node can run directly. */
 const NODE_SCRIPT_EXT = /\.[cm]?js$/i;
+
+/** How long a timed-out command's output may take to close before the wrapper returns anyway. */
+const STOP_GRACE_MS = 1000;
+
 // ============================================================================
 // Configuration Types
 // ============================================================================
@@ -27,7 +32,11 @@ export interface CliConfig {
 	/** Environment variables to pass to CLI */
 	env?: Record<string, string>;
 
-	/** Default timeout in milliseconds (default: 30000) */
+	/**
+	 * Default timeout in milliseconds (default: 30000). When it passes, the CLI and the processes
+	 * it started are killed. The error comes within about a second, even if a process that could
+	 * not be killed still holds the output open.
+	 */
 	timeout?: number;
 
 	/** MCP server URL for --connect option */
@@ -231,7 +240,6 @@ export class CliWrapper {
 				env,
 				shell: false,
 				windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-				timeout,
 				signal,
 			});
 
@@ -246,22 +254,31 @@ export class CliWrapper {
 				stderr += data.toString();
 			});
 
+			const timeoutError = () => new Error(`Command timed out after ${timeout}ms`);
+			let graceId: ReturnType<typeof setTimeout> | undefined;
+
+			// Not spawn's own `timeout`: it ends only the CLI, which hides what the CLI started.
+			const timeoutId = setTimeout(() => {
+				// The pipes stay open meanwhile: closing them can end the CLI before its processes
+				// have been listed. `close` alone would wait for every process that holds the output.
+				graceId = setTimeout(() => {
+					for (const stream of proc.stdio) stream?.destroy();
+					proc.unref();
+					reject(timeoutError());
+				}, STOP_GRACE_MS);
+				killProcessTree(proc);
+			}, timeout);
+
 			proc.on('close', (code) => {
-				resolve({ stdout, stderr, exitCode: code ?? 0 });
+				clearTimeout(timeoutId);
+				clearTimeout(graceId);
+				if (graceId) reject(timeoutError());
+				else resolve({ stdout, stderr, exitCode: code ?? 0 });
 			});
 
 			proc.on('error', (err) => {
-				reject(err);
-			});
-
-			// Handle timeout
-			const timeoutId = setTimeout(() => {
-				proc.kill('SIGTERM');
-				reject(new Error(`Command timed out after ${timeout}ms`));
-			}, timeout);
-
-			proc.on('close', () => {
-				clearTimeout(timeoutId);
+				// A refused kill also lands here: the grace period ends the wait.
+				if (!graceId) reject(err);
 			});
 		});
 	}

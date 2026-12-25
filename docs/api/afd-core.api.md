@@ -1272,6 +1272,12 @@ export function withEngineIdempotencyKey(context: CommandContext, key: string | 
 export function withUndoIdempotencyKey(context: CommandContext, index: number): CommandContext;
 ```
 
+## `./internal/process-tree`
+
+```ts
+export function killProcessTree(child: ChildProcess): void;
+```
+
 ## `./journal-file`
 
 ```ts
