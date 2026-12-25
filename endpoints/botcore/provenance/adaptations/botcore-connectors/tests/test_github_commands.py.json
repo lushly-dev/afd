@@ -2,9 +2,9 @@
   "path": "botcore-connectors/tests/test_github_commands.py",
   "upstream_sha256": "aa4991336cbf878741c24ba3117b03ec6557e0308ba1bfde12b271cb2c9ffd85",
   "staged_sha256": "aa4991336cbf878741c24ba3117b03ec6557e0308ba1bfde12b271cb2c9ffd85",
-  "current_import_sha256": "4308eef368a3136d434a6c621627db9f92653854cc16a89070145e4d2e3af878",
+  "current_import_sha256": "d7456ae7017b67776cae640729c59a1518c6b2b44053269a169ffe71669ef1a7",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); List only issues, reading further GitHub pages past pull requests (lushly-dev/afd#5751)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); List only issues, reading further GitHub pages past pull requests (lushly-dev/afd#5751); Type-check botcore-connectors (lushly-dev/afd#5845)"
 }

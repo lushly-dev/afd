@@ -12,7 +12,7 @@ metadata requires `afd>=0.14.0`. Run
 `uv sync --frozen --extra dev --extra mcp --extra cdp --group packages`,
 `uv run --frozen ruff check src/ tests/ scripts/ packages/ botcore-connectors/src/ botcore-connectors/tests/ plugins/botcore-teams/`,
 `uv run --frozen ruff format --check src/ tests/ scripts/ packages/ botcore-connectors/src/ botcore-connectors/tests/ plugins/botcore-teams/`,
-`uv run --frozen mypy src`,
+`uv run --frozen mypy src botcore-connectors/src`,
 `uv run --frozen pytest tests/ --ignore=tests/integration -q` and
 `uv run --frozen python scripts/package_tests.py` on Python 3.11 and 3.12. That script runs
 the tests of the sibling packages (`packages/*`, `botcore-connectors` and every plugin but

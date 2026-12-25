@@ -2,9 +2,9 @@
   "path": "botcore-connectors/src/botcore_connectors/validation.py",
   "upstream_sha256": "a2379a4961e99a2033fd56233c0db4a1339dc4b4296810dda71ca4e98c203ebb",
   "staged_sha256": "a2379a4961e99a2033fd56233c0db4a1339dc4b4296810dda71ca4e98c203ebb",
-  "current_import_sha256": "a2379a4961e99a2033fd56233c0db4a1339dc4b4296810dda71ca4e98c203ebb",
+  "current_import_sha256": "b1ed94fe8c55e2e395e64d09b88b34a350f03658356cda8cce8a5cf6ba90a85c",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
-  "import_classification": "unchanged-staged",
-  "import_reason": "Imported exact frozen staged-input bytes"
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Type-check botcore-connectors (lushly-dev/afd#5845)"
 }
