@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/tests/test_spawned_delete_undo.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6efbb1ff18fbc8bf85562ef720fd433b1f5090409281200b7188d03a59a1da24",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Offer an undo for agent_delete only when agent_create can work (lushly-dev/afd#5742)"
+}
