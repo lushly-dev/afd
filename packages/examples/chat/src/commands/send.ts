@@ -11,7 +11,12 @@ import { chatService } from '../services/chat.js';
 
 const inputSchema = z.object({
 	roomId: z.string().min(1).describe('Room ID to send message to'),
-	text: z.string().min(1).max(2000).describe('Message text'),
+	text: z
+		.string()
+		.trim()
+		.min(1)
+		.max(2000)
+		.describe('Message text, trimmed before it is checked and sent; cannot be blank'),
 	sessionId: z.string().optional().describe('Optional session ID for attribution'),
 });
 
