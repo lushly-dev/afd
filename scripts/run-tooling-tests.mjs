@@ -24,6 +24,7 @@ export const testFiles = [
 	'scripts/build-umbel-person-style.test.mjs',
 	'scripts/umbel-shared-rules.test.mjs',
 	'scripts/checkout-recovery.test.mjs',
+	'scripts/playwright-install.test.mjs',
 	'scripts/commit-credit.test.mjs',
 	'scripts/merge-lane-attribution.test.mjs',
 	'scripts/check-file-size.test.mjs',
