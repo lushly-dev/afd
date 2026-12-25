@@ -658,6 +658,14 @@ mod tests {
         idle
     }
 
+    /// A set of connections to the space's database that keeps an idle one however slow the host is:
+    /// where sets are leased ([`LEASED`]), the default closes it after [`IDLE_FOR`] (#5768).
+    fn lending_without_lapsing(space_dir: &Path, timeout: Duration) -> Idle<Connection> {
+        let mut idle = Idle::for_file(space_dir, crate::DATABASE_FILE, 2, timeout);
+        Arc::get_mut(&mut idle.inner).unwrap().idle_for = Duration::from_secs(3600);
+        idle
+    }
+
     /// Lapse `idle` now, as the background thread does once it has been idle long enough.
     fn lapse_now<T: Send + 'static>(idle: &Idle<T>) {
         let later = Instant::now() + idle.inner.idle_for;
@@ -819,7 +827,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let path = store.join(crate::DATABASE_FILE);
         let timeout = Duration::from_secs(4);
-        let idle = Idle::for_file(dir.path(), crate::DATABASE_FILE, 2, timeout);
+        let idle = lending_without_lapsing(dir.path(), timeout);
         let conn = idle.connect(|| Connection::open(&path)).unwrap();
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -887,7 +895,7 @@ mod tests {
         let space = if linked { space } else { first.clone() };
         let path = space.join(crate::STORE_DIR).join(crate::DATABASE_FILE);
         let timeout = Duration::from_secs(4);
-        let idle = Idle::for_file(&space, crate::DATABASE_FILE, 2, timeout);
+        let idle = lending_without_lapsing(&space, timeout);
         assert_eq!(idle.file(), None);
         let conn = idle.connect(|| Connection::open(&path)).unwrap();
         assert_eq!(idle.file().is_some(), FILE_IDS);
