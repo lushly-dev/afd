@@ -1,6 +1,6 @@
 //! The `hygiene` pack and secret masking (section 8.2, step 2): an ordered list of kinds and
 //! regular expressions, each match replaced with `[REDACTED:<kind>]` before anything is stored or
-//! hashed, and counted by kind. A net, not a guarantee.
+//! hashed, and counted by kind. A net, not a guarantee. Where the masks fall is `mask`'s.
 
 use std::collections::BTreeMap;
 
@@ -9,15 +9,12 @@ use serde::Deserialize;
 use umbel_sdk::{Cx, Outcome};
 use umbel_store::Redaction;
 
-use crate::fail;
+use crate::{fail, mask};
 
 /// The compiled size each pattern may reach (section 8.2).
 const PATTERN_SIZE_LIMIT: usize = 1024 * 1024;
 /// The most patterns a pack holds.
 const MAX_PATTERNS: usize = 64;
-/// What a masked span begins with. A match that already holds one is left alone, so a later,
-/// broader pattern does not count a secret twice.
-const MARK: &str = "[REDACTED:";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,10 +30,11 @@ struct PatternFile {
     regex: String,
 }
 
-/// The compiled patterns, in the pack's order.
+/// The compiled patterns, in the pack's order, each with the index of its kind in `kinds`.
 #[derive(Debug, Clone)]
 pub(crate) struct Hygiene {
-    patterns: Vec<(String, Regex)>,
+    patterns: Vec<(usize, Regex)>,
+    kinds: Vec<String>,
 }
 
 /// Masks counted by kind, across every field of a write.
@@ -109,9 +107,10 @@ impl Hygiene {
             return Err(format!("the pack holds 1 to {MAX_PATTERNS} patterns"));
         }
         let mut patterns = Vec::with_capacity(file.pattern.len());
+        let mut kinds: Vec<String> = Vec::new();
         for (n, pattern) in file.pattern.into_iter().enumerate() {
             let kind_ok = !pattern.kind.is_empty()
-                && pattern.kind.len() <= 64
+                && pattern.kind.len() <= mask::MAX_KIND
                 && pattern
                     .kind
                     .bytes()
@@ -130,35 +129,29 @@ impl Hygiene {
                         pattern.kind
                     )
                 })?;
-            patterns.push((pattern.kind, regex));
+            let kind = match kinds.iter().position(|k| *k == pattern.kind) {
+                Some(kind) => kind,
+                None => {
+                    kinds.push(pattern.kind);
+                    kinds.len() - 1
+                }
+            };
+            patterns.push((kind, regex));
         }
-        Ok(Self { patterns })
+        Ok(Self { patterns, kinds })
     }
 
-    /// `text` with every match masked, in the pack's order, and the counts by kind.
+    /// The patterns and kinds, for `mask`'s own tests.
+    #[cfg(test)]
+    pub(crate) fn parts(self) -> (Vec<(usize, Regex)>, Vec<String>) {
+        (self.patterns, self.kinds)
+    }
+
+    /// `text` with every match masked and the masks written, counted by kind (implementation
+    /// note 9).
     pub(crate) fn mask(&self, text: &str) -> (String, Counts) {
-        let mut current = text.to_owned();
-        let mut counts = Counts::default();
-        for (kind, regex) in &self.patterns {
-            if !regex.is_match(&current) {
-                continue;
-            }
-            let mut masked = 0u64;
-            let replaced = regex.replace_all(&current, |caps: &regex::Captures<'_>| {
-                let whole = caps.get(0).map_or("", |m| m.as_str());
-                if whole.contains(MARK) {
-                    whole.to_owned()
-                } else {
-                    masked += 1;
-                    format!("{MARK}{kind}]")
-                }
-            });
-            if masked > 0 {
-                current = replaced.into_owned();
-                *counts.0.entry(kind.clone()).or_default() += masked;
-            }
-        }
-        (current, counts)
+        let (masked, counts) = mask::mask(text, &self.patterns, &self.kinds);
+        (masked, Counts(counts))
     }
 
     /// Whether any pattern matches `text`: a label it would mask is refused (section 3.1).
