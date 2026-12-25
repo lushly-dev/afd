@@ -186,8 +186,8 @@ export class TodoSession {
 			});
 			return;
 		}
-		await this.refresh();
 		this.knownSeq = await this.latestSeq();
+		await this.refresh();
 		if (this.stopped) return;
 		if (this.pollMs > 0 && !this.timer) {
 			this.timer = setInterval(() => void this.poll(), this.pollMs);
@@ -235,6 +235,10 @@ export class TodoSession {
 		});
 	}
 
+	/**
+	 * The history position to poll from. Read it before the list, never after: a change another
+	 * client makes between the two reads is then found by the next poll instead of taken as known.
+	 */
 	private async latestSeq(): Promise<number> {
 		const latest = await this.client.call<{ entries: HistoryEntry[] }>(
 			'todo-history',
@@ -268,8 +272,8 @@ export class TodoSession {
 
 	/**
 	 * Run a command a person asked for: show its trust summary, offer its undo, or show its error
-	 * with a retry. Then read the list again and note the history position, so the page's own
-	 * change is not reported as another client's. A failed command's error stays on screen even
+	 * with a retry. Then note the history position, so the page's own change is not reported as
+	 * another client's, and read the list again. A failed command's error stays on screen even
 	 * when the read after it fails too, so Retry runs the command again, not just the read.
 	 */
 	async run<T>(command: string, input: Record<string, unknown> = {}): Promise<CommandResult<T>> {
@@ -292,8 +296,8 @@ export class TodoSession {
 			if (unreachable) {
 				this.update({ connected: false });
 			} else {
-				await this.refresh({ keepError: !result.success });
 				this.knownSeq = await this.latestSeq();
+				await this.refresh({ keepError: !result.success });
 			}
 			if (!result.success) {
 				// A change the backend may have made before the connection dropped is not run again:
