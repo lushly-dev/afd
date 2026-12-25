@@ -179,7 +179,8 @@ pub(crate) fn read_skill(
 }
 
 /// Check the skill directory `dir`: it holds `SKILL.md` with valid frontmatter whose name is the
-/// directory's name, no symlink leaves it, and it is within the limits.
+/// directory's name, no symlink leaves it or links back to a directory that leads to it, and it is
+/// within the limits.
 ///
 /// # Errors
 /// `SKILL_INVALID` naming the skill's path.

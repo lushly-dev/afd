@@ -126,6 +126,7 @@ mod pipeline_expose;
 mod plugin_commands;
 mod plugin_compiled;
 mod plugin_conflicts;
+mod plugin_directory_loop;
 mod plugin_instructions;
 mod plugin_mounted;
 #[cfg(feature = "cli")]

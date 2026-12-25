@@ -118,8 +118,8 @@ impl PackManifest {
 }
 
 /// Check the pack directory `dir`: its `pack.toml` is valid and names `id` and `plugin`, it
-/// holds only `pack.toml` and the three subdirectories, no symlink leaves it, and it is within
-/// the limits.
+/// holds only `pack.toml` and the three subdirectories, no symlink leaves it or links back to a
+/// directory that leads to it, and it is within the limits.
 ///
 /// # Errors
 /// `PACK_INVALID` naming the pack's path.
