@@ -58,7 +58,8 @@ pub trait HostServices: Send + Sync {
     /// Grant `packs`: the files of one of the plugin's packs, as paths inside the pack.
     ///
     /// # Errors
-    /// [`HostError::NotGranted`], [`HostError::NotFound`].
+    /// [`HostError::NotGranted`], [`HostError::NotFound`], [`HostError::Invalid`] for a pack that
+    /// breaks the host's rules.
     fn pack_list(&self, pack: &str) -> Result<Vec<String>, HostError>;
     /// Grant `packs`: one file of one of the plugin's packs.
     ///

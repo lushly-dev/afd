@@ -971,7 +971,7 @@ fn a_skill_holds_at_most_512_files() {
     let found = check(&report, "plugins.skills");
     assert_eq!(found.status, CheckStatus::Fail);
     assert!(
-        found.message.contains("SKILL_INVALID") && found.message.contains("513 files"),
+        found.message.contains("SKILL_INVALID") && found.message.contains("more than 512 files"),
         "{}",
         found.message
     );

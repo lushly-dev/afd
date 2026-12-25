@@ -60,7 +60,7 @@ pub(crate) use erasure_sweep::{Drained, ErasureDrain, ErasureSweeper};
 pub use error::{PluginError, codes};
 #[cfg(feature = "store-postgres")]
 pub(crate) use files::compute_plugin_artifact_entry;
-pub use files::{AssetFiles, DirFiles, PluginFiles};
+pub use files::{AssetFiles, DirFiles, ListLimits, Listing, MAX_FOLDER_DEPTH, PluginFiles};
 #[cfg(feature = "auth")]
 pub(crate) use grants::TASK_SPACE_UNREADABLE;
 pub use grants::{CallServices, MAX_LOG_BYTES, MAX_PACK_READ_BYTES, Services};
