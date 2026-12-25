@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -26,9 +25,16 @@ Expected<FileJournalSink::Contents> FileJournalSink::load() const {
     if (!in) {
         return unexpected("Cannot read journal " + path_.string());
     }
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    if (in.bad()) {
-        return unexpected("Cannot read journal " + path_.string());
+    const auto size = std::filesystem::file_size(path_, error);
+    if (error) {
+        return unexpected("Cannot read journal " + path_.string() + ": " + error.message());
+    }
+    // A read that stops part-way is an error: its cut last line would look like a partial append,
+    // and the next append would remove what follows it.
+    std::string text(static_cast<std::size_t>(size), '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    if (in.bad() || static_cast<std::size_t>(in.gcount()) != text.size()) {
+        return unexpected("Cannot read journal " + path_.string() + " to its end");
     }
     const std::size_t cut = text.rfind('\n') == std::string::npos ? 0 : text.rfind('\n') + 1;
     auto entries = parse_journal(std::string_view(text).substr(0, cut), limits_);
@@ -97,6 +103,8 @@ Expected<JournalEntry> FileJournalSink::append(JournalRecord record) {
             return unexpected("Cannot prepare journal " + path_.string() + ": " + error.message());
         }
     }
+    // Part of the line may land before a write fails: the next append then loads the file again.
+    last_seq_.reset();
     std::ofstream out(path_, std::ios::binary | std::ios::app);
     out << prefix << line << '\n';
     out.flush();

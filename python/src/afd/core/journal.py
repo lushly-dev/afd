@@ -721,7 +721,8 @@ class FileJournalSink:
     mid-append). Reads skip it when it is not a complete entry, and the first
     append removes it before writing; a complete entry that only lacks its
     newline is kept and the newline is added. The first append reads the
-    whole existing file once, to find the last ``seq``.
+    whole existing file once, to find the last ``seq``, and so does the append
+    after a write that failed, which may have left part of a line.
 
     Example:
         >>> sink = FileJournalSink("./journal.jsonl")
@@ -736,17 +737,22 @@ class FileJournalSink:
     async def append(self, record: JournalRecord) -> JournalEntry:
         async with self._lock:
             prefix = ""
-            if self._last_seq is None:
+            last_seq = self._last_seq
+            if last_seq is None:
                 entries, unterminated, torn_at = self._read_file()
-                self._last_seq = entries[-1].seq if entries else 0
+                last_seq = entries[-1].seq if entries else 0
                 if torn_at is not None:
                     os.truncate(self.path, torn_at)
                 elif unterminated:
                     prefix = "\n"
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-            entry = JournalEntry.from_record(self._last_seq + 1, record)
+            entry = JournalEntry.from_record(last_seq + 1, record)
+            line = f"{prefix}{serialize_journal_entry(entry)}\n"
+            # Part of the line may land before a write fails: the next append
+            # then reads the file again.
+            self._last_seq = None
             with open(self.path, "a", encoding="utf-8", newline="") as file:
-                file.write(f"{prefix}{serialize_journal_entry(entry)}\n")
+                file.write(line)
             self._last_seq = entry.seq
             return entry
 

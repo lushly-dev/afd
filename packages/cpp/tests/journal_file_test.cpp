@@ -12,6 +12,14 @@
 #include <system_error>
 #include <vector>
 
+#if defined(_WIN32)
+#include <cstdio>
+
+#include <io.h>
+#include <share.h>
+#include <sys/locking.h>
+#endif
+
 #include "problem.hpp"
 #include <doctest.h>
 
@@ -195,6 +203,57 @@ TEST_CASE(
     CHECK(afd::parse_journal(text).has_value());
     CHECK(std::count(text.begin(), text.end(), '\n') == 2);
 }
+
+TEST_CASE("FileJournalSink repairs what a failed append left before the next one (#5710)") {
+    TempDir dir;
+    const fs::path path = dir.path() / "failed-append.jsonl";
+    afd::FileJournalSink sink(path);
+    REQUIRE(sink.append(file_record("todo-create")).has_value());
+    const std::string written = read_text(path);
+
+    // A folder in the file's place makes the append fail on every platform.
+    fs::remove(path);
+    fs::create_directory(path);
+    REQUIRE_FALSE(sink.append(file_record("todo-list")).has_value());
+    fs::remove(path);
+
+    // What a disk that filled up part-way through that write leaves behind.
+    write_text(path, written + "{\"seq\":2,\"timest");
+    const auto next = sink.append(file_record("todo-delete"));
+    REQUIRE(next.has_value());
+    CHECK(next->seq == 2);
+    CHECK(file_seqs(sink) == std::vector<std::int64_t>{1, 2});
+    CHECK(afd::parse_journal(read_text(path)).has_value());
+}
+
+#if defined(_WIN32)
+// Windows can refuse a read of part of a file, as a failing disk does. No portable call can.
+TEST_CASE("FileJournalSink keeps a journal it can only read in part (#5710)") {
+    TempDir dir;
+    const fs::path path = dir.path() / "failed-read.jsonl";
+    afd::FileJournalSink sink(path);
+    while (!fs::exists(path) || fs::file_size(path) < 40000) {
+        REQUIRE(sink.append(file_record("todo-create")).has_value());
+    }
+    const std::string written = read_text(path);
+
+    std::FILE* held = _wfsopen(path.c_str(), L"r+b", _SH_DENYNO);
+    REQUIRE(held != nullptr);
+    REQUIRE(std::fseek(held, 30000, SEEK_SET) == 0);
+    REQUIRE(_locking(_fileno(held), _LK_NBLCK, 100) == 0);
+    afd::FileJournalSink next(path);
+    const auto read = next.read();
+    REQUIRE_FALSE(read.has_value());
+    CHECK(read.error().find("to its end") != std::string::npos);
+    CHECK_FALSE(next.append(file_record("todo-list")).has_value());
+    REQUIRE(std::fseek(held, 30000, SEEK_SET) == 0);
+    REQUIRE(_locking(_fileno(held), _LK_UNLCK, 100) == 0);
+    std::fclose(held);
+
+    CHECK(read_text(path) == written);
+    CHECK(next.append(file_record("todo-list")).has_value());
+}
+#endif
 
 TEST_CASE("FileJournalSink clamps recorded hostile random samples and rejects invalid tapes "
           "(#1716)") {
