@@ -227,14 +227,27 @@ def _build_issue_commands(
         if labels:
             params["labels"] = labels
 
-        result = await connector.gh_api_call("GET", f"/repos/{resolved}/issues", params=params)
-        if result.error is not None:
-            return result
+        # GitHub lists pull requests here too, so its pages do not line up with pages of
+        # issues: count issues from the first page to find where the requested one starts.
+        end = pagination.page * pagination.page_size
+        issues: list[dict[str, Any]] = []
+        github_page = 1
+        while len(issues) < end:
+            params["page"] = str(github_page)
+            result = await connector.gh_api_call("GET", f"/repos/{resolved}/issues", params=params)
+            if result.error is not None:
+                return result
 
-        items = result.data if isinstance(result.data, list) else []
+            items = result.data if isinstance(result.data, list) else []
+            issues += [item for item in items if "pull_request" not in item]
+            if len(items) < pagination.page_size:
+                break
+            github_page += 1
+
+        listed = [_map_issue(item) for item in issues[end - pagination.page_size : end]]
         return success(
-            data=[_map_issue(item) for item in items],
-            reasoning=f"Listed {len(items)} issues from {resolved}",
+            data=listed,
+            reasoning=f"Listed {len(listed)} issues from {resolved}",
         )
 
     async def github_issue_comment(

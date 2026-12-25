@@ -231,7 +231,7 @@ class TestGithubIssueList:
     @respx.mock
     async def test_page_params(self, github_commands: GitHubCommandSet) -> None:
         route = respx.get(f"{GH}/repos/octocat/hello-world/issues").mock(
-            return_value=httpx.Response(200, json=[])
+            return_value=httpx.Response(200, json=[_issue_json(n) for n in range(10)])
         )
         cmd = _cmd_by_name(github_commands, "github_issue_list")
         await cmd(page=3, page_size=10)
