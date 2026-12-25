@@ -28,6 +28,7 @@ class ChatService {
 	private rooms = new Map<string, Room>();
 	private sessions = new Map<string, Session>();
 	private messages: Message[] = [];
+	private sessionEndListeners = new Set<(sessionId: string) => void>();
 
 	constructor() {
 		// Initialize with default rooms
@@ -100,6 +101,7 @@ class ChatService {
 			nickname: options.nickname,
 			token: generateToken(),
 			state: 'pending',
+			ended: false,
 			timesCounted: 0,
 			expiresAt: new Date(Date.now() + 5 * 60 * 1000), // 5 minutes to connect
 			messagesSent: 0,
@@ -175,7 +177,20 @@ class ChatService {
 	 * End a session explicitly.
 	 */
 	endSession(sessionId: string, _options?: { reason?: string }): Session | undefined {
-		return this.markDisconnected(sessionId);
+		const session = this.markDisconnected(sessionId);
+		if (session) {
+			session.ended = true;
+			for (const listener of this.sessionEndListeners) listener(sessionId);
+		}
+		return session;
+	}
+
+	/**
+	 * Call `listener` when a session is ended explicitly. Returns a function that stops it.
+	 */
+	onSessionEnd(listener: (sessionId: string) => void): () => void {
+		this.sessionEndListeners.add(listener);
+		return () => this.sessionEndListeners.delete(listener);
 	}
 
 	/**

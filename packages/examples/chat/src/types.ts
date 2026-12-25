@@ -29,6 +29,8 @@ export interface Session {
 	nickname: string;
 	token: string;
 	state: SessionState;
+	/** Ended by chat-disconnect, so its token no longer opens a WebSocket. */
+	ended: boolean;
 	/** How many of the room's `participants` this session still accounts for. */
 	timesCounted: number;
 	expiresAt: Date;
