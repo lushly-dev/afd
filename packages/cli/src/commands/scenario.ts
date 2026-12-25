@@ -67,6 +67,7 @@ interface RunOptions extends ConnectFlags {
 	json?: boolean;
 	color: boolean;
 	stopOnFailure: boolean;
+	failOnParseError?: boolean;
 	timeout: string;
 }
 
@@ -107,6 +108,7 @@ export function registerScenarioCommand(program: Command): void {
 		.option('--no-color', 'Disable colored output')
 		.option('--stop-on-failure', 'Stop after the first failing scenario', true)
 		.option('--no-stop-on-failure', 'Run every scenario, even after one fails')
+		.option('--fail-on-parse-error', 'Exit non-zero if any scenario file fails to parse')
 		.option('--timeout <ms>', 'Default timeout per command in milliseconds', '30000')
 		.addOption(headerOption())
 		.action(async (path: string, options: RunOptions) => {
@@ -223,14 +225,18 @@ async function loadScenarios(
 
 	if (files.length === 0) {
 		const message = `No .scenario.yaml files found matching: ${path}`;
+		const notFound = {
+			code: 'NOT_FOUND',
+			message,
+			suggestion: NO_FILES_SUGGESTION,
+			retryable: false,
+		};
+		if (format === 'json') {
+			return exitWithFailure(notFound, exitCodes().failure, format);
+		}
 		return exitWithoutReport(
 			{ ora: spinner, text: 'No scenario files found' },
-			{
-				code: 'NOT_FOUND',
-				message,
-				suggestion: NO_FILES_SUGGESTION,
-				retryable: false,
-			},
+			notFound,
 			exitCodes().failure,
 			{ message }
 		);
@@ -406,7 +412,9 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		const summary = calculateSummary(results);
 		const totalDuration = Date.now() - startTime;
 
-		const failed = summary.failedScenarios > 0 || summary.errorScenarios > 0;
+		const scenariosFailed = summary.failedScenarios > 0 || summary.errorScenarios > 0;
+		const parseFailed = Boolean(options.failOnParseError && parseErrors.length > 0);
+		const failed = scenariosFailed || parseFailed;
 
 		// Output final report
 		if (json) {
@@ -424,17 +432,27 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 					afdVersion: CLI_VERSION,
 				},
 			};
+			const failureInfo = scenariosFailed
+				? {
+						code: 'SCENARIO_FAILED',
+						message: parseFailed
+							? `${summary.failedScenarios + summary.errorScenarios} of ${results.length} scenario(s) run did not pass, and ${parseErrors.length} scenario file(s) failed to parse`
+							: `${summary.failedScenarios + summary.errorScenarios} of ${results.length} scenario(s) run did not pass`,
+						suggestion: parseFailed
+							? 'Read the steps that failed in error.details.scenarios and fix the files in error.details.parseErrors, then run again'
+							: 'Read the steps that failed in error.details.scenarios, fix the command or the scenario, then run again',
+					}
+				: parseFailed
+					? {
+							code: 'PARSE_ERROR',
+							message: `${parseErrors.length} scenario file(s) failed to parse`,
+							suggestion: 'Fix the files listed in error.details.parseErrors, then run again',
+						}
+					: undefined;
 			printJsonReport(
 				options,
 				report,
-				failed
-					? {
-							code: 'SCENARIO_FAILED',
-							message: `${summary.failedScenarios + summary.errorScenarios} of ${results.length} scenario(s) run did not pass`,
-							suggestion:
-								'Read the steps that failed in error.details.scenarios, fix the command or the scenario, then run again',
-						}
-					: undefined,
+				failureInfo,
 				parseErrors.map(({ path: file, error }) => ({
 					code: 'SCENARIO_SKIPPED',
 					message: `${file} did not parse, so it was skipped: ${error}`,
@@ -443,6 +461,15 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		} else {
 			console.log();
 			reporter?.reportAll(sanitizeDeep(results));
+			if (parseFailed) {
+				const message = `${parseErrors.length} scenario file(s) failed to parse`;
+				printError(
+					message,
+					Object.assign(new Error(message), {
+						suggestion: 'Fix the scenario file(s) warned above, then run again',
+					})
+				);
+			}
 		}
 
 		await client.disconnect();

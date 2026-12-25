@@ -72,4 +72,4 @@ node "$afd" connect "$url/mcp" -H "$header"
 # else (names, injection, duplicates, naming collisions) still fails.
 node "$afd" validate --surface --strict \
 	--suppress description-quality --suppress schema-overlap --suppress schema-complexity -H "$header"
-node "$afd" scenario run "$scenarios" -s "$url/mcp" -H "$header"
+node "$afd" scenario run "$scenarios" -s "$url/mcp" -H "$header" --fail-on-parse-error
