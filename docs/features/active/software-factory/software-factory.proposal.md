@@ -299,7 +299,7 @@ host the lane validates several branches at once while still merging one at a ti
   wholly on one plan—policy admits Google/Antigravity (`Gemini 4 Neon medium`) and Claude
   (`Opus 5.6 medium`) while excluding Codex/OpenAI, and `cells.providers` (default
   `claude,antigravity`, [#2371](https://github.com/lushly-dev/afd/issues/2371)) holds lane
-  dispatch to those plans—except for the second reviewer on its first review.
+  dispatch to those plans—except for the cross-provider reviewers on its first review.
   Routes come from [model routing](../../../operations/model-routing.md).
 - Starting a cell is reserve, then start: `cell-register` claims the issue and assigns the
   plan (from `canStartCell`'s `nextIssue` and `plan`), then `delegate_task` starts the cell

@@ -105,7 +105,7 @@ They live in `scripts/findings-lists.mjs`, which `findings.mjs` and the pieces a
 | Class | `logic`, `contract`, `parity`, `claim`, `security`, `concurrency`, `interface`, `other` |
 | Request for a test | `missing-test`: a test asked for where behaviour is new. Counted apart, never a defect, and never given a decision |
 | Label | `blocker`, `improvement` |
-| Disposition | `valid`, `overlap` (the other reviewer found it too), `noise` (the reviewer was wrong: there is no such defect), `declined` (a real finding the session chose not to act on, blocker or improvement, with its reason) |
+| Disposition | `valid`, `overlap` (another reviewer found it too), `noise` (the reviewer was wrong: there is no such defect), `declined` (a real finding the session chose not to act on, blocker or improvement, with its reason) |
 | Decision, for a `valid` finding of a defect | `check-added`, `no-check`, `deferred`, `open` |
 | Reason for `no-check` | `covered` (by a named check), `judgment`, `one-off` |
 | Proof result | `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`, `could-not-replay`, `timed-out` |
