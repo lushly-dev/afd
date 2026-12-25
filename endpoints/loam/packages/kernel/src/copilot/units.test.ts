@@ -1193,7 +1193,7 @@ describe('P5-A7: units and the desktop’s inbound agent, `loam-inbound` (phase 
 			commands as never,
 			{ agent: { hasCommand: () => true } },
 			{ owners } as never,
-			{ inboundRules: () => ({ shown: (mounted: unknown) => mounted }) } as never,
+			{ inboundFacts: () => ({ listed: (mounted: unknown) => mounted }) } as never,
 		]);
 		expect(servedCommands(read()).map((each) => each.name)).toEqual([
 			'project-list',

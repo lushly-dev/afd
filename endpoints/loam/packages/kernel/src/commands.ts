@@ -3,11 +3,15 @@
  * and their exposure. The boot commands are in `boot-commands.ts`, and the rest in `late/`.
  */
 
-import type { CommandError } from '@lushly-dev/afd-core';
+import type { AuthAdapter } from '@lushly-dev/afd-auth';
+import type { CommandResult } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition, ExposeOptions } from '@lushly-dev/afd-server/define';
 import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { AppsRuntime } from './apps-runtime.js';
-import type { InboundCommandsV1, InboundLabelsV1 } from './inbound/index.js';
+import type { CopilotParts } from './copilot/deps.js';
+import type { InboundCommandsV1 } from './inbound/index.js';
+import type { AccessActorV1 } from './scope/access.js';
+import type { ScopeRuntime } from './scope/runtime.js';
 
 /**
  * Every shell command's exposure in phase 0 and 1: no CLI or MCP surface until phase 6. Never `apps`:
@@ -91,23 +95,20 @@ export const PALETTE_SEARCH_LIMIT = { max: 50, default: 20 } as const;
  * app's own (native or view) and each mounted instance's (#5633). An internal command is in none.
  */
 
-/** What an agent outside Loam is shown of the connected apps, and what it is kept from (#5633). */
-export interface InboundRulesV1 {
-	/** `mounted` as Loam's own agent is shown them (phase 5's 4.5), less those it is not. */
-	shown(mounted: readonly AnyZodCommandDefinition[]): readonly AnyZodCommandDefinition[];
-	/**
-	 * Which commands a list asked for by `params` names: not an app's that is disabled in the workspace, refused, or, where
-	 * `params` name a scope, unable to open there.
-	 */
-	lists(params: unknown): (command: string) => boolean;
-	/** The labels of what `tool` answered of the commands themselves, where it holds an app's own words. */
-	claims(tool: string, answer: unknown): readonly InboundLabelsV1[];
-	/** The error `command` answers in place of `data`, where `data` holds a unit (phase 5's 7.3). */
-	withholds(command: string, data: unknown): CommandError | undefined;
-}
-
 /** What says whose each command is, and whether its app is open. */
 type InboundAppsV1 = Pick<AppsRuntime, 'owners' | 'summaries'>;
+
+/** What the dispatcher decides an outside agent's calls from, which only `late/` has: `inbound/rules.ts` reads it. */
+export interface InboundFactsV1 {
+	readonly scope: ScopeRuntime;
+	readonly auth: AuthAdapter;
+	readonly clock?: { now(): number } | undefined;
+	readonly apps: InboundAppsV1;
+	/** A mounted command as Loam's own agent is shown it (phase 5's 4.5). */
+	readonly listed: CopilotParts['listed'];
+	/** Line 0's refusal of a person who is signed out or no member (phase 3 specification, 3.3). */
+	refused(actor: AccessActorV1): CommandResult<never> | undefined;
+}
 
 /** What `KernelParts` gains for the desktop's inbound dispatcher (10.8). */
 export interface InboundParts {
@@ -126,7 +127,7 @@ export function inboundCache(
 		commands: readonly AnyZodCommandDefinition[],
 		registries: { agent: Pick<DirectCommandRegistry, 'hasCommand'> },
 		apps: InboundAppsV1,
-		late?: { inboundRules(apps: InboundAppsV1): InboundRulesV1 },
+		late?: { inboundFacts(apps: InboundAppsV1): InboundFactsV1 },
 	]
 ): () => InboundCommandsV1 {
 	let made: number | undefined;
@@ -138,7 +139,7 @@ export function inboundCache(
 				shell: [] as AnyZodCommandDefinition[],
 				apps: [] as AnyZodCommandDefinition[],
 				mounted: [] as AnyZodCommandDefinition[],
-				rules: late?.inboundRules(apps),
+				facts: late?.inboundFacts(apps),
 			};
 			for (const command of served) {
 				const { name } = command;

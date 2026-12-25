@@ -7,12 +7,13 @@
 //! The checks, in order, each answering before anything is forwarded: the `Host` (`421`), any `Origin` (`403`), the
 //! token (`401`), the path (`404`) and the method (`405`), readiness (`503`), the body's size (`413`) and shape
 //! (`400`: one JSON-RPC request or notification, never a batch), and the session (`404`). No request header reaches the
-//! webview, the journal or a log, the token included, but the client's name the session holds.
+//! webview, the journal or a log, the token included, but the two parts of the session, which reach the page alone.
 //!
-//! **Sessions name a client and hold nothing** (#3574): `initialize` answers with an `Mcp-Session-Id` made from
-//! `clientInfo.name`, and a request that carries one runs as that client. The name is the client's own word and the
-//! session is no secret: the token alone admits a request. So it lasts across connections and restarts, and a client
-//! that names nothing, or carries no session, is the one every such client shares.
+//! **A session is `<id>.<client>`, and this host keeps none** (#3574, #5682): `initialize` answers with an
+//! `Mcp-Session-Id` of 16 random bytes and the name made from `clientInfo.name`. The name says which client a request
+//! runs as; it is the client's own word, and the token alone admits a request. The id tells two connections of one name
+//! apart, so the page can hold the project each works in. A client that names nothing gets an id and an empty name, and
+//! shares its actor with every such client. A session issued before ids, a name alone, still says who the client is.
 use crate::notify::literal;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -163,6 +164,51 @@ fn client_of(message: &Value) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// An id for one `initialize`: 16 random bytes, base64url, which holds no `.`.
+fn connection() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the operating system's random source");
+    base64url(&bytes)
+}
+
+/// The length of an id [`connection`] makes.
+const CONNECTION_LEN: usize = 22;
+
+/// What a request's session says of it: both parts empty with no session.
+#[derive(Default)]
+pub struct Session {
+    /// The client's name, `None` for one that gave none.
+    pub client: Option<String>,
+    /// The connection's id, `None` for a session issued before ids.
+    pub connection: Option<String>,
+}
+
+impl Session {
+    /// The header's value: `<id>.<client>`.
+    fn header(&self) -> Option<String> {
+        let id = self.connection.as_deref()?;
+        Some(format!("{id}.{}", self.client.as_deref().unwrap_or("")))
+    }
+
+    /// The session `value` spells, or `None` for one this host never issues.
+    fn read(value: &str) -> Option<Self> {
+        let Some((id, name)) = value.split_once('.') else {
+            return valid_client(value).then(|| Self {
+                client: Some(value.to_owned()),
+                connection: None,
+            });
+        };
+        let issued = id.len() == CONNECTION_LEN
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        (issued && (name.is_empty() || valid_client(name))).then(|| Self {
+            client: (!name.is_empty()).then(|| name.to_owned()),
+            connection: Some(id.to_owned()),
+        })
+    }
+}
+
 /// A name [`client_of`] makes.
 fn valid_client(name: &str) -> bool {
     !name.is_empty()
@@ -175,16 +221,13 @@ fn valid_client(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-/// The client a request's session names, `None` with no session, or an error for one this host never issues: such a
-/// request is refused, never run as the shared client.
-fn session_of(request: &Request<Incoming>) -> Result<Option<String>, ()> {
+/// What a request's session says, or an error for one this host never issues: such a request is refused, never run as
+/// the shared client.
+fn session_of(request: &Request<Incoming>) -> Result<Session, ()> {
     let mut values = request.headers().get_all(SESSION).iter();
     match (values.next(), values.next()) {
-        (None, _) => Ok(None),
-        (Some(value), None) => match value.to_str() {
-            Ok(name) if valid_client(name) => Ok(Some(name.to_owned())),
-            _ => Err(()),
-        },
+        (None, _) => Ok(Session::default()),
+        (Some(value), None) => value.to_str().ok().and_then(Session::read).ok_or(()),
         _ => Err(()),
     }
 }
@@ -363,9 +406,12 @@ impl Inbound {
         }
         // `initialize` begins a session, so one it carries says nothing. `404` tells a client to begin again.
         let begins = message["method"] == "initialize";
-        let client = match session {
-            _ if begins => client_of(&message),
-            Ok(client) => client,
+        let session = match session {
+            _ if begins => Session {
+                client: client_of(&message),
+                connection: Some(connection()),
+            },
+            Ok(session) => session,
             Err(()) => {
                 return plain(
                     StatusCode::NOT_FOUND,
@@ -373,7 +419,6 @@ impl Inbound {
                 );
             }
         };
-        let client = client.as_deref();
         // A notification reaches the kernel with no reply. A reload begun since the check above is `503`; one that
         // starts between the statement's posting and its run can still lose it, which a notification may be.
         if message.get("id").is_none() {
@@ -385,7 +430,7 @@ impl Inbound {
                         "Loam is loading; retry shortly",
                     );
                 }
-                (self.deliver)(script(None, &message, client));
+                (self.deliver)(script(None, &message, &session));
             }
             let mut response = plain(StatusCode::ACCEPTED, "");
             response.headers_mut().remove(CONTENT_TYPE);
@@ -414,15 +459,15 @@ impl Inbound {
             pending.insert(id, sender);
         }
         let _waiting = Waiting { inbound: self, id };
-        (self.deliver)(script(Some(id), &message, client));
+        (self.deliver)(script(Some(id), &message, &session));
         match tokio::time::timeout(self.timeout, receiver).await {
             Ok(Ok(Answer::Reply { body, result })) => {
                 let mut response = json_answer(body);
                 // Only an `initialize` that succeeded begins a session.
-                if let Some(name) = client.filter(|_| begins && result) {
+                if let Some(value) = session.header().filter(|_| begins && result) {
                     response.headers_mut().insert(
                         SESSION,
-                        HeaderValue::from_str(name).expect("a client's name is visible ASCII"),
+                        HeaderValue::from_str(&value).expect("a session is visible ASCII"),
                     );
                 }
                 response
@@ -443,18 +488,21 @@ impl Inbound {
     }
 }
 
-/// The statement for one message: `{ id, message }` for a request, `{ message }` for a notification, with `client` when
-/// its session names one. The detail is
+/// The statement for one message: `{ id, message }` for a request, `{ message }` for a notification, with `client` and
+/// `connection` when its session has them. The detail is
 /// `JSON.parse` of one string literal under 10.4's serialization rule, never an object literal, so nothing a client
 /// sent is formatted into code and the page receives exactly the JSON sent: as an object literal, a `"__proto__"` key
 /// would set the object's prototype rather than an own property.
-pub fn script(id: Option<u64>, message: &Value, client: Option<&str>) -> String {
+pub fn script(id: Option<u64>, message: &Value, session: &Session) -> String {
     let mut detail = match id {
         Some(id) => json!({ "id": id, "message": message }),
         None => json!({ "message": message }),
     };
-    if let Some(client) = client {
+    if let Some(client) = &session.client {
         detail["client"] = json!(client);
+    }
+    if let Some(connection) = &session.connection {
+        detail["connection"] = json!(connection);
     }
     let text = serde_json::to_string(&detail).expect("a JSON value serialises");
     format!(
@@ -603,7 +651,7 @@ mod tests {
         let statement = script(
             Some(7),
             &json!({ "method": "</script><!--\u{2028}\u{2029}'\"&" }),
-            None,
+            &Session::default(),
         );
         assert!(!statement.contains('<') && !statement.contains('\u{2028}'));
         assert!(statement.starts_with(
@@ -612,10 +660,10 @@ mod tests {
         // A `__proto__` key stays data: the page parses it from a string, never meets it as an object literal.
         let prototype = json!({ "method": "tools/call", "params": { "arguments": { "__proto__": { "x": 1 } } } });
         assert_eq!(
-            detail_of(&script(Some(1), &prototype, None))["message"],
+            detail_of(&script(Some(1), &prototype, &Session::default()))["message"],
             prototype
         );
-        assert!(!script(Some(1), &prototype, None).contains("{\"__proto__\""));
+        assert!(!script(Some(1), &prototype, &Session::default()).contains("{\"__proto__\""));
         assert_eq!(
             detail_of(&statement),
             json!({ "id": 7, "message": { "method": "</script><!--\u{2028}\u{2029}'\"&" } })
@@ -624,7 +672,7 @@ mod tests {
             detail_of(&script(
                 None,
                 &json!({ "method": "notifications/initialized" }),
-                None
+                &Session::default()
             )),
             json!({ "message": { "method": "notifications/initialized" } })
         );
@@ -780,40 +828,68 @@ mod tests {
         }
     }
 
+    /// The session `initialize` answers a client called `name` with.
+    async fn begin(f: &Fixture, name: &str) -> String {
+        // A session `initialize` carries, even one never issued, says nothing: its own name does.
+        let headers = [BEARER, ("Mcp-Session-Id", "Not One")];
+        let response = post(&f.url, &headers, initialize(json!(name))).await;
+        assert_eq!(response.status(), 200);
+        response.headers()[SESSION].to_str().unwrap().to_owned()
+    }
+
     #[tokio::test]
-    async fn p6_d6_initialize_issues_the_clients_session_and_a_request_runs_as_it() {
+    async fn p6_d6_initialize_issues_an_id_and_the_clients_name_and_a_request_runs_as_both() {
         let f = fixture(Some(echo), REPLY_TIMEOUT).await;
         f.inbound.set_ready();
-        // A session `initialize` carries, even one never issued, says nothing: its own name does.
-        let response = post(
-            &f.url,
-            &[BEARER, ("Mcp-Session-Id", "Not One")],
-            initialize(json!("Claude Code")),
-        )
-        .await;
-        assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()[SESSION], "claude-code");
-        // The same name again is the same client, whatever the connection.
-        let again = post(&f.url, &[BEARER], initialize(json!("claude-code"))).await;
-        assert_eq!(again.headers()[SESSION], "claude-code");
-        // One that names nothing gets no session, and is the shared client.
-        let unnamed = post(&f.url, &[BEARER], initialize(json!(""))).await;
-        assert_eq!(unnamed.status(), 200);
-        assert!(unnamed.headers().get(SESSION).is_none());
+        let one = begin(&f, "Claude Code").await;
+        let two = begin(&f, "claude-code").await;
+        let unnamed = begin(&f, "").await;
+        // One name twice is one client over two connections, and a client that names nothing has an id too.
+        let ids: Vec<&str> = [&one, &two, &unnamed]
+            .iter()
+            .zip(["claude-code", "claude-code", ""])
+            .map(|(session, client)| {
+                let (id, name) = session.split_once('.').unwrap();
+                assert_eq!((id.len(), name), (CONNECTION_LEN, client));
+                id
+            })
+            .collect();
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
         let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string();
-        let session = ("Mcp-Session-Id", "claude-code");
-        let pinged = post(&f.url, &[BEARER, session], ping(2)).await;
+        let pinged = post(&f.url, &[BEARER, ("Mcp-Session-Id", &one)], ping(2)).await;
         assert_eq!(pinged.status(), 200);
         assert!(pinged.headers().get(SESSION).is_none());
-        assert_eq!(post(&f.url, &[BEARER, session], note).await.status(), 202);
-        assert_eq!(post(&f.url, &[BEARER], ping(3)).await.status(), 200);
-        let clients: Vec<Value> = f.delivered.lock().unwrap()[3..]
+        let noted = post(&f.url, &[BEARER, ("Mcp-Session-Id", &two)], note).await;
+        assert_eq!(noted.status(), 202);
+        for headers in [
+            &[BEARER, ("Mcp-Session-Id", &unnamed)][..],
+            // A session issued before ids: the client's name alone.
+            &[BEARER, ("Mcp-Session-Id", "claude-code")][..],
+            &[BEARER][..],
+        ] {
+            assert_eq!(post(&f.url, headers, ping(3)).await.status(), 200);
+        }
+        let parts: Vec<(Value, Value)> = f
+            .delivered
+            .lock()
+            .unwrap()
             .iter()
-            .map(|detail| detail["client"].clone())
+            .map(|detail| (detail["client"].clone(), detail["connection"].clone()))
             .collect();
+        let named = |id: &str| (json!("claude-code"), json!(id));
         assert_eq!(
-            clients,
-            [json!("claude-code"), json!("claude-code"), Value::Null]
+            parts,
+            [
+                // Each `initialize` reaches the page with the id its answer carries.
+                named(ids[0]),
+                named(ids[1]),
+                (Value::Null, json!(ids[2])),
+                named(ids[0]),
+                named(ids[1]),
+                (Value::Null, json!(ids[2])),
+                (json!("claude-code"), Value::Null),
+                (Value::Null, Value::Null),
+            ]
         );
         let _ = f.stop.send(true);
     }
@@ -823,6 +899,8 @@ mod tests {
         let f = fixture(Some(echo), REPLY_TIMEOUT).await;
         f.inbound.set_ready();
         let long = "a".repeat(CLIENT_MAX + 1);
+        let id = "x".repeat(CONNECTION_LEN);
+        let with_id = |name: &str| format!("{id}.{name}");
         for session in [
             "",
             "Claude",
@@ -833,6 +911,16 @@ mod tests {
             "a/b",
             "a,b",
             long.as_str(),
+            // A bad half, either side of the dot.
+            ".",
+            ".a",
+            "short.a",
+            &with_id("Claude"),
+            &with_id("a.b"),
+            &with_id("-a"),
+            &with_id(&long),
+            &format!("{id}x.a"),
+            &format!("{}+.a", &id[1..]),
         ] {
             let response = post(&f.url, &[BEARER, ("Mcp-Session-Id", session)], ping(1)).await;
             assert_eq!(response.status(), 404, "{session:?}");
@@ -840,9 +928,14 @@ mod tests {
         let two = [BEARER, ("Mcp-Session-Id", "a"), ("Mcp-Session-Id", "b")];
         assert_eq!(post(&f.url, &two, ping(1)).await.status(), 404);
         assert!(f.delivered.lock().unwrap().is_empty());
+        // One it could have issued is never `404`, known or not: a client would begin again in the workspace and send
+        // the same call, so the page refuses it instead.
+        let unknown = with_id("a");
+        let session = ("Mcp-Session-Id", unknown.as_str());
+        let response = post(&f.url, &[BEARER, session], ping(1)).await;
+        assert_eq!(response.status(), 200);
         // The session admits nothing: the token still does.
-        let response = post(&f.url, &[("Mcp-Session-Id", "a")], ping(1)).await;
-        assert_eq!(response.status(), 401);
+        assert_eq!(post(&f.url, &[session], ping(1)).await.status(), 401);
         let _ = f.stop.send(true);
     }
 

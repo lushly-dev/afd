@@ -13,6 +13,9 @@ import { createScopedWorkspace, type ScopedWorkspace } from '../scope/fixtures.j
 import { createInboundDispatcher } from './index.js';
 
 const TOKEN = 'per-run-token';
+/** The session the host issues: a connection's id and its client's name (#5682). */
+const CONNECTION = 'x'.repeat(22);
+const SESSION = `${CONNECTION}.afd-client`;
 const open: Array<{ workspace: ScopedWorkspace; server: Server }> = [];
 afterEach(async () => {
 	for (const { workspace, server } of open.splice(0)) {
@@ -46,7 +49,12 @@ async function serve(): Promise<{ url: string; methods: string[]; sessions: unkn
 		methods.push(message.method);
 		const session = request.headers['mcp-session-id'];
 		if (message.method === 'tools/call') sessions.push(session);
-		const answer = await inbound.handle(message, session);
+		const issued = message.method === 'initialize' || session === SESSION;
+		const answer = await inbound.handle(
+			message,
+			issued ? 'afd-client' : undefined,
+			issued ? CONNECTION : undefined
+		);
 		if (answer === undefined) {
 			response.writeHead(202).end();
 			return;
@@ -55,7 +63,7 @@ async function serve(): Promise<{ url: string; methods: string[]; sessions: unkn
 			.writeHead(200, {
 				'Content-Type': 'application/json',
 				'Cache-Control': 'no-store',
-				...(message.method === 'initialize' ? { 'Mcp-Session-Id': 'afd-client' } : {}),
+				...(message.method === 'initialize' ? { 'Mcp-Session-Id': SESSION } : {}),
 			})
 			.end(JSON.stringify(answer));
 	});
@@ -85,7 +93,12 @@ describe('P6-D7: AFD’s client on the inbound endpoint', () => {
 			expect(methods).toContain('initialize');
 			expect(methods).toContain('tools/call');
 			// The client sends the session back, so its calls run as one named client (#3574).
-			expect(sessions).toEqual(['afd-client']);
+			expect(sessions).toEqual([SESSION]);
+			// Its later calls run in the project it chose, and AFD's CLI sends no scope of its own (#5682).
+			const chosen = await client.call('connection-project-set', { project: 'atlas' });
+			expect(chosen.data).toMatchObject({ state: 'project', project: { slug: 'atlas' } });
+			const read = await client.call('connection-project-get', {});
+			expect(read.data).toEqual(chosen.data);
 		} finally {
 			await client.disconnect();
 		}

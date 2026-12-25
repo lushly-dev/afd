@@ -1,0 +1,56 @@
+# The job of #5682, over the desktop's inbound endpoint (10.8): each step is a call of one outside connection.
+# It needs a project `atlas` and an app with the document type `probe`, which `kernel/src/inbound/connection.test.ts`
+# seeds and runs it on.
+name: Work in one project from outside Loam
+job: work-in-one-project-from-outside
+description: >-
+  When I send an agent outside Loam to work on one project, I want it to say so once, so that everything it makes
+  lands there and none of it lands in the workspace by mistake.
+steps:
+  - description: A connection starts in the workspace
+    command: connection-project-get
+    input: {}
+    expect:
+      success: true
+      data: { state: workspace, project: null }
+  - description: The agent finds the project
+    command: project-get
+    input: { project: atlas }
+    expect:
+      success: true
+      data: { slug: atlas }
+  - description: It says once where it works
+    command: connection-project-set
+    input: { project: atlas }
+    expect:
+      success: true
+      data: { state: project, project: { slug: atlas } }
+  - description: What it makes next names no project and lands there
+    command: document-create
+    input: { type: probe, title: Findings }
+    expect:
+      success: true
+      data: { scope: { project: "${{ steps[1].data.id }}" } }
+  - description: A project it cannot open is refused, with what to do next
+    command: connection-project-set
+    input: { project: nowhere }
+    expect:
+      success: false
+      error:
+        code: PROJECT_NOT_FOUND
+        suggestion: { contains: project-list }
+  - description: After that refusal nothing runs until it chooses again
+    command: document-create
+    input: { type: probe, title: Lost }
+    expect:
+      success: false
+      error:
+        code: HOST_LOAM_CONNECTION_PROJECT_UNSET
+        message: did not run
+        suggestion: { contains: connection-project-set }
+  - description: It goes back to the workspace on purpose
+    command: connection-project-set
+    input: { project: null }
+    expect:
+      success: true
+      data: { state: workspace, project: null }

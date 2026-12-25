@@ -10,6 +10,7 @@ import { recordModules } from '../renderer/scripts/module-record.mjs';
 import { narrowAiClient } from './scripts/narrow-ai-client.mjs';
 import { narrowBetterFetch } from './scripts/narrow-auth.mjs';
 import { narrowFastHydration } from './scripts/narrow-fast-hydration.mjs';
+import { narrowInbound } from './scripts/narrow-inbound.mjs';
 import { narrowMcpClient } from './scripts/narrow-mcp.mjs';
 import { narrowZodFromJsonSchema, zodJitlessByDefault } from './scripts/narrow-zod.mjs';
 import { splitZodCore } from './scripts/split-zod-core.mjs';
@@ -113,6 +114,7 @@ export default defineConfig({
 		narrowZodFromJsonSchema(),
 		splitZodCore(),
 		narrowMcpClient(),
+		narrowInbound(),
 		narrowAiClient(),
 		narrowBetterFetch(),
 		narrowFastHydration(),

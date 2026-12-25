@@ -1,16 +1,16 @@
 /**
  * @fileoverview Builds `createMcpHandlerFor` options for Loam's kernel (`mcpOptions`, phase 6 spec 2.3, 3.3, 5.4;
- * phase 5 step 16, 10.1.5): command surface filter and non-gated page-event notification middleware. Also what the
- * desktop's own endpoint keeps from an outside agent (`inboundRules`, 10.8).
+ * phase 5 step 16, 10.1.5): command surface filter and non-gated page-event notification middleware. Also
+ * what the desktop's own endpoint decides an outside agent's calls from (`inboundFacts`, 10.8).
  */
 
 import type { CommandMiddleware } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { AppsRuntime, CommandOwner } from '../apps-runtime.js';
-import { INTERNAL_COMMANDS, type InboundRulesV1 } from '../commands.js';
+import { INTERNAL_COMMANDS, type InboundFactsV1 } from '../commands.js';
 import type { CopilotParts } from '../copilot/deps.js';
+import { lineZero } from '../identity/auth-gate.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
-import { MCP_CONTEXT_FIELDS, SCOPE_FIELD } from '../scope/field.js';
+import { MCP_CONTEXT_FIELDS } from '../scope/field.js';
 import { sessionActor } from '../scope/middleware.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
@@ -140,86 +140,16 @@ export function buildMcpOptions(
 	};
 }
 
-/** The value under `key` of an object, or undefined. */
-const under = (value: unknown, key: string): unknown =>
-	typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
-
-/** Whether a mounted command's own description reaches a model, as its server's claim (phase 5's 4.5). */
-const vouched = (owner: CommandOwner) => owner.trust !== undefined || owner.labels === 'per-part';
-
-/**
- * `InboundCommandsV1.rules`: what an agent outside Loam is shown of the connected apps, and what it is kept from, on
- * the desktop's endpoint (phase 6's 10.8). `listed` gives a mounted command as the copilot is shown it.
- */
-export const inboundRules = (
+/** `InboundCommandsV1.facts`, which `inbound/rules.ts` reads. `listed` gives a mounted command as the copilot is shown it. */
+export const inboundFacts = (
 	{ scope, auth, clock }: Pick<LateCommandDeps, 'scope' | 'auth' | 'clock'>,
-	apps: Pick<AppsRuntime, 'owners' | 'summaries'>,
+	apps: InboundFactsV1['apps'],
 	listed: CopilotParts['listed']
-): InboundRulesV1 => ({
-	// Never a server's words as if they were Loam's (phase 5's T12): the deployer's for an app nobody vouches for, and
-	// for any other its own, said to be. The app's server still checks the input against the whole of its schema.
-	shown(mounted) {
-		const own = new Map(mounted.map((command) => [command.name, command]));
-		return listed(
-			mounted.map(({ name, description, jsonSchema }) => ({
-				name,
-				description,
-				inputSchema: jsonSchema,
-			}))
-		).map(({ name, description, inputSchema, claim }) => ({
-			...(own.get(name) as AnyZodCommandDefinition),
-			title: undefined,
-			description: claim ? `The app ${claim.source} says: ${description}` : description,
-			jsonSchema: { ...inputSchema, type: 'object' },
-			parameters: [],
-		}));
-	},
-	lists(params) {
-		// In `_meta`, or in the `meta` argument of a client that cannot set it. By the scope the agent named, never what
-		// the person has open (phase 2's 9.2), which `available` reads. Unchecked: a scope no call would take can only
-		// shorten the list, and the call that names it is refused.
-		const at =
-			under(under(params, '_meta'), SCOPE_FIELD.meta) ??
-			under(under(under(params, 'arguments'), 'meta'), SCOPE_FIELD.meta);
-		const named = under(at, 'project') as string | undefined;
-		// A project the person may not enter lists as one that does not exist.
-		const project =
-			named === undefined ||
-			scope.allows(sessionActor(auth, clock), { workspace: scope.workspace.id, project: named })
-				? named
-				: '';
-		const hidden = new Set(
-			apps
-				.summaries()
-				.filter(
-					(app) =>
-						app.state === 'refused' ||
-						scope.workspaceApps.get(app.instance)?.overrides.enabled === false ||
-						(at !== undefined && !scope.opensIn(app.instance, app.scopeLevels, project))
-				)
-				.map((app) => app.instance)
-		);
-		return (command) => !hidden.has(apps.owners.get(command)?.instance ?? '');
-	},
-	claims(tool, answer) {
-		if (tool !== 'afd-detail' && tool !== 'afd-discover') return [];
-		const text = JSON.stringify(answer);
-		const sources = [...apps.owners].flatMap(([name, owner]) =>
-			owner.recorded && vouched(owner) && text.includes(`"name":${JSON.stringify(name)}`)
-				? [owner.instance]
-				: []
-		);
-		return sources.length > 0 ? [{ mode: 'per-part', sources }] : [];
-	},
-	// A unit goes to a writer that sees nothing else (phase 5's 7.3), which no agent outside Loam is: its own, or that
-	// of the task or confirmed call an answer reads back. Its marker is matched as a key, which text cannot spell once
-	// it is JSON, and by value, since `copilot/units.ts` is another chunk's.
-	withholds: (command, data) =>
-		/[{,]"dev\.loam\/unit":/.test(JSON.stringify(data) ?? '')
-			? {
-					code: 'UNIT_INVALID',
-					message: `'${command}' gives each reply only to a writer inside Loam`,
-					suggestion: "Ask the person to have Loam's own agent write these replies",
-				}
-			: undefined,
+): InboundFactsV1 => ({
+	scope,
+	auth,
+	clock,
+	apps,
+	listed,
+	refused: (actor) => lineZero(scope, { actor }, 'project-get'),
 });

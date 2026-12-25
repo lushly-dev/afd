@@ -10,7 +10,7 @@ export const USE_LOAM_SKILL_NAME = 'use-loam';
 
 export const USE_LOAM_SKILL_MD = `---
 name: use-loam
-description: How to discover and call Loam commands over MCP, pass dev.loam/scope in _meta, handle autonomy confirmations, and read dev.loam/labels untrusted content markers.
+description: How to discover and call Loam commands over MCP, choose your project, pass dev.loam/scope in _meta, handle autonomy confirmations, and read dev.loam/labels untrusted content markers.
 ---
 
 # Using Loam over MCP
@@ -19,14 +19,23 @@ description: How to discover and call Loam commands over MCP, pass dev.loam/scop
 
 \`tools/list\` gives the commands this endpoint serves and their input schemas. \`afd-discover\` searches them, and \`afd-detail\` describes one in full.
 
+## Choosing your project
+
+Where \`tools/list\` has \`connection-project-set\`, say once which project you work in: \`connection-project-set { project: "<id or slug>" }\`, or \`null\` for the workspace. Your later calls on this connection run there unless they name a scope.
+
+- Call it by itself, not in a batch or pipe, and wait for its answer.
+- A new connection starts in the workspace. After you reconnect, check with \`connection-project-get\`. If you connect for each call, as \`afd call\` does, name a scope each time.
+- \`HOST_LOAM_CONNECTION_PROJECT_UNSET\` means that command did not run: choose again, then repeat it, but no batch step that ran.
+- Agents that share a connection share its project. To work in two, name a scope on each call.
+
 ## Passing scope with \`dev.loam/scope\`
 
-Every command runs in the scope \`params._meta["dev.loam/scope"]\` names:
+A command runs in the scope \`params._meta["dev.loam/scope"]\` names:
 
 - Workspace scope: \`{ "workspace": "<workspace-id>" }\`
 - Project scope: \`{ "workspace": "<workspace-id>", "project": "<project-id>" }\`
 
-With none, it runs in the workspace, never in the project a person has open. \`workspace-get\` and \`project-list\` give the ids (a project's \`id\`, not its \`slug\`).
+With none, it runs in the project your connection chose, or else in the workspace, never in the project a person has open. \`workspace-get\` and \`project-list\` give the ids (a project's \`id\`, not its \`slug\`).
 
 If your client cannot set \`_meta\`, name the scope in \`afd-call { command, input, meta: { "dev.loam/scope": ... } }\`. \`afd-discover\`, \`afd-batch\` and \`afd-pipe\` take \`meta\` too.
 

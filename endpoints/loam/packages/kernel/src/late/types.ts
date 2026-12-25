@@ -11,7 +11,7 @@ import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppCommandDeps } from '../apps/app-commands.js';
 import type { AppsRuntime } from '../apps-runtime.js';
-import type { InboundRulesV1 } from '../commands.js';
+import type { InboundFactsV1 } from '../commands.js';
 import type { KernelCallFields } from '../context-fields.js';
 import type { CopilotParts } from '../copilot/commands.js';
 import type { CopilotOptionsV1, CopilotTraceV1 } from '../copilot/types.js';
@@ -233,8 +233,8 @@ export interface LateParts {
 	settle(run: (name: string, input: unknown) => Promise<{ success: boolean }>): Promise<void>;
 	/** Instances hidden from palette and `listCommands` (11.2). */
 	hidden(apps: readonly AppSummary[]): ReadonlySet<string>;
-	/** `InboundCommandsV1.rules`: what an agent outside Loam is kept from (phase 6's 10.8). */
-	inboundRules(apps: Pick<AppsRuntime, 'owners' | 'summaries'>): InboundRulesV1;
+	/** `InboundCommandsV1.facts`: what an outside agent's calls are decided from (phase 6's 10.8). */
+	inboundFacts(apps: Pick<AppsRuntime, 'owners' | 'summaries'>): InboundFactsV1;
 	/** Whether an experiment is on for the shell's person (5.3). */
 	experimentOpen(experiment: string): boolean;
 	/** Whether an instance's app gate holds it out (5.3, R14). */
