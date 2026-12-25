@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_issue_list_pulls.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "73230984abb157de17c7e64aaffda3da7cd009252449ee8311fe1c8316d16acb",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "List only issues, reading further GitHub pages past pull requests (lushly-dev/afd#5751)"
+}
