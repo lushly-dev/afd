@@ -30,6 +30,21 @@ pub struct DocsOutput {
     pub command_count: usize,
 }
 
+/// `text` as one Markdown table cell: a line break would end the row, so it becomes a space, and
+/// a `|` is escaped. Backslashes just before a `|` are doubled, or they would undo its escape.
+fn table_cell(text: &str) -> String {
+    let mut cell = String::with_capacity(text.len());
+    let mut backslashes = 0;
+    for c in text.replace("\r\n", " ").chars() {
+        if c == '|' {
+            cell.extend(std::iter::repeat_n('\\', backslashes + 1));
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        cell.push(if matches!(c, '\r' | '\n') { ' ' } else { c });
+    }
+    cell
+}
+
 /// Handler for `afd-docs`.
 pub struct AfdDocsHandler {
     registry: RegistryRef,
@@ -144,7 +159,10 @@ impl AfdDocsHandler {
                 let type_str = format!("{:?}", param.param_type).to_lowercase();
                 lines.push(format!(
                     "| {} | {} | {} | {} |",
-                    param.name, type_str, required, param.description
+                    table_cell(&param.name),
+                    type_str,
+                    required,
+                    table_cell(&param.description)
                 ));
             }
             lines.push(String::new());
@@ -310,6 +328,54 @@ mod tests {
         let output: DocsOutput = serde_json::from_value(data).unwrap();
         assert_eq!(output.command_count, 2);
         assert!(output.markdown.contains("# Command Documentation"));
+    }
+
+    /// The same cases as the other ports: `afd-docs-table.test.ts`.
+    #[tokio::test]
+    async fn test_afd_docs_keeps_each_parameter_in_one_table_row() {
+        let cases = [
+            (
+                "order",
+                "Sort order",
+                "| order | string | Yes | Sort order |",
+            ),
+            (
+                "order",
+                "Sort order: asc | desc",
+                r"| order | string | Yes | Sort order: asc \| desc |",
+            ),
+            (
+                "order",
+                r"Split on \| or \\| or \d",
+                r"| order | string | Yes | Split on \\\| or \\\\\| or \d |",
+            ),
+            (
+                "order",
+                "One\nTwo\r\nThree\rFour",
+                "| order | string | Yes | One Two Three Four |",
+            ),
+            ("a|b", "Either", r"| a\|b | string | Yes | Either |"),
+        ];
+        for (name, description, expected) in cases {
+            let registry = CommandRegistry::new();
+            registry
+                .register(CommandDefinition::new(
+                    "todo-list",
+                    "List todos",
+                    vec![CommandParameter::required_string(name, description)],
+                    TestHandler,
+                ))
+                .unwrap();
+            let result = AfdDocsHandler::new(Arc::new(registry))
+                .execute(serde_json::json!({}), CommandContext::new())
+                .await;
+            let output: DocsOutput = serde_json::from_value(result.data.unwrap()).unwrap();
+            let (_, rows) = output
+                .markdown
+                .split_once("|------|------|----------|-------------|\n")
+                .unwrap();
+            assert_eq!(rows, format!("{expected}\n\n---\n"));
+        }
     }
 
     #[tokio::test]

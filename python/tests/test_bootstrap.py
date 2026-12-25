@@ -334,6 +334,46 @@ class TestAfdDocs:
         assert "| title |" in result.data.markdown
         assert "| priority |" in result.data.markdown
 
+    # The same cases as the other ports: packages/server/src/bootstrap/afd-docs-table.test.ts.
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("name", "description", "row"),
+        [
+            ("order", "Sort order", "| order | string | Yes | Sort order |"),
+            (
+                "order",
+                "Sort order: asc | desc",
+                r"| order | string | Yes | Sort order: asc \| desc |",
+            ),
+            (
+                "order",
+                r"Split on \| or \\| or \d",
+                r"| order | string | Yes | Split on \\\| or \\\\\| or \d |",
+            ),
+            (
+                "order",
+                "One\nTwo\r\nThree\rFour",
+                "| order | string | Yes | One Two Three Four |",
+            ),
+            ("a|b", "Either", r"| a\|b | string | Yes | Either |"),
+        ],
+    )
+    async def test_docs_keep_each_parameter_in_one_table_row(self, name, description, row):
+        command = CommandDefinition(
+            name="todo-list",
+            description="List todos",
+            handler=sample_handler,
+            parameters=[
+                CommandParameter(name=name, type="string", description=description, required=True)
+            ],
+        )
+        cmd = create_afd_docs_command(lambda: [command])
+
+        result = await cmd.handler({}, None)
+
+        _, rows = result.data.markdown.split("|------|------|----------|-------------|\n")
+        assert rows == f"{row}\n\n---\n"
+
     @pytest.mark.asyncio
     async def test_docs_include_mutation_info(self):
         """Test that docs include mutation information."""

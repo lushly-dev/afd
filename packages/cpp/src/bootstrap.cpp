@@ -244,6 +244,26 @@ std::vector<Parameter> parameters_of(const Json& schema) {
     return parameters;
 }
 
+/// `text` as one Markdown table cell: a line break would end the row, so it becomes a space, and
+/// a `|` is escaped. Backslashes just before a `|` are doubled, or they would undo its escape.
+std::string table_cell(std::string_view text) {
+    std::string cell;
+    cell.reserve(text.size());
+    std::size_t backslashes = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
+            continue; // The line feed writes the pair's one space.
+        }
+        if (c == '|') {
+            cell.append(backslashes + 1, '\\');
+        }
+        backslashes = c == '\\' ? backslashes + 1 : 0;
+        cell += c == '\r' || c == '\n' ? ' ' : c;
+    }
+    return cell;
+}
+
 void document(std::vector<std::string>& lines, const CommandDefinition& command) {
     lines.push_back("### `" + command.name + "`");
     lines.emplace_back();
@@ -286,9 +306,9 @@ void document(std::vector<std::string>& lines, const CommandDefinition& command)
         lines.emplace_back("| Name | Type | Required | Description |");
         lines.emplace_back("|------|------|----------|-------------|");
         for (const auto& parameter : parameters) {
-            lines.push_back("| " + parameter.name + " | " + parameter.type + " | " +
-                            (parameter.required ? "Yes" : "No") + " | " + parameter.description +
-                            " |");
+            lines.push_back("| " + table_cell(parameter.name) + " | " + table_cell(parameter.type) +
+                            " | " + (parameter.required ? "Yes" : "No") + " | " +
+                            table_cell(parameter.description) + " |");
         }
         lines.emplace_back();
     }
