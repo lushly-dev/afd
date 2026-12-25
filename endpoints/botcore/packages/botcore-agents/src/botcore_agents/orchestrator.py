@@ -50,6 +50,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     ) -> None:
         self._config = config
         self._agents: dict[str, AgentState] = {}
+        # Agents whose LLM session is still opening; their status stays "stopped" until it opens.
+        self._starting: set[str] = set()
         self._tasks: dict[str, Task] = {}
         # Live output, cancellation signals, and chat pumps of running tasks,
         # in memory only: a restored task restarts from pending.
@@ -137,6 +139,13 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         if name not in self._agents:
             return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
 
+        if name in self._starting:
+            return error(
+                "AGENT_MUST_BE_STOPPED",
+                f"Agent {name!r} is starting and must be stopped before deletion",
+                suggestion="Wait for agent_start to finish, then use agent_stop",
+            )
+
         state = self._agents[name]
         if state.health.status != "stopped":
             return error(
@@ -159,6 +168,13 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         """Start an agent by creating an LLM session."""
         if name not in self._agents:
             return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+
+        if name in self._starting:
+            return error(
+                "AGENT_ALREADY_STARTED",
+                f"Agent {name!r} is already starting",
+                suggestion="Wait for the first agent_start to finish, then check agent_status",
+            )
 
         state = self._agents[name]
         if state.health.status != "stopped":
@@ -190,13 +206,17 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             )
         system_prompt = state.config.system_prompt or None
 
-        result = await llm_session_create(
-            model=model,
-            tools=tools,
-            system_prompt=system_prompt,
-            permissions=state.config.permissions,
-            agent_name=name,
-        )
+        self._starting.add(name)
+        try:
+            result = await llm_session_create(
+                model=model,
+                tools=tools,
+                system_prompt=system_prompt,
+                permissions=state.config.permissions,
+                agent_name=name,
+            )
+        finally:
+            self._starting.discard(name)
 
         if not result.success:
             return error(
