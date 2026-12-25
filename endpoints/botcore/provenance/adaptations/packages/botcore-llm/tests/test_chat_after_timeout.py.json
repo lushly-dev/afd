@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-llm/tests/test_chat_after_timeout.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "498d451b14b67e6acb2859c308484ea5e1b04c964d6139f84493c69344b842c6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Stop a chat turn that reaches its timeout (lushly-dev/afd#5738)"
+}

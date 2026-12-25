@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 _MESSAGE_DELTA = "assistant.message_delta"
 _TOOL_START = "tool.execution_start"
+# The SDK waits for the abort's answer without a limit; a stuck runtime may never send one.
+_ABORT_TIMEOUT = 5.0
 
 
 def _event_type(event: Any) -> str:
@@ -51,6 +53,16 @@ def _error_chunk(code: str, message: str, suggestion: str, chunks_before_error: 
     )
 
 
+async def _abort_turn(session: Any, session_id: str) -> bool:
+    """Abort the session's running turn; False if the runtime did not answer the abort."""
+    try:
+        await asyncio.wait_for(session.abort(), _ABORT_TIMEOUT)
+    except Exception:
+        logger.warning("Failed to abort chat turn in session %s", session_id)
+        return False
+    return True
+
+
 async def llm_chat_stream(
     session_id: str,
     message: str,
@@ -69,7 +81,8 @@ async def llm_chat_stream(
     of the data chunks whose ``message_id`` matches the complete chunk's gives
     ``content``.
 
-    Closing the generator early, or cancelling its consumer, aborts the turn.
+    Closing the generator early, cancelling its consumer or reaching ``timeout``
+    aborts whatever turn the session is running.
     Without ``timeout``, the Copilot SDK's default of 60 seconds applies.
     """
     entry = get_session_registry().get(session_id)
@@ -98,8 +111,21 @@ async def llm_chat_stream(
         if _event_type(event) in (_MESSAGE_DELTA, _TOOL_START) and _is_root_turn_event(event):
             loop.call_soon_threadsafe(events.put_nowait, event)
 
+    # Whether the runtime answered the abort, once a timeout has caused one.
+    abort_answered: bool | None = None
+
+    async def run_turn() -> Any:
+        nonlocal abort_answered
+        try:
+            return await session.send_and_wait(message, **send_options)
+        except TimeoutError:
+            # The SDK only stops waiting. Abort here, not when the consumer next reads the
+            # stream, and before the failure is reported, so a retry does not run beside it.
+            abort_answered = await _abort_turn(session, session_id)
+            raise
+
     unsubscribe = session.on(on_event)
-    turn = asyncio.create_task(session.send_and_wait(message, **send_options))
+    turn = asyncio.create_task(run_turn())
     next_event: asyncio.Future[Any] | None = None
     # Text streamed so far for each assistant message in the turn.
     streamed: dict[str, str] = {}
@@ -137,13 +163,19 @@ async def llm_chat_stream(
         try:
             final = turn.result()
         except Exception as exc:
+            if abort_answered is None:
+                suggestion = "The session may have been destroyed"
+            elif abort_answered:
+                suggestion = "The turn was told to stop; retry with a longer timeout"
+            else:
+                suggestion = "The turn may still be running; use llm_session_create to retry"
             if pending is not None:
                 yield create_data_chunk(pending, index=index, is_last=True)
                 index += 1
             yield _error_chunk(
                 "CHAT_ERROR",
                 f"Failed to send message: {exc}",
-                "The session may have been destroyed or timed out",
+                suggestion,
                 chunks_before_error=index,
             )
             return
@@ -179,10 +211,7 @@ async def llm_chat_stream(
             turn.cancel()
             with contextlib.suppress(BaseException):
                 await turn
-            try:
-                await session.abort()
-            except Exception:
-                logger.warning("Failed to abort chat turn in session %s", session_id)
+            await _abort_turn(session, session_id)
 
 
 def chat_result(chunk: StreamChunk) -> CommandResult[dict] | None:
