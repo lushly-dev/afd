@@ -37,13 +37,13 @@ from botcore_factory import change_report, queue, records, scope_hold
 from botcore_factory.adapter import matches
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time, parse_time
+from botcore_factory.dequeue import ValidationStopUnconfirmed
 from botcore_factory.events import POLL_SECONDS, answer, emit, is_open, view
 from botcore_factory.gateway.secrets import (
     BUILT_IN_RULES as GATEWAY_SECRET_RULES,
 )
 from botcore_factory.gateway.secrets import (
     STATELESS_GITHUB_TOKEN,
-    ref_is_well_formed,
 )
 from botcore_factory.handoff_intake import (
     _admits_its_issues,
@@ -52,6 +52,9 @@ from botcore_factory.handoff_intake import (
     _record_ingested_id,
     _settle_same_head,
     _waiting_map,
+)
+from botcore_factory.handoff_intake import (
+    _inbox_rejection_reason as _inbox_rejection_reason,
 )
 from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
 from botcore_factory.lane_host import read_lane_host
@@ -461,7 +464,7 @@ def _admit_handoff_into_state(
         "title": resolved_title,
         "bodyFile": resolved_body_file,
         **({"partFiles": resolved_part_files} if resolved_part_files else {}),
-        "issues": cell.get("issues", []),
+        "issues": list(item.issues) if item.session else cell.get("issues", []),
         **({"session": True} if item.session or cell.get("session") else {}),
         "machine": item.machine,
         "handoff": True,
@@ -472,7 +475,7 @@ def _admit_handoff_into_state(
     }
     gate_hold = change_report.GATE_CHANGE_HOLD if hold_reasons else None
     placed, position, hold_reason = queue._admit(
-        state, entry, repaired, hold_reason=gate_hold, hold_reasons=hold_reasons
+        factory, state, entry, repaired, hold_reason=gate_hold, hold_reasons=hold_reasons
     )
     if placed == "held" and state["held"]:
         state["held"][-1]["state"] = "held"
@@ -483,6 +486,7 @@ def _admit_handoff_into_state(
         "bodyFile": resolved_body_file,
         "machine": item.machine,
         "handoff": True,
+        **({"issues": list(item.issues)} if item.session else {}),
     }
     if item.clear_worktree:
         cell.pop("worktree", None)
@@ -550,53 +554,24 @@ def _admit_handoff_into_state(
     }
 
 
-def _validate_inbox_issues(req: dict[str, Any]) -> tuple[bool, list[int] | None]:
-    """Validate untrusted inbox ``issues`` before deduplication so non-hashable elements never
-    raise TypeError. Returns ``None`` when ``issues`` is omitted or null so callers can distinguish
-    an omitted field (preserve prior issues) from an explicit empty list ``[]`` (clear)."""
-    if "issues" not in req or req["issues"] is None:
-        return True, None
-    raw = req["issues"]
-    if not isinstance(raw, list):
-        return False, None
-    seen: set[int] = set()
-    cleaned: list[int] = []
-    for item in raw:
-        if not isinstance(item, int) or isinstance(item, bool) or item < 1:
-            return False, None
-        if item not in seen:
-            seen.add(item)
-            cleaned.append(item)
-    if len(cleaned) > queue.MAX_SESSION_ISSUES:
-        return False, None
-    return True, cleaned
-
-
-def _inbox_rejection_reason(
-    factory: Factory, state: dict[str, Any], req: dict[str, Any]
-) -> tuple[str | None, list[int] | None]:
-    """Check request eligibility against current state BEFORE superseding any older inbox entry."""
-    branch = str(req["branch"])
-    is_session = req.get("session") is True
-    cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
-    if is_session:
-        if req.get("gatewayRoute") not in ("session", "owner"):
-            return f"unauthenticated session route {req.get('gatewayRoute')!r}", None
-        if (
-            branch == factory.config.base_branch
-            or not ref_is_well_formed(f"refs/heads/{branch}")
-            or matches(branch, factory.config.ignore_branches)
-        ):
-            return f"disallowed session branch {branch}", None
-        if cell is not None and not cell.get("session"):
-            return f"{branch} belongs to a fleet cell", None
-        issues_ok, req_issues = _validate_inbox_issues(req)
-        if not issues_ok:
-            return f"malformed issues on {branch}", None
-        return None, req_issues
-    if cell is None or cell.get("session"):
-        return f"no cell for {branch}", None
-    return None, None
+def _try_admit_handoff(
+    factory: Factory,
+    state: dict[str, Any],
+    cell: dict[str, Any],
+    item: _Admission,
+    *,
+    req_id: str,
+    actions: list[str],
+) -> bool:
+    try:
+        _admit_handoff_into_state(factory, state, cell, item)
+    except ValidationStopUnconfirmed as exc:
+        actions.append(
+            f"held handoff {req_id} for {item.branch}: old validation could not be confirmed "
+            f"stopped ({exc.detail})"
+        )
+        return False
+    return True
 
 
 def _select_eligible_inbox_requests(
@@ -726,8 +701,6 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                     body_file=req_body_file,
                 )
                 state["cells"].append(cell)
-            elif req_issues is not None:
-                cell["issues"] = req_issues
         elif cell is None:
             _drop_inbox_ref(factory, req_id)
             _forget_waiting(state, req_id, at, "dropped")
@@ -760,7 +733,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         )
         if review_record is not None:
             review_record = _truncate_utf8(review_record, MAX_HANDOFF_REVIEW_BYTES)
-        _admit_handoff_into_state(
+        if not _try_admit_handoff(
             factory,
             state,
             cell,
@@ -779,11 +752,19 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                 review_record=review_record,
                 clear_worktree=True,
                 session=is_session,
-                issues=tuple(cell.get("issues", [])),
+                issues=(
+                    tuple(req_issues)
+                    if is_session and req_issues is not None
+                    else tuple(cell.get("issues", []))
+                ),
                 part_files=part_files,
                 body_parts=body_parts,
             ),
-        )
+            req_id=req_id,
+            actions=actions,
+        ):
+            _note_unadmitted_head(state, queue_heads, blocked_heads, branch, head, req_id)
+            continue
         if isinstance(req.get("requestedAt"), str):
             cell["handoffAt"] = req["requestedAt"]
         _record_ingested_id(state, req_id)

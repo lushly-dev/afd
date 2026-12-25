@@ -1410,7 +1410,7 @@ class Merging(Advancing):
         waited = entry.get("mergeQueue") if (entry.get("mergeQueue") or {}).get("queue") else None
         # Main moved through a merge since any dequeue: the attribution hook may dequeue again.
         self.lane.pop("attributionDequeuedAt", None)
-        self.world.git.delete_queue_ref(branch, entry["head"])
+        self._delete_queue_ref_if_unchanged(branch, entry["head"])
         with contextlib.suppress(WorldError):
             self.world.git.delete_handoff_ejection(branch)
         lane_machine.destroy_machine(self.world, entry, reason="merged", force=True)

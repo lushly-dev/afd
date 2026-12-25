@@ -29,6 +29,7 @@ from botcore_factory.claims import (
     parse_time,
     release_body,
 )
+from botcore_factory.dequeue import dequeue_branch as _dequeue_branch
 from botcore_factory.events import answer, emit
 from botcore_factory.gate_head import diagnosed
 from botcore_factory.intake import Backlog, not_dispatchable_reasons, read_backlog
@@ -42,7 +43,6 @@ from botcore_factory.labels import (
     TRIAGE,
 )
 from botcore_factory.lane_base import MERGE_QUEUED, counted_ejections
-from botcore_factory.lock import HostLock
 from botcore_factory.runtime import EXTERNAL, RETRY, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.world import GatewayError, GatewayUnavailable, Plan, WorldError
 
@@ -991,48 +991,6 @@ def _ensure_not_merge_queued(
                         f"first, then {action}"
                     )
                 raise Refusal("MERGE_QUEUED", why, hint, recovery=EXTERNAL)
-
-
-def _dequeue_branch(factory: Factory, state: dict[str, Any], branch: str) -> None:
-    """Stop any running validation for ``branch``, delete its queue refs, release its validation
-    lock slots and remove it from ``queue`` and ``held``."""
-    dropped_slots = [
-        entry["slot"]
-        for entry in state["queue"]
-        if entry["branch"] == branch and entry.get("state") == "validating" and entry.get("slot")
-    ]
-    for entry in [*state["queue"], *state["held"]]:
-        if entry["branch"] == branch:
-            if (
-                entry.get("machineRun")
-                and factory.world.loam_os is not None
-                and entry.get("state") == "validating"
-            ):
-                with contextlib.suppress(WorldError):
-                    factory.world.loam_os.run_stop(str(entry["machineRun"]), reason="dropped")
-            elif entry.get("run") and not str(entry["run"]).startswith("loam-os:"):
-                factory.world.processes.kill(entry["run"])
-            if entry.get("machineId"):
-                from botcore_factory.lane_machine import destroy_machine
-
-                destroy_machine(factory.world, entry, reason="dropped", force=True)
-            factory.world.git.delete_queue_ref(branch, entry["head"])
-    if dropped_slots and factory.world.validation_lock is not None:
-        lane_pid = state["lane"].get("pid")
-        if lane_pid is None:
-            holder = HostLock(
-                factory.store.root.parent / "lane.lock", factory.world.processes
-            ).live_holder()
-            repo = factory.world.github.repository()
-            if holder is not None and holder.get("repository") in (None, repo):
-                lane_pid = holder.get("pid")
-        if isinstance(lane_pid, int) and not isinstance(lane_pid, bool):
-            with contextlib.suppress(WorldError):
-                repo = factory.world.github.repository()
-                for slot in dropped_slots:
-                    factory.world.validation_lock.release(f"slot:{slot}", repo, lane_pid)
-    for listing in (state["queue"], state["held"]):
-        listing[:] = [entry for entry in listing if entry.get("branch") != branch]
 
 
 MAX_DROPPED_PUSHED_HEADS = 50

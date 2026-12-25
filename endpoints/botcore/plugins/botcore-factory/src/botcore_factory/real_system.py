@@ -606,13 +606,22 @@ class OsProcesses:
         return Completed(args, code, tail, "", step, tests, full, tuple(flaky(output)), step_tests)
 
     def kill(self, handle: str) -> None:
-        entry = self._running.pop(handle, None)
-        pid, _, started = handle.partition("@")
+        from botcore_factory.validation_lock import parse_job_handle
+
+        entry = self._running.get(handle)
+        pid, started = parse_job_handle(handle)
         if entry is not None:
             kill_tree(entry[0].pid)
             entry[0].wait()
-        elif pid.isdigit() and started:  # Another process's job: only if it is still that job.
-            self.terminate(int(pid), float(started))
+            self._running.pop(handle, None)
+        elif pid is not None and started is not None:
+            # Another process's job: only if it is still that job.
+            if self.terminate(pid, started):
+                deadline = time.monotonic() + KILL_CONFIRM_SECONDS
+                while self.alive(pid, started) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+        elif pid is None:
+            raise WorldError(f"Unrecognized job handle {handle!r}: cannot confirm it stopped")
 
     def start_detached(self, args: Sequence[str], cwd: str, log: str) -> int:
         options: dict[str, Any] = {}
@@ -786,6 +795,8 @@ def kill_session(leader: int) -> None:
 
 
 SESSION_SECONDS = 10.0
+#: Bounded wait for a SIGKILLed job started by another process to finish exiting.
+KILL_CONFIRM_SECONDS = 2.0
 
 
 def _session_members(leader: int) -> list[int]:

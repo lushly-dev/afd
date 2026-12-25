@@ -24,7 +24,7 @@ from botcore_factory import capacity, dials, records
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.events import emit
 from botcore_factory.runtime import Factory
-from botcore_factory.world import WorldError, nvmrc_version
+from botcore_factory.world import GatewayError, WorldError, nvmrc_version
 
 FIRST_LINES = 10
 #: The lane slot the base's own checks run from (the review verifier, the test-change report and
@@ -115,6 +115,7 @@ VALIDATION_FIELDS = (
     "lastMachinePollAt",
     "machineHoldSince",
     "machineLogHoldSince",
+    "machineDestroyHoldSince",
 )
 
 
@@ -188,6 +189,16 @@ class NodeUnavailable(LaneTrouble):
             f"host (`fnm install {self.spec}` or `nvm install {self.spec}`) before enqueueing "
             "again"
         )
+
+
+def queue_ref_moved(exc: WorldError) -> bool:
+    """Whether ``delete_queue_ref`` refused only because a newer head already replaced the ref."""
+    if isinstance(exc, GatewayError):
+        return exc.code == "HEAD_MOVED"
+    text = str(exc)
+    return bool(HEAD_MISMATCH.search(text)) or (
+        "Queue ref for " in text and " changed; expected " in text
+    )
 
 
 def first_lines(text: str) -> list[str]:
@@ -442,6 +453,16 @@ class StepBase:
             queue.insert(open_index(queue), entry)
         self.actions.append(f"rerun {entry['branch']} ({reason})")
 
+    def _delete_queue_ref_if_unchanged(self, branch: str, head: str) -> None:
+        """Delete ``refs/factory/queue/<branch>`` only while it still names ``head``; if a newer
+        head already moved the ref (a held hand-off or a re-enqueue whose old stop could not be
+        confirmed), keep the newer ref and continue without pausing the lane."""
+        try:
+            self.world.git.delete_queue_ref(branch, head)
+        except WorldError as exc:
+            if not queue_ref_moved(exc):
+                raise
+
     def eject(
         self,
         entry: dict[str, Any],
@@ -454,7 +475,7 @@ class StepBase:
         diagnostic: str | None = None,
         unit: str | None = None,
     ) -> None:
-        self.world.git.delete_queue_ref(entry["branch"], entry["head"])
+        self._delete_queue_ref_if_unchanged(entry["branch"], entry["head"])
         was_validating = entry.get("state") == "validating"
         slot = entry.get("slot")
         run_ref = machine_run or entry.get("machineRun")

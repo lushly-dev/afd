@@ -3364,3 +3364,138 @@ def test_ingest_drops_a_fleet_hand_off_older_than_the_one_it_took(make_run):
             handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:01:00Z", actions)
     assert [e["head"] for e in run.state()["queue"]] == ["3" * 40]
     assert run.world_data()["handoffInbox"] == {}
+
+
+def test_lane_handoff_intake_of_a_newer_head_stops_validating_job(make_run):
+    """#5960: ingesting a newer head for a validating branch stops its old job and releases its
+    slot hold before another branch uses that slot."""
+    from test_lane import entry_of, run_steps
+
+    front, nxt = "feat/export-csv", "fix/retry-backoff"
+    new_head = "e" * 40
+    run = make_run("running")
+    run.change_world(outcomes={"validate": {front: "running", nxt: "running"}})
+    assert run_steps(run) == [f"validating {front} in slot 1"]
+    job = entry_of(run, front)["run"]
+    assert set(run.world_data()["processes"]["running"]) == {job}
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+
+    run.change_world(
+        handoffInbox={
+            "req-newer": {
+                "id": "req-newer",
+                "branch": front,
+                "head": new_head,
+                "machine": "laptop",
+                "gatewayRoute": "cell",
+                "title": "t",
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        }
+    )
+    actions = run_steps(run)
+    assert f"ingested handoff {front} from laptop" in actions
+    assert f"validating {nxt} in slot 1" in actions
+    assert entry_of(run, front)["head"] == new_head
+    assert entry_of(run, front)["state"] == "queued"
+    assert run.world_data()["handoffInbox"] == {}
+    live = run.world_data()["processes"]["running"]
+    assert job not in live, f"{job} still runs in slot 1 beside {sorted(set(live) - {job})}"
+
+
+def test_lane_handoff_intake_of_a_newer_head_stops_validating_machine_run(make_run, tmp_path):
+    """#5960: in machine mode, ingesting a newer head for a validating branch stops its Loam OS
+    run, destroys its machine and releases its slot hold."""
+    from test_lane import entry_of
+    from test_lane_machine import FakeLoamOsHost, _step_machine
+
+    front = "feat/export-csv"
+    new_head = "e" * 40
+    run, host = make_run("running"), FakeLoamOsHost(tmp_path)
+    host.default_run_state = "running"
+    _step_machine(run, host)
+    assert entry_of(run, front)["machineRun"] == "run-1"
+
+    run.change_world(
+        handoffInbox={
+            "req-newer": {
+                "id": "req-newer",
+                "branch": front,
+                "head": new_head,
+                "machine": "laptop",
+                "gatewayRoute": "cell",
+                "title": "t",
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        }
+    )
+    actions = _step_machine(run, host)
+    assert f"ingested handoff {front} from laptop" in actions
+    assert [run_id for run_id, _ in host.stopped] == ["run-1"], (host.stopped, host.destroyed)
+    assert [machine for machine, *_ in host.destroyed] == ["mach-1"]
+    assert entry_of(run, front)["head"] == new_head
+    assert entry_of(run, front)["state"] == "queued"
+    assert run.world_data()["handoffInbox"] == {}
+
+
+@pytest.mark.parametrize("mode", ["slot", "machine"])
+def test_lane_handoff_intake_holds_request_and_keeps_slot_when_stop_is_unconfirmed(
+    make_run, tmp_path, mode
+):
+    """#5960: when ingesting a newer head cannot confirm the old validation stopped, the request
+    stays in the inbox and the slot stays held so no other branch takes it."""
+    from test_lane import entry_of, run_steps
+    from test_lane_machine import FakeLoamOsHost, _step_machine
+
+    from botcore_factory.world import HostCallResult
+
+    front, nxt = "feat/export-csv", "fix/retry-backoff"
+    new_head = "e" * 40
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    if mode == "slot":
+        run.change_world(outcomes={"validate": {front: "running", nxt: "running"}})
+        assert run_steps(run) == [f"validating {front} in slot 1"]
+        job = entry_of(run, front)["run"]
+        run.change_world(outcomes={"kill": {job: "fail: permission denied"}})
+    else:
+        host.default_run_state = "running"
+        _step_machine(run, host)
+        # Tick 1 ingest + tick 2 poll_validation + tick 2 ingest all see destroyed=False.
+        host.destroy_queue.extend(
+            [
+                HostCallResult(success=True, data={"destroyed": False}),
+                HostCallResult(success=True, data={"destroyed": False}),
+                HostCallResult(success=True, data={"destroyed": False}),
+            ]
+        )
+
+    run.change_world(
+        handoffInbox={
+            "req-newer": {
+                "id": "req-newer",
+                "branch": front,
+                "head": new_head,
+                "machine": "laptop",
+                "gatewayRoute": "cell",
+                "title": "t",
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        }
+    )
+    actions = run_steps(run) if mode == "slot" else _step_machine(run, host)
+    assert f"ingested handoff {front} from laptop" not in actions
+    assert any("held handoff req-newer" in a for a in actions), actions
+    assert "req-newer" in run.world_data()["handoffInbox"]
+    assert entry_of(run, front)["state"] == "validating"
+    assert entry_of(run, front)["slot"] == "1"
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+    assert not any(nxt in a and "validating" in a for a in actions), actions
+    if mode == "machine":
+        # Polling the cancelled run past MACHINE_POLL_SECONDS must keep the slot held too.
+        actions2 = _step_machine(run, host, advance=20)
+        assert not any(nxt in a and "validating" in a for a in actions2), actions2
+        assert entry_of(run, front)["state"] == "validating"
+        assert entry_of(run, front)["slot"] == "1"
+        assert entry_of(run, front)["machineId"] == "mach-1"
+        assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]

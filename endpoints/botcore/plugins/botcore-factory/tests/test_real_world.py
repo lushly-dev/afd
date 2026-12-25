@@ -2380,6 +2380,23 @@ def test_a_killed_job_is_gone(tmp_path):
         processes.poll(handle)
 
 
+def test_killing_another_process_job_waits_for_exit_and_rejects_unknown_handle(tmp_path):
+    owner = OsProcesses()
+    caller = OsProcesses()
+    steps = [{"label": "validate", "args": python("import time; time.sleep(60)")}]
+    handle = owner.start_job(steps, str(tmp_path), str(tmp_path / "k2.log"), label="validate")
+    pid_text, _, started_text = handle.partition("@")
+    pid, started = int(pid_text), float(started_text)
+    try:
+        # Another OsProcesses instance (e.g. CLI lane-enqueue) kills and waits until exit.
+        caller.kill(handle)
+        assert not caller.alive(pid, started)
+    finally:
+        owner.kill(handle)
+    with pytest.raises(WorldError, match="Unrecognized job handle"):
+        caller.kill("not-a-pid-handle")
+
+
 @pytest.mark.parametrize("timeout", [False, True], ids=["cancel", "timeout"])
 def test_stopping_a_job_kills_steps_and_descendants_in_their_own_sessions(tmp_path, timeout):
     processes = OsProcesses()

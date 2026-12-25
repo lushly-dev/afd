@@ -64,6 +64,7 @@ class FakeLoamOsHost:
         self.create_queue: list[HostCallResult | Exception] = []
         self.destroy_queue: list[HostCallResult | Exception] = []
         self.start_queue: list[HostCallResult | Exception] = []
+        self.stop_queue: list[HostCallResult | Exception] = []
         self.run_outcomes: dict[str, list[HostCallResult | Exception]] = {}
         self.default_run_state = "passed"
         self.machines: dict[str, dict[str, Any]] = {}
@@ -277,8 +278,26 @@ class FakeLoamOsHost:
 
     def run_stop(self, run_id: str, *, reason: str | None = None) -> HostCallResult:
         self.calls.append(("run-stop", {"id": run_id, "reason": reason}))
+        run = self.runs.get(run_id)
+        if self.stop_queue:
+            nxt = self.stop_queue.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            if nxt.success and run is not None:
+                run["state"] = "cancelled"
+                run["ended"] = True
+                run_data = nxt.data.get("run")
+                if isinstance(run_data, dict) and run_data.get("stopUnconfirmed") is True:
+                    run["stopUnconfirmed"] = True
+            return nxt
         self.stopped.append((run_id, reason))
-        return HostCallResult(success=True, data={"stopped": True})
+        if run is not None:
+            run["state"] = "cancelled"
+            run["ended"] = True
+        return HostCallResult(
+            success=True,
+            data={"stopped": True, **({"run": dict(run)} if run is not None else {})},
+        )
 
     def run_log(
         self,
@@ -3188,3 +3207,145 @@ def test_checkpoint_unknown_machine_outcome(make_run, tmp_path, operation):
         assert run.state()["queue"][0]["state"] == "validating"
     else:
         assert not host.machines and not run.state()["lane"].get("checkpointBuild")
+
+
+@pytest.mark.parametrize("command", ["lane_drop", "lane_enqueue"])
+def test_replacing_a_validating_entry_stops_its_machine_run(make_run, tmp_path, command):
+    """#5960: lane_drop is the control; lane_enqueue must also stop the Loam OS run, destroy its
+    machine and release its slot hold."""
+    from test_lane import entry_of
+
+    from botcore_factory.queue import enqueue
+
+    front = "feat/export-csv"
+    run, host = make_run("running"), FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    assert entry_of(run, front)["machineRun"] == "run-1"
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+    if command == "lane_drop":
+        drop(_machine_factory(run, host), front, "superseded")
+    else:
+        moved = {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}
+        run.change_world(worktrees={"wt/export-csv": moved})
+        enqueue(_machine_factory(run, host), "wt/export-csv", "t", None)
+    assert [run_id for run_id, _ in host.stopped] == ["run-1"], (host.stopped, host.destroyed)
+    assert [machine for machine, *_ in host.destroyed] == ["mach-1"]
+    assert run.world_data()["hostLock"]["owner"] is None
+
+
+@pytest.mark.parametrize("failure", ["run-stop-error", "destroy-unconfirmed"])
+def test_replacing_a_validating_entry_keeps_slot_when_machine_stop_is_unconfirmed(
+    make_run, tmp_path, failure
+):
+    """#5960: if Loam OS cannot confirm the old run stopped or its machine destroyed, enqueue
+    refuses and keeps the slot held so no other branch takes it."""
+    from test_lane import entry_of
+
+    from botcore_factory.queue import enqueue
+
+    front, nxt = "feat/export-csv", "fix/retry-backoff"
+    run, host = make_run("running"), FakeLoamOsHost(tmp_path)
+    host.default_run_state = "running"
+    _step_machine(run, host)
+    assert entry_of(run, front)["machineRun"] == "run-1"
+    if failure == "run-stop-error":
+        host.stop_queue.append(
+            HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE", error_message="busy")
+        )
+    else:
+        # Both enqueue's destroy and the next poll's destroy remain unconfirmed.
+        host.destroy_queue.extend(
+            [
+                HostCallResult(success=True, data={"destroyed": False}),
+                HostCallResult(success=True, data={"destroyed": False}),
+            ]
+        )
+
+    moved = {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}
+    run.change_world(worktrees={"wt/export-csv": moved})
+    with pytest.raises(Refusal) as exc_info:
+        enqueue(_machine_factory(run, host), "wt/export-csv", "t", None)
+    assert exc_info.value.code == "VALIDATION_STOP_UNCONFIRMED"
+    assert entry_of(run, front)["state"] == "validating"
+    assert entry_of(run, front)["slot"] == "1"
+    assert entry_of(run, front)["machineId"] == "mach-1"
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+    actions = _step_machine(run, host, advance=20)
+    assert not any(nxt in a and "validating" in a for a in actions), actions
+    assert entry_of(run, front)["state"] == "validating"
+    assert entry_of(run, front)["slot"] == "1"
+    assert entry_of(run, front)["machineId"] == "mach-1"
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+
+
+def test_replacing_a_validating_entry_accepts_stop_unconfirmed_when_destroy_confirms(
+    make_run, tmp_path
+):
+    """Loam OS documents that machine-destroy confirming the container gone releases a run whose
+    run-stop answered stopUnconfirmed."""
+    from test_lane import entry_of
+
+    from botcore_factory.queue import enqueue
+
+    front = "feat/export-csv"
+    run, host = make_run("running"), FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.stop_queue.append(
+        HostCallResult(success=True, data={"run": {"id": "run-1", "stopUnconfirmed": True}})
+    )
+    moved = {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}
+    run.change_world(worktrees={"wt/export-csv": moved})
+    enqueue(_machine_factory(run, host), "wt/export-csv", "t", None)
+    assert [machine for machine, *_ in host.destroyed] == ["mach-1"]
+    assert entry_of(run, front)["head"] == "e5f6a7b"
+    assert run.world_data()["hostLock"]["owner"] is None
+
+
+def test_replacing_a_validating_loam_os_entry_without_machine_run_stops_fallback_run(
+    make_run, tmp_path
+):
+    """#5960: a validating entry carrying run='loam-os:<id>' without machineRun still stops that
+    Loam OS run when replaced."""
+    from botcore_factory.queue import enqueue
+
+    run, host = make_run("running"), FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    with run.store.update("drop machineRun") as state:
+        state["queue"][0].pop("machineRun", None)
+    moved = {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}
+    run.change_world(worktrees={"wt/export-csv": moved})
+    enqueue(_machine_factory(run, host), "wt/export-csv", "t", None)
+    assert [run_id for run_id, _ in host.stopped] == ["run-1"]
+    assert [machine for machine, *_ in host.destroyed] == ["mach-1"]
+
+
+def test_persistently_unconfirmed_machine_destroy_pauses_after_hold_timeout(make_run, tmp_path):
+    """#5960: a cancelled run whose machine-destroy stays unconfirmed uses its own hold key so
+    answered run-get polls do not reset the hold timer; past MACHINE_HOLD_TIMEOUT_MINUTES it
+    pauses the lane while still keeping the slot held."""
+    from test_lane import entry_of, events
+
+    from botcore_factory.queue import enqueue
+
+    front = "feat/export-csv"
+    run, host = make_run("running"), FakeLoamOsHost(tmp_path)
+    host.default_run_state = "running"
+    _step_machine(run, host)
+    host.destroy_queue.extend(
+        [HostCallResult(success=True, data={"destroyed": False}) for _ in range(3)]
+    )
+    moved = {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}
+    run.change_world(worktrees={"wt/export-csv": moved})
+    with pytest.raises(Refusal):
+        enqueue(_machine_factory(run, host), "wt/export-csv", "t", None)
+
+    # First poll starts the destroy hold; a poll past MACHINE_HOLD_TIMEOUT_MINUTES pauses the lane.
+    _step_machine(run, host, advance=20)
+    assert not run.state()["lane"]["paused"]
+    assert entry_of(run, front).get("machineDestroyHoldSince")
+    _step_machine(run, host, advance=31 * 60)
+    assert run.state()["lane"]["paused"] is True
+    assert events(run, "lane-error")
+    assert entry_of(run, front)["state"] == "validating"
+    assert entry_of(run, front)["slot"] == "1"
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]

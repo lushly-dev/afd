@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/dequeue.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "99817f51fbb306c7f49f16a81c37e055856b4771044762a2b80f99e55d65d28e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Stop and confirm old validation teardown before reusing slot on re-enqueue or handoff intake (#5960)"
+}
