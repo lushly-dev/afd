@@ -3072,11 +3072,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "b3939ed2c678090a227567b1118587cefe67beec571c36ef1f554527b7aed66d",
+      "current_import_sha256": "b5c260062cf7fae264d48d4728a346f81c4d7e19785b37dbe0fd98fb8165a656",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T07 step 1: specimen-coverage; T07 step 2: claims, expectations and waivers; T07 step 3: the story contract, replacing Fastbot's rules beside them; Component Briefs step B2: guide statements as the guides@1 obligation set, and claim()'s check; Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Implement Screens from Jobs Phase 6 (#2041): add jobs@1 component coverage obligation set reading job captures from a named capture set with unreached:<partition> waivers and zero-browser set reads while leaving schema-partitions@1 and guides@1 unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures"
+      "import_reason": "T07 step 1: specimen-coverage; T07 step 2: claims, expectations and waivers; T07 step 3: the story contract, replacing Fastbot's rules beside them; Component Briefs step B2: guide statements as the guides@1 obligation set, and claim()'s check; Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Implement Screens from Jobs Phase 6 (#2041): add jobs@1 component coverage obligation set reading job captures from a named capture set with unreached:<partition> waivers and zero-browser set reads while leaving schema-partitions@1 and guides@1 unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; count every claim in a coverage obligation's evidenceCount (#5707)"
     },
     {
       "path": "foundations/specimen/compat/claims.config.json",
@@ -9243,6 +9243,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "describe every request field and answer --help in the CLI (#5779)"
+    },
+    {
+      "path": "foundations/specimen/src/coverage-evidence-count.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "93f4894d10507b681f36e8cdb6a8d6b4cf9d120016758ee8d951fdc762a086e3",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "count every claim in a coverage obligation's evidenceCount (#5707)"
     }
   ]
 }
