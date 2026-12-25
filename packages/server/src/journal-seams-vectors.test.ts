@@ -25,7 +25,7 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { MODERN, postModern, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
 import {
@@ -480,6 +480,49 @@ describe('the dispatch id, beyond the vectors', () => {
 		expect(grants).toEqual(handlers);
 		for (const id of grants) expect(id).toMatch(ID_PATTERN);
 		expect(new Set(grants).size).toBe(2);
+	});
+
+	it('draws dispatchId before stage 1 so an entropy failure stops a command before its handler runs', async () => {
+		let directRuns = 0;
+		const direct = createDirectRegistry([
+			defineCommand({
+				name: 'item-mutate',
+				description: 'Mutates state and reads dispatchId',
+				mutation: true,
+				input: z.object({}),
+				handler: async (_input, context) => {
+					directRuns++;
+					return success({ id: context.dispatchId });
+				},
+			}),
+		]);
+		let coreRuns = 0;
+		const core = createCommandRegistry();
+		core.register({
+			name: 'item-mutate',
+			description: 'Mutates state and reads dispatchId',
+			parameters: [],
+			handler: async (_input, context) => {
+				coreRuns++;
+				return success({ id: context?.dispatchId });
+			},
+		});
+		const spy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(() => {
+			throw new Error('entropy unavailable');
+		});
+		try {
+			await expect(direct.execute('item-mutate', {}, { traceId: 'caller-trace' })).rejects.toThrow(
+				'entropy unavailable'
+			);
+			expect(directRuns).toBe(0);
+
+			await expect(core.execute('item-mutate', {}, { traceId: 'caller-trace' })).rejects.toThrow(
+				'entropy unavailable'
+			);
+			expect(coreRuns).toBe(0);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	it('is a reserved context field name', () => {

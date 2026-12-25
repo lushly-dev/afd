@@ -19,16 +19,22 @@ export const DISPATCH_ID_KEY = 'dispatchId';
  */
 const PRESET = Symbol('afd.presetDispatchId');
 
+/** Precomputed lowercase two-digit hex for each byte value `0..255`. */
+const HEX: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+	i.toString(16).padStart(2, '0')
+);
+
+const random16 = () => globalThis.crypto.getRandomValues(new Uint8Array(16));
+
 /**
  * A fresh dispatch id: 128 bits from the platform's cryptographic random source, as unpadded
  * base64url (22 characters, the last `A`, `Q`, `g` or `w`). Never from `context.random`, so a
  * journal's tape is unchanged (I1).
  */
 export function createDispatchId(): string {
-	const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
 	let binary = '';
-	for (const byte of bytes) binary += String.fromCharCode(byte);
-	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+	for (const byte of random16()) binary += String.fromCharCode(byte);
+	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').slice(0, 22);
 }
 
 /**
@@ -38,13 +44,15 @@ export function createDispatchId(): string {
  * platform random source throws or returns all zeros.
  */
 export function tryCreateTraceId(): string | undefined {
-	const bytes = new Uint8Array(16);
 	try {
 		for (let i = 0; i < 64; i++) {
-			globalThis.crypto.getRandomValues(bytes);
-			if (bytes.some((b) => b !== 0)) {
-				return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+			let nonZero = 0;
+			let hex = '';
+			for (const b of random16()) {
+				nonZero |= b;
+				hex += HEX[b] as string;
 			}
+			if (nonZero) return hex;
 		}
 	} catch {
 		return undefined;
