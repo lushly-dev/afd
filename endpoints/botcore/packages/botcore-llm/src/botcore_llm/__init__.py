@@ -18,7 +18,7 @@ LLM_DOCS = """\
 |---------|-------------|
 | `llm_session_create` | Create a new LLM session with bridged botcore tools |
 | `llm_session_destroy` | Destroy an LLM session and release resources, confirmed or not |
-| `llm_session_list` | List active LLM sessions |
+| `llm_session_list` | List active LLM sessions, and late ones not yet closed |
 | `llm_model_list` | List available models from Copilot CLI |
 | `llm_chat` | Send a message to an active LLM session |
 
@@ -33,6 +33,12 @@ assistant messages; `content` is the final one. `llm_chat` collects the stream
 into a single result. Closing the stream early, cancelling `llm_chat` or
 reaching `timeout` aborts the turn. It is not a registered command, because registered
 commands are bridged into Copilot tools, which return one result.
+
+## Sessions That Open Late
+
+If `llm_session_create` is cancelled while the runtime opens the session, the session is closed
+as soon as it opens. When the runtime does not confirm that, `llm_session_list` shows it with
+`close_unconfirmed`; close it with `llm_session_destroy`.
 
 ## Tools
 

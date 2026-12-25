@@ -18,7 +18,7 @@ from botcore_llm.commands import llm_session_create, llm_session_destroy
 
 from .capabilities import ConnectorIntegrationUnavailable, resolve_connector_commands
 from .config import AgentConfig, AgentsPluginConfig
-from .errors import agent_not_found, task_not_found
+from .errors import agent_not_found, start_timed_out, task_not_found
 from .lifecycle import AgentLifecycle
 from .models import AgentHealth, AgentState, Task
 from .state import OrchestratorPersistenceMixin
@@ -33,6 +33,11 @@ if TYPE_CHECKING:
     from .state import OrchestratorStateBackend
 
 logger = logging.getLogger(__name__)
+
+# Seconds agent_start waits for its session. The first start also launches the runtime, so it
+# is longer than the limits on closing one, and shorter than the 60 seconds after which MCP
+# clients commonly stop waiting.
+_START_TIMEOUT = 30.0
 
 # Cached command namespace — avoids re-discovering plugins on every start.
 _namespace: dict[str, Callable[..., Any]] | None = None
@@ -203,13 +208,19 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         system_prompt = state.config.system_prompt or None
 
         with self._lifecycle.change(name, "starting"):
-            result = await llm_session_create(
+            opening = llm_session_create(
                 model=model,
                 tools=tools,
                 system_prompt=system_prompt,
                 permissions=state.config.permissions,
                 agent_name=name,
             )
+            try:
+                # Past the limit this cancels the call, which closes a session that opens late.
+                async with asyncio.timeout(_START_TIMEOUT):
+                    result = await opening
+            except TimeoutError:
+                return start_timed_out(name, _START_TIMEOUT)
 
         if not result.success:
             return error(
@@ -250,7 +261,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             )
 
         with self._lifecycle.change(name, "stopping"):
-            # Cancel active tasks and abort their live runs before destroying the session
+            # Cancel active tasks and abort their live runs before destroying the session. The
+            # runs end together, so a stuck runtime costs one abort limit, not one per task.
             cancelled_tasks = []
             for task_id in list(state.active_tasks):
                 if task_id in self._tasks:
@@ -258,8 +270,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
                     task.status = "cancelled"
                     task.completed_at = datetime.now(UTC)
                     self._progress.pop(task_id, None)
-                    await self._abort_live_run(task_id)
                     cancelled_tasks.append(task_id)
+            await asyncio.gather(*map(self._abort_live_run, cancelled_tasks))
             state.active_tasks.clear()
 
             # Destroy session
@@ -388,77 +400,6 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         return success(
             data=health.model_dump(mode="json"),
             reasoning=f"Heartbeat for {name!r} at {now.isoformat()}",
-        )
-
-    async def _begin_task(self, task: Task, agent: str) -> tuple[AgentState, dict[str, str]]:
-        """Mark *task* running on *agent* and the agent busy; return state and progress entry."""
-        state = self._agents[agent]
-        task.assigned_agent = agent
-        task.status = "running"
-        task.started_at = datetime.now(UTC)
-        task.completed_at = None
-        self._tasks.setdefault(task.id, task)
-        if task.id not in state.active_tasks:
-            state.active_tasks.append(task.id)
-        progress = {"partial_result": "", "progress_message": f"Started on {agent}"}
-        self._progress[task.id] = progress
-        state.health.status = "busy"
-        state.health.current_task = task.id
-        await self._autosave_if_configured(f"task_started:{task.id}")
-        return state, progress
-
-    async def _finish_task(
-        self,
-        task: Task,
-        state: AgentState,
-        status: str,
-        result: str,
-        suggestion: str = "",
-        details: dict[str, Any] | None = None,
-    ) -> CommandResult[dict]:
-        """Record a task outcome and free the agent (*state* from ``_begin_task``).
-
-        When the task failed, *suggestion* replaces the usual advice and *details* go with it.
-        """
-        agent = state.health.name
-        # After a state restore the id may belong to a new run of the task; leave its progress.
-        if self._tasks.get(task.id) is task:
-            self._progress.pop(task.id, None)
-        # stop_agent or cancel_task may already have cancelled the task.
-        if task.status != "cancelled":
-            task.status = status
-            task.result = result
-        task.completed_at = task.completed_at or datetime.now(UTC)
-        if task.status == "completed":
-            state.health.tasks_completed += 1
-        elif task.status == "failed":
-            state.health.tasks_failed += 1
-
-        self._release_task_from_agent(state, task.id)
-        await self._autosave_if_configured(f"task_finished:{task.id}")
-
-        if task.status == "failed":
-            return error(
-                "TASK_EXECUTION_ERROR",
-                f"Task failed: {task.result}",
-                suggestion=suggestion
-                or "Check the agent with agent_status, then assign the task again",
-                details=details,
-            )
-        if task.status == "cancelled":
-            return error(
-                "TASK_CANCELLED",
-                f"Task {task.id} was cancelled before it completed",
-                suggestion="Assign the task again with task_assign",
-            )
-        return success(
-            data={
-                "task_id": task.id,
-                "status": task.status,
-                "result": task.result,
-                "agent": agent,
-            },
-            reasoning=f"Task {task.id} completed by agent {agent!r}",
         )
 
 

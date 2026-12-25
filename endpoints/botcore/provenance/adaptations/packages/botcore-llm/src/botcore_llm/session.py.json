@@ -2,9 +2,9 @@
   "path": "packages/botcore-llm/src/botcore_llm/session.py",
   "upstream_sha256": "6cb5dd55fad7c85c317df0b48fa30c512bb41e525a96ac0c039316819ca7e21e",
   "staged_sha256": "6cb5dd55fad7c85c317df0b48fa30c512bb41e525a96ac0c039316819ca7e21e",
-  "current_import_sha256": "f1f1661f54fe471899c6b579036fd6bfb16726ff391ad0b2136767b857da4bc1",
+  "current_import_sha256": "47be8ce3651d8975c551b4f092cdf92ce06c0341e2051259b2e7c6f318f296d4",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing"
+  "import_reason": "Imported exact frozen staged-input bytes; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; Bound agent_start and report an unconfirmed task_cancel (#5881)"
 }

@@ -45,17 +45,24 @@ await agent_delete(name="researcher")
 ## When the LLM Runtime Stops Answering
 
 `agent_stop` still finishes: it carries the warning `DISCONNECT_UNCONFIRMED` or
-`TOOL_HOST_CLOSE_UNCONFIRMED` for what was not confirmed in time. A task that timed out says
-when its turn may still be running, and its error's `details` hold `turn_may_be_running`. Stop
-and start that agent before giving it more work, so that it gets a new session.
+`TOOL_HOST_CLOSE_UNCONFIRMED` for what was not confirmed in time. `task_cancel` still cancels, and
+carries the warning `TURN_STOP_UNCONFIRMED`. A task that was cancelled or timed out says when its
+turn may still be running: its error's `details` hold `turn_may_be_running`. That agent takes no
+new task (`AGENT_RESTART_NEEDED`) until you stop and start it, which gives it a new session.
+
+`agent_start` gives up after 30 seconds with `AGENT_START_TIMEOUT`, and the agent stays stopped:
+start it again or delete it. A session that opens after that is closed; if the runtime does not
+confirm it, `llm_session_list` shows it with `close_unconfirmed`, and `llm_session_destroy`
+closes it. If starts keep timing out, restart the process that runs these commands.
 
 ## When Changes to One Agent Overlap
 
 One agent's start, stop and delete never overlap: a second change is refused at once, never
 queued. While an agent starts, `agent_stop` returns `AGENT_STARTING`; while it stops,
 `agent_start` and `agent_stop` return `AGENT_STOPPING`. It takes no task during either. Wait for
-the first call to finish, then repeat yours. If an `agent_start` never finishes, cancel that
-call, then check `agent_status`: the agent runs if its session had already opened.
+the first call to finish, then repeat yours. After cancelling an `agent_start`, check
+`agent_status`: the agent runs if its session had already opened. Cancelling a `task_assign`
+that is still creating an agent for its `role` removes that agent.
 
 `state_load` replaces every agent, so it returns `AGENTS_RUNNING`, naming them, unless every
 agent is stopped. Stop them with `agent_stop`, then load again.

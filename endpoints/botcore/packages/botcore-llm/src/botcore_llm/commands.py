@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable
 
     from botcore.host import CommandHost
+    from copilot import CopilotSession
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +116,31 @@ async def _close_owned(host: CommandHost | None, owned: bool) -> bool:
     if host is None or not owned:
         return True
     return await _finishes(host.aclose(), "Closing the tool host's plugins")
+
+
+# Sessions still opening after their caller has gone; asyncio alone keeps no task alive.
+_late_sessions: set[asyncio.Task[None]] = set()
+
+
+async def _close_when_open(
+    opening: asyncio.Future[CopilotSession], model: str, agent_name: str
+) -> None:
+    """Close the session *opening* gives, if it ever does; keep it listed if that fails.
+
+    A listed session can be closed again with ``llm_session_destroy``.
+    """
+    try:
+        session = await opening
+    except Exception as exc:
+        logger.info("A session whose caller stopped waiting did not open: %s", exc)
+        return
+    session_id = session.session_id
+    what = f"Disconnecting session {session_id}, which opened after its caller had gone,"
+    if not await _finishes(session.disconnect(), what):
+        entry = get_session_registry().register(
+            session_id, session, model=model, agent_name=agent_name
+        )
+        entry.close_unconfirmed = True
 
 
 #: Copilot built-in tools that run shell commands; offered only with ``allow_shell``.
@@ -287,9 +313,14 @@ async def llm_session_create(
     if config.infinite_sessions:
         session_config["infinite_sessions"] = {"enabled": True}
 
+    # The runtime may open the session even if this call is cancelled, so the request outlives it.
+    opening = asyncio.ensure_future(client.create_session(**session_config))
     try:
-        session = await client.create_session(**session_config)
+        session = await asyncio.shield(opening)
     except asyncio.CancelledError:
+        late = asyncio.create_task(_close_when_open(opening, model, agent_name))
+        _late_sessions.add(late)
+        late.add_done_callback(_late_sessions.discard)
         # An MCP caller's cancel comes again at every await; the shield lets the close finish.
         await asyncio.shield(_close_owned(tool_host, owned_host))
         raise

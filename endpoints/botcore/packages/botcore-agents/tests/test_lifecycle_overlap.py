@@ -245,3 +245,78 @@ async def test_a_stuck_autosave_after_a_start_does_not_block_the_stop(orch, sess
     finish_saving.set()
     # The start's result still names the session it opened.
     assert assert_success(await starting)["session_id"] == "session-1"
+
+
+@pytest.mark.parametrize("held", ["create", "save"])
+async def test_a_cancelled_role_task_removes_the_agent_it_was_creating(
+    orch, sessions, backend, held
+):
+    orch.config.state.autosave = True
+    reached, _never = (sessions if held == "create" else backend).hold(held)
+    assigning = asyncio.create_task(orch.assign_task("Work", role="coder"))
+    await reached.wait()
+    assert set(orch.agents) == {"coder", "coder-1"}
+    assigning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await assigning
+
+    assert set(orch.agents) == {"coder"}
+    assert set(backend.snapshot.agents) == {"coder"}
+    assert sessions.open == set()
+
+
+async def test_a_cancelled_role_task_leaves_an_agent_that_existed_before(orch, sessions, backend):
+    assert_success(await orch.start_agent("coder"))
+    orch.config.state.autosave = True
+    saving, _never = backend.hold("save")
+    assigning = asyncio.create_task(orch.assign_task("Work", role="coder"))
+    await saving.wait()
+    assigning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await assigning
+
+    assert set(orch.agents) == {"coder"}
+    assert status(orch) == "idle"
+    assert sessions.open == {"session-1"}
+
+
+async def test_a_cancelled_role_task_leaves_its_agent_to_a_caller_that_restarts_it(
+    orch, sessions, backend
+):
+    orch.config.state.autosave = True
+    started, _never = backend.hold("save")
+    assigning = asyncio.create_task(orch.assign_task("Work", role="coder"))
+    await started.wait()
+    stopped, finish_stop = backend.hold("save")
+    assigning.cancel()
+    # The clean-up has stopped the agent and is saving that; the limit only ends a hang.
+    await asyncio.wait_for(stopped.wait(), 2)
+    assert_success(await orch.start_agent("coder-1"))
+    finish_stop.set()
+    with pytest.raises(asyncio.CancelledError):
+        await assigning
+
+    assert_success(await orch.stop_agent("coder-1"))
+    assert sessions.open == set()
+
+
+async def test_a_cancelled_role_task_leaves_its_agent_to_a_caller_that_stops_it(
+    orch, sessions, backend
+):
+    orch.config.state.autosave = True
+    started, _never = backend.hold("save")
+    assigning = asyncio.create_task(orch.assign_task("Work", role="coder"))
+    await started.wait()
+    closing, close_it = sessions.hold("destroy")
+    stopping = asyncio.create_task(orch.stop_agent("coder-1"))
+    await closing.wait()
+    assigning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await assigning
+    kept = set(orch.agents)
+    close_it.set()
+    assert_success(await stopping)
+
+    assert kept == {"coder", "coder-1"}
+    assert_success(await orch.delete_agent("coder-1"))
+    assert sessions.open == set()

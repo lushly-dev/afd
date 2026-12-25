@@ -30,9 +30,11 @@ from afd.core.streaming import (
     is_error_chunk,
 )
 from botcore_llm.chat_stream import llm_chat_stream
+from botcore_llm.session import turn_may_be_running
 
-from .errors import task_not_found
-from .models import Task
+from .errors import restart_advice, task_not_found
+from .models import AgentState, Task
+from .task_ops import stop_pump
 
 if TYPE_CHECKING:
     from .orchestrator import AgentOrchestrator
@@ -173,32 +175,41 @@ async def _run(orch: AgentOrchestrator, task: Task, agent: str) -> AsyncIterator
                         # Another task on this session would run beside that turn.
                         result = f"{result}. The turn may still be running"
                         details = {"turn_may_be_running": True}
-                        suggestion = (
-                            f"Stop agent {agent!r} with agent_stop, then start it with "
-                            "agent_start to give it a new session"
-                        )
+                        suggestion = restart_advice(agent)
 
-            if not pump.done():
-                pump.cancel()
-            with contextlib.suppress(BaseException):
-                await pump
+            await stop_pump(pump)
+            if status == "cancelled" and turn_may_be_running(session_id):
+                details = {"turn_may_be_running": True}
+                if agent not in orch._lifecycle:  # Else agent_stop is already on it.
+                    suggestion = restart_advice(agent)
 
         outcome = await orch._finish_task(task, state, status, result, suggestion, details)
         finished = True
         yield _terminal_chunk(outcome, data_chunks, (time.monotonic() - started) * 1000)
     finally:
-        if pump is not None and not pump.done():
-            pump.cancel()
-            with contextlib.suppress(BaseException):
-                await pump
-        if orch._active_runs.get(task.id) is pump:
-            orch._active_runs.pop(task.id, None)
-        if orch._cancel_events.get(task.id) is cancel_event:
-            orch._cancel_events.pop(task.id, None)
-        if not finished:
-            # The consumer stopped early or was cancelled; the chat turn is already
-            # aborted, so record the task as cancelled and free the agent.
-            await orch._finish_task(task, state, "cancelled", "")
+        # Shielded: a consumer that is cancelled again and again still frees the agent, and only
+        # once the abort of its turn is answered or given up.
+        await asyncio.shield(_wind_down(orch, task, state, pump, cancel_event, finished))
+
+
+async def _wind_down(
+    orch: AgentOrchestrator,
+    task: Task,
+    state: AgentState,
+    pump: asyncio.Task[None] | None,
+    cancel_event: asyncio.Event,
+    finished: bool,
+) -> None:
+    """Drop what a run registered; if it did not finish, abort its turn and record a cancel."""
+    if pump is not None:
+        await stop_pump(pump)
+    if orch._active_runs.get(task.id) is pump:
+        orch._active_runs.pop(task.id, None)
+    if orch._cancel_events.get(task.id) is cancel_event:
+        orch._cancel_events.pop(task.id, None)
+    if not finished:
+        # The consumer stopped early or was cancelled.
+        await orch._finish_task(task, state, "cancelled", "")
 
 
 async def stream_assign(
