@@ -100,6 +100,7 @@ class ChatService {
 			nickname: options.nickname,
 			token: generateToken(),
 			state: 'pending',
+			timesCounted: 0,
 			expiresAt: new Date(Date.now() + 5 * 60 * 1000), // 5 minutes to connect
 			messagesSent: 0,
 			messagesReceived: 0,
@@ -138,6 +139,7 @@ class ChatService {
 		const room = this.rooms.get(session.roomId);
 		if (room) {
 			room.participants++;
+			session.timesCounted++;
 		}
 
 		session.state = 'connected';
@@ -154,8 +156,9 @@ class ChatService {
 		if (!session) return undefined;
 
 		const room = this.rooms.get(session.roomId);
-		if (room && room.participants > 0) {
+		if (room && session.timesCounted > 0) {
 			room.participants--;
+			session.timesCounted--;
 		}
 
 		session.state = 'disconnected';
