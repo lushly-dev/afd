@@ -62,6 +62,8 @@ function change(
 	changes: Partial<Pick<TaskV1, 'title' | 'done'>>,
 	store: AppStoreV1
 ): Promise<TaskV1 | undefined> {
+	// Any other key is not a task's, such as the counter's.
+	if (!id.startsWith(TASK_PREFIX)) return Promise.resolve(undefined);
 	return serially(async () => {
 		const held = await store.get<TaskV1>(id);
 		if (held) await store.put(id, { ...held, ...changes });
