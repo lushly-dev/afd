@@ -202,6 +202,10 @@ pub struct CommandContext {
     /// The registry's idempotency step and the call it acts on, for the innermost link: only
     /// [`CommandRegistry::execute`](super::CommandRegistry::execute) sets it, afresh for every call.
     pub(crate) idempotency: Option<Arc<crate::idempotency::step::StepCall>>,
+    /// The guard of the atomic batch this call is part of (`spec/atomic-batch.md`, A13):
+    /// [`CommandRegistry::execute`](super::CommandRegistry::execute) moves it onto the step's call,
+    /// so no middleware or handler carries it to a call of its own.
+    pub(crate) atomic_guard: Option<Arc<crate::idempotency::atomic_guard::AtomicGuard>>,
 }
 
 /// Async barrier run immediately before a task's handler starts (`spec/tasks.md`,
@@ -373,6 +377,7 @@ impl fmt::Debug for CommandContext {
             .field("dispatch_id", &self.dispatch_id)
             .field("idempotency_key", &self.idempotency_key)
             .field("idempotency", &self.idempotency)
+            .field("atomic_guard", &self.atomic_guard)
             .finish()
     }
 }
@@ -452,6 +457,8 @@ impl CallState {
             idempotency_key,
             idempotency_mark,
             idempotency,
+            // The registry takes it off before the chain runs.
+            atomic_guard: _,
         } = context;
         Self {
             interface: *interface,

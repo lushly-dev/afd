@@ -7,6 +7,7 @@ add_executable(
     approval_test.cpp
     approval_vectors_test.cpp
     approver_client_vectors_test.cpp
+    atomic_batch_guard_test.cpp
     atomic_batch_vectors_test.cpp
     batch_test.cpp
     batch_vectors_test.cpp

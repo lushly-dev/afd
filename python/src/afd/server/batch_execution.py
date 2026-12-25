@@ -15,6 +15,7 @@ from pydantic import ValidationError as PydanticValidationError
 from afd.core.batch import BatchResult
 from afd.core.builtin_names import AFD_META_TOOL_NAMES
 from afd.core.command_execution import (
+    AtomicBatchReservation,
     ExecutorOptions,
     batch_problems,
     describe_validation_error,
@@ -57,6 +58,11 @@ async def execute_batch(
     is_read_only: Callable[[str], bool] | None = None,
     prepare_undo_context: Callable[[CommandContext], CommandContext] | None = None,
     check_undo: Callable[[str, Any, CommandContext], Any] | None = None,
+    reserve_batch: Callable[
+        [CommandContext, int | float | None],
+        Awaitable[AtomicBatchReservation | None],
+    ]
+    | None = None,
 ) -> BatchResult[Any]:
     """Run a batch with partial-success (or opt-in atomic) semantics via the shared core batch executor."""
     return await _execute_core_batch(
@@ -71,6 +77,7 @@ async def execute_batch(
             is_read_only=is_read_only,
             prepare_undo_context=prepare_undo_context,
             check_undo=check_undo,
+            reserve_batch=reserve_batch,
         ),
         reject_meta_tools=True,
     )

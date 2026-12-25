@@ -312,6 +312,7 @@ export interface ExecutorOptions {
 	maxBatchSize?: number;
 	maxBatchParallelism?: number;
 	validateCommand?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
+	reserveBatch?: (context: CommandContext, timeoutMs: number | undefined) => Promise<AtomicBatchReservation | undefined>;
 	isReadOnly?: (name: string) => boolean;
 	prepareUndoContext?: (context: CommandContext) => CommandContext;
 	checkUndo?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
@@ -1178,6 +1179,11 @@ export function callNotGranted(): CommandError;
 ## `./internal/bare-batch`
 
 ```ts
+export interface AtomicBatchReservation {
+	readonly context: CommandContext;
+	refusal(): CommandError | undefined;
+	settle(spent: boolean): Promise<void>;
+}
 export const DEFAULT_MAX_BATCH_PARALLELISM: 16;
 export const DEFAULT_MAX_BATCH_SIZE: 500;
 export interface ExecutorOptions {
@@ -1185,6 +1191,7 @@ export interface ExecutorOptions {
 	maxBatchSize?: number;
 	maxBatchParallelism?: number;
 	validateCommand?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
+	reserveBatch?: (context: CommandContext, timeoutMs: number | undefined) => Promise<AtomicBatchReservation | undefined>;
 	isReadOnly?: (name: string) => boolean;
 	prepareUndoContext?: (context: CommandContext) => CommandContext;
 	checkUndo?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;

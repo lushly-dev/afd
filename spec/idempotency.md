@@ -164,6 +164,9 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
     `keyed` command that returns one promises that nothing was applied;
   - `TIMEOUT`, which means the work "may still have run" ([error codes](./error-codes.md)), and a
     handler that throws, mark the reservation as never settled, at once.
+
+  An atomic batch's undo ([atomic batches](./atomic-batch.md#rollback-rules)) is a call of its own: it
+  does not change the stored record of the call it undoes.
 - **S7. A handler that outlives the call.** What the reservation becomes depends on what the
   engine does when the call's deadline passes, which differs by language
   ([execution controls](./execution-controls.md)):
@@ -186,7 +189,8 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
   record's state, and a late settlement of the old reservation does nothing.
   `ttlMs` **MUST** be greater than the server's default deadline plus `leaseMs`, and a server
   refuses a configuration where it is not: otherwise a key could become new while the engine is
-  still waiting for its first handler. A call given a longer deadline of its own, or none, can
+  still waiting for its first handler. An atomic batch's own record lasts longer, so that it outlives
+  its entries' ([A13](./atomic-batch.md#a13-a-rolled-back-key-is-spent)). A call given a longer deadline of its own, or none, can
   still outlast `ttlMs`; its late settlement then does nothing, and the host that allows such
   calls sets `ttlMs` to cover them. Expiry and leases use the server's clock, never one the
   caller can supply.
@@ -196,7 +200,9 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
   `idempotentReplay` from every result, so the first call's result never carries it.
 - **S10. Batches and pipelines.** Each item and each step is a call of its own under its derived
   key (K4), so a repeated request replays the items that were stored and runs the ones that were
-  not.
+  not. A repeated atomic batch follows [A13](./atomic-batch.md#a13-a-rolled-back-key-is-spent) first:
+  it is refused, and no item is replayed or run, while the first one runs, once it started an undo,
+  or when it never settled its key.
 - **S11. Tasks.** The step does not act on a call that runs as an MCP task, and such a call is
   treated as carrying no key by R1 and R3: nothing repeats it automatically. Its task id lets the
   caller find it.
@@ -231,9 +237,9 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
 
 | Code | When | Retryable | Recovery |
 | --- | --- | --- | --- |
-| `IDEMPOTENCY_KEY_REUSED` | The key is held for another call (S5). The suggestion says to use a new key for a different call | No | `{ "kind": "stop" }` |
-| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with this key and digest is still running (S5). The suggestion says to repeat the call shortly | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
-| `OUTCOME_UNKNOWN` | An earlier call with this key and digest started and nobody can say whether it was applied (S6, S7). The suggestion says to check the effect, then use a new key if the call is still wanted | No | `{ "kind": "external" }` |
+| `IDEMPOTENCY_KEY_REUSED` | The key is held for another call (S5). The suggestion says to use a new key for a different call. With `details.reason: "rolled-back"`, an atomic batch under this key started to roll back ([A13](./atomic-batch.md#a13-a-rolled-back-key-is-spent)), and the suggestion says to send the batch with a new key | No | `{ "kind": "stop" }` |
+| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with this key and digest, or an earlier atomic batch under this key (A13), is still running (S5). The suggestion says to repeat the call shortly | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
+| `OUTCOME_UNKNOWN` | An earlier call with this key and digest, or an earlier atomic batch under this key (A13), started and nobody can say whether it was applied (S6, S7). The suggestion says to check the effect, then use a new key if the call is still wanted | No | `{ "kind": "external" }` |
 | `INTERNAL_ERROR` | The store could not reserve the key (S12). The suggestion says that nothing ran and the key is not held, so the call may be repeated with the same key | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
 
 Each carries `details.meta`, naming the `_meta` key. The first two are new and join the shared

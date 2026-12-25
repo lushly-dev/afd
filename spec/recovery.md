@@ -185,9 +185,9 @@ pipeline.
 | `APPROVAL_REQUIRED` | Every other case: a person must approve, the approval is pending or unanswered, a token was rejected, or a DirectClient's `onApprovalNeeded` failed (threw, rejected or gave no answer), which is not a decline | `{ "kind": "external" }` |
 | `APPROVAL_UNAVAILABLE` | `no-approval-step` or `admission-mismatch`: the operator fixes the approval setup | `{ "kind": "external" }` |
 | `APPROVAL_UNAVAILABLE` | `input-not-canonical`: the caller sends the input in a form canonical JSON accepts | none |
-| `IDEMPOTENCY_KEY_REUSED` | Every case: the key is held for a call with another input, so the caller uses a new key for a different call | `{ "kind": "stop" }` |
-| `IDEMPOTENCY_IN_PROGRESS` | Every case: an earlier call with the key and input is still running | `{ "kind": "retry", "afterMs": 1000 }` |
-| `OUTCOME_UNKNOWN` | From the idempotency step: an earlier call with the key started and nobody can say whether it was applied, so the caller checks the effect | `{ "kind": "external" }` |
+| `IDEMPOTENCY_KEY_REUSED` | Every case: the key is held for a call with another input, or (`reason: "rolled-back"`) was spent by an atomic batch that started to roll back, so the caller uses a new key | `{ "kind": "stop" }` |
+| `IDEMPOTENCY_IN_PROGRESS` | Every case: an earlier call with the key and input, or an earlier atomic batch under the key, is still running | `{ "kind": "retry", "afterMs": 1000 }` |
+| `OUTCOME_UNKNOWN` | From the idempotency step: an earlier call or atomic batch with the key started and nobody can say whether it was applied, so the caller checks the effect | `{ "kind": "external" }` |
 | `TIMEOUT` | The engine's deadline, on a call the idempotency step acted on: a repeat with the same key is answered from the store (R3) | `{ "kind": "retry" }` |
 | `TIMEOUT` | MCP Task `maxRunMs` when `stage === "not-started"`: nothing ran (`retryable: true`) | `{ "kind": "retry" }` |
 | `TIMEOUT` | Unkeyed command deadline, `DirectClient` deadline, or started MCP Task `maxRunMs`: the command may have run or requires a larger timeout / narrower request | `{ "kind": "external" }` |

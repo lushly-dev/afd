@@ -145,6 +145,8 @@ class ScopedIdempotencyCall:
     digest: str
     started_at: float
     deadline: float | None
+    ttl_ms: float | None = None
+    """How long the record is kept, when not for the step's own ``ttl_ms`` (atomic batch guard)."""
 
 
 @dataclass(frozen=True)
@@ -494,7 +496,7 @@ class IdempotencyStep:
         request = IdempotencyReservationRequest(
             digest=call.digest,
             reserved_at=now,
-            expires_at=now + self.ttl_ms,
+            expires_at=now + (self.ttl_ms if call.ttl_ms is None else call.ttl_ms),
             lease_ends_at=(call.deadline if call.deadline is not None else now) + self.lease_ms,
         )
         made = self.store.reserve(call.scope, request, now)
@@ -517,6 +519,27 @@ class IdempotencyStep:
 
             pending.add_done_callback(release_made)
             raise
+
+    async def begin(self, call: ScopedIdempotencyCall) -> str | CommandResult[Any]:
+        """Decide the call (S5): the reservation to run under, or the answer. A store that cannot
+        reserve the key is reported and answered, never raised (S12)."""
+        now = self.clock.now()
+        try:
+            outcome = await self._reserve(call, now)
+        except Exception as store_error:
+            # The store could not reserve the key (S12): nothing ran and the key is not held.
+            logger.error("The idempotency store failed to reserve a key", exc_info=store_error)
+            return failure(store_failed_error())
+        if not outcome.reserved:
+            if outcome.record is None:
+                # A store that reports the key held without its record has not failed: something
+                # may hold the key, and nobody can say what (S12).
+                return failure(outcome_unknown_error())
+            return _answer_for(outcome.record, call.digest, now)
+        if outcome.reservation is None:
+            raise TypeError("IdempotencyStore.reserve reserved a key without an identity")
+        reservation: str = outcome.reservation
+        return reservation
 
     def _settle_threw(self, call: ScopedIdempotencyCall, reservation: str) -> Awaitable[Any] | None:
         settled = self.store.complete(call.scope, reservation, IdempotencySettlement("unknown"))
@@ -550,13 +573,21 @@ class IdempotencyStep:
         started_at: float,
         handler: Callable[[], Awaitable[CommandResult[Any]]],
         on_reserved: Callable[[], None],
+        atomic_guard: Callable[[Any], Awaitable[CommandError | None]] | None = None,
     ) -> CommandResult[Any]:
         """Run the innermost link (S1, S5, S6) for ``prepared``: answer from the store, or reserve
         its key, check cancellation again, run ``handler`` and settle. The scope is bound here,
         to the principal the context holds after middleware ran (an auth middleware may set the
         actor), and the lease counts from ``started_at``, when the engine started the call's
         chain and its deadline. Without ``prepared`` (the step does not act), run ``handler``.
-        Either way a handler's own ``idempotentReplay`` is removed (S9)."""
+        Either way a handler's own ``idempotentReplay`` is removed (S9). ``atomic_guard`` is the
+        guard of the atomic batch the call is part of (``spec/atomic-batch.md``, A13)."""
+        if atomic_guard is not None:
+            refusal = await atomic_guard(context)
+            if refusal is not None:
+                return failure(refusal)
+            if _is_cancelled(context):
+                return failure(_cancelled_before_start(command_name))
         if prepared is None:
             return without_replay_marker(await handler())
         decided = self.principal(context)
@@ -571,22 +602,9 @@ class IdempotencyStep:
             started_at=started_at,
             deadline=None if prepared.timeout_ms is None else started_at + prepared.timeout_ms,
         )
-        now = self.clock.now()
-        try:
-            outcome = await self._reserve(call, now)
-        except Exception as store_error:
-            # The store could not reserve the key (S12): nothing ran and the key is not held.
-            logger.error("The idempotency store failed to reserve a key", exc_info=store_error)
-            return failure(store_failed_error())
-        if not outcome.reserved:
-            if outcome.record is None:
-                # A store that reports the key held without its record has not failed: something
-                # may hold the key, and nobody can say what (S12).
-                return failure(outcome_unknown_error())
-            return _answer_for(outcome.record, call.digest, now)
-        if outcome.reservation is None:
-            raise TypeError("IdempotencyStore.reserve reserved a key without an identity")
-        reservation: str = outcome.reservation
+        reservation = await self.begin(call)
+        if isinstance(reservation, CommandResult):
+            return reservation
         on_reserved()
         # The cancellation check again, now the key is held (S5): nothing ran, so nothing is kept.
         if _is_cancelled(context):

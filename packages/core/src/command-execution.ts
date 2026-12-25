@@ -33,6 +33,22 @@ export const DEFAULT_MAX_BATCH_SIZE = 500;
 /** Normative default maximum concurrent commands in a single batch (`spec/execution-controls.md`). */
 export const DEFAULT_MAX_BATCH_PARALLELISM = 16;
 
+/** An atomic batch's hold on its idempotency key (`spec/atomic-batch.md`, A13). */
+export interface AtomicBatchReservation {
+	/** The context the batch's entries and undo calls run with. */
+	readonly context: CommandContext;
+	/**
+	 * Why the batch is refused, once one of its calls has shown whose batch it is. The executor asks
+	 * after every call. No handler of a refused batch runs.
+	 */
+	refusal(): CommandError | undefined;
+	/**
+	 * End the hold: `spent` when an undo call was started, which refuses every repeat under the
+	 * key, else release it. Never rejects.
+	 */
+	settle(spent: boolean): Promise<void>;
+}
+
 /**
  * Options shared by the core executors.
  */
@@ -64,6 +80,16 @@ export interface ExecutorOptions {
 		input: unknown,
 		context: CommandContext
 	) => Promise<CommandError | undefined> | CommandError | undefined;
+	/**
+	 * Reserve an atomic batch's idempotency key once every entry has validated and before any runs
+	 * (`spec/atomic-batch.md`, A13). Answers the reservation, which also carries the refusal of a
+	 * repeat, or `undefined` for a batch that runs without one.
+	 */
+	reserveBatch?: (
+		context: CommandContext,
+		/** The batch's `options.timeout`. */
+		timeoutMs: number | undefined
+	) => Promise<AtomicBatchReservation | undefined>;
 	/** Whether the registry explicitly marks `name` read-only (`mutation === false`). */
 	isReadOnly?: (name: string) => boolean;
 	/** Prepare the context for an atomic rollback undo call (`spec/atomic-batch.md`, A9). */

@@ -21,7 +21,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import ValidationError as PydanticValidationError
 
@@ -73,6 +73,25 @@ CommandExecutor = Callable[..., Awaitable[CommandResult[Any]]]
 (or a legacy two-argument ``(name, input) -> CommandResult``)."""
 
 
+_settling_holds: set[asyncio.Future[None]] = set()
+"""Holds still being settled when their batch answered: the event loop keeps only weak references."""
+
+
+class AtomicBatchReservation(Protocol):
+    """An atomic batch's hold on its idempotency key (``spec/atomic-batch.md``, A13)."""
+
+    context: Any
+    """The context the batch's entries and undo calls run with."""
+
+    def refusal(self) -> CommandError | None:
+        """Why the batch is refused, once one of its calls has shown whose batch it is. The
+        executor asks after every call. No handler of a refused batch runs."""
+
+    async def settle(self, spent: bool) -> None:
+        """End the hold: ``spent`` when an undo call was started, which refuses every repeat under
+        the key, else release it. A store that fails is reported, never raised."""
+
+
 @dataclass
 class ExecutorOptions:
     """Options shared by the core executors (``execute_batch``, ``execute_stream``)."""
@@ -88,6 +107,17 @@ class ExecutorOptions:
         default=None, kw_only=True
     )
     check_undo: Callable[[str, Any, CommandContext], Any] | None = field(default=None, kw_only=True)
+    reserve_batch: (
+        Callable[
+            [CommandContext, int | float | None],
+            Awaitable[AtomicBatchReservation | None],
+        ]
+        | None
+    ) = field(default=None, kw_only=True)
+    """Reserve an atomic batch's idempotency key, for the batch's context and timeout, once every
+    entry has validated and before any runs (``spec/atomic-batch.md``, A13). Answers the
+    reservation, which also carries the refusal of a repeat, or ``None`` for a batch that runs
+    without one."""
 
 
 @dataclass
@@ -704,6 +734,44 @@ async def execute_batch(
             if after_val_stop is not None:
                 return _fail_atomic_pre(after_val_stop)
 
+            # A13: hold the request's key before any handler, or refuse a repeat of a rolled-back
+            # batch.
+            reservation: AtomicBatchReservation | None = None
+            call_context: Any = base_context
+
+            async def _end_hold(spent: bool) -> None:
+                """End the hold, for no longer than the batch has left (A10): the store finishes
+                by itself."""
+                if reservation is None:
+                    return
+                if deadline is None:
+                    await reservation.settle(spent)
+                    return
+                settling = asyncio.ensure_future(reservation.settle(spent))
+                _settling_holds.add(settling)
+                settling.add_done_callback(_settling_holds.discard)
+                await asyncio.wait({settling}, timeout=max(0.0, deadline - time.perf_counter()))
+
+            if exec_opts.reserve_batch is not None:
+                reserve_batch = exec_opts.reserve_batch
+
+                async def _reserve() -> None:
+                    nonlocal reservation
+                    reservation = await reserve_batch(base_context, batch_opts.timeout)
+
+                try:
+                    _, reserve_timed_out = await _await_with_deadline(_reserve())
+                except Exception as exc:
+                    reserve_error = execution_failure(exc, dev_mode=dev_mode).error
+                    assert reserve_error is not None
+                    return _fail_atomic_pre(reserve_error)
+                after_reserve_stop = timeout_error if reserve_timed_out else _stop_pre()
+                if after_reserve_stop is not None:
+                    await _end_hold(False)
+                    return _fail_atomic_pre(after_reserve_stop)
+                if reservation is not None:
+                    call_context = reservation.context
+
             # Sequential forward execution (A6).
             failed_index = -1
             atomic_cancelled = False
@@ -724,10 +792,13 @@ async def execute_batch(
                     )
                     break
                 item_started = time.perf_counter()
-                derived_ctx = with_derived_idempotency_key(base_context, "batch", idx)
+                derived_ctx = with_derived_idempotency_key(call_context, "batch", idx)
                 res, did_timeout = await _run_single_atomic(item.command, item.input, derived_ctx)
                 if did_timeout:
                     timed_out = True
+                refusal = None if reservation is None else reservation.refusal()
+                if refusal is not None:
+                    return _fail_atomic_pre(refusal)
                 record(idx, res, item_started)
                 if not res.success:
                     failed_index = idx
@@ -758,6 +829,7 @@ async def execute_batch(
                 return batch_res
 
             if failed_index == -1:
+                await _end_hold(False)
                 return _make_atomic_batch([r for r in results if r is not None], 0, [])
 
             completed_entries: list[BatchCommandResult[Any]] = []
@@ -841,9 +913,9 @@ async def execute_batch(
 
                 undo_started = True
                 if exec_opts.prepare_undo_context is not None:
-                    base_undo = exec_opts.prepare_undo_context(base_context)
+                    base_undo = exec_opts.prepare_undo_context(call_context)
                 else:
-                    base_undo = clone_context_with(base_context, approval=None)
+                    base_undo = clone_context_with(call_context, approval=None)
                 undo_ctx = with_undo_idempotency_key(base_undo, j)
                 with contextlib.suppress(AttributeError, TypeError):
                     undo_ctx._is_undo_call = True
@@ -876,6 +948,9 @@ async def execute_batch(
                 undo_res, undo_timed_out = await _run_single_atomic(
                     undo_cmd, undo_args, undo_ctx, is_undo=True
                 )
+                refusal = None if reservation is None else reservation.refusal()
+                if refusal is not None:
+                    return _fail_atomic_pre(refusal)
                 if undo_res.success:
                     rolled_back += 1
                     continue
@@ -892,6 +967,8 @@ async def execute_batch(
                 )
                 not_rolled_back = _unrolled_from(j)
                 break
+
+            await _end_hold(undo_started)
 
             failed_entry = completed_entries[failed_index]
             trigger = failed_entry.result.error

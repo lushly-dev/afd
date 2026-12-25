@@ -457,6 +457,33 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             return fail_pre(std::move(*after_val));
         }
 
+        // A13: hold the request's key before any handler, or refuse a repeat of a rolled-back
+        // batch.
+        std::optional<AtomicBatchReservation> reservation;
+        if (options.reserve_batch) {
+#if AFD_HAS_EXCEPTIONS
+            try {
+                reservation = options.reserve_batch(context, batch_options.timeout);
+            } catch (const std::exception& e) {
+                return fail_pre(*execution_failure(e.what(), options.dev_mode).error);
+            } catch (...) {
+                return fail_pre(*execution_failure("Unknown exception", options.dev_mode).error);
+            }
+#else
+            reservation = options.reserve_batch(context, batch_options.timeout);
+#endif
+            if (auto after_reserve = stop_pre()) {
+                if (reservation) {
+                    reservation->settle(false);
+                }
+                return fail_pre(std::move(*after_reserve));
+            }
+        }
+        const CommandContext& call_context = reservation ? reservation->context : context;
+        const auto refused = [&]() -> std::optional<CommandError> {
+            return reservation ? reservation->refusal() : std::nullopt;
+        };
+
         const auto run_single_atomic = [&](std::string_view cmd_name, const Json& input,
                                            CommandContext item_ctx,
                                            bool& did_timeout) -> CommandResult {
@@ -503,15 +530,18 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
                 break;
             }
             const double item_start = clock->steady_ms();
-            CommandContext item_ctx = context;
-            detail::derive_item_idempotency_key(context, item_ctx, IdempotencyRequestKind::batch,
-                                                idx);
+            CommandContext item_ctx = call_context;
+            detail::derive_item_idempotency_key(call_context, item_ctx,
+                                                IdempotencyRequestKind::batch, idx);
             const Json input = commands[idx].input.value_or(Json());
             bool item_timeout = false;
             CommandResult res =
                 run_single_atomic(commands[idx].command, input, std::move(item_ctx), item_timeout);
             if (item_timeout) {
                 atomic_timed_out = true;
+            }
+            if (auto refusal = refused()) {
+                return fail_pre(std::move(*refusal));
             }
             const bool ok = res.success;
             atomic_results[idx] =
@@ -544,6 +574,9 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         };
 
         if (!failed_index) {
+            if (reservation) {
+                reservation->settle(false);
+            }
             std::vector<BatchCommandResult> ok_entries;
             ok_entries.reserve(commands.size());
             for (auto& entry : atomic_results) {
@@ -615,8 +648,9 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
                 break;
             }
             undo_started = true;
-            CommandContext undo_ctx =
-                options.prepare_undo_context ? options.prepare_undo_context(context) : context;
+            CommandContext undo_ctx = options.prepare_undo_context
+                                          ? options.prepare_undo_context(call_context)
+                                          : call_context;
             if (!options.prepare_undo_context) {
                 undo_ctx.approval.reset();
             }
@@ -649,6 +683,9 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             bool undo_timed_out = false;
             CommandResult undo_res =
                 run_single_atomic(*undo_cmd, undo_args, std::move(undo_ctx), undo_timed_out);
+            if (auto refusal = refused()) {
+                return fail_pre(std::move(*refusal));
+            }
             if (undo_res.success) {
                 ++rolled_back;
                 continue;
@@ -667,6 +704,9 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             break;
         }
 
+        if (reservation) {
+            reservation->settle(undo_started);
+        }
         const auto& failed_entry = completed[*failed_index];
         const std::optional<CommandError> trigger = failed_entry.result.error;
         const std::string label = failed_entry.id + " (" + failed_entry.command + ")";

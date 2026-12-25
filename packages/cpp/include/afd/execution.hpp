@@ -26,6 +26,18 @@ inline constexpr std::size_t default_max_batch_parallelism = 16;
 using CommandExecutor =
     std::function<CommandResult(std::string_view name, const Json& input, CommandContext& context)>;
 
+/// An atomic batch's hold on its idempotency key (`spec/atomic-batch.md`, A13).
+struct AtomicBatchReservation {
+    /// The context the batch's entries and undo calls run with.
+    CommandContext context;
+    /// Why the batch is refused, once one of its calls has shown whose batch it is. The executor
+    /// asks after every call. No handler of a refused batch runs. Never throws.
+    std::function<std::optional<CommandError>()> refusal;
+    /// Ends the hold: `spent` when an undo call was started, which refuses every repeat under the
+    /// key, else releases it. Never throws.
+    std::function<void(bool spent)> settle;
+};
+
 struct ExecutorOptions {
     /// Include exception messages in COMMAND_EXECUTION_ERROR and STREAM_ERROR results.
     bool dev_mode = false;
@@ -51,6 +63,13 @@ struct ExecutorOptions {
     std::function<std::optional<CommandError>(std::string_view name, const Json& input,
                                               const CommandContext& context)>
         check_undo;
+    /// Reserves an atomic batch's idempotency key, for the batch's context and timeout, once every
+    /// entry has validated and before any runs (`spec/atomic-batch.md`, A13): the reservation,
+    /// which also carries the refusal of a repeat, or `std::nullopt` for a batch that runs without
+    /// one.
+    std::function<std::optional<AtomicBatchReservation>(const CommandContext& context,
+                                                        std::optional<double> timeout_ms)>
+        reserve_batch;
 };
 
 } // namespace v0_3

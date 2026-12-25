@@ -762,6 +762,11 @@ async def _execute_command_inner(
         # caller's own object, or its next call would read as nested (K6).
         exec_context = copy.copy(context)
     deliver_idempotency_key(exec_context, key)
+    # Off the context before any middleware, so nothing that middleware or the handler runs is taken
+    # for one of the atomic batch's calls (spec/atomic-batch.md, A13).
+    atomic_guard = getattr(exec_context, "_atomic_guard", None)
+    if atomic_guard is not None:
+        exec_context._atomic_guard = None
     if key.kind == "invalid":
         return failure(invalid_idempotency_key_error())
     # A task run carries no key for the step or the retry middleware (S11).
@@ -911,6 +916,7 @@ async def _execute_command_inner(
                     context=exec_context,
                     command_name=name,
                     started_at=chain_started,
+                    atomic_guard=atomic_guard,
                     handler=invoke,
                     on_reserved=_mark_reserved,
                 )

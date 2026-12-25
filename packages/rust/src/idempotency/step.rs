@@ -198,8 +198,8 @@ pub(crate) enum IdempotencyCaller {
 
 /// The step, built once per registry and shared by its calls.
 pub(crate) struct IdempotencyStep {
-    store: Arc<dyn IdempotencyStore>,
-    ttl_ms: i64,
+    pub(super) store: Arc<dyn IdempotencyStore>,
+    pub(super) ttl_ms: i64,
     lease_ms: i64,
     clock: Arc<dyn Clock>,
     callers_identified_by_hook: bool,
@@ -227,7 +227,7 @@ impl IdempotencyStep {
     }
 
     /// Give the store's own error to the host's hook, if any (S12).
-    fn report(&self, outcome: Result<(), crate::IdempotencyStoreError>) {
+    pub(super) fn report(&self, outcome: Result<(), crate::IdempotencyStoreError>) {
         if let (Err(error), Some(on_error)) = (outcome, self.on_error.as_ref()) {
             let message = error.to_string();
             // A failing hook has nowhere left to report, and must not change the call's result.
@@ -256,6 +256,35 @@ impl IdempotencyStep {
     /// The step's clock, now.
     pub(crate) fn now(&self) -> i64 {
         self.clock.now()
+    }
+
+    /// Decide a call (S5): the reservation of `scope` to run under, kept for `ttl_ms`, or the
+    /// answer. A store that cannot reserve the key is reported and answered (S12).
+    pub(super) async fn begin(
+        &self,
+        scope: &str,
+        digest: &str,
+        deadline: Option<i64>,
+        ttl_ms: i64,
+    ) -> Result<String, Box<CommandResult<Value>>> {
+        let now = self.now();
+        let request = IdempotencyReservation {
+            digest: digest.to_owned(),
+            reserved_at: now,
+            expires_at: now.saturating_add(ttl_ms),
+            lease_ends_at: deadline.unwrap_or(now).saturating_add(self.lease_ms),
+        };
+        match self.store.reserve(scope, request, now).await {
+            Ok(IdempotencyReserveOutcome::Reserved(reservation)) => Ok(reservation),
+            Ok(IdempotencyReserveOutcome::Held(record)) => {
+                Err(Box::new(answer_for(&record, digest, now)))
+            }
+            Err(error) => {
+                // The store could not reserve the key (S12): nothing ran and the key is not held.
+                self.report(Err(error));
+                Err(Box::new(failure(store_failed_error())))
+            }
+        }
     }
 
     /// The scope's principal part for the caller of `context` (S3, K5), or the refusal: S3's
@@ -300,6 +329,20 @@ fn anonymous(context: &CommandContext, default_actor: Option<&crate::Actor>) -> 
     bare_agent || default
 }
 
+/// The scope of `principal`, `command` and `key` (K5).
+pub(super) fn scope_of(principal: &str, command: &str, key: &str) -> String {
+    crate::canonical::nearest(&json!({
+        "command": command,
+        "key": key,
+        "principal": principal,
+    }))
+}
+
+/// `timeout_ms` after `started_at`, on the step's clock.
+pub(super) fn deadline_after(started_at: i64, timeout_ms: u64) -> i64 {
+    started_at.saturating_add(i64::try_from(timeout_ms).unwrap_or(i64::MAX))
+}
+
 /// The digest of a call (S4): the unpadded base64url SHA-256 of the canonical JSON of
 /// `{ "context": <fields>, "input": <input> }`, or `None` when the input has no canonical form.
 pub(crate) fn call_digest(fields: Map<String, Value>, input: &Value) -> Option<String> {
@@ -311,6 +354,8 @@ pub(crate) fn call_digest(fields: Map<String, Value>, input: &Value) -> Option<S
 pub(crate) struct StepCall {
     pub(crate) step: Arc<IdempotencyStep>,
     pub(crate) acting: Option<Acting>,
+    /// The guard of the atomic batch the call is part of (`spec/atomic-batch.md`, A13).
+    pub(crate) atomic_guard: Option<Arc<super::atomic_guard::AtomicGuard>>,
 }
 
 /// A call the step acts on, prepared before the middleware ran.
@@ -367,6 +412,11 @@ where
         }
         return handler(context).await;
     };
+    if let Some(guard) = &call.atomic_guard {
+        if let Some(refusal) = guard.check_caller(&context).await {
+            return failure(refusal);
+        }
+    }
     let step = &call.step;
     let Some(acting) = &call.acting else {
         if context.is_cancelled() {
@@ -380,33 +430,16 @@ where
         Ok(principal) => principal,
         Err(error) => return failure(*error),
     };
-    let scope = crate::canonical::nearest(&json!({
-        "command": acting.command,
-        "key": acting.key,
-        "principal": principal,
-    }));
-    let now = step.now();
-    let deadline = acting.timeout_ms.map(|timeout| {
-        acting
-            .started_at
-            .saturating_add(i64::try_from(timeout).unwrap_or(i64::MAX))
-    });
-    let request = IdempotencyReservation {
-        digest: acting.digest.clone(),
-        reserved_at: now,
-        expires_at: now.saturating_add(step.ttl_ms),
-        lease_ends_at: deadline.unwrap_or(now).saturating_add(step.lease_ms),
-    };
-    let reservation = match step.store.reserve(&scope, request, now).await {
-        Ok(IdempotencyReserveOutcome::Reserved(reservation)) => reservation,
-        Ok(IdempotencyReserveOutcome::Held(record)) => {
-            return answer_for(&record, &acting.digest, now)
-        }
-        Err(error) => {
-            // The store could not reserve the key (S12): nothing ran and the key is not held.
-            step.report(Err(error));
-            return failure(store_failed_error());
-        }
+    let scope = scope_of(&principal, &acting.command, &acting.key);
+    let deadline = acting
+        .timeout_ms
+        .map(|timeout| deadline_after(acting.started_at, timeout));
+    let reservation = match step
+        .begin(&scope, &acting.digest, deadline, step.ttl_ms)
+        .await
+    {
+        Ok(reservation) => reservation,
+        Err(answer) => return *answer,
     };
     acting.reserved.store(true, Ordering::SeqCst);
     // The cancellation check again, now the key is held (S5): nothing ran, so nothing is kept.

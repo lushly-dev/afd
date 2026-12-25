@@ -427,7 +427,9 @@
 			"evidence": [
 				"packages/core/src/batch-atomic.ts",
 				"packages/server/src/atomic-batch-node.ts",
-				"packages/server/src/atomic-batch-vectors.test.ts"
+				"packages/server/src/atomic-batch-vectors.test.ts",
+				"packages/server/src/atomic-batch-guard.ts",
+				"packages/server/src/atomic-batch-guard.test.ts"
 			]
 		},
 		"exec.pipeline-variables": {

@@ -385,7 +385,9 @@
 			"note": "`BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276)",
 			"evidence": [
 				"packages/rust/src/commands/execute.rs",
-				"packages/rust/tests/atomic_batch_vectors.rs"
+				"packages/rust/tests/atomic_batch_vectors.rs",
+				"packages/rust/src/idempotency/atomic_guard.rs",
+				"packages/rust/tests/atomic_batch_guard.rs"
 			]
 		},
 		"exec.pipeline-variables": {

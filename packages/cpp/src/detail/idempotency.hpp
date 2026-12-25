@@ -148,6 +148,19 @@ std::optional<std::string> idempotency_principal(const CommandContext& context,
 std::optional<std::string> idempotency_scope(std::string_view principal, std::string_view command,
                                              std::string_view key);
 
+/// A reservation made for a scope, or the answer the call gets instead (S5, S12).
+struct IdempotencyHold {
+    std::string reservation;
+    std::optional<CommandResult> answer;
+};
+
+/// Reserves `scope` for `request`, or answers from what holds it (S5). A store that cannot reserve
+/// the key is reported to `report_error` and answered (S12).
+IdempotencyHold
+reserve_idempotency_scope(IdempotencyStore& store, const std::string& scope,
+                          const IdempotencyReservationRequest& request, std::int64_t now,
+                          const std::function<void(std::string_view)>& report_error);
+
 // --- afd::mcp_stdio's part (kept here, out of the server's translation unit) ---------------
 
 /// A connection id for one stdio server: 128 random bits, or, where the secure source fails, the

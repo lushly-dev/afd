@@ -100,13 +100,14 @@ def deliver_idempotency_key(context: Any, key: CallIdempotencyKey) -> None:
 
 def idempotency_fields(source: Any) -> dict[str, Any]:
     """The idempotency attributes of ``source`` to carry onto a context built from it: the key,
-    the engine's marks on it, who the lane says the caller is (S3) and whether it is a task run
-    (S11)."""
+    the engine's marks on it, who the lane says the caller is (S3), the guard of the atomic batch
+    the call is part of (``spec/atomic-batch.md``, A13) and whether it is a task run (S11)."""
     return {
         "idempotency_key": _get(source, "idempotency_key"),
         IDEMPOTENCY_KEY_SET_BY_ENGINE: _get(source, IDEMPOTENCY_KEY_SET_BY_ENGINE),
         IDEMPOTENCY_KEY_DELIVERED: _get(source, IDEMPOTENCY_KEY_DELIVERED),
         "_idempotency_caller": _get(source, "_idempotency_caller"),
+        "_atomic_guard": _get(source, "_atomic_guard"),
         "_task_run": _get(source, "_task_run") is True,
     }
 
