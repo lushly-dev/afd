@@ -121,7 +121,9 @@ async function main(): Promise<number> {
 		}
 		for (const file of serverScenarios()) {
 			console.log(`\n${path.relative(EXAMPLE, file)}`);
-			failed = afd(['scenario', 'run', file, '--server', `${url}/mcp`], env) || failed;
+			failed =
+				afd(['scenario', 'run', file, '--server', `${url}/mcp`, '--fail-on-parse-error'], env) ||
+				failed;
 		}
 		return failed;
 	} finally {

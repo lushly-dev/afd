@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const server = vi.hoisted(() => ({
 	callSucceeds: true,
+	calls: 0,
 	connectError: undefined as Error | undefined,
 	listError: undefined as Error | undefined,
 	tools: [] as unknown[],
@@ -16,10 +17,12 @@ vi.mock('../connection.js', async (importOriginal) => ({
 		if (server.connectError) throw server.connectError;
 		return {
 			client: {
-				call: async () =>
-					server.callSucceeds
+				call: async () => {
+					server.calls += 1;
+					return server.callSucceeds
 						? { success: true, data: { ok: true } }
-						: { success: false, error: { code: 'BROKEN', message: 'It broke' } },
+						: { success: false, error: { code: 'BROKEN', message: 'It broke' } };
+				},
 				refreshTools: async () => {
 					if (server.listError) throw server.listError;
 					return server.tools;
@@ -112,6 +115,7 @@ describe('afd scenario output format', () => {
 	beforeEach(async () => {
 		Object.assign(server, {
 			callSucceeds: true,
+			calls: 0,
 			connectError: undefined,
 			listError: undefined,
 			tools: [],
@@ -152,6 +156,50 @@ describe('afd scenario output format', () => {
 			expect(result.warnings).toEqual([
 				expect.objectContaining({ message: expect.stringContaining('b.scenario.yaml') }),
 			]);
+		});
+
+		it('run: --fail-on-parse-error fails with PARSE_ERROR when all parsed scenarios pass', async () => {
+			await writeFile(join(good, 'b.scenario.yaml'), BROKEN);
+
+			const outcome = await run(
+				'json',
+				'scenario',
+				'run',
+				good,
+				'--server',
+				URL,
+				'--fail-on-parse-error'
+			);
+
+			expect(outcome.code).toBe(1);
+			const result = commandResult(outcome);
+			expect(result.error.code).toBe('PARSE_ERROR');
+			expect(result.error.suggestion).toContain('parseErrors');
+			expect(result.error.details.summary.passedScenarios).toBe(1);
+			expect(result.error.details.parseErrors).toHaveLength(1);
+		});
+
+		it('run: --fail-on-parse-error keeps SCENARIO_FAILED and reports parse errors when a scenario also fails', async () => {
+			await writeFile(join(good, 'b.scenario.yaml'), BROKEN);
+			server.callSucceeds = false;
+
+			const outcome = await run(
+				'json',
+				'scenario',
+				'run',
+				good,
+				'--server',
+				URL,
+				'--fail-on-parse-error'
+			);
+
+			expect(outcome.code).toBe(1);
+			const { error } = commandResult(outcome);
+			expect(error.code).toBe('SCENARIO_FAILED');
+			expect(error.message).toContain('failed to parse');
+			expect(error.suggestion).toContain('parseErrors');
+			expect(error.details.summary.failedScenarios).toBe(1);
+			expect(error.details.parseErrors).toHaveLength(1);
 		});
 
 		it('run: a failed scenario is a failure with the report in details', async () => {
@@ -333,11 +381,18 @@ describe('afd scenario output format', () => {
 		it('keeps its output and exit code when there is no report', async () => {
 			const none = join(directory, 'none');
 			const noFiles = await run(undefined, 'scenario', 'run', none, '-s', URL, '--json');
-			expect(noFiles).toMatchObject({
-				code: 1,
-				stdout: '',
-				stderr: `Error: No .scenario.yaml files found matching: ${none}`,
+			expect(noFiles.code).toBe(1);
+			expect(commandResult(noFiles).error).toMatchObject({
+				code: 'NOT_FOUND',
+				message: `No .scenario.yaml files found matching: ${none}`,
 			});
+
+			// With AFD_FORMAT=text, --json still wins for an empty folder.
+			const empty = join(directory, 'empty');
+			await mkdir(empty);
+			const textAndJson = await run('text', 'scenario', 'run', empty, '-s', URL, '--json');
+			expect(textAndJson.code).toBe(1);
+			expect(commandResult(textAndJson).error.code).toBe('NOT_FOUND');
 
 			// The client's own code, not the one AFD_FORMAT=json maps it to.
 			server.connectError = Object.assign(new Error('fetch failed'), {
@@ -361,6 +416,57 @@ describe('afd scenario output format', () => {
 
 			expect(outcome.code).toBe(2);
 			expect(commandResult(outcome).error.code).toBe('INVALID_COMMAND_ARGS');
+		});
+
+		it('run: --fail-on-parse-error exits 1 on a broken file while still running and reporting the good one', async () => {
+			await writeFile(join(good, 'b.scenario.yaml'), BROKEN);
+
+			const defaultRun = await run(undefined, 'scenario', 'run', good, '--server', URL, '--json');
+			expect(defaultRun.code).toBe(0);
+			expect(server.calls).toBe(1);
+			expect(defaultRun.stderr + defaultRun.progress).toBe('');
+			const defaultReport = JSON.parse(defaultRun.stdout);
+			expect(defaultReport.summary.passedScenarios).toBe(1);
+			expect(defaultReport.parseErrors).toHaveLength(1);
+
+			server.calls = 0;
+
+			const strictRun = await run(
+				undefined,
+				'scenario',
+				'run',
+				good,
+				'--server',
+				URL,
+				'--json',
+				'--fail-on-parse-error'
+			);
+			expect(strictRun.code).toBe(1);
+			expect(server.calls).toBe(1);
+			expect(strictRun.stderr + strictRun.progress).toBe('');
+			const strictReport = JSON.parse(strictRun.stdout);
+			expect(strictReport.summary.passedScenarios).toBe(1);
+			expect(strictReport.parseErrors).toEqual([
+				{
+					path: expect.stringContaining('b.scenario.yaml'),
+					error: expect.stringContaining('YAML parse error'),
+				},
+			]);
+		});
+
+		it('run: --fail-on-parse-error exits 0 when every file parses', async () => {
+			const outcome = await run(
+				undefined,
+				'scenario',
+				'run',
+				good,
+				'--server',
+				URL,
+				'--json',
+				'--fail-on-parse-error'
+			);
+			expect(outcome.code).toBe(0);
+			expect(JSON.parse(outcome.stdout).summary.passedScenarios).toBe(1);
 		});
 	});
 
@@ -420,6 +526,48 @@ describe('afd scenario output format', () => {
 			expect(parentIsFile.code).toBe(1);
 			expect(parentIsFile.stdout).toBe('');
 			expect(parentIsFile.stderr).toMatch(/^Error: Failed to create scenario file\n/);
+		});
+
+		it('run: --fail-on-parse-error exits 1 on a broken file with a suggestion, running the good scenario both times', async () => {
+			await writeFile(join(good, 'b.scenario.yaml'), BROKEN);
+
+			const defaultRun = await run(undefined, 'scenario', 'run', good, '--server', URL);
+			expect(defaultRun.code).toBe(0);
+			expect(server.calls).toBe(1);
+			expect(defaultRun.stdout).toContain('b.scenario.yaml: YAML parse error');
+			expect(defaultRun.stdout).toContain('All scenarios passed!');
+
+			server.calls = 0;
+
+			const strictRun = await run(
+				undefined,
+				'scenario',
+				'run',
+				good,
+				'--server',
+				URL,
+				'--fail-on-parse-error'
+			);
+			expect(strictRun.code).toBe(1);
+			expect(server.calls).toBe(1);
+			expect(strictRun.stdout).toContain('b.scenario.yaml: YAML parse error');
+			expect(strictRun.stdout).toContain('All scenarios passed!');
+			expect(strictRun.stderr).toContain('failed to parse');
+			expect(strictRun.stderr).toMatch(/\nSuggestion: \w/);
+		});
+
+		it('run: --fail-on-parse-error exits 0 in text mode when every file parses', async () => {
+			const outcome = await run(
+				undefined,
+				'scenario',
+				'run',
+				good,
+				'--server',
+				URL,
+				'--fail-on-parse-error'
+			);
+			expect(outcome.code).toBe(0);
+			expect(outcome.stdout).toContain('All scenarios passed!');
 		});
 	});
 });

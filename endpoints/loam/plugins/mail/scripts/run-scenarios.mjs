@@ -232,7 +232,16 @@ function runAfdScenario(scenarioPath, serverUrl, token) {
 		let stdout = '';
 		const child = spawn(
 			process.execPath,
-			[AFD_CLI, 'scenario', 'run', scenarioPath, '--server', serverUrl, '--no-color'],
+			[
+				AFD_CLI,
+				'scenario',
+				'run',
+				scenarioPath,
+				'--server',
+				serverUrl,
+				'--no-color',
+				'--fail-on-parse-error',
+			],
 			{
 				cwd: ROOT,
 				stdio: ['ignore', 'pipe', 'inherit'],

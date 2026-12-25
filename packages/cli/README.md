@@ -269,6 +269,9 @@ afd scenario run ./scenarios --server http://localhost:3100/mcp
 
 # Keep going after a scenario fails
 afd scenario run ./scenarios --server http://localhost:3100/mcp --no-stop-on-failure
+
+# Fail if any scenario file does not parse (recommended in CI)
+afd scenario run ./scenarios --server http://localhost:3100/mcp --fail-on-parse-error
 ```
 
 Scenario files run in path order. By default the run stops after the first
@@ -279,7 +282,12 @@ A step's `meta` (such as `{ dev.afd/idempotencyKey: k1 }`) is sent as the call's
 `_meta`; the file format is in `packages/testing/README.md`.
 
 A file that does not parse is skipped. Text output warns about it; the JSON
-report lists it in `parseErrors`, with its `path` and `error`.
+report lists it in `parseErrors`, with its `path` and `error`. By default the
+run still exits 0 when the scenarios that parsed pass; pass
+`--fail-on-parse-error` to exit non-zero when any file does not parse (the
+scenarios that parsed still run and are reported). With JSON output (`--json` or
+`AFD_FORMAT=json`), when no scenario files match, `scenario run` prints a
+`NOT_FOUND` JSON failure with a suggestion and exits 1.
 
 `scenario run`, `scenario validate` and `scenario coverage` have two JSON shapes:
 
@@ -464,6 +472,7 @@ comparison.
 | `-s, --server <url>` | Server to test against (required) |
 | `-t, --transport <type>` | Transport (streamable-http, sse, http). Default: inferred from the URL |
 | `--stop-on-failure` / `--no-stop-on-failure` | Stop after the first failing scenario (default), or run them all |
+| `--fail-on-parse-error` | Exit non-zero if any scenario file fails to parse (scenarios that parse still run and are reported) |
 | `--timeout <ms>` | Timeout per command. Default: 30000 |
 | `-H, --header <header>` | Request header `"Name: value"`, repeatable |
 | `--json` | Print the bare report ([Scenarios](#scenarios)). Without it, `AFD_FORMAT` sets the format |
@@ -583,7 +592,7 @@ The `scenario` commands do the same with `AFD_FORMAT=json` and no `--json` flag:
 
 | Command | `data` on success | Failure code |
 |---------|-------------------|--------------|
-| `scenario run` | `{ title, durationMs, scenarios, summary, parseErrors, generatedAt, environment }`, with `warnings` beside `data` for skipped files | `SCENARIO_FAILED` |
+| `scenario run` | `{ title, durationMs, scenarios, summary, parseErrors, generatedAt, environment }`, with `warnings` beside `data` for skipped files | `SCENARIO_FAILED`, or `PARSE_ERROR` with `--fail-on-parse-error` when every scenario that ran passed |
 | `scenario validate` | `{ passed, validCount, invalidCount, entries: [{ path, valid, errors }], coverage?, failureReasons }` | `VALIDATION_FAILED` |
 | `scenario coverage` | `{ scenarioCount, parseErrors, coverage, hasExpectedCommands, passed, failureReasons }`, with `warnings` when the server's commands could not all be listed | `COVERAGE_FAILED` |
 | `scenario init` | `{ created: true, path }` | `ALREADY_EXISTS`, `NOT_A_DIRECTORY` when a parent of the path is a file, or `WRITE_FAILED` |
