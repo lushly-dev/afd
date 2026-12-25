@@ -176,7 +176,7 @@ export function createAuthMutationCommands(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 function describeMethod(input: SignInOptions): string {
-	return input.method === 'oauth' ? input.provider : 'credentials';
+	return input.method === 'oauth' ? input.provider : input.method;
 }
 
 /**
