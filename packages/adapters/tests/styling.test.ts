@@ -82,6 +82,10 @@ const RENDERS: Array<[string, (options?: RenderOptions) => string]> = [
 			),
 	],
 	[
+		'renderCommandResult, reasoning alone',
+		(o) => WebAdapter.renderCommandResult({ success: true, reasoning: HOSTILE }, o),
+	],
+	[
 		'renderCommandResult, package results',
 		(o) =>
 			WebAdapter.renderCommandResult(
