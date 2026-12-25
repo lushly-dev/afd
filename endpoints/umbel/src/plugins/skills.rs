@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::error::PluginError;
-use super::files::{DirFiles, PluginFiles};
+use super::files::{DirFiles, ListLimits, PluginFiles};
 
 /// At most this many files in one skill (the Skills extension's limit).
 pub const MAX_SKILL_FILES: usize = 512;
@@ -125,13 +125,11 @@ pub(crate) fn read_skill(
     path: &str,
 ) -> Result<(Vec<SkillFile>, Value), String> {
     let unreadable = |problem: String| format!("cannot be read: {problem}");
-    let listed = files.list(path).map_err(unreadable)?;
-    if listed.len() > MAX_SKILL_FILES {
-        return Err(format!(
-            "holds {} files; the limit is {MAX_SKILL_FILES}",
-            listed.len()
-        ));
-    }
+    let limits = ListLimits {
+        entries: MAX_SKILL_FILES,
+        bytes: MAX_SKILL_BYTES,
+    };
+    let listed = files.list(path, limits)?.names;
     if !listed.iter().any(|file| file == "SKILL.md") {
         return Err("has no SKILL.md".to_owned());
     }
@@ -141,17 +139,14 @@ pub(crate) fn read_skill(
         ));
     }
     let base = path.trim_end_matches('/');
-    let mut total = 0u64;
-    for file in &listed {
-        total += files.len(&format!("{base}/{file}")).map_err(unreadable)?;
-        if total > MAX_SKILL_BYTES {
-            return Err(format!("holds more than {MAX_SKILL_BYTES} bytes"));
-        }
-    }
     let mut skill = Skill::new(name);
     let mut loaded = Vec::with_capacity(listed.len());
+    let mut left = MAX_SKILL_BYTES;
     for file in &listed {
-        let bytes = files.read(&format!("{base}/{file}")).map_err(unreadable)?;
+        let bytes = files
+            .read_up_to(&format!("{base}/{file}"), left)
+            .map_err(unreadable)?;
+        left -= bytes.len() as u64;
         skill = skill.with_file(file.clone(), bytes.clone());
         loaded.push(SkillFile {
             path: file.clone(),

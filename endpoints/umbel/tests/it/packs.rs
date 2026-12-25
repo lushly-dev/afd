@@ -44,6 +44,12 @@ description = "List the pack, remove a directory, then read one file, all in one
 effects = ["inspect"]
 input_schema = { type = "object", properties = { space = { type = "string" }, remove = { type = "string" }, path = { type = "string" } }, additionalProperties = false }
 
+[[commands]]
+name = "packer-again"
+description = "List the pack, create or remove a directory, then list it again, all in one call."
+effects = ["inspect"]
+input_schema = { type = "object", properties = { space = { type = "string" }, create = { type = "string" }, remove = { type = "string" } }, additionalProperties = false }
+
 [[packs]]
 id = "p"
 path = "packs/p"
@@ -93,6 +99,7 @@ impl CompiledPlugin for Packer {
     fn commands(&self, services: Services) -> Result<Vec<PluginCommand>, PluginError> {
         let lister = services.clone();
         let twice = services.clone();
+        let again = services.clone();
         let reader = services;
         Ok(vec![
             closure("packer-list", move |input, context| {
@@ -126,6 +133,20 @@ impl CompiledPlugin for Packer {
                     Err(error) => json!({ "error": error.to_string() }),
                 };
                 afd::success(json!({ "files": files, "read": read }))
+            }),
+            closure("packer-again", move |input, context| {
+                let call = again.call(&input, &context);
+                if let Err(error) = call.pack_list("p") {
+                    return failed(&error);
+                }
+                if let Some(dir) = input["create"].as_str() {
+                    fs::create_dir_all(dir).unwrap();
+                }
+                if let Some(dir) = input["remove"].as_str() {
+                    fs::remove_dir_all(dir).unwrap();
+                }
+                // Which kind of answer it is, and what it says.
+                afd::success(json!(format!("{:?}", call.pack_list("p"))))
             }),
         ])
     }
@@ -335,12 +356,12 @@ fn an_override_over_the_file_limit_fails_the_load() {
     for index in 0..umbel::plugins::MAX_PACK_FILES {
         write(&over, &format!("data/f{index}.txt"), "x");
     }
-    // 1000 data files plus pack.toml is 1001 files.
+    // 1000 data files plus pack.toml is one too many.
     let error = seal(dir.path(), |b| b.with_compiled(Packer::new()))
         .err()
         .unwrap();
     assert_eq!(error.code(), "PACK_INVALID");
-    assert!(error.message().contains("1001 files"), "{error}");
+    assert!(error.message().contains("more than 1000 files"), "{error}");
 }
 
 #[cfg(unix)]
@@ -395,6 +416,32 @@ fn a_default_pack_that_is_not_valid_fails_the_load_too() {
         .unwrap();
     assert_eq!(error.code(), "PACK_INVALID");
     assert!(error.message().contains("pack_version"), "{error}");
+}
+
+#[test]
+fn an_embedded_pack_with_a_name_no_call_could_read_fails_the_load() {
+    static BACKSLASH: &[Asset] = &[
+        ASSETS[0],
+        Asset {
+            path: "packs/p/data/a\\b.txt",
+            bytes: b"x",
+        },
+    ];
+    static DOT: &[Asset] = &[
+        ASSETS[0],
+        Asset {
+            path: "packs/p/data/./a.txt",
+            bytes: b"x",
+        },
+    ];
+    for assets in [BACKSLASH, DOT] {
+        let dir = workspace_with("");
+        let error = seal(dir.path(), |b| b.with_compiled(Packer { assets }))
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), "PACK_INVALID");
+        assert!(error.message().contains(assets[1].path), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -507,7 +554,13 @@ async fn a_changed_override_is_checked_again_and_refused_while_it_breaks_a_rule(
     let refused = list_result(&host, "second").await;
     assert!(!refused.success);
     // pack.toml, data/a.txt and the thousand files.
-    assert!(refused.error.unwrap().message.contains("1002 files"));
+    assert!(
+        refused
+            .error
+            .unwrap()
+            .message
+            .contains("more than 1000 files")
+    );
 
     // Put right, it is served again.
     fs::remove_dir_all(over.join("data")).unwrap();
@@ -541,6 +594,39 @@ async fn an_override_that_links_back_to_itself_after_seal_refuses_the_call_only(
     let root = dir.path().to_string_lossy().into_owned();
     assert!(!message.contains(&root), "{message}");
     assert!(list_result(&host, "main").await.success);
+}
+
+#[tokio::test]
+async fn a_pack_past_its_limits_when_listed_again_is_refused_as_invalid() {
+    let dir = workspace_with("");
+    let over = override_dir(dir.path(), "second");
+    write(&over, "pack.toml", &pack_toml("2.0.0"));
+    let host = seal(dir.path(), |b| b.with_compiled(Packer::new())).unwrap();
+
+    let mut deep = over.join("data");
+    for _ in 0..umbel::plugins::MAX_FOLDER_DEPTH {
+        deep.push("d");
+    }
+    let again = json!({ "space": "second", "create": deep.to_string_lossy() });
+    let answer = call(&host, agent("a"), "packer-again", again).await;
+    let message = answer.data.unwrap().as_str().unwrap().to_owned();
+    assert!(message.starts_with("Err(Invalid("), "{message}");
+    assert!(message.contains("PACK_INVALID"), "{message}");
+    assert!(
+        message.contains("spaces/second/packs/packer/p"),
+        "{message}"
+    );
+    assert!(message.contains("32 deep"), "{message}");
+    // Its name alone: the answer is printed with a Windows path's separators doubled.
+    let root = dir.path().file_name().unwrap().to_str().unwrap();
+    assert!(!message.contains(root), "{message}");
+
+    // One that is gone breaks no rule: it is not found, and the next call takes the default.
+    fs::remove_dir_all(over.join("data")).unwrap();
+    let again = json!({ "space": "second", "remove": over.to_string_lossy() });
+    let answer = call(&host, agent("a"), "packer-again", again).await;
+    let message = answer.data.unwrap().as_str().unwrap().to_owned();
+    assert!(message.starts_with("Err(NotFound("), "{message}");
 }
 
 #[tokio::test]

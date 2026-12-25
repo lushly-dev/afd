@@ -65,7 +65,8 @@ pub trait PackServices {
     /// Grant `packs`: the files of one of the plugin's packs, as paths inside the pack.
     ///
     /// # Errors
-    /// [`HostError::NotGranted`], [`HostError::NotFound`].
+    /// [`HostError::NotGranted`], [`HostError::NotFound`], [`HostError::Invalid`] for a pack that
+    /// breaks the host's rules.
     fn pack_list(&self, _pack: &str) -> Result<Vec<String>, HostError> {
         not_granted("packs")
     }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use toml::{Table, Value};
 
 use super::error::PluginError;
-use super::files::{DirFiles, PluginFiles};
+use super::files::{DirFiles, ListLimits, PluginFiles};
 use super::manifest::PackDecl;
 use super::{PACK_VERSION, is_kebab_id, is_plugin_id, is_semver};
 use crate::workspace::SpaceId;
@@ -30,6 +30,10 @@ const SUBDIRECTORIES: &[&str] = &["data", "reference", "rules"];
 pub const MAX_PACK_FILES: usize = 1000;
 /// At most this many bytes in one pack.
 pub const MAX_PACK_BYTES: u64 = 64 * 1024 * 1024;
+const LIMITS: ListLimits = ListLimits {
+    entries: MAX_PACK_FILES,
+    bytes: MAX_PACK_BYTES,
+};
 
 /// A validated `pack.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +59,8 @@ pub struct PackReport {
     pub manifest: PackManifest,
     /// How many files it holds, `pack.toml` included.
     pub files: usize,
-    /// Their total size.
+    /// The size held to the limit: theirs, and that of files a link reaches in the plugin outside
+    /// the pack, which are not listed.
     pub bytes: u64,
 }
 
@@ -131,7 +136,8 @@ pub fn check_pack(dir: &Path, id: &str, plugin: &str) -> Result<PackReport, Plug
 }
 
 /// The rules of [`check_pack`] over the pack at `root` (`.` for the whole of `files`) in any
-/// [`PluginFiles`], so a compiled plugin's embedded pack is checked as a directory is.
+/// [`PluginFiles`], so a compiled plugin's embedded pack is checked as a directory is,
+/// but for the folder limits, which only a directory has.
 pub(crate) fn check_pack_files(
     files: &dyn PluginFiles,
     root: &str,
@@ -139,9 +145,15 @@ pub(crate) fn check_pack_files(
     id: &str,
     plugin: &str,
 ) -> Result<PackReport, PluginError> {
-    let bytes = files.read(&join(root, "pack.toml")).map_err(|problem| {
-        PluginError::pack_invalid(label, format!("has no readable pack.toml ({problem})"))
-    })?;
+    // First, so nothing is read from a pack past its limits.
+    let listing = files
+        .list(root, LIMITS)
+        .map_err(|problem| PluginError::pack_invalid(label, problem))?;
+    let bytes = files
+        .read_up_to(&join(root, "pack.toml"), MAX_PACK_BYTES)
+        .map_err(|problem| {
+            PluginError::pack_invalid(label, format!("has no readable pack.toml ({problem})"))
+        })?;
     let text = String::from_utf8(bytes)
         .map_err(|_| PluginError::pack_invalid(label, "has a pack.toml that is not UTF-8"))?;
     let manifest = PackManifest::parse(&text, label)?;
@@ -154,10 +166,7 @@ pub(crate) fn check_pack_files(
             ),
         ));
     }
-    let names = files
-        .list(root)
-        .map_err(|problem| PluginError::pack_invalid(label, problem))?;
-    for name in &names {
+    for name in &listing.names {
         let top = name.split('/').next().unwrap_or(name);
         let allowed =
             (name == "pack.toml") || (name.contains('/') && SUBDIRECTORIES.contains(&top));
@@ -170,33 +179,11 @@ pub(crate) fn check_pack_files(
             ));
         }
     }
-    let count = names.len();
-    if count > MAX_PACK_FILES {
-        return Err(too_big(label, count, 0));
-    }
-    let mut size = 0u64;
-    for name in &names {
-        size += files
-            .len(&join(root, name))
-            .map_err(|problem| PluginError::pack_invalid(label, problem))?;
-    }
-    if size > MAX_PACK_BYTES {
-        return Err(too_big(label, count, size));
-    }
     Ok(PackReport {
         manifest,
-        files: count,
-        bytes: size,
+        files: listing.names.len(),
+        bytes: listing.bytes,
     })
-}
-
-fn too_big(label: &str, count: usize, size: u64) -> PluginError {
-    PluginError::pack_invalid(
-        label,
-        format!(
-            "holds {count} files and {size} bytes; the limits are {MAX_PACK_FILES} files and {MAX_PACK_BYTES} bytes"
-        ),
-    )
 }
 
 fn join(root: &str, name: &str) -> String {
@@ -234,11 +221,25 @@ pub(crate) struct PackCopy {
     pub(crate) files: usize,
     files_source: Arc<dyn PluginFiles + Send + Sync>,
     root: String,
+    /// Names the pack in a refusal.
+    label: String,
 }
 
 impl PackCopy {
-    pub(crate) fn list(&self) -> Result<Vec<String>, String> {
-        self.files_source.list(&self.root)
+    /// The pack's files as the disk holds them now.
+    ///
+    /// # Errors
+    /// `PACK_INVALID` when the pack no longer lists within section 8.2's rules.
+    pub(crate) fn list(&self) -> Result<Vec<String>, PluginError> {
+        self.files_source
+            .list(&self.root, LIMITS)
+            .map(|listing| listing.names)
+            .map_err(|problem| PluginError::pack_invalid(&self.label, problem))
+    }
+
+    /// Whether the pack's directory was removed.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.files_source.is_gone(&self.root)
     }
 
     pub(crate) fn len(&self, path: &str) -> Result<u64, String> {
@@ -296,6 +297,7 @@ impl PackSet {
                 files: report.files,
                 files_source: Arc::clone(files),
                 root: decl.path.clone(),
+                label,
             };
             entries.insert(decl.id.clone(), Arc::new(default));
         }
@@ -422,5 +424,6 @@ fn override_copy(
         files: report.files,
         files_source: Arc::new(source),
         root: ".".to_owned(),
+        label: label.to_owned(),
     })
 }

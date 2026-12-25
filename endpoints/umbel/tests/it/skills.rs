@@ -188,7 +188,7 @@ fn the_file_rules_hold_for_a_skill_a_plugin_ships() {
     }
     let error = seal(&root, |b| b).err().unwrap();
     assert_eq!(error.code(), "SKILL_INVALID", "{error}");
-    assert!(error.message().contains("513 files"), "{error}");
+    assert!(error.message().contains("more than 512 files"), "{error}");
 }
 
 #[test]

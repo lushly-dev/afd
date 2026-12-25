@@ -774,7 +774,14 @@ impl LogServices for CallServices {
 impl PackServices for CallServices {
     fn pack_list(&self, pack: &str) -> Result<Vec<String>, ServiceError> {
         self.require("packs")?;
-        self.pack(pack)?.list().map_err(ServiceError::NotFound)
+        let copy = self.pack(pack)?;
+        copy.list().map_err(|error| {
+            if copy.is_gone() {
+                return ServiceError::NotFound(format!("the pack `{pack}` was removed"));
+            }
+            tracing::warn!(plugin = %self.shared.instance, pack, "{error}");
+            ServiceError::Invalid(error.to_string())
+        })
     }
 
     fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, ServiceError> {

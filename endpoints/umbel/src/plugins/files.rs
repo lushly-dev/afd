@@ -5,7 +5,9 @@
 //! compiled plugin embeds. Every path stays inside the root: no `..`, no absolute path,
 //! and symlinks are resolved and checked.
 
+use std::borrow::Cow;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use umbel_sdk::Asset;
@@ -17,7 +19,15 @@ pub trait PluginFiles {
     /// # Errors
     /// A sentence saying why the path cannot be read: it escapes the root, is missing, or is not
     /// a file.
-    fn read(&self, rel: &str) -> Result<Vec<u8>, String>;
+    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+        self.read_up_to(rel, u64::MAX)
+    }
+    /// The bytes of the file at `rel`, of which no more than `most` are taken in, whatever size it
+    /// had when it was listed.
+    ///
+    /// # Errors
+    /// The same sentences as [`read`](Self::read), or that the file holds more than `most` bytes.
+    fn read_up_to(&self, rel: &str, most: u64) -> Result<Vec<u8>, String>;
     /// The size in bytes of the file at `rel`.
     ///
     /// # Errors
@@ -27,13 +37,84 @@ pub trait PluginFiles {
     fn is_file(&self, rel: &str) -> bool;
     /// Whether `rel` is a directory inside the root.
     fn is_dir(&self, rel: &str) -> bool;
+    /// Whether nothing is at `rel` any more, which one that cannot be read is not.
+    fn is_gone(&self, rel: &str) -> bool {
+        !self.is_dir(rel) && !self.is_file(rel)
+    }
     /// Every file under the directory `rel`, as paths relative to `rel` with `/` separators, in
-    /// byte order.
+    /// byte order, and their total size.
     ///
     /// # Errors
-    /// A sentence saying why `rel` is not a directory inside the root, or which symlink under it
-    /// leaves the root or links back to a directory that leads to it.
-    fn list(&self, rel: &str) -> Result<Vec<String>, String>;
+    /// A sentence saying why `rel` is not a directory inside the root, which of `limits` it passes,
+    /// or which link under it leaves the root or links back to a directory that leads to it.
+    fn list(&self, rel: &str, limits: ListLimits) -> Result<Listing, String>;
+}
+
+/// At most this many folders inside one another under a listed directory, counted through links.
+pub const MAX_FOLDER_DEPTH: usize = 32;
+
+/// How much one listing may take in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListLimits {
+    /// At most this many files and, in a directory, as many folders. One reached by several links
+    /// counts each time.
+    pub entries: usize,
+    /// At most this many bytes in all the files.
+    pub bytes: u64,
+}
+
+/// The files a listing found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Listing {
+    /// Their paths relative to the listed directory, with `/` separators, in byte order.
+    pub names: Vec<String>,
+    /// The total size of every file counted, one a link reaches outside the directory included.
+    pub bytes: u64,
+}
+
+/// What a listing has taken in so far, held to its limits as it goes.
+struct Tally {
+    limits: ListLimits,
+    files: usize,
+    folders: usize,
+    found: Listing,
+}
+
+impl Tally {
+    fn new(limits: ListLimits) -> Self {
+        Self {
+            limits,
+            files: 0,
+            folders: 0,
+            found: Listing::default(),
+        }
+    }
+
+    fn folder(&mut self) -> Result<(), String> {
+        self.folders += 1;
+        if self.folders > self.limits.entries {
+            return Err(format!("holds more than {} folders", self.limits.entries));
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, bytes: u64) -> Result<(), String> {
+        self.files += 1;
+        if self.files > self.limits.entries {
+            return Err(format!("holds more than {} files", self.limits.entries));
+        }
+        self.found.bytes = self.found.bytes.saturating_add(bytes);
+        if self.found.bytes > self.limits.bytes {
+            return Err(format!("holds more than {} bytes", self.limits.bytes));
+        }
+        Ok(())
+    }
+
+    fn done(mut self) -> Listing {
+        self.found.names.sort();
+        self.found
+    }
 }
 
 /// Why `rel` is not a path that stays inside a plugin root, judged by its text alone.
@@ -58,6 +139,14 @@ pub(crate) fn lexical_problem(rel: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// `bytes`, read from `rel`, unless they are more than `most`; borrowed ones are copied only then.
+fn within(rel: &str, most: u64, bytes: Cow<'_, [u8]>) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > most {
+        return Err(format!("`{rel}` holds more than {most} bytes"));
+    }
+    Ok(bytes.into_owned())
 }
 
 /// The files under one directory.
@@ -94,77 +183,19 @@ impl DirFiles {
             Err(format!("`{rel}` leaves the plugin root through a symlink"))
         }
     }
-
-    /// The number of files and their total bytes under the directory `rel`.
-    ///
-    /// # Errors
-    /// A sentence when `rel` is not a directory in the root, or a symlink inside it leaves it or
-    /// links back to a directory that leads to it.
-    pub fn tree(&self, rel: &str) -> Result<(usize, u64), String> {
-        let dir = self.resolve(rel)?;
-        if !dir.is_dir() {
-            return Err(format!("`{rel}` is not a directory"));
-        }
-        let mut totals = (0usize, 0u64);
-        self.walk(&mut vec![dir], &mut totals)?;
-        Ok(totals)
-    }
-
-    /// Add `next`, which `entry` resolved to, to `open`, the directories being read from the
-    /// first down. One already there, or above one, would be read for ever.
-    fn enter(&self, open: &mut Vec<PathBuf>, entry: &Path, next: PathBuf) -> Result<(), String> {
-        if open.iter().any(|dir| dir.starts_with(&next)) {
-            // Relative to the root: an override's refusal reaches agents, which are not told where
-            // the workspace is.
-            let link = entry.strip_prefix(&self.root).unwrap_or(entry);
-            return Err(format!(
-                "`{}` links back to a directory that leads to it",
-                link.display()
-            ));
-        }
-        open.push(next);
-        Ok(())
-    }
-
-    /// Total the last directory of `open`, which holds it and those it was reached through.
-    fn walk(&self, open: &mut Vec<PathBuf>, totals: &mut (usize, u64)) -> Result<(), String> {
-        let Some(dir) = open.last() else {
-            return Ok(());
-        };
-        let entries = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let resolved =
-                fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            if !resolved.starts_with(&self.root) {
-                return Err(format!(
-                    "{} leaves the plugin root through a symlink",
-                    path.display()
-                ));
-            }
-            if entry.file_name().to_str().is_none() {
-                return Err(format!("{} is not a UTF-8 file name", path.display()));
-            }
-            if resolved.is_dir() {
-                self.enter(open, &path, resolved)?;
-                self.walk(open, totals)?;
-                open.pop();
-            } else {
-                totals.0 += 1;
-                totals.1 += fs::metadata(&resolved).map_or(0, |meta| meta.len());
-            }
-        }
-        Ok(())
-    }
 }
 
 impl PluginFiles for DirFiles {
-    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+    fn read_up_to(&self, rel: &str, most: u64) -> Result<Vec<u8>, String> {
         let path = self.resolve(rel)?;
         if !path.is_file() {
             return Err(format!("`{rel}` is not a file"));
         }
-        fs::read(&path).map_err(|error| format!("`{rel}` cannot be read: {error}"))
+        let mut bytes = Vec::new();
+        fs::File::open(&path)
+            .and_then(|file| file.take(most.saturating_add(1)).read_to_end(&mut bytes))
+            .map_err(|error| format!("`{rel}` cannot be read: {error}"))?;
+        within(rel, most, Cow::Owned(bytes))
     }
 
     fn len(&self, rel: &str) -> Result<u64, String> {
@@ -185,50 +216,112 @@ impl PluginFiles for DirFiles {
         self.resolve(rel).is_ok_and(|path| path.is_dir())
     }
 
-    fn list(&self, rel: &str) -> Result<Vec<String>, String> {
+    fn is_gone(&self, rel: &str) -> bool {
+        if lexical_problem(rel).is_some() {
+            return false;
+        }
+        // The root, then each part below it, so no link is followed out of the root to look.
+        let rel = normalize(rel);
+        let mut at = self.root.clone();
+        for part in std::iter::once("").chain(rel.split('/')) {
+            if !part.is_empty() {
+                at.push(part);
+            }
+            if let Err(error) = fs::symlink_metadata(&at) {
+                return error.kind() == std::io::ErrorKind::NotFound;
+            }
+            match fs::canonicalize(&at) {
+                Ok(inside) if inside.starts_with(&self.root) => at = inside,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn list(&self, rel: &str, limits: ListLimits) -> Result<Listing, String> {
         let dir = self.resolve(rel)?;
         if !dir.is_dir() {
             return Err(format!("`{rel}` is not a directory"));
         }
-        let mut names = Vec::new();
-        self.collect(&dir, &mut vec![dir.clone()], &mut names)?;
-        names.sort();
-        Ok(names)
+        let mut tally = Tally::new(limits);
+        self.collect(&dir, &mut tally)?;
+        Ok(tally.done())
     }
 }
 
 impl DirFiles {
-    /// List the last directory of `open`, which holds it and those it was reached through.
-    fn collect(
-        &self,
-        base: &Path,
-        open: &mut Vec<PathBuf>,
-        names: &mut Vec<String>,
-    ) -> Result<(), String> {
-        let Some(dir) = open.last() else {
-            return Ok(());
+    /// `path` as a refusal shows it: relative to `base`, the listed directory, or to the root when
+    /// a link led out of it. A refusal reaches agents, which are not told where the workspace is.
+    fn shown(&self, base: &Path, path: &Path) -> String {
+        let relative = path
+            .strip_prefix(base)
+            .or_else(|_| path.strip_prefix(&self.root))
+            .unwrap_or_else(|_| Path::new(path.file_name().unwrap_or_default()));
+        if relative.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            relative.display().to_string()
+        }
+    }
+
+    /// Add what `base` holds to `tally`. A loop, not a recursion: the stack it needs is the same
+    /// at any depth.
+    fn collect(&self, base: &Path, tally: &mut Tally) -> Result<(), String> {
+        let unreadable = |path: &Path, error: std::io::Error| {
+            format!("`{}` cannot be read: {error}", self.shown(base, path))
         };
-        let entries = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        for entry in entries.flatten() {
-            let resolved = fs::canonicalize(entry.path())
-                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+        let entries = |dir: &Path| fs::read_dir(dir).map_err(|error| unreadable(dir, error));
+        // The directory being read and those it was reached through, `base` first.
+        let mut open = vec![(base.to_path_buf(), entries(base)?)];
+        while let Some((dir, rest)) = open.last_mut() {
+            let Some(entry) = rest.next() else {
+                open.pop();
+                continue;
+            };
+            let path = entry.map_err(|error| unreadable(dir, error))?.path();
+            let resolved = fs::canonicalize(&path).map_err(|error| unreadable(&path, error))?;
             if !resolved.starts_with(&self.root) {
                 return Err(format!(
-                    "{} leaves the plugin root through a symlink",
-                    entry.path().display()
+                    "`{}` leaves the plugin root through a symlink",
+                    self.shown(base, &path)
                 ));
             }
-            if resolved.is_dir() {
-                self.enter(open, &entry.path(), resolved)?;
-                self.collect(base, open, names)?;
-                open.pop();
-            } else if let Ok(relative) = resolved.strip_prefix(base) {
-                let text = relative
+            let meta = fs::metadata(&resolved).map_err(|error| unreadable(&path, error))?;
+            if meta.is_dir() {
+                // One already being read, or above one, would be read for ever.
+                if open.iter().any(|(dir, _)| dir.starts_with(&resolved)) {
+                    return Err(format!(
+                        "`{}` links back to a directory that leads to it",
+                        self.shown(base, &path)
+                    ));
+                }
+                if open.len() > MAX_FOLDER_DEPTH {
+                    return Err(format!(
+                        "holds folders more than {MAX_FOLDER_DEPTH} deep, counted through links"
+                    ));
+                }
+                tally.folder()?;
+                let inside = entries(&resolved)?;
+                open.push((resolved, inside));
+                continue;
+            }
+            if !meta.is_file() {
+                return Err(format!("`{}` is not a file", self.shown(base, &path)));
+            }
+            tally.file(meta.len())?;
+            if let Ok(relative) = resolved.strip_prefix(base) {
+                let name = relative
                     .components()
-                    .map(|part| part.as_os_str().to_str().map(str::to_owned))
+                    .map(|part| part.as_os_str().to_str())
                     .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| format!("{} is not a UTF-8 file name", resolved.display()))?;
-                names.push(text.join("/"));
+                    .ok_or_else(|| {
+                        format!("`{}` is not a UTF-8 file name", self.shown(base, &path))
+                    })?
+                    .join("/");
+                if let Some(problem) = lexical_problem(&name) {
+                    return Err(format!("`{name}` {problem}"));
+                }
+                tally.found.names.push(name);
             }
         }
         Ok(())
@@ -260,7 +353,7 @@ impl<F> RecordingFiles<F> {
 }
 
 impl<F: PluginFiles> PluginFiles for RecordingFiles<F> {
-    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
+    fn read_up_to(&self, rel: &str, most: u64) -> Result<Vec<u8>, String> {
         let key = normalize(rel);
         if let Some(bytes) = self
             .cached
@@ -268,14 +361,14 @@ impl<F: PluginFiles> PluginFiles for RecordingFiles<F> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
         {
-            return Ok(bytes.clone());
+            return within(rel, most, Cow::Borrowed(bytes));
         }
-        let bytes = self.inner.read(rel)?;
+        let bytes = self.inner.read_up_to(rel, most)?;
         let mut guard = self
             .cached
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(guard.entry(key).or_insert(bytes).clone())
+        within(rel, most, Cow::Borrowed(guard.entry(key).or_insert(bytes)))
     }
 
     fn len(&self, rel: &str) -> Result<u64, String> {
@@ -299,8 +392,12 @@ impl<F: PluginFiles> PluginFiles for RecordingFiles<F> {
         self.inner.is_dir(rel)
     }
 
-    fn list(&self, rel: &str) -> Result<Vec<String>, String> {
-        self.inner.list(rel)
+    fn is_gone(&self, rel: &str) -> bool {
+        self.inner.is_gone(rel)
+    }
+
+    fn list(&self, rel: &str, limits: ListLimits) -> Result<Listing, String> {
+        self.inner.list(rel, limits)
     }
 }
 
@@ -590,8 +687,9 @@ fn normalize(rel: &str) -> String {
 }
 
 impl PluginFiles for AssetFiles {
-    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
-        self.find(rel).map(|asset| asset.bytes.to_vec())
+    fn read_up_to(&self, rel: &str, most: u64) -> Result<Vec<u8>, String> {
+        let asset = self.find(rel)?;
+        within(rel, most, Cow::Borrowed(asset.bytes))
     }
 
     fn len(&self, rel: &str) -> Result<u64, String> {
@@ -612,29 +710,36 @@ impl PluginFiles for AssetFiles {
             .any(|asset| asset.path.starts_with(&prefix))
     }
 
-    fn list(&self, rel: &str) -> Result<Vec<String>, String> {
+    fn list(&self, rel: &str, limits: ListLimits) -> Result<Listing, String> {
         if let Some(problem) = lexical_problem(rel) {
             return Err(format!("`{rel}` {problem}"));
         }
         let prefix = format!("{}/", normalize(rel));
-        let mut names: Vec<String> = self
-            .assets
-            .iter()
-            .filter_map(|asset| asset.path.strip_prefix(&prefix).map(str::to_owned))
-            .collect();
-        if names.is_empty() {
+        let mut tally = Tally::new(limits);
+        for asset in self.assets {
+            if let Some(name) = asset.path.strip_prefix(&prefix) {
+                // Sized as a read finds it, so a path no read could find is refused.
+                tally.file(self.len(asset.path)?)?;
+                tally.found.names.push(name.to_owned());
+            }
+        }
+        if tally.files == 0 {
             return Err(format!(
                 "`{rel}` is not a directory among the embedded files"
             ));
         }
-        names.sort();
-        Ok(names)
+        Ok(tally.done())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ANY: ListLimits = ListLimits {
+        entries: 10,
+        bytes: 10,
+    };
 
     static ASSETS: &[Asset] = &[
         Asset {
@@ -663,10 +768,105 @@ mod tests {
         assert!(!files.is_dir("packs/other"));
         assert!(files.read("../x").is_err());
         assert_eq!(
-            files.list("packs/greetings").unwrap(),
+            files.list("packs/greetings", ANY).unwrap().names,
             ["data/salutation.txt", "pack.toml"]
         );
-        assert!(files.list("nope").is_err());
+        assert!(files.list("nope", ANY).is_err());
+        // Two files of six bytes in all: at each limit, then one past it.
+        let list = |entries, bytes| files.list("packs/greetings", ListLimits { entries, bytes });
+        assert_eq!(list(2, 6).unwrap().bytes, 6);
+        assert!(list(1, 6).is_err());
+        assert!(list(2, 5).is_err());
+    }
+
+    /// A reader whose files have grown since they were listed; it keeps the `most` of each read.
+    struct Grown(std::cell::RefCell<Vec<u64>>);
+
+    impl PluginFiles for Grown {
+        fn read_up_to(&self, _: &str, most: u64) -> Result<Vec<u8>, String> {
+            self.0.borrow_mut().push(most);
+            Ok(vec![0xff; 3])
+        }
+
+        fn len(&self, _: &str) -> Result<u64, String> {
+            Ok(1)
+        }
+
+        fn is_file(&self, _: &str) -> bool {
+            true
+        }
+
+        fn is_dir(&self, _: &str) -> bool {
+            true
+        }
+
+        fn list(&self, _: &str, _: ListLimits) -> Result<Listing, String> {
+            Ok(Listing {
+                names: vec!["SKILL.md".to_owned(), "a.md".to_owned()],
+                bytes: 2,
+            })
+        }
+    }
+
+    #[test]
+    fn a_file_that_grew_after_it_was_listed_is_read_within_the_limit() {
+        let files = Grown(Default::default());
+        let _ = super::super::skills::read_skill(&files, "s", ".");
+        let most = super::super::skills::MAX_SKILL_BYTES;
+        assert_eq!(files.0.take(), [most, most - 3]);
+        let _ = super::super::packs::check_pack_files(&files, ".", "p", "p", "p");
+        assert_eq!(files.0.take(), [super::super::packs::MAX_PACK_BYTES]);
+    }
+
+    #[test]
+    fn a_read_takes_in_no_more_than_it_was_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a"), "four").unwrap();
+        let files = RecordingFiles::new(DirFiles::new(dir.path()).unwrap());
+        assert!(files.read_up_to("a", 3).is_err());
+        assert_eq!(files.read_up_to("a", 4).unwrap(), b"four");
+        // From the cache, too.
+        assert!(files.read_up_to("a", 3).is_err());
+        assert!(
+            AssetFiles::new(ASSETS)
+                .read_up_to("schemas/a.json", 1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_what_is_missing_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("packs/p")).unwrap();
+        fs::write(dir.path().join("packs/file"), "").unwrap();
+        let files = RecordingFiles::new(DirFiles::new(dir.path()).unwrap());
+        for there in [".", "packs/p", "packs/p/", "./packs/file", "../absent"] {
+            assert!(!files.is_gone(there), "{there}");
+        }
+        fs::remove_dir_all(dir.path().join("packs/p")).unwrap();
+        for gone in ["packs/p", "packs/p/", "packs/p/.", "absent/p"] {
+            assert!(files.is_gone(gone), "{gone}");
+        }
+        fs::remove_dir_all(dir.path()).unwrap();
+        for gone in [".", "packs/p"] {
+            assert!(files.is_gone(gone), "{gone}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_is_not_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = |to: &Path, at: &str| {
+            std::os::unix::fs::symlink(to, dir.path().join(at)).unwrap();
+        };
+        link(Path::new("nowhere"), "broken");
+        link(outside.path(), "out");
+        let files = DirFiles::new(dir.path()).unwrap();
+        for there in ["broken", "broken/", "broken/.", "broken/p", "out", "out/p"] {
+            assert!(!files.is_gone(there), "{there}");
+        }
     }
 
     #[test]
