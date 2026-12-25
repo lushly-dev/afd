@@ -1133,7 +1133,8 @@ without the person.
 
 Text is hidden when its element, by its own style or an ancestor's, has `display: none`,
 `visibility: hidden`, zero opacity, a font size under 2 pixels, a colour equal to its background,
-or a position off the page; and zero-width characters are removed from visible text. The engine
+or a position off the page; and zero-width characters are removed from visible text. An ancestor's
+`visibility` or font size counts only until an element nearer the text sets its own. The engine
 reads inline styles and the message's own style blocks. It loads nothing from the network. The
 rule list is data, and the test corpus in [section 14](#14-exit-criteria-and-tests) grows with
 each case found.
@@ -1144,10 +1145,11 @@ As step B4 built it (`engine/src/html.rs`):
   or an id; a rule with any other selector, or inside an at-rule (`@media`, `@font-face`), is not
   applied, so text hidden only by such a rule reads as visible. `!important` is honoured, over
   an element's own style too; otherwise rules apply in order, without CSS's specificity, so a
-  less specific rule written later can hide text a browser shows (it never shows hidden text).
+  less specific rule written later can hide text a browser shows, or show text it hides.
   `mso-hide`, which hides only in Outlook, does not hide: iCloud shows it.
 - What hides: `display: none`, `visibility: hidden` (which a descendant can undo), opacity of
-  0.05 or less, a font size under 2 pixels or points or under 0.15 em, a zero height or width
+  0.05 or less, a font size under 2 pixels or points or under 0.15 em (which a descendant's own
+  size replaces when it is in `px`, `pt` or `rem`, or is a named size), a zero height or width
   with `overflow: hidden`, a position 500 pixels or more off the page, `clip` and `clip-path`
   that show nothing, `transform: scale(0)`, the `hidden` attribute, and text
   the colour of its background or with no colour at all. Under a background image the colour
