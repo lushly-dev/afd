@@ -213,6 +213,12 @@ export class TodoCopilot extends FASTElement {
 		this.querySelector<HTMLElement>('.copilot-input')?.focus();
 	}
 
+	/** Whether focus is in the panel, or on nothing: an approval card's buttons go when it settles. */
+	private mayTakeFocus(): boolean {
+		const active = document.activeElement;
+		return !active || active === document.body || this.contains(active);
+	}
+
 	/** Send the draft as one turn and show it as it runs. */
 	async send(): Promise<void> {
 		const message = this.draft.trim();
@@ -261,7 +267,8 @@ export class TodoCopilot extends FASTElement {
 			this.leaving = undefined;
 			// Whatever the copilot changed, the list shows it now
 			void this.session?.refresh();
-			this.focusInput();
+			// Someone who went on to the list or the form keeps their place there
+			if (this.mayTakeFocus()) this.focusInput();
 		}
 	}
 
