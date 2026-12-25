@@ -43,6 +43,19 @@ describe('tasks', () => {
 		expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
 	});
 
+	it('refuses a rename or completion of a store key that is not a task, and keeps counting', async () => {
+		const { kernel } = await kernelIn('atlas');
+		await kernel.call('tasks-add', { title: 'Plan' });
+		const renamed = await kernel.call('tasks-rename', { task: 'next', title: 'Review' });
+		const completed = await kernel.call('tasks-complete', { task: 'next' });
+		expect([renamed.error?.code, completed.error?.code]).toEqual([
+			'TASK_NOT_FOUND',
+			'TASK_NOT_FOUND',
+		]);
+		const added = await kernel.call<{ task: { id: string } }>('tasks-add', { title: 'Next' });
+		expect(added.data?.task.id).toBe('t-2');
+	});
+
 	it('P2-E9: summarizes a project for its home, as a nested query at that project, read by the shell', async () => {
 		const { kernel } = await kernelIn('atlas');
 		await kernel.call('tasks-add', { title: 'Plan' });
