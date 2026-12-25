@@ -359,10 +359,10 @@ def test_each_family_plugin_states_whether_it_is_host_context_safe(
     for folder in ("packages/botcore-llm/src", source):  # botcore_agents imports botcore_llm
         monkeypatch.syspath_prepend(str(_FAMILY / folder))
     try:
-        loaded = importlib.import_module(module)
+        # Both steps load code: botcore_factory imports its plugin when the name is first read.
+        cls = getattr(importlib.import_module(module), plugin)
     except ImportError as exc:  # A dependency of the plugin this environment lacks.
         pytest.skip(f"{module} does not import here: {exc}")
-    cls = getattr(loaded, plugin)
     assert "host_context_safe" in vars(cls)
     assert isinstance(cls.host_context_safe, bool)
     if not cls.host_context_safe:

@@ -13,7 +13,21 @@ and the token CLI come with G0.
 
 from __future__ import annotations
 
-from botcore_factory.gateway.config import GatewayConfig
-from botcore_factory.gateway.hosts import ROUTES, build_gateway_host
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from botcore_factory.gateway.config import GatewayConfig
+    from botcore_factory.gateway.hosts import ROUTES, build_gateway_host
 
 __all__ = ["ROUTES", "GatewayConfig", "build_gateway_host"]
+
+#: Where each public name lives, loaded on first use as in ``botcore_factory`` itself.
+_HOMES = {"ROUTES": "hosts", "GatewayConfig": "config", "build_gateway_host": "hosts"}
+
+
+def __getattr__(name: str) -> Any:
+    home = _HOMES.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(f"{__name__}.{home}"), name)

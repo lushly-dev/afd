@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "39cdf497e3ff61e4f04ffd1ea671f3b4bd6d8f5ff8acf8da5616f2a34b14a022",
+  "current_import_sha256": "457b9bf660bf774ca32071c32631079c993d2c258d8e177c8b5bd66241d9991d",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Hold and drain writes in the Linux import and reconfigure scripts (#5416); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Guard synthetic host os.kill against ProcessLookupError and dead /proc stat states so stop events persist (#5524)"
+  "import_reason": "Hold and drain writes in the Linux import and reconfigure scripts (#5416); Remove a failed maintenance write's partial file and list the import's folder once its writer is done (#5433); Guard synthetic host os.kill against ProcessLookupError and dead /proc stat states so stop events persist (#5524); Load the factory plugin's modules on first use, run its tests in parallel on Linux and drop a fixed 45 s wait (#5954)"
 }

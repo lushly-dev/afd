@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "3802d6664170d57464fe1fd1b7ee7bb0a63b82a2debe1d333052e29aa4c5b511",
+  "current_import_sha256": "0fc8b2042e669090605b53cc100e41e9d42597a10393c3bb59e1a9fb6817090e",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue; Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); lane-prioritize: move a lane entry to the front of the factory queue; Include step commandError in factory scenario failure output (#4747); Allow one lane-only enqueue for a verified documented merge-group flake (#5298)"
+  "import_reason": "Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue; Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); lane-prioritize: move a lane entry to the front of the factory queue; Include step commandError in factory scenario failure output (#4747); Allow one lane-only enqueue for a verified documented merge-group flake (#5298); Keep each shared scenario run on one test worker and check the plugin's names load on first use (#5954)"
 }

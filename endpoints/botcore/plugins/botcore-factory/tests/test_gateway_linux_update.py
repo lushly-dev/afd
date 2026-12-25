@@ -344,10 +344,11 @@ main()
 # nothing here runs as root.
 RELEASE_PYTHON = r"""
 import sys
-from botcore_factory.gateway import listen
-listen.REQUIRED_OWNER = int(sys.argv.pop(1))
+owner = int(sys.argv.pop(1))
 args = [a for a in sys.argv[1:] if a != "-I"]
 if args[:2] == ["-m", "botcore_factory.gateway.listen"]:
+    from botcore_factory.gateway import listen
+    listen.REQUIRED_OWNER = owner
     sys.argv = [args[1], *args[2:]]
     sys.exit(listen.main())
 elif args[:1] == ["-"]:

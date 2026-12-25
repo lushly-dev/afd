@@ -498,17 +498,23 @@ def test_a_write_in_flight_finishes_and_later_writes_are_refused_then_delivered_
 def test_a_write_that_never_drains_stops_nothing_and_lifts_only_the_runs_hold(sibling, kind):
     w = sibling(kind)
     old_pid = w.start_old()
-    # Longer than the drain's wait, and for the import than its rebuild too, which runs first
-    # and takes seconds on a loaded host.
-    seconds = 45
-    w.in_flight("W-stuck", seconds)
-    done = w.go()
-    assert done.returncode == 1, _out(done)
-    assert "did not acknowledge the hold with no write in flight" in done.stderr
-    assert "The hold on writes is lifted: the service was never stopped." in done.stderr
-    assert w.hold() is None
-    _nothing_changed(w, old_pid)
-    w.await_ack(lambda a: a["inFlight"] == 0 and not a["held"], timeout=seconds + 10)
+    # In flight until this test lets it go, so it outlasts the drain's wait, and for the import its
+    # rebuild too, however loaded the host is.
+    release = w.tmp / "requests" / "park-in-flight-W-stuck"
+    release.touch()
+    try:
+        w.in_flight("W-stuck", 1)
+        done = w.go()
+        assert done.returncode == 1, _out(done)
+        assert "did not acknowledge the hold with no write in flight" in done.stderr
+        assert "The hold on writes is lifted: the service was never stopped." in done.stderr
+        assert w.hold() is None
+        _nothing_changed(w, old_pid)
+        w.await_ack(lambda a: a["inFlight"] == 1 and not a["held"])
+        assert w.deliveries() == {}
+    finally:
+        release.unlink()
+    w.await_ack(lambda a: a["inFlight"] == 0 and not a["held"])
     _exactly_once(w, "W-stuck")
 
 

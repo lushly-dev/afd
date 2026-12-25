@@ -21,6 +21,9 @@ from pathlib import Path
 import pytest
 from conftest import REPO_ROOT, SCENARIOS
 
+# One worker runs this file (#5954): its tests read one shared run, which each worker would repeat.
+pytestmark = pytest.mark.xdist_group("scenarios")
+
 RUNNER = Path(__file__).resolve().parents[1] / "scenarios" / "run.mjs"
 
 JOBS = [
