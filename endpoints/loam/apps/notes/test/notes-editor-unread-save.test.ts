@@ -209,6 +209,21 @@ describe('saving a note whose first read failed', () => {
 		expect(store.text).toBe('Changed elsewhere, edited');
 	});
 
+	it('still asks about text the person never saw when a change to it is undone', async () => {
+		const { answer, area, editor, store } = heldNote('Stored text');
+		area.value = 'x';
+		await answer(true);
+		for (const text of ['Changed elsewhere', 'Stored text']) {
+			store.text = text;
+			editor.documentChanged({} as never);
+			await answer(true);
+		}
+		expect(editor.conflict).toBe(true);
+		await expect(editor.save()).rejects.toThrow('has text you have not seen');
+		editor.useTheirs();
+		expect(area.value).toBe('Stored text');
+	});
+
 	it('takes a later change as its first read', async () => {
 		const { answer, area, editor } = heldNote('Stored text');
 		await answer(false);

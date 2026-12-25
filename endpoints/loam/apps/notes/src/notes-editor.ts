@@ -369,7 +369,13 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			this.#report();
 			return;
 		}
-		if (text === this.#saved || text === this.#saving) return;
+		// The other change was undone: no conflict is left, unless the person has yet to see the stored text.
+		if (text === this.#saved) {
+			this.#theirs = text;
+			if (!this.#unseen) this.conflict = false;
+			return;
+		}
+		if (text === this.#saving) return;
 		if (!this.dirty) {
 			this.#saved = text;
 			this.#unseen = false;
