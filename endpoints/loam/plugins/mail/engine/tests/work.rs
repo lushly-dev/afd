@@ -431,6 +431,77 @@ async fn a_rebuild_a_stop_left_is_carried_on_when_a_server_starts() {
     server.await.unwrap().unwrap();
 }
 
+/// Mail an older derivation read is read again while the server has nothing
+/// else to do, from the store alone: the provider is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_cannot_reach_its_provider_reads_stored_mail_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::at(directory.path().join("data"));
+    let hour = Duration::from_secs(3600);
+    {
+        let imap = Server::start(true, true);
+        {
+            let mut world = imap.world();
+            world.mailbox("INBOX", &[]);
+            // More than one batch reads.
+            for number in 1..=250 {
+                world.add("INBOX", message(number, "One", None, "first"), &[]);
+            }
+        }
+        let engine = engine_at(&home, imap.address.port(), hour, Limits::default());
+        let registry = loam_mail::registry(&engine).unwrap();
+        let synced = Local(&registry)
+            .run("mail-sync", json!({}), false, None)
+            .await;
+        assert!(synced.success, "{synced:?}");
+    }
+    // A port nothing listens on.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let engine = engine_at(&home, closed, hour, Limits::default());
+    let database = rusqlite::Connection::open(home.database()).unwrap();
+    database
+        .execute("UPDATE envelope SET parser = parser - 1, snippet = ''", [])
+        .unwrap();
+    let stale = || engine.with_store(|store| store.stale_count()).unwrap();
+    assert_eq!(stale(), 250);
+
+    // Held back, it reads nothing.
+    let paused = engine.work().pause().unwrap();
+    let (stop, server, forward) = serve(&engine, &home).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(stale(), 250);
+    drop(paused);
+    let started = Instant::now();
+    while stale() > 0 {
+        assert!(started.elapsed() < Duration::from_secs(60), "{}", stale());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let status = status_until(&forward, "a pass", |status| {
+        !status["work"]["sync"]["last"].is_null()
+    })
+    .await;
+    let pass = &status["work"]["sync"]["last"]["outcome"];
+    assert_eq!(
+        pass["error"]["code"],
+        json!("PROVIDER_UNAVAILABLE"),
+        "{status}"
+    );
+    let without: i64 = database
+        .query_row(
+            "SELECT count(*) FROM envelope WHERE snippet = ''",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(without, 0);
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reply_larger_than_a_call_may_return_is_refused_only_on_a_server() {
     let directory = tempfile::tempdir().unwrap();

@@ -17,12 +17,11 @@ use sha2::{Digest, Sha256};
 /// so that a later version can tell which rows to recompute.
 ///
 /// 2: the evidence of the specification's section 6.1, and the visible text
-/// in place of the plain part.
-///
-/// 3: what a sender's history needs (the specification's 7.1): the key of
-/// the message's own Message-ID and of the one it answers, its recipients,
-/// and when the provider received it.
-pub const PARSER_VERSION: u32 = 3;
+/// in place of the plain part. 3: what a sender's history needs (7.1): the
+/// key of the message's own Message-ID and of the one it answers, its
+/// recipients, and when the provider received it. 4: 6.2's closer reading of
+/// styles, and links there that hold only an image.
+pub const PARSER_VERSION: u32 = 4;
 
 /// The key of a Message-ID in the thread table: the first 16 bytes of its
 /// SHA-256.
