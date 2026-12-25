@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/tests/test_concurrent_start.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2e415ad1c454c7ccfd4e8e1924fe63a7ab053bfcdba32356093c1dce36e926f9",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Refuse a second start, or a delete, while an agent's session is opening (lushly-dev/afd#5741)"
+}
