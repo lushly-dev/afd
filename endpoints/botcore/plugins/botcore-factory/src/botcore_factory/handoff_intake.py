@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from botcore_factory import queue
+from botcore_factory.adapter import matches
 from botcore_factory.events import answer, emit, is_open
+from botcore_factory.gateway.secrets import ref_is_well_formed
 from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.world import IssueNotFound, WorldError
 
@@ -402,6 +404,55 @@ def _drop_for_missing_issue(
         ),
     )
     actions.append(f"dropped handoff {req_id}: issue #{number} not found")
+
+
+def _validate_inbox_issues(req: dict[str, Any]) -> tuple[bool, list[int] | None]:
+    """Validate untrusted inbox ``issues`` before deduplication so non-hashable elements never
+    raise TypeError. Returns ``None`` when ``issues`` is omitted or null so callers can distinguish
+    an omitted field (preserve prior issues) from an explicit empty list ``[]`` (clear)."""
+    if "issues" not in req or req["issues"] is None:
+        return True, None
+    raw = req["issues"]
+    if not isinstance(raw, list):
+        return False, None
+    seen: set[int] = set()
+    cleaned: list[int] = []
+    for item in raw:
+        if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+            return False, None
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    if len(cleaned) > queue.MAX_SESSION_ISSUES:
+        return False, None
+    return True, cleaned
+
+
+def _inbox_rejection_reason(
+    factory: Factory, state: dict[str, Any], req: dict[str, Any]
+) -> tuple[str | None, list[int] | None]:
+    """Check request eligibility against current state BEFORE superseding any older inbox entry."""
+    branch = str(req["branch"])
+    is_session = req.get("session") is True
+    cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
+    if is_session:
+        if req.get("gatewayRoute") not in ("session", "owner"):
+            return f"unauthenticated session route {req.get('gatewayRoute')!r}", None
+        if (
+            branch == factory.config.base_branch
+            or not ref_is_well_formed(f"refs/heads/{branch}")
+            or matches(branch, factory.config.ignore_branches)
+        ):
+            return f"disallowed session branch {branch}", None
+        if cell is not None and not cell.get("session"):
+            return f"{branch} belongs to a fleet cell", None
+        issues_ok, req_issues = _validate_inbox_issues(req)
+        if not issues_ok:
+            return f"malformed issues on {branch}", None
+        return None, req_issues
+    if cell is None or cell.get("session"):
+        return f"no cell for {branch}", None
+    return None, None
 
 
 def _ticks(value: Any) -> int:

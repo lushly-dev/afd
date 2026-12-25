@@ -1505,3 +1505,111 @@ def test_coverage_deferred_slot_cleanup_retries_before_disk_check_without_losing
     assert f"cleaned coverage slot's build output ({rel})" in actions
     assert run.world_data()["slotOutputs"]["coverage"] == []
     assert run.state()["lane"]["paused"] is True  # Paused on disk_short AFTER cleanup ran.
+
+
+@pytest.mark.parametrize("command", ["lane_drop", "lane_enqueue"])
+async def test_replacing_a_validating_entry_stops_its_job(make_run, command):
+    """#5960: lane_drop is the control; lane_enqueue must also stop the old job and release its
+    slot hold before the slot is used again."""
+    front, nxt = "feat/export-csv", "fix/retry-backoff"
+    run = make_run("running")
+    run.change_world(outcomes={"validate": {front: "running", nxt: "running"}})
+    assert run_steps(run) == [f"validating {front} in slot 1"]
+    job = entry_of(run, front)["run"]
+    assert set(run.world_data()["processes"]["running"]) == {job}
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+
+    if command == "lane_drop":
+        session = await run.take_lane()
+        result = await run.call("lane_drop", branch=front, reason="superseded", session=session)
+    else:
+        run.change_world(
+            worktrees={"wt/export-csv": {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}}
+        )
+        result = await run.call("lane_enqueue", worktree="wt/export-csv", title="t")
+    assert result.success, result.error
+    assert run.world_data()["hostLock"]["owner"] is None
+
+    assert f"validating {nxt} in slot 1" in run_steps(run)
+    live = run.world_data()["processes"]["running"]
+    assert job not in live, f"{job} still runs in slot 1 beside {sorted(set(live) - {job})}"
+
+
+@pytest.mark.parametrize("failure", ["kill-error", "still-alive"])
+async def test_requeueing_a_validating_entry_keeps_its_slot_when_stop_is_unconfirmed(
+    make_run, failure
+):
+    """#5960: if the old job cannot be confirmed stopped, its slot is never handed to another
+    job."""
+    front, nxt = "feat/export-csv", "fix/retry-backoff"
+    run = make_run("running")
+    run.change_world(outcomes={"validate": {front: "running", nxt: "running"}})
+    assert run_steps(run) == [f"validating {front} in slot 1"]
+    if failure == "kill-error":
+        job = entry_of(run, front)["run"]
+        run.change_world(outcomes={"kill": {job: "fail: permission denied"}})
+    else:
+        # Real-style handle missing its start time: kill cannot verify identity and pid stays alive.
+        job = "4200001@"
+        with run.store.update("real-style handle") as state:
+            state["queue"][0]["run"] = job
+        procs = run.world_data()["processes"]
+        procs.setdefault("alive", []).append(4200001)
+        procs["running"][job] = procs["running"].pop("run-1")
+        run.change_world(processes=procs)
+
+    run.change_world(
+        worktrees={"wt/export-csv": {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}}
+    )
+    result = await run.call("lane_enqueue", worktree="wt/export-csv", title="t")
+    assert not result.success
+    assert result.error.code == "VALIDATION_STOP_UNCONFIRMED"
+    assert entry_of(run, front)["state"] == "validating"
+    assert entry_of(run, front)["slot"] == "1"
+    assert [h["id"] for h in run.world_data()["hostLock"]["owner"]["holds"]] == ["slot:1"]
+    assert f"validating {nxt} in slot 1" not in run_steps(run)
+
+
+@pytest.mark.parametrize("outcome", ["fail", "pass"])
+async def test_old_validation_finishes_cleanly_after_stop_unconfirmed_moved_queue_ref(
+    make_run, outcome
+):
+    """#5960: after VALIDATION_STOP_UNCONFIRMED leaves the old entry active while origin's queue
+    ref already moved to the newer head, letting the old validation finish (eject or merge) keeps
+    the newer queue ref and does not pause the lane."""
+    front = "feat/export-csv"
+    run = make_run("running")
+    run.change_world(outcomes={"validate": {front: "running"}})
+    assert run_steps(run) == [f"validating {front} in slot 1"]
+    job = entry_of(run, front)["run"]
+    run.change_world(
+        outcomes={"kill": {job: "fail: permission denied"}},
+        worktrees={"wt/export-csv": {"head": "e5f6a7b", "review": {"head": "e5f6a7b"}}},
+    )
+    result = await run.call("lane_enqueue", worktree="wt/export-csv", title="t")
+    assert not result.success and result.error.code == "VALIDATION_STOP_UNCONFIRMED"
+
+    run.change_world(
+        outcomes={"validate": {front: "fail: FAIL x" if outcome == "fail" else "pass"}}
+    )
+    run_steps(run, 3)
+    assert not run.state()["lane"]["paused"]
+    assert not events(run, "lane-error")
+    if outcome == "fail":
+        assert events(run, "ejected")[0]["branch"] == front
+    else:
+        assert events(run, "merged")[0]["branch"] == front
+    refs = {r["branch"]: r["head"] for r in run.world_data()["originQueueRefs"]}
+    assert refs[front] == "e5f6a7b"
+
+
+def test_queue_ref_moved_does_not_swallow_non_head_moved_gateway_error():
+    """#5960: a structured GatewayError whose code is not HEAD_MOVED must not be treated as a
+    moved queue ref even if its message names a branch containing HEAD_MISMATCH words."""
+    from botcore_factory.lane_base import queue_ref_moved
+    from botcore_factory.world import GatewayError
+
+    assert queue_ref_moved(GatewayError("HEAD_MOVED", "refs/factory/queue/a moved"))
+    assert not queue_ref_moved(
+        GatewayError("REF_NOT_ALLOWED", "cannot delete refs/factory/queue/fix/match-head")
+    )

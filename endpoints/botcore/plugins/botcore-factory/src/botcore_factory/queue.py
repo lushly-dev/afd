@@ -33,6 +33,7 @@ from botcore_factory.body_check import (
 )
 from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
+from botcore_factory.dequeue import ValidationStopUnconfirmed, dequeue_branch
 from botcore_factory.events import answer, emit
 from botcore_factory.gateway.reviews import review_refusal
 from botcore_factory.labels import Trust, outside_reason
@@ -564,6 +565,7 @@ def _check_inputs(
 
 
 def _admit(
+    factory: Factory,
     state: dict[str, Any],
     entry: dict[str, Any],
     repaired: bool,
@@ -572,12 +574,24 @@ def _admit(
     hold_reasons: list[str] | None = None,
 ) -> tuple[str, int, str | None]:
     """Queue the entry (a repair at the front, behind a branch already merging) or hold it when
-    an owner hold applies (``gate-change``) or the queue is full."""
+    an owner hold applies (``gate-change``) or the queue is full.
+
+    Replacing an existing validating entry stops its job or Loam OS run, destroys its machine and
+    releases its slot hold through ``lane-drop``'s path before removing it. Raises
+    :class:`ValidationStopUnconfirmed` (leaving the old entry and its slot hold intact) if the
+    old validation cannot be confirmed stopped.
+    """
     previous = next((e for e in state["queue"] if e.get("branch") == entry["branch"]), None)
     if previous is not None and previous.get("pr"):
         entry["pr"] = previous["pr"]  # Its PR stays open; the next push updates it.
-    for listing in (state["queue"], state["held"]):
-        listing[:] = [item for item in listing if item.get("branch") != entry["branch"]]
+    dequeue_branch(
+        factory,
+        state,
+        entry["branch"],
+        reason="superseded",
+        delete_queue_ref=False,
+        confirm_stop=True,
+    )
     if hold_reason is not None:
         held_entry = {**entry, "state": "held", "holdReason": hold_reason}
         if hold_reasons:
@@ -596,6 +610,35 @@ def _admit(
         return "held", len(state["held"]), "queue-full"
     state["queue"].append(entry)
     return "queued", len(state["queue"]), None
+
+
+def _admit_or_refuse(
+    factory: Factory,
+    state: dict[str, Any],
+    entry: dict[str, Any],
+    repaired: bool,
+    *,
+    hold_reason: str | None = None,
+    hold_reasons: list[str] | None = None,
+) -> tuple[str, int, str | None]:
+    try:
+        return _admit(
+            factory,
+            state,
+            entry,
+            repaired,
+            hold_reason=hold_reason,
+            hold_reasons=hold_reasons,
+        )
+    except ValidationStopUnconfirmed as exc:
+        raise Refusal(
+            "VALIDATION_STOP_UNCONFIRMED",
+            f"{entry['branch']}'s running validation could not be confirmed stopped: {exc.detail}",
+            "Wait for the running validation to finish or stop it on the lane host, then "
+            "lane-enqueue again; its slot was kept held so no other job shares it",
+            recovery=EXTERNAL,
+            **({"slot": exc.slot} if exc.slot else {}),
+        ) from exc
 
 
 def _find_cell(state: dict[str, Any], branch: str) -> dict[str, Any]:
@@ -1127,8 +1170,8 @@ def enqueue(
             **({"testChanges": report} if report is not None else {}),
         }
         gate_hold = change_report.GATE_CHANGE_HOLD if hold_reasons else None
-        placed, position, hold_reason = _admit(
-            state, entry, repaired, hold_reason=gate_hold, hold_reasons=hold_reasons
+        placed, position, hold_reason = _admit_or_refuse(
+            factory, state, entry, repaired, hold_reason=gate_hold, hold_reasons=hold_reasons
         )
         change_id = _record_trunk_enqueue(
             factory,

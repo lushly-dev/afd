@@ -14,6 +14,7 @@ from botcore.failures import disk_full, failing_tests
 from botcore_factory.claims import parse_time
 from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
 from botcore_factory.fixture_previews import preview_run, screens_run
+from botcore_factory.fixture_runs import FixturePlans as FixturePlans
 from botcore_factory.fixture_runs import body_check_run as _body_check_run
 from botcore_factory.fixture_runs import test_changes_run as _test_changes_run
 from botcore_factory.fixture_runs import units_run as _units_run
@@ -22,6 +23,7 @@ from botcore_factory.fixture_writers import FixtureWriters
 from botcore_factory.gateway.reviews import lane_name, lane_refusal
 from botcore_factory.job import final_attempts, flaky
 from botcore_factory.labels import ACCEPTED, acceptance_from, author_identity
+from botcore_factory.validation_lock import parse_job_handle
 from botcore_factory.world import (
     LANE_HOST_VARIABLE,
     TAIL_LINES,
@@ -33,7 +35,6 @@ from botcore_factory.world import (
     Issue,
     MergeOutcome,
     MergeProgress,
-    Plan,
     PrChange,
     PullRequest,
     QueueEntry,
@@ -1223,26 +1224,6 @@ class FixtureMachine:
         return str(val) if val is not None else None
 
 
-class FixturePlans:
-    def __init__(self, store: FixtureWorld) -> None:
-        self.store = store
-
-    def read(self) -> list[Plan]:
-        if self.store.data.get("plansUnreadable"):
-            raise WorldError("The fixture's plans are unreadable")
-        return [
-            Plan(
-                raw["id"],
-                raw.get("provider", ""),
-                float(raw["used"]),
-                float(raw["elapsed"]),
-                raw.get("resetsAt"),
-                raw.get("stale"),
-            )
-            for raw in self.store.data.get("plans", [])
-        ]
-
-
 class FixtureProcesses:
     """Only this process, and pids the fixture lists as alive, are running."""
 
@@ -1320,6 +1301,13 @@ class FixtureProcesses:
         return Completed(args, 0, tail, "", flaky=tuple(flaky(output)))
 
     def kill(self, handle: str) -> None:
+        _fail(self.store, "kill", handle)
+        pid, started = parse_job_handle(handle)
+        if pid is not None:
+            if started is not None:
+                self.terminate(pid, started)
+            if self.alive(pid, started):
+                return
         self._processes().get("running", {}).pop(handle, None)
         self.store.save()
 

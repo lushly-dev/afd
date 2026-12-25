@@ -42,6 +42,9 @@ RUN_LOG_MAX_PAGES = 10_000
 #: The entry's hold while the host cannot give a passed run's validate log: kept apart from
 #: ``machineHoldSince``, which each answered ``run-get`` clears.
 LOG_HOLD = "machineLogHoldSince"
+#: The entry's hold while ``machine-destroy`` cannot confirm a cancelled/lost run's container
+#: gone: kept apart from ``machineHoldSince``, which each answered ``run-get`` clears (#5960).
+DESTROY_HOLD = "machineDestroyHoldSince"
 #: The ``run-log`` warning that the host's retention removed the log (``host-prune``).
 LOG_EXPIRED = "LOG_EXPIRED"
 
@@ -965,8 +968,11 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
 
     # 4. lost, unexpected cancelled, or host fault (including supervisor.rs checkout failures)
     #    -> new machine, no ejection; cap repeated host-fault/lost retries per queued head.
+    #    Requeue (and release the slot) only once the old machine's destruction is confirmed,
+    #    so an unconfirmed stop/destroy never hands the slot to another branch (#5960).
     if state in ("lost", "cancelled") or fault == "host":
-        destroy_machine(step.world, entry, reason=reason or state or "host-fault", force=True)
+        if not _confirm_destroy_before_requeue(step, entry, host, reason or state or "host-fault"):
+            return
         if state == "lost" or fault == "host":
             _count_host_fault(step, entry, run_id, reason or state)
         step.requeue(entry, "restart", detail=f"Loam OS {state} ({reason or fault})")
@@ -986,6 +992,32 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
     # 6. Branch failure: failed, timed-out (no auto-retry), over-limit on disk, or a repeated
     #    memory stop (2b).
     _eject_failed_validation(step, entry, host, run, run_id, log_loc, memory, output)
+
+
+def _confirm_destroy_before_requeue(
+    step: Step, entry: dict[str, Any], host: LoamOsHost, reason: str
+) -> bool:
+    """Confirm ``entry``'s machine is destroyed before requeueing and releasing its slot."""
+    machine_id = entry.get("machineId")
+    if not machine_id:
+        return True
+    try:
+        dres = host.machine_destroy(str(machine_id), reason=reason, force=True)
+    except WorldError as exc:
+        _hold_or_trouble(step, entry, f"machine-destroy {machine_id}: {exc}", key=DESTROY_HOLD)
+        return False
+    if not destruction_confirmed(dres):
+        _hold_or_trouble(
+            step,
+            entry,
+            f"machine-destroy {machine_id} unconfirmed ({_result_detail(dres)})",
+            key=DESTROY_HOLD,
+        )
+        return False
+    entry.pop("machineId", None)
+    entry.pop("laneRuns", None)
+    entry.pop(DESTROY_HOLD, None)
+    return True
 
 
 def _hold_memory_stop(

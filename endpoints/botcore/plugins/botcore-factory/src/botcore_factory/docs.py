@@ -451,8 +451,11 @@ leave other machines and runs alone.
   the worktree conflicts with the base tip, naming the files and tip), `UNITS_FAILED` (in trunk
   mode, the base's `units` declaration could not be read or is invalid), `MERGE_QUEUED` (the
   branch's pull request is in GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the
-  worktree changed while the checks ran; they run outside the state lock), `WRITE_FAILED`. A
-  refusal writes nothing.
+  worktree changed while the checks ran; they run outside the state lock), `WRITE_FAILED`,
+  `VALIDATION_STOP_UNCONFIRMED` (the branch was already validating and its old job or Loam OS
+  run/machine could not be confirmed stopped; the old entry and its slot hold stay intact so no
+  other job shares the slot, though the new head's queue ref may already be pushed and in machine
+  mode `run-stop` may have been sent). Every earlier refusal writes nothing.
 - `lane_handoff(worktree, title?, body_file?, session?, issues?, part_files?)` -> as
   `lane_enqueue`, from a machine that is not the lane host (on the lane host it delegates to
   `lane_enqueue`). Runs the same local checks, pushes the head to `refs/factory/queue/<branch>`
@@ -472,7 +475,8 @@ leave other machines and runs alone.
   targets the base branch or a fleet cell's branch, plus the `lane_enqueue` refusals (`NOT_FOUND`,
   `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`, `REVIEW_MISSING`, `BODY_INVALID`,
   `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`,
-  `NOT_DISPATCHABLE`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`). The
+  `NOT_DISPATCHABLE`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`,
+  `VALIDATION_STOP_UNCONFIRMED` when delegated on the lane host). The
   lane host judges a request's issues by the author rule again when it ingests it, with the base's
   list, and drops one that fails. A failed issue read that may pass, or a base it cannot fetch,
   leaves the request in the

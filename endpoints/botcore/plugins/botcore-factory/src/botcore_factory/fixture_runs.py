@@ -5,10 +5,30 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from botcore_factory.world import Completed, WorldError
+from botcore_factory.world import Completed, Plan, WorldError
 
 if TYPE_CHECKING:
     from botcore_factory.fixture_world import FixtureWorld
+
+
+class FixturePlans:
+    def __init__(self, store: FixtureWorld) -> None:
+        self.store = store
+
+    def read(self) -> list[Plan]:
+        if self.store.data.get("plansUnreadable"):
+            raise WorldError("The fixture's plans are unreadable")
+        return [
+            Plan(
+                raw["id"],
+                raw.get("provider", ""),
+                float(raw["used"]),
+                float(raw["elapsed"]),
+                raw.get("resetsAt"),
+                raw.get("stale"),
+            )
+            for raw in self.store.data.get("plans", [])
+        ]
 
 
 def test_changes_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
