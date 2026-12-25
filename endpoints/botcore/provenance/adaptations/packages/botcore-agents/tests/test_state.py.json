@@ -2,9 +2,9 @@
   "path": "packages/botcore-agents/tests/test_state.py",
   "upstream_sha256": "981428e735231792c514f75765deec94abf868565121ee049fc9b9e5636d831f",
   "staged_sha256": "981428e735231792c514f75765deec94abf868565121ee049fc9b9e5636d831f",
-  "current_import_sha256": "981428e735231792c514f75765deec94abf868565121ee049fc9b9e5636d831f",
+  "current_import_sha256": "12803d8c1b230bdebcb255b873920574507e83ef91b39b13b18064e8bbd370d8",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
-  "import_classification": "unchanged-staged",
-  "import_reason": "Imported exact frozen staged-input bytes"
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Suggestions on not-found and state errors (lushly-dev/afd#5863)"
 }

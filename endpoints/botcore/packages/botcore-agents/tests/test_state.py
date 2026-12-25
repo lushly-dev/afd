@@ -420,7 +420,7 @@ class TestOrchestratorSaveLoad:
         mock_backend.save.side_effect = OSError("boom")
         orch = AgentOrchestrator(_minimal_config(), backend=mock_backend)
         result = await orch.save_state()
-        assert_error(result, "STATE_SAVE_ERROR")
+        assert assert_error(result, "STATE_SAVE_ERROR").suggestion
 
     @pytest.mark.asyncio
     async def test_backend_load_exception(self):
@@ -428,4 +428,4 @@ class TestOrchestratorSaveLoad:
         mock_backend.load.side_effect = OSError("boom")
         orch = AgentOrchestrator(_minimal_config(), backend=mock_backend)
         result = await orch.load_state()
-        assert_error(result, "STATE_LOAD_ERROR")
+        assert assert_error(result, "STATE_LOAD_ERROR").suggestion

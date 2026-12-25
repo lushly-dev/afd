@@ -333,7 +333,13 @@ class OrchestratorPersistenceMixin:
             )
         except Exception as exc:
             _orchestrator_logger.warning("State save failed: %s", exc)
-            return error("STATE_SAVE_ERROR", f"Failed to save state: {exc}")
+            return error(
+                "STATE_SAVE_ERROR",
+                f"Failed to save state: {exc}",
+                suggestion="Check that this process may write to the folder of state.path (agents "
+                "plugin config) and that the disk has space, then use state_save again. Do not "
+                "restart first: that drops the unsaved state",
+            )
 
     def _refuse_load_if_live(self) -> CommandResult[dict] | None:
         """The error naming the agents whose LLM session a restore would lose; None if none."""
@@ -390,4 +396,10 @@ class OrchestratorPersistenceMixin:
             )
         except Exception as exc:
             _orchestrator_logger.warning("State load failed: %s", exc)
-            return error("STATE_LOAD_ERROR", f"Failed to load state: {exc}")
+            return error(
+                "STATE_LOAD_ERROR",
+                f"Failed to load state: {exc}",
+                suggestion="Check that state.path in the agents plugin config names the state file "
+                "and that this process may read it, then use state_load again. If you change the "
+                "path, restart before loading",
+            )

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from afd import CommandResult, error, success
 
+from .errors import task_not_found
 from .models import AgentState, Task
 
 if TYPE_CHECKING:
@@ -93,12 +94,7 @@ class TaskOperationsMixin:
     async def cancel_task(self, task_id: str) -> CommandResult[dict]:
         """Cancel a pending, assigned, or running task."""
         if task_id not in self._tasks:
-            return error(
-                "TASK_NOT_FOUND",
-                f"No task with id {task_id!r}",
-                suggestion="Use task_list to see tracked tasks",
-                retryable=False,
-            )
+            return task_not_found(task_id)
 
         task = self._tasks[task_id]
         if task.status in TERMINAL_TASK_STATUSES:

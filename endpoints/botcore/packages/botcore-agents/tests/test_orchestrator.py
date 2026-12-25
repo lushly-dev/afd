@@ -58,7 +58,7 @@ class TestDeleteAgent:
 
     async def test_delete_nonexistent_agent(self, orchestrator: AgentOrchestrator):
         result = await orchestrator.delete_agent("ghost")
-        assert_error(result, "AGENT_NOT_FOUND")
+        assert assert_error(result, "AGENT_NOT_FOUND").suggestion
 
 
 class TestStartAgent:
@@ -71,7 +71,7 @@ class TestStartAgent:
 
     async def test_start_nonexistent_agent(self, orchestrator: AgentOrchestrator, mock_llm):
         result = await orchestrator.start_agent("ghost")
-        assert_error(result, "AGENT_NOT_FOUND")
+        assert assert_error(result, "AGENT_NOT_FOUND").suggestion
 
     async def test_double_start(self, orchestrator: AgentOrchestrator, mock_llm):
         await orchestrator.create_agent("researcher")
@@ -166,7 +166,7 @@ class TestStopAgent:
 
     async def test_stop_nonexistent(self, orchestrator: AgentOrchestrator, mock_llm):
         result = await orchestrator.stop_agent("ghost")
-        assert_error(result, "AGENT_NOT_FOUND")
+        assert assert_error(result, "AGENT_NOT_FOUND").suggestion
 
     async def test_stop_already_stopped(self, orchestrator: AgentOrchestrator, mock_llm):
         await orchestrator.create_agent("researcher")
@@ -191,7 +191,7 @@ class TestAssignTask:
 
     async def test_assign_to_nonexistent_agent(self, orchestrator: AgentOrchestrator, mock_llm):
         result = await orchestrator.assign_task("Do work", agent="ghost")
-        assert_error(result, "AGENT_NOT_FOUND")
+        assert assert_error(result, "AGENT_NOT_FOUND").suggestion
 
     async def test_assign_at_capacity(self, orchestrator: AgentOrchestrator, mock_llm):
         """Coder has max_concurrent_tasks=1; simulate already busy."""
@@ -255,7 +255,7 @@ class TestResumeTask:
 
     async def test_resume_missing_task(self, orchestrator: AgentOrchestrator, mock_llm):
         result = await orchestrator.resume_task("missing-task", agent="researcher")
-        assert_error(result, "TASK_NOT_FOUND")
+        assert assert_error(result, "TASK_NOT_FOUND").suggestion
 
     async def test_resume_completed_task_rejected(self, orchestrator: AgentOrchestrator, mock_llm):
         task = Task(description="Already done", status="completed")
@@ -282,7 +282,7 @@ class TestGetAgentStatus:
 
     async def test_status_nonexistent(self, orchestrator: AgentOrchestrator):
         result = orchestrator.get_agent_status("ghost")
-        assert_error(result, "AGENT_NOT_FOUND")
+        assert assert_error(result, "AGENT_NOT_FOUND").suggestion
 
 
 class TestGetTask:
@@ -299,7 +299,7 @@ class TestGetTask:
 
     def test_get_nonexistent_task(self, orchestrator: AgentOrchestrator):
         result = orchestrator.get_task("no-such-id")
-        assert_error(result, "TASK_NOT_FOUND")
+        assert assert_error(result, "TASK_NOT_FOUND").suggestion
 
 
 class TestHeartbeat:
@@ -317,7 +317,7 @@ class TestHeartbeat:
 
     def test_heartbeat_nonexistent(self, orchestrator: AgentOrchestrator):
         result = orchestrator.heartbeat("ghost")
-        assert_error(result, "AGENT_NOT_FOUND")
+        assert assert_error(result, "AGENT_NOT_FOUND").suggestion
 
 
 class TestAutosave:

@@ -96,6 +96,7 @@ class TestAssignTaskStream:
 
         assert [c.type for c in chunks] == ["error"]
         assert chunks[0].error.code == code
+        assert chunks[0].error.suggestion
         assert orchestrator.tasks == {}
 
     async def test_chat_failure_fails_the_task(self, orchestrator, mock_llm):
