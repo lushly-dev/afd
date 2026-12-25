@@ -379,8 +379,9 @@ async def llm_chat(
 ) -> CommandResult[dict]:
     """Send a message to an active LLM session.
 
-    Collects ``llm_chat_stream`` into a single result; cancelling the call aborts
-    the turn. Without ``timeout``, the Copilot SDK's default of 60 seconds applies.
+    Collects ``llm_chat_stream`` into a single result; cancelling the call or
+    reaching ``timeout`` aborts the turn. Without ``timeout``, the Copilot SDK's default
+    of 60 seconds applies.
     """
     async with contextlib.aclosing(
         llm_chat_stream(session_id, message, attachments, timeout)

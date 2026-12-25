@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from afd.testing import assert_error, assert_success
 
+from botcore_llm import chat_stream
 from botcore_llm.chat_stream import llm_chat_stream
 from botcore_llm.commands import llm_chat
 from botcore_llm.session import get_session_registry
@@ -283,6 +284,38 @@ async def test_cancelling_the_consumer_aborts_the_turn(register) -> None:
     assert session.aborted == 1
     assert session.unsubscribed == 1
     assert not first_data.is_set()
+
+
+async def test_a_timeout_aborts_the_turn_before_the_error_is_sent(register) -> None:
+    session = FakeSession(events=[_delta("part")], raises=TimeoutError("Timeout after 60s"))
+    aborted_at = [
+        (chunk.type, session.aborted) async for chunk in llm_chat_stream(register(session), "hi")
+    ]
+
+    assert aborted_at == [("progress", 0), ("data", 1), ("error", 1)]
+    assert session.aborted == 1
+
+
+async def test_a_timeout_while_the_consumer_holds_the_stream_aborts_the_turn(register) -> None:
+    session = FakeSession(raises=TimeoutError("Timeout after 60s"))
+    stream = llm_chat_stream(register(session), "hi")
+    await anext(stream)
+    await asyncio.sleep(0.01)
+    assert session.aborted == 1, "the abort waited for the consumer"
+    await stream.aclose()
+
+    assert session.aborted == 1
+
+
+async def test_a_stuck_abort_does_not_hold_back_the_timeout_error(register, monkeypatch) -> None:
+    """The SDK's abort waits without a limit for the runtime to answer."""
+    monkeypatch.setattr(chat_stream, "_ABORT_TIMEOUT", 0.01)
+    session = FakeSession(raises=TimeoutError("Timeout after 60s"))
+    session.abort = asyncio.Event().wait
+    result = await asyncio.wait_for(llm_chat(register(session), "hi"), 5)
+
+    assert_error(result, "CHAT_ERROR")
+    assert "llm_session_create" in result.error.suggestion
 
 
 async def test_llm_chat_unsubscribes_before_returning(register) -> None:

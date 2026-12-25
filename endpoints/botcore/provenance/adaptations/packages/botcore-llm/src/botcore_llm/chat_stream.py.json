@@ -2,9 +2,9 @@
   "path": "packages/botcore-llm/src/botcore_llm/chat_stream.py",
   "upstream_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
   "staged_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
-  "current_import_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
+  "current_import_sha256": "d25699988917dcab514194be9f3c4ccf9980e73159804106ac5d821dc7484fec",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
-  "import_classification": "unchanged-staged",
-  "import_reason": "Imported exact frozen staged-input bytes"
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Stop a chat turn that reaches its timeout (lushly-dev/afd#5738)"
 }
