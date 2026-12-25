@@ -15,6 +15,9 @@ async fn a_long_run_of_marks_and_tokens_is_masked_quickly() {
         "[REDACTED:",
         "password=hunter2hunter2&ghp_0123456789abcdefghijklmnopqrstuvwxyz&",
         "&password=hunter2hunter2",
+        "\"token\": \"ghp_0123456789abcdefghijklmnopqrstuvwxyz\", \"password\": \"hunter2hunter2\", ",
+        "token=abcdefgh;password= ",
+        "token=",
     ] {
         // A unit of fields follows one token, so one match holds a long run of them beside it.
         let mut text = String::new();
