@@ -1459,8 +1459,14 @@ do with it:
   `CommandContext::output_budget()` into it) and **fits its result to it
   structurally**: fewer hits (then
   `RESULTS_LIMITED`), shorter snippets, a shorter window (then
-  `WINDOW_LIMITED` with `nextFromLine`), fewer list entries (then a cursor).
-  It never truncates JSON. AFD's own check (step 0) is the backstop.
+  `WINDOW_LIMITED` with `nextFromLine`), fewer list entries (then a cursor;
+  in `knowledge-list`, `knowledge-stale`, `knowledge-proposal-list`,
+  `knowledge-changes` and `knowledge-outline` over a collection, a page cut
+  to no entry keeps the
+  cursor it was given, since a null one ends the list, and its warning asks
+  for a larger budget; a first page with room for none returns its first
+  entry anyway, which AFD's check refuses as `OUTPUT_BUDGET_EXCEEDED` with
+  the sizes to ask for, `spec/output-budgets.md` B4 and B5, #5717). It never truncates JSON. AFD's own check (step 0) is the backstop.
 - Callers ask for a smaller or larger budget per call through AFD's
   mechanism, up to the command's maximum.
 

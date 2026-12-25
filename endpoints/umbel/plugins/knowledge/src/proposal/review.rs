@@ -8,7 +8,7 @@ use umbel_store::{ContentHash, Expect, canonical_json};
 
 use super::common::{self, Caller};
 use super::model::{KIND, Proposal, State, Withdrawal};
-use crate::budget::fit_count;
+use crate::budget::{fit_count, fit_page};
 use crate::fail;
 
 /// The most records one list call looks at.
@@ -44,7 +44,8 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
             .clamp(1, 200),
     )
     .unwrap_or(50);
-    let mut after = text("after").map(str::to_owned);
+    let started = text("after").map(str::to_owned);
+    let mut after = started.clone();
     let mut found: Vec<Proposal> = Vec::new();
     let mut examined = 0usize;
     let mut last: Option<String> = None;
@@ -82,10 +83,12 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
     let items: Vec<Value> = found.iter().map(listed).collect();
     let total = items.len();
     let build = |kept: usize| {
+        // A page cut to none continues from where it began: a null cursor ends the list.
         let next = if kept < total {
             kept.checked_sub(1)
                 .and_then(|last| found.get(last))
                 .map(|p| p.id.clone())
+                .or_else(|| started.clone())
         } else {
             cursor.clone()
         };
@@ -98,13 +101,17 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
         if kept < total {
             outcome = outcome.with_warning_details(
                 "RESULTS_LIMITED",
-                "fewer proposals are shown than were found, to fit the output budget; continue from nextAfter",
+                if kept == 0 {
+                    "no proposal fits the output budget; ask for a larger budget, then continue from nextAfter"
+                } else {
+                    "fewer proposals are shown than were found, to fit the output budget; continue from nextAfter"
+                },
                 json!({ "found": total, "shown": kept }),
             );
         }
         outcome
     };
-    let (_, outcome) = fit_count(total, cx.call().output_budget, build);
+    let (_, outcome) = fit_page(total, cx.call().output_budget, started.is_none(), build);
     outcome
 }
 

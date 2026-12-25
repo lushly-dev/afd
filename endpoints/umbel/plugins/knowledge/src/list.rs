@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
 use umbel_store::{ChangeKind, ListQuery};
 
-use crate::budget::fit_count;
+use crate::budget::fit_page;
 use crate::doc::label;
 use crate::fail;
 
@@ -15,6 +15,7 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
         return fail::no_space();
     };
     let text = |name: &str| input.get(name).and_then(Value::as_str).map(str::to_owned);
+    let after = text("after");
     let limit = input
         .get("limit")
         .and_then(Value::as_u64)
@@ -26,7 +27,7 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
             collection: text("collection"),
             prefix: text("prefix"),
             doc_type: text("type"),
-            after: text("after"),
+            after: after.clone(),
             limit: u32::try_from(limit).unwrap_or(50),
         },
     ) {
@@ -58,8 +59,11 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
     let total = items.len();
     let next = page.next;
     let build = |kept: usize| {
+        // A page cut to none continues from where it began: a null cursor ends the list.
         let cursor = if kept < total {
-            kept.checked_sub(1).and_then(|last| ids.get(last).cloned())
+            kept.checked_sub(1)
+                .and_then(|last| ids.get(last).cloned())
+                .or_else(|| after.clone())
         } else {
             next.clone()
         };
@@ -73,13 +77,17 @@ pub(crate) fn list(input: &Value, cx: &mut Cx) -> Outcome {
         if kept < total {
             outcome = outcome.with_warning_details(
                 "RESULTS_LIMITED",
-                "fewer documents are shown than the page held, to fit the output budget; continue from nextAfter",
+                if kept == 0 {
+                    "no document fits the output budget; ask for a larger budget, then continue from nextAfter"
+                } else {
+                    "fewer documents are shown than the page held, to fit the output budget; continue from nextAfter"
+                },
                 json!({ "found": total, "shown": kept }),
             );
         }
         outcome
     };
-    let (_, outcome) = fit_count(total, cx.call().output_budget, build);
+    let (_, outcome) = fit_page(total, cx.call().output_budget, after.is_none(), build);
     outcome
 }
 
@@ -176,13 +184,17 @@ pub(crate) fn changes(input: &Value, cx: &mut Cx) -> Outcome {
         if kept < total {
             outcome = outcome.with_warning_details(
                 "RESULTS_LIMITED",
-                "fewer changes are shown than were found, to fit the output budget; continue from nextAfterRev",
+                if kept == 0 {
+                    "no change fits the output budget; ask for a larger budget, then continue from nextAfterRev"
+                } else {
+                    "fewer changes are shown than were found, to fit the output budget; continue from nextAfterRev"
+                },
                 json!({ "found": total, "shown": kept }),
             );
         }
         outcome
     };
-    let (_, outcome) = fit_count(total, cx.call().output_budget, build);
+    let (_, outcome) = fit_page(total, cx.call().output_budget, after == 0, build);
     outcome
 }
 

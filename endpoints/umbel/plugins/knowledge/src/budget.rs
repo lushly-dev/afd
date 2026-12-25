@@ -67,3 +67,21 @@ pub(crate) fn fit_count(
     }
     (low, build(low))
 }
+
+/// As [`fit_count`], for a page of a list; `first` when the caller sent no cursor. A first page
+/// with room for none of its entries has no cursor to continue from, and a null one would read as
+/// the end of the list, so the page with one entry is returned anyway: AFD's check refuses it as
+/// `OUTPUT_BUDGET_EXCEEDED` with the sizes the caller needs to ask again (`spec/output-budgets.md`
+/// B4 and B5), and if it does fit after all, it is a page like any other.
+pub(crate) fn fit_page(
+    total: usize,
+    budget: Option<u64>,
+    first: bool,
+    build: impl Fn(usize) -> Outcome,
+) -> (usize, Outcome) {
+    let (kept, outcome) = fit_count(total, budget, &build);
+    if kept == 0 && total > 0 && first {
+        return (1, build(1));
+    }
+    (kept, outcome)
+}

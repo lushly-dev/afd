@@ -13,7 +13,7 @@ use umbel_okf::structure::Heading;
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
 use umbel_store::{DocMeta, ListQuery};
 
-use crate::budget::fit_count;
+use crate::budget::{fit_count, fit_page};
 use crate::doc::{label, load};
 use crate::fail;
 
@@ -198,7 +198,8 @@ fn directory(
             .collect();
         let total = entries.len();
         let last_id = |kept: usize| kept.checked_sub(1).map(|at| entries[at].id.clone());
-        let (_, outcome) = fit_count(total, cx.call().output_budget, |kept| {
+        let first = after.is_none();
+        let (_, outcome) = fit_page(total, cx.call().output_budget, first, |kept| {
             let mut root = Dir::default();
             for meta in &entries[..kept] {
                 let mut node = &mut root;
@@ -235,7 +236,11 @@ fn directory(
             if kept < total {
                 outcome = outcome.with_warning_details(
                     "RESULTS_LIMITED",
-                    "fewer documents are listed than were found, to fit the output budget; continue from truncatedAt",
+                    if kept == 0 {
+                        "no document fits the output budget; ask for a larger budget, then continue from truncatedAt"
+                    } else {
+                        "fewer documents are listed than were found, to fit the output budget; continue from truncatedAt"
+                    },
                     json!({ "found": total, "shown": kept }),
                 );
             }

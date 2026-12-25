@@ -1966,7 +1966,7 @@ pull request. The test suite does not assert a wall-clock time.
 
 `umbel-hook import <harness> <dir> [--project p] [--class c]`: reads `*.md` directly in a directory **the person names**, skipping `MEMORY.md`, which
 is an index, and `umbel-*.md`, which are its own exports. It never searches a home directory. A file's YAML frontmatter is read by a small subset reader
-for `name`, `description` and `type`: `feedback` maps to `procedural`, `episode` to `episodic`, anything else or none to `semantic`, or `--class`. Each file
+for `name`, `description` and `type` (also read directly under a top-level `metadata:`, where Claude Code writes it; a top-level `type` wins): `feedback` maps to `procedural`, `episode` to `episodic`, anything else or none to `semantic`, or `--class`. Each file
 is one entry, `subject` from `name`, else the file stem.
 
 **Splitting an import.** Files go in sorted name order into calls of at most 800 KiB and 256 entries. A file over 64 KiB is split at line boundaries into
@@ -2738,7 +2738,8 @@ items 4 and 6 export less than the text did. The host is unchanged.
    is not exported, and the hook counts it.
 5. **How the hook reads a directory.** Only regular files directly in it: a link, a file over 16 MiB or
    one that is not UTF-8 is skipped and counted. The subset reader takes top-level `key: value` lines,
-   plain, single- or double-quoted; no closing `---` means no frontmatter. `--class` replaces the default
+   plain, single- or double-quoted, and a `type` directly under a top-level `metadata:` when no top-level
+   `type` is given; no closing `---` means no frontmatter. `--class` replaces the default
    `semantic` only, so a `type` of `feedback` or `episode` keeps its class. The `description`, when
    present, leads the text, then a blank line and the body, so nothing the file said is lost. A subject is
    one line, control characters as spaces, at most 256 characters with room for a part's suffix. A part

@@ -20,6 +20,7 @@ mod exit_thousand;
 mod graph;
 mod index;
 mod journal_modes;
+mod list_cursor;
 mod open_find;
 mod preview;
 mod proposals;

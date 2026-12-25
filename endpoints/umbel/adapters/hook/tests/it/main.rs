@@ -8,4 +8,5 @@ mod claude_code;
 mod fail_open;
 mod generic;
 mod import_export;
+mod import_nested_type;
 mod settings_merge;

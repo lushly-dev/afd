@@ -155,6 +155,7 @@ pub(crate) fn build(
     // The replacement supersedes this document.
     if let Some(value) = &document.superseded_by
         && let Some(successor) = successor(value, id, collections)
+        && usable(&successor)
     {
         found.edge(&doc_node(&successor), &me, "supersedes", 1);
     }

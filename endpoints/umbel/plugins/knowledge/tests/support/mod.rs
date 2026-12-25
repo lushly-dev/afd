@@ -356,6 +356,47 @@ pub fn code(result: &Value) -> &str {
     result["error"]["code"].as_str().unwrap()
 }
 
+/// A first page of a list that AFD's own check refused as over the output budget `ask`: the
+/// refusal carries the sizes and the recovery (`spec/output-budgets.md` B5), and asking again for
+/// its `actualBytes` serves a page with at least one entry, which is returned.
+pub async fn refused_for_size(
+    fx: &Fx,
+    actor: Actor,
+    command: &str,
+    input: Value,
+    ask: u64,
+) -> Value {
+    let refused = fx
+        .with_budget(actor.clone(), command, input.clone(), ask)
+        .await;
+    assert_eq!(
+        code(&refused),
+        "OUTPUT_BUDGET_EXCEEDED",
+        "{command}: {refused}"
+    );
+    let error = &refused["error"];
+    let details = &error["details"];
+    assert_eq!(details["limitBytes"], ask, "{command}: {refused}");
+    let actual = details["actualBytes"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{command}: no actualBytes: {refused}"));
+    let max = details["maxBytes"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{command}: no maxBytes: {refused}"));
+    assert!(ask < actual && actual <= max, "{command}: {refused}");
+    let suggestion = error["suggestion"].as_str().unwrap_or_default();
+    assert!(
+        suggestion.contains("dev.afd/outputBudget"),
+        "{command}: {refused}"
+    );
+    let served = fx.with_budget(actor, command, input, actual).await;
+    assert!(
+        data(&served)["count"].as_u64().unwrap_or_default() >= 1,
+        "{command}: {served}"
+    );
+    served
+}
+
 /// The document ids of a search's hits, in order.
 pub fn hit_ids(result: &Value) -> Vec<String> {
     data(result)["hits"]

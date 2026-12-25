@@ -5,3 +5,4 @@ mod draft;
 mod flag_rate;
 mod frontmatter;
 mod structure;
+mod successor_dotted_id;

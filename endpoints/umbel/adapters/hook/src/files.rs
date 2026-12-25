@@ -2,8 +2,9 @@
 //! subset a harness's memory file opens with, and the double-quoted strings an export writes.
 //!
 //! The subset reader takes only top-level `key: value` lines between a first line `---` and the
-//! next `---`, each value plain, single-quoted or double-quoted. Anything else in the block is
-//! ignored, and a file with no closing line has no frontmatter.
+//! next `---`, each value plain, single-quoted or double-quoted, and a `type` directly under a
+//! top-level `metadata:` (where Claude Code writes it) when there is no top-level `type`. Anything
+//! else in the block is ignored, and a file with no closing line has no frontmatter.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -92,20 +93,44 @@ pub(crate) fn frontmatter(text: &str) -> (Front, &str) {
     if !closed {
         return (Front::default(), text);
     }
+    // Claude Code writes the type under `metadata:`; a top-level `type` wins over it.
+    let mut in_metadata = false;
+    let mut metadata_indent = None;
+    let mut nested_kind = None;
     for line in fields {
-        if line.starts_with([' ', '\t', '#']) {
+        let body = line.trim_start_matches([' ', '\t']);
+        if body.is_empty() || body.starts_with('#') {
             continue;
         }
+        let indent = line.len() - body.len();
+        if indent > 0 {
+            // Only the fields directly under a top-level `metadata:`, at its first field's indent.
+            if in_metadata
+                && *metadata_indent.get_or_insert(indent) == indent
+                && let Some(("type", value)) = body.split_once(':').map(|(k, v)| (k.trim(), v))
+            {
+                nested_kind = Some(scalar(value.trim()));
+            }
+            continue;
+        }
+        in_metadata = false;
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let value = scalar(value.trim());
+        let value = value.trim();
         match key.trim() {
-            "name" => front.name = Some(value),
-            "description" => front.description = Some(value),
-            "type" => front.kind = Some(value),
+            "name" => front.name = Some(scalar(value)),
+            "description" => front.description = Some(scalar(value)),
+            "type" => front.kind = Some(scalar(value)),
+            "metadata" if value.is_empty() || value.starts_with('#') => {
+                in_metadata = true;
+                metadata_indent = None;
+            }
             _ => {}
         }
+    }
+    if front.kind.is_none() {
+        front.kind = nested_kind;
     }
     (front, &text[offset..])
 }
@@ -198,6 +223,13 @@ mod tests {
         assert_eq!(front.description.as_deref(), Some("plain words"));
         assert_eq!(front.kind.as_deref(), Some("feedback"));
         assert_eq!(body, "\nThe body.\n");
+        // The type under `metadata`, the form Claude Code writes now; a top-level one wins.
+        let nested = "---\nname: x\nmetadata:\n  origin: a\n  type: feedback\n  deeper:\n    type: episode\n---\n";
+        assert_eq!(frontmatter(nested).0.kind.as_deref(), Some("feedback"));
+        let both = "---\ntype: episode\nmetadata:\n  type: feedback\n---\n";
+        assert_eq!(frontmatter(both).0.kind.as_deref(), Some("episode"));
+        let other = "---\nother:\n  type: feedback\n---\n";
+        assert_eq!(frontmatter(other).0.kind, None);
         // No closing fence: no frontmatter.
         let (front, body) = frontmatter("---\nname: x\nno end");
         assert_eq!(front, Front::default());
