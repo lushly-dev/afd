@@ -402,11 +402,14 @@ function applyClaims(
 			);
 			const level: CoverageLevel = why ? 'asserted' : 'verified';
 			if (RANK[level] < RANK[owed.level]) continue;
-			if (RANK[level] > RANK[owed.level]) owed.evidence = [];
+			if (RANK[level] > RANK[owed.level]) {
+				owed.evidence = [];
+				owed.evidenceCount = 0;
+			}
 			owed.level = level;
 			if (why) owed.reason = why;
 			else delete owed.reason;
-			owed.evidenceCount = owed.evidence.length + 1;
+			owed.evidenceCount++;
 			owed.evidence = [
 				...owed.evidence,
 				{ specimen, checkpoint, target: element.ref, expectations: claim.expectations },
