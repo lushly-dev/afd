@@ -11,7 +11,7 @@ from afd import CommandResult
 
 from botcore_connectors.audit import AuditLogger
 from botcore_connectors.auth import CredentialResolver
-from botcore_connectors.base import ConnectorBase, ConnectorContext
+from botcore_connectors.base import ConnectorBase, ConnectorContext, _parse_retry_after
 from botcore_connectors.config import GitHubConnectorConfig
 from botcore_connectors.errors import (
     GITHUB_ERROR_REMAP,
@@ -51,6 +51,7 @@ class GitHubConnector(ConnectorBase):
         self._search_rate_reset: float | None = None
         self._current_path: str = ""  # tracks path for _backoff context
         self._last_status: int | None = None  # status of the answer _backoff follows
+        self._last_retry_after: float | None = None  # seconds the last answer said to wait
 
     @property
     def default_repo(self) -> str | None:
@@ -92,6 +93,7 @@ class GitHubConnector(ConnectorBase):
         response = await super()._send(method, path, json, params, headers)
         self._capture_rate_headers(path, response)
         self._last_status = response.status_code
+        self._last_retry_after = _parse_retry_after(response)
         return response
 
     def _capture_rate_headers(self, path: str, response: httpx.Response) -> None:
@@ -120,6 +122,21 @@ class GitHubConnector(ConnectorBase):
         else:
             self._api_rate_remaining = remaining
             self._api_rate_reset = reset
+
+    def _rate_limit_in_403(self, *, is_search: bool) -> CommandResult[dict[str, Any]] | None:
+        """The rate limit the last 403 reports, or None when it is a permission refusal.
+
+        GitHub answers 403 for a used-up limit (no requests remain) and for a secondary
+        limit (``Retry-After``) as well as for a missing permission.
+        """
+        remaining = self._search_rate_remaining if is_search else self._api_rate_remaining
+        if remaining == 0:
+            if is_search:
+                return github_search_rate_limited()
+            return github_rate_limited(self._api_rate_reset)
+        if self._last_retry_after is not None:
+            return github_rate_limited(retry_after_seconds=self._last_retry_after)
+        return None
 
     # -- _backoff override: wait for X-RateLimit-Reset when rate limited -------
 
@@ -172,6 +189,13 @@ class GitHubConnector(ConnectorBase):
             new_code = GITHUB_ERROR_REMAP[result.error.code]
             new_error = result.error.model_copy(update={"code": new_code})
             result = result.model_copy(update={"error": new_error, "success": False})
+
+        # A 403 can be a rate limit: report it as the pre-flight check would.
+        if result.error is not None and result.error.code == "FORBIDDEN":
+            limited = self._rate_limit_in_403(is_search=is_search)
+            if limited is not None and limited.error is not None:
+                limit_error = limited.error.model_copy(update={"message": result.error.message})
+                result = result.model_copy(update={"error": limit_error})
 
         # Emit audit log entry (spec 04 — non-blocking, never crashes pipeline).
         meta = result.metadata

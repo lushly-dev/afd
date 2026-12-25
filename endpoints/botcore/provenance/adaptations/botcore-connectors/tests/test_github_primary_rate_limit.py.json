@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_primary_rate_limit.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f824b9b70868cff5e0b29d4ab2a1e9301d8b8407f22c2d5446026a6de5156d34",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750)"
+}

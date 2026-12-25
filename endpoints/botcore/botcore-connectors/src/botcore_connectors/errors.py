@@ -232,12 +232,18 @@ def github_not_found(resource: str) -> CommandResult[dict[str, Any]]:
     )
 
 
-def github_rate_limited(reset_at: float | None = None) -> CommandResult[dict[str, Any]]:
+def github_rate_limited(
+    reset_at: float | None = None,
+    *,
+    retry_after_seconds: float | None = None,
+) -> CommandResult[dict[str, Any]]:
     """GitHub API rate limit exceeded."""
     msg = "GitHub API rate limit exceeded"
     suggestion = "Wait for rate limit reset"
     if reset_at is not None:
         suggestion = f"Rate limit resets at timestamp {reset_at}"
+    elif retry_after_seconds is not None:
+        suggestion = f"Wait {retry_after_seconds:.0f} seconds before trying again"
     return error(
         "GITHUB_RATE_LIMITED",
         msg,

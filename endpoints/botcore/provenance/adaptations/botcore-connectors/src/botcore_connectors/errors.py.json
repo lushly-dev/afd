@@ -2,9 +2,9 @@
   "path": "botcore-connectors/src/botcore_connectors/errors.py",
   "upstream_sha256": "7e27e1306ce0234c469eb0278697e6f69d6692c82e4a4fb95faf6b38b4a50f5f",
   "staged_sha256": "7e27e1306ce0234c469eb0278697e6f69d6692c82e4a4fb95faf6b38b4a50f5f",
-  "current_import_sha256": "6903671486c9f8243e70d2b62e8f3655494699e1159cc2305d0ab8bee640e482",
+  "current_import_sha256": "2462e7d3f2da43c15d8d0c4ef084904b28f2b90fb21edd5c0708c5bbcf4fcdda",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Connectors read the GitHub token from the environment only and declare only the service effect; Do not resend a connector write whose answer was lost (lushly-dev/afd#5747)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Connectors read the GitHub token from the environment only and declare only the service effect; Do not resend a connector write whose answer was lost (lushly-dev/afd#5747); Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750)"
 }

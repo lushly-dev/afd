@@ -2,9 +2,9 @@
   "path": "botcore-connectors/src/botcore_connectors/github.py",
   "upstream_sha256": "89a9ebe0ff72cfad0dc6e67d7cc7cf347581a6413762e1ec3fe39657d0ebcf35",
   "staged_sha256": "89a9ebe0ff72cfad0dc6e67d7cc7cf347581a6413762e1ec3fe39657d0ebcf35",
-  "current_import_sha256": "c909c0fad43b8736aff766b63d7d5324fe1be0c166df2b1164b20cedc4632115",
+  "current_import_sha256": "d6eb6570869bfa1d4554360bd3907dba30f733248a0f3babbb997fc13a3908a1",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Wait for GitHub's rate limit reset only when the limit was reached (lushly-dev/afd#5748)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Wait for GitHub's rate limit reset only when the limit was reached (lushly-dev/afd#5748); Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750)"
 }
