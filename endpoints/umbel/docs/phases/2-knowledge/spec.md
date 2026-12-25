@@ -1431,7 +1431,7 @@ other commands are single-space, except `knowledge-eval` (section 10.3).
 | `knowledge-neighbors` | `{ space, node \| doc, kinds?, direction? (out, in, both; default both), limit? (default 50, at most 200) }` | Readable edges with the other node's id, kind, label and weight |
 | `knowledge-related` | `{ space, doc, limit? (default 10, at most 50) }` | Documents ranked by `3 × links either way + 2 × co_cited weight + 1 × shared tags + 1 × shared owners + 0.5 × shared parent directory`, ties by id; each with the reasons |
 | `knowledge-path` | `{ space, from, to, max_hops? (default 4, 1 to 6), kinds? }` | The shortest readable path by breadth-first search over the readable subgraph (ties by node id order), or `PATH_NOT_FOUND` |
-| `knowledge-outline` | `{ space, doc }` or `{ space, collection, prefix? }` | A document's heading tree; or a directory tree of readable documents (titles, types), with each directory's `index.md` description when present, at most 1000 entries and a `truncatedAt` cursor |
+| `knowledge-outline` | `{ space, doc }` or `{ space, collection, prefix? }` | A document's heading tree; or a directory tree of readable documents (titles, types), with each directory's `index.md` description when present, at most 1000 entries and a `truncatedAt` cursor (the last document listed or, when all 1000 entries read were reserved files, the last id read, so a page can list nothing and still go on; #5860) |
 | `knowledge-stale` | `{ space, as_of? (default now), collection?, limit? }` | Readable documents past `stale_after`, `deprecated` ones without a resolvable `superseded_by`, and those never verified, each with the reason |
 
 All are `inspect`. Every content-bearing field is labeled `trust:

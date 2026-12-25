@@ -198,6 +198,13 @@ fn directory(
             .collect();
         let total = entries.len();
         let last_id = |kept: usize| kept.checked_sub(1).map(|at| entries[at].id.clone());
+        // Where a page that lists nothing goes on from: the last id read when all of them were
+        // reserved, and the caller's own cursor when the budget had room for none.
+        let resume = if total == 0 {
+            metas.last().map(|meta| meta.id.clone())
+        } else {
+            after.clone()
+        };
         let first = after.is_none();
         let (_, outcome) = fit_page(total, cx.call().output_budget, first, |kept| {
             let mut root = Dir::default();
@@ -230,7 +237,7 @@ fn directory(
                 "collection": collection,
                 "tree": root.json(collection, collection),
                 "count": kept,
-                "truncatedAt": if truncated { last_id(kept).or_else(|| after.clone()) } else { None },
+                "truncatedAt": if truncated { last_id(kept).or_else(|| resume.clone()) } else { None },
             }))
             .with_metadata("dev.umbel/trust", json!("content"));
             if kept < total {

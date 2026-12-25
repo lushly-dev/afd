@@ -22,6 +22,7 @@ mod index;
 mod journal_modes;
 mod list_cursor;
 mod open_find;
+mod outline_cursor;
 mod preview;
 mod proposals;
 mod proposals_v2;
