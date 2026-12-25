@@ -180,8 +180,8 @@ export async function readMembers(
 	const owner = isOwnerRole(held.role);
 	const limit = Math.min(200, Math.max(1, Number(page.limit ?? 200) || 200));
 	const offset = Math.max(0, Number(page.offset ?? 0) || 0);
-	// The page from the database in a stable order, oldest first, and the total by count: Better Auth answers at most
-	// 100 rows a read unless told otherwise.
+	// The page from the database in a stable order, oldest first, and the total by count: Better Auth limits a
+	// read that names no limit.
 	const rows = await adapter.findMany<MemberRow>({
 		model: 'member',
 		where: inOrganization,

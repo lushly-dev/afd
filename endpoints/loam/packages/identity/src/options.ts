@@ -197,6 +197,14 @@ function rateLimitOf(
  */
 export const CLIENT_ADDRESS_HEADER = 'x-loam-client-ip';
 
+/**
+ * The most rows Better Auth reads where a call names no limit, and the most members it lets an invitation join: 100 by
+ * default. It checks for another owner itself, within the rows read and before Loam's hooks run, so in a larger workspace
+ * it missed one and refused one of two (#5774). Past this many members it can again. No higher: matching each
+ * row to its person or organization in Better Auth held the server for 10 to 20 s at 10,000 rows, about 1 s at 2,000.
+ */
+const READ_LIMIT = 2_000;
+
 /** Better Auth's routes no Loam deployment serves (5.7, 9.4): resets and email change are recovery's. */
 export const LOAM_DISABLED_PATHS: readonly string[] = Object.freeze([
 	'/token',
@@ -331,6 +339,7 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 			// the socket, after deleting any incoming copy and `x-forwarded-for`, so no client picks its own
 			// rate-limit bucket, and no two clients share one for want of an address.
 			ipAddress: { ipAddressHeaders: [CLIENT_ADDRESS_HEADER] },
+			database: { defaultFindManyLimit: READ_LIMIT },
 		},
 		disabledPaths: [...LOAM_DISABLED_PATHS],
 		user: { changeEmail: { enabled: false } },
@@ -402,6 +411,7 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 				allowUserToCreateOrganization: false,
 				disableOrganizationDeletion: true,
 				requireEmailVerificationOnInvitation: true,
+				membershipLimit: READ_LIMIT,
 				invitationExpiresIn: JOIN_INVITATION_MS / 1_000,
 				sendInvitationEmail: invitationMailer({
 					shell,

@@ -1,12 +1,12 @@
 /**
  * Step 7's review, closed in step 9 (phase 3 specification, 7.2, 8.2 and 9.2): past a hundred rows. Better Auth's
- * adapter answers at most 100 rows a read unless told otherwise, so `/loam/members` reads the caller's own row
- * directly and its page with a count, and the connected agents are read page by page in a stable order. Against a
- * real Better Auth 1.7.18 provider from `createLoamAuthOptions`, with the rows made through its own adapter.
+ * adapter limits a read that names no limit, and a page here is 100 rows, so `/loam/members` reads the caller's own
+ * row directly and its page with a count, and the connected agents are read page by page in a stable order. Against a
+ * real Better Auth provider from `createLoamAuthOptions`, with the rows made through its own adapter.
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
 	CONNECTED_AGENT_MODEL,
 	type ConnectionAdapter,
@@ -17,6 +17,7 @@ import type { LinkAdapter } from './enrolment.js';
 import { RECOVERY_MODEL, RECOVERY_PER_HOUR, recoverPerson } from './recovery.js';
 import { allRows, type PageReader } from './rows.js';
 import { sessionHandle } from './sessions.js';
+import type { TestPersonV1 } from './testing/index.js';
 import { createTestProvider } from './testing/provider.js';
 import { linkIn, TestBrowser } from './testing/requests.js';
 
@@ -427,5 +428,103 @@ describe('owners past a hundred members', () => {
 		});
 		database.prepare('DELETE FROM member WHERE id = ?').run(id);
 		expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+	});
+});
+
+describe('a workspace with a hundred and fifty members after its first owner (#5774)', () => {
+	const members = Array.from({ length: MANY }, (_, index) => ({
+		email: `member-${index}@example.com`,
+		role: 'member' as const,
+	}));
+	const owner = (email: string) => ({ email, role: 'owner' as const, password: PASSWORD });
+
+	/** The people in the order they joined, and the first of them signed in. */
+	async function workspace(...later: TestPersonV1[]) {
+		const rows = new DatabaseSync(':memory:');
+		onTestFinished(() => rows.close());
+		const { auth, organizationId } = await createTestProvider({
+			baseURL: `${ORIGIN}/api/auth`,
+			secret: 'p'.repeat(32),
+			database: rows,
+			workspace: 'acme',
+			organization: { slug: 'acme', name: 'Acme' },
+			people: [owner('first@example.com'), ...members, ...later],
+			methods: ['passkey', 'password'],
+			send: async () => {},
+		});
+		const signIn = async (email: string) => {
+			const page = new TestBrowser((request) => auth.handler(request), ORIGIN);
+			expect((await page.signIn(email, PASSWORD)).status).toBe(200);
+			return page;
+		};
+		const member = (email: string) =>
+			rows
+				.prepare(
+					'SELECT member.id, member.role FROM member JOIN user ON user.id = member.userId WHERE user.email = ?'
+				)
+				.get(email) as { id: string; role: string } | undefined;
+		const first = await signIn('first@example.com');
+		return {
+			rows,
+			organizationId,
+			signIn,
+			member,
+			remove: (memberIdOrEmail: string) =>
+				first.call('/organization/remove-member', { body: { memberIdOrEmail, organizationId } }),
+			lowerOwnRole: () =>
+				first.call('/organization/update-member-role', {
+					body: { memberId: member('first@example.com')?.id, role: 'member', organizationId },
+				}),
+		};
+	}
+
+	it('lets the first of two owners remove the other', async () => {
+		const { remove, member } = await workspace(owner('last@example.com'));
+		const removed = await remove('last@example.com');
+		expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+		expect(member('last@example.com')).toBeUndefined();
+		expect(member('first@example.com')?.role).toBe('owner');
+	});
+
+	it('lets the first of two owners lower their own role', async () => {
+		const { lowerOwnRole, member } = await workspace(owner('last@example.com'));
+		const changed = await lowerOwnRole();
+		expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+		expect(member('first@example.com')?.role).toBe('member');
+		expect(member('last@example.com')?.role).toBe('owner');
+	});
+
+	it('still refuses the only owner both', async () => {
+		const { remove, lowerOwnRole, member } = await workspace();
+		expect((await remove('first@example.com')).status).toBe(400);
+		expect((await lowerOwnRole()).status).toBe(400);
+		expect(member('first@example.com')?.role).toBe('owner');
+	});
+
+	it('lets an invited person with an account accept', async () => {
+		const { rows, organizationId, signIn, member } = await workspace({
+			email: 'invited@example.com',
+			role: null,
+			password: PASSWORD,
+		});
+		const { userId } = rows.prepare("SELECT userId FROM member WHERE role = 'owner'").get() as {
+			userId: string;
+		};
+		rows
+			.prepare(
+				"INSERT INTO invitation (id, organizationId, email, role, status, expiresAt, inviterId, createdAt) VALUES ('invited', ?, 'invited@example.com', 'member', 'pending', ?, ?, ?)"
+			)
+			.run(
+				organizationId,
+				new Date(Date.now() + 3_600_000).toISOString(),
+				userId,
+				new Date().toISOString()
+			);
+		const accepted = await (await signIn('invited@example.com')).call(
+			'/organization/accept-invitation',
+			{ body: { invitationId: 'invited' } }
+		);
+		expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+		expect(member('invited@example.com')?.role).toBe('member');
 	});
 });
