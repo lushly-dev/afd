@@ -122,6 +122,8 @@ export class TodoSession {
 	/** Commands a person asked for that have not finished; polling waits while any run. */
 	private running = 0;
 	private stopped = false;
+	/** Whether the backend has answered yet; until it has, the first poll it answers loads the page. */
+	private opened = false;
 
 	constructor(options: TodoSessionOptions) {
 		this.pollMs = options.pollMs ?? 3000;
@@ -184,14 +186,18 @@ export class TodoSession {
 					retry: () => this.start(),
 				},
 			});
+			this.startPolling();
 			return;
 		}
 		this.knownSeq = await this.latestSeq();
+		this.opened = true;
 		await this.refresh();
-		if (this.stopped) return;
-		if (this.pollMs > 0 && !this.timer) {
-			this.timer = setInterval(() => void this.poll(), this.pollMs);
-		}
+		this.startPolling();
+	}
+
+	private startPolling(): void {
+		if (this.stopped || this.pollMs <= 0 || this.timer) return;
+		this.timer = setInterval(() => void this.poll(), this.pollMs);
 	}
 
 	/** Stop polling, cancel a question still waiting on the person, and disconnect. */
@@ -248,7 +254,10 @@ export class TodoSession {
 		return latest.data?.entries[0]?.seq ?? this.knownSeq;
 	}
 
-	/** Look for changes another client made since the page's last own change. */
+	/**
+	 * Look for changes another client made since the page's last own change, and note whether the
+	 * backend answered.
+	 */
 	async poll(): Promise<void> {
 		// The page's own change in flight would look like another client's
 		if (this.running > 0) return;
@@ -257,10 +266,21 @@ export class TodoSession {
 			{ limit: 20 },
 			{ log: false }
 		);
-		if (!history.success || this.running > 0) return;
+		if (this.running > 0) return;
+		const connected = history.error?.code !== 'BACKEND_UNREACHABLE';
+		if (connected !== this.state.connected) this.update({ connected });
+		if (!history.success) return;
 		const fresh = (history.data?.entries ?? []).filter((entry) => entry.seq > this.knownSeq);
-		if (fresh.length === 0) return;
-		this.knownSeq = Math.max(...fresh.map((entry) => entry.seq));
+		const opening = !this.opened;
+		this.opened = true;
+		if (fresh.length === 0 && !opening) return;
+		this.knownSeq = Math.max(this.knownSeq, ...fresh.map((entry) => entry.seq));
+		if (opening) {
+			// The page opened before its backend: load it now. Nothing in its history is news.
+			if (this.state.error?.command === 'connect') this.update({ error: undefined });
+			await this.refresh();
+			return;
+		}
 		const who = [...new Set(fresh.map((entry) => entry.actor.kind))].join(' and ');
 		this.update({
 			remote: `${fresh.length} ${fresh.length === 1 ? 'change' : 'changes'} by ${who} from another client`,
