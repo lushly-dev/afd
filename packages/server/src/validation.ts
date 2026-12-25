@@ -123,10 +123,9 @@ export function validateInputEnhanced<T>(
 		success: false,
 		data: undefined,
 		errors: result.errors,
-		expectedFields: schemaInfo.expectedFields.length > 0 ? schemaInfo.expectedFields : undefined,
-		unexpectedFields:
-			schemaInfo.unexpectedFields.length > 0 ? schemaInfo.unexpectedFields : undefined,
-		missingFields: schemaInfo.missingFields.length > 0 ? schemaInfo.missingFields : undefined,
+		expectedFields: nonEmpty(schemaInfo.expectedFields),
+		unexpectedFields: nonEmpty(schemaInfo.unexpectedFields),
+		missingFields: nonEmpty(schemaInfo.missingFields),
 		...(result.truncated
 			? { truncated: true, limit: result.limit, totalErrors: result.totalErrors }
 			: {}),
@@ -159,14 +158,10 @@ function formatZodIssue(issue: $ZodIssue): ValidationError {
 
 export function formatValidationErrors(errors: ValidationError[]): string {
 	if (errors.length === 0) return 'No validation errors';
-	if (errors.length === 1) {
-		const err = errors[0];
-		if (!err) return 'No validation errors';
-		return err.path === '(root)' ? err.message : `${err.path}: ${err.message}`;
-	}
-	return errors
-		.map((err) => (err.path === '(root)' ? `- ${err.message}` : `- ${err.path}: ${err.message}`))
-		.join('\n');
+	const lines = errors.map((err) =>
+		err.path === '(root)' ? err.message : `${err.path}: ${err.message}`
+	);
+	return lines.length > 1 ? lines.map((line) => `- ${line}`).join('\n') : lines.join('');
 }
 
 export function formatEnhancedValidationError(
@@ -322,4 +317,8 @@ export function optional<T extends ZodType>(schema: T) {
 export function withDefault<T extends ZodType>(schema: T, defaultValue: z.infer<T>) {
 	// biome-ignore lint/suspicious/noExplicitAny: zod 4's NoUndefined constraint doesn't infer through generic T
 	return schema.default(defaultValue as any);
+}
+
+function nonEmpty(fields: string[]): string[] | undefined {
+	return fields.length > 0 ? fields : undefined;
 }

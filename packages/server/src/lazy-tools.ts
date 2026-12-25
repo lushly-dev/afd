@@ -89,6 +89,11 @@ type DetailEntry = DetailResult | DetailError;
 // HELPERS
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/** Milliseconds since `startTime`, to two decimals. */
+function elapsedSince(startTime: number): number {
+	return Math.round((performance.now() - startTime) * 100) / 100;
+}
+
 function truncateDescription(desc: string, max = 120): string {
 	const firstSentence = desc.split(/\.\s/)[0] ?? desc;
 	if (firstSentence.length <= max) return firstSentence;
@@ -159,8 +164,9 @@ export function executeDiscover(
 	// Paginate
 	const clampedLimit = Math.min(Math.max(limit, 1), 200);
 	const clampedOffset = Math.max(offset, 0);
-	const page = filtered.slice(clampedOffset, clampedOffset + clampedLimit);
-	const hasMore = clampedOffset + clampedLimit < filteredCount;
+	const pageEnd = clampedOffset + clampedLimit;
+	const page = filtered.slice(clampedOffset, pageEnd);
+	const hasMore = pageEnd < filteredCount;
 
 	// Map to summaries
 	const summaries: CommandSummary[] = page.map((cmd) => ({
@@ -180,12 +186,12 @@ export function executeDiscover(
 		availableTags: Array.from(allTags).sort(),
 	};
 
-	const executionTimeMs = Math.round((performance.now() - startTime) * 100) / 100;
+	const executionTimeMs = elapsedSince(startTime);
 
 	return success(data, {
 		reasoning: `Returned ${summaries.length} of ${filteredCount} matching commands (${total} total)${
 			category ? ` in category '${category}'` : ''
-		}${hasMore ? `. Use offset: ${clampedOffset + clampedLimit} to see more.` : ''}`,
+		}${hasMore ? `. Use offset: ${pageEnd} to see more.` : ''}`,
 		confidence: 1.0,
 		metadata: { executionTimeMs },
 	}) as CommandResult<DiscoverResult>;
@@ -271,7 +277,7 @@ export function executeDetail(
 	});
 
 	const foundCount = entries.filter((e) => e.found).length;
-	const executionTimeMs = Math.round((performance.now() - startTime) * 100) / 100;
+	const executionTimeMs = elapsedSince(startTime);
 
 	return success(entries, {
 		reasoning: `Resolved ${foundCount} of ${names.length} requested commands`,

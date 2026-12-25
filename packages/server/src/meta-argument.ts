@@ -19,6 +19,7 @@ import {
 } from '@lushly-dev/afd-core';
 import { resolveIdempotencyKey } from '@lushly-dev/afd-core/internal/idempotency';
 import type { ContextField } from './context-fields.js';
+import { isRecord } from './is-record.js';
 
 const META_TOOLS = new Set<string>(AFD_META_TOOL_NAMES);
 
@@ -137,8 +138,4 @@ function sameJson(a: unknown, b: unknown): boolean {
 		keys.length === Object.keys(b).filter((key) => b[key] !== undefined).length &&
 		keys.every((key) => sameJson(a[key], b[key]))
 	);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
 }

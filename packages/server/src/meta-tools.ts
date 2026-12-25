@@ -13,6 +13,7 @@ import type {
 } from '@lushly-dev/afd-core';
 import { AFD_META_TOOL_NAMES, failure } from '@lushly-dev/afd-core';
 import { z } from 'zod';
+import { isRecord } from './is-record.js';
 import { zodToJsonSchema } from './schema.js';
 import type { ValidationError } from './validation.js';
 import { formatEnhancedValidationError, validateInputEnhanced } from './validation.js';
@@ -32,19 +33,20 @@ const nonBlankString = z
 const commandInput = (description: string) =>
 	z.unknown().optional().meta({ type: 'object', description });
 
+/** An optional argument with its description. */
+const optional = <T extends z.ZodType>(schema: T, description: string) =>
+	schema.optional().describe(description);
+const optionalText = (description: string) => optional(z.string(), description);
+
 /** Acknowledgement fields (`spec/confirmations.md`). */
-const confirmFlag = z
-	.boolean()
-	.optional()
-	.describe(
-		'Set to true to confirm a command that asks for confirmation, once the user intends it (only on servers that enforce confirmations)'
-	);
-const confirmNames = z
-	.array(z.string())
-	.optional()
-	.describe(
-		'Names of the commands that ask for confirmation and are confirmed, once the user intends them (only on servers that enforce confirmations)'
-	);
+const confirmFlag = optional(
+	z.boolean(),
+	'Set to true to confirm a command that asks for confirmation, once the user intends it (only on servers that enforce confirmations)'
+);
+const confirmNames = optional(
+	z.array(z.string()),
+	'Names of the commands that ask for confirmation and are confirmed, once the user intends them (only on servers that enforce confirmations)'
+);
 
 /** The `meta` argument (`meta-argument.ts`): `_meta` values for clients that cannot set `_meta`. */
 const metaArgument = z.unknown().optional().meta({
@@ -64,82 +66,72 @@ export const batchArgsSchema = z.object({
 	commands: z
 		.array(
 			z.object({
-				id: z.string().optional().describe('Optional client-provided ID for correlating results'),
+				id: optionalText('Optional client-provided ID for correlating results'),
 				command: nonBlankString.describe('The command name to execute'),
 				input: commandInput('Input parameters for the command'),
 			})
 		)
 		.describe('Array of commands to execute'),
-	options: z
-		.object({
-			stopOnError: z.boolean().optional().describe('Stop execution on first error'),
-			timeout: z.number().min(0).optional().describe('Timeout in milliseconds for entire batch'),
-			parallelism: z
-				.number()
-				.int()
-				.min(1)
-				.optional()
-				.describe('Maximum commands to run concurrently (default 1)'),
-		})
-		.optional()
-		.describe('Batch execution options'),
+	options: optional(
+		z.object({
+			stopOnError: optional(z.boolean(), 'Stop execution on first error'),
+			timeout: optional(z.number().min(0), 'Timeout in milliseconds for entire batch'),
+			parallelism: optional(
+				z.number().int().min(1),
+				'Maximum commands to run concurrently (default 1)'
+			),
+		}),
+		'Batch execution options'
+	),
 	confirm: confirmNames,
 	meta: metaArgument,
 });
 
 export const pipeArgsSchema = z.object({
-	input: z
-		.unknown()
-		.optional()
-		.describe(
-			'Optional pipeline input (any JSON value), available to steps as $input and $input.<path>'
-		),
+	input: optional(
+		z.unknown(),
+		'Optional pipeline input (any JSON value), available to steps as $input and $input.<path>'
+	),
 	steps: z
 		.array(
 			z.object({
 				command: nonBlankString.describe('Command name to execute'),
-				input: z
-					.record(z.string(), z.unknown())
-					.optional()
-					.describe(
-						'Input parameters. A string value that is exactly $prev, $first, $steps[n], $steps.alias or $input, optionally followed by .path (e.g. $prev.items[0].id), is replaced by that data; unresolved references are omitted. Other strings are literals; start one with $$ to send a literal $ (e.g. $$prev).'
-					),
-				as: z.string().optional().describe("Optional alias for referencing this step's output"),
-				when: z
-					.record(z.string(), z.unknown())
-					.optional()
-					.describe("Optional condition for running this step (e.g., { $exists: '$prev.id' })"),
+				input: optional(
+					z.record(z.string(), z.unknown()),
+					'Input parameters. A string value that is exactly $prev, $first, $steps[n], $steps.alias or $input, optionally followed by .path (e.g. $prev.items[0].id), is replaced by that data; unresolved references are omitted. Other strings are literals; start one with $$ to send a literal $ (e.g. $$prev).'
+				),
+				as: optionalText("Optional alias for referencing this step's output"),
+				when: optional(
+					z.record(z.string(), z.unknown()),
+					"Optional condition for running this step (e.g., { $exists: '$prev.id' })"
+				),
 			})
 		)
 		.describe('Ordered list of pipeline steps to execute'),
-	options: z
-		.object({
-			continueOnFailure: z.boolean().optional().describe('Continue on failure or stop immediately'),
-			timeoutMs: z
-				.number()
-				.min(0)
-				.optional()
-				.describe('Timeout for entire pipeline in milliseconds'),
-		})
-		.optional()
-		.describe('Pipeline execution options'),
+	options: optional(
+		z.object({
+			continueOnFailure: optional(z.boolean(), 'Continue on failure or stop immediately'),
+			timeoutMs: optional(z.number().min(0), 'Timeout for entire pipeline in milliseconds'),
+		}),
+		'Pipeline execution options'
+	),
 	confirm: confirmNames,
 	meta: metaArgument,
 });
 
 export const discoverArgsSchema = z.object({
-	category: z.string().optional().describe('Filter commands by category'),
-	tag: z
-		.union([z.string(), z.array(z.string())], {
+	category: optionalText('Filter commands by category'),
+	tag: optional(
+		z.union([z.string(), z.array(z.string())], {
 			error: 'Expected a tag (string) or an array of tags',
-		})
-		.optional()
-		.describe('Filter by tag(s). String for single, array for multiple.'),
-	tagMode: z.enum(['all', 'any']).optional().describe('Tag matching mode (default: any)'),
-	search: z.string().optional().describe('Text search across names and descriptions'),
-	includeMutation: z.boolean().optional().describe('Include mutation classification'),
-	limit: z.number().optional().describe('Max results (1-200, default 50)'),
-	offset: z.number().optional().describe('Results to skip for pagination'),
+		}),
+		'Filter by tag(s). String for single, array for multiple.'
+	),
+	tagMode: optional(z.enum(['all', 'any']), 'Tag matching mode (default: any)'),
+	search: optionalText('Text search across names and descriptions'),
+	includeMutation: optional(z.boolean(), 'Include mutation classification'),
+	limit: optional(z.number(), 'Max results (1-200, default 50)'),
+	offset: optional(z.number(), 'Results to skip for pagination'),
 	meta: metaArgument,
 });
 
@@ -205,7 +197,7 @@ export function parseMetaArgs<T>(
 }
 
 function withoutNulls(args: unknown): unknown {
-	if (typeof args !== 'object' || args === null || Array.isArray(args)) return args;
+	if (!isRecord(args)) return args;
 	return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null));
 }
 

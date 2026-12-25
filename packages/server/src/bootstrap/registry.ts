@@ -40,22 +40,36 @@ export function createContextCommands(
 	expose: ExposeOptions = { mcp: true }
 ): ZodCommandDefinition[] {
 	// A copy per call: afd-context-list sorts what it gets.
-	const getContexts = () => [...contexts];
+	return contextCommands(
+		() => [...contexts],
+		contextState,
+		expose,
+		z.object({ context: z.string().min(1) })
+	);
+}
+
+/** The three context tools; `enterInput` is afd-context-enter's advertised input. */
+function contextCommands(
+	getContexts: () => ContextConfig[],
+	contextState: ContextState,
+	expose: ExposeOptions,
+	enterInput: z.ZodObject<{ context: z.ZodString }>
+): ZodCommandDefinition[] {
 	return [
 		defineCommand({
 			...createAfdContextListCommand(getContexts, contextState),
 			input: z.object({}),
-			expose,
+			expose: { ...expose },
 		}),
 		defineCommand({
 			...createAfdContextEnterCommand(getContexts, contextState),
-			input: z.object({ context: z.string().min(1) }),
-			expose,
+			input: enterInput,
+			expose: { ...expose },
 		}),
 		defineCommand({
 			...createAfdContextExitCommand(contextState),
 			input: z.object({}),
-			expose,
+			expose: { ...expose },
 		}),
 	];
 }
@@ -91,24 +105,13 @@ export function getBootstrapCommands(
 
 	// Add context commands when contexts are configured
 	if (options?.contexts?.length && options.contextState) {
-		const getContexts = () => options.contexts ?? [];
-		const contextState = options.contextState;
 		cmds.push(
-			defineCommand({
-				...createAfdContextListCommand(getContexts, contextState),
-				input: z.object({}),
-				expose: { mcp: true },
-			}),
-			defineCommand({
-				...createAfdContextEnterCommand(getContexts, contextState),
-				input: z.object({ context: z.string().min(1).describe('Context name to enter') }),
-				expose: { mcp: true },
-			}),
-			defineCommand({
-				...createAfdContextExitCommand(contextState),
-				input: z.object({}),
-				expose: { mcp: true },
-			})
+			...contextCommands(
+				() => options.contexts ?? [],
+				options.contextState,
+				{ mcp: true },
+				z.object({ context: z.string().min(1).describe('Context name to enter') })
+			)
 		);
 	}
 

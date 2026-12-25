@@ -37,6 +37,7 @@ import {
 } from './approval-relay.js';
 import type { ContextState } from './bootstrap/afd-context.js';
 import { filterAllowed, isCommandAllowed } from './command-allow.js';
+import { groupCommands } from './command-groups.js';
 import {
 	type CallableSurface,
 	canCall,
@@ -52,7 +53,6 @@ import {
 import {
 	type Acknowledgement,
 	type ConfirmationGate,
-	type ConfirmationOutcome,
 	confirmationChannel,
 	declaresConfirmInput,
 	type HumanRelayGate,
@@ -60,6 +60,7 @@ import {
 } from './confirmations.js';
 import { resolveContextState } from './context-scope.js';
 import type { IdempotencyStep } from './idempotency-step.js';
+import { isRecord } from './is-record.js';
 import { executeDetail, executeDiscover } from './lazy-tools.js';
 import {
 	batchArgsSchema,
@@ -234,11 +235,16 @@ function failedPipeline(error: CommandError) {
 	};
 }
 
+/** A refusal as a single command's failure result. */
+function refuse(error: CommandError): RouteOutcome {
+	return out(failure(error), true);
+}
+
 /** A call refused before any command runs, shaped as its tool's own result. */
 export function refusedCall(toolName: string, error: CommandError): RouteOutcome {
 	if (toolName === 'afd-batch') return out(createFailedBatchResult(error, {}), true);
 	if (toolName === 'afd-pipe') return out(failedPipeline(error), true);
-	return out(failure(error), true);
+	return refuse(error);
 }
 
 /**
@@ -251,10 +257,6 @@ export function resultContent(data: unknown, isError: boolean): ToolCallResult {
 		...(data !== null && typeof data === 'object' && { structuredContent: data }),
 		isError,
 	};
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** The named-commands acknowledgement of `afd-batch` and `afd-pipe` (`confirm: [names]`). */
@@ -285,10 +287,7 @@ function contextDenial(
 ): RouteOutcome | undefined {
 	const activeContext = contextState?.getActive();
 	if (!cmd || !activeContext || isAccessibleInContext(cmd, activeContext)) return undefined;
-	return out(
-		{ success: false, error: notInContextError(commandName, activeContext, cmd.contexts, can) },
-		true
-	);
+	return refuse(notInContextError(commandName, activeContext, cmd.contexts, can));
 }
 
 /**
@@ -297,7 +296,7 @@ function contextDenial(
  */
 function allowDenial(commandName: string, callContext: CommandContext): RouteOutcome | undefined {
 	if (isCommandAllowed(callContext, commandName)) return undefined;
-	return out(failure(commandNotAllowed(commandName)), true);
+	return refuse(commandNotAllowed(commandName));
 }
 
 /**
@@ -325,16 +324,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 	 */
 	let groups: Map<string, AnyZodCommandDefinition[]> | undefined;
 	const groupMembers = (group: string): AnyZodCommandDefinition[] => {
-		if (!groups) {
-			const built = new Map<string, AnyZodCommandDefinition[]>();
-			for (const command of deps.commands) {
-				const name = commandGroup(command, groupByFn);
-				const members = built.get(name);
-				if (members) members.push(command);
-				else built.set(name, [command]);
-			}
-			groups = built;
-		}
+		groups ??= groupCommands(deps.commands, (command) => commandGroup(command, groupByFn));
 		return groups.get(group) ?? [];
 	};
 
@@ -360,14 +350,12 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			steps: Array<{ command: string; input: unknown }>,
 			acknowledged: Acknowledgement,
 			howToAcknowledge: string,
-			toResult: (outcome: Extract<ConfirmationOutcome, { kind: 'error' }>) => RouteOutcome = (
-				outcome
-			) => out({ success: false, error: outcome.error }, true)
+			toResult: (error: CommandError) => RouteOutcome = refuse
 		): Promise<RouteOutcome | undefined> => {
 			// The key before confirmation (spec/dispatch.md, "The idempotency step"): a malformed one,
 			// and a keyed call the server cannot tell apart, are refused here (K2, S3).
 			const refusal = idempotencyRefusal(steps);
-			if (refusal) return toResult({ kind: 'error', error: refusal });
+			if (refusal) return toResult(refusal);
 			if (!gate || gate.mode === 'off') return undefined;
 			// A lane whose acknowledgement is not an argument (the HTTP routes' `Afd-Confirm`
 			// header) says what it acknowledges and how to send it; an argument counts for nothing.
@@ -382,7 +370,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			);
 			if (outcome.kind === 'proceed') return undefined;
 			if (outcome.kind === 'input-required') throw new InputRequiredSignal(outcome.result);
-			return toResult(outcome);
+			return toResult(outcome.error);
 		};
 		/**
 		 * The refusal of a call's idempotency key before confirmation, or `undefined`: K2's form, and
@@ -419,12 +407,12 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			if (!deps.humanRelay || cmd?.confirmationMode !== 'host-verified') return undefined;
 			// Before the person is asked, as before confirmation (spec/idempotency.md, K2, S3).
 			const refusal = idempotencyRefusal([{ command: cmd.name }]);
-			if (refusal) return out(failure(refusal), true);
+			if (refusal) return refuse(refusal);
 			const ctx = traced();
-			if (!ctx) return out(failure(traceIdEntropyError()), true);
+			if (!ctx) return refuse(traceIdEntropyError());
 			const outcome = await deps.humanRelay.check(cmd, input, ctx);
 			if (outcome.kind === 'input-required') throw new InputRequiredSignal(outcome.result);
-			if (outcome.kind === 'error') return out(failure(outcome.error), true);
+			if (outcome.kind === 'error') return refuse(outcome.error);
 			return run(cmd.name, input, outcome.context);
 		};
 		/**
@@ -479,7 +467,13 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			command: lookup,
 			...(view && { shown: (name: string) => view.shown(name) }),
 		};
+		/** Those of `cmds` that the active context and the call's `allow` leave. */
+		const reachable = (cmds: AnyZodCommandDefinition[]): AnyZodCommandDefinition[] =>
+			filterAllowed(filterByContext(cmds, contextState?.getActive()), callContext);
 		const can = (name: string) => canCall(surface, name, callContext, contextState?.getActive());
+		/** Why the call may not run `cmd`: the call's `allow` first, then the active context. */
+		const denial = (cmd: AnyZodCommandDefinition | undefined, name: string) =>
+			allowDenial(name, callContext) ?? contextDenial(cmd, name, contextState, can);
 		const exposedCommandNames = deps.exposedCommandNames;
 		/** The steps naming commands that exist for the caller: a confirmation names no other. */
 		const existing = <T extends { command: string }>(steps: T[]): T[] =>
@@ -494,9 +488,9 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		): Promise<RouteOutcome> => {
 			if (taskDispatch && (cmd?.task === 'optional' || cmd?.task === 'required')) {
 				const refusal = idempotencyRefusal([{ command: cmd.name }]);
-				if (refusal) return out(failure(refusal), true);
+				if (refusal) return refuse(refusal);
 				const taskCtx = traced();
-				if (!taskCtx) return out(failure(traceIdEntropyError()), true);
+				if (!taskCtx) return refuse(traceIdEntropyError());
 				const result = await taskDispatch.dispatch(cmd, input, taskCtx, {
 					acknowledged,
 					howToAcknowledge,
@@ -508,7 +502,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 					idempotencyRefusal([{ command: name }])
 				);
 				if (completed) {
-					if ('error' in completed) return out(failure(completed.error), true);
+					if ('error' in completed) return refuse(completed.error);
 					// Neither an argument nor the channel's metadata can confirm newly supplied data.
 					input = completed.input;
 					acknowledged = undefined;
@@ -523,7 +517,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			);
 			if (unconfirmed) return unconfirmed;
 			const ctx = traced();
-			if (!ctx) return out(failure(traceIdEntropyError()), true);
+			if (!ctx) return refuse(traceIdEntropyError());
 			approvalRelay(callContext)?.route(name);
 			return run(name, input, ctx);
 		};
@@ -547,7 +541,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				steps,
 				namedAcknowledgement(acknowledgement),
 				`repeat the ${tool} with confirm: [the command names]`,
-				(outcome) => refusedCall(tool, outcome.error)
+				(error) => refusedCall(tool, error)
 			);
 		};
 
@@ -572,19 +566,13 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				// An unexposed command gets the same answer as an unknown one, so a remote
 				// caller cannot learn that a private command exists (spec/error-codes.md, D4).
 				// Suggest a few close matches the caller can use.
-				const callable = filterAllowed(
-					filterByContext(shownOnly(commands(), callContext), contextState?.getActive()),
-					callContext
-				);
-				return out(
-					failure(
-						notFoundError(
-							commandName,
-							callable.map((c) => c.name),
-							notFoundNext(can)
-						)
-					),
-					true
+				const callable = reachable(shownOnly(commands(), callContext));
+				return refuse(
+					notFoundError(
+						commandName,
+						callable.map((c) => c.name),
+						notFoundNext(can)
+					)
 				);
 			}
 
@@ -611,10 +599,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			);
 			if (!parsed.success) return out(parsed.result, true);
 			// Filter by active context when context state is available, and by the call's `allow`
-			const discoverCommands = filterAllowed(
-				filterByContext(listedCommands(commands(), callContext), contextState?.getActive()),
-				callContext
-			);
+			const discoverCommands = reachable(listedCommands(commands(), callContext));
 			const result = executeDiscover(discoverCommands, parsed.data);
 			return out(result, false);
 		}
@@ -632,13 +617,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			const allCommands = deps.allCommands && knownOnly(deps.allCommands, callContext);
 			// Filter by active context so agents cannot inspect commands outside their context, and
 			// by the call's `allow`, so a refused command reads as unknown
-			const contextFilteredCmds = filterAllowed(
-				filterByContext(
-					listedCommands(allCommands ?? commands(), callContext),
-					contextState?.getActive()
-				),
-				callContext
-			);
+			const contextFilteredCmds = reachable(listedCommands(allCommands ?? commands(), callContext));
 			const result = executeDetail(
 				contextFilteredCmds,
 				exposedNames,
@@ -670,18 +649,18 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				maxBatchParallelism: deps.maxBatchParallelism,
 			});
 			if (limitError) {
-				return out(createFailedBatchResult(limitError, {}), true);
+				return refusedCall(toolName, limitError);
 			}
 			const batchArgs = args as unknown as Record<string, unknown>;
 			const unconfirmed = await confirmComposite(toolName, args.commands, batchArgs.confirm);
 			if (unconfirmed) return unconfirmed;
 			const request = withoutConfirm(args);
 			const steps = stepsContext('afd-batch', request);
-			if (!steps) return out(createFailedBatchResult(traceIdEntropyError(), {}), true);
+			if (!steps) return refusedCall(toolName, traceIdEntropyError());
 			const result = await executeBatch(request, steps.context);
 			// Nothing ran: the whole batch was refused, or waits for the user's approval.
 			const refusal = steps.upFront?.refusal;
-			if (refusal) return out(createFailedBatchResult(refusal, {}), true);
+			if (refusal) return refusedCall(toolName, refusal);
 			return out(result, !result.success);
 		}
 
@@ -693,25 +672,22 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			if (!check.success || !isPipelineRequest(args)) {
 				const usage =
 					'Provide steps with nonempty command names, object inputs, valid conditions, and correctly typed options; input must be JSON';
-				return out(
-					failedPipeline({
-						code: 'INVALID_PIPELINE_REQUEST',
-						message: 'Invalid pipeline request envelope',
-						suggestion: check.success ? usage : `${check.suggestion}. ${usage}`,
-						...(!check.success && { details: { errors: check.errors } }),
-					}),
-					true
-				);
+				return refusedCall(toolName, {
+					code: 'INVALID_PIPELINE_REQUEST',
+					message: 'Invalid pipeline request envelope',
+					suggestion: check.success ? usage : `${check.suggestion}. ${usage}`,
+					...(!check.success && { details: { errors: check.errors } }),
+				});
 			}
 			const pipeArgs = args as unknown as Record<string, unknown>;
 			const unconfirmed = await confirmComposite(toolName, args.steps, pipeArgs.confirm);
 			if (unconfirmed) return unconfirmed;
 			const request = withoutConfirm(args);
 			const steps = stepsContext('afd-pipe', request);
-			if (!steps) return out(failedPipeline(traceIdEntropyError()), true);
+			if (!steps) return refusedCall(toolName, traceIdEntropyError());
 			const result = await executePipeline(request, steps.context);
 			const refusal = steps.upFront?.refusal;
-			if (refusal) return out(failedPipeline(refusal), true);
+			if (refusal) return refusedCall(toolName, refusal);
 			const hasFailed = result.steps.some((s) => s.status === 'failure');
 			return out(result, hasFailed);
 		}
@@ -738,10 +714,10 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 
 			// Only the commands the call's `allow` permits, so a refused command is invisible here: it
 			// cannot make an action ambiguous, and a group with none left is refused as a whole.
-			const groupCommands = knownOnly(groupMembers(toolName), callContext);
-			const allowedGroupCommands = filterAllowed(groupCommands, callContext);
-			if (groupCommands.length > 0 && allowedGroupCommands.length === 0) {
-				return out(failure(commandNotAllowed(toolName)), true);
+			const knownGroupCommands = knownOnly(groupMembers(toolName), callContext);
+			const allowedGroupCommands = filterAllowed(knownGroupCommands, callContext);
+			if (knownGroupCommands.length > 0 && allowedGroupCommands.length === 0) {
+				return refuse(commandNotAllowed(toolName));
 			}
 
 			if (action && typeof action === 'string') {
@@ -749,23 +725,16 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 					(command) => commandAction(command) === action
 				);
 				if (candidates.length !== 1) {
-					return out(
-						failure({
-							code: candidates.length ? 'AMBIGUOUS_ACTION' : 'COMMAND_NOT_FOUND',
-							message: `Action '${truncateName(action)}' does not identify one command in group '${truncateName(toolName)}'`,
-							suggestion:
-								'Use afd-call with the full command name, or list tools to find a valid action.',
-						}),
-						true
-					);
+					return refuse({
+						code: candidates.length ? 'AMBIGUOUS_ACTION' : 'COMMAND_NOT_FOUND',
+						message: `Action '${truncateName(action)}' does not identify one command in group '${truncateName(toolName)}'`,
+						suggestion:
+							'Use afd-call with the full command name, or list tools to find a valid action.',
+					});
 				}
 				const actualCommandName = candidates[0]?.name as string;
 
-				const refused = allowDenial(actualCommandName, callContext);
-				if (refused) return refused;
-
-				// Context check for grouped strategy
-				const denied = contextDenial(candidates[0], actualCommandName, contextState, can);
+				const denied = denial(candidates[0], actualCommandName);
 				if (denied) return denied;
 
 				return runSingle(
@@ -800,11 +769,8 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		}
 
 		// Handle user-defined commands (individual mode or direct command calls)
-		const refused = allowDenial(toolName, callContext);
-		if (refused) return refused;
-		// Context check: validate the command is accessible in current context
 		const command = lookup(toolName);
-		const denied = contextDenial(command, toolName, contextState, can);
+		const denied = denial(command, toolName);
 		if (denied) return denied;
 
 		// A confirm-gated tool advertises an optional `confirm` argument, removed here before the

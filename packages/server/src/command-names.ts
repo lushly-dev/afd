@@ -9,6 +9,10 @@ import { META_TOOL_NAMES } from './meta-tools.js';
 import type { AnyZodCommandDefinition } from './schema.js';
 import { MAX_FIRST_CLASS_TOOLS, type ToolStrategy } from './server-types.js';
 
+function reservedName(name: string, reason: string): Error {
+	return new Error(`[AFD] Command name '${name}' is reserved: ${reason}`);
+}
+
 /**
  * Throw if two commands share a name, or if a command uses a name the server
  * handles itself:
@@ -24,19 +28,19 @@ export function assertValidCommandNames(
 	const seen = new Set<string>();
 	for (const { name } of commands) {
 		if (META_TOOL_NAMES.includes(name)) {
-			throw new Error(
-				`[AFD] Command name '${name}' is reserved: the tool router handles '${name}' itself, so the command would be unreachable. Rename the command.`
+			throw reservedName(
+				name,
+				`the tool router handles '${name}' itself, so the command would be unreachable. Rename the command.`
 			);
 		}
 		if (builtins.bootstrap && BOOTSTRAP_COMMAND_NAMES.includes(name)) {
-			throw new Error(
-				`[AFD] Command name '${name}' is reserved: bootstrap: true registers a built-in '${name}'. Rename the command, or drop it (for example getBootstrapCommands() output) from commands.`
+			throw reservedName(
+				name,
+				`bootstrap: true registers a built-in '${name}'. Rename the command, or drop it (for example getBootstrapCommands() output) from commands.`
 			);
 		}
 		if (builtins.contexts && CONTEXT_COMMAND_NAMES.includes(name)) {
-			throw new Error(
-				`[AFD] Command name '${name}' is reserved: contexts registers a built-in '${name}'. Rename the command.`
-			);
+			throw reservedName(name, `contexts registers a built-in '${name}'. Rename the command.`);
 		}
 		if (seen.has(name)) {
 			throw new Error(
@@ -85,23 +89,23 @@ export function assertValidFirstClassTools(options: {
 	const seen = new Set<string>();
 	firstClassTools.forEach((entry, index) => {
 		const shown = typeof entry === 'string' ? `'${entry}'` : String(entry);
+		const entryError = (problem: string) =>
+			new Error(`[AFD] firstClassTools entry ${shown} ${problem}`);
 		if (index >= MAX_FIRST_CLASS_TOOLS) {
-			throw new Error(
-				`[AFD] firstClassTools entry ${shown} is beyond the cap of ${MAX_FIRST_CLASS_TOOLS} first-class tools. Remove it, or use the individual or grouped strategy to list more tools.`
+			throw entryError(
+				`is beyond the cap of ${MAX_FIRST_CLASS_TOOLS} first-class tools. Remove it, or use the individual or grouped strategy to list more tools.`
 			);
 		}
 		if (typeof entry !== 'string' || !entry) {
-			throw new Error(`[AFD] firstClassTools entry ${shown} is not a command name.`);
+			throw entryError('is not a command name.');
 		}
 		if (META_TOOL_NAMES.includes(entry) || CONTEXT_COMMAND_NAMES.includes(entry)) {
-			throw new Error(
-				`[AFD] firstClassTools entry ${shown} is already listed by the hybrid strategy (meta-tools and context tools always are). Remove it.`
+			throw entryError(
+				`is already listed by the hybrid strategy (meta-tools and context tools always are). Remove it.`
 			);
 		}
 		if (seen.has(entry)) {
-			throw new Error(
-				`[AFD] firstClassTools entry ${shown} appears more than once. Each tool is listed once.`
-			);
+			throw entryError(`appears more than once. Each tool is listed once.`);
 		}
 		seen.add(entry);
 		const command = byName.get(entry);
@@ -109,14 +113,14 @@ export function assertValidFirstClassTools(options: {
 			const hint = BOOTSTRAP_COMMAND_NAMES.includes(entry)
 				? ' Set bootstrap: true to register it.'
 				: '';
-			throw new Error(
-				`[AFD] firstClassTools entry ${shown} is not a registered command.${hint} Register it in commands, or remove it.`
+			throw entryError(
+				`is not a registered command.${hint} Register it in commands, or remove it.`
 			);
 		}
 		if (!isExposedTo(command, iface)) {
 			const where = iface === 'mcp' ? 'over MCP' : `to ${iface}`;
-			throw new Error(
-				`[AFD] firstClassTools entry ${shown} is not exposed ${where} (expose.${iface} is not true), so it cannot be listed. Expose it, or remove it.`
+			throw entryError(
+				`is not exposed ${where} (expose.${iface} is not true), so it cannot be listed. Expose it, or remove it.`
 			);
 		}
 	});

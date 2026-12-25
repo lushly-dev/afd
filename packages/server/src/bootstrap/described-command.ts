@@ -55,3 +55,25 @@ export function describableCommands(
 ): DescribedCommand[] {
 	return getCommands(context).filter((command) => isMcpExposed(command));
 }
+
+/**
+ * The fields every built-in command declares alike. Each call returns new objects, so a caller that
+ * edits one command's tags does not change another's.
+ *
+ * @param tags - The tags after `bootstrap`
+ */
+export function builtinCommand(
+	name: string,
+	description: string,
+	mutation: boolean,
+	...tags: string[]
+) {
+	return {
+		name,
+		description,
+		category: 'bootstrap',
+		tags: ['bootstrap', ...tags],
+		mutation,
+		version: '1.0.0',
+	};
+}

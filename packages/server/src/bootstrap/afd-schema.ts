@@ -8,6 +8,7 @@ import { success } from '@lushly-dev/afd-core';
 import { z } from 'zod';
 import { defineCommand, type ZodCommandDefinition } from '../schema.js';
 import {
+	builtinCommand,
 	type DescribedCommand,
 	describableCommands,
 	type GetDescribedCommands,
@@ -44,14 +45,7 @@ function schemaFromParameters(cmd: DescribedCommand): Record<string, unknown> {
 			parameters.map((p) => [
 				p.name,
 				{
-					type:
-						p.type === 'string'
-							? 'string'
-							: p.type === 'number'
-								? 'number'
-								: p.type === 'boolean'
-									? 'boolean'
-									: 'any',
+					type: ['string', 'number', 'boolean'].includes(p.type) ? p.type : 'any',
 					description: p.description,
 				},
 			])
@@ -73,12 +67,13 @@ export function createAfdSchemaCommand(
 	getJsonSchema?: (cmd: DescribedCommand) => Record<string, unknown>
 ): ZodCommandDefinition<typeof inputSchema, SchemaOutput> {
 	return defineCommand({
-		name: 'afd-schema',
-		description: 'Export input schemas for all commands as JSON Schema or TypeScript types',
-		category: 'bootstrap',
-		tags: ['bootstrap', 'read', 'safe'],
-		mutation: false,
-		version: '1.0.0',
+		...builtinCommand(
+			'afd-schema',
+			'Export input schemas for all commands as JSON Schema or TypeScript types',
+			false,
+			'read',
+			'safe'
+		),
 		expose: { mcp: true },
 		input: inputSchema,
 
@@ -97,22 +92,17 @@ export function createAfdSchemaCommand(
 				return { name: cmd.name, description: cmd.description, inputSchema: schema };
 			});
 
-			if (input.format === 'typescript') {
-				const output: SchemaOutput = {
-					schemas,
-					count: schemas.length,
-					format: 'typescript',
-					typescript: generateInputTypes(schemas),
-				};
-				return success(output, {
-					reasoning: `Exported ${schemas.length} schemas with TypeScript input types`,
-					confidence: 1.0,
-				});
-			}
-
-			const output: SchemaOutput = { schemas, count: schemas.length, format: 'json' };
+			const typescript = input.format === 'typescript';
+			const output: SchemaOutput = {
+				schemas,
+				count: schemas.length,
+				format: typescript ? 'typescript' : 'json',
+				...(typescript && { typescript: generateInputTypes(schemas) }),
+			};
 			return success(output, {
-				reasoning: `Exported JSON schemas for ${schemas.length} commands`,
+				reasoning: typescript
+					? `Exported ${schemas.length} schemas with TypeScript input types`
+					: `Exported JSON schemas for ${schemas.length} commands`,
 				confidence: 1.0,
 			});
 		},
