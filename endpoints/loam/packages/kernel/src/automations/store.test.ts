@@ -386,11 +386,73 @@ describe('P7-C2: automations claim, settle and runs (13.2)', () => {
 			await store.settle(ADA, { executor: 'exe_a', run, state: 'done', call: null }, 2);
 		});
 		await expect(automations.remove(ADA, id)).rejects.toMatchObject({
+			code: 'AUTOMATION_BUSY',
 			message: 'This automation’s runs kept changing it, so it was not deleted',
 			suggestion: 'Delete it again with automation-delete',
 		});
 		expect(met.count).toBe(8);
 		expect(await automations.list(ADA)).toHaveLength(1);
+	});
+
+	/** `store`, whose next `times` batches lose to another writer: each conflicts and changes nothing. */
+	function contended(store: MemoryAdapter, times: number) {
+		const batch = store.batchTyped.bind(store);
+		const met = { count: 0 };
+		store.batchTyped = (async (...args: Parameters<typeof batch>) => {
+			if (met.count >= times) return batch(...args);
+			met.count++;
+			throw Object.assign(new Error('Another write came first'), { status: 409 });
+		}) as typeof store.batchTyped;
+		return met;
+	}
+
+	it('P7-C2: a settle that loses every try is busy, not a lost claim, and settles when sent again', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(16));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store);
+		const run = await claimOne(automations, id);
+		const settle = () =>
+			automations.settle(ADA, { executor: 'exe_a', run, state: 'done', call: null }, 2);
+		const met = contended(store, 8);
+		await expect(settle()).rejects.toMatchObject({ code: 'AUTOMATION_BUSY' });
+		expect(met.count).toBe(8);
+		await expect(settle()).resolves.toEqual({ state: 'done' });
+		await expect(settle()).rejects.toMatchObject({ code: 'AUTOMATION_CLAIM_LOST' });
+	});
+
+	it('P7-C2: a create that loses every slot is busy, not at the limit, and creates when sent again', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(17));
+		await automations.create(ADA, WRITE, 0);
+		const met = contended(store, AUTOMATION_LIMITS.perPerson);
+		await expect(automations.create(ADA, WRITE, 1)).rejects.toMatchObject({
+			code: 'AUTOMATION_BUSY',
+		});
+		expect(met.count).toBe(AUTOMATION_LIMITS.perPerson - 1);
+		met.count = AUTOMATION_LIMITS.perPerson;
+		await expect(automations.create(ADA, WRITE, 2)).resolves.toMatchObject({ owner: ADA });
+	});
+
+	it('P7-C2: a failing notice that loses every try is busy, and is recorded when sent again', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(18));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		const state = (await store.get<AutomationStateV1>(
+			AUTOMATION_STATE_TABLE,
+			id
+		)) as AutomationStateV1;
+		await store.update(AUTOMATION_STATE_TABLE, id, {
+			...state,
+			disabledReason: 'failing',
+		} as never);
+		const notify = () =>
+			automations.claimRound(ADA, { executor: 'exe_a', automations: [], notified: [id] }, 1);
+		const met = contended(store, 4);
+		await expect(notify()).rejects.toMatchObject({ code: 'AUTOMATION_BUSY' });
+		expect(met.count).toBe(4);
+		await expect(notify()).resolves.toEqual({ claims: [], failing: [] });
+		expect((await automations.list(ADA))[0]?.failingNotified).toBe(true);
 	});
 
 	it('P7-C2: refuses a settle whose call is not the command its claim named', async () => {

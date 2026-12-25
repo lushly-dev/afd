@@ -197,9 +197,15 @@ export function createAutomationParts(deps: AutomationDeps) {
 			AUTOMATION_NOT_FOUND: 'List them with automation-list',
 			AUTOMATION_LIMIT: 'Delete one with automation-delete',
 			AUTOMATION_CLAIM_LOST: 'None: the executor logs it, and the run stays interrupted',
+			AUTOMATION_BUSY: 'Call it again',
 			VALIDATION_ERROR: 'Delete it with automation-delete instead',
 		};
-		return fail(cause.code, cause.message, cause.suggestion ?? suggestion[cause.code]);
+		return kit.kernelFailure(
+			cause.code,
+			cause.message,
+			cause.suggestion ?? suggestion[cause.code],
+			cause.code === 'AUTOMATION_BUSY' ? { retryable: true, recovery: { kind: 'retry' } } : {}
+		);
 	};
 	/** One serial queue per person here, so a create's count and a delete never interleave (13.2). */
 	const queues = new Map<string, Promise<unknown>>();

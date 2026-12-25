@@ -10,7 +10,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GROCERIES, P7_SEEDS } from '../../scenarios/p7-drafts.js';
 import { SEEDS, type SeededKernel } from '../../scenarios/seeds.js';
 import { whenAutomationsIdle } from './automation-commands.js';
-import { AUTOMATION_TABLE } from './records.js';
+import {
+	AUTOMATION_DELETED_TABLE,
+	AUTOMATION_STATE_TABLE,
+	AUTOMATION_STATE_VER_TABLE,
+	AUTOMATION_TABLE,
+	type AutomationStateV1,
+} from './records.js';
 
 let seeded: SeededKernel | undefined;
 afterEach(async () => {
@@ -264,6 +270,56 @@ describe('P7-C2: a run is the automation’s, at act only (13.2, T14 to T16)', (
 		expect((await automationRuns(kernel)).map((run) => run.automation?.id).sort()).toEqual(
 			[id, undone.data?.automation.id].sort()
 		);
+	});
+
+	it('P7-C2: a delete its runs overtake on every try is refused as retryable, and deletes when called again', async () => {
+		const kernel = await events();
+		const store = seeded?.store as NonNullable<SeededKernel['store']>;
+		const made = await kernel.call<{ automation: { id: string } }>('automation-create', COUNT);
+		const id = made.data?.automation.id as string;
+		// Eight times, another writer moves the state between the delete's read and its write.
+		const list = store.list.bind(store);
+		let moves = 0;
+		store.list = (async (...args: Parameters<typeof list>) => {
+			if (args[0] === AUTOMATION_DELETED_TABLE && moves < 8) {
+				moves++;
+				const state = (await store.get<AutomationStateV1>(
+					AUTOMATION_STATE_TABLE,
+					id
+				)) as AutomationStateV1;
+				const version = (state.version ?? 0) + 1;
+				await store.create(AUTOMATION_STATE_VER_TABLE, {
+					id: `${id}\u0000${version}`,
+					workspace: state.workspace,
+					owner: state.owner,
+				});
+				await store.update(AUTOMATION_STATE_TABLE, id, { ...state, version } as never);
+			}
+			return list(...args);
+		}) as typeof store.list;
+		const busy = await kernel.call('automation-delete', { automation: id });
+		expect(moves).toBe(8);
+		expect(busy.error).toMatchObject({
+			code: 'AUTOMATION_BUSY',
+			message: 'This automation’s runs kept changing it, so it was not deleted',
+			suggestion: 'Delete it again with automation-delete',
+			retryable: true,
+			recovery: { kind: 'retry' },
+		});
+		const again = await kernel.call('automation-delete', { automation: id });
+		expect(again.success, JSON.stringify(again.error)).toBe(true);
+		expect((await kernel.call('automation-list', {})).data).toEqual({ automations: [] });
+	});
+
+	it('P7-C2: a delete with a bad input, or a create’s undo after a run, is not retryable', async () => {
+		const kernel = await events();
+		const made = await kernel.call<{ automation: { id: string } }>('automation-create', COUNT);
+		await addItem(kernel, 'Tea');
+		for (const input of [{ automation: '' }, made.undoArgs]) {
+			const { error } = await kernel.call('automation-delete', input);
+			expect(error?.code).toBe('VALIDATION_ERROR');
+			expect(error?.retryable ?? false).toBe(false);
+		}
 	});
 
 	it('P7-C2 (T15): a deleted record’s taint comes back with its undo, and no caller names a taint of its own', async () => {

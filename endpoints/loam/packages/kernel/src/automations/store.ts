@@ -121,6 +121,10 @@ const gone = (): AutomationRefusal =>
 		'Create it again from the shell'
 	);
 
+/** Every try lost to another write: the one refusal whose same call may succeed when sent again (#5818). */
+const busy = (message: string, suggestion: string): AutomationRefusal =>
+	new AutomationRefusal('AUTOMATION_BUSY', message, suggestion);
+
 /** A refusal the operation answers, which the caller turns into a `CommandResult` with a suggestion. */
 export class AutomationRefusal extends Error {
 	constructor(
@@ -128,6 +132,7 @@ export class AutomationRefusal extends Error {
 			| 'AUTOMATION_NOT_FOUND'
 			| 'AUTOMATION_LIMIT'
 			| 'AUTOMATION_CLAIM_LOST'
+			| 'AUTOMATION_BUSY'
 			| 'VALIDATION_ERROR',
 		message: string,
 		readonly suggestion?: string
@@ -220,6 +225,11 @@ export function createAutomationStore(
 				'AUTOMATION_LIMIT',
 				`You hold ${AUTOMATION_LIMITS.perPerson} automations, the most one person may`
 			);
+		const slotsLost = () =>
+			busy(
+				'Your other automations kept changing, so this one was not created',
+				'Create it again with automation-create'
+			);
 		// A delete's undo takes back the deleted record's taint, which the store kept: no caller names a taint (13.2).
 		const kept =
 			write.restore === undefined
@@ -248,7 +258,7 @@ export function createAutomationStore(
 					break;
 				}
 			}
-			if (slot === undefined) throw limitError();
+			if (slot === undefined) throw slotsLost();
 			const row: StoredAutomationV1 = {
 				id,
 				workspace,
@@ -323,7 +333,7 @@ export function createAutomationStore(
 				throw gone();
 			taken.add(slot);
 		}
-		throw limitError();
+		throw slotsLost();
 	}
 
 	async function list(person: string): Promise<AutomationV1[]> {
@@ -405,8 +415,7 @@ export function createAutomationStore(
 			];
 			if (await written(store, deleteOps)) return shownAutomation(record, state);
 		}
-		throw new AutomationRefusal(
-			'VALIDATION_ERROR',
+		throw busy(
 			'This automation’s runs kept changing it, so it was not deleted',
 			'Delete it again with automation-delete'
 		);
@@ -532,14 +541,25 @@ export function createAutomationStore(
 			(input.revoked ?? []).map((each) => `${each.artifact}@${each.version}`)
 		);
 		const disable = new Set(input.disable ?? []);
-		for (const automation of new Set(input.notified ?? [])) {
+		/** Whether `automation`'s failing notice is recorded, or has nothing left to record; false when every try lost. */
+		const recordNotice = async (automation: string): Promise<boolean> => {
 			for (let attempt = 0; attempt < 4; attempt++) {
 				const st = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, automation);
-				if (!own(st, person) || st?.disabledReason !== 'failing' || st.failingNotified) break;
+				if (!own(st, person) || st?.disabledReason !== 'failing' || st.failingNotified) return true;
 				if (await written(store, stateOps({ ...st, failingNotified: true }, st.version ?? 0)))
-					break;
+					return true;
 			}
-		}
+			return false;
+		};
+		let unrecorded = false;
+		for (const automation of new Set(input.notified ?? []))
+			if (!(await recordNotice(automation))) unrecorded = true;
+		// The rest are recorded, and nothing is claimed yet, so the same claim may be sent again.
+		if (unrecorded)
+			throw busy(
+				'An automation kept changing, so its failing notice was not recorded',
+				'Send the claim again'
+			);
 		for (const automation of new Set([...input.automations, ...disable])) {
 			const row = await store.get<StoredAutomationV1>(AUTOMATION_TABLE, automation);
 			if (!own(row, person)) continue;
@@ -805,7 +825,10 @@ export function createAutomationStore(
 			}
 			if (await store.get(AUTOMATION_RUN_END_TABLE, row.id)) throw lost();
 		}
-		throw lost();
+		throw busy(
+			'This run’s automation kept changing, so the run was not settled',
+			'Send the settle again'
+		);
 	}
 
 	async function runs(person: string): Promise<AutomationRunRowV1[]> {
