@@ -278,6 +278,9 @@ always skips the remaining steps unless that step sets `continueOnFailure`.
 A step's `meta` (such as `{ dev.afd/idempotencyKey: k1 }`) is sent as the call's
 `_meta`; the file format is in `packages/testing/README.md`.
 
+A file that does not parse is skipped. Text output warns about it; the `--json`
+report lists it in `parseErrors`, with its `path` and `error`.
+
 ### Replay a Journal
 
 ```bash

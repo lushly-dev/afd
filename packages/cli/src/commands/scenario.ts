@@ -186,12 +186,21 @@ export function registerScenarioCommand(program: Command): void {
 		});
 }
 
-/** Parse every scenario file matching `path`; exits when none is usable. */
+interface LoadedScenarios {
+	scenarios: Array<{ path: string; scenario: Scenario }>;
+	parseErrors: Array<{ path: string; error: string }>;
+}
+
+/**
+ * Parse every scenario file matching `path`; exits when none is usable. Text output warns about
+ * the files that do not parse; JSON output leaves them to the caller's report.
+ */
 async function loadScenarios(
 	path: string,
 	cwd: string,
-	spinner: Ora
-): Promise<Array<{ path: string; scenario: Scenario }>> {
+	spinner: Ora,
+	format: OutputFormat
+): Promise<LoadedScenarios> {
 	const files = await findScenarioFiles(resolve(cwd, path));
 
 	if (files.length === 0) {
@@ -202,32 +211,45 @@ async function loadScenarios(
 
 	spinner.text = `Loading ${files.length} scenario(s)...`;
 
-	const scenarios: Array<{ path: string; scenario: Scenario }> = [];
-	const parseErrors: string[] = [];
+	const scenarios: LoadedScenarios['scenarios'] = [];
+	const parseErrors: LoadedScenarios['parseErrors'] = [];
 
 	for (const file of files) {
 		const result = await parseScenarioFile(file);
 		if (result.success) {
 			scenarios.push({ path: file, scenario: result.scenario });
 		} else {
-			parseErrors.push(`${relative(cwd, file)}: ${result.error}`);
+			parseErrors.push({ path: relative(cwd, file), error: result.error });
 		}
 	}
 
-	if (parseErrors.length > 0) {
+	if (parseErrors.length > 0 && format !== 'json') {
 		spinner.warn(`${parseErrors.length} scenario(s) failed to parse`);
 		for (const err of parseErrors) {
-			printWarning(err);
+			printWarning(`${err.path}: ${err.error}`);
 		}
 	}
 
 	if (scenarios.length === 0) {
+		if (format === 'json') {
+			return exitWithFailure(
+				{
+					code: 'PARSE_ERROR',
+					message: 'No valid scenarios to run',
+					suggestion: 'Fix the files listed in details.parseErrors, then run again',
+					retryable: false,
+					details: { parseErrors },
+				},
+				exitCodes().failure,
+				format
+			);
+		}
 		spinner.fail('No valid scenarios to run');
 		return process.exit(1);
 	}
 
 	spinner.succeed(`Found ${scenarios.length} scenario(s)`);
-	return scenarios;
+	return { scenarios, parseErrors };
 }
 
 async function runScenarios(path: string, options: RunOptions): Promise<void> {
@@ -241,7 +263,12 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 	const spinner = progress('Finding scenarios...', scenarioFormat(options));
 
 	try {
-		const scenarios = await loadScenarios(path, cwd, spinner);
+		const { scenarios, parseErrors } = await loadScenarios(
+			path,
+			cwd,
+			spinner,
+			scenarioFormat(options)
+		);
 
 		// Human output prints server text (error messages, assertion details), so
 		// the reporter gets sanitized copies. JSON output uses `safeJson` directly
@@ -363,11 +390,12 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 
 		// Output final report
 		if (options.json) {
-			const report: TestReport = {
+			const report: TestReport & Pick<LoadedScenarios, 'parseErrors'> = {
 				title: `Scenario Run: ${path}`,
 				durationMs: totalDuration,
 				scenarios: results,
 				summary,
+				parseErrors,
 				generatedAt: new Date(),
 				environment: {
 					nodeVersion: process.version,
