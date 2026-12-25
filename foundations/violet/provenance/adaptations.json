@@ -6664,9 +6664,9 @@
       "path": "endpoints/violet-service/test/orrery-rehearsal.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "ffbb9b7096c28b9732adcc7469cddde0acad18a6f1c8151abab2700a6f1ce3fa",
+      "current_import_sha256": "6adf40e4333479139f3c443bba34e2c9bcbad5915ca897cb91b7849197d4f8e0",
       "classification": "afd-authored",
-      "reason": "Simulated Orrery token tree migration, repeat import and overlapping reads through cutover and rollback on invented in-memory AFD fixtures (#5348)",
+      "reason": "Simulated Orrery token tree migration, repeat import and overlapping reads through cutover and rollback on invented in-memory AFD fixtures (#5348); #5735: loads both service instances while the file is collected, outside the timed setup",
       "candidate": {
         "path": null,
         "sha256": null,

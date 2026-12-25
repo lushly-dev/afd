@@ -41,10 +41,18 @@ function checkItems(items: Item[], wanted: Item[]) {
 	expect(ordered).toStrictEqual(wanted);
 }
 
-async function instance() {
+async function loadService() {
 	// createApp alone shares the module's memory database. Keep each app's own module graph.
 	vi.resetModules();
-	const { createApp } = await import('../src/app.js');
+	return import('../src/app.js');
+}
+
+// Load both graphs while the file is collected, as a static import would: loading is nearly all of
+// the setup, and on a busy machine it outran the hook's time limit (#5735).
+const sourceService = await loadService();
+const targetService = await loadService();
+
+function instance({ createApp }: typeof sourceService) {
 	const app = createApp();
 	const env: Bindings = {
 		ENVIRONMENT: 'test',
@@ -102,12 +110,12 @@ async function instance() {
 }
 
 describe('Simulated Orrery migration (offline)', () => {
-	let source: Awaited<ReturnType<typeof instance>>;
+	let source: ReturnType<typeof instance>;
 	let target: typeof source;
 
-	beforeAll(async () => {
-		source = await instance();
-		target = await instance();
+	beforeAll(() => {
+		source = instance(sourceService);
+		target = instance(targetService);
 	});
 
 	it('detects a lost item replaced by an equal-valued duplicate even when counts match', () => {
