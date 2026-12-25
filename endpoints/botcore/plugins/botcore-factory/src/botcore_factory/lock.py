@@ -5,8 +5,10 @@ state) names the lane process: its pid, its start time and the repository it ser
 that is no longer alive (checked through the world's processes, start time included where the
 platform reports it) has died, and its lock is broken by the next taker only if its inode and
 content are unchanged since inspection; a lock being written this instant (empty, under five
-seconds old) is not. No ``flock``: the same code runs on Windows and macOS. ``lane-start``
-takes the lock and hands it to the detached process it starts; that process adopts it.
+seconds old) is not. The file's existence is the lock, never a kernel lock, so any process on
+any platform can read who holds it. ``claim_in_place`` alone takes a kernel lock, for the
+moment it writes a new or abandoned file. ``lane-start`` takes the lock and hands it to the
+detached process it starts; that process adopts it.
 """
 
 from __future__ import annotations
@@ -15,20 +17,30 @@ import contextlib
 import errno
 import json
 import os
+import stat
+import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from botcore_factory.world import Processes
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 #: How long an empty or unreadable lock counts as being written rather than abandoned.
 WRITING_GRACE_SECONDS = 5
 _WINDOWS = os.name == "nt"
 _WINDOWS_UNLINK_ATTEMPTS = 20
 _BREAK_GUARD_TIMEOUT = 5.0
+_KERNEL_LOCK_POLL_SECONDS = 0.01
+#: The byte Windows locks, far past any lock file's end: its locks refuse reads of what they cover.
+_KERNEL_LOCK_OFFSET = 1 << 30
 
 
 @dataclass(frozen=True)
@@ -192,7 +204,7 @@ def _name_exists(path: Path) -> bool:
     return os.path.lexists(path)
 
 
-def _create_exclusive(path: Path) -> int:
+def _create_exclusive(path: Path, mode: int = 0o777) -> int:
     """``os.open`` with ``O_CREAT | O_EXCL``, raising ``FileExistsError`` while ``path`` exists.
 
     Windows refuses to create a name whose previous file is still being deleted (delete
@@ -200,10 +212,10 @@ def _create_exclusive(path: Path) -> int:
     is gone the create is retried, and access still denied then is a real permission problem,
     raised as it is.
     """
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0)
     for attempt in range(_WINDOWS_UNLINK_ATTEMPTS):
         try:
-            return os.open(path, flags)
+            return os.open(path, flags, mode)
         except PermissionError as exc:
             if not _WINDOWS:
                 raise
@@ -243,6 +255,112 @@ def write_exclusive_lock(path: Path, raw: bytes) -> LockSnapshot:
         raise
 
 
+def _kernel_lock(descriptor: int, *, take: bool) -> bool:
+    """Take or drop the kernel's exclusive lock on an open file, without waiting. The kernel
+    drops it when the process dies, so nothing has to judge whether its holder is alive."""
+    if sys.platform == "win32":
+        os.lseek(descriptor, _KERNEL_LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK if take else msvcrt.LK_UNLCK, 1)
+        except PermissionError:
+            return False
+    else:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB if take else fcntl.LOCK_UN)
+        except BlockingIOError:
+            return False
+    return True
+
+
+def _snapshot_of(descriptor: int) -> LockSnapshot:
+    st = os.fstat(descriptor)
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    raw = b""
+    while chunk := os.read(descriptor, 65536):
+        raw += chunk
+    return LockSnapshot(dev=st.st_dev, ino=st.st_ino, mtime=st.st_mtime, raw=raw)
+
+
+def _names_only(path: Path, descriptor: int) -> bool:
+    """Whether ``path`` still names the open file, itself rather than through a link, and is its
+    only name: what is about to be rewritten is then the lock file and nothing else."""
+    try:
+        linked = not stat.S_ISREG(os.lstat(path).st_mode)
+        named = None if linked else read_lock_snapshot(path)
+    except FileNotFoundError:
+        return False
+    opened = os.fstat(descriptor)
+    return (
+        named is not None
+        and (named.dev, named.ino) == (opened.st_dev, opened.st_ino)
+        and opened.st_nlink <= 1
+    )
+
+
+def claim_in_place(
+    path: Path,
+    descriptor: int,
+    raw: bytes,
+    claimable: Callable[[LockSnapshot], bool],
+    *,
+    wait: float = 0.0,
+) -> LockSnapshot | None:
+    """Make the open lock file name its new holder by rewriting it, and close ``descriptor``.
+
+    Checking a stale lock and then moving or deleting it by name can hit the live lock that
+    replaced it in between. A write goes to the file that was checked, whatever its name does
+    meanwhile. ``claimable`` judges that file under a kernel lock every claimant takes, so one
+    of them wins; ``None`` means the lock is not ours: another claimant kept the kernel lock
+    for ``wait`` seconds, the file was not claimable, or ``path`` is a link or names another
+    file by now (a peer without this kernel lock moved it). Anything written is then blanked,
+    never left naming a live process that does not hold the lock.
+    """
+    deadline = time.monotonic() + wait
+    try:
+        while not _kernel_lock(descriptor, take=True):
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(_KERNEL_LOCK_POLL_SECONDS)
+        wrote = held = False
+        try:
+            if not claimable(_snapshot_of(descriptor)) or not _names_only(path, descriptor):
+                return None
+            wrote = True
+            # Emptied first: a reader sees nothing (a lock being written) or all of ``raw``.
+            os.ftruncate(descriptor, 0)
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            if os.write(descriptor, raw) != len(raw):
+                raise OSError(errno.EIO, "a lock file was written only in part", str(path))
+            mine = _snapshot_of(descriptor)
+            held = _names_only(path, descriptor)
+            return mine if held else None
+        finally:
+            if wrote and not held:
+                with contextlib.suppress(OSError):
+                    os.ftruncate(descriptor, 0)
+            _kernel_lock(descriptor, take=False)
+    finally:
+        os.close(descriptor)
+
+
+def take_over_stale(
+    path: Path, raw: bytes, stale: Callable[[LockSnapshot], bool]
+) -> LockSnapshot | None:
+    """Claim the existing lock file at ``path`` if ``stale`` says so, or return ``None``.
+
+    Judged once before the file is opened for writing, so waiting on a live lock only reads it,
+    and again on the file that was opened. Raises ``PermissionError`` when it may not be opened
+    (Windows: also while it is being deleted)."""
+    try:
+        seen = read_lock_snapshot(path)
+        if seen is None or not stale(seen):
+            return None
+        descriptor = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return None  # Released meanwhile.
+    return claim_in_place(path, descriptor, raw, stale)
+
+
 @contextlib.contextmanager
 def stale_break_guard(lock_path: Path, processes: Processes) -> Iterator[bool]:
     """Serialize stale-lock replacement across contenders via a short-lived ``.break`` mutex.
@@ -254,28 +372,33 @@ def stale_break_guard(lock_path: Path, processes: Processes) -> Iterator[bool]:
     guard_raw = json.dumps(
         {"pid": os.getpid(), "startedAt": processes.start_time(os.getpid())}
     ).encode("utf-8")
+
+    def abandoned(guard: LockSnapshot) -> bool:
+        holder = guard.holder()
+        if holder is None:
+            return time.time() - guard.mtime >= _BREAK_GUARD_TIMEOUT
+        pid, started = holder.get("pid"), holder.get("startedAt")
+        return not (isinstance(pid, int) and processes.alive(pid, started))
+
     mine: LockSnapshot | None = None
     for _ in range(3):
         try:
-            mine = write_exclusive_lock(guard_path, guard_raw)
-            break
+            # No other user may open it: that is enough to hold its kernel lock.
+            descriptor = _create_exclusive(guard_path, 0o600)
         except FileExistsError:
-            try:
-                existing = read_lock_snapshot(guard_path)
-            except OSError:
-                break
-            if existing is None:
+            with contextlib.suppress(OSError):
+                mine = take_over_stale(guard_path, guard_raw, abandoned)
+            if mine is None and not _name_exists(guard_path):
                 continue
-            holder = existing.holder()
-            if holder is None:
-                if time.time() - existing.mtime < _BREAK_GUARD_TIMEOUT:
-                    break
-            else:
-                pid, started = holder.get("pid"), holder.get("startedAt")
-                if isinstance(pid, int) and processes.alive(pid, started):
-                    break
-            if not unlink_if_unchanged(guard_path, existing):
-                break
+            break
+        mine = claim_in_place(
+            guard_path,
+            descriptor,
+            guard_raw,
+            lambda guard: not guard.raw,
+            wait=_BREAK_GUARD_TIMEOUT,
+        )
+        break
     if mine is None:
         yield False
         return

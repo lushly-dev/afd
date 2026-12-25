@@ -222,7 +222,7 @@ def test_mutex_stale_break_grace_window_and_timeout(tmp_path):
     lock, processes, _ = make_lock(tmp_path, {100: 1000.0}, mutex_timeout=0.15, writing_grace=5.0)
     lock.directory.mkdir(parents=True, exist_ok=True)
 
-    # Dead mutex holder -> broken via rename-aside and no leftover stale files.
+    # Dead mutex holder -> rewritten in place, with no leftover stale files.
     lock.mutex_path.write_text(
         json.dumps({"pid": 99999, "startedAtEpoch": 500, "nonce": "dead"}), encoding="utf-8"
     )
@@ -248,6 +248,149 @@ def test_mutex_stale_break_grace_window_and_timeout(tmp_path):
     with pytest.raises(WorldError, match="timed out"):
         lock.release("slot:1", "lushly-dev/afd", 100)
     assert lock.mutex_path.exists()
+
+
+DEAD_MUTEX = json.dumps({"pid": 99999, "startedAtEpoch": 500, "nonce": "dead"})
+LIVE_MUTEX = json.dumps({"pid": 777, "startedAtEpoch": 7777, "nonce": "live"})
+
+
+def on_dead_probe(processes: FakeProcesses, action, *, probe: int = 1) -> list[int]:
+    """Run ``action`` once, as the dead holder is judged for the ``probe``-th time."""
+    probes: list[int] = []
+    real_alive = processes.alive
+
+    def alive(pid: int, started_at: float | None = None) -> bool:
+        if pid == 99999:
+            probes.append(pid)
+            if len(probes) == probe:
+                action()
+        return real_alive(pid, started_at)
+
+    processes.alive = alive  # type: ignore[method-assign]
+    return probes
+
+
+@pytest.mark.parametrize("fresh", ["", LIVE_MUTEX], ids=["created-but-empty", "written"])
+def test_a_mutex_taken_while_a_stale_one_is_judged_is_never_moved(tmp_path, monkeypatch, fresh):
+    """A and B both see a dead holder's mutex; B replaces it before A acts (#5857)."""
+    lock, processes, _ = make_lock(tmp_path, {100: 1000.0, 777: 7777.0}, mutex_timeout=0.15)
+    lock.directory.mkdir(parents=True)
+    lock.mutex_path.write_text(DEAD_MUTEX, encoding="utf-8")
+    touched: list[str] = []
+
+    def b_replaces_it() -> None:
+        lock.mutex_path.unlink()
+        lock.mutex_path.write_text(fresh, encoding="utf-8")
+        for name in ("rename", "replace", "unlink", "remove"):
+            real = getattr(os, name)
+
+            def watched(path, *args, _name=name, _real=real, **kwargs):
+                if Path(path) == lock.mutex_path:
+                    touched.append(_name)
+                return _real(path, *args, **kwargs)
+
+            monkeypatch.setattr(os, name, watched)
+
+    on_dead_probe(processes, b_replaces_it)
+    with pytest.raises(WorldError, match="timed out"):
+        lock.try_acquire("slot:1", "lushly-dev/afd", 100)
+    assert touched == []
+    assert lock.mutex_path.read_text(encoding="utf-8") == fresh
+    assert not lock.lock_path.exists()
+
+
+@pytest.mark.parametrize("when", ["before-the-write", "during-the-write"])
+def test_a_stale_mutex_moved_aside_during_a_takeover_is_given_up(tmp_path, monkeypatch, when):
+    """Lushly's script moves a stale mutex aside without our kernel lock. A takeover that loses
+    to it must neither count as held nor leave a live process's name in the file moved."""
+    lock, processes, _ = make_lock(tmp_path, {100: 1000.0, 777: 7777.0}, mutex_timeout=0.15)
+    lock.directory.mkdir(parents=True)
+    lock.mutex_path.write_text(DEAD_MUTEX, encoding="utf-8")
+    aside = lock.directory / "validation-lock.mutex.stale.777.x"
+    refused: list[PermissionError] = []
+
+    def peer_takes_it() -> None:
+        try:
+            os.rename(lock.mutex_path, aside)
+        except PermissionError as exc:  # Windows never moves a file this process has open.
+            refused.append(exc)
+            return
+        lock.mutex_path.write_text(LIVE_MUTEX, encoding="utf-8")
+
+    real_truncate = os.ftruncate
+
+    def truncate_raced(descriptor: int, length: int) -> None:
+        if not aside.exists() and not refused:
+            peer_takes_it()
+        real_truncate(descriptor, length)
+
+    if when == "before-the-write":
+        # The second judgement is the one made with the stale file open.
+        on_dead_probe(processes, peer_takes_it, probe=2)
+    else:
+        monkeypatch.setattr(os, "ftruncate", truncate_raced)
+    if os.name == "nt":
+        assert lock.try_acquire("slot:1", "lushly-dev/afd", 100) is None
+        assert len(refused) == 1
+        return
+    with pytest.raises(WorldError, match="timed out"):
+        lock.try_acquire("slot:1", "lushly-dev/afd", 100)
+    assert lock.mutex_path.read_text(encoding="utf-8") == LIVE_MUTEX
+    left = DEAD_MUTEX if when == "before-the-write" else ""
+    assert aside.read_text(encoding="utf-8") == left
+
+
+def test_a_creator_that_stalls_past_the_grace_does_not_share_the_mutex(tmp_path, monkeypatch):
+    slow, _, _ = make_lock(tmp_path, {100: 1000.0}, mutex_timeout=0.15)
+    other, _, _ = make_lock(tmp_path, {100: 1000.0}, writing_grace=-1.0)
+    slow.directory.mkdir(parents=True)
+    real_open = os.open
+    taken = []
+
+    def stalling_open(path, flags, *args, **kwargs):
+        descriptor = real_open(path, flags, *args, **kwargs)
+        if Path(path) == slow.mutex_path and flags & os.O_EXCL and not taken:
+            # Between creating the file and writing it, another process judges it abandoned.
+            taken.append(other._mutex())
+            taken[0].__enter__()
+        return descriptor
+
+    monkeypatch.setattr(os, "open", stalling_open)
+    with pytest.raises(WorldError, match="timed out"), slow._mutex():
+        pass
+    assert slow.mutex_path.exists()
+    taken[0].__exit__(None, None, None)
+    assert not slow.mutex_path.exists()
+
+
+@pytest.mark.parametrize("link", [os.symlink, os.link], ids=["symbolic", "hard"])
+def test_a_stale_mutex_that_is_a_link_is_refused_not_written_through(tmp_path, link):
+    lock, _, _ = make_lock(tmp_path, {100: 1000.0}, mutex_timeout=0.15)
+    lock.directory.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text(DEAD_MUTEX, encoding="utf-8")
+    link(elsewhere, lock.mutex_path)
+    with pytest.raises(WorldError, match="timed out"):
+        lock.try_acquire("slot:1", "lushly-dev/afd", 100)
+    assert elsewhere.read_text(encoding="utf-8") == DEAD_MUTEX
+
+
+def test_a_mutex_that_cannot_be_deleted_is_not_left_naming_a_live_process(tmp_path, monkeypatch):
+    lock, _, _ = make_lock(tmp_path, {100: 1000.0}, writing_grace=0.0)
+    real_unlink = Path.unlink
+
+    def held_open_elsewhere(self, missing_ok=False):
+        if self == lock.mutex_path:
+            raise PermissionError("another process has the file open")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", held_open_elsewhere)
+        patched.setattr("botcore_factory.validation_lock.time.sleep", lambda _seconds: None)
+        assert lock.try_acquire("slot:1", "lushly-dev/afd", 100) is None
+    assert lock.mutex_path.read_text(encoding="utf-8") == ""
+    lock.release("slot:1", "lushly-dev/afd", 100)
+    assert not lock.mutex_path.exists()
 
 
 def test_corrupt_or_unknown_version_fails_closed(tmp_path):

@@ -460,6 +460,32 @@ def test_stale_lock_replacement_is_serialized_across_contenders(tmp_path):
     assert json.loads(lane.lock_path.read_text())["pid"] == 555
 
 
+def test_a_dead_break_guard_is_taken_over_without_being_deleted(tmp_path, monkeypatch):
+    from botcore_factory.lock import stale_break_guard
+
+    # Deleting it by name could remove the guard another contender had just taken (#5857).
+    lane = store(tmp_path)
+    lane.root.mkdir(parents=True)
+    guard = lane.lock_path.with_name("state.lock.break")
+    guard.write_text(json.dumps({"pid": 999, "startedAt": 1.0}))
+    real_unlink = Path.unlink
+    deleted = []
+
+    def watched_unlink(self, missing_ok=False):
+        if self == guard:
+            deleted.append(json.loads(guard.read_text())["pid"])
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", watched_unlink)
+    with stale_break_guard(lane.lock_path, lane.processes) as acquired:
+        assert acquired
+        assert json.loads(guard.read_text())["pid"] == os.getpid()
+    assert deleted == [os.getpid()]
+    assert not guard.exists()
+    with stale_break_guard(lane.lock_path, lane.processes):
+        assert os.name == "nt" or guard.stat().st_mode & 0o077 == 0
+
+
 def test_a_takeover_whose_log_line_fails_releases_the_state_lock(tmp_path):
     from botcore.commands.disk.lock import waited_lock
 

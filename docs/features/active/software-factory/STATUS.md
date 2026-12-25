@@ -29,6 +29,16 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### A stale validation mutex is rewritten in place, 2026-12-25
+
+Issue [#5857](https://github.com/lushly-dev/afd/issues/5857): two processes clearing the same dead
+`validation-lock.mutex` could both end up holding it, because the factory renamed the file before
+checking whose it was. It now rewrites the file it checked, under a kernel lock the system drops
+when a process dies, and never moves or deletes a mutex it does not hold. `stale_break_guard`
+takes a dead guard the same way. File names and format are unchanged. Lushly's
+`host-validation-lock.mjs` still renames the file aside and needs the same fix: until then it can
+move a live mutex, the factory's included.
+
 #### One queue retry for a documented failure, 2026-12-15
 
 Issue [#5298](https://github.com/lushly-dev/afd/issues/5298), merged in [#5299](https://github.com/lushly-dev/afd/pull/5299).
