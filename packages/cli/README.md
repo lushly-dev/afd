@@ -278,8 +278,20 @@ always skips the remaining steps unless that step sets `continueOnFailure`.
 A step's `meta` (such as `{ dev.afd/idempotencyKey: k1 }`) is sent as the call's
 `_meta`; the file format is in `packages/testing/README.md`.
 
-A file that does not parse is skipped. Text output warns about it; the `--json`
+A file that does not parse is skipped. Text output warns about it; the JSON
 report lists it in `parseErrors`, with its `path` and `error`.
+
+`scenario run`, `scenario validate` and `scenario coverage` have two JSON shapes:
+
+- **`AFD_FORMAT=json`** prints one `CommandResult`, as every command does. The
+  report is in `data`, or in `error.details` when the command did not pass
+  ([JSON](#json)).
+- **`--json`** prints the report by itself, with no `success` field. It wins
+  when `AFD_FORMAT=json` is set too. A failure that has no report, such as a
+  refused option, is then still a `CommandResult` failure. Without
+  `AFD_FORMAT=json`, some of those failures are text on stderr.
+
+`scenario init` has no `--json`; it follows `AFD_FORMAT`.
 
 ### Replay a Journal
 
@@ -454,7 +466,8 @@ comparison.
 | `--stop-on-failure` / `--no-stop-on-failure` | Stop after the first failing scenario (default), or run them all |
 | `--timeout <ms>` | Timeout per command. Default: 30000 |
 | `-H, --header <header>` | Request header `"Name: value"`, repeatable |
-| `--json`, `-v, --verbose`, `--no-color` | Output format and detail |
+| `--json` | Print the bare report ([Scenarios](#scenarios)). Without it, `AFD_FORMAT` sets the format |
+| `-v, --verbose`, `--no-color` | Detail and color of text output |
 
 ### replay
 
@@ -565,6 +578,15 @@ Each `url` has its credentials replaced by `***`.
 
 When `validate` does not pass, the result is a failure with code
 `VALIDATION_FAILED` and the same report in `error.details`.
+
+The `scenario` commands do the same with `AFD_FORMAT=json` and no `--json` flag:
+
+| Command | `data` on success | Failure code |
+|---------|-------------------|--------------|
+| `scenario run` | `{ title, durationMs, scenarios, summary, parseErrors, generatedAt, environment }`, with `warnings` beside `data` for skipped files | `SCENARIO_FAILED` |
+| `scenario validate` | `{ passed, validCount, invalidCount, entries: [{ path, valid, errors }], coverage?, failureReasons }` | `VALIDATION_FAILED` |
+| `scenario coverage` | `{ scenarioCount, parseErrors, coverage, hasExpectedCommands, passed, failureReasons }`, with `warnings` when the server's commands could not all be listed | `COVERAGE_FAILED` |
+| `scenario init` | `{ created: true, path }` | `ALREADY_EXISTS`, `NOT_A_DIRECTORY` when a parent of the path is a file, or `WRITE_FAILED` |
 
 ## Error Handling
 
