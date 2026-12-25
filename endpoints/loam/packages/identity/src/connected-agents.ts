@@ -18,6 +18,7 @@
  */
 
 import { randomInt } from 'node:crypto';
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
 import type { AuthContext } from 'better-auth';
 import {
 	APIError,
@@ -235,17 +236,20 @@ export function connectedAgentOf(row: ConnectedAgentRow): ConnectedAgentV1 {
 		scopes: row.scopes.split(' ').filter(Boolean),
 		createdAt: new Date(row.createdAt).getTime(),
 		updatedAt: new Date(row.updatedAt).getTime(),
-		updatedBy: row.updatedBy,
+		// Unnamed when Loam does not take the id of who changed it last (#5783): the agent is still its sponsor's.
+		updatedBy: personIdFits(row.updatedBy) ? row.updatedBy : '',
 	};
 }
 
-/** The workspace's connected agents, every person's, as rows, oldest first. */
+/** The workspace's connected agents, every person's whose id Loam takes (#5783), as rows, oldest first. */
 export const connectedAgentRows = async (adapter: ConnectionAdapter, workspace: string) =>
 	(
 		await allRows<ConnectedAgentRow>(adapter, CONNECTED_AGENT_MODEL, [
 			{ field: 'workspace', value: workspace },
 		])
-	).sort(oldestFirst);
+	)
+		.filter((row) => personIdFits(row.sponsor))
+		.sort(oldestFirst);
 
 /** Every row of one person's connection of one client, oldest first: one, or none; more is a race the readers refuse. */
 const connectionsOf = async (

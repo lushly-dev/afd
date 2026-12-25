@@ -39,6 +39,14 @@ beforeAll(async () => {
 				{ email: 'cy@example.com', name: 'Cy', role: 'member', password: PASSWORD },
 				// Who connects the client by keyboard (E11), apart from Cy, who must not have consented.
 				{ email: 'dee@example.com', name: 'Dee', role: 'member', password: PASSWORD },
+				// Whose id is one character longer than Loam takes (#5783).
+				{
+					id: 'q'.repeat(257),
+					email: 'max@example.com',
+					name: 'Max',
+					role: 'member',
+					password: PASSWORD,
+				},
 			],
 			clients: [{ name: 'Claude Code', redirect: REDIRECT }],
 		},
@@ -102,6 +110,61 @@ async function signedIn(email: string): Promise<ShellPage> {
 	expect(answer.success).toBe(true);
 	return shell;
 }
+
+describe('#5783: a sign-in with an id over 256 characters', () => {
+	const WHY = 'The sign-in provider gave you an id of over 256 characters, the most Loam takes';
+	const FIX =
+		'Ask whoever runs the sign-in provider to give you an id of at most 256 characters, then sign in again';
+
+	it('is refused with a code and what to do in the shell, which stays signed out', async () => {
+		const shell = await openShell(browser, site.root);
+		opened.push(shell);
+		const answer = await kernelCall(shell.page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'max@example.com',
+			password: PASSWORD,
+		});
+		expect(answer).toMatchObject({
+			success: false,
+			error: { code: 'PERSON_ID_TOO_LONG', message: WHY, suggestion: FIX },
+		});
+		expect(await kernelCall(shell.page, 'auth-session-get', {})).toMatchObject({
+			data: { status: 'unauthenticated' },
+		});
+	});
+
+	it("is said on the page that connects an app, by a password and on single sign-on's return", async () => {
+		const shell = await openShell(browser, site.root);
+		opened.push(shell);
+		const { page } = shell;
+		await arrive(page, 'login');
+		await page.locator('loam-oauth-page input[name=email]').fill('max@example.com');
+		await page.locator('loam-oauth-page input[name=password]').fill(PASSWORD);
+		await page.locator('loam-oauth-page form button').click();
+		const status = page.locator('loam-oauth-page [role=status]');
+		await expect.poll(() => status.textContent()).toBe(`${WHY}. ${FIX}`);
+
+		// The provider returns with the code in the address: Loam's own words, never the address's.
+		const back = new URL(page.url());
+		back.searchParams.set('loam_resume', '1');
+		back.searchParams.set('error', 'PERSON_ID_TOO_LONG');
+		back.searchParams.set('error_description', 'Words from the address');
+		await page.goto(back.href);
+		await expect.poll(() => status.textContent()).toBe(`${WHY}. ${FIX}`);
+		expect(await pageText(page)).not.toContain('Words from the address');
+		// Any other code is said in one sentence, never the address's.
+		back.searchParams.set('error', 'made_up');
+		await page.goto(back.href);
+		await expect
+			.poll(() => status.textContent())
+			.toBe('Single sign-on did not finish. Try again, or choose another way to sign in');
+
+		await page.goto(`${site.root}~/recover?via=oidc&error=PERSON_ID_TOO_LONG`);
+		await expect
+			.poll(() => page.evaluate(() => document.body.firstElementChild?.shadowRoot?.textContent))
+			.toContain(`${WHY}. ${FIX}`);
+	});
+});
 
 describe('P3-E20: the consent page (9.4)', () => {
 	it('P3-E20: shows who asks, in whose words, for what, and where it returns, with the loopback and write warnings', async () => {

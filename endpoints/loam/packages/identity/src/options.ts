@@ -9,6 +9,7 @@
  */
 
 import { passkey } from '@better-auth/passkey';
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
 import type { IdentityMethodV1 } from '@lushly-dev/loam-manifest';
 import type { BetterAuthOptions } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
@@ -31,6 +32,7 @@ import {
 	oauthPlugins,
 	refuseClientPolicy,
 } from './oauth.js';
+import { personIdTooLong } from './person-read.js';
 import { adapterOf, type LoamProviderState, loamServerPlugin } from './plugin.js';
 import { passkeyRegistration } from './registration.js';
 import { isOwnerRole, loamAccessControl, loamRoles } from './roles.js';
@@ -360,8 +362,11 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 					/**
 					 * How the session was made (2.6, D99): by a passkey, a password or single sign-on, which 5.2's
 					 * freshness rule reads. A session made any other way is marked by none, so it is never a passkey's.
+					 *
+					 * Every way in makes its session here, so a person whose id is too long is refused here, once (#5783).
 					 */
 					async before(session, context) {
+						if (!personIdFits(session.userId)) throw personIdTooLong();
 						const path = context?.path;
 						const method = methodOfPath(path);
 						// The single sign-on provider an `oidc` session came from, for 5.7's ceremony.

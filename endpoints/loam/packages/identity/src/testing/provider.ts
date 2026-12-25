@@ -109,10 +109,11 @@ export async function seedTestPeople(
 ): Promise<Record<string, string>> {
 	const context = (await auth.$context) as Awaited<ReturnType<typeof betterAuth>['$context']>;
 	const create = <T>(model: string, data: Record<string, unknown>) =>
-		context.adapter.create({ model, data }) as Promise<T>;
+		context.adapter.create({ model, data, forceAllowId: 'id' in data }) as Promise<T>;
 	const people: Record<string, string> = {};
 	for (const person of seeded) {
 		const user = await create<{ id: string }>('user', {
+			...(person.id === undefined ? {} : { id: person.id }),
 			email: person.email,
 			// A fixed placeholder, never a part of the email (I1; the final check's NIT 6).
 			name: person.name ?? 'Seeded person',

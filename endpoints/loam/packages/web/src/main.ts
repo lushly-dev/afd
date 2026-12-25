@@ -72,6 +72,9 @@ async function refusalOf(raw: unknown): Promise<string> {
 
 const loadAuth = () => import('./auth.js');
 
+/** The address's query as the page was opened: the shell may move the address before the `auth` chunk can read it. */
+const { search } = location;
+
 async function boot(): Promise<void> {
 	const raw: unknown = await fetch(new URL('deployment.json', base))
 		.then((response) => response.json())
@@ -253,7 +256,7 @@ async function boot(): Promise<void> {
 			notice.remove();
 		}
 	}
-	await mountShell(document.body, {
+	const shell = await mountShell(document.body, {
 		kernel: host.kernel,
 		overlayAnchors,
 		journal: host.journal,
@@ -278,6 +281,7 @@ async function boot(): Promise<void> {
 	if (provider)
 		void host.kernel.appsReady
 			.then(() => (provider as ProviderIdentity).adapter.load())
+			.then(async (auth) => (await loadAuth()).sayReturned(shell, auth, search))
 			.catch(reportError);
 	document.documentElement.dataset.loamHost = 'web';
 }

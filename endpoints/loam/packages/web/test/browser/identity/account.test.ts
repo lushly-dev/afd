@@ -63,6 +63,14 @@ beforeAll(async () => {
 				{ email: 'fay@example.com', name: 'Fay', role: 'member', password: PASSWORD },
 				// Used by D184's account export and self-deletion test alone.
 				{ email: 'gus@example.com', name: 'Gus', role: 'member', password: PASSWORD },
+				// Whose id is one character longer than Loam takes (#5783), and no member, so no list counts them.
+				{
+					id: 'q'.repeat(257),
+					email: 'max@example.com',
+					name: 'Max',
+					role: null,
+					password: PASSWORD,
+				},
 			],
 			// For the OAuth login page's single sign-on (E20).
 			clients: [{ name: 'Claude Code', redirect: 'http://127.0.0.1:9/callback' }],
@@ -830,5 +838,54 @@ describe("P3-E20: the OAuth login page's single sign-on (9.4, D99), through a te
 		);
 		expect(new URL(page.url()).pathname).toMatch(/\/~\/oauth\/consent$/);
 		expect(linked()).toEqual({ n: 1 });
+	});
+});
+
+describe('#5783: single sign-on refused for an id over 256 characters', () => {
+	const WHY =
+		'The sign-in provider gave you an id of over 256 characters, the most Loam takes. Ask whoever runs the sign-in provider to give you an id of at most 256 characters, then sign in again';
+
+	it('returns to the shell signed out, whose sign-in dialog says why, and a retry leaves the refusal behind', async () => {
+		oidc.as({ sub: 'sub-max', email: 'max@example.com' });
+		const { page } = await open();
+		await shadow(page, 'loam-main .sign-in').click();
+		const dialog = shadow(page, 'loam-sign-in-dialog');
+		await dialog.getByRole('button', { name: 'Continue with corp' }).click();
+		await expect
+			.poll(() => dialog.locator('.message').textContent(), { timeout: 15_000 })
+			.toBe(WHY);
+		expect(await accountOf(page)).toBe('');
+		// Said once: it leaves the address, so no reload says it again.
+		expect(new URL(page.url()).origin).toBe(new URL(site.root).origin);
+		expect(new URL(page.url()).search).toBe('');
+
+		oidc.as({ sub: 'sub-bea', email: 'bea@example.com' });
+		await dialog.getByRole('button', { name: 'Continue with corp' }).click();
+		await expect.poll(() => accountOf(page), { timeout: 15_000 }).toBe('Bea');
+		expect(await dialog.count()).toBe(0);
+	});
+
+	it('never connects an app as whoever was signed in before', async () => {
+		const { page } = await open();
+		await signIn(page, 'cy@example.com');
+		oidc.as({ sub: 'sub-max', email: 'max@example.com' });
+		const query = new URLSearchParams({
+			response_type: 'code',
+			client_id: host().clients['Claude Code'] as string,
+			redirect_uri: 'http://127.0.0.1:9/callback',
+			scope: 'loam:read',
+			state: 'again',
+			prompt: 'login',
+			code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+			code_challenge_method: 'S256',
+			resource: `${site.root}mcp`,
+		});
+		await page.goto(`${site.root}api/auth/oauth2/authorize?${query}`);
+		const login = page.locator('loam-oauth-page');
+		await login.getByRole('button', { name: 'Sign in with corp' }).click();
+		await expect
+			.poll(() => login.locator('[role=status]').textContent(), { timeout: 15_000 })
+			.toBe(WHY);
+		expect(new URL(page.url()).pathname).toMatch(/\/~\/oauth\/login$/);
 	});
 });

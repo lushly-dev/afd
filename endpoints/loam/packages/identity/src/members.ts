@@ -5,6 +5,7 @@
  * `member-list` reads Loam's `/loam/members` instead (step 4's re-check of the organization routes).
  */
 
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
 import { createAuthEndpoint, sessionMiddleware } from 'better-auth/api';
 import { servedAvatarOrNull } from './avatar-import.js';
 import { type BindingAdapter, membershipDigest, readBinding } from './binding.js';
@@ -196,7 +197,8 @@ export async function readMembers(
 			model: 'user',
 			where: [{ field: 'id', value: row.userId }],
 		});
-		if (!user) continue;
+		// Nobody with an id Loam does not take is signed in, named or written into a record (#5783).
+		if (!user || !personIdFits(user.id)) continue;
 		people.push({
 			id: user.id,
 			memberId: row.id,

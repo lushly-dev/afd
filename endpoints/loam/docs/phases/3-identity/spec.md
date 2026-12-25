@@ -485,6 +485,7 @@ afd-auth's middleware already keeps an agent's id and replaces only its `onBehal
 ### 3.2 Who is who
 
 - **A person's id** is the provider's user id, or the Mock's `mock-user-<email>` in `local` mode (which `LocalAuthAdapter`, its name since D162, keeps). Never an email.
+- **How long a person's id and name may be** in `provider` mode (#5783): an id at most 256 characters, as a command's own input takes, and a name its first 200, never half of one, both counted in UTF-16 units. Each is held once, where a person is read from the provider: on the server at the provider's database adapter (`identity/src/person-read.ts`), in the page at `whoami` and in the `auth` chunk (`web/src/person-read.ts`), by the one rule of `@lushly-dev/loam-kernel/person`. **An id over the bound is refused, never shortened,** since two people could become one: no sign-in makes a session for one, a session already held reads as none, a token of one is a 401 (`PERSON_ID_TOO_LONG`), and such a person, and an agent they connected, is left out of what others read. An agent of someone else's that they last changed answers an empty `updatedBy`. An app they connected gets `invalid_grant` for its refresh token, and their recovery link is refused before it changes anything. Single sign-on returns any refusal to the page it was started from, which says this one, or that single sign-on did not finish, in Loam's words. **An owner whose id is too long is not counted by the last-owner rule** ([7.1](#71-who-is-an-owner)), since they cannot sign in, and it does not stop their removal. No Loam command names such a person, though `member-list`'s `total` still counts them: whoever runs the provider gives them a shorter id or removes them, or an owner removes them by email at the provider's own `/organization/remove-member`. The id and name the provider stored stay as it wrote them.
 - **An agent member's id** is `agt_` and 20 characters of `[a-z0-9]` from the kernel's random source. **No person's id may start `agt_`**: the auth gate signs out a session whose user id does (`AGENT_CANNOT_SIGN_IN`), and `principalOf` refuses such a token subject. Better Auth's ids never do; the check is so that a forged or misconfigured adapter cannot make an agent member a person.
 - **The agent interface's** ids are `shell-agent` or phase 5's names. No agent id is ever in a project's `members`.
 
@@ -1003,7 +1004,7 @@ Table `agent-member` in the workspace store, indexed by `sponsor` and `client.id
 **In `createMcpAuth`'s verifier** (the HTTP layer, before any command):
 
 1. `credentials.issuer` equals the provider's issuer exactly. Otherwise `PRINCIPAL_ISSUER_UNKNOWN`, **a 401 with `error="invalid_token"`**, as M5 allows, failing closed.
-2. `credentials.subject` is a person's id; an `agt_` subject is `AGENT_CANNOT_SIGN_IN`, a 401. **Pairwise subjects are forbidden:** `createLoamAuthOptions` sets no `pairwiseSecret`, and a client registering `subject_type: "pairwise"` is refused at registration.
+2. `credentials.subject` is a person's id; an `agt_` subject is `AGENT_CANNOT_SIGN_IN`, a 401, and one over 256 characters `PERSON_ID_TOO_LONG`, a 401 too. **Pairwise subjects are forbidden:** `createLoamAuthOptions` sets no `pairwiseSecret`, and a client registering `subject_type: "pairwise"` is refused at registration.
 
 **In `credentialsGate`** (the first middleware of the server kernel's chain, 9.5), `principalOf(credentials, server)`:
 
@@ -1183,6 +1184,7 @@ Every code has a suggestion and is added to `LoamKernelErrorCode`, afd-auth's `A
 | `SESSION_CHANGED` | A call queued across a change of person (4.4) | A failure, retryable, journaled | Run it again as the person now signed in |
 | `MEMBERSHIP_UNAVAILABLE` | The host's membership read failed before a command that reads it again (4.4, 7.6; added in step 2) | A failure, retryable, journaled | Try again in a moment |
 | `AGENT_CANNOT_SIGN_IN` | A person id or token subject starting `agt_` | Signed out; a 401 | Agent members act through delegation or a connection |
+| `PERSON_ID_TOO_LONG` | A sign-in, a held session or a token of a person whose id is over 256 characters ([3.2](#32-who-is-who); added by #5783) | The sign-in refused, 403 at the provider; the session read as none; a 401 | Ask whoever runs the sign-in provider for an id of at most 256 characters, then sign in again |
 | `AGENT_NAME_RESERVED` | `options.agent` reserved (3.1) | A failure | Choose another name |
 | `AGENT_NOT_CONNECTED` | A token's client with no active connected agent for its subject | A tool error | Connect it in the account section |
 | `AGENT_DISCONNECTED_BY_OWNER` | `connectAgent` for a client an owner removed for this person (9.2) | Refused on the consent page | Ask an owner |

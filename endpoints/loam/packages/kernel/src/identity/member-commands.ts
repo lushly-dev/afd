@@ -13,6 +13,7 @@ import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/de
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { LoamKernelErrorCode } from '../errors.js';
+import { PERSON_ID_TOO_LONG, PERSON_ID_TOO_LONG_SUGGESTION } from '../person-refusal.js';
 import type { AccessActorV1, MemberRoleV1, MembershipV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { AgentMemberV1 } from '../scope/records.js';
@@ -240,6 +241,7 @@ const MAPPED: Readonly<Record<string, LoamKernelErrorCode>> = {
 	WORKSPACE_NOT_MEMBER: 'WORKSPACE_NOT_MEMBER',
 	SESSION_CHANGED: 'SESSION_CHANGED',
 	VALIDATION_ERROR: 'VALIDATION_ERROR',
+	PERSON_ID_TOO_LONG,
 };
 
 export const REAUTH_SUGGESTION =
@@ -261,6 +263,7 @@ const SUGGESTIONS: Readonly<Partial<Record<LoamKernelErrorCode, string>>> = {
 	WORKSPACE_NOT_MEMBER:
 		'Ask an owner of the workspace to invite you, and list your invitations with account-invitation-list',
 	SESSION_CHANGED: 'Run it again as the person now signed in',
+	PERSON_ID_TOO_LONG: PERSON_ID_TOO_LONG_SUGGESTION,
 	VALIDATION_ERROR: 'Read the message for the invalid field or limit, then change that value',
 };
 

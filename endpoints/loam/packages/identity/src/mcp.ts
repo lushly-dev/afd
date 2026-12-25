@@ -5,7 +5,8 @@
  *
  * - **`createMcpAuth`** gives `createMcpHandler` its `auth`: AFD's `JwtVerifier` on the provider's own keys, the
  *   audience the one MCP resource, and 9.2's verifier steps around it: the issuer exactly the provider's
- *   (`PRINCIPAL_ISSUER_UNKNOWN`, 401 `invalid_token`) and the subject a person's (`AGENT_CANNOT_SIGN_IN`, 401). Its
+ *   (`PRINCIPAL_ISSUER_UNKNOWN`, 401 `invalid_token`) and the subject a person's (`AGENT_CANNOT_SIGN_IN`, 401), of an
+ *   id Loam takes (`PERSON_ID_TOO_LONG`, 401). Its
  *   scopes are 9.3's: `loam:read` for every request, and `loam:write` for every mutation, a command the registry does
  *   not know counting as one (D65).
  * - **`credentialsGate`**, the MCP handler's first middleware, before the kernel's chain: it refuses a call with no
@@ -27,6 +28,8 @@ import {
 } from '@lushly-dev/afd-server';
 import { isVerifiedCredentials } from '@lushly-dev/afd-server/credentials';
 import type { KernelPrincipalV1, PrincipalInputV1 } from '@lushly-dev/loam-kernel';
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
+import { PERSON_ID_TOO_LONG } from '@lushly-dev/loam-kernel/person-refusal';
 import { membershipOf } from './binding.js';
 import {
 	type ConnectedAgentV1,
@@ -77,6 +80,7 @@ export function loamVerifier(inner: TokenVerifier, issuer: string): TokenVerifie
 			if (credentials.issuer !== issuer) return { ok: false, rule: 'PRINCIPAL_ISSUER_UNKNOWN' };
 			if (credentials.subject.startsWith(AGENT_PREFIX))
 				return { ok: false, rule: 'AGENT_CANNOT_SIGN_IN' };
+			if (!personIdFits(credentials.subject)) return { ok: false, rule: PERSON_ID_TOO_LONG };
 			return verified;
 		},
 	};
