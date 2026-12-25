@@ -325,7 +325,15 @@ cargo build --release
 ./target/release/loam_mail_store_bench --messages 500000 --out ../store-500000.results.json
 # With a census file, the shares of templated mail and of replies follow it:
 ./target/release/loam_mail_store_bench --messages 500000 --census path/to/your.counts.json
+# Place the temporary run folder inside a chosen parent folder instead of the system temp directory:
+./target/release/loam_mail_store_bench --messages 500000 --dir path/to/scratch
 ```
+
+By default, `loam_mail_store_bench` creates a fresh run folder inside the system temporary directory
+and deletes it when the run finishes. With `--dir <folder>`, it creates `<folder>` if it does not
+exist yet, runs inside a new subfolder of its own there, and deletes only that subfolder afterwards,
+leaving `<folder>` and anything already in it untouched. An interrupted run (such as Ctrl-C or a
+kill) leaves its `loam-mail-store-bench-*` folder behind to be deleted by hand.
 
 Results of 2026-11-10 on an Apple silicon Mac, with the default shape (six in ten
 messages from recurring templates, three in ten joining an existing thread):
@@ -358,6 +366,7 @@ half its limit, so these gaps would have to matter a great deal to change the an
 
 ```sh
 python3 -m unittest test_census test_gmail_probe -v
+cargo test --manifest-path store-bench/Cargo.toml
 ```
 
 The probe's tests run it against a fake Gmail API, a fake token endpoint and a fake browser on
@@ -374,4 +383,6 @@ connection: an iCloud-like and a Gmail-like account, a mailbox name sent as a li
 connection that recovers and one that does not, a mailbox that cannot be listed or opened,
 structures that cannot be fetched, a message listed but not returned, a mailbox left out by size, and the byte cap. They assert that only commands
 that cannot change anything are sent, and that no address, subject, mailbox name or hash reaches
-the output. They use no network beyond 127.0.0.1.
+the output. They use no network beyond 127.0.0.1. The `store-bench` tests check that `--dir` keeps
+existing files and removes only its own run subfolder (including when `--out` fails), that a new
+`--dir` and the default temp folder both work, and that an empty `--dir` is rejected.
