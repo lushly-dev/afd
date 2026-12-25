@@ -71,7 +71,10 @@ Map AFD variables to Violet design tokens:
 All text is escaped with `escapeHtml(value)`, also exported: it converts any value with
 `String(value)` and escapes `&`, `<`, `>`, `"` and `'`, so the output is safe in element content
 and in quoted attributes. Confidence values outside `[0, 1]` are clamped, and a non-finite one
-renders as 0%.
+renders as 0%. `renderCommandResult` renders `sources` and `alternatives` after reasoning when
+present (accepting both the `{ label, url? }` / `{ command, description }` shapes and AFD core's
+`Source` / `Alternative` wire shapes), creating links only for `http` and `https` source URLs
+(or plain text for all URLs when `links: false`) and showing other addresses as escaped text.
 
 ### Options
 
@@ -80,12 +83,13 @@ interface RenderOptions {
   showFailureOutput?: boolean;  // Show stderr for failed packages (default: true)
   maxOutputLength?: number;     // Truncate long output
   styling?: 'inline' | 'classes';  // How spans are styled (default: 'inline')
+  links?: boolean;              // Link http(s) source URLs (default: true)
 }
 ```
 
 ### Styling under a Content-Security-Policy
 
-By default spans carry a `style` attribute, which a policy of `style-src 'self'` refuses. With
+By default spans and links carry a `style` attribute, which a policy of `style-src 'self'` refuses. With
 `styling: 'classes'` no output has a `style` attribute:
 
 ```typescript
@@ -94,8 +98,10 @@ const html = WebAdapter.renderCommandResult(result, { styling: 'classes' });
 ```
 
 Each span has one `afd-status-<type>` class, where `<type>` is `success`, `failure`, `warning`,
-`info`, `muted` or `neutral`, and bold spans add `afd-bold`. `styledSpan(text, status, bold, styling)`
-takes the same value, and an unknown status renders as `neutral`.
+`info`, `muted` or `neutral`, and bold spans add `afd-bold`. `http` and `https` source links in
+`renderCommandResult` use `class="afd-status-info"` with `rel="noopener noreferrer" target="_blank"`
+(pass `links: false` to keep all URLs as plain text under a no-link policy). `styledSpan(text, status, bold, styling)`
+takes the same `styling` value, and an unknown status renders as `neutral`.
 
 The default theme defines these classes, using the variables above. Defining only the variables
 is not enough here: without the theme, define every class yourself, `afd-bold` included, or the

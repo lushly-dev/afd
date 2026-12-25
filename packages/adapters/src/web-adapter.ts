@@ -2,7 +2,7 @@
  * WebAdapter - Renders CommandResult to HTML with CSS variable theming.
  */
 
-import { StatusType, type StatusTypeValue } from './css-variables.js';
+import { STATUS_COLORS, StatusType, type StatusTypeValue } from './css-variables.js';
 import type {
 	CommandErrorInput,
 	CommandResultInput,
@@ -19,6 +19,158 @@ import { escapeHtml, styledSpan } from './utils.js';
 function spanWriter(options: RenderOptions) {
 	return (text: string, status: StatusTypeValue, bold = false): string =>
 		styledSpan(text, status, bold, options.styling);
+}
+
+/**
+ * Whether `value` contains any ASCII control character (C0 or DEL).
+ */
+function hasControlChar(value: string): boolean {
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return true;
+	}
+	return false;
+}
+
+/**
+ * Return the trimmed URL when it is a valid `http:` or `https:` address with no ASCII control
+ * characters, or `null` for anything else so non-web addresses render as plain text.
+ */
+function safeHttpUrl(raw: unknown): string | null {
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	if (!trimmed || hasControlChar(trimmed) || !/^https?:\/\//i.test(trimmed)) return null;
+	try {
+		const parsed = new URL(trimmed);
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Render a validated `http:` or `https:` link, following `styling` (`inline` or `classes`).
+ */
+function styledLink(url: string, styling: RenderOptions['styling'] = 'inline'): string {
+	const escaped = escapeHtml(url);
+	if (styling === 'classes') {
+		return `<a href="${escaped}" class="afd-status-info" rel="noopener noreferrer" target="_blank">${escaped}</a>`;
+	}
+	return `<a href="${escaped}" style="color: ${STATUS_COLORS[StatusType.INFO]};" rel="noopener noreferrer" target="_blank">${escaped}</a>`;
+}
+
+/**
+ * Runtime shape of a source entry: accepts both `CommandResultInput`'s `{ label, url? }`
+ * and AFD core's wire `Source` (`{ type, id?, title?, url? }`).
+ */
+interface RuntimeSource {
+	label?: unknown;
+	title?: unknown;
+	id?: unknown;
+	type?: unknown;
+	url?: unknown;
+}
+
+/**
+ * Runtime shape of an alternative entry: accepts both `CommandResultInput`'s
+ * `{ command, description }` and AFD core's wire `Alternative` (`{ data, reason, label? }`).
+ */
+interface RuntimeAlternative {
+	command?: unknown;
+	description?: unknown;
+	label?: unknown;
+	reason?: unknown;
+}
+
+/**
+ * Coerce a field value to trimmed non-empty text, or `null` when missing or blank.
+ */
+function nonBlankText(value: unknown): string | null {
+	if (value === undefined || value === null) return null;
+	const text = typeof value === 'string' ? value.trim() : String(value);
+	return text.length > 0 ? text : null;
+}
+
+/**
+ * Render the sources section for `renderCommandResult`.
+ */
+function renderSources(
+	sources: NonNullable<CommandResultInput['sources']>,
+	options: RenderOptions
+): string {
+	const span = spanWriter(options);
+	const allowLinks = options.links !== false;
+	const lines: string[] = [span('Sources:', StatusType.NEUTRAL, true)];
+
+	for (const entry of sources) {
+		if (entry === null || typeof entry !== 'object') {
+			throw new TypeError('Source entry must be an object');
+		}
+		const source = entry as RuntimeSource;
+		const name =
+			nonBlankText(source.label) ??
+			nonBlankText(source.title) ??
+			nonBlankText(source.id) ??
+			nonBlankText(source.type);
+		const rawUrl = source.url;
+		const urlText = nonBlankText(rawUrl);
+
+		if (name === null && urlText === null) continue;
+
+		if (urlText === null) {
+			lines.push(span(`  - ${name}`, StatusType.MUTED));
+			continue;
+		}
+
+		const safeUrl = allowLinks ? safeHttpUrl(rawUrl) : null;
+		if (name === null) {
+			lines.push(
+				safeUrl !== null
+					? `${span('  - ', StatusType.MUTED)}${styledLink(safeUrl, options.styling)}`
+					: span(`  - ${urlText}`, StatusType.MUTED)
+			);
+		} else if (safeUrl !== null) {
+			lines.push(
+				`${span(`  - ${name} (`, StatusType.MUTED)}${styledLink(safeUrl, options.styling)}${span(')', StatusType.MUTED)}`
+			);
+		} else {
+			lines.push(span(`  - ${name} (${urlText})`, StatusType.MUTED));
+		}
+	}
+
+	return lines.length > 1 ? `<pre>${lines.join('<br>')}</pre>` : '';
+}
+
+/**
+ * Render the alternatives section for `renderCommandResult`.
+ */
+function renderAlternatives(
+	alternatives: NonNullable<CommandResultInput['alternatives']>,
+	options: RenderOptions
+): string {
+	const span = spanWriter(options);
+	const lines: string[] = [span('Alternatives:', StatusType.NEUTRAL, true)];
+
+	for (const entry of alternatives) {
+		if (entry === null || typeof entry !== 'object') {
+			throw new TypeError('Alternative entry must be an object');
+		}
+		const alt = entry as RuntimeAlternative;
+		const option = nonBlankText(alt.command) ?? nonBlankText(alt.label);
+		const reason = nonBlankText(alt.description) ?? nonBlankText(alt.reason);
+
+		if (option !== null && reason !== null) {
+			lines.push(
+				`${span(`  - ${option}`, StatusType.INFO)}${span(`: ${reason}`, StatusType.MUTED)}`
+			);
+		} else if (option !== null) {
+			lines.push(span(`  - ${option}`, StatusType.INFO));
+		} else if (reason !== null) {
+			lines.push(span(`  - ${reason}`, StatusType.MUTED));
+		}
+	}
+
+	return lines.length > 1 ? `<pre>${lines.join('<br>')}</pre>` : '';
 }
 
 /**
@@ -294,6 +446,18 @@ export const WebAdapter = {
 			sections.push(this.renderConfidence(result.confidence, result.reasoning, options));
 		} else if (result.reasoning) {
 			sections.push(`<pre>${spanWriter(options)(result.reasoning, StatusType.MUTED)}</pre>`);
+		}
+
+		// Sources
+		if (Array.isArray(result.sources) && result.sources.length > 0) {
+			const sourcesHtml = renderSources(result.sources, options);
+			if (sourcesHtml) sections.push(sourcesHtml);
+		}
+
+		// Alternatives
+		if (Array.isArray(result.alternatives) && result.alternatives.length > 0) {
+			const alternativesHtml = renderAlternatives(result.alternatives, options);
+			if (alternativesHtml) sections.push(alternativesHtml);
 		}
 
 		// Warnings

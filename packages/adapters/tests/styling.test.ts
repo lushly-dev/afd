@@ -200,6 +200,59 @@ describe('styling', () => {
 		expect(html).not.toContain('afd-status-muted');
 	});
 
+	describe('renderCommandResult, sources and alternatives', () => {
+		const renderSourcesAndAlternatives = (options?: RenderOptions) =>
+			WebAdapter.renderCommandResult(
+				{
+					success: true,
+					sources: [
+						{ label: HOSTILE, url: 'https://example.com/docs?a=1&b=2' },
+						{ label: HOSTILE, url: `javascript:${HOSTILE}` },
+						{ label: HOSTILE },
+					],
+					alternatives: [{ command: HOSTILE, description: HOSTILE }],
+				},
+				options
+			);
+
+		it('has no style attribute under classes and only allowed tags and attributes', () => {
+			const html = renderSourcesAndAlternatives({ styling: 'classes' });
+
+			expect(classNames(html).length).toBeGreaterThan(0);
+			for (const tag of tags(html)) {
+				expect(tag).not.toMatch(/\sstyle\s*=/i);
+				expect(tag).toMatch(
+					/^<(\/?pre|\/span|\/a|br|span class="afd-status-[a-z]+( afd-bold)?"|a href="https?:\/\/[^"]*" class="afd-status-info" rel="noopener noreferrer" target="_blank")>$/
+				);
+			}
+		});
+
+		it('emits only pre, span and br under classes with links: false', () => {
+			const html = renderSourcesAndAlternatives({ styling: 'classes', links: false });
+
+			expect(html).not.toContain('<a');
+			for (const tag of tags(html)) {
+				expect(tag).toMatch(/^<(\/?pre|\/span|br|span class="afd-status-[a-z]+( afd-bold)?")>$/);
+			}
+		});
+
+		it('differs from the inline output only in how each element is styled', () => {
+			expect(renderSourcesAndAlternatives({ styling: 'classes' })).toBe(
+				asClasses(renderSourcesAndAlternatives())
+			);
+			expect(renderSourcesAndAlternatives({ styling: 'classes', links: false })).toBe(
+				asClasses(renderSourcesAndAlternatives({ links: false }))
+			);
+		});
+
+		it('uses only classes defined in css/afd-theme.css', () => {
+			const css = readFileSync(new URL('../css/afd-theme.css', import.meta.url), 'utf8');
+			for (const name of classNames(renderSourcesAndAlternatives({ styling: 'classes' }))) {
+				expect(css).toContain(`.${name} {`);
+			}
+		});
+	});
+
 	describe('css/afd-theme.css', () => {
 		const css = readFileSync(new URL('../css/afd-theme.css', import.meta.url), 'utf8');
 		const rule = (selector: string) =>
