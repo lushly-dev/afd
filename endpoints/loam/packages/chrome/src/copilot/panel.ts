@@ -53,12 +53,50 @@ type Part = {
 	output?: unknown;
 };
 
-/** A tool-call part's state, in words: never an approval, which only the kernel's records draw (3.2). */
-export function toolState(part: Part): 'Asked' | 'Running' | 'Done' | 'Failed' {
-	if (part.state === 'error') return 'Failed';
+/**
+ * Whether a call worked, and the kernel's code when it did not, from its answer as the model is given it (5.2). Only a
+ * `loam-result` is the kernel's word: a server's claim, or content, may hold any code.
+ */
+function answerOf(output: unknown): { success?: unknown; error?: { code?: unknown } } {
+	if (typeof output !== 'string') return Object(output);
+	const [open = '', json = '', close] = output.split('\n', 3);
+	const [tag] = /^<[\w-]+/.exec(open) ?? [];
+	try {
+		const { success, error } = JSON.parse(tag && close?.startsWith('</') ? json : '{}');
+		return tag === '<loam-result' ? { success, error } : { success };
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * A tool-call part's state, in words: never an approval, which only the kernel's records draw (3.2). One that asked the
+ * person says so (#5635), in words that stay true once they have answered.
+ */
+export function toolState(
+	part: Part
+): 'Starting' | 'Running' | 'Asked you' | 'Declined' | 'Done' | 'Failed' {
+	const { success, error } = answerOf(part.output);
+	if (success === false && error?.code === 'CONFIRMATION_PENDING') return 'Asked you';
+	if (success === false && error?.code === 'CONFIRMATION_DECLINED') return 'Declined';
+	if (part.state === 'error' || success === false) return 'Failed';
 	if (part.output !== undefined || part.state === 'complete') return 'Done';
 	if (part.state === 'input-complete') return 'Running';
-	return 'Asked';
+	return 'Starting';
+}
+
+/**
+ * The specialist a call hands a task to (#5635), or undefined for a command: `delegate__pictures__specialist`, the
+ * runtime's name for it, is "Pictures specialist", and `delegate__mail__triage-reader` "Mail triage reader".
+ */
+export function specialistWords(name: string): string | undefined {
+	const [runtime, ...parts] = name.split('__');
+	if (parts.length > 2 && parts[0] === 'pack') parts.shift();
+	// What tells two names cut to one length apart.
+	if (parts.length > 2 && /^[0-9a-f]{8}$/.test(parts.at(-1) as string)) parts.pop();
+	if (runtime !== 'delegate' || parts.length < 2 || parts.includes('')) return undefined;
+	const words = parts.join(' ').replaceAll(/[-_]+/g, ' ');
+	return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** The working line's words, while the panel's stream is open or the kernel's latest turn runs (phase 8's Trial B). */
@@ -452,12 +490,13 @@ export class LoamCopilotPanel extends FASTElement {
 					const line = doc.createElement('p');
 					line.className = 'tool';
 					line.dataset.toolCallId = part.id ?? '';
-					const name = doc.createElement('code');
-					name.textContent = part.name ?? '';
+					const specialist = specialistWords(part.name ?? '');
+					const name = doc.createElement(specialist === undefined ? 'code' : 'span');
+					name.textContent = specialist ?? part.name ?? '';
 					const state = doc.createElement('span');
 					state.className = 'tool-state';
 					state.textContent = toolState(part);
-					line.append('Command ', name, ': ', state);
+					line.append(specialist === undefined ? 'Command ' : 'Handed to ', name, ': ', state);
 					item.append(line);
 				}
 			}

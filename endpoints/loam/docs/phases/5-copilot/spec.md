@@ -1056,6 +1056,32 @@ A native Violet plugin paired with a mounted engine (such as Mail's `mailapp` ov
    - The native plugin consumes those directly from its engine via `[[calls]]` using the engine's own lightweight status/cursor command (for Mail: `mail-status` and `mail-story-changes`; for Trillium: its delta-cursor read) on surface mount, on window focus (`visibilitychange`), and on a bounded background poll while visible.
    - When MCP Events (SEP-3415, W11) or `notifications/resources/updated` over `MountTransport` lands in a later step, the kernel can emit the reserved `mount-notified` kind into the same `event` stream and `eventsChanged` wakeup without changing any plugin's `events.list` + `[[calls]]` refresh contract.
 
+#### Agents at work (#5635, D255)
+
+Added 2026-12-24 ([#5635](https://github.com/lushly-dev/afd/issues/5635)). Everything above is told once a call has ended. A person who works beside an agent, Loam's own or one connected from outside, also needs to see what it does now, and where. `kernel.activity` tells that, on this page, as it happens. It adds to the journal and `event-list` and replaces neither: nothing of it is kept, and a page that opens later catches up from those.
+
+- **One line per call.** `kernel.activity.subscribe(listener)` hears an `ActivityV1` each time a call an agent made itself changes state. `call` is its trace id, which its journal entry has too, so calls that run at once stay apart. What a command calls in turn is part of it and is not told. A person's own calls, an app's, and those of an automation a person made are not told.
+
+  | `state` | Means |
+  |---|---|
+  | `started` | Every gate let it through, and it runs |
+  | `done`, `failed` | It ran, and worked or did not |
+  | `working` | It goes on as a task, whose id is `task` |
+  | `stopped` | Somebody ended that task |
+  | `asked` | It waits for the person: `notification` is the question, `expiresAt` when it lapses |
+  | `refused` | It never ran: a rule or a gate stopped it (`code`), also once the person had said yes, or its question ended with no yes: declined, withdrawn or lapsed (`notification`). One exception: a command its app's server holds for approval (7.2), confirmed in another tab and stopped before it was sent, is `failed` here, since its record does not say whether it was sent |
+
+- **The same line goes on after a wait.** Once the person says yes, `started` and what follows have the id of the call that asked. So does the end of a task. A question shown again because its details changed keeps its line and names the new question. An agent that asks again while its question waits adds nothing, and one given the stored answer of an earlier call tells nothing, since nothing ran.
+- **Every question ends.** The confirmations say how each one ended, and a hosted Loam's refreshed rows say the same. The feed also reads a question's record as it lapses, so one that another tab answered, or that nobody did, ends too. A hosted Loam's question is looked at a minute later than it lapses, since this page's copy of it may be behind; an answer that reaches the page after that adds nothing.
+- **What a line says:** the command (for `task-start`, the one it starts), its title or words made from its name, the app, the scope, and which agent: `copilot`, a `specialist` with its delegation, a `member`, or `outside` with the name that client gave itself, which proves nothing.
+- **What it acts on.** `document` is a Loam document's id. `item` is the app's own id, from the input `app.resource_keys` names for a native app's command or `acts_on` for a mounted tool ([phase 1's 3.2](../1-app-contract/spec.md)). Each is passed on only when it is 1 to 128 of the characters ids are made of (`A-Z a-z 0-9 . _ : / @ # ~ + = % -`), so a sentence somebody wrote never is.
+- **What it never says:** what the call was given or what it answered. Whoever may read the journal finds the entry by `call`, with its redaction.
+- **An app's open page hears of calls to its own commands,** in its own scope, as an `ActivityHintV1`: a native surface through `activityChanged?(activity)`, a view app and a mounted view through `ui/notifications/host-context-changed` with `'dev.loam/activity'`. It is told of a call only once the call reached the app, so never `asked` or `refused`, which are the shell's to show. One that began and then went to wait is `stopped` for the page, and `started` again if the person agrees, so every start on a page has an end. The page draws the agent's place itself, since only it knows where a thing is. No grant is needed, as for 9.3's notices: the page learns only of its own app's commands.
+- **It cannot change a call, or hold one up.** Listeners hear after the call's own step. One that throws, or anything wrong in the feed, is reported and leaves the call as it was. Only the person signed in when a call was made hears of it. At most 200 calls that wait, and 200 that go on as tasks, are followed at once.
+- **Where it runs.** `late/activity.ts` watches the two ends of the chain, the first gate and the last, in the `late` chunk. `activity/feed.ts`, a chunk of its own, loads with the first listener, so a page where nobody listens works out nothing. The chunk counts toward `appsMinified`, as an app page is its first listener.
+- **In Loam's own conversation** a call that waits says "Asked you" and one the person turned down "Declined", where both said "Done". Only Loam's own answer says so: a server that answers with one of those codes has failed. A task handed to a specialist says so in words, not as `delegate__pictures__specialist`.
+- **Not here:** the panel that shows an outside agent's log, and the calls of an agent connected to a hosted Loam, which no open page sees.
+
 ### 9.3 `shell-open` and `ResourceLinkV2` (step 10)
 
 #### `ResourceLinkV2` (`@lushly-dev/loam-sdk`, re-exported by `@lushly-dev/loam-kernel`)

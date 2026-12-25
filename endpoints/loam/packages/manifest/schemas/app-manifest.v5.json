@@ -462,6 +462,12 @@
 					"description": "Whether running this tool sends or publishes something to other people (#5633). Loam asks before an agent runs one that does, even in a trusted app. `false` on a tool with the `external` effect says it only uses an outside service to do its own work, which may cost money. Left out, `external` is taken to send.",
 					"type": "boolean"
 				},
+				"acts_on": {
+					"description": "The input of this tool that holds the id of the one thing it acts on, such as `picture` (#5635). While an agent runs the tool, Loam passes that id to the app's open page, which shows where the agent works. Only a short id is passed on, never a sentence.",
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 128
+				},
 				"confirm_prompt": false,
 				"approval": false,
 				"first_class": false

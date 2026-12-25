@@ -15,6 +15,7 @@ import {
 } from '@tanstack/ai';
 import {
 	DELEGATION_INPUT_MAX_BYTES,
+	labelsOf,
 	serverClaimBlock,
 	specialistMessagesFor,
 	specialistSystemPrompt,
@@ -24,6 +25,7 @@ import { AgentPort, ModelPort } from './ports.js';
 import type {
 	AgentPortV1,
 	AgUiEventV1,
+	CommandResultLike,
 	CopilotProviderV1,
 	DirectDelegationRunV1,
 	ModelPortV1,
@@ -221,8 +223,9 @@ export async function* runSpecialistStream(
 	let limitHit = false;
 	let waitingForConfirmation = false;
 	let stoppedHit = false;
-	const checkResult = (result: { error?: { code?: string } }) => {
-		const code = result.error?.code;
+	const checkResult = (result: CommandResultLike) => {
+		// Loam's own word alone: an app's server may answer with any code.
+		const code = labelsOf(result).mode === 'trusted' ? result.error?.code : undefined;
 		if (code === 'DELEGATION_LIMIT_EXCEEDED') {
 			limitHit = true;
 			abortController.abort();

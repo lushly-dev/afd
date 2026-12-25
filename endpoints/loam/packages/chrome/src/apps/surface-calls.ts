@@ -131,23 +131,31 @@ export function settingsHeard(
 }
 
 /**
- * Tell each surface its app's sections changed (3.8): a native surface's mount calls its element's `settingsChanged`,
- * a view's frame sends `host-context-changed` with `dev.loam/settingsChanged`. One surface that throws stops no other.
+ * Tell each surface that listens, each with a copy of its own: a native surface's mount calls its element, a view's frame
+ * sends `host-context-changed`. One that throws stops no other.
  */
-export function deliverSettings(surfaces: Iterable<unknown>, sections: readonly string[]): number {
-	if (sections.length === 0) return 0;
+export function deliver(
+	surfaces: Iterable<unknown>,
+	method: 'settingsChanged' | 'eventsChanged' | 'activityChanged',
+	value: unknown
+): number {
 	let told = 0;
 	for (const surface of surfaces) {
-		const target = surface as { settingsChanged?(changed: string[]): void };
-		if (typeof target?.settingsChanged !== 'function') continue;
+		const target = surface as Partial<Record<typeof method, (value: unknown) => void>> | null;
+		if (typeof target?.[method] !== 'function') continue;
 		try {
-			target.settingsChanged([...sections]);
+			target[method](structuredClone(value));
 			told++;
 		} catch (cause) {
 			(globalThis as { reportError?(error: unknown): void }).reportError?.(cause);
 		}
 	}
 	return told;
+}
+
+/** Tell each surface its app's sections changed (3.8), a view's as `dev.loam/settingsChanged`. */
+export function deliverSettings(surfaces: Iterable<unknown>, sections: readonly string[]): number {
+	return sections.length === 0 ? 0 : deliver(surfaces, 'settingsChanged', sections);
 }
 
 /**
@@ -169,21 +177,9 @@ export function bindSurfaces(
 }
 
 /**
- * Wake each surface of an app whose events changed (phase 5 specification, 9.2): a native surface's mount calls its
- * element's `eventsChanged`, a view's frame sends `host-context-changed` with `dev.loam/eventsChanged`. A hint, never a
- * delivery; one surface that throws stops no other.
+ * Wake each surface of an app whose events changed (phase 5 specification, 9.2), a view's as `dev.loam/eventsChanged`. A
+ * hint, never a delivery.
  */
 export function deliverEvents(surfaces: Iterable<unknown>, hint: EventHintV1): number {
-	let told = 0;
-	for (const surface of surfaces) {
-		const target = surface as { eventsChanged?(changed: EventHintV1): void };
-		if (typeof target?.eventsChanged !== 'function') continue;
-		try {
-			target.eventsChanged(structuredClone(hint));
-			told++;
-		} catch (cause) {
-			(globalThis as { reportError?(error: unknown): void }).reportError?.(cause);
-		}
-	}
-	return told;
+	return deliver(surfaces, 'eventsChanged', hint);
 }

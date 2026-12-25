@@ -82,6 +82,7 @@ import { landsInInbox, type OverlayOwner, SHELL } from '../overlays/store.js';
 import type { Confirmations } from '../settings/confirmations.js';
 import { overBound } from '../settings/input-bound.js';
 import type { ActionVerdict } from '../settings/notifications.js';
+import { withActivity } from './activity.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
 import { buildMcpOptions, inboundFacts } from './mcp-options.js';
@@ -1228,7 +1229,7 @@ export async function createLateParts(
 		'section-get',
 		editor.sectionGet(byName.get('section-get') as AnyZodCommandDefinition)
 	);
-	const parts: LateParts = {
+	const parts: Omit<LateParts, 'activity'> = {
 		shell: [
 			...SHELL_COMMAND_NAMES.map((name) => byName.get(name) as AnyZodCommandDefinition),
 			...[...TRUST_COMMAND_NAMES, 'storage-persistence-get', 'workspace-export'].flatMap(
@@ -1495,5 +1496,5 @@ export async function createLateParts(
 			);
 		},
 	};
-	return parts;
+	return withActivity(parts, deps);
 }

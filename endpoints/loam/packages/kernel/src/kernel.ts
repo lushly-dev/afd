@@ -1396,6 +1396,9 @@ export async function createKernelParts(
 		get pagehideSaves() {
 			return lateParts?.pagehideSaves;
 		},
+		get activity() {
+			return lateParts?.activity;
+		},
 		async dispose() {
 			if (disposed) return;
 			disposed = true;

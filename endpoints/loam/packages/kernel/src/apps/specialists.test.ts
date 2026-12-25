@@ -335,11 +335,43 @@ describe('a connected app’s specialists (#5634)', () => {
 		// What it was told of the person's answer is a call of its own, and shows as one.
 		expect(drawn.map(({ command, ends }) => [command, ends])).toEqual([
 			['list', ['{"success":true}']],
-			['delete', ['{"success":false}']],
+			['delete', ['{"success":false,"error":{"code":"CONFIRMATION_PENDING"}}']],
 			['confirmation-get', ['{"success":true}']],
 			['crop', ['{"success":true}']],
 		]);
 		expect(new Set(drawn.map(({ id }) => id)).size).toBe(4);
+	});
+
+	it('says a call was declined, and that one asked the person only when Loam itself did (#5635)', async () => {
+		const own = (code: string) => ({
+			structuredContent: { success: false, error: { code, message: 'The person said no' } },
+		});
+		const { kernel, start, now, lines } = await handOver(
+			[
+				call('list'),
+				call('crop'),
+				call('delete'),
+				{ answered: true },
+				call('delete'),
+				{ text: 'Left it.' },
+			],
+			{
+				answers: {
+					'picture-list': own('CONFIRMATION_PENDING'),
+					'picture-crop': own('CONFIRMATION_DECLINED'),
+				},
+			}
+		);
+		await start();
+		const notification = (await questions(kernel))[0]?.id as string;
+		await kernel.call('notification-act', { notification, answer: 'decline' });
+		await vi.waitFor(async () => expect((await now()).delegations[0]?.state).toBe('done'));
+		expect((await lines()).map(({ command, ends }) => [command, ends])).toEqual([
+			['list', ['failed']],
+			['crop', ['failed']],
+			['delete', ['{"success":false,"error":{"code":"CONFIRMATION_PENDING"}}']],
+			['delete', ['{"success":false,"error":{"code":"CONFIRMATION_DECLINED"}}']],
+		]);
 	});
 
 	it('shows its calls once, without what they hold, when the person gives it the task themselves', async () => {

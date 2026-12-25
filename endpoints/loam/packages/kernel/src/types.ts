@@ -25,6 +25,7 @@ import type {
 	SpecialistBudgetV1,
 } from '@lushly-dev/loam-manifest';
 import type {
+	ActivityHintV1,
 	AppDefinitionV1,
 	AppProjectV1,
 	AppStoreV1,
@@ -65,6 +66,7 @@ export type {
 	WorkspaceV1,
 } from './scope/records.js';
 export type {
+	ActivityHintV1,
 	EventHintV1,
 	EventKindV1,
 	EventV1,
@@ -167,7 +169,52 @@ export interface LoamKernel {
 	 * Available once stage B has loaded `late/`.
 	 */
 	readonly pagehideSaves?: PagehideSaveStoreV1;
+	/** How each agent's calls go, as they go (#5635). Available once stage B has loaded `late/`. */
+	readonly activity?: ActivityFeedV1;
 	dispose(): Promise<void>;
+}
+
+/** Which agent made a call (#5635). `client` is the name the agent gives itself, so it proves nothing. */
+export type ActivityAgentV1 =
+	| { kind: 'copilot' }
+	| { kind: 'specialist'; delegation: string; member?: string }
+	| { kind: 'member'; member: string }
+	| { kind: 'outside'; client?: string };
+
+/** An app's page hears of a call that reached the app; a listener here, of one that waits or was stopped too. */
+export type ActivityStateV1 = ActivityHintV1['state'] | 'asked' | 'refused';
+
+/** One word on one call an agent made itself (#5635): never what it was given or what it answered. */
+export interface ActivityV1 {
+	/** The call's trace id, which its journal entry has. It stays the same once a person has let the call run. */
+	call: string;
+	state: ActivityStateV1;
+	at: number;
+	/** The command, or the one `task-start` starts. */
+	command: string;
+	/** The command's title, or words made from its name. */
+	title: string;
+	agent: ActivityAgentV1;
+	/** The app whose command it is. Absent for the shell's own. */
+	instance?: string;
+	scope?: ScopeV1;
+	/** The Loam document it acts on, by id. */
+	document?: string;
+	/** What it acts on in the app, by the app's own id: `app.resource_keys`, or a mounted tool's `acts_on`. */
+	item?: string;
+	/** The question a person answers, with `asked` and with the `refused` that ends it. */
+	notification?: string;
+	expiresAt?: number;
+	/** The task it goes on as, with `working` and with what ends it. */
+	task?: string;
+	/** Why the kernel stopped it, with `refused`. */
+	code?: string;
+}
+
+/** Nothing is loaded or worked out while nobody listens. */
+export interface ActivityFeedV1 {
+	/** Hear each word from now on. Resolves, once it listens, with what ends it. */
+	subscribe(listener: (message: ActivityV1) => void): Promise<() => void>;
 }
 
 export interface CallOptions {

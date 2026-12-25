@@ -8,6 +8,7 @@
 
 import { css } from '@lushly-dev/fast-element';
 import type {
+	ActivityHintV1,
 	AppContextV1,
 	EventHintV1,
 	LoamSurfaceElementV1,
@@ -101,6 +102,11 @@ export class LoamMount extends HTMLElement {
 	/** Events this app may read were projected (phase 5 specification, 9.2): its element hears it, if it listens. */
 	eventsChanged(hint: EventHintV1): void {
 		this.#surface?.eventsChanged?.(hint);
+	}
+
+	/** An agent works in this app (#5635): its element hears it, if it listens. */
+	activityChanged(activity: ActivityHintV1): void {
+		this.#surface?.activityChanged?.(activity);
 	}
 
 	/** The app's own sections changed (phase 4 specification, 3.8): its element hears it, if it listens. */

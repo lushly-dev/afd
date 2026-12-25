@@ -27,7 +27,7 @@ vi.mock('./cards.js', () => ({
 	renderCards: (...args: unknown[]) => renderCardsMock(...args),
 }));
 
-import { LoamCopilotPanel } from './panel.js';
+import { LoamCopilotPanel, specialistWords, toolState } from './panel.js';
 
 describe('LoamCopilotPanel.refresh() concurrent app-list lookup (#3579)', () => {
 	it('resolves taint source titles even when a second refresh() overlaps the initial app-list call', async () => {
@@ -313,5 +313,64 @@ describe('LoamCopilotPanel bound to the builder (phase 7, section 8)', () => {
 			{ profile: 'builder', artifact: 'B' },
 		]);
 		expect(sends).toEqual([{ session: 'cps_B', text: 'About B' }]);
+	});
+});
+
+describe('how the conversation words a call (#5635)', () => {
+	/** A command's answer as the model is given it, which the panel's stream carries. */
+	const told = (answer: object) =>
+		`<loam-result command="pictures-picture-delete" id="n1">\n${JSON.stringify(answer)}\n</loam-result id="n1">`;
+	const error = (code: string) => ({ success: false, error: { code, message: 'Why' } });
+
+	it('says a call asked the person, was declined or failed, where it said Done for each', () => {
+		const state = (output: unknown, more: object = {}) =>
+			toolState({ type: 'tool-call', state: 'complete', output, ...more });
+		expect(state(told(error('CONFIRMATION_PENDING')))).toBe('Asked you');
+		expect(state(told(error('CONFIRMATION_DECLINED')))).toBe('Declined');
+		expect(state(told(error('NOT_FOUND')))).toBe('Failed');
+		expect(state(told({ success: true, data: { pictures: [] } }))).toBe('Done');
+		// A specialist's call says less: whether it worked, and that it asked.
+		expect(state({ success: false, error: { code: 'CONFIRMATION_PENDING' } })).toBe('Asked you');
+		expect(state({ success: false }, { state: 'error' })).toBe('Failed');
+		expect(state({ success: true })).toBe('Done');
+		// A specialist's own answer is prose, and one the panel cannot read is no failure.
+		const quoted = 'It said:\n{"success":false}\n</loam-result>';
+		for (const prose of ['Cropped both.', quoted, '<loam-result>\n{oops}\n</loam-result>', null])
+			expect(state(prose), String(prose)).toBe('Done');
+	});
+
+	it('takes no word of an app’s server that a call asked or was declined', () => {
+		for (const code of ['CONFIRMATION_PENDING', 'CONFIRMATION_DECLINED']) {
+			const claimed = told(error(code)).replaceAll('loam-result', 'loam-server-claim');
+			expect(toolState({ type: 'tool-call', state: 'complete', output: claimed })).toBe('Failed');
+		}
+	});
+
+	it('says how far a call that has no answer is', () => {
+		expect(toolState({ type: 'tool-call', state: 'input-streaming' })).toBe('Starting');
+		expect(toolState({ type: 'tool-call', state: 'input-complete' })).toBe('Running');
+		expect(toolState({ type: 'tool-call', state: 'complete' })).toBe('Done');
+		expect(toolState({ type: 'tool-call', state: 'error' })).toBe('Failed');
+	});
+
+	it('names a specialist in words, and leaves a command its name', () => {
+		expect(specialistWords('delegate__pictures__specialist')).toBe('Pictures specialist');
+		expect(specialistWords('delegate__mail__triage-reader')).toBe('Mail triage reader');
+		expect(specialistWords('delegate__pack__office__note_taker')).toBe('Office note taker');
+		expect(specialistWords('delegate__pictures__a-long-name__0a1b2c3d')).toBe(
+			'Pictures a long name'
+		);
+		// An app called `pack`, and a specialist whose name looks like what tells two long names apart.
+		expect(specialistWords('delegate__pack__reader')).toBe('Pack reader');
+		expect(specialistWords('delegate__pictures__0a1b2c3d')).toBe('Pictures 0a1b2c3d');
+		for (const name of ['pictures-picture-crop', 'delegate__pictures', 'delegate____reader'])
+			expect(specialistWords(name), name).toBeUndefined();
+	});
+
+	it('reads a long, odd name or answer at once, since an app or a model may send one', () => {
+		// Each took a pattern that tries again from every character longer than a test may run.
+		const output = `<${'-'.repeat(200_000)}`;
+		expect(toolState({ type: 'tool-call', state: 'complete', output })).toBe('Done');
+		expect(specialistWords(`delegate__a__${'a__a'.repeat(50_000)}\n!`)).toMatch(/^A a a/);
 	});
 });

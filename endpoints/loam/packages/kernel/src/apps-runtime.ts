@@ -232,6 +232,8 @@ export interface AppsRuntime {
 	scopeLevelsOf(name: string): ReadonlyArray<'workspace' | 'project'> | undefined;
 	/** The input property `app.resource_keys` names for `name`, with its owner (3.5). */
 	resourceKeyOf(name: string): { instance: string; property: string } | undefined;
+	/** The input property that says what `name` acts on: `app.resource_keys`, or a mounted tool's `acts_on` (#5635). */
+	actsOn?(name: string): string | undefined;
 	/** A change of scope clears every selection (4.3). */
 	clearSelections(): void;
 	/** After hydration: close what a record persisted before its manifest dropped a part. */

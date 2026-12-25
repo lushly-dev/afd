@@ -116,6 +116,9 @@ export interface HostDelegationBridge {
 	readonly show: (event: Record<string, string> & { type: string }) => void;
 }
 
+/** The kernel's own words that a call waits for the person, or that they said no. */
+const ASKED = /^CONFIRMATION_(PENDING|DECLINED)$/;
+
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
 
 const portRefusal = (message: string, code = 'COPILOT_PORT_REFUSED') => ({
@@ -466,20 +469,21 @@ export function openChildPorts(
 		closeAndNotify({ code: 'COPILOT_STOPPED', message: 'Parent turn stopped' });
 	/** The calls drawn as running, by id. */
 	const shown = new Set<string>();
-	const showEnd = (toolCallId: string, success: boolean, failed: boolean) => {
+	/** `code` is the kernel's own word that the call waits for the person, or that they said no (#5635). */
+	const showEnd = (toolCallId: string, success: boolean, code?: string) => {
 		if (!shown.delete(toolCallId)) return;
 		bridge.show({
 			type: 'TOOL_CALL_RESULT',
 			toolCallId,
-			content: `{"success":${success}}`,
-			...(failed ? { state: 'output-error' } : {}),
+			content: JSON.stringify({ success, ...(code ? { error: { code } } : {}) }),
+			...(success || code ? {} : { state: 'output-error' }),
 		});
 	};
 	const onClose = () => {
 		capability.signal.removeEventListener('abort', onCapAbort);
 		bridge.run.signal.removeEventListener('abort', onRunAbort);
 		// A call still out when its specialist is stopped ends here, and what it answers later is not shown.
-		for (const id of shown) showEnd(id, false, true);
+		for (const id of shown) showEnd(id, false);
 	};
 
 	const child: ActiveChildPorts = {
@@ -523,10 +527,13 @@ export function openChildPorts(
 		bridge.show({ type: 'TOOL_CALL_START', toolCallId, toolCallName: name });
 		bridge.show({ type: 'TOOL_CALL_END', toolCallId });
 		const result = await call();
+		// A server can answer with any code. The kernel's own answer is one it labels trusted (5.1).
+		const { mode } = Object(result['dev.loam/labels' as keyof typeof result]) as { mode?: unknown };
+		const code = result.success ? undefined : result.error?.code;
 		showEnd(
 			toolCallId,
 			result.success,
-			!result.success && result.error?.code !== 'CONFIRMATION_PENDING'
+			mode === 'trusted' && ASKED.test(code ?? '') ? code : undefined
 		);
 		return result;
 	};

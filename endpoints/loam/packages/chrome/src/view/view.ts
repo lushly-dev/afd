@@ -101,21 +101,22 @@ let turn = 0;
  * renders only in a `loam-view-frame`, so in `ProxyChannel`'s two frames on the sandbox origin, the inner one opaque,
  * under the view CSP with `form-action 'none'` and no permission, and its broker is the slot's, which calls its own
  * instance's tools alone. The frame is the page's alone, never persisted, so a reload shows none and fetches nothing.
+ * Answers the frame it made, or undefined when it made none or a later event decided.
  */
 export async function showMountedView(
 	shell: HTMLElement & { appearance: { resolved: string } },
 	slot: MountedUiSlotV1 | null,
 	hostVersion: number
-): Promise<void> {
+): Promise<LoamViewFrame | undefined> {
 	const mine = ++turn;
 	await defineViewFrame();
 	const main = shell.shadowRoot?.querySelector('loam-main') as FASTElement | null | undefined;
 	// A later event decides.
-	if (mine !== turn || !main) return;
+	if (mine !== turn || !main) return undefined;
 	for (const old of main.querySelectorAll('loam-view-frame[data-mounted-ui]'))
 		(old as LoamViewFrame).leave();
 	main.toggleAttribute('data-mounted-ui', slot !== null);
-	if (slot === null) return;
+	if (slot === null) return undefined;
 	if (!styled.has(main)) {
 		styled.add(main);
 		main.$fastController.addStyles(slotStyles);
@@ -136,4 +137,5 @@ export async function showMountedView(
 	main.append(frame);
 	// Told until the slot drops, which ends it in the kernel.
 	slot.onChange((hint) => frame.eventsChanged(hint));
+	return frame;
 }

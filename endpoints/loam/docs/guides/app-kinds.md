@@ -67,6 +67,16 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   tools = ["picture-list", "picture-crop"]
   ```
 
+- **Showing where an agent works (D255):** while an agent uses the app, its open page can point at the thing the agent is on. Name the input that holds that thing's id with `acts_on`:
+
+  ```toml
+  [[mount.tools]]
+  tool = "picture-crop"
+  effects = ["store-write"]
+  acts_on = "picture"      # crop's input { picture: "pic_12", ... }
+  ```
+
+  The page then gets `dev.loam/activity` in its host context, for each call of the app's commands: `{ call, state, command, agent, item }`, where `state` goes from `started` to `done` or `failed`, with `working` for a task and `stopped` for one that was ended. A call that turns out to need the person is `stopped` too, and starts again when they agree. Draw the pointer at `item` and take it away on `done`, `failed` or `stopped`. It never says what the call was given or answered; read the thing again for that. A native app names the same input in `app.resource_keys`, and its surface gets `activityChanged(activity)`.
 - **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).
 - **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
 - **Who is calling:** name `account`, `calling-app` or both in `caller_identity` to be told a private ID for the signed-in account and which app is asking (a hosted deployment tells the account alone; [the guide](plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)).

@@ -319,13 +319,16 @@ describe('P2-E13: E2: a view in real frames', () => {
 		await inner.waitForFunction(() =>
 			(window as unknown as { log: string[] }).log.includes('ui/notifications/tool-result')
 		);
-		const before = (await logOf(inner)).length;
+		// Beside how each call of an agent goes, which every page of the app hears (#5635).
+		const pushed = async () =>
+			(await logOf(inner)).filter((method) => method !== 'ui/notifications/host-context-changed');
+		const before = (await pushed()).length;
 		await agentCall(page, 'fixture-refuse');
 		await surfacesIdle(page);
-		expect((await logOf(inner)).length).toBe(before);
+		expect((await pushed()).length).toBe(before);
 		await agentCall(page, 'fixture-linked');
 		await expect
-			.poll(async () => (await logOf(inner)).slice(before))
+			.poll(async () => (await pushed()).slice(before))
 			.toEqual(['ui/notifications/tool-input', 'ui/notifications/tool-result']);
 		await opened.context.close();
 	});

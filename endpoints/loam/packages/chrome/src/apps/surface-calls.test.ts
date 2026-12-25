@@ -1,5 +1,7 @@
+import type { ActivityV1 } from '@lushly-dev/loam-kernel';
 import { createScopedWorkspace } from '@lushly-dev/loam-kernel/testing';
 import { describe, expect, it, vi } from 'vitest';
+import { activityHint, followActivity } from './activity-hints.js';
 import {
 	bindSurfaces,
 	deliverEvents,
@@ -160,5 +162,134 @@ describe("P5-B2: an app's events through its surfaces (phase 5 specification, 9.
 		expect(heard).toEqual([hint]);
 		expect(heard[0]).not.toBe(hint);
 		expect(reportError).toHaveBeenCalledOnce();
+	});
+});
+
+describe('an app’s page hears how an agent’s call of its commands goes (#5635)', () => {
+	const message = (more: Partial<ActivityV1> = {}): ActivityV1 => ({
+		call: 'loam-1',
+		state: 'started',
+		at: 1,
+		command: 'pictures-picture-crop',
+		title: 'Picture crop',
+		agent: { kind: 'outside', client: 'sketcher' },
+		instance: 'pictures',
+		scope: { workspace: 'w', project: 'p' },
+		item: 'pic_7',
+		...more,
+	});
+	const page = { instance: 'pictures', scope: { workspace: 'w', project: 'p' } };
+	/** A kernel whose feed the test speaks for. */
+	const kernelOver = (appsReady = Promise.resolve()) => {
+		const listeners = new Set<(said: ActivityV1) => void>();
+		const subscribe = vi.fn(async (listener: (said: ActivityV1) => void) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		});
+		const say = (said: ActivityV1) => {
+			for (const listener of listeners) listener(said);
+		};
+		return { listeners, subscribe, say, kernel: { appsReady, activity: { subscribe } } as never };
+	};
+
+	it('gives the page where the agent works and which agent, and nothing else', () => {
+		expect(activityHint(message({ task: 'tsk_1', state: 'working' }), page)).toEqual({
+			call: 'loam-1',
+			state: 'working',
+			command: 'pictures-picture-crop',
+			agent: 'outside',
+			client: 'sketcher',
+			item: 'pic_7',
+		});
+		const member = { kind: 'specialist' as const, delegation: 'dlg_1', member: 'agt_1' };
+		expect(activityHint(message({ agent: member, document: 'doc_1' }), page)).toEqual({
+			call: 'loam-1',
+			state: 'started',
+			command: 'pictures-picture-crop',
+			agent: 'specialist',
+			document: 'doc_1',
+			item: 'pic_7',
+		});
+	});
+
+	it('gives it no call that never reached its app, no other app’s and no other project’s', () => {
+		for (const other of [
+			message({ state: 'asked', notification: 'ntf_1' }),
+			message({ state: 'refused', code: 'HUMAN_REQUIRED' }),
+			message({ instance: 'post' }),
+			message({ instance: undefined }),
+			message({ scope: { workspace: 'w', project: 'q' } }),
+		])
+			expect(activityHint(other, page), JSON.stringify(other)).toBeUndefined();
+		// The workspace's own is every project's; a page of no project hears of none.
+		expect(activityHint(message({ scope: { workspace: 'w' } }), page)).toBeDefined();
+		const workspace = { instance: 'pictures', scope: { workspace: 'w' } };
+		expect(activityHint(message(), workspace)).toBeUndefined();
+	});
+
+	it('tells the surfaces that show then, once the apps are in, until it ends', async () => {
+		let ready = () => {};
+		const { say, listeners, subscribe, kernel } = kernelOver(
+			new Promise<void>((done) => {
+				ready = done;
+			})
+		);
+		const heard: unknown[] = [];
+		const surface = { activityChanged: (given: unknown) => heard.push(given) };
+		let shown: unknown[] = [{ other: true }];
+		const stop = followActivity(kernel, page, () => shown);
+		expect(subscribe).not.toHaveBeenCalled();
+		ready();
+		await vi.waitFor(() => expect(listeners.size).toBe(1));
+		say(message());
+		shown = [surface];
+		say(message({ state: 'done' }));
+		expect(heard).toEqual([expect.objectContaining({ state: 'done', item: 'pic_7' })]);
+		stop();
+		expect(listeners.size).toBe(0);
+	});
+
+	it('ends for the page a call it was told began, when that call goes to wait or is stopped', async () => {
+		const { say, listeners, kernel } = kernelOver();
+		const heard: Array<{ call: string; state: string }> = [];
+		const surface = {
+			activityChanged: ({ call, state }: (typeof heard)[number]) => heard.push({ call, state }),
+		};
+		const stop = followActivity(kernel, page, () => [surface]);
+		await vi.waitFor(() => expect(listeners.size).toBe(1));
+		// One that asked first never reached the page. Then it runs, asks from there, and runs again.
+		for (const state of [
+			'asked',
+			'started',
+			'asked',
+			'asked',
+			'started',
+			'done',
+			'refused',
+		] as const)
+			say(message({ state }));
+		say(message({ call: 'loam-2', state: 'started' }));
+		say(message({ call: 'loam-2', state: 'refused' }));
+		expect(heard).toEqual([
+			{ call: 'loam-1', state: 'started' },
+			{ call: 'loam-1', state: 'stopped' },
+			{ call: 'loam-1', state: 'started' },
+			{ call: 'loam-1', state: 'done' },
+			{ call: 'loam-2', state: 'started' },
+			{ call: 'loam-2', state: 'stopped' },
+		]);
+		stop();
+	});
+
+	it('listens to nothing when its page leaves before the apps are in, or as the feed loads', async () => {
+		const early = kernelOver();
+		followActivity(early.kernel, page, () => [])();
+		await Promise.resolve();
+		expect(early.subscribe).not.toHaveBeenCalled();
+		const loading = kernelOver();
+		const stop = followActivity(loading.kernel, page, () => []);
+		await vi.waitFor(() => expect(loading.subscribe).toHaveBeenCalled());
+		stop();
+		await vi.waitFor(() => expect(loading.listeners.size).toBe(0));
 	});
 });

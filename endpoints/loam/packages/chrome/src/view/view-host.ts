@@ -5,7 +5,7 @@
  */
 
 import type { ViewBroker } from '@lushly-dev/loam-kernel';
-import type { DocumentRefV1, EventHintV1 } from '@lushly-dev/loam-sdk';
+import type { ActivityHintV1, DocumentRefV1, EventHintV1 } from '@lushly-dev/loam-sdk';
 import type { ProxyChannel } from './channel.js';
 
 const PROTOCOL_VERSION = '2026-01-26';
@@ -34,6 +34,8 @@ export interface ViewHostContext {
 	 * it reads no event (9.3's amendment for #4861).
 	 */
 	'dev.loam/eventsChanged'?: EventHintV1 | Pick<EventHintV1, 'kinds'>;
+	/** How an agent's call of one of this app's commands goes (#5635), a mounted view's too. */
+	'dev.loam/activity'?: ActivityHintV1;
 	/**
 	 * MCP Apps' host styles: only `css.fonts`, the shell's `@font-face` rules with each file inline (6.2). Phase 1
 	 * still omits `variables`, which MCP Apps closes to its own names; the tokens are `dev.loam/tokens`.

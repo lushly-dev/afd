@@ -83,6 +83,7 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			{ pointer: '/ui/documents/*/editor/kit' },
 			{ pointer: '/ui/documents/*/row_schema' },
 			{ pointer: '/mount/tools/*/sends' },
+			{ pointer: '/mount/tools/*/acts_on' },
 		]);
 	});
 
@@ -193,6 +194,37 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			expect(codes(readManifest(mounted(version, false))), `${version}`).toContainEqual([
 				'MANIFEST_SURFACE_UNAVAILABLE',
 				'mount.tools[0].sends',
+			]);
+	});
+
+	it('#5635: a mounted tool names the input that says what it acts on, from version 5', () => {
+		const mounted = (manifest_version: number, acts_on: unknown) => ({
+			manifest_version,
+			protocol: 1,
+			afd_contract: '1.0',
+			plugin: {
+				id: 'pictures',
+				title: 'Pictures',
+				version: '0.1.0',
+				description: 'Makes and edits pictures.',
+				kind: 'mounted',
+				domains: ['pictures'],
+			},
+			mount: {
+				prefix: 'pictures',
+				transport: 'http',
+				tools: [{ tool: 'picture-crop', acts_on }],
+			},
+		});
+		const read = readManifest(mounted(5, 'picture'));
+		expect(codes(read)).toEqual([]);
+		expect(read.ok && read.manifest.mount?.tools?.[0]).toMatchObject({ acts_on: 'picture' });
+		for (const wrong of ['', 'x'.repeat(129), ['picture'], true])
+			expect(readManifest(mounted(5, wrong)).ok, String(wrong)).toBe(false);
+		for (const version of [1, 2, 3, 4])
+			expect(codes(readManifest(mounted(version, 'picture'))), `${version}`).toContainEqual([
+				'MANIFEST_SURFACE_UNAVAILABLE',
+				'mount.tools[0].acts_on',
 			]);
 	});
 
