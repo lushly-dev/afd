@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, NamedTuple, TypedDict
 
-from afd import CommandResult, success
+from afd import CommandResult, error, success
 
 from botcore_connectors.auth import CredentialResolver
 from botcore_connectors.config import GitHubConnectorConfig
@@ -152,6 +153,22 @@ def resolve_repo(
         return invalid_repo(repo)
 
     return repo
+
+
+# ---------------------------------------------------------------------------
+# Search queries
+# ---------------------------------------------------------------------------
+
+# A quoted phrase is matched first, so that a qualifier inside one is not taken for a qualifier.
+_PULL_REQUEST_QUALIFIER = re.compile(
+    r'"[^"]*"|(?<![^\s(])(?P<asks>(?:is|type):("?)(?:pr|pull-request)\2)(?![^\s)])',
+    re.IGNORECASE,
+)
+
+
+def _asks_for_pull_requests(query: str) -> bool:
+    """Whether a GitHub search query is limited to pull requests (``is:pr``, ``type:pr``)."""
+    return any(match["asks"] for match in _PULL_REQUEST_QUALIFIER.finditer(query))
 
 
 # ---------------------------------------------------------------------------
@@ -448,8 +465,17 @@ def _build_search_commands(
         if not checks.valid:
             return input_validation_failed(checks.violations)
 
-        # Scope search to repo and/or state if provided.
-        parts = [query]
+        if _asks_for_pull_requests(query):
+            return error(
+                "INPUT_VALIDATION_FAILED",
+                "Input validation failed: query: asks for pull requests",
+                suggestion="This command searches issues only: remove the pull request "
+                "qualifier, or list pull requests with github_pr_list",
+                retryable=False,
+            )
+
+        # GitHub searches pull requests here too, unless told to search issues.
+        parts = [query, "is:issue"]
         if repo:
             parts.insert(0, f"repo:{repo}")
         if state:

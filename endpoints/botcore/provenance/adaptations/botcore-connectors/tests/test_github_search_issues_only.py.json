@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_search_issues_only.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ce38743bca1403625a101e664ca3c8bdfddf9a857224bfecf73361f20e2e51dc",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Ask GitHub's issue search for issues only and refuse pull request queries (lushly-dev/afd#5927)"
+}
