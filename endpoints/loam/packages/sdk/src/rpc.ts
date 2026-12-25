@@ -127,7 +127,14 @@ function buildPeer(send: (message: Omit<RpcMessage, 'jsonrpc'>) => void): {
 						reject(error);
 					},
 				});
-				send({ id, method, params: params ?? {} });
+				try {
+					send({ id, method, params: params ?? {} });
+				} catch (cause) {
+					// Never sent, as when the params do not clone, so no answer will come for it.
+					pending.delete(id);
+					signal?.removeEventListener('abort', onAbort);
+					reject(cause);
+				}
 			});
 		},
 		notify(method, params) {
