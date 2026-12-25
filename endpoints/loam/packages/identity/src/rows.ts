@@ -1,6 +1,6 @@
 /**
- * @fileoverview Reads of every row a condition names. Better Auth's adapter answers at most 100 rows a read unless told
- * otherwise, so a read that must see every row of a person's or the workspace's goes through here.
+ * @fileoverview Reads of every row a condition names. Better Auth's adapter limits a read that names no
+ * limit, so a read that must see every row of a person's or the workspace's goes through here.
  */
 
 import { rolesOf } from './roles.js';
