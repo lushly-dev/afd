@@ -107,8 +107,10 @@ export interface StoredAutomationV1
 }
 
 /**
- * An automation's state, its own row, so a claim or a settle never writes the record and a delete never races with
- * them: a write to the state of a deleted automation leaves a row nothing reads.
+ * An automation's state, its own row, so a claim or a settle never writes the record. A delete does race with them: each
+ * write takes the next `version`'s row in {@link AUTOMATION_STATE_VER_TABLE}, a delete too, so only the first of two
+ * lands. A delete that loses reads again and retries, then is refused `AUTOMATION_BUSY`; a claim that loses claims
+ * nothing, and a settle that loses reads again, ending its run alone once the automation is gone.
  */
 export interface AutomationStateV1 {
 	id: string;
