@@ -52,6 +52,10 @@
 			"types": "./dist/command-execution.d.ts",
 			"import": "./dist/command-execution.js"
 		},
+		"./internal/process-tree": {
+			"types": "./dist/process-tree.d.ts",
+			"import": "./dist/process-tree.js"
+		},
 		"./commands": {
 			"types": "./dist/commands.d.ts",
 			"import": "./dist/commands.js"
