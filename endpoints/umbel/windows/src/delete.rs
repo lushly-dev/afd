@@ -61,7 +61,7 @@ pub fn replace_file_write_through(src: &Path, dst: &Path) -> io::Result<()> {
 /// Returns the OS error reported by `SetFileInformationByHandle` if the disposition cannot be set
 /// (for example `ERROR_DIR_NOT_EMPTY` when deleting a non-empty directory).
 pub fn delete_by_handle(file: &File) -> io::Result<()> {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     let size = u32::try_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
         .map_err(|_| io::Error::other("FILE_DISPOSITION_INFO size overflow"))?;
     // SAFETY: `file` owns a live OS handle for the duration of the call, and `&info` points to
