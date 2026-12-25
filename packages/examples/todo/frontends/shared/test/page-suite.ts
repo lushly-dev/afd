@@ -128,13 +128,39 @@ export function describePage(name: string, distUrl: URL): void {
 			await page.context().close();
 		});
 
-		it('adds a todo with Enter in the title field', async () => {
+		it('adds a todo with Enter in the title field, and clears the title once it is added', async () => {
 			const page = await openPage();
 			const title = unique('Typed and entered');
 			const field = page.locator('violet-text-field.add-title input');
 			await field.fill(title);
 			await field.press('Enter');
 			await page.locator('li.todo', { hasText: title }).waitFor();
+			await expect.poll(() => field.inputValue()).toBe('');
+			await page.context().close();
+		});
+
+		it('keeps the next title when it is typed while the last todo is being added', async () => {
+			const page = await openPage();
+			const first = unique('Lift the leeks');
+			const next = unique('Net the peas');
+			let release: () => void = () => {};
+			const held = new Promise<void>((go) => {
+				release = go;
+			});
+			await page.route('**/*', async (route) => {
+				if (route.request().postData()?.includes('todo-create')) await held;
+				await route.continue();
+			});
+			const field = page.locator('violet-text-field.add-title input');
+			await field.fill(first);
+			const sent = page.waitForRequest((request) => !!request.postData()?.includes('todo-create'));
+			await field.press('Enter');
+			await sent;
+			await field.fill(next);
+			release();
+			await page.locator('li.todo', { hasText: first }).waitFor();
+			await page.waitForTimeout(300);
+			expect(await field.inputValue()).toBe(next);
 			await page.context().close();
 		});
 

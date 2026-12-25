@@ -540,7 +540,8 @@ export class TodoApp extends FASTElement {
 			return;
 		}
 		const result = await this.session.add(title, (priority?.value as Priority) || 'medium');
-		if (result.success && field) field.value = '';
+		// The person may have typed the next title while this one was being saved
+		if (result.success && field?.value.trim() === title) field.value = '';
 	}
 }
 
