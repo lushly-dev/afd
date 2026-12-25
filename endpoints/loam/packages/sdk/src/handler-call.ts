@@ -55,6 +55,16 @@ export function resultOf(answer: unknown): CommandResult {
 	});
 }
 
+/** The answer to a call whose input the platform refused to copy, so it was never sent. */
+export function uncloneable(name: string): CommandResult<never> {
+	return failure({
+		code: 'VALIDATION_ERROR',
+		message: `The input of \`${name}\` cannot be sent: it holds a value that does not copy, such as a function.`,
+		suggestion:
+			'Pass JSON values only: strings, numbers, booleans, null, arrays and plain objects.',
+	});
+}
+
 export function clientFor(peer: RpcPeer, meta?: Record<string, unknown>): LoamClientV1 {
 	return {
 		async call<T>(
@@ -79,7 +89,8 @@ export function clientFor(peer: RpcPeer, meta?: Record<string, unknown>): LoamCl
 						suggestion: 'Call again if the result is still wanted.',
 					});
 				}
-				throw cause;
+				// What is left is a failed send: the platform copies the input as it posts it.
+				return uncloneable(String(name));
 			}
 		},
 	};

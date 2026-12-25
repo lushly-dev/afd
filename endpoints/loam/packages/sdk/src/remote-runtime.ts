@@ -27,6 +27,7 @@ import {
 	refusal,
 	shellRefusalOf,
 	storeFor,
+	uncloneable,
 } from './handler-call.js';
 import type { AppStoreV1, LoamClientV1, ScopeV1 } from './index.js';
 import { createPortPeer, type RpcPeer } from './rpc.js';
@@ -290,13 +291,6 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 	let nextRequest = 1;
 	const answers = new Map<number, (result: CommandResult) => void>();
 	const heldRequests: Array<{ id: number; call: Record<string, unknown> }> = [];
-	const uncloneable = (name: string): CommandResult<never> =>
-		failure({
-			code: 'VALIDATION_ERROR',
-			message: `The input of \`${name}\` cannot be sent: it holds a value that does not copy, such as a function.`,
-			suggestion:
-				'Pass JSON values only: strings, numbers, booleans, null, arrays and plain objects.',
-		});
 	/** Posts one request; one that does not clone answers `VALIDATION_ERROR` and stops nothing else. */
 	const send = (port: MessagePort, request: { id: number; call: Record<string, unknown> }) => {
 		try {
