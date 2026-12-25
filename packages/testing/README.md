@@ -973,7 +973,7 @@ or a matcher with the wrong type of value is a parse error.
 
 | Matcher | Example | Passes when |
 |---------|---------|-------------|
-| `equals` | `settings: { equals: { exists: true } }` | Value deep-equals (use it for literal objects that look like matchers) |
+| `equals` | `settings: { equals: { exists: true } }` | Value deep-equals (use it for literal objects that look like matchers). A field whose value is `undefined` counts as absent, as in JSON |
 | `contains` | `name: { contains: box }` | String contains the substring |
 | `matches` | `id: { matches: '^todo-' }` | String matches the regular expression |
 | `exists` / `notExists` | `createdAt: { exists: true }` | Value is (not) null or undefined |

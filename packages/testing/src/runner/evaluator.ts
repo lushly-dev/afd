@@ -626,13 +626,17 @@ function deepEqual(a: unknown, b: unknown): boolean {
 
 	if (Array.isArray(a) !== Array.isArray(b)) return false;
 
-	const keysA = Object.keys(a as object);
-	const keysB = Object.keys(b as object);
-	if (keysA.length !== keysB.length) return false;
+	const objectA = a as Record<string, unknown>;
+	const objectB = b as Record<string, unknown>;
+	const keysA = definedKeys(objectA);
+	if (keysA.length !== definedKeys(objectB).length) return false;
 
-	return keysA.every((key) =>
-		deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])
-	);
+	return keysA.every((key) => Object.hasOwn(objectB, key) && deepEqual(objectA[key], objectB[key]));
+}
+
+/** An object's own keys, without those whose value is `undefined`: JSON leaves them out too. */
+function definedKeys(value: Record<string, unknown>): string[] {
+	return Object.keys(value).filter((key) => value[key] !== undefined);
 }
 
 /**
