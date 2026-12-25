@@ -1086,13 +1086,13 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 		expect(result.error.suggestion).toContain(`"${help}"`);
 	});
 
-	it('prints scenario failures in the format of its own --json flag', async () => {
-		const asJson = await runCli(['scenario', 'validate', '.', '--require-coverage', '--json'], '', {
-			AFD_FORMAT: 'text',
-		});
+	it('prints scenario failures in JSON with --json over AFD_FORMAT=text, and in text without it', async () => {
+		const text = { AFD_FORMAT: 'text' };
+		const args = ['scenario', 'validate', '.', '--require-coverage'];
+		const asJson = await runCli([...args, '--json'], '', text);
 		expectExit(asJson, 2);
 		expect(json(asJson)).toMatchObject({ error: { code: 'INVALID_COMMAND_ARGS' } });
-		const asText = await runCli(['scenario', 'validate', '.', '--require-coverage'], '', piped);
+		const asText = await runCli(args, '', text);
 		expectExit(asText, 2);
 		expect(asText.stdout).toBe('');
 		expect(asText.stderr).toContain('--require-coverage');

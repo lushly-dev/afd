@@ -4,7 +4,7 @@
 
 import { relative, resolve } from 'node:path';
 import type { McpClient } from '@lushly-dev/afd-client';
-import type { CommandResult } from '@lushly-dev/afd-core';
+import { type CommandResult, success } from '@lushly-dev/afd-core';
 import type { Scenario, Step } from '@lushly-dev/afd-testing';
 import {
 	calculateSummary,
@@ -28,17 +28,17 @@ import {
 } from '../connection.js';
 import { urlHasUserinfo } from '../credentials.js';
 import {
+	defaultFormat,
 	errorFromException,
 	exitCodes,
 	exitWithFailure,
 	exitWithUsageError,
-	type OutputFormat,
 	printError,
 	printInfo,
+	printResult,
 	printSuccess,
 	printWarning,
 	progress,
-	safeJson,
 } from '../output.js';
 import { sanitizeDeep, terminalText } from '../terminal.js';
 import { CLI_VERSION } from '../version.js';
@@ -50,6 +50,14 @@ import {
 	parseFailUnder,
 } from './scenario-coverage.js';
 import { findScenarioFiles, SAMPLE_SCENARIO } from './scenario-files.js';
+import {
+	connectionFailure,
+	exitWithoutReport,
+	expectedCommandsOrExit,
+	initFailure,
+	printJsonReport,
+	scenarioFormat,
+} from './scenario-output.js';
 import { collectSurfaceCommands } from './surface-commands.js';
 
 interface RunOptions extends ConnectFlags {
@@ -162,29 +170,38 @@ export function registerScenarioCommand(program: Command): void {
 			try {
 				await mkdir(dirname(outputPath), { recursive: true });
 				await writeFile(outputPath, SAMPLE_SCENARIO, { encoding: 'utf-8', flag: 'wx' });
+				if (defaultFormat() === 'json') {
+					printResult(
+						success(
+							{ created: true, path: options.output },
+							{
+								suggestions: [
+									`Edit the file to match your API commands, then run "afd scenario run ${options.output} --server <url>"`,
+								],
+							}
+						),
+						{ format: 'json' }
+					);
+					return;
+				}
 				printSuccess(`Created sample scenario: ${options.output}`);
 				printInfo('Edit the file to match your API commands, then run:');
 				console.log(chalk.cyan(`  afd scenario run ${options.output}`));
 			} catch (error) {
-				// mkdir also fails with EEXIST, when a parent of the path is a file.
-				const { code, syscall } = error as NodeJS.ErrnoException;
-				if (code === 'EEXIST' && syscall === 'open') {
-					return exitWithFailure(
-						{
-							code: 'ALREADY_EXISTS',
-							message: `${options.output} already exists, so it was left as it is`,
-							suggestion: 'Choose another path with --output, or move the existing file first',
-							retryable: false,
-						},
-						exitCodes().failure,
-						'text'
-					);
+				const failed = initFailure(options.output, error);
+				if (failed.code === 'ALREADY_EXISTS') {
+					return exitWithFailure(failed, exitCodes().failure, defaultFormat());
 				}
-				printError('Failed to create scenario file', error instanceof Error ? error : undefined);
-				process.exit(1);
+				exitWithoutReport({ ora: null, text: '' }, failed, exitCodes().failure, {
+					message: 'Failed to create scenario file',
+					cause: error,
+				});
 			}
 		});
 }
+
+const NO_FILES_SUGGESTION =
+	'Pass a scenario file, a glob or a folder that holds .scenario.yaml files, or create one with "afd scenario init"';
 
 interface LoadedScenarios {
 	scenarios: Array<{ path: string; scenario: Scenario }>;
@@ -199,14 +216,24 @@ async function loadScenarios(
 	path: string,
 	cwd: string,
 	spinner: Ora,
-	format: OutputFormat
+	options: RunOptions
 ): Promise<LoadedScenarios> {
+	const format = scenarioFormat(options);
 	const files = await findScenarioFiles(resolve(cwd, path));
 
 	if (files.length === 0) {
-		spinner.fail('No scenario files found');
-		printError(`No .scenario.yaml files found matching: ${path}`);
-		return process.exit(1);
+		const message = `No .scenario.yaml files found matching: ${path}`;
+		return exitWithoutReport(
+			{ ora: spinner, text: 'No scenario files found' },
+			{
+				code: 'NOT_FOUND',
+				message,
+				suggestion: NO_FILES_SUGGESTION,
+				retryable: false,
+			},
+			exitCodes().failure,
+			{ message }
+		);
 	}
 
 	spinner.text = `Loading ${files.length} scenario(s)...`;
@@ -263,17 +290,13 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 	const spinner = progress('Finding scenarios...', scenarioFormat(options));
 
 	try {
-		const { scenarios, parseErrors } = await loadScenarios(
-			path,
-			cwd,
-			spinner,
-			scenarioFormat(options)
-		);
+		const { scenarios, parseErrors } = await loadScenarios(path, cwd, spinner, options);
 
 		// Human output prints server text (error messages, assertion details), so
 		// the reporter gets sanitized copies. JSON output uses `safeJson` directly
 		// so DEL and C1 control characters are escaped.
-		const reporter = options.json
+		const json = scenarioFormat(options) === 'json';
+		const reporter = json
 			? null
 			: new TerminalReporter({
 					format: 'human',
@@ -308,12 +331,7 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		} catch (error) {
 			connectSpinner.fail('Failed to connect to server');
 			return exitWithFailure(
-				errorFromException(
-					'Could not connect to MCP server',
-					error,
-					'CONNECTION_ERROR',
-					'Check --server, --transport and any --header the server needs'
-				),
+				connectionFailure(error),
 				exitCodes().notConnected,
 				scenarioFormat(options)
 			);
@@ -388,8 +406,10 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		const summary = calculateSummary(results);
 		const totalDuration = Date.now() - startTime;
 
+		const failed = summary.failedScenarios > 0 || summary.errorScenarios > 0;
+
 		// Output final report
-		if (options.json) {
+		if (json) {
 			const report: TestReport & Pick<LoadedScenarios, 'parseErrors'> = {
 				title: `Scenario Run: ${path}`,
 				durationMs: totalDuration,
@@ -404,7 +424,22 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 					afdVersion: CLI_VERSION,
 				},
 			};
-			console.log(safeJson(report, 2));
+			printJsonReport(
+				options,
+				report,
+				failed
+					? {
+							code: 'SCENARIO_FAILED',
+							message: `${summary.failedScenarios + summary.errorScenarios} of ${results.length} scenario(s) run did not pass`,
+							suggestion:
+								'Read the steps that failed in error.details.scenarios, fix the command or the scenario, then run again',
+						}
+					: undefined,
+				parseErrors.map(({ path: file, error }) => ({
+					code: 'SCENARIO_SKIPPED',
+					message: `${file} did not parse, so it was skipped: ${error}`,
+				}))
+			);
 		} else {
 			console.log();
 			reporter?.reportAll(sanitizeDeep(results));
@@ -413,16 +448,23 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		await client.disconnect();
 		setClient(null);
 
-		if (summary.failedScenarios > 0 || summary.errorScenarios > 0) {
-			process.exit(1);
+		if (failed) {
+			// exitCode, not exit(): a large report piped to stdout must be written in full first.
+			if (json) process.exitCode = exitCodes().failure;
+			else process.exit(exitCodes().failure);
 		}
 	} catch (error) {
-		spinner.fail('Scenario execution failed');
-		printError(
-			'Unexpected error during scenario execution',
-			error instanceof Error ? error : undefined
+		exitWithoutReport(
+			{ ora: spinner, text: 'Scenario execution failed' },
+			errorFromException(
+				'Unexpected error during scenario execution',
+				error,
+				'COMMAND_EXECUTION_ERROR',
+				'Check that the scenario files can be read and the server is still running, then run again'
+			),
+			exitCodes().failure,
+			{ message: 'Unexpected error during scenario execution', cause: error }
 		);
-		process.exit(1);
 	}
 }
 
@@ -440,11 +482,16 @@ async function validateScenariosCommand(
 	}
 
 	const cwd = process.cwd();
-	const spinner = options.json ? null : ora('Validating scenarios...').start();
+	const json = scenarioFormat(options) === 'json';
+	const spinner = json ? null : ora('Validating scenarios...').start();
 
 	try {
-		const expectedCommands = options.commands
-			? await loadExpectedCommands(options.commands, cwd)
+		const { commands } = options;
+		const expectedCommands = commands
+			? await expectedCommandsOrExit(() => loadExpectedCommands(commands, cwd), {
+					ora: spinner,
+					text: 'Validation failed',
+				})
 			: undefined;
 
 		const summary = await evaluateScenarioValidation(path, {
@@ -455,26 +502,34 @@ async function validateScenariosCommand(
 
 		spinner?.stop();
 
-		if (options.json) {
-			console.log(
-				safeJson(
-					{
-						passed: summary.passed,
-						validCount: summary.validCount,
-						invalidCount: summary.invalidCount,
-						entries: summary.entries.map(({ path: entryPath, valid, errors }) => ({
-							path: entryPath,
-							valid,
-							errors,
-						})),
-						...(summary.coverage ? { coverage: summary.coverage } : {}),
-						failureReasons: summary.failureReasons,
-					},
-					2
-				)
+		if (json) {
+			printJsonReport(
+				options,
+				{
+					passed: summary.passed,
+					validCount: summary.validCount,
+					invalidCount: summary.invalidCount,
+					entries: summary.entries.map(({ path: entryPath, valid, errors }) => ({
+						path: entryPath,
+						valid,
+						errors,
+					})),
+					...(summary.coverage ? { coverage: summary.coverage } : {}),
+					failureReasons: summary.failureReasons,
+				},
+				summary.passed
+					? undefined
+					: {
+							code: 'VALIDATION_FAILED',
+							message: summary.failureReasons.join('; '),
+							suggestion:
+								summary.entries.length === 0
+									? NO_FILES_SUGGESTION
+									: 'Fix the files in error.details.entries, or the coverage gaps in error.details.coverage, then validate again',
+						}
 			);
 			if (!summary.passed) {
-				process.exitCode = 1;
+				process.exitCode = exitCodes().failure;
 			}
 			return;
 		}
@@ -524,12 +579,20 @@ async function validateScenariosCommand(
 			printSuccess(`All ${summary.validCount} scenario(s) are valid!`);
 		}
 	} catch (error) {
-		spinner?.fail('Validation failed');
-		printError(
-			error instanceof Error ? error.message : 'Unexpected error during validation',
-			error instanceof Error ? error : undefined
+		exitWithoutReport(
+			{ ora: spinner, text: 'Validation failed' },
+			errorFromException(
+				'Unexpected error during validation',
+				error,
+				'COMMAND_EXECUTION_ERROR',
+				'Check that the scenario files can be read, then validate again'
+			),
+			exitCodes().failure,
+			{
+				message: error instanceof Error ? error.message : 'Unexpected error during validation',
+				cause: error,
+			}
 		);
-		process.exit(1);
 	}
 }
 
@@ -577,23 +640,43 @@ async function coverageScenariosCommand(
 	}
 	const headers = headersOrExit(options.header);
 	const cwd = process.cwd();
-	const spinner = options.json ? null : ora('Analyzing scenario coverage...').start();
+	const json = scenarioFormat(options) === 'json';
+	const spinner = json ? null : ora('Analyzing scenario coverage...').start();
+	const failedSpinner = { ora: spinner, text: 'Coverage analysis failed' };
 
 	try {
 		let expectedCommands: string[] | undefined;
 		let discoveryWarnings: string[] = [];
-		if (options.commands) {
-			expectedCommands = await loadExpectedCommands(options.commands, cwd);
+		const { commands } = options;
+		if (commands) {
+			expectedCommands = await expectedCommandsOrExit(
+				() => loadExpectedCommands(commands, cwd),
+				failedSpinner
+			);
 		} else if (options.server) {
 			if (spinner) spinner.text = 'Fetching command list from MCP server...';
-			const connected = await connectWithAuth({
-				url: options.server,
-				transport: options.transport ?? inferTransport(options.server),
-				timeout: Number.parseInt(options.timeout, 10),
-				autoReconnect: false,
-				headers,
-			});
-			const client = connected.client;
+			let client: McpClient;
+			try {
+				const connected = await connectWithAuth({
+					url: options.server,
+					transport: options.transport ?? inferTransport(options.server),
+					timeout: Number.parseInt(options.timeout, 10),
+					autoReconnect: false,
+					headers,
+				});
+				client = connected.client;
+			} catch (error) {
+				return exitWithoutReport(
+					failedSpinner,
+					connectionFailure(error),
+					exitCodes().notConnected,
+					{
+						message:
+							error instanceof Error ? error.message : 'Unexpected error during coverage analysis',
+						cause: error,
+					}
+				);
+			}
 			setClient(client);
 			try {
 				const tools = await client.refreshTools();
@@ -616,10 +699,26 @@ async function coverageScenariosCommand(
 
 		spinner?.stop();
 
-		if (options.json) {
-			console.log(safeJson(result, 2));
+		if (json) {
+			printJsonReport(
+				options,
+				result,
+				result.passed
+					? undefined
+					: {
+							code: 'COVERAGE_FAILED',
+							message: result.failureReasons.join('; '),
+							suggestion:
+								result.scenarioCount === 0 && result.parseErrors.length === 0
+									? NO_FILES_SUGGESTION
+									: discoveryWarnings.length > 0
+										? 'Fix the command discovery named in warnings, or pass --commands instead of --server, then run again'
+										: 'Fix the files in error.details.parseErrors, or the commands in error.details.coverage.uncovered and .unknown, then run again',
+						},
+				discoveryWarnings.map((message) => ({ code: 'DISCOVERY_INCOMPLETE', message }))
+			);
 			if (!result.passed) {
-				process.exitCode = 1;
+				process.exitCode = exitCodes().failure;
 			}
 			return;
 		}
@@ -680,16 +779,20 @@ async function coverageScenariosCommand(
 			printSuccess('Coverage check passed!');
 		}
 	} catch (error) {
-		spinner?.fail('Coverage analysis failed');
-		printError(
-			error instanceof Error ? error.message : 'Unexpected error during coverage analysis',
-			error instanceof Error ? error : undefined
+		exitWithoutReport(
+			failedSpinner,
+			errorFromException(
+				'Unexpected error during coverage analysis',
+				error,
+				'COMMAND_EXECUTION_ERROR',
+				'Check that the scenario files can be read and the server is still running, then run again'
+			),
+			exitCodes().failure,
+			{
+				message:
+					error instanceof Error ? error.message : 'Unexpected error during coverage analysis',
+				cause: error,
+			}
 		);
-		process.exit(1);
 	}
-}
-
-/** A scenario command prints JSON only with its own --json flag, its failures included. */
-function scenarioFormat(options: { json?: boolean }): OutputFormat {
-	return options.json ? 'json' : 'text';
 }
