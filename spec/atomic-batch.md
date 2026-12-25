@@ -42,7 +42,8 @@ RFC 2119.
   - When all commands succeed: `BatchResult.success` is `true`, `summary.atomic` is `true`,
     `summary.rolledBack` is `0`, and `summary.notRolledBack` is `[]`.
   - When the batch is rejected before execution (envelope error, limit error, up-front validation
-    failure, pre-cancellation, or immediate deadline expiry): `BatchResult.success` is `false`,
+    failure, a key another batch holds or has spent (A13), pre-cancellation, or immediate deadline
+    expiry): `BatchResult.success` is `false`,
     `results` is `[]`, `error` carries the refusal, `summary.atomic` is `true`,
     `summary.rolledBack` is `0`, and `summary.notRolledBack` is `[]`.
   - When a command fails during execution (triggering rollback): `BatchResult.success` is `false`,
@@ -207,6 +208,8 @@ rollback:
   `<key>:undo:<j>`, marked as engine-derived (so K2 accepts `:`, K3 delivers it to the undo
   handler, K5 scopes it to `(principal, undoCommand, "<key>:undo:<j>")`, K6 prevents nested
   inheritance, and the journal records it).
+- The batch's own record (A13) is kept under `<key>:atomic`, for the command name `afd-batch`. No
+  handler receives that key.
 - When a request carries no key (or inherited one from an outer handler, K6), neither forward
   entries nor undo calls receive an idempotency key.
 
@@ -223,10 +226,75 @@ When a request carries an idempotency key and any undo call was started (A7):
 - When `summary.notRolledBack` is not empty, the error's `message` **MUST** name those entries as the
   ones to reconcile first.
 
-An undo does not change the stored result of the call it undoes, and a host does not yet refuse a
-repeat under the spent key ([#5692](https://github.com/lushly-dev/afd/issues/5692)). Such a repeat
-can replay an undone entry's success without applying it
-([`idempotency.md`, S10](./idempotency.md#the-engines-step)), so the caller **MUST NOT** send one.
+An undo does not change the stored result of the call it undoes
+([`idempotency.md`, S6](./idempotency.md#the-engines-step)), so a repeat that ran could replay an
+undone entry's success without applying it. A host with the idempotency step that can identify the
+caller (S3) **MUST** therefore guard the key:
+
+- **Reserve.** After up-front validation (A5) and before any handler, it **MUST** reserve
+  `<key>:atomic` for that caller under `afd-batch`, in the step's store. The reservation's lease ends
+  the step's `leaseMs` after the batch's `options.timeout`, or after the reservation where the batch
+  has none (S7).
+- **Refuse.** While the key is held, that caller's repeat **MUST** be refused before any handler,
+  an undo's included, with `results: []` (A2) and one of these errors. The same key refuses every
+  atomic batch the caller sends under it, whatever its entries.
+
+  | The earlier batch | A repeat gets |
+  | --- | --- |
+  | Is still running, within its lease | `IDEMPOTENCY_IN_PROGRESS` |
+  | Started an undo | `IDEMPOTENCY_KEY_REUSED` with `details.reason: "rolled-back"` |
+  | Has not settled its reservation, and its lease is over: the host crashed, the batch was dropped, the store failed, or the batch still runs | `OUTCOME_UNKNOWN` |
+
+  A batch without `options.timeout` can outlive its lease. A host that allows such batches sets
+  `leaseMs` to cover them, or a caller told `OUTCOME_UNKNOWN` can apply an entry again under a new
+  key while the first batch still runs.
+
+  A store that cannot reserve the key fails the batch as it fails a call (S12): nothing ran.
+- **Settle.** It **MUST** release the key when every entry succeeds, so a repeat replays them, and
+  when the batch failed with no undo started, a cancelled batch (A11) included, so a repeat resumes
+  it (S10). When any undo was started, whatever its result, it **MUST** keep the refusal. Settling
+  counts against `options.timeout` (A10): a batch whose store has not answered by then returns the
+  result it reached, and its key stays unsettled until the store does. An engine whose store calls
+  block (C++) waits for them. A key the store reserves only after the deadline is released too.
+- **Keep.** The record **MUST** outlive every record the batch made. Twice the step's `ttlMs` from
+  the reservation does, for a batch that runs for less than `ttlMs`. A host whose batches can run
+  longer sets `ttlMs` to cover them.
+
+**Whose key it is.** The key is reserved for the caller the batch's context names before any
+middleware runs, with the host's defaults applied (K5). One caller's batch **MUST NOT** refuse
+another's, and middleware may still name another caller, so the host checks once more. The first
+time a call of the batch gets past middleware, and before its handler runs, it compares the caller
+that middleware left with the one it used the key for:
+
+- **The same caller:** the batch is that caller's. If the key was held, the batch is refused there. A
+  later entry or undo that middleware runs as someone else, such as a service, changes nothing.
+- **Another caller:** the key's record says nothing about this batch. The host **MUST NOT** refuse it
+  for that record, and **MUST** release the key at once if this batch reserved it. The batch runs
+  without a guard.
+
+A command that middleware or a handler runs by itself is not a call of the batch. When no call of the
+batch got past middleware, no handler ran and nothing says whose batch it was, so the host releases
+the key at the end.
+
+This has two limits:
+
+- Where middleware changes the caller that the context named (its actor or its credentials), a spent
+  key is not refused. The caller **MUST NOT** repeat the batch under it.
+- Callers that the context names alike and that middleware leaves so are one caller here, as they are
+  for each entry's own key (K5). Until a batch's first call has got past middleware, its key is held
+  for the caller the context named, and stays so if the batch is dropped or the store fails before
+  the key is released. A batch that does run as that caller then gets `IDEMPOTENCY_IN_PROGRESS`, or
+  `OUTCOME_UNKNOWN` after the lease.
+
+**What the guard does not cover.** The caller **MUST NOT** repeat a spent key in these cases either:
+
+- A host without the idempotency step has no guard, so a handler that keeps its own keys can still
+  replay a success that was undone.
+- The entries sent as an ordinary batch under the same key run under the same derived keys (A12), so
+  they still replay.
+
+A batch that never returned a result (the host crashed, or the batch was dropped) can no longer be
+resumed under its key. Its caller checks what was applied, then uses a new key.
 
 This rule changes nothing for a request without a key, or for one whose rollback started no undo.
 
@@ -235,9 +303,11 @@ This rule changes nothing for a request without a key, or for one whose rollback
 [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) is specification-authored and pins
 option type validation, ordinary-batch compatibility, up-front validation, sequential execution,
 full and partial rollback, read-only skipping vs non-read-only stopping, approval/access
-enforcement on undo, idempotency key derivation, and the retry advice after a full keyed rollback
-(A13) across TypeScript, Python, Rust and C++. Each of its `sequences` runs its calls in order on
-one host. The rest of A13 is covered by each language's own tests.
+enforcement on undo, idempotency key derivation, and what a repeat under the same key gets after a
+full or partial rollback, a success and a failure with no undo (A13) across TypeScript, Python, Rust
+and C++. Each of its `sequences` runs its calls in order on one host that has the idempotency step.
+The rest of A13 (running and unsettled batches, a failing store, the record's lifetime and which
+caller is refused) is covered by each language's own tests.
 Deadlines (`A10`), caller cancellation (`A11`), and host-support pre-flight checks (`A3`, `A4`)
 are covered by each language's dedicated timing, cancellation, and transport test suites.
 

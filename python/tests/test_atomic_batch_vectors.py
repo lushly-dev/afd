@@ -300,10 +300,15 @@ async def test_sequence_vectors(tc: dict[str, Any]) -> None:
         )
         exp = call["expect"]
         assert result.success is exp["success"]
-        assert result.error is not None
-        assert result.error.code == exp["errorCode"]
-        assert result.error.retryable is exp["retryable"]
-        assert exp["suggestionContains"] in (result.error.suggestion or "")
+        assert len(result.results) == exp.get("resultsLength", len(call["request"]["commands"]))
+        if "errorCode" in exp:
+            assert result.error is not None
+            assert result.error.code == exp["errorCode"]
+            assert (result.error.details or {}).get("reason") == exp.get("errorReason")
+            assert result.error.retryable is exp["retryable"]
+            assert exp["suggestionContains"] in (result.error.suggestion or "")
+        else:
+            assert result.error is None
         assert result.model_dump(by_alias=True, exclude_none=True)["summary"] == exp["summary"]
         assert harness["executed"] == exp["executed"]
 

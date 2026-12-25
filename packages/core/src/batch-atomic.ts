@@ -9,6 +9,7 @@
 import type { BatchCommandResult, BatchRequest, BatchResult } from './batch.js';
 import { createBatchResult, createFailedBatchResult } from './batch.js';
 import {
+	type AtomicBatchReservation,
 	checkBatchLimits,
 	DEFAULT_MAX_BATCH_PARALLELISM,
 	DEFAULT_MAX_BATCH_SIZE,
@@ -264,6 +265,53 @@ export async function executeAtomicBatch(
 	const afterValidationStop = stopPre();
 	if (afterValidationStop) return failPre(afterValidationStop);
 
+	// A13: hold the request's key before any handler, or refuse a repeat of a rolled-back batch.
+	const reserveBatch = options.reserveBatch;
+	let reservation: AtomicBatchReservation | undefined;
+	/** End the hold, for no longer than the batch has left (A10): the store finishes by itself. */
+	const endHold = async (spent: boolean): Promise<void> => {
+		const ended = reservation?.settle(spent);
+		if (!ended || deadline === undefined) return ended;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const expiry = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+		});
+		await Promise.race([ended, expiry]);
+		clearTimeout(timer);
+	};
+	if (reserveBatch) {
+		let expired = false;
+		let threw: CommandError | undefined;
+		const reserving = (async () => {
+			try {
+				return await reserveBatch(context, batchOptions.timeout);
+			} catch (error) {
+				threw = executionFailure(error, devMode).error;
+				return undefined;
+			}
+		})();
+		const outcome = await raceDeadline(
+			() => reserving,
+			() => {
+				expired = true;
+				return undefined;
+			}
+		);
+		if (expired) {
+			// Nothing ran, so a reservation that arrives late is given back.
+			void reserving.then((late) => late?.settle(false));
+			return failPre(timeoutError);
+		}
+		if (threw) return failPre(threw);
+		reservation = outcome;
+		const afterReserveStop = stopPre();
+		if (afterReserveStop) {
+			await endHold(false);
+			return failPre(afterReserveStop);
+		}
+	}
+	const callContext = reservation?.context ?? context;
+
 	const results: Array<BatchCommandResult | undefined> = new Array(commands.length);
 	let failedIndex = -1;
 	let timedOut = false;
@@ -290,11 +338,13 @@ export async function executeAtomicBatch(
 		const result = await runSingle(
 			cmd.command,
 			cmd.input,
-			withDerivedIdempotencyKey(context, 'batch', i),
+			withDerivedIdempotencyKey(callContext, 'batch', i),
 			() => {
 				timedOut = true;
 			}
 		);
+		const refusal = reservation?.refusal();
+		if (refusal) return failPre(refusal);
 		results[i] = {
 			id,
 			index: i,
@@ -329,6 +379,7 @@ export async function executeAtomicBatch(
 	};
 
 	if (failedIndex === -1) {
+		await endHold(false);
 		return makeBatch(results as BatchCommandResult[], 0, []);
 	}
 
@@ -390,8 +441,8 @@ export async function executeAtomicBatch(
 		}
 		undoStarted = true;
 		const baseUndo = options.prepareUndoContext
-			? options.prepareUndoContext(context)
-			: (({ approval: _a, ...rest }) => rest)(context);
+			? options.prepareUndoContext(callContext)
+			: (({ approval: _a, ...rest }) => rest)(callContext);
 		const undoCtx = withUndoIdempotencyKey(baseUndo, j);
 		const undoArgs = entry.result.undoArgs ?? {};
 		if (options.checkUndo) {
@@ -428,6 +479,8 @@ export async function executeAtomicBatch(
 		const undoRes = await runSingle(undoCmd, undoArgs, undoCtx, () => {
 			undoTimedOut = true;
 		});
+		const refusal = reservation?.refusal();
+		if (refusal) return failPre(refusal);
 		if (undoRes.success) {
 			rolledBack++;
 			continue;
@@ -443,6 +496,8 @@ export async function executeAtomicBatch(
 		notRolledBack = unrolledFrom(j);
 		break;
 	}
+
+	await endHold(undoStarted);
 
 	const failedEntry = completed[failedIndex] as BatchCommandResult;
 	const trigger = failedEntry.result.error;

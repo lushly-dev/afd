@@ -7,8 +7,17 @@
 			"id": "atomic-null",
 			"description": "options.atomic: null is rejected before any command runs",
 			"request": {
-				"commands": [{ "command": "item-create", "input": { "name": "a" } }],
-				"options": { "atomic": null }
+				"commands": [
+					{
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					}
+				],
+				"options": {
+					"atomic": null
+				}
 			},
 			"expectCode": "INVALID_BATCH_REQUEST"
 		},
@@ -16,8 +25,17 @@
 			"id": "atomic-string",
 			"description": "options.atomic: 'true' is rejected before any command runs",
 			"request": {
-				"commands": [{ "command": "item-create", "input": { "name": "a" } }],
-				"options": { "atomic": "true" }
+				"commands": [
+					{
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					}
+				],
+				"options": {
+					"atomic": "true"
+				}
 			},
 			"expectCode": "INVALID_BATCH_REQUEST"
 		}
@@ -28,13 +46,30 @@
 			"description": "Ordinary batch (atomic omitted) omits atomic, rolledBack and notRolledBack from summary (A2)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "first" } },
-					{ "id": "c1", "command": "item-fail", "input": { "name": "second" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "first"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-fail",
+						"input": {
+							"name": "second"
+						}
+					}
 				]
 			},
 			"expect": {
 				"success": true,
-				"summary": { "total": 2, "successCount": 1, "failureCount": 1, "skippedCount": 0 },
+				"summary": {
+					"total": 2,
+					"successCount": 1,
+					"failureCount": 1,
+					"skippedCount": 0
+				},
 				"omitSummaryKeys": ["atomic", "rolledBack", "notRolledBack"],
 				"executed": ["item-create:first", "item-fail:second"]
 			}
@@ -44,10 +79,25 @@
 			"description": "Atomic batch where all commands succeed returns success: true with rolledBack: 0 and notRolledBack: []",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-create", "input": { "name": "b" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-create",
+						"input": {
+							"name": "b"
+						}
+					}
 				],
-				"options": { "atomic": true, "parallelism": 4 }
+				"options": {
+					"atomic": true,
+					"parallelism": 4
+				}
 			},
 			"expect": {
 				"success": true,
@@ -69,10 +119,22 @@
 			"description": "Invalid input on a later command rejects the entire atomic batch with zero handlers executed (A5)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-create", "input": {} }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-create",
+						"input": {}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -95,10 +157,22 @@
 			"description": "Unknown command on a later entry rejects the entire atomic batch with zero handlers executed (A5)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-missing", "input": {} }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-missing",
+						"input": {}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -121,12 +195,39 @@
 			"description": "Failure on third command skips fourth and unwinds second then first in reverse order (A6, A7)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-create", "input": { "name": "b" } },
-					{ "id": "c2", "command": "item-fail", "input": { "name": "c" } },
-					{ "id": "c3", "command": "item-create", "input": { "name": "d" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-create",
+						"input": {
+							"name": "b"
+						}
+					},
+					{
+						"id": "c2",
+						"command": "item-fail",
+						"input": {
+							"name": "c"
+						}
+					},
+					{
+						"id": "c3",
+						"command": "item-create",
+						"input": {
+							"name": "d"
+						}
+					}
 				],
-				"options": { "atomic": true, "stopOnError": false }
+				"options": {
+					"atomic": true,
+					"stopOnError": false
+				}
 			},
 			"expect": {
 				"success": false,
@@ -155,12 +256,38 @@
 			"description": "When an undo fails, stop unwinding immediately and list it and every earlier entry not yet undone in notRolledBack (A7)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-create-bad-undo", "input": { "name": "b" } },
-					{ "id": "c2", "command": "item-create", "input": { "name": "c" } },
-					{ "id": "c3", "command": "item-fail", "input": { "name": "d" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-create-bad-undo",
+						"input": {
+							"name": "b"
+						}
+					},
+					{
+						"id": "c2",
+						"command": "item-create",
+						"input": {
+							"name": "c"
+						}
+					},
+					{
+						"id": "c3",
+						"command": "item-fail",
+						"input": {
+							"name": "d"
+						}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -189,11 +316,31 @@
 			"description": "Completed entry marked read-only (mutation: false) with no undoCommand is skipped during rollback (A8)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-read", "input": { "name": "r" } },
-					{ "id": "c2", "command": "item-fail", "input": { "name": "f" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-read",
+						"input": {
+							"name": "r"
+						}
+					},
+					{
+						"id": "c2",
+						"command": "item-fail",
+						"input": {
+							"name": "f"
+						}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -215,13 +362,45 @@
 			"description": "Completed mutation or unset-mutation entry with no undoCommand stops rollback and lists it and earlier non-read-only entries in notRolledBack (A8)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-read", "input": { "name": "r" } },
-					{ "id": "c2", "command": "item-unset-no-undo", "input": { "name": "u" } },
-					{ "id": "c3", "command": "item-create", "input": { "name": "b" } },
-					{ "id": "c4", "command": "item-fail", "input": { "name": "f" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-read",
+						"input": {
+							"name": "r"
+						}
+					},
+					{
+						"id": "c2",
+						"command": "item-unset-no-undo",
+						"input": {
+							"name": "u"
+						}
+					},
+					{
+						"id": "c3",
+						"command": "item-create",
+						"input": {
+							"name": "b"
+						}
+					},
+					{
+						"id": "c4",
+						"command": "item-fail",
+						"input": {
+							"name": "f"
+						}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -250,11 +429,31 @@
 			"description": "Undo command requiring approval is not bypassed; refusal stops rollback and lists entry and earlier entries in notRolledBack (A9)",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-create-gated-undo", "input": { "name": "b" } },
-					{ "id": "c2", "command": "item-fail", "input": { "name": "f" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-create-gated-undo",
+						"input": {
+							"name": "b"
+						}
+					},
+					{
+						"id": "c2",
+						"command": "item-fail",
+						"input": {
+							"name": "f"
+						}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -277,11 +476,31 @@
 			"idempotencyKey": "req-atomic-1",
 			"request": {
 				"commands": [
-					{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-					{ "id": "c1", "command": "item-create", "input": { "name": "b" } },
-					{ "id": "c2", "command": "item-fail", "input": { "name": "f" } }
+					{
+						"id": "c0",
+						"command": "item-create",
+						"input": {
+							"name": "a"
+						}
+					},
+					{
+						"id": "c1",
+						"command": "item-create",
+						"input": {
+							"name": "b"
+						}
+					},
+					{
+						"id": "c2",
+						"command": "item-fail",
+						"input": {
+							"name": "f"
+						}
+					}
 				],
-				"options": { "atomic": true }
+				"options": {
+					"atomic": true
+				}
 			},
 			"expect": {
 				"success": false,
@@ -295,11 +514,26 @@
 					"notRolledBack": []
 				},
 				"idempotencyKeys": [
-					{ "call": "item-create:a", "key": "req-atomic-1:0" },
-					{ "call": "item-create:b", "key": "req-atomic-1:1" },
-					{ "call": "item-fail:f", "key": "req-atomic-1:2" },
-					{ "call": "item-delete:b", "key": "req-atomic-1:undo:1" },
-					{ "call": "item-delete:a", "key": "req-atomic-1:undo:0" }
+					{
+						"call": "item-create:a",
+						"key": "req-atomic-1:0"
+					},
+					{
+						"call": "item-create:b",
+						"key": "req-atomic-1:1"
+					},
+					{
+						"call": "item-fail:f",
+						"key": "req-atomic-1:2"
+					},
+					{
+						"call": "item-delete:b",
+						"key": "req-atomic-1:undo:1"
+					},
+					{
+						"call": "item-delete:a",
+						"key": "req-atomic-1:undo:0"
+					}
 				]
 			}
 		}
@@ -307,16 +541,30 @@
 	"sequences": [
 		{
 			"id": "repeat-after-full-rollback-is-refused",
-			"description": "A keyed atomic batch whose rollback undid every entry is not retryable, although the entry that failed was, and its suggestion says to use a new key (A13). item-fail-once fails its first call with a retryable error. The calls run in order on one host, and this version pins only the first: a refused repeat needs the guard of #5692",
+			"description": "A keyed atomic batch whose rollback undid every entry is not retryable, although the entry that failed was, and its suggestion says to use a new key. A repeat under the same key is refused before any handler or undo runs (A13). item-fail-once fails its first call with a retryable error. The calls run in order on one host that has the idempotency step",
 			"calls": [
 				{
 					"idempotencyKey": "req-atomic-spent",
 					"request": {
 						"commands": [
-							{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
-							{ "id": "c1", "command": "item-fail-once", "input": { "name": "b" } }
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
 						],
-						"options": { "atomic": true }
+						"options": {
+							"atomic": true
+						}
 					},
 					"expect": {
 						"success": false,
@@ -333,6 +581,482 @@
 							"notRolledBack": []
 						},
 						"executed": ["item-create:a", "item-fail-once:b", "item-delete:a"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-spent",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "IDEMPOTENCY_KEY_REUSED",
+						"errorReason": "rolled-back",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"resultsLength": 0,
+						"summary": {
+							"total": 0,
+							"successCount": 0,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "repeat-after-partial-rollback-is-refused",
+			"description": "A rollback that stopped at a failed undo spends the key too: a repeat neither runs an entry nor undoes one again (A13)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-partial",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create-bad-undo",
+								"input": {
+									"name": "b"
+								}
+							},
+							{
+								"id": "c2",
+								"command": "item-fail-once",
+								"input": {
+									"name": "c"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "SERVICE_UNAVAILABLE",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"summary": {
+							"total": 3,
+							"successCount": 2,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": ["c1", "c0"]
+						},
+						"executed": [
+							"item-create:a",
+							"item-create-bad-undo:b",
+							"item-fail-once:c",
+							"item-delete-fail:b"
+						]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-partial",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create-bad-undo",
+								"input": {
+									"name": "b"
+								}
+							},
+							{
+								"id": "c2",
+								"command": "item-fail-once",
+								"input": {
+									"name": "c"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "IDEMPOTENCY_KEY_REUSED",
+						"errorReason": "rolled-back",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"resultsLength": 0,
+						"summary": {
+							"total": 0,
+							"successCount": 0,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "new-key-after-rollback-runs-every-entry",
+			"description": "The same batch under a new key applies every entry (A13)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-first",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "SERVICE_UNAVAILABLE",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 1,
+							"notRolledBack": []
+						},
+						"executed": ["item-create:a", "item-fail-once:b", "item-delete:a"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-second",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": ["item-create:a", "item-fail-once:b"]
+					}
+				}
+			]
+		},
+		{
+			"id": "spent-key-refuses-another-batch",
+			"description": "A spent key refuses every atomic batch of the same caller, whatever its entries (A13)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-other",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "SERVICE_UNAVAILABLE",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 1,
+							"notRolledBack": []
+						},
+						"executed": ["item-create:a", "item-fail-once:b", "item-delete:a"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-other",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "z"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "IDEMPOTENCY_KEY_REUSED",
+						"errorReason": "rolled-back",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"resultsLength": 0,
+						"summary": {
+							"total": 0,
+							"successCount": 0,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "repeat-after-success-replays",
+			"description": "A batch that succeeded releases its key, so a repeat replays each stored entry and runs no handler (A13; idempotency.md, S10)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-done",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": ["item-create:a", "item-create:b"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-done",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "repeat-after-failure-without-undo-resumes",
+			"description": "A batch that failed before any undo call was started releases its key and stays retryable, so a repeat under the same key runs (A13)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-resume",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-read",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "SERVICE_UNAVAILABLE",
+						"retryable": true,
+						"suggestionContains": "Try again",
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": ["item-read:a", "item-fail-once:b"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-resume",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-read",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail-once",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": ["item-read:a", "item-fail-once:b"]
 					}
 				}
 			]

@@ -36,6 +36,7 @@ struct ReplayJournalOptions;
 namespace detail {
 struct ApprovalAdmission;
 struct IdempotencyNote;
+class AtomicGuard;
 struct JournaledContextFields;
 struct PreparedIdempotencyCall;
 } // namespace detail
@@ -265,7 +266,7 @@ private:
     run_chain(const RegisteredCommand& command, const Json& input, CommandContext& context,
               const FrozenMiddleware& middleware, detail::ApprovalAdmission* admission,
               bool check_output_budget, const detail::PreparedIdempotencyCall* step_call,
-              detail::IdempotencyNote* note) const;
+              detail::IdempotencyNote* note, detail::AtomicGuard* atomic_guard) const;
     void report_error(std::string_view message) const;
 
     CommandRegistryOptions options_;

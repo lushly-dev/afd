@@ -449,6 +449,40 @@ void idempotency_settle_reporting(const IdempotencyRun& run, const std::string& 
 
 } // namespace
 
+IdempotencyHold
+reserve_idempotency_scope(IdempotencyStore& store, const std::string& scope,
+                          const IdempotencyReservationRequest& request, std::int64_t now,
+                          const std::function<void(std::string_view)>& report_error) {
+    IdempotencyReserveOutcome outcome;
+#if AFD_HAS_EXCEPTIONS
+    try {
+        outcome = store.reserve(scope, request, now);
+    } catch (const std::exception& error) {
+        outcome = IdempotencyReserveOutcome::store_failed(error.what());
+    } catch (...) {
+        outcome =
+            IdempotencyReserveOutcome::store_failed("unknown exception from the idempotency store");
+    }
+#else
+    outcome = store.reserve(scope, request, now);
+#endif
+    if (!outcome.reserved && outcome.failure) {
+        // The store could not reserve the key (S12): nothing ran and the key is not held.
+        report_error(*outcome.failure);
+        return {.reservation = {}, .answer = failure(idempotency_store_failed_error())};
+    }
+    if (!outcome.reserved) {
+        if (!outcome.record) {
+            // A store that reports the key held but not by what: something may hold it, so this
+            // is not a failure to reserve (S12), and nobody can say what holds it.
+            return {.reservation = {}, .answer = failure(idempotency_outcome_unknown_error())};
+        }
+        return {.reservation = {},
+                .answer = idempotency_answer_for(*outcome.record, request.digest, now)};
+    }
+    return {.reservation = std::move(outcome.reservation), .answer = std::nullopt};
+}
+
 CommandResult run_idempotency_step(const PreparedIdempotencyCall* call, const IdempotencyRun& run) {
     if (!call) {
         return without_replay_marker(run.handler());
@@ -470,33 +504,12 @@ CommandResult run_idempotency_step(const PreparedIdempotencyCall* call, const Id
                                                 .reserved_at = now,
                                                 .expires_at = now + run.step.ttl_ms,
                                                 .lease_ends_at = lease_from + run.step.lease_ms};
-    IdempotencyReserveOutcome outcome;
-#if AFD_HAS_EXCEPTIONS
-    try {
-        outcome = run.step.store->reserve(*scope, request, now);
-    } catch (const std::exception& error) {
-        outcome = IdempotencyReserveOutcome::store_failed(error.what());
-    } catch (...) {
-        outcome =
-            IdempotencyReserveOutcome::store_failed("unknown exception from the idempotency store");
+    IdempotencyHold hold =
+        reserve_idempotency_scope(*run.step.store, *scope, request, now, run.report_error);
+    if (hold.answer) {
+        return std::move(*hold.answer);
     }
-#else
-    outcome = run.step.store->reserve(*scope, request, now);
-#endif
-    if (!outcome.reserved && outcome.failure) {
-        // The store could not reserve the key (S12): nothing ran and the key is not held.
-        run.report_error(*outcome.failure);
-        return failure(idempotency_store_failed_error());
-    }
-    if (!outcome.reserved) {
-        if (!outcome.record) {
-            // A store that reports the key held but not by what: something may hold it, so this
-            // is not a failure to reserve (S12), and nobody can say what holds it.
-            return failure(idempotency_outcome_unknown_error());
-        }
-        return idempotency_answer_for(*outcome.record, call->digest, now);
-    }
-    const std::string reservation = std::move(outcome.reservation);
+    const std::string reservation = std::move(hold.reservation);
     if (run.on_reserved) {
         run.on_reserved();
     }

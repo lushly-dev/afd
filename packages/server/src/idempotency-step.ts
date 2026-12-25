@@ -184,6 +184,8 @@ export interface ScopedIdempotencyCall {
 	readonly startedAt: number;
 	/** The call's deadline, on the step's clock, or `undefined` for none. */
 	readonly deadline: number | undefined;
+	/** How long the record is kept, when not for the step's own `ttlMs` (atomic batch guard). */
+	readonly ttlMs?: number;
 }
 
 /**
@@ -382,7 +384,7 @@ export function createIdempotencyStep(
 					{
 						digest: call.digest,
 						reservedAt: now,
-						expiresAt: now + options.ttlMs,
+						expiresAt: now + (call.ttlMs ?? options.ttlMs),
 						leaseEndsAt: (call.deadline ?? now) + options.leaseMs,
 					},
 					now
@@ -583,7 +585,7 @@ export function storeFailedError(): CommandError {
 }
 
 /** What the engine's cancellation check returns before a handler starts (`command-timeout.ts`). */
-function cancelledBeforeStartError(name: string): CommandError {
+export function cancelledBeforeStartError(name: string): CommandError {
 	return {
 		code: 'COMMAND_CANCELLED',
 		message: `Command '${truncateName(name)}' was cancelled before it started`,

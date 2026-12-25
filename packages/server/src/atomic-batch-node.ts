@@ -27,6 +27,7 @@ import {
 	requestIdempotencyContext,
 	resolveIdempotencyKey,
 } from '@lushly-dev/afd-core/internal/idempotency';
+import { reserveAtomicBatch } from './atomic-batch-guard.js';
 import { batchTool as atomicBatchTool } from './atomic-meta-tool.js';
 import { filterAllowed, isCommandAllowed } from './command-allow.js';
 import {
@@ -253,6 +254,7 @@ export function wrapEngineForAtomic<
 		};
 		const { [ATOMIC_CALL]: _strippedState, ...cleanContext } = context as ContextWithAtomic;
 		const keyed = requestIdempotencyContext(cleanContext);
+		const step = deps.idempotency;
 		return executeCoreBatch(atomicRequest, engine.executeCommand, keyed, {
 			devMode: deps.devMode,
 			...(deps.maxBatchSize !== undefined && { maxBatchSize: deps.maxBatchSize }),
@@ -269,6 +271,16 @@ export function wrapEngineForAtomic<
 					input,
 					callerContext
 				),
+			...(step && {
+				reserveBatch: (batchContext: CommandContext, timeoutMs: number | undefined) =>
+					reserveAtomicBatch(
+						step,
+						batchContext,
+						withContextDefaults(batchContext, deps.contextDefaults as ContextDefaults),
+						timeoutMs,
+						reportError
+					),
+			}),
 			isReadOnly: (name: string) => deps.commandMap.get(name)?.mutation === false,
 			prepareUndoContext: (callerContext: CommandContext) => {
 				const {

@@ -13,7 +13,7 @@ import {
 	MemoryJournalSink,
 	success,
 } from '@lushly-dev/afd-core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { postModern, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
 import { loadVectors } from '../../core/test-support/vectors.js';
@@ -58,9 +58,11 @@ interface SequenceCase {
 		request: BatchRequest;
 		expect: {
 			success: boolean;
-			errorCode: string;
-			retryable: boolean;
-			suggestionContains: string;
+			errorCode?: string;
+			errorReason?: string;
+			retryable?: boolean;
+			suggestionContains?: string;
+			resultsLength?: number;
 			summary: Record<string, unknown>;
 			executed: string[];
 		};
@@ -345,7 +347,11 @@ describe('atomic-batch sequence vectors (#5692)', () => {
 					expect(result.success).toBe(call.expect.success);
 					expect(result.error?.code).toBe(call.expect.errorCode);
 					expect(result.error?.retryable).toBe(call.expect.retryable);
-					expect(result.error?.suggestion).toContain(call.expect.suggestionContains);
+					expect(result.error?.details?.reason).toBe(call.expect.errorReason);
+					expect(result.error?.suggestion ?? '').toContain(call.expect.suggestionContains ?? '');
+					expect(result.results).toHaveLength(
+						call.expect.resultsLength ?? call.request.commands.length
+					);
 					expect(result.summary).toEqual(call.expect.summary);
 					expect(harness.executed).toEqual(call.expect.executed);
 				}
@@ -492,6 +498,14 @@ describe('retry advice after a keyed rollback (A13, #5692)', () => {
 });
 
 describe('atomic-batch deadlines, cancellation, bare executor & journal (#276)', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Stops the clock a deadline reads, so only the slow step moves it, never the machine's speed. */
+	const stopClock = () =>
+		vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+
 	it('bare executeBatch without a validator fails closed with UNSUPPORTED_OPTION (A4)', async () => {
 		const calls: string[] = [];
 		const result = await executeBatch(
@@ -667,19 +681,9 @@ describe('atomic-batch deadlines, cancellation, bare executor & journal (#276)',
 					mutation: true,
 					expose: { mcp: true },
 					input: z.object({ id: z.string() }),
-					handler: async (input, ctx) => {
+					handler: async (input) => {
 						calls.push(`undo-slow:${input.id}`);
-						await new Promise<void>((resolve) => {
-							const timer = setTimeout(resolve, 500);
-							ctx?.signal?.addEventListener(
-								'abort',
-								() => {
-									clearTimeout(timer);
-									resolve();
-								},
-								{ once: true }
-							);
-						});
+						await vi.advanceTimersByTimeAsync(50);
 						return success({ undone: input.id });
 					},
 				}),
@@ -697,6 +701,7 @@ describe('atomic-batch deadlines, cancellation, bare executor & journal (#276)',
 			],
 		});
 
+		stopClock();
 		try {
 			const result = await server.engine.executeBatch({
 				commands: [
@@ -988,13 +993,14 @@ describe('atomic-batch deadlines, cancellation, bare executor & journal (#276)',
 					input: z.object({}),
 					handler: async () => {
 						calls.push('slow-write');
-						await new Promise((resolve) => setTimeout(resolve, 250));
+						await vi.advanceTimersByTimeAsync(40);
 						return success({ late: true });
 					},
 				}),
 			],
 		});
 
+		stopClock();
 		try {
 			const result = await server.engine.executeBatch({
 				commands: [

@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "detail/approval_admission.hpp"
+#include "detail/atomic_guard.hpp"
 #include "detail/call_state.hpp"
 #include "detail/caller_allow.hpp"
 #include "detail/context_fields.hpp"
@@ -262,6 +263,20 @@ ExecutorOptions CommandRegistry::executor_options() const {
                 return state->check_undo(name, input);
             }
             return std::nullopt;
+        },
+        .reserve_batch = [this](const CommandContext& ctx, std::optional<double> timeout_ms)
+            -> std::optional<AtomicBatchReservation> {
+            if (!options_.idempotency) {
+                return std::nullopt;
+            }
+            return detail::reserve_atomic_batch(
+                {.step = {.store = options_.idempotency->store,
+                          .ttl_ms = options_.idempotency->ttl_ms,
+                          .lease_ms = options_.idempotency->lease_ms},
+                 .clock = *options_.clock,
+                 .default_actor = options_.actor,
+                 .report_error = [this](std::string_view message) { report_error(message); }},
+                ctx, timeout_ms);
         },
     };
 }
@@ -701,6 +716,9 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
         note = std::move(mutable_state.idempotency_note);
         mutable_state.idempotency_note.reset();
     }
+    // The atomic batch's guard, off the context before any middleware, so nothing that middleware
+    // or the handler runs is taken for one of the batch's calls (spec/atomic-batch.md, A13).
+    const std::shared_ptr<detail::AtomicGuard> atomic_guard = detail::take_atomic_guard(context);
     if (!note && options_.idempotency) {
         note = std::make_shared<detail::IdempotencyNote>();
     }
@@ -971,7 +989,8 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
 #if AFD_HAS_EXCEPTIONS
     try {
         result = run_chain(*command, *validated, context, active_middleware, admission.get(),
-                           check_output_budget, step_call ? &*step_call : nullptr, note.get());
+                           check_output_budget, step_call ? &*step_call : nullptr, note.get(),
+                           atomic_guard.get());
     } catch (const std::exception& error) {
         threw = true;
         report_error(error.what());
@@ -983,7 +1002,8 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     }
 #else
     result = run_chain(*command, *validated, context, active_middleware, admission.get(),
-                       check_output_budget, step_call ? &*step_call : nullptr, note.get());
+                       check_output_budget, step_call ? &*step_call : nullptr, note.get(),
+                       atomic_guard.get());
 #endif
     // An approval hook's refusal on the last pass through the approval step (approval.cpp) fails
     // the call as a thrown middleware error does: to `on_error`, as COMMAND_EXECUTION_ERROR, and
@@ -1083,13 +1103,12 @@ InheritRegistryNext::~InheritRegistryNext() {
 
 } // namespace detail
 
-CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const Json& input,
-                                         CommandContext& context,
-                                         const FrozenMiddleware& middleware,
-                                         detail::ApprovalAdmission* admission,
-                                         bool check_output_budget,
-                                         const detail::PreparedIdempotencyCall* step_call,
-                                         detail::IdempotencyNote* note) const {
+CommandResult
+CommandRegistry::run_chain(const RegisteredCommand& command, const Json& input,
+                           CommandContext& context, const FrozenMiddleware& middleware,
+                           detail::ApprovalAdmission* admission, bool check_output_budget,
+                           const detail::PreparedIdempotencyCall* step_call,
+                           detail::IdempotencyNote* note, detail::AtomicGuard* atomic_guard) const {
     const auto& definition = command.definition;
     // Capture the B3 effective budget once before entering the chain so neither middleware nor a
     // handler mutating `context.output_budget` can bypass B5 on retry or raise the limit.
@@ -1148,6 +1167,14 @@ CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const
         // call that then gets TIMEOUT has its result stored already (S7).
         CommandResult result;
         if (idempotency_step) {
+            if (atomic_guard != nullptr) {
+                if (auto refusal = atomic_guard->check_caller(context)) {
+                    return failure(std::move(*refusal));
+                }
+                if (context.cancellation.is_cancelled()) {
+                    return cancelled_before_start(definition.name);
+                }
+            }
             // Construct IdempotencyRun as a named local outside a ternary (?:) expression: Clang
             // 16-18 emits a duplicate EH cleanup for non-trivial aggregate subobjects initialized
             // inside a conditional branch when the call throws (#3637).

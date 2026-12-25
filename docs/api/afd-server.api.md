@@ -2249,6 +2249,7 @@ declare interface ScopedIdempotencyCall {
 	readonly digest: string;
 	readonly startedAt: number;
 	readonly deadline: number | undefined;
+	readonly ttlMs?: number;
 }
 declare interface StreamLifetimeResult {
 	readonly admit: boolean;

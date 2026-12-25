@@ -13,6 +13,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import contextmanager, suppress
+from functools import partial
 from typing import (
     Any,
     Literal,
@@ -99,6 +100,7 @@ from afd.server.approval_admission import (
     admission_for,
 )
 from afd.server.approval_relay import bind_approval_relay, current_up_front_approval
+from afd.server.atomic_batch_guard import reserve_atomic_batch
 from afd.server.auth import (
     AuthLayer,
     McpAuthOptions,
@@ -1579,6 +1581,7 @@ class MCPServer:
             return await base_runner(cmd_name, cmd_input, cmd_ctx)
 
         check_undo = getattr(context, "_check_undo", None) if context is not None else None
+        step = self._idempotency
         return await execute_batch(
             request,
             context,
@@ -1590,6 +1593,7 @@ class MCPServer:
             is_read_only=self._is_read_only_command,
             prepare_undo_context=self._prepare_undo_context,
             check_undo=check_undo,
+            reserve_batch=None if step is None else partial(reserve_atomic_batch, step),
         )
 
     async def _execute_batch(

@@ -527,14 +527,25 @@ async fn sequence_vectors() {
                 .await;
             let exp = &call["expect"];
             assert_eq!(json!(result.success), exp["success"], "{id}");
-            let error = result.error.as_ref().expect("error");
-            assert_eq!(json!(error.code), exp["errorCode"], "{id}");
-            assert_eq!(json!(error.retryable), exp["retryable"], "{id}");
-            let suggestion = error.suggestion.as_deref().unwrap_or("");
-            assert!(
-                suggestion.contains(exp["suggestionContains"].as_str().unwrap()),
-                "{id}: {suggestion}"
+            let entries = call["request"]["commands"].as_array().unwrap().len() as u64;
+            let expected_results = exp["resultsLength"].as_u64().unwrap_or(entries);
+            assert_eq!(result.results.len() as u64, expected_results, "{id}");
+            assert_eq!(
+                result.error.is_some(),
+                exp.get("errorCode").is_some(),
+                "{id}"
             );
+            if let Some(error) = result.error.as_ref() {
+                assert_eq!(json!(error.code), exp["errorCode"], "{id}");
+                assert_eq!(json!(error.retryable), exp["retryable"], "{id}");
+                let details = json!(error.details);
+                assert_eq!(details["reason"], exp["errorReason"], "{id}");
+                let suggestion = error.suggestion.as_deref().unwrap_or("");
+                assert!(
+                    suggestion.contains(exp["suggestionContains"].as_str().unwrap()),
+                    "{id}: {suggestion}"
+                );
+            }
             let wire = serde_json::to_value(&result).expect("serialize result");
             assert_eq!(wire["summary"], exp["summary"], "{id}");
             assert_eq!(

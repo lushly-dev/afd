@@ -26,7 +26,7 @@
  * browser-safe.
  */
 
-import type { CommandContext } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import type { DirectAllow } from '@lushly-dev/afd-core/internal/direct-allow';
 import type { ApprovalRelay, UpFrontApproval } from './approval-relay.js';
 import type { ApproverCall } from './approver.js';
@@ -36,6 +36,15 @@ import type { HumanRelayChannel } from './human-relay.js';
 import type { IdempotencyCaller } from './idempotency-step.js';
 import type { ScopeView } from './scope-view.js';
 import type { TaskDispatch } from './task-dispatch.js';
+
+/**
+ * Tells an atomic batch's guard which caller middleware left, and answers why the call must not run:
+ * its batch is refused, or it was cancelled meanwhile.
+ */
+export type AtomicGuard = (
+	context: CommandContext,
+	commandName: string
+) => Promise<CommandError | undefined>;
 
 /** Everything the host knows about a call that its handler must not read or change. */
 export interface HostState {
@@ -74,6 +83,12 @@ export interface HostState {
 	 * held on a task run. Cleared in place before the command handler runs.
 	 */
 	readonly taskInputSnapshot?: { readonly command: string; readonly canonical: string };
+	/**
+	 * Set on the calls of an atomic batch that has a guard (`spec/atomic-batch.md`, A13). The engine
+	 * takes it off when the call is dispatched, so nothing that middleware or a handler runs is
+	 * taken for one of the batch's calls, and asks it once middleware has named the caller.
+	 */
+	readonly atomicGuard?: AtomicGuard;
 	/** A direct registry call's `allow` predicate, combined with any it was nested in. */
 	readonly commandAllow?: DirectAllow;
 	/** Set on the state of a token this module did not mint. */

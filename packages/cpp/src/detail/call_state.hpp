@@ -29,6 +29,7 @@ struct CallerAllow;
 struct IdempotencyKeyMark;
 struct IdempotencyConnection;
 struct IdempotencyNote;
+class AtomicGuard;
 
 struct CallState {
     std::shared_ptr<JournalCallState> journal;
@@ -49,6 +50,9 @@ struct CallState {
     std::shared_ptr<const IdempotencyKeyMark> idempotency_key_mark;
     std::shared_ptr<const IdempotencyConnection> idempotency_connection;
     std::shared_ptr<IdempotencyNote> idempotency_note;
+    /// The guard of the atomic batch the call is part of (`spec/atomic-batch.md`, A13). The
+    /// registry takes it off when the call is dispatched.
+    std::shared_ptr<AtomicGuard> atomic_guard;
     std::function<std::optional<CommandError>(std::string_view, const Json&)> check_undo;
 };
 

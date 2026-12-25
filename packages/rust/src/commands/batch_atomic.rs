@@ -5,6 +5,7 @@ use super::execute::{command_not_found, elapsed_ms};
 use super::registry::{call_not_granted, read_lock};
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::idempotency::atomic_guard::AtomicGuard;
 
 pub(super) struct AtomicBatchState {
     pub(super) start_time: Instant,
@@ -17,6 +18,11 @@ pub(super) struct AtomicBatchState {
     #[cfg(feature = "native")]
     pub(super) batch_deadline_signal: Option<crate::cancellation::CancellationSignal>,
     pub(super) command_metadata: Vec<(String, String)>,
+}
+
+/// Why the batch that runs with `context` is refused (A13), once one of its calls has shown it.
+fn guard_refusal(context: &CommandContext) -> Option<CommandError> {
+    context.atomic_guard.as_ref()?.refusal()
 }
 
 impl CommandRegistry {
@@ -267,6 +273,57 @@ impl CommandRegistry {
             return fail_pre(err);
         }
 
+        // A13: hold the request's key before any handler, or refuse a repeat of a rolled-back batch.
+        let mut base_context = base_context;
+        // End the hold, for no longer than the batch has left (A10): a store that has not answered
+        // by then finishes in the background.
+        let end_hold = |guard: Option<Arc<AtomicGuard>>, spent: bool| async move {
+            let Some(guard) = guard else { return };
+            let settling = async move { guard.settle(spent).await };
+            #[cfg(feature = "native")]
+            if let Some(d) = deadline {
+                let mut settling = Box::pin(settling);
+                // Polled once here, so a store that answers at once has settled when the batch ends.
+                if futures_util::poll!(&mut settling).is_pending() {
+                    let remaining = d.saturating_duration_since(Instant::now());
+                    let _ = tokio::time::timeout(remaining, tokio::spawn(settling)).await;
+                }
+                return;
+            }
+            settling.await;
+        };
+        if let Some(step) = self.idempotency_step() {
+            let context = base_context.clone();
+            let reserving = async move { AtomicGuard::reserve(step, &context, timeout_ms).await };
+            #[cfg(feature = "native")]
+            let reserved = match deadline {
+                Some(d) => {
+                    let remaining = d.saturating_duration_since(Instant::now());
+                    let mut reserving = Box::pin(reserving);
+                    match tokio::time::timeout(remaining, &mut reserving).await {
+                        Ok(reserved) => reserved,
+                        Err(_) => {
+                            // Nothing ran, so a reservation that arrives late is given back.
+                            tokio::spawn(async move {
+                                if let Some(late) = reserving.await {
+                                    late.settle(false).await;
+                                }
+                            });
+                            return fail_pre(timeout_error());
+                        }
+                    }
+                }
+                None => reserving.await,
+            };
+            #[cfg(not(feature = "native"))]
+            let reserved = reserving.await;
+            base_context.atomic_guard = reserved;
+            if let Some(err) = stop_pre() {
+                end_hold(base_context.atomic_guard.clone(), false).await;
+                return fail_pre(err);
+            }
+        }
+
         let run_one = |cmd_name: String,
                        cmd_input: serde_json::Value,
                        mut item_ctx: CommandContext| {
@@ -364,6 +421,9 @@ impl CommandRegistry {
             if did_timeout {
                 timed_out = true;
             }
+            if let Some(refusal) = guard_refusal(&base_context) {
+                return fail_pre(refusal);
+            }
             let ok = res.success;
             results[index] = Some(
                 BatchCommandResult::new(id, index, command_name, res)
@@ -399,6 +459,7 @@ impl CommandRegistry {
         };
 
         let Some(fail_idx) = failed_index else {
+            end_hold(base_context.atomic_guard.clone(), false).await;
             let entries: Vec<_> = results.into_iter().flatten().collect();
             return make_batch(entries, 0, Vec::new());
         };
@@ -510,6 +571,9 @@ impl CommandRegistry {
                 j,
             );
             let (undo_res, undo_timed_out) = run_one(undo_cmd.clone(), undo_args, undo_ctx).await;
+            if let Some(refusal) = guard_refusal(&base_context) {
+                return fail_pre(refusal);
+            }
             if undo_res.success {
                 rolled_back += 1;
                 continue;
@@ -529,6 +593,8 @@ impl CommandRegistry {
             not_rolled_back = unrolled_from(j);
             break;
         }
+
+        end_hold(base_context.atomic_guard.clone(), undo_started).await;
 
         let failed_entry = &completed[fail_idx];
         let trigger = failed_entry.result.error.clone();

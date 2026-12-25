@@ -340,6 +340,7 @@ class CommandContext(DispatchIdCarrier):
     _idempotency_key_engine: str | None = field(default=None, repr=False, compare=False)
     _idempotency_key_delivered: str | None = field(default=None, repr=False, compare=False)
     _idempotency_caller: Any = field(default=None, repr=False, compare=False)
+    _atomic_guard: Any = field(default=None, repr=False, compare=False)
     _task_run: bool = field(default=False, repr=False, compare=False)
 
     def is_cancelled(self) -> bool:

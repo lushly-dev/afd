@@ -345,11 +345,17 @@ TEST_CASE("atomic-batch sequence vectors (#5692)") {
             const afd::BatchResult result = h.registry->execute_batch(call.at("request"), ctx);
             const auto& exp = call.at("expect");
             CHECK(result.success == exp.at("success").get<bool>());
-            REQUIRE(result.error.has_value());
-            CHECK(result.error->code == exp.at("errorCode").get<std::string>());
-            CHECK(result.error->retryable == exp.at("retryable").get<bool>());
-            CHECK(atomic_batch_test::contains(result.error->suggestion.value_or(""),
-                                              exp.at("suggestionContains").get<std::string>()));
+            CHECK(result.results.size() ==
+                  exp.value("resultsLength", call.at("request").at("commands").size()));
+            REQUIRE(result.error.has_value() == exp.contains("errorCode"));
+            if (result.error) {
+                CHECK(result.error->code == exp.at("errorCode").get<std::string>());
+                CHECK(result.error->retryable == exp.at("retryable").get<bool>());
+                const afd::Json details = result.error->details.value_or(afd::Json::object());
+                CHECK(details.value("reason", "") == exp.value("errorReason", ""));
+                CHECK(atomic_batch_test::contains(result.error->suggestion.value_or(""),
+                                                  exp.at("suggestionContains").get<std::string>()));
+            }
             CHECK(afd::Json(result).at("summary") == exp.at("summary"));
             CHECK(afd::Json(*h.executed) == exp.at("executed"));
         }

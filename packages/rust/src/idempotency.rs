@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::errors::{error_codes, CommandError, Recovery};
 
+pub(crate) mod atomic_guard;
 pub(crate) mod key;
 pub(crate) mod step;
 mod store;
@@ -138,6 +139,22 @@ pub(crate) fn key_reused_error() -> CommandError {
     .with_retryable(false)
     .with_recovery(Recovery::stop())
     .with_details(meta_details())
+}
+
+/// What a repeat of an atomic batch whose rollback began gets (`spec/atomic-batch.md`, A13).
+pub(crate) fn rolled_back_key_error() -> CommandError {
+    let mut details = meta_details();
+    details.insert("reason".to_owned(), serde_json::json!("rolled-back"));
+    CommandError::new(
+        error_codes::IDEMPOTENCY_KEY_REUSED,
+        "An earlier atomic batch with this idempotency key started to roll back",
+    )
+    .with_suggestion(
+        "Nothing ran. Resolve what the earlier batch reported, then send the batch with a new idempotency key.",
+    )
+    .with_retryable(false)
+    .with_recovery(Recovery::stop())
+    .with_details(details)
 }
 
 /// `IDEMPOTENCY_IN_PROGRESS` (S5): an earlier call with this key and digest still runs.

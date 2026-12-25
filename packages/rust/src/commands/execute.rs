@@ -294,6 +294,7 @@ impl CommandRegistry {
         // context starts without it (K6). No call inherits another's step state.
         crate::idempotency::key::deliver(&mut context, &call_key);
         context.idempotency = None;
+        let atomic_guard = context.atomic_guard.take();
         let admission = crate::approval::admission::Admission::begin(Arc::clone(&command));
         admission.set_carries_idempotency_key(carries_key);
         context.approval_admission = Some(Arc::clone(&admission));
@@ -430,6 +431,7 @@ impl CommandRegistry {
             context.idempotency = Some(Arc::new(crate::idempotency::step::StepCall {
                 step,
                 acting,
+                atomic_guard,
             }));
         }
 

@@ -60,7 +60,10 @@ export {
 // Clock and random sources for handlers
 export type { Clock, ClockInstant, ManualClock, RandomSource } from './clock.js';
 export { fixedClock, seededRandom, systemClock, systemRandom } from './clock.js';
-export type { ExecutorOptions, StreamExecutorOptions } from './command-execution.js';
+export type {
+	ExecutorOptions,
+	StreamExecutorOptions,
+} from './command-execution.js';
 export {
 	checkBatchLimits,
 	DEFAULT_MAX_BATCH_PARALLELISM,
