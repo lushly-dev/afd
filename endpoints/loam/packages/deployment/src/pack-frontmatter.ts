@@ -47,6 +47,90 @@ function validateJsonValue(
 	return { ok: true, value };
 }
 
+/** The index just past the quoted text that opens at `start`, or -1 when it never closes. */
+function quotedEnd(text: string, start: number): number {
+	const quote = text[start];
+	for (let i = start + 1; i < text.length; i++) {
+		if (quote === '"' && text[i] === '\\') i++;
+		else if (text[i] === quote) {
+			if (quote === '"' || text[i + 1] !== quote) return i + 1;
+			i++;
+		}
+	}
+	return -1;
+}
+
+/**
+ * The indexes in inline `[...]` or `{...}` text that are outside its quoted elements. A quote opens
+ * an element only at its start, so the apostrophes in `[don't, x:'y]` are text.
+ */
+function* unquotedIndexes(text: string): Generator<number> {
+	let atStart = true;
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i] as string;
+		if (atStart && (char === '"' || char === "'")) {
+			const end = quotedEnd(text, i);
+			if (end > 0) {
+				i = end - 1;
+				atStart = false;
+				continue;
+			}
+		}
+		yield i;
+		if (char === ':') atStart = text[i + 1] === ' ' || text[i - 1] === '"';
+		else if (char !== ' ') atStart = '[{,'.includes(char);
+	}
+}
+
+/** The index just past a value's closing quote or bracket, or -1 when it has none. */
+function closedValueEnd(text: string): number {
+	if (text.startsWith('"') || text.startsWith("'")) return quotedEnd(text, 0);
+	if (!text.startsWith('[') && !text.startsWith('{')) return -1;
+	let open = 0;
+	for (const i of unquotedIndexes(text)) {
+		const char = text[i];
+		if (char === '[' || char === '{') open++;
+		else if ((char === ']' || char === '}') && --open === 0) return i + 1;
+	}
+	return -1;
+}
+
+/**
+ * Take the comment off a trimmed value. A `#` starts one only at the start or after a space (tabs
+ * are spaces by now), and not inside quotes. Inside brackets it stays text, though YAML refuses it.
+ * A quote or bracket that never closes is left whole, since where its text ends is unknown.
+ */
+function withoutComment(text: string): { ok: true; text: string } | { ok: false; message: string } {
+	if (text.startsWith('#')) return { ok: true, text: '' };
+	const end = closedValueEnd(text);
+	if (end > 0) {
+		const after = text.slice(end);
+		if (after !== '' && !/^ +#/.test(after)) {
+			return {
+				ok: false,
+				message: `Only a comment, after a space, may follow a quoted or inline value: ${text.slice(0, 40)}.`,
+			};
+		}
+		return { ok: true, text: text.slice(0, end) };
+	}
+	if (/^["'[{]/.test(text)) return { ok: true, text };
+	const comment = text.indexOf(' #');
+	return { ok: true, text: comment < 0 ? text : text.slice(0, comment).trimEnd() };
+}
+
+/** Split the inside of an inline array at the commas outside its quoted elements. */
+function splitElements(inner: string): string[] {
+	const parts: string[] = [];
+	let start = 0;
+	for (const i of unquotedIndexes(inner)) {
+		if (inner[i] !== ',') continue;
+		parts.push(inner.slice(start, i));
+		start = i + 1;
+	}
+	parts.push(inner.slice(start));
+	return parts;
+}
+
 /** Parse a scalar YAML value (string, boolean, number, inline JSON array/object). */
 function parseScalar(
 	raw: string,
@@ -91,7 +175,7 @@ function parseScalar(
 			if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
 				const inner = trimmed.slice(1, -1).trim();
 				if (inner === '') return { ok: true, value: [] };
-				const parts = inner.split(',');
+				const parts = splitElements(inner);
 				const out: unknown[] = [];
 				for (const part of parts) {
 					const parsed = parseScalar(part, depth + 1);
@@ -116,6 +200,8 @@ interface Line {
 	indent: number;
 	text: string;
 	lineNo: number;
+	/** A line that starts with `#`: skipped as a comment, but text inside a `|` or `>` block. */
+	comment?: { indent: number; text: string };
 }
 
 function parseBlock(
@@ -152,7 +238,7 @@ function parseBlock(
 			}
 			const after = line.text.slice(1).trim();
 			idx++;
-			if (after === '') {
+			if (after === '' || after.startsWith('#')) {
 				const nested = parseBlock(lines, idx, seqIndent + 1, depth + 1);
 				if (!nested.ok) return nested;
 				list.push(nested.value);
@@ -163,7 +249,9 @@ function parseBlock(
 			if (colon > 0) {
 				// Inline map item starting on `- key: value`
 				const key = after.slice(0, colon).trim();
-				const rest = after.slice(colon + 1).trim();
+				const value = withoutComment(after.slice(colon + 1).trim());
+				if (!value.ok) return value;
+				const rest = value.text;
 				if (FORBIDDEN_KEYS.has(key)) {
 					return { ok: false, message: `Forbidden frontmatter key \`${key}\`.` };
 				}
@@ -188,7 +276,9 @@ function parseBlock(
 				list.push({ ...obj });
 				continue;
 			}
-			const scalar = parseScalar(after, depth + 1);
+			const item = withoutComment(after);
+			if (!item.ok) return item;
+			const scalar = parseScalar(item.text, depth + 1);
 			if (!scalar.ok) return scalar;
 			list.push(scalar.value);
 		}
@@ -247,13 +337,20 @@ function parseMap(
 		if (Object.hasOwn(target, key)) {
 			return { ok: false, message: `Duplicate frontmatter key \`${key}\`.` };
 		}
-		const rest = line.text.slice(colon + 1).trim();
+		const value = withoutComment(line.text.slice(colon + 1).trim());
+		if (!value.ok) return value;
+		const rest = value.text;
 		idx++;
-		if (rest === '|' || rest === '>') {
+		if (/^[|>]-?$/.test(rest)) {
 			const blockLines: string[] = [];
 			let blockIndent = -1;
 			while (idx < lines.length) {
-				const sub = lines[idx] as Line;
+				let sub = lines[idx] as Line;
+				if (sub.comment) {
+					// Indented like the block's text, it is text; indented less, it ends the block.
+					if (sub.comment.indent < Math.max(blockIndent, mapIndent + 1)) break;
+					sub = { ...sub, ...sub.comment };
+				}
 				if (sub.text === '') {
 					blockLines.push('');
 					idx++;
@@ -264,7 +361,9 @@ function parseMap(
 				blockLines.push(' '.repeat(Math.max(0, sub.indent - blockIndent)) + sub.text);
 				idx++;
 			}
-			const joined = rest === '>' ? blockLines.join(' ').trim() : blockLines.join('\n').trim();
+			const joined = rest.startsWith('>')
+				? blockLines.join(' ').trim()
+				: blockLines.join('\n').trim();
 			target[key] = joined;
 			continue;
 		}
@@ -304,11 +403,12 @@ export function parseMarkdownFrontmatter(text: string): FrontmatterResult {
 		const raw = rawLines[i] as string;
 		const stripped = raw.replace(/\t/g, '  ');
 		const trimmed = stripped.trim();
+		const indent = stripped.length - stripped.trimStart().length;
 		if (trimmed === '' || trimmed.startsWith('#')) {
-			lines.push({ indent: 0, text: '', lineNo: i + 2 });
+			const comment = trimmed === '' ? undefined : { indent, text: trimmed };
+			lines.push({ indent: 0, text: '', lineNo: i + 2, comment });
 			continue;
 		}
-		const indent = stripped.length - stripped.trimStart().length;
 		lines.push({ indent, text: trimmed, lineNo: i + 2 });
 	}
 	const parsed = parseBlock(lines, 0, 0, 0);
