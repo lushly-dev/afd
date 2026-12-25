@@ -53,23 +53,15 @@ Each line is merged to `main`; the pull request is the evidence.
 
 ## Open work
 
-The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:specimen --state open`), leaving out #4268, which this file closes, and the Controls epic [#3741](https://github.com/lushly-dev/afd/issues/3741), whose Specimen work is #2489:
+GitHub holds the list, and this file keeps no copy of it. To see every open issue:
 
-| Issue | What | State |
-| --- | --- | --- |
-| [#4824](https://github.com/lushly-dev/afd/issues/4824) | `buildStatic` tree-shakes side-effect-only `src/**/*.define.ts` imports when `package.json` scopes `sideEffects` to `dist/` | In progress on `t3/lushly-perf-specimen-rss`: pre-resolve `sourceSideEffects` plugin in `buildStatic` clears Vite's `moduleSideEffects: false` for consumer source files while keeping dependencies and Specimen's own runtime tree-shaken; also disables Vite's modulepreload polyfill (`shellBytes` 71,106 → 70,633 B on `violet-elements`) and adds per-importer `axe.min.js` selection plus `jest-dom`-scoped `aria-query` deduplication in the native host bundler |
-| [#3114](https://github.com/lushly-dev/afd/issues/3114) | `pack-check` reuses a first pass the caller already ran | Done, merged in [#4651](https://github.com/lushly-dev/afd/pull/4651): `contract({ keepPackPass: true })` keeps a pack pass in the bench, and `pack`/`packCheck` with `reusePass` run only pass 2 and the remounts when it matches. A library option for now: the commands' schemas do not take it, since an exported schema's change needs a Specimen major ([#4645](https://github.com/lushly-dev/afd/issues/4645)). `violet-elements`' `test:stories` uses it: 870 s to 641 s wall, the pack check 622 s to 371 s, same 83 records and 0 unstable (Linux, load 42 to 50, 2026-12-07) |
-| [#4645](https://github.com/lushly-dev/afd/issues/4645) | Take `keepPackPass` and `reusePass` in the MCP commands | In progress: owner decided 2026-12-07 for the API-report rule over a Specimen major; `api-report-diff.mjs` counts added optional schema/object fields as `minor`, `contractRequestSchema`/`contractRunSchema`/`packRequestSchema`/`packCheckRequestSchema`/`packRunSchema`/`packCheckRunSchema` accept `keepPackPass`/`reusePass` and return `packPass`/`firstPass`, and `specimen-afd` descriptions note the one-bench / MCP-session scope |
-| [#4359](https://github.com/lushly-dev/afd/issues/4359) | `component-state@1` compares the literal text `[undefined]` equal to `undefined` | In review on `fleet/4359-specimen-undefined-text`: `describe()` gives `undefined` as `{ $undefined: true }`, which no string equals and which JSON keeps, with a recorder and an evaluator case |
-| [#2489](https://github.com/lushly-dev/afd/issues/2489) | Controls phase C, the state contract, in Specimen and `violet-elements` | Deferred, under [#3741](https://github.com/lushly-dev/afd/issues/3741) |
-| [#2828](https://github.com/lushly-dev/afd/issues/2828) | Lushly claims `violet-elements` patterns as a second consumer (Patterns D3) | Deferred, blocked |
-| [#2214](https://github.com/lushly-dev/afd/issues/2214) | Design Decisions slice 2: `decision-discard` and `decision-restore` | Done 2026-12-14 ([#5205](https://github.com/lushly-dev/afd/pull/5205)): `discardDecision`/`restoreDecision` with git `revision`/`discardedAt`, `CHOSEN_VARIANT`/`EXPORT_MISSING` refusals, static export verification, CLI flags/positionals, and MCP `require-human` form elicitation |
-| [#2045](https://github.com/lushly-dev/afd/issues/2045) | Point-scoped token preview and outside diff for `specimen-impact` | Deferred, blocked |
-| [#2040](https://github.com/lushly-dev/afd/issues/2040) | Screens from Jobs slice 2: job review against Design Decisions | In progress on `t3/verify-phase5b-specimen-jobs` |
-| [#1967](https://github.com/lushly-dev/afd/issues/1967) | Pointer type (coarse or fine) in the specimen context | Deferred, blocked |
-| [#1262](https://github.com/lushly-dev/afd/issues/1262) | Windows x64 native host: implemented in #1293; what is left needs an operator | Deferred |
-| [#1211](https://github.com/lushly-dev/afd/issues/1211) | Optional T09 and T10: Violet context, observed impact and lens | Deferred, needs a decision |
-| [#1169](https://github.com/lushly-dev/afd/issues/1169) | Post-cutover evidence and host follow-ups | Deferred |
+```bash
+gh issue list --repo lushly-dev/afd --label area:specimen --state open --limit 1000
+```
+
+Without `--limit`, `gh` stops at 30. An issue's `status:` label says whether it is deferred, and its body or comments say why (`gh issue view <number> --repo lushly-dev/afd --json title,body,comments`). On an epic, `status:deferred` is a [convention, not a hold](../../../.claude/skills/triage-issues/references/epics.md). Record a reason on the issue, not here.
+
+One rule is not on the issues: an issue that adds a decision, note, job or pattern feature waits for the owner, whatever its labels say. It is decision 3 of [2026-12-22](#the-owners-decisions-of-2026-12-22).
 
 ## Follow-ups not yet issues
 
@@ -78,6 +70,8 @@ The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:s
 | 2026-12-07 | #3114 session | `violet-elements`' `test:stories` uses the kept pass; Lushly's queue final, the other caller #3114 names, can take it up the same way in Lushly's repository |
 
 ## Session log
+
+- **2026-12-25** ([#5788](https://github.com/lushly-dev/afd/issues/5788), in progress): replaced the "Open work" table of 2026-12-07 with the command that lists the issues, since 7 of its 13 had closed and newer ones were missing. The [table as it stood](https://github.com/lushly-dev/afd/blob/caab5d3e6ac2913284195fdcf6ed10aadc0a3bc4/foundations/specimen/docs/STATUS.md#open-work) keeps its notes on the closed ones. Checked on GitHub that every deferred issue gives its reason, apart from the Controls epic (#3741), where the label is a convention.
 
 - **2026-12-25** ([#5713](https://github.com/lushly-dev/afd/issues/5713), in progress): the CLI refuses an empty argument, where it dropped one, so `specimen baseline ""` recorded a new baseline for every specimen (`parseSpecimenArgs` in `endpoints/specimen-cli/src/schema-cli.ts`). `endpoints/specimen-cli/src/empty-positional.test.ts` failed before the fix and passes after it.
 
