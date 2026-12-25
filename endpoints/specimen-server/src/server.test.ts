@@ -7,15 +7,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { CommandError } from '@lushly-dev/afd-core';
-import type {
-	HumanRelay,
-	RelayBeginResult,
-	RelayCall,
-	RelayOutcome,
-	RelayPrompt,
-	ToolStrategy,
+import {
+	type HumanRelay,
+	inputDigest,
+	type RelayBeginResult,
+	type RelayCall,
+	type RelayOutcome,
+	type RelayPrompt,
+	type ToolStrategy,
 } from '@lushly-dev/afd-server';
-import { type WriteCaptureSetItem, writeCaptureSet, writeCardRecord } from '@lushly-dev/specimen';
+import {
+	readCardRecord,
+	type WriteCaptureSetItem,
+	writeCaptureSet,
+	writeCardRecord,
+} from '@lushly-dev/specimen';
 import {
 	CAPTURE_VERSION,
 	NORMALIZATION_VERSION,
@@ -49,37 +55,46 @@ class FakeHumanRelay implements HumanRelay {
 	resumes = 0;
 	calls: RelayCall[] = [];
 	states: string[] = [];
-	outcomes: RelayOutcome[] = [];
+	/** The person's answers, each to the question that was last asked. */
+	outcomes: { state?: string; outcome: RelayOutcome }[] = [];
 	refusal?: CommandError;
 	prompt?: RelayPrompt;
 	confirmedBy?: string;
+	/** Runs once the person has approved, before the command does. */
+	afterApproval?: () => Promise<unknown>;
+	/** What each state was begun for: a relay refuses a state that names another input. */
+	private readonly begunFor = new Map<string, string>();
+	private asked?: string;
 
 	answer(outcome: RelayOutcome): void {
-		this.outcomes.push(outcome);
+		this.outcomes.push({ state: this.asked, outcome });
 	}
 
 	async begin(call: RelayCall): Promise<RelayBeginResult> {
 		this.begins += 1;
 		this.calls.push(call);
 		if (this.refusal) return { ok: false, error: this.refusal };
-		return {
-			ok: true,
-			prompt: this.prompt ?? {
-				url: `${PERSON_URL}-${this.begins}`,
-				message: `Open the link to confirm ${call.command}`,
-				state: `relay-state-${this.begins}`,
-			},
+		const prompt = this.prompt ?? {
+			url: `${PERSON_URL}-${this.begins}`,
+			message: `Open the link to confirm ${call.command}`,
+			state: `relay-state-${this.begins}`,
 		};
+		this.begunFor.set(prompt.state, call.inputDigest);
+		this.asked = prompt.state;
+		return { ok: true, prompt };
 	}
 
 	async resume(state: string, call: RelayCall): Promise<RelayOutcome> {
 		this.resumes += 1;
 		this.calls.push(call);
 		this.states.push(state);
-		return this.outcomes.shift() ?? { kind: 'invalid' };
+		if (this.begunFor.get(state) !== call.inputDigest) return { kind: 'invalid' };
+		const answer = this.outcomes.findIndex((entry) => entry.state === state);
+		return this.outcomes.splice(answer, answer < 0 ? 0 : 1)[0]?.outcome ?? { kind: 'invalid' };
 	}
 
 	async approvedContext(): Promise<Record<string, unknown>> {
+		await this.afterApproval?.();
 		return this.confirmedBy ? { 'dev.afd.specimen/confirmedBy': this.confirmedBy } : {};
 	}
 }
@@ -1543,15 +1558,15 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		});
 	});
 
-	it('rejects card mutation between HumanRelay begin and resume with STALE_CARD', async () => {
+	describe('a card decision records only the card the person was asked about', () => {
 		const card = {
-			card: 'card-5ta1e0000001',
+			card: 'card-5ta1e0000002',
 			scope: 'release' as const,
-			what: 'Original card proposal',
+			what: 'The proposal the person was asked about',
 			owner: 'product' as const,
 			touches: ['src/checkout.ts'],
 			severity: 'major' as const,
-			visual: { kind: 'diff' as const, summary: 'Original visual summary.' },
+			visual: { kind: 'diff' as const, summary: 'What the person saw.' },
 			why: {
 				findings: [{ summary: 'Observed issue.', evidence: 'observed' as const }],
 				reviewerCount: 5,
@@ -1566,33 +1581,109 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			risk: { affects: ['checkout'], undoable: true },
 			status: 'open' as const,
 		};
-		await writeCardRecord(root, card);
-		const relay = new FakeHumanRelay();
-		relay.confirmedBy = 'alice';
-		const { url } = await mountHandler({ humanRelay: relay });
+		const changed = { ...card, what: 'Written after the person was asked' };
+		const args = { card: card.card, chosen: 'approve', reason: 'Approving what I saw.' };
 
-		const args = {
-			card: card.card,
-			chosen: 'approve',
-			reason: 'Approving original proposal.',
+		const ask = async (url: string, input: Record<string, unknown> = args) => {
+			const prompt = await callTool(url, 'decision-record', input, urlCaps());
+			return (prompt.result as { requestState: string }).requestState;
 		};
-		const prompt = await callTool(url, 'decision-record', args, urlCaps());
-		const reqState = (prompt.result as { requestState: string }).requestState;
-		expect(reqState).toBeTruthy();
-
-		// Tamper with the card on disk while HumanRelay confirmation is pending.
-		await writeCardRecord(root, { ...card, what: 'Tampered proposal after begin()' });
-
-		relay.answer({ kind: 'approved', decisionId: 'stale-relay-1' });
-		const resumed = mcpResult(
-			await callTool(url, 'decision-record', args, urlCaps(), {
+		const resume = (url: string, requestState: string, input: Record<string, unknown> = args) =>
+			callTool(url, 'decision-record', input, urlCaps(), {
 				inputResponses: { relay: { action: 'accept' } },
-				requestState: reqState,
-			})
-		);
-		expect(resumed).toMatchObject({
-			success: false,
-			error: { code: 'STALE_CARD' },
+				requestState,
+			});
+
+		it('asks no person about a card that does not read', async () => {
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			const missing = mcpResult(await callTool(url, 'decision-record', args, urlCaps()));
+			expect(missing).toMatchObject({ success: false, error: { code: 'CARD_NOT_FOUND' } });
+
+			await writeCardRecord(root, card);
+			await writeFile(join(root, 'specimens', 'cards', `${card.card}.json`), '{');
+			const broken = mcpResult(await callTool(url, 'decision-record', args, urlCaps()));
+			expect(broken).toMatchObject({ success: false });
+			expect(broken).toMatchObject({ error: { suggestion: expect.any(String) } });
+			expect(JSON.stringify(broken)).not.toContain(root);
+			expect(relay.begins).toBe(0);
+		});
+
+		it('gives the relay the card to show and to bind', async () => {
+			await writeCardRecord(root, card);
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			await ask(url);
+			expect(relay.calls[0]?.input).toMatchObject({ ...args, decidedCards: [card] });
+			expect(relay.calls[0]?.inputDigest).toBe(inputDigest(relay.calls[0]?.input));
+		});
+
+		it('asks again about a card that changed while the person decided', async () => {
+			await writeCardRecord(root, card);
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			const state = await ask(url);
+			await writeCardRecord(root, changed);
+
+			relay.answer({ kind: 'approved', decisionId: 'changed-1' });
+			const again = (await resume(url, state)).result as { requestState: string };
+			expect(again.requestState).toBeTruthy();
+			expect(again.requestState).not.toBe(state);
+			expect((await readCardRecord(root, card.card)).status).toBe('open');
+
+			relay.answer({ kind: 'approved', decisionId: 'changed-2' });
+			expect(mcpResult(await resume(url, again.requestState))).toMatchObject({ success: true });
+			expect(relay.calls.at(-1)?.input).toMatchObject({ decidedCards: [changed] });
+		});
+
+		it('asks again about a batch when one of its cards changed', async () => {
+			const second = { ...card, card: 'card-5ta1e0000003' };
+			await writeCardRecord(root, card);
+			await writeCardRecord(root, second);
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			const batch = { cards: [card.card, second.card], chosen: 'approve', reason: 'Both.' };
+			const state = await ask(url, batch);
+			expect(relay.calls[0]?.input).toMatchObject({ decidedCards: [card, second] });
+
+			relay.answer({ kind: 'approved', decisionId: 'batch-1' });
+			await writeCardRecord(root, { ...second, what: changed.what });
+			expect((await resume(url, state, batch)).result).toHaveProperty('requestState');
+			for (const { card: id } of [card, second]) {
+				expect((await readCardRecord(root, id)).status).toBe('open');
+			}
+
+			await writeCardRecord(root, second);
+			expect(mcpResult(await resume(url, state, batch))).toMatchObject({ success: true });
+		});
+
+		it('refuses a card that changes after the answer with STALE_CARD', async () => {
+			await writeCardRecord(root, card);
+			const relay = new FakeHumanRelay();
+			const { url } = await mountHandler({ humanRelay: relay });
+			const state = await ask(url);
+			relay.answer({ kind: 'approved', decisionId: 'late-1' });
+			relay.afterApproval = () => writeCardRecord(root, changed);
+			expect(mcpResult(await resume(url, state))).toMatchObject({
+				success: false,
+				error: { code: 'STALE_CARD' },
+			});
+			expect((await readCardRecord(root, card.card)).status).toBe('open');
+		});
+
+		it('keeps the question across a server restart, for the same card only', async () => {
+			await writeCardRecord(root, card);
+			const relay = new FakeHumanRelay();
+			const state = await ask((await mountHandler({ humanRelay: relay })).url);
+
+			const restarted = await mountHandler({ humanRelay: relay });
+			relay.answer({ kind: 'approved', decisionId: 'restarted-1' });
+			await writeCardRecord(root, changed);
+			expect((await resume(restarted.url, state)).result).toHaveProperty('requestState');
+			expect((await readCardRecord(root, card.card)).status).toBe('open');
+
+			await writeCardRecord(root, card);
+			expect(mcpResult(await resume(restarted.url, state))).toMatchObject({ success: true });
 		});
 	});
 

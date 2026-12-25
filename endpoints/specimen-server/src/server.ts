@@ -5,15 +5,18 @@
  * enforces `confirmations: 'require-human'`, and wires `HumanRelay` host-verified confirmation
  * (`spec/confirmations.md`) for `decision-record`, `design-release`, and `panel-calibrate`.
  */
+import type { CommandError } from '@lushly-dev/afd-core';
 import {
 	createMcpHandler,
 	createMcpServer,
 	type HumanRelay,
+	inputDigest,
 	MAX_FIRST_CLASS_TOOLS,
 	type McpHandler,
 	type McpHandlerOptions,
 	type McpServer,
 	type McpServerOptions,
+	type RelayCall,
 	type ToolStrategy,
 	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server';
@@ -23,7 +26,7 @@ import {
 	readCardRecord,
 	type SpecimenBench,
 } from '@lushly-dev/specimen';
-import type { BenchOptions } from '@lushly-dev/specimen/types';
+import type { BenchOptions, DesignCardRecord } from '@lushly-dev/specimen/types';
 import {
 	createSpecimenCommands,
 	markSpecimenRelayConfirmed,
@@ -65,6 +68,12 @@ export interface SpecimenMcpServerOptions extends BenchOptions {
 	/**
 	 * Host-verified confirmation relay for `decision-record`, `design-release`, and `panel-calibrate`.
 	 * Without one, MCP and HTTP calls to host-verified commands fail closed with `CONFIRMATION_REQUIRED`.
+	 *
+	 * For a decision on design cards the relay's `call.input` also holds `decidedCards`, the cards as
+	 * they read when the call was made, and `call.inputDigest` covers them. Show the person those
+	 * records rather than reading the files again: they are what the answer is recorded for. The
+	 * server's approval summary digests the input without those cards, so join the two by its
+	 * `approvalId`, derived from the relay's `decisionId` (`spec/approvals.md`), not by digest.
 	 */
 	humanRelay?: HumanRelay;
 	/**
@@ -107,74 +116,90 @@ export type SpecimenMcpHandler = McpHandler & {
 	close(): Promise<void>;
 };
 
-const MAX_PINNED_DIGEST_ENTRIES = 256;
-
-async function snapshotCardDigestsForCall(
-	root: string,
-	command: string,
-	input: unknown
-): Promise<Record<string, string> | undefined> {
+/** The cards a `decision-record` call decides, or `undefined` when the call decides no card. */
+function decidedCardIds(command: string, input: unknown): string[] | undefined {
 	if (command !== 'decision-record' || typeof input !== 'object' || input === null) {
 		return undefined;
 	}
-	const record = input as { card?: unknown; cards?: unknown };
-	const ids: string[] = [];
-	if (typeof record.card === 'string' && record.card.trim()) {
-		ids.push(record.card.trim());
-	} else if (Array.isArray(record.cards)) {
-		for (const item of record.cards) {
-			if (typeof item === 'string' && item.trim()) ids.push(item.trim());
-		}
+	const { card, cards } = input as { card?: unknown; cards?: unknown };
+	const ids = cards ?? (card === undefined ? undefined : [card]);
+	return Array.isArray(ids) ? ids.map(String) : undefined;
+}
+
+/** Why a person cannot be asked about a card that does not read, as the command would report it. */
+function unreadableCardError(error: unknown): CommandError {
+	const { code, message, suggestion, details } = error as Partial<CommandError>;
+	if (typeof code === 'string' && typeof message === 'string' && typeof suggestion === 'string') {
+		return { code, message, suggestion, ...(details ? { details } : {}) };
 	}
-	if (ids.length === 0) return undefined;
+	return {
+		code: 'SPECIMEN_DECISION_RECORD_FAILED',
+		message: 'A decision card could not be read, so no person was asked to decide it.',
+		suggestion: 'Run design-card-list to find the card that does not read, then try again.',
+	};
+}
+
+/** `call` with the cards it decides in its input, and their digests; `digests` only for cards. */
+interface BoundCall {
+	call: RelayCall;
+	digests?: Record<string, string>;
+}
+
+/**
+ * Put the cards a call decides, as they read now, into the input the relay binds. The relay refuses
+ * a state whose `inputDigest` differs (`HumanRelay`), so an approval holds only for the cards as
+ * they were when the person was asked, after a restart too, and the person's page can show them.
+ */
+async function bindDecidedCards(call: RelayCall, root: string): Promise<BoundCall> {
+	const ids = decidedCardIds(call.command, call.input);
+	if (!ids) return { call };
 	const digests: Record<string, string> = {};
+	const decidedCards: DesignCardRecord[] = [];
 	for (const id of ids) {
-		try {
-			const card = await readCardRecord(root, id);
-			digests[card.card] = computeCardDigest(card);
-		} catch {
-			// Let the command handler emit the canonical CARD_NOT_FOUND / VALIDATION_ERROR.
-			return undefined;
-		}
+		const card = await readCardRecord(root, id);
+		digests[card.card] = computeCardDigest(card);
+		decidedCards.push(card);
 	}
-	return digests;
+	const input = { ...(call.input as Record<string, unknown>), decidedCards };
+	return { call: { ...call, input, inputDigest: inputDigest(input) }, digests };
 }
 
-function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
-	if (map.size >= MAX_PINNED_DIGEST_ENTRIES) {
-		const oldest = map.keys().next().value;
-		if (oldest !== undefined) map.delete(oldest);
-	}
-	map.set(key, value);
-}
-
+/**
+ * Record a card decision only for the text the person was asked about. A card that changes while
+ * the person decides is a new question; one that changes after the answer is `STALE_CARD`.
+ */
 function wrapSpecimenHumanRelay(relay: HumanRelay, root: string): HumanRelay {
-	const pendingByState = new Map<string, Record<string, string>>();
-	const approvedByDecisionId = new Map<string, Record<string, string>>();
+	const resumed = new WeakMap<RelayCall, BoundCall>();
 	return {
 		begin: async (call) => {
-			const digests = await snapshotCardDigestsForCall(root, call.command, call.input);
-			const result = await relay.begin(call);
-			if (result.ok && digests) {
-				setBounded(pendingByState, result.prompt.state, digests);
+			let bound: BoundCall;
+			try {
+				bound = await bindDecidedCards(call, root);
+			} catch (error) {
+				return { ok: false, error: unreadableCardError(error) };
 			}
-			return result;
+			return relay.begin(bound.call);
 		},
 		resume: async (state, call) => {
-			const outcome = await relay.resume(state, call);
-			const digests = pendingByState.get(state);
-			if (outcome.kind !== 'pending') {
-				pendingByState.delete(state);
+			let bound: BoundCall;
+			try {
+				bound = await bindDecidedCards(call, root);
+			} catch {
+				// The server begins again, and `begin` says which card does not read.
+				return { kind: 'invalid' };
 			}
-			if (outcome.kind === 'approved' && digests) {
-				setBounded(approvedByDecisionId, outcome.decisionId, digests);
-			}
+			const outcome = await relay.resume(state, bound.call);
+			if (outcome.kind === 'approved') resumed.set(call, bound);
 			return outcome;
 		},
 		approvedContext: async (decisionId, call) => {
-			const extra = relay.approvedContext ? await relay.approvedContext(decisionId, call) : {};
-			const cardDigests = approvedByDecisionId.get(decisionId);
-			approvedByDecisionId.delete(decisionId);
+			const bound = resumed.get(call);
+			const extra = relay.approvedContext
+				? await relay.approvedContext(decisionId, bound?.call ?? call)
+				: {};
+			// A card decision with no digests gets an empty map, which matches no card.
+			const cardDigests =
+				bound?.digests ?? (decidedCardIds(call.command, call.input) ? {} : undefined);
 			const confirmedByRaw =
 				typeof extra['dev.afd.specimen/confirmedBy'] === 'string'
 					? extra['dev.afd.specimen/confirmedBy']
