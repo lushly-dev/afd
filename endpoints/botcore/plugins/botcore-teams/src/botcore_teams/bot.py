@@ -86,12 +86,19 @@ class TeamsBot(TeamsActivityHandler):
 
         activity = turn_context.activity
 
-        # Dispatch
+        # Dispatch. Teams sends an Action.Submit press as a message with no text and the
+        # button's data in `value`.
         text = activity.text or ""
-        conversation_id = activity.conversation.id if activity.conversation else ""
-        result = await teams_handle_message(
-            text, identity.user_id, identity.user_name, conversation_id
-        )
+        value = activity.value
+        if not text and isinstance(value, dict) and value.get("action"):
+            result = await teams_handle_card_action(value["action"], value, identity.user_id)
+            # A Retry button on the reply repeats the text this press ran.
+            text = value.get("original_text") or value.get("text") or ""
+        else:
+            conversation_id = activity.conversation.id if activity.conversation else ""
+            result = await teams_handle_message(
+                text, identity.user_id, identity.user_name, conversation_id
+            )
 
         card = render_command_result(result, original_text=text)
         att = card_to_attachment(card)

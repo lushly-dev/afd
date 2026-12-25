@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-teams/tests/test_card_buttons.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7a4db4c5475a97360356510819bcd464d3666523556357c4d12a8b1f0bb7e463",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Run the command of a Teams card button pressed as a message (lushly-dev/afd#5721)"
+}
