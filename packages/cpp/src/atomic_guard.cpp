@@ -48,7 +48,7 @@ AtomicGuard::AtomicGuard(IdempotencyStep step, std::optional<Actor> default_acto
     : step_(std::move(step)), default_actor_(std::move(default_actor)),
       principal_(std::move(principal)), scope_(std::move(scope)),
       reservation_(std::move(hold.reservation)), report_error_(std::move(report_error)),
-      held_(!hold.answer) {
+      held_(!hold.answer), reserved_(held_) {
     if (hold.answer) {
         answer_ = hold.answer->error ? std::move(hold.answer->error) : rolled_back_key_error();
     }
@@ -139,7 +139,8 @@ std::optional<AtomicBatchReservation> reserve_atomic_batch(AtomicGuardHost host,
                                                std::move(hold), std::move(host.report_error));
     AtomicBatchReservation reservation{.context = context,
                                        .refusal = [guard] { return guard->refusal(); },
-                                       .settle = [guard](bool spent) { guard->settle(spent); }};
+                                       .settle = [guard](bool spent) { guard->settle(spent); },
+                                       .held = [guard] { return guard->held(); }};
     mutate_call_state(reservation.context).atomic_guard = std::move(guard);
     return reservation;
 }

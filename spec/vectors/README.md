@@ -13,7 +13,7 @@ mechanically generated files are guarded in CI against unflagged drift
 | `execution-controls.json` | Server default deadline, cancellation propagation, batch size/parallelism ceilings and validation issue cap ([`spec/execution-controls.md`](../execution-controls.md)) | Specification-authored |
 | `human-relay.json` | The relay's pending list ([`spec/confirmations.md`](../confirmations.md#the-pending-list)): the whole `CONFIRMATION_REQUIRED` refusal for a relay's pending decision, and the decision ids and links that are an internal error instead | Specification-authored |
 | `app-calls.json` | App-to-app calls ([`spec/app-calls.md`](../app-calls.md)): the `apps` exposure flag's default, and which calls with the `apps` interface run or get the one `CALL_NOT_GRANTED` refusal | Specification-authored |
-| `atomic-batch.json` | Atomic batches ([`spec/atomic-batch.md`](../atomic-batch.md), A1–A13): atomic option validation, up-front validation, sequential execution, reverse-order undo rollback, stop-at-first-failure, read-only skipping vs non-read-only stopping, ordinary-call access/approval checks on undo, derived idempotency keys, and what a repeat under the same key gets after a full or partial rollback, a success and a failure with no undo | Specification-authored |
+| `atomic-batch.json` | Atomic batches ([`spec/atomic-batch.md`](../atomic-batch.md), A1–A14): atomic option validation, up-front validation, sequential execution, reverse-order undo rollback, stop-at-first-failure, read-only skipping vs non-read-only stopping, ordinary-call access/approval checks on undo, derived idempotency keys, what a repeat under the same key gets after a full or partial rollback, a success and a failure with no undo, a rollback that reaches a replayed entry, and an entry that another call is still running | Specification-authored |
 | `tool-strategies.json` | The hybrid tool strategy ([`spec/tool-strategies.md`](../tool-strategies.md#conformance)): each server's `tools/list` names in order, its `ttlMs`, call outcomes, and the configurations that must fail construction | Specification-authored |
 | `mcp-resources.json` | MCP resources, the Skills extension, extra tool `_meta` keys and catalog validation ([`spec/mcp-resources.md`](../mcp-resources.md#conformance)): `toolMetaKeys`, a two-skill catalog (`skills/list`, `resources/list`, reads, `skills/get`, errors), `catalogFailures` and `resourceTemplates` | Specification-authored |
 | `resource-subscriptions.json` | The MCP resource subscriptions profile ([`spec/resource-subscriptions.md`](../resource-subscriptions.md#rs6-conformance-and-implementation-status), RS1 to RS5): opt-in capability/profile advertisement, config bounds, `notifyResourceUpdated` URI validation, `subscriptions/listen` admission, legacy stdio `resources/subscribe`, issuer-bound audience descriptors and epoch-second stream lifetime math | Specification-authored |
@@ -191,7 +191,9 @@ Comparison rules:
 Atomic batches ([`spec/atomic-batch.md`](../atomic-batch.md)). Each case of `execution` runs one
 batch on a fresh host. Each of `sequences` runs its `calls` in order on one fresh host that has the
 idempotency step, each under its own `idempotencyKey`. `executed` lists every handler that ran in
-that call, undo handlers included, as `<command>:<input.name>`.
+that call, undo handlers included, as `<command>:<input.name>`. A call may carry `during`:
+calls sent, each under its own key, while its `item-hold` handler waits. Once they have answered, that
+handler finishes. The outer call's `executed` leaves out what ran for the calls in `during`.
 
 The sequences use these commands, each with a string input `name`:
 
@@ -202,10 +204,14 @@ The sequences use these commands, each with a string input `name`:
 | `item-create-bad-undo` | `true` | undeclared | Succeeds. Its undo is `item-delete-fail` with the same `name` |
 | `item-delete-fail` | `true` | undeclared | Always fails |
 | `item-read` | `false` | undeclared | Succeeds, with no undo |
+| `item-fail` | `true` | `keyed` | Always fails with `CONFLICT` |
+| `item-refuse` | `true` | `keyed` | Always fails with `IDEMPOTENCY_IN_PROGRESS` and `retryable: false` |
+| `item-hold` | `true` | `keyed` | Succeeds, with no undo. Waits for the call's `during`, when it has one |
 | `item-fail-once` | `true` | `keyed` | Its first call on a host fails with `SERVICE_UNAVAILABLE` and `retryable: true`. Later calls succeed, with no undo |
 
 `expect.errorReason` is `error.details.reason`, and `expect.suggestionContains` is part of
-`error.suggestion`.
+`error.suggestion`. Where a case gives them, `expect.recovery` is the whole of `error.recovery` and
+`expect.errorMeta` is `error.details.meta`.
 
 ### `validation.json`
 

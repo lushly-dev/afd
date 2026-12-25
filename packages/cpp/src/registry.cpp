@@ -278,6 +278,10 @@ ExecutorOptions CommandRegistry::executor_options() const {
                  .report_error = [this](std::string_view message) { report_error(message); }},
                 ctx, timeout_ms);
         },
+        .idempotency_of = [this](std::string_view name) -> std::optional<IdempotencySupport> {
+            const auto found = get(name);
+            return found ? found->definition.idempotency : std::nullopt;
+        },
     };
 }
 

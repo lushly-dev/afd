@@ -36,6 +36,10 @@ struct AtomicBatchReservation {
     /// Ends the hold: `spent` when an undo call was started, which refuses every repeat under the
     /// key, else releases it. Never throws.
     std::function<void(bool spent)> settle;
+    /// Whether this batch held the key and one of its calls has shown that the key is its
+    /// caller's, also once the hold has ended. Only then is a repeat under the key safe to advise
+    /// (A14). Optional. Appended last. Never throws.
+    std::function<bool()> held = {};
 };
 
 struct ExecutorOptions {
@@ -70,6 +74,10 @@ struct ExecutorOptions {
     std::function<std::optional<AtomicBatchReservation>(const CommandContext& context,
                                                         std::optional<double> timeout_ms)>
         reserve_batch;
+    /// What the command `name` declares about repeats (`spec/idempotency.md`, D1). Without it,
+    /// every command counts as declaring nothing, so an atomic batch rolls back when an entry is
+    /// still running elsewhere (`spec/atomic-batch.md`, A14). Appended last.
+    std::function<std::optional<IdempotencySupport>(std::string_view name)> idempotency_of;
 };
 
 } // namespace v0_3

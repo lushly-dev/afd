@@ -1,6 +1,7 @@
 // The guard of an atomic batch's idempotency key (spec/atomic-batch.md, A13) beyond the shared
 // vectors: running and crashed batches, a store that fails, the record's lifetime and which caller
-// a refusal reaches (#5692). Mirrors packages/server/src/atomic-batch-guard.test.ts.
+// a refusal reaches (#5692). Also an entry that another call is still running (A14, #5938). Mirrors
+// packages/server/src/atomic-batch-guard.test.ts.
 #include "afd/afd.hpp"
 
 #include <cstdint>
@@ -72,9 +73,14 @@ struct Host {
         add("always-fail", keyed, [] {
             return afd::failure(afd::create_error("CONFLICT", "No", {.suggestion = "Fix it"}));
         });
+        add("always-busy", keyed, [] {
+            return afd::failure(
+                afd::create_error("BUSY", "Busy", {.suggestion = "Wait", .retryable = true}));
+        });
     }
 
-    void add(const std::string& name, bool keyed, std::function<afd::CommandResult()> answer) {
+    void add(const std::string& name, bool keyed, std::function<afd::CommandResult()> answer,
+             std::optional<afd::IdempotencySupport> idempotency = std::nullopt) {
         afd::CommandDefinition command{.name = name,
                                        .description = "Runs " + name,
                                        .handler =
@@ -90,6 +96,9 @@ struct Host {
                                        .mutation = true};
         if (keyed) {
             command.idempotency = afd::IdempotencySupport::keyed;
+        }
+        if (idempotency) {
+            command.idempotency = idempotency;
         }
         REQUIRE_FALSE(registry->register_command(std::move(command)));
     }
@@ -407,4 +416,155 @@ TEST_CASE("middleware that runs a command as someone else keeps the refusal (#56
     registry = host.registry.get();
     host.send(batch(rolls_back), alice);
     CHECK(reason(host.send(batch(rolls_back), alice)) == "rolled-back");
+}
+
+namespace atomic_guard_test {
+
+/// Sends `names` as an ordinary batch and, once its last entry runs, an atomic batch of them.
+/// Answers that batch's result.
+afd::BatchResult while_last_runs(Host& host, const Names& names, std::int64_t wait = 0) {
+    std::optional<afd::BatchResult> seen;
+    bool entered = false;
+    host.during[names.back()] = [&](afd::CommandContext&) {
+        if (!entered) {
+            entered = true;
+            host.clock->advance(static_cast<double>(wait));
+            seen = host.send(batch(names));
+        }
+    };
+    afd::BatchRequest ordinary = batch(names);
+    ordinary.options = std::nullopt;
+    host.send(ordinary);
+    host.during.clear();
+    REQUIRE(seen);
+    REQUIRE(seen->error);
+    return *seen;
+}
+
+} // namespace atomic_guard_test
+
+TEST_CASE("an entry running elsewhere is resumed by a repeat once it ends (#5938)") {
+    struct Case {
+        std::string last;
+        std::string ends;
+        std::size_t runs;
+    };
+    for (const auto& [last, ends, runs] :
+         {Case{"note-write", "", 1}, Case{"always-fail", "CONFLICT", 1},
+          Case{"always-busy", "BUSY", 2}}) {
+        CAPTURE(last);
+        Host host;
+        const Names names{"credit-add", last};
+        const auto stopped = while_last_runs(host, names);
+        CHECK(code(stopped) == "IDEMPOTENCY_IN_PROGRESS");
+        CHECK(stopped.error->retryable == true);
+        CHECK(code(host.send(batch(names))) == ends);
+        // The other call's credit is never undone.
+        Names expected{"credit-add"};
+        expected.insert(expected.end(), runs, last);
+        CHECK(host.ran == expected);
+    }
+}
+
+TEST_CASE("the other call's entries stay in place once its lease is over (#5938)") {
+    Host host;
+    const Names names{"credit-add", "note-write"};
+    const auto late = while_last_runs(host, names, lease_ms + 1);
+    CHECK(code(late) == "OUTCOME_UNKNOWN");
+    CHECK(late.error->retryable == false);
+    CHECK(late.summary.not_rolled_back == Names{"cmd-0"});
+    CHECK(host.ran == names);
+}
+
+TEST_CASE("an entry running elsewhere is not retryable for a caller middleware names (#5938)") {
+    Host host(nullptr, {auth});
+    const Names names{"credit-add", "note-write"};
+    const auto stopped = while_last_runs(host, names);
+    CHECK(code(stopped) == "IDEMPOTENCY_IN_PROGRESS");
+    CHECK(stopped.error->retryable == false);
+    CHECK(stopped.summary.not_rolled_back == Names{"cmd-0"});
+    CHECK(host.ran == names);
+}
+
+TEST_CASE("an entry running elsewhere is not retryable after a natural entry (#5938)") {
+    Host host;
+    host.add(
+        "level-set", false, [] { return afd::success(afd::Json::object()); },
+        afd::IdempotencySupport::natural);
+    const auto stopped = while_last_runs(host, {"level-set", "note-write"});
+    CHECK(code(stopped) == "IDEMPOTENCY_IN_PROGRESS");
+    CHECK(stopped.error->retryable == false);
+    CHECK(host.ran == Names{"level-set", "note-write", "level-set"});
+}
+
+TEST_CASE("only a keyed entry of a keyed batch stops without a rollback (#5938)") {
+    struct Case {
+        bool key;
+        std::optional<afd::IdempotencySupport> declared;
+        bool says;
+        int undone;
+    };
+    for (const auto& [key, declared, says, undone] :
+         {Case{true, afd::IdempotencySupport::keyed, true, 0}, Case{true, std::nullopt, true, 1},
+          Case{true, std::nullopt, false, 1},
+          Case{false, afd::IdempotencySupport::keyed, true, 1}}) {
+        CAPTURE(key);
+        CAPTURE(says);
+        afd::ExecutorOptions options;
+        options.validate_command = [](std::string_view, const afd::Json&,
+                                      const afd::CommandContext&) {
+            return std::optional<afd::CommandError>{};
+        };
+        if (says) {
+            options.idempotency_of = [support = declared](std::string_view) { return support; };
+        }
+        afd::CommandContext context;
+        if (key) {
+            context.idempotency_key = "order-1";
+        }
+        const auto result = afd::execute_batch(
+            batch({"credit", "held"}),
+            [](std::string_view name, const afd::Json&, afd::CommandContext&) {
+                if (name == "held") {
+                    return afd::failure(
+                        afd::create_error("IDEMPOTENCY_IN_PROGRESS", "Running",
+                                          {.suggestion = "Wait", .retryable = true}));
+                }
+                afd::CommandResult done = afd::success(afd::Json::object());
+                if (name == "credit") {
+                    done.undo_command = "debit";
+                }
+                return done;
+            },
+            context, options);
+        CHECK(code(result) == "IDEMPOTENCY_IN_PROGRESS");
+        // A request without a key is answered as before: nothing is left to reconcile.
+        CHECK(result.error->retryable == !key);
+        CHECK(result.summary.rolled_back == undone);
+    }
+}
+
+TEST_CASE("a keyed batch rolls back an entry whose extra metadata is not an object (#5938)") {
+    Host host;
+    host.add("credit-odd", true, [] {
+        afd::CommandResult result = afd::success(afd::Json::object());
+        result.undo_command = "credit-remove";
+        result.metadata = afd::ResultMetadata{};
+        result.metadata->extra = nullptr;
+        return result;
+    });
+    const auto result = host.send(batch({"credit-odd", "always-fail"}));
+    CHECK(code(result) == "CONFLICT");
+    CHECK(result.summary.rolled_back == 1);
+}
+
+TEST_CASE("a replayed entry stays when only middleware names the caller (#5938)") {
+    Host host(nullptr, {auth});
+    afd::BatchRequest ordinary = batch(rolls_back);
+    ordinary.options = std::nullopt;
+    host.send(ordinary);
+    const auto result = host.send(batch(rolls_back));
+    CHECK(result.summary.rolled_back == 0);
+    CHECK(result.summary.not_rolled_back == Names{"cmd-0"});
+    CHECK(host.ran == rolls_back);
 }

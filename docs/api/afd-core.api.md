@@ -314,6 +314,7 @@ export interface ExecutorOptions {
 	validateCommand?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
 	reserveBatch?: (context: CommandContext, timeoutMs: number | undefined) => Promise<AtomicBatchReservation | undefined>;
 	isReadOnly?: (name: string) => boolean;
+	idempotencyOf?: (name: string) => IdempotencySupport | undefined;
 	prepareUndoContext?: (context: CommandContext) => CommandContext;
 	checkUndo?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
 }
@@ -1183,6 +1184,7 @@ export interface AtomicBatchReservation {
 	readonly context: CommandContext;
 	refusal(): CommandError | undefined;
 	settle(spent: boolean): Promise<void>;
+	held?(): boolean;
 }
 export const DEFAULT_MAX_BATCH_PARALLELISM: 16;
 export const DEFAULT_MAX_BATCH_SIZE: 500;
@@ -1193,6 +1195,7 @@ export interface ExecutorOptions {
 	validateCommand?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
 	reserveBatch?: (context: CommandContext, timeoutMs: number | undefined) => Promise<AtomicBatchReservation | undefined>;
 	isReadOnly?: (name: string) => boolean;
+	idempotencyOf?: (name: string) => IdempotencySupport | undefined;
 	prepareUndoContext?: (context: CommandContext) => CommandContext;
 	checkUndo?: (name: string, input: unknown, context: CommandContext) => Promise<CommandError | undefined> | CommandError | undefined;
 }

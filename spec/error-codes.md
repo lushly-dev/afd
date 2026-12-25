@@ -297,12 +297,14 @@ Emitted by a registry for a call with the `apps` interface; see
 Emitted by the engine's idempotency step ([idempotency](./idempotency.md#errors)) for a call that
 carries a key to a `keyed` command, in place of running the handler, and for an atomic batch that
 carries a key, in place of running any entry ([atomic batches, A13](./atomic-batch.md#a13-a-rolled-back-key-is-spent)).
+An atomic batch also returns `IDEMPOTENCY_IN_PROGRESS` when it stops at an entry that another call is
+still running ([A14](./atomic-batch.md#a14-an-entry-that-another-call-is-still-running)).
 Every language defines the three constants, and every language's engine sends them.
 
 | Code | Meaning | Retryable | Layers |
 | --- | --- | --- | --- |
 | `IDEMPOTENCY_KEY_REUSED` | The idempotency key is already held for a call with another input or declared context, or, with `details.reason: "rolled-back"`, was spent by an atomic batch that started to roll back. `details.meta` names the `_meta` key | No | Server engine (the idempotency step) |
-| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with the same idempotency key and input, or an earlier atomic batch under the same key, is still running, within its lease | Yes | Server engine (the idempotency step) |
+| `IDEMPOTENCY_IN_PROGRESS` | An earlier call with the same idempotency key and input, or an earlier atomic batch under the same key, is still running, within its lease. For an atomic batch, an entry of it is (A14) | Yes, except an atomic batch that cannot be resumed (A14) | Server engine (the idempotency step); batch executors (A14) |
 | `OUTCOME_UNKNOWN` | An earlier call with the same idempotency key and input, or an earlier atomic batch under the same key, started, and nobody can say whether it was applied: its handler returned `TIMEOUT` or threw, or its lease ran out unsettled. A client sends the same code for a lost answer ([MCP client](#mcp-client)) | No | Server engine (the idempotency step); TypeScript, Python and Loam OS CLI clients; Umbel (compiled-plugin calls) |
 
 ## Host-defined error codes

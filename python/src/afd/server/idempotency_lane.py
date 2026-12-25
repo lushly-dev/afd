@@ -13,6 +13,8 @@ from contextvars import ContextVar
 from typing import Any
 
 from afd.core.actor import Actor
+from afd.core.commands import CommandDefinition
+from afd.core.idempotency import IdempotencySupport
 from afd.core.output_budget import bind_output_budget_ask
 from afd.server.context_fields import bind_context_field_values
 from afd.server.idempotency_step import (
@@ -32,6 +34,7 @@ __all__ = [
     "bind_request_idempotency_key",
     "build_idempotency_step",
     "caller_for",
+    "declared_idempotency",
     "idempotency_caller",
     "idempotency_credentials",
     "router_deps",
@@ -42,6 +45,14 @@ __all__ = [
 # memory), seen by each of its requests, so they can be told apart from another connection's
 # (S3). Streamable HTTP does not use `run`. See afd.server.sdk_internals.READ_STREAM_CONTEXT.
 CURRENT_CONNECTION: ContextVar[object | None] = ContextVar("afd_mcp_connection", default=None)
+
+
+def declared_idempotency(
+    find_command: Callable[[str], CommandDefinition | None], name: str
+) -> IdempotencySupport | None:
+    """What the command ``name`` declares about repeats (D1)."""
+    command = find_command(name)
+    return None if command is None else command.idempotency
 
 
 class _ConnectionStream:

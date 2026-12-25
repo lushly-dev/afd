@@ -248,3 +248,79 @@ describe('executeAtomicBatch with reserveBatch', () => {
 		expect((await running).summary).toMatchObject({ rolledBack: 1, notRolledBack: [] });
 	});
 });
+
+describe('executeAtomicBatch with an entry that another call is still running (A14)', () => {
+	const KEYED: CommandContext = { idempotencyKey: 'order-1' };
+	const allKeyed = () => 'keyed' as const;
+
+	/** `credit` applies, and `held` answers that another call is still running it. */
+	function busy() {
+		const { calls, execute } = account();
+		const run: CommandExecutor = async (name, input, context) => {
+			if (name !== 'held') return execute(name, input, context);
+			calls.push(name);
+			return failure({
+				code: 'IDEMPOTENCY_IN_PROGRESS',
+				message: 'Running',
+				suggestion: 'Wait',
+				retryable: true,
+			});
+		};
+		return { calls, run };
+	}
+
+	it.each([
+		['the hold cannot say whose it is', {}],
+		['the hold is not shown to be the caller’s', { held: () => false }],
+	])('undoes nothing and is not retryable when %s', async (_why, over) => {
+		const { calls, run } = busy();
+		const { settled, reservation } = hold(over);
+		const result = await executeAtomicBatch(
+			batch(['credit', 'held']),
+			run,
+			KEYED,
+			options({ reserveBatch: async () => reservation, idempotencyOf: allKeyed })
+		);
+		expect(result.error).toMatchObject({
+			code: 'IDEMPOTENCY_IN_PROGRESS',
+			retryable: false,
+			recovery: { kind: 'external' },
+		});
+		expect(result.summary).toMatchObject({ rolledBack: 0, notRolledBack: ['cmd-0'] });
+		expect(calls).toEqual(['credit', 'held']);
+		expect(settled).toEqual([false]);
+	});
+
+	it.each([
+		['the host does not say what commands declare', KEYED, undefined],
+		['the entry’s command declares nothing', KEYED, () => undefined],
+		['the request has no key', {}, allKeyed],
+	])('rolls back as for any other failure when %s', async (_why, context, idempotencyOf) => {
+		const { calls, run } = busy();
+		const result = await executeAtomicBatch(
+			batch(['credit', 'held']),
+			run,
+			context,
+			options({ ...(idempotencyOf && { idempotencyOf }) })
+		);
+		expect(result.summary).toMatchObject({ rolledBack: 1, notRolledBack: [] });
+		expect(calls).toEqual(['credit', 'held', 'debit']);
+	});
+
+	it('answers by the deadline when the store never ends the hold', async () => {
+		vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+		const { run } = busy();
+		const { reservation } = hold({ held: () => true, settle: () => new Promise(() => {}) });
+		const pending = executeAtomicBatch(
+			batch(['credit', 'held'], 50),
+			run,
+			KEYED,
+			options({ reserveBatch: async () => reservation, idempotencyOf: allKeyed })
+		);
+		await vi.advanceTimersByTimeAsync(50);
+		expect((await pending).error).toMatchObject({
+			code: 'IDEMPOTENCY_IN_PROGRESS',
+			retryable: true,
+		});
+	});
+});

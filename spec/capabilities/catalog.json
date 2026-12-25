@@ -1487,7 +1487,7 @@
 			"rows": [
 				{
 					"capability": "exec.batch-atomic",
-					"label": "Atomic batches (A1 to A13) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json)"
+					"label": "Atomic batches (A1 to A14) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json)"
 				}
 			]
 		}

@@ -1,5 +1,5 @@
 {
-	"description": "Specification-authored vectors for the atomic-batch 1.0 profile (spec/atomic-batch.md, #276): atomic option type validation, up-front validation, sequential execution, reverse-order undo rollback, stop-at-first-failure, read-only skipping vs non-read-only/unset stopping, ordinary-call access/approval checks on undo, deadlines, cancellation, and idempotency keys.",
+	"description": "Specification-authored vectors for the atomic-batch 1.0 profile (spec/atomic-batch.md, #276): atomic option type validation, up-front validation, sequential execution, reverse-order undo rollback, stop-at-first-failure, read-only skipping vs non-read-only/unset stopping, ordinary-call access/approval checks on undo, deadlines, cancellation, idempotency keys, replayed entries and entries that another call is still running.",
 	"profile": "atomic-batch",
 	"version": "1.0",
 	"envelopeRejections": [
@@ -610,6 +610,7 @@
 						"success": false,
 						"errorCode": "IDEMPOTENCY_KEY_REUSED",
 						"errorReason": "rolled-back",
+						"errorMeta": "dev.afd/idempotencyKey",
 						"retryable": false,
 						"suggestionContains": "new idempotency key",
 						"resultsLength": 0,
@@ -717,6 +718,7 @@
 						"success": false,
 						"errorCode": "IDEMPOTENCY_KEY_REUSED",
 						"errorReason": "rolled-back",
+						"errorMeta": "dev.afd/idempotencyKey",
 						"retryable": false,
 						"suggestionContains": "new idempotency key",
 						"resultsLength": 0,
@@ -881,6 +883,7 @@
 						"success": false,
 						"errorCode": "IDEMPOTENCY_KEY_REUSED",
 						"errorReason": "rolled-back",
+						"errorMeta": "dev.afd/idempotencyKey",
 						"retryable": false,
 						"suggestionContains": "new idempotency key",
 						"resultsLength": 0,
@@ -1057,6 +1060,730 @@
 							"notRolledBack": []
 						},
 						"executed": ["item-read:a", "item-fail-once:b"]
+					}
+				}
+			]
+		},
+		{
+			"id": "entry-in-progress-elsewhere-starts-no-rollback",
+			"description": "An entry that is still running in an ordinary batch under the same key starts no rollback: the earlier entry, a replay of that batch's work, stays, and a repeat under the same key completes the batch (A14)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-elsewhere",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-hold",
+								"input": {
+									"name": "b"
+								}
+							}
+						]
+					},
+					"during": [
+						{
+							"idempotencyKey": "req-atomic-elsewhere",
+							"request": {
+								"commands": [
+									{
+										"id": "c0",
+										"command": "item-create",
+										"input": {
+											"name": "a"
+										}
+									},
+									{
+										"id": "c1",
+										"command": "item-hold",
+										"input": {
+											"name": "b"
+										}
+									}
+								],
+								"options": {
+									"atomic": true
+								}
+							},
+							"expect": {
+								"success": false,
+								"errorCode": "IDEMPOTENCY_IN_PROGRESS",
+								"retryable": true,
+								"recovery": {
+									"kind": "retry",
+									"afterMs": 1000
+								},
+								"errorMeta": "dev.afd/idempotencyKey",
+								"suggestionContains": "same idempotency key",
+								"summary": {
+									"total": 2,
+									"successCount": 1,
+									"failureCount": 1,
+									"skippedCount": 0,
+									"atomic": true,
+									"rolledBack": 0,
+									"notRolledBack": ["c0"]
+								},
+								"executed": []
+							}
+						}
+					],
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0
+						},
+						"executed": ["item-create:a", "item-hold:b"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-elsewhere",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-hold",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "entry-in-progress-elsewhere-keeps-the-batchs-own-entry",
+			"description": "A keyed entry the batch ran itself is not undone either, and the repeat replays it (A14)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-own",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-read",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-hold",
+								"input": {
+									"name": "b"
+								}
+							}
+						]
+					},
+					"during": [
+						{
+							"idempotencyKey": "req-atomic-own",
+							"request": {
+								"commands": [
+									{
+										"id": "c0",
+										"command": "item-create",
+										"input": {
+											"name": "a"
+										}
+									},
+									{
+										"id": "c1",
+										"command": "item-hold",
+										"input": {
+											"name": "b"
+										}
+									}
+								],
+								"options": {
+									"atomic": true
+								}
+							},
+							"expect": {
+								"success": false,
+								"errorCode": "IDEMPOTENCY_IN_PROGRESS",
+								"retryable": true,
+								"recovery": {
+									"kind": "retry",
+									"afterMs": 1000
+								},
+								"errorMeta": "dev.afd/idempotencyKey",
+								"suggestionContains": "same idempotency key",
+								"summary": {
+									"total": 2,
+									"successCount": 1,
+									"failureCount": 1,
+									"skippedCount": 0,
+									"atomic": true,
+									"rolledBack": 0,
+									"notRolledBack": ["c0"]
+								},
+								"executed": ["item-create:a"]
+							}
+						}
+					],
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0
+						},
+						"executed": ["item-read:a", "item-hold:b"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-own",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-hold",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": []
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "entry-in-progress-elsewhere-is-not-retryable-after-an-undeclared-entry",
+			"description": "A repeat would apply an entry whose command declares no idempotency a second time, so the batch is not retryable, and still nothing is undone (A14)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-undeclared",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-read",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-hold",
+								"input": {
+									"name": "b"
+								}
+							}
+						]
+					},
+					"during": [
+						{
+							"idempotencyKey": "req-atomic-undeclared",
+							"request": {
+								"commands": [
+									{
+										"id": "c0",
+										"command": "item-create-bad-undo",
+										"input": {
+											"name": "a"
+										}
+									},
+									{
+										"id": "c1",
+										"command": "item-hold",
+										"input": {
+											"name": "b"
+										}
+									}
+								],
+								"options": {
+									"atomic": true
+								}
+							},
+							"expect": {
+								"success": false,
+								"errorCode": "IDEMPOTENCY_IN_PROGRESS",
+								"retryable": false,
+								"recovery": {
+									"kind": "external"
+								},
+								"errorMeta": "dev.afd/idempotencyKey",
+								"suggestionContains": "Wait for the call that is running c1 (item-hold) to end, then check which entries are in effect, and send only the missing ones",
+								"summary": {
+									"total": 2,
+									"successCount": 1,
+									"failureCount": 1,
+									"skippedCount": 0,
+									"atomic": true,
+									"rolledBack": 0,
+									"notRolledBack": ["c0"]
+								},
+								"executed": ["item-create-bad-undo:a"]
+							}
+						}
+					],
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0
+						},
+						"executed": ["item-read:a", "item-hold:b"]
+					}
+				}
+			]
+		},
+		{
+			"id": "entry-in-progress-elsewhere-is-not-retryable-before-an-undeclared-entry",
+			"description": "The other call may still apply a later entry whose command declares no idempotency, and a repeat would apply it a second time, so the batch is not retryable (A14)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-later",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-hold",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create-bad-undo",
+								"input": {
+									"name": "b"
+								}
+							}
+						]
+					},
+					"during": [
+						{
+							"idempotencyKey": "req-atomic-later",
+							"request": {
+								"commands": [
+									{
+										"id": "c0",
+										"command": "item-hold",
+										"input": {
+											"name": "a"
+										}
+									},
+									{
+										"id": "c1",
+										"command": "item-create-bad-undo",
+										"input": {
+											"name": "b"
+										}
+									}
+								],
+								"options": {
+									"atomic": true
+								}
+							},
+							"expect": {
+								"success": false,
+								"errorCode": "IDEMPOTENCY_IN_PROGRESS",
+								"retryable": false,
+								"recovery": {
+									"kind": "external"
+								},
+								"errorMeta": "dev.afd/idempotencyKey",
+								"suggestionContains": "Wait for the call that is running c0 (item-hold) to end, then check which entries are in effect, and send only the missing ones",
+								"summary": {
+									"total": 2,
+									"successCount": 0,
+									"failureCount": 1,
+									"skippedCount": 1,
+									"atomic": true,
+									"rolledBack": 0,
+									"notRolledBack": []
+								},
+								"executed": []
+							}
+						}
+					],
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0
+						},
+						"executed": ["item-hold:a", "item-create-bad-undo:b"]
+					}
+				}
+			]
+		},
+		{
+			"id": "entry-in-progress-elsewhere-is-retryable-with-a-read-only-entry",
+			"description": "A read-only entry may run again, so the batch is retryable, and the entry is not listed as left in place (A14)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-read",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-read",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-hold",
+								"input": {
+									"name": "b"
+								}
+							}
+						]
+					},
+					"during": [
+						{
+							"idempotencyKey": "req-atomic-read",
+							"request": {
+								"commands": [
+									{
+										"id": "c0",
+										"command": "item-read",
+										"input": {
+											"name": "a"
+										}
+									},
+									{
+										"id": "c1",
+										"command": "item-hold",
+										"input": {
+											"name": "b"
+										}
+									}
+								],
+								"options": {
+									"atomic": true
+								}
+							},
+							"expect": {
+								"success": false,
+								"errorCode": "IDEMPOTENCY_IN_PROGRESS",
+								"retryable": true,
+								"recovery": {
+									"kind": "retry",
+									"afterMs": 1000
+								},
+								"errorMeta": "dev.afd/idempotencyKey",
+								"suggestionContains": "same idempotency key",
+								"summary": {
+									"total": 2,
+									"successCount": 1,
+									"failureCount": 1,
+									"skippedCount": 0,
+									"atomic": true,
+									"rolledBack": 0,
+									"notRolledBack": []
+								},
+								"executed": ["item-read:a"]
+							}
+						}
+					],
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 2,
+							"failureCount": 0,
+							"skippedCount": 0
+						},
+						"executed": ["item-read:a", "item-hold:b"]
+					}
+				}
+			]
+		},
+		{
+			"id": "entry-in-progress-that-is-not-retryable-is-not-resumed",
+			"description": "When the entry's own error is not retryable, neither is the batch, and still nothing is undone (A14)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-refused",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-refuse",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "IDEMPOTENCY_IN_PROGRESS",
+						"retryable": false,
+						"recovery": {
+							"kind": "external"
+						},
+						"errorMeta": "dev.afd/idempotencyKey",
+						"suggestionContains": "Wait for the call that is running c1 (item-refuse) to end, then check which entries are in effect, and send only the missing ones",
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": ["c0"]
+						},
+						"executed": ["item-create:a", "item-refuse:b"]
+					}
+				}
+			]
+		},
+		{
+			"id": "rollback-stops-at-a-replayed-entry",
+			"description": "A rollback does not undo an entry the step replayed, because this batch did not apply it (A8)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-replayed",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail",
+								"input": {
+									"name": "b"
+								}
+							}
+						]
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0
+						},
+						"executed": ["item-create:a", "item-fail:b"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-replayed",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-fail",
+								"input": {
+									"name": "b"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "CONFLICT",
+						"retryable": false,
+						"suggestionContains": "send only the missing ones",
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 0,
+							"notRolledBack": ["c0"]
+						},
+						"executed": []
+					}
+				}
+			]
+		},
+		{
+			"id": "rollback-undoes-its-own-entries-up-to-a-replayed-one",
+			"description": "A rollback undoes what the batch ran itself, in reverse order, and stops at the first entry the step replayed: an earlier entry of its own stays too (A7, A8)",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-mixed",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-read",
+								"input": {
+									"name": "x"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c2",
+								"command": "item-read",
+								"input": {
+									"name": "b"
+								}
+							},
+							{
+								"id": "c3",
+								"command": "item-fail",
+								"input": {
+									"name": "c"
+								}
+							}
+						]
+					},
+					"expect": {
+						"success": true,
+						"summary": {
+							"total": 4,
+							"successCount": 3,
+							"failureCount": 1,
+							"skippedCount": 0
+						},
+						"executed": ["item-read:x", "item-create:a", "item-read:b", "item-fail:c"]
+					}
+				},
+				{
+					"idempotencyKey": "req-atomic-mixed",
+					"request": {
+						"commands": [
+							{
+								"id": "c0",
+								"command": "item-create",
+								"input": {
+									"name": "x"
+								}
+							},
+							{
+								"id": "c1",
+								"command": "item-create",
+								"input": {
+									"name": "a"
+								}
+							},
+							{
+								"id": "c2",
+								"command": "item-create",
+								"input": {
+									"name": "b"
+								}
+							},
+							{
+								"id": "c3",
+								"command": "item-fail",
+								"input": {
+									"name": "c"
+								}
+							}
+						],
+						"options": {
+							"atomic": true
+						}
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "CONFLICT",
+						"retryable": false,
+						"suggestionContains": "send only the missing ones",
+						"summary": {
+							"total": 4,
+							"successCount": 3,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 1,
+							"notRolledBack": ["c1", "c0"]
+						},
+						"executed": ["item-create:x", "item-create:b", "item-delete:b"]
 					}
 				}
 			]

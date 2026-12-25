@@ -77,6 +77,7 @@ export async function reserveAtomicBatch(
 	const begun = await step.begin(call);
 	if (begun.kind === 'answer' && begun.storeFailure) reportError(begun.storeFailure.error);
 
+	const reserved = begun.kind !== 'answer';
 	let reservation = begun.kind === 'answer' ? undefined : begun.reservation;
 	const answer = begun.kind === 'answer' ? (begun.result.error ?? rolledBackKeyError()) : undefined;
 	/** Whether the batch is the caller's the key was reserved for: `undefined` until a call shows it. */
@@ -111,5 +112,6 @@ export async function reserveAtomicBatch(
 			(callContext.signal?.aborted ? cancelledBeforeStartError(commandName) : undefined)
 		);
 	};
-	return { context: withHostState(context, { atomicGuard }), refusal, settle };
+	const held = () => reserved && own === true;
+	return { context: withHostState(context, { atomicGuard }), refusal, settle, held };
 }

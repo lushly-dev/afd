@@ -1,7 +1,7 @@
 /**
  * The guard of an atomic batch's idempotency key (`spec/atomic-batch.md`, A13) beyond the shared
  * vectors: running and crashed batches, a store that fails, the record's lifetime and which caller
- * a refusal reaches (#5692).
+ * a refusal reaches (#5692). Also an entry that another call is still running (A14, #5938).
  */
 import {
 	type BatchRequest,
@@ -12,6 +12,7 @@ import {
 } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { DEFAULT_COMMAND_TIMEOUT_MS } from './command-timeout.js';
 import { InMemoryIdempotencyStore } from './idempotency-store.js';
 import { defineCommand } from './schema.js';
 import { createSharedHttpRuntime } from './server.js';
@@ -30,6 +31,7 @@ afterEach(() => {
 });
 
 const entry = (command: string) => ({ command, input: {} });
+const ordinary = (commands: string[]): BatchRequest => ({ commands: commands.map(entry) });
 const batch = (commands: string[], timeout?: number): BatchRequest => ({
 	commands: commands.map(entry),
 	options: { atomic: true, ...(timeout !== undefined && { timeout }) },
@@ -48,12 +50,16 @@ function host({ keyed = true, store, middleware = [], during = {} }: HostOptions
 	let now = 1_000_000;
 	const ran: string[] = [];
 	const errors: string[] = [];
-	const command = (name: string, answer: () => CommandResult) =>
+	const command = (
+		name: string,
+		answer: () => CommandResult,
+		idempotency: 'keyed' | 'natural' | undefined = keyed ? 'keyed' : undefined
+	) =>
 		defineCommand({
 			name,
 			description: `Runs ${name}`,
 			mutation: true,
-			...(keyed && { idempotency: 'keyed' as const }),
+			...(idempotency && { idempotency }),
 			expose: { mcp: true },
 			input: z.object({}),
 			handler: async (_input, context) => {
@@ -77,6 +83,11 @@ function host({ keyed = true, store, middleware = [], during = {} }: HostOptions
 				success: false,
 				error: { code: 'CONFLICT', message: 'No', suggestion: 'Fix it' },
 			})),
+			command('always-busy', () => ({
+				success: false,
+				error: { code: 'BUSY', message: 'Busy', suggestion: 'Wait', retryable: true },
+			})),
+			command('level-set', () => success({}), 'natural'),
 		],
 	});
 	disposers.push(() => server.dispose());
@@ -371,5 +382,79 @@ describe('whose batch a key refuses', () => {
 		});
 		await h.send(ROLLS_BACK, { actor: ALICE });
 		expect((await h.send(ROLLS_BACK, { actor: ALICE })).error?.details?.reason).toBe('rolled-back');
+	});
+});
+
+describe('an entry that another call is still running (A14, #5938)', () => {
+	/** Sends `names` as an ordinary batch and, while its last entry runs, an atomic batch of them. */
+	async function whileLastRuns(
+		names: string[],
+		{ wait = 0, middleware }: { wait?: number; middleware?: McpHandlerOptions['middleware'] } = {}
+	) {
+		let seen: Awaited<ReturnType<ReturnType<typeof host>['send']>> | undefined;
+		let entered = false;
+		const h: ReturnType<typeof host> = host({
+			middleware,
+			during: {
+				[names.at(-1) as string]: async () => {
+					if (entered) return;
+					entered = true;
+					h.advance(wait);
+					seen = await h.send(batch(names));
+				},
+			},
+		});
+		await h.send(ordinary(names));
+		// Checked by the caller: the engine would turn a throw in here into the entry's result.
+		if (!seen) throw new Error('the last entry did not run');
+		return { h, stopped: seen };
+	}
+
+	it.each([
+		['succeeds', 'note-write', undefined, 1],
+		['fails for good', 'always-fail', 'CONFLICT', 1],
+		['fails and may be retried', 'always-busy', 'BUSY', 2],
+	])('is resumed by a repeat once that call %s', async (_ends, last, code, runs) => {
+		const names = ['credit-add', last];
+		const { h, stopped } = await whileLastRuns(names);
+		expect(stopped.error).toMatchObject({ code: 'IDEMPOTENCY_IN_PROGRESS', retryable: true });
+		const repeat = await h.send(batch(names));
+		expect(repeat.error?.code).toBe(code);
+		// The other call's credit is never undone.
+		expect(h.ran).toEqual(['credit-add', ...Array(runs).fill(last)]);
+	});
+
+	it('leaves the other call’s entries in place once its lease is over', async () => {
+		const names = ['credit-add', 'note-write'];
+		const { h, stopped } = await whileLastRuns(names, {
+			// An entry's lease starts at its deadline.
+			wait: DEFAULT_COMMAND_TIMEOUT_MS + LEASE_MS + 1,
+		});
+		expect(stopped.error).toMatchObject({ code: 'OUTCOME_UNKNOWN', retryable: false });
+		expect(stopped.summary).toMatchObject({ rolledBack: 0, notRolledBack: ['cmd-0'] });
+		expect(h.ran).toEqual(names);
+	});
+
+	const auth: CommandMiddleware = async (_name, _input, context, next) => {
+		context.actor = ALICE;
+		return next();
+	};
+	it.each([
+		['middleware names another caller, whom the key is not held for', 'credit-add', [auth], []],
+		['a natural entry would run again', 'level-set', [], ['level-set']],
+	])('is not retryable when %s', async (_why, first, middleware, again) => {
+		const names = [first, 'note-write'];
+		const { h, stopped } = await whileLastRuns(names, { middleware });
+		expect(stopped.error).toMatchObject({ code: 'IDEMPOTENCY_IN_PROGRESS', retryable: false });
+		expect(stopped.summary.notRolledBack).toEqual(['cmd-0']);
+		expect(h.ran).toEqual([...names, ...again]);
+	});
+
+	it('keeps a replayed entry when only middleware names the caller (A8)', async () => {
+		const h = host({ middleware: [auth] });
+		await h.send(ordinary(['credit-add', 'always-fail']));
+		const { summary } = await h.send(ROLLS_BACK);
+		expect(summary).toMatchObject({ rolledBack: 0, notRolledBack: ['cmd-0'] });
+		expect(h.ran).toEqual(['credit-add', 'always-fail']);
 	});
 });

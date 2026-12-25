@@ -25,6 +25,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import ValidationError as PydanticValidationError
 
+from afd.core.atomic_batch_errors import (
+    missing_only,
+    replayed_entry_error,
+    running_elsewhere_error,
+)
 from afd.core.batch import (
     DEFAULT_MAX_BATCH_PARALLELISM,
     DEFAULT_MAX_BATCH_SIZE,
@@ -40,6 +45,7 @@ from afd.core.batch import (
 )
 from afd.core.builtin_names import AFD_META_TOOL_NAMES
 from afd.core.errors import CommandError
+from afd.core.idempotency import IdempotencySupport
 from afd.core.idempotency_keys import (
     resolve_idempotency_key,
     with_derived_idempotency_key,
@@ -91,6 +97,10 @@ class AtomicBatchReservation(Protocol):
         """End the hold: ``spent`` when an undo call was started, which refuses every repeat under
         the key, else release it. A store that fails is reported, never raised."""
 
+    # Optional, so an earlier implementation stays valid: `held() -> bool`, whether this batch held
+    # the key and one of its calls has shown that the key is its caller's, also once the hold has
+    # ended. Only then is a repeat under the key safe to advise (A14).
+
 
 @dataclass
 class ExecutorOptions:
@@ -118,6 +128,12 @@ class ExecutorOptions:
     entry has validated and before any runs (``spec/atomic-batch.md``, A13). Answers the
     reservation, which also carries the refusal of a repeat, or ``None`` for a batch that runs
     without one."""
+    idempotency_of: Callable[[str], IdempotencySupport | None] | None = field(
+        default=None, kw_only=True
+    )
+    """What the named command declares about repeats (``spec/idempotency.md``, D1). Without it, every
+    command counts as declaring nothing, so an atomic batch rolls back when an entry is still
+    running elsewhere (``spec/atomic-batch.md``, A14)."""
 
 
 @dataclass
@@ -867,6 +883,16 @@ async def execute_batch(
                     and exec_opts.is_read_only(commands[idx].command) is True
                 )
 
+            def _is_replay(entry: BatchCommandResult[Any]) -> bool:
+                """Whether the idempotency step replayed the entry, so this batch did not apply it
+                (A8)."""
+                extra = getattr(entry.result.metadata, "__pydantic_extra__", None) or {}
+                return reservation is not None and extra.get("idempotentReplay") is True
+
+            def _idempotency_of(idx: int) -> str | None:
+                declared = exec_opts.idempotency_of
+                return None if declared is None else declared(commands[idx].command)
+
             def _unrolled_from(start_j: int) -> list[str]:
                 return [
                     completed_entries[m].id
@@ -878,12 +904,29 @@ async def execute_batch(
             not_rolled_back: list[str] = []
             rollback_error: CommandError | None = None
             undo_started = False
-            for j in range(failed_index - 1, -1, -1):
+            keyed = resolve_idempotency_key(base_context).kind == "key"
+            failed_entry = completed_entries[failed_index]
+            trigger = failed_entry.result.error
+            # A14: another call is still running the entry, and may count on the earlier ones: undo
+            # nothing.
+            runs_elsewhere = (
+                keyed
+                and trigger is not None
+                and trigger.code == "IDEMPOTENCY_IN_PROGRESS"
+                and _idempotency_of(failed_index) == "keyed"
+            )
+            if runs_elsewhere:
+                not_rolled_back = _unrolled_from(failed_index - 1)
+            for j in range(-1 if runs_elsewhere else failed_index - 1, -1, -1):
                 entry = completed_entries[j]
+                if _skip_read_only(j):
+                    continue
+                if _is_replay(entry):
+                    rollback_error = replayed_entry_error(entry.id, entry.command)
+                    not_rolled_back = _unrolled_from(j)
+                    break
                 undo_cmd = _undo_of(entry)
                 if undo_cmd is None:
-                    if _skip_read_only(j):
-                        continue
                     rollback_error = CommandError(
                         code="COMMAND_EXECUTION_ERROR",
                         message=(
@@ -970,16 +1013,55 @@ async def execute_batch(
 
             await _end_hold(undo_started)
 
-            failed_entry = completed_entries[failed_index]
-            trigger = failed_entry.result.error
             batch_out = _make_atomic_batch(completed_entries, rolled_back, not_rolled_back)
             batch_out.success = False
             batch_out.confidence = 0
             label = f"{failed_entry.id} ({failed_entry.command})"
+            unrolled = ", ".join(not_rolled_back)
+            err_details: dict[str, Any] = {
+                "failedCommandId": failed_entry.id,
+                "failedCommandIndex": failed_entry.index,
+                "failedCommand": failed_entry.command,
+                "rolledBack": rolled_back,
+                "notRolledBack": not_rolled_back,
+            }
+            if rollback_error is not None:
+                err_details["rollbackError"] = rollback_error.model_dump(
+                    by_alias=True, exclude_none=True
+                )
+            if runs_elsewhere:
+                # The other call may still apply the later entries, and a `natural` entry that runs
+                # again could overwrite one that is only replayed. So every entry must be answered by
+                # its key or change nothing.
+                held = getattr(reservation, "held", None)
+                resumable = (
+                    callable(held)
+                    and held() is True
+                    and trigger is not None
+                    and trigger.retryable is True
+                    and all(
+                        _idempotency_of(idx) == "keyed" or _skip_read_only(idx)
+                        for idx in range(len(commands))
+                    )
+                )
+                batch_out.error = running_elsewhere_error(
+                    label, unrolled, err_details, resumable=resumable
+                )
+                batch_out.reasoning = batch_out.error.message
+                return batch_out
             # A repeat under a key whose rollback began would replay results that were undone (A13).
-            key_spent = undo_started and resolve_idempotency_key(base_context).kind == "key"
+            key_spent = undo_started and keyed
+            # A rollback stops at the first one it reaches, so none of these was undone.
+            replayed = [
+                entry.id
+                for idx, entry in enumerate(completed_entries[:failed_index])
+                if _is_replay(entry) and not _skip_read_only(idx)
+            ]
+            # Undoing an entry left in place and repeating its key would replay it as a success
+            # (A13).
+            left_in_place = keyed and bool(not_rolled_back) and (not undo_started or bool(replayed))
             uncertain_codes = {"BATCH_TIMEOUT", "COMMAND_CANCELLED"}
-            if key_spent:
+            if key_spent or left_in_place:
                 # Under a new key nothing stops the failed entry from being applied twice.
                 uncertain_codes |= {
                     "TIMEOUT",
@@ -990,7 +1072,6 @@ async def execute_batch(
             uncertain_entry = trigger is not None and trigger.code in uncertain_codes
             outcome_note = " (entry may still have taken effect)" if uncertain_entry else ""
             plural = "" if rolled_back == 1 else "s"
-            unrolled = ", ".join(not_rolled_back)
             if not not_rolled_back:
                 batch_out.reasoning = (
                     f"Atomic batch failed at {label}{outcome_note}: "
@@ -1002,7 +1083,11 @@ async def execute_batch(
                     f"rolled back {rolled_back} prior, {len(not_rolled_back)} not rolled back "
                     f"({unrolled})"
                 )
-                if key_spent:
+                if replayed:
+                    batch_out.reasoning += (
+                        f"; in effect from an earlier call: {', '.join(replayed)}"
+                    )
+                elif key_spent:
                     batch_out.reasoning += f"; reconcile {unrolled} first"
             checks: list[str] = []
             if uncertain_entry:
@@ -1011,7 +1096,9 @@ async def execute_batch(
                 checks.append(f"reconcile entries not rolled back ({unrolled})")
             steps = " and ".join(checks)
             steps = steps[:1].upper() + steps[1:]
-            if key_spent and steps:
+            if left_in_place:
+                suggestion_text = missing_only(label, wait=uncertain_entry)
+            elif key_spent and steps:
                 suggestion_text = (
                     f"{steps}, then send the batch again with a new idempotency key "
                     "if nothing it did is still in effect"
@@ -1028,17 +1115,6 @@ async def execute_batch(
                     trigger.suggestion
                     if trigger is not None and trigger.suggestion
                     else "Fix the failing command and retry the atomic batch"
-                )
-            err_details: dict[str, Any] = {
-                "failedCommandId": failed_entry.id,
-                "failedCommandIndex": failed_entry.index,
-                "failedCommand": failed_entry.command,
-                "rolledBack": rolled_back,
-                "notRolledBack": not_rolled_back,
-            }
-            if rollback_error is not None:
-                err_details["rollbackError"] = rollback_error.model_dump(
-                    by_alias=True, exclude_none=True
                 )
             batch_out.error = CommandError(
                 code=trigger.code if trigger is not None else "COMMAND_EXECUTION_ERROR",

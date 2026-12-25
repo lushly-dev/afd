@@ -56,6 +56,7 @@ class _Guard:
         self._step = step
         self._call = call
         self._reservation = None if isinstance(begun, CommandResult) else begun
+        self._reserved = self._reservation is not None
         self._answer = (
             begun.error or rolled_back_key_error() if isinstance(begun, CommandResult) else None
         )
@@ -76,6 +77,11 @@ class _Guard:
             if not self._own:
                 await self.settle(False)
         return self.refusal()
+
+    def held(self) -> bool:
+        """Whether this batch held the key and one of its calls has shown that the key is its
+        caller's, also once the hold has ended (A14)."""
+        return self._reserved and self._own is True
 
     def refusal(self) -> CommandError | None:
         return self._answer if self._own else None

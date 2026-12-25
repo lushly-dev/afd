@@ -35,6 +35,10 @@ public:
     /// Why the batch is refused, once one of its calls has shown whose batch it is.
     [[nodiscard]] std::optional<CommandError> refusal() const;
 
+    /// Whether this batch held the key and one of its calls has shown that the key is its
+    /// caller's, also once the hold has ended (A14).
+    [[nodiscard]] bool held() const { return reserved_ && own_.value_or(false); }
+
     /// Ends the hold: `spent` when an undo call was started, which refuses every repeat under the
     /// key, else releases it. A store that fails is reported, and leaves the guard unsettled, which
     /// refuses a repeat too (S7).
@@ -49,6 +53,8 @@ private:
     std::optional<CommandError> answer_;
     std::function<void(std::string_view)> report_error_;
     bool held_;
+    /// Whether this batch made the reservation, also once it is settled.
+    bool reserved_;
     /// Whether the batch is the caller's the key was reserved for: unset until a call shows it.
     std::optional<bool> own_;
 };

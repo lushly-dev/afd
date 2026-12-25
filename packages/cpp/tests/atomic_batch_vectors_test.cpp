@@ -5,10 +5,12 @@
 #endif
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "vector_harness.hpp"
@@ -24,6 +26,8 @@ struct Harness {
         std::make_shared<std::vector<afd::Json>>();
     std::shared_ptr<std::atomic<int>> active_concurrency = std::make_shared<std::atomic<int>>(0);
     std::shared_ptr<std::atomic<int>> peak_concurrency = std::make_shared<std::atomic<int>>(0);
+    /// What the next `item-hold` handler does before it returns.
+    std::shared_ptr<std::function<void()>> during = std::make_shared<std::function<void()>>();
 };
 
 Harness build_harness() {
@@ -219,6 +223,25 @@ Harness build_harness() {
 
     REQUIRE(!h.registry
                  ->register_command({
+                     .name = "item-refuse",
+                     .description = "Relays a refusal nobody may retry",
+                     .input_schema = name_schema,
+                     .handler =
+                         [track](const afd::Json& input, afd::CommandContext& ctx) {
+                             const std::string name = input.at("name").get<std::string>();
+                             track("item-refuse:" + name, ctx);
+                             return afd::failure(afd::create_error(
+                                 afd::error_codes::IDEMPOTENCY_IN_PROGRESS, "Failed on " + name,
+                                 {.suggestion = "Check the other call", .retryable = false}));
+                         },
+                     .mutation = true,
+                     .idempotency = afd::IdempotencySupport::keyed,
+                     .expose = expose_mcp,
+                 })
+                 .has_value());
+
+    REQUIRE(!h.registry
+                 ->register_command({
                      .name = "item-fail-once",
                      .description = "First call fails with a retryable error",
                      .input_schema = name_schema,
@@ -240,6 +263,27 @@ Harness build_harness() {
                  })
                  .has_value());
 
+    REQUIRE(
+        !h.registry
+             ->register_command({
+                 .name = "item-hold",
+                 .description = "Still running while a call's `during` calls are sent",
+                 .input_schema = name_schema,
+                 .handler =
+                     [track, during = h.during](const afd::Json& input, afd::CommandContext& ctx) {
+                         const std::string name = input.at("name").get<std::string>();
+                         track("item-hold:" + name, ctx);
+                         if (const auto send = std::exchange(*during, nullptr)) {
+                             send();
+                         }
+                         return afd::success(afd::Json{{"name", name}});
+                     },
+                 .mutation = true,
+                 .idempotency = afd::IdempotencySupport::keyed,
+                 .expose = expose_mcp,
+             })
+             .has_value());
+
     return h;
 }
 
@@ -259,6 +303,43 @@ afd::BatchResult run_atomic(const std::vector<std::string>& commands,
 
 bool contains(const std::string& text, std::string_view part) {
     return text.find(part) != std::string::npos;
+}
+
+/// Runs one call of a sequence, and its `during` calls while its `item-hold` handler runs.
+void run_sequence_call(const Harness& h, const afd::Json& call) {
+    // What the call around this one has run so far, kept out of this call's list.
+    const auto outer = std::exchange(*h.executed, {});
+    if (call.contains("during")) {
+        *h.during = [&h, &call] {
+            for (const auto& inner : call.at("during")) {
+                run_sequence_call(h, inner);
+            }
+        };
+    }
+    afd::CommandContext ctx;
+    ctx.idempotency_key = call.at("idempotencyKey").get<std::string>();
+    const afd::BatchResult result = h.registry->execute_batch(call.at("request"), ctx);
+    CHECK(!*h.during);
+    const auto& exp = call.at("expect");
+    CHECK(result.success == exp.at("success").get<bool>());
+    CHECK(result.results.size() ==
+          exp.value("resultsLength", call.at("request").at("commands").size()));
+    REQUIRE(result.error.has_value() == exp.contains("errorCode"));
+    if (result.error) {
+        CHECK(result.error->code == exp.at("errorCode").get<std::string>());
+        CHECK(result.error->retryable == exp.at("retryable").get<bool>());
+        const afd::Json details = result.error->details.value_or(afd::Json::object());
+        CHECK(details.value("reason", "") == exp.value("errorReason", ""));
+        CHECK(details.value("meta", "") == exp.value("errorMeta", ""));
+        if (exp.contains("recovery")) {
+            CHECK(afd::Json(*result.error).at("recovery") == exp.at("recovery"));
+        }
+        CHECK(contains(result.error->suggestion.value_or(""),
+                       exp.at("suggestionContains").get<std::string>()));
+    }
+    CHECK(afd::Json(result).at("summary") == exp.at("summary"));
+    CHECK(afd::Json(*h.executed) == exp.at("executed"));
+    *h.executed = outer;
 }
 
 } // namespace atomic_batch_test
@@ -333,31 +414,13 @@ TEST_CASE("atomic-batch execution vectors (#276)") {
     }
 }
 
-TEST_CASE("atomic-batch sequence vectors (#5692)") {
+TEST_CASE("atomic-batch sequence vectors (#5692, #5938)") {
     const auto vectors = afd_test::load_vectors("atomic-batch.json");
     for (const auto& tc : vectors.at("sequences")) {
         CAPTURE(tc.at("id").get<std::string>());
-        auto h = atomic_batch_test::build_harness();
+        const auto h = atomic_batch_test::build_harness();
         for (const auto& call : tc.at("calls")) {
-            h.executed->clear();
-            afd::CommandContext ctx;
-            ctx.idempotency_key = call.at("idempotencyKey").get<std::string>();
-            const afd::BatchResult result = h.registry->execute_batch(call.at("request"), ctx);
-            const auto& exp = call.at("expect");
-            CHECK(result.success == exp.at("success").get<bool>());
-            CHECK(result.results.size() ==
-                  exp.value("resultsLength", call.at("request").at("commands").size()));
-            REQUIRE(result.error.has_value() == exp.contains("errorCode"));
-            if (result.error) {
-                CHECK(result.error->code == exp.at("errorCode").get<std::string>());
-                CHECK(result.error->retryable == exp.at("retryable").get<bool>());
-                const afd::Json details = result.error->details.value_or(afd::Json::object());
-                CHECK(details.value("reason", "") == exp.value("errorReason", ""));
-                CHECK(atomic_batch_test::contains(result.error->suggestion.value_or(""),
-                                                  exp.at("suggestionContains").get<std::string>()));
-            }
-            CHECK(afd::Json(result).at("summary") == exp.at("summary"));
-            CHECK(afd::Json(*h.executed) == exp.at("executed"));
+            atomic_batch_test::run_sequence_call(h, call);
         }
     }
 }
@@ -385,8 +448,8 @@ TEST_CASE("atomic-batch retry advice after a keyed rollback (A13, #5692)") {
         // The rollback stopped at an entry without an undo, before any undo call (A8).
         const auto stopped = run_atomic({"item-unset-no-undo", "item-fail-once"}, key);
         REQUIRE(stopped.error.has_value());
-        CHECK(stopped.error->suggestion ==
-              "Reconcile entries not rolled back (c0) before retrying");
+        CHECK(stopped.error->suggestion == "Check which entries are in effect, and send only the "
+                                           "missing ones with a new idempotency key");
     }
 
     SUBCASE("a partial rollback names the entries to reconcile first") {

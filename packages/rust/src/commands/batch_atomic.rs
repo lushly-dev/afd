@@ -25,6 +25,18 @@ fn guard_refusal(context: &CommandContext) -> Option<CommandError> {
     context.atomic_guard.as_ref()?.refusal()
 }
 
+/// What a caller does about a keyed batch whose entries stay in place (A13, A14).
+fn missing_only(label: &str, wait: bool) -> String {
+    let check = if wait {
+        format!("Wait for {label} to end, then check")
+    } else {
+        "Check".to_owned()
+    };
+    format!(
+        "{check} which entries are in effect, and send only the missing ones with a new idempotency key"
+    )
+}
+
 impl CommandRegistry {
     /// Up-front validation for one atomic batch entry (`spec/atomic-batch.md`, A5):
     /// checks grant/exposure/visibility/context/idempotency/input/context-fields/output-budget/scopes
@@ -500,13 +512,29 @@ impl CommandRegistry {
                     .get(&command_metadata[idx].1)
                     .is_some_and(|def| def.mutation == Some(false))
         };
-        let unrolled_from = |from: usize| -> Vec<String> {
-            (0..=from)
+        // Whether the idempotency step replayed the entry, so this batch did not apply it (A8).
+        let is_replay = |entry: &BatchCommandResult<serde_json::Value>| -> bool {
+            base_context.atomic_guard.is_some()
+                && entry.result.metadata.as_ref().is_some_and(|metadata| {
+                    metadata
+                        .extra
+                        .get(crate::idempotency::IDEMPOTENT_REPLAY_KEY)
+                        == Some(&serde_json::Value::Bool(true))
+                })
+        };
+        let idempotency_of = |idx: usize| {
+            self.get(&command_metadata[idx].1)
+                .and_then(|def| def.idempotency)
+        };
+        let unrolled_before = |end: usize| -> Vec<String> {
+            (0..end)
                 .rev()
                 .filter(|&m| !skip_read_only(m))
                 .map(|m| completed[m].id.clone())
                 .collect()
         };
+
+        let unrolled_from = |from: usize| unrolled_before(from + 1);
 
         let check_undo = base_context.server().check_undo.clone();
         let mut rolled_back = 0usize;
@@ -514,12 +542,45 @@ impl CommandRegistry {
         let mut rollback_error: Option<CommandError> = None;
         let mut undo_started = false;
 
-        for j in (0..fail_idx).rev() {
+        let keyed = crate::idempotency::key::resolve(&base_context)
+            .key()
+            .is_some();
+        let failed_entry = &completed[fail_idx];
+        let trigger = failed_entry.result.error.clone();
+        // A14: another call is still running the entry, and may count on the earlier ones: undo
+        // nothing.
+        let runs_elsewhere = keyed
+            && trigger
+                .as_ref()
+                .is_some_and(|e| e.code == error_codes::IDEMPOTENCY_IN_PROGRESS)
+            && idempotency_of(fail_idx) == Some(crate::IdempotencySupport::Keyed);
+        if runs_elsewhere {
+            not_rolled_back = unrolled_before(fail_idx);
+        }
+
+        for j in (0..if runs_elsewhere { 0 } else { fail_idx }).rev() {
             let entry = &completed[j];
+            if skip_read_only(j) {
+                continue;
+            }
+            if is_replay(entry) {
+                rollback_error = Some(
+                    CommandError::new(
+                        error_codes::COMMAND_EXECUTION_ERROR,
+                        format!(
+                            "Entry '{}' ({}) replayed an earlier call, so this batch did not apply it",
+                            entry.id, entry.command
+                        ),
+                    )
+                    .with_suggestion(
+                        "Leave the entry in place: the earlier call reported it as applied",
+                    )
+                    .with_retryable(false),
+                );
+                not_rolled_back = unrolled_from(j);
+                break;
+            }
             let Some(undo_cmd) = undo_of(entry) else {
-                if skip_read_only(j) {
-                    continue;
-                }
                 rollback_error = Some(
                     CommandError::new(
                         error_codes::COMMAND_EXECUTION_ERROR,
@@ -596,68 +657,7 @@ impl CommandRegistry {
 
         end_hold(base_context.atomic_guard.clone(), undo_started).await;
 
-        let failed_entry = &completed[fail_idx];
-        let trigger = failed_entry.result.error.clone();
         let label = format!("{} ({})", failed_entry.id, failed_entry.command);
-        // A repeat under a key whose rollback began would replay results that were undone (A13).
-        let key_spent = undo_started
-            && crate::idempotency::key::resolve(&base_context)
-                .key()
-                .is_some();
-        let uncertain_entry = trigger.as_ref().is_some_and(|e| match e.code.as_str() {
-            error_codes::BATCH_TIMEOUT | error_codes::COMMAND_CANCELLED => true,
-            // Under a new key nothing stops the failed entry from being applied twice.
-            error_codes::TIMEOUT
-            | error_codes::COMMAND_EXECUTION_ERROR
-            | error_codes::OUTCOME_UNKNOWN
-            | error_codes::IDEMPOTENCY_IN_PROGRESS => key_spent,
-            _ => false,
-        });
-        let outcome_note = if uncertain_entry {
-            " (entry may still have taken effect)"
-        } else {
-            ""
-        };
-        let unrolled = not_rolled_back.join(", ");
-        let mut reasoning = if not_rolled_back.is_empty() {
-            format!(
-                "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior command{}",
-                if rolled_back == 1 { "" } else { "s" }
-            )
-        } else {
-            format!(
-                "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior, {} not rolled back ({unrolled})",
-                not_rolled_back.len()
-            )
-        };
-        if key_spent && !not_rolled_back.is_empty() {
-            reasoning.push_str(&format!("; reconcile {unrolled} first"));
-        }
-        let steps = match (uncertain_entry, not_rolled_back.is_empty()) {
-            (false, true) => None,
-            (true, true) => Some(format!("Check whether {label} took effect")),
-            (true, false) => Some(format!(
-                "Check whether {label} took effect and reconcile entries not rolled back ({unrolled})"
-            )),
-            (false, false) => Some(format!("Reconcile entries not rolled back ({unrolled})")),
-        };
-        // Only a failure that left nothing to check or reconcile can be sent again as it was.
-        let retryable = !key_spent
-            && steps.is_none()
-            && trigger.as_ref().and_then(|e| e.retryable).unwrap_or(false);
-        let suggestion = match steps {
-            Some(steps) if key_spent => format!(
-                "{steps}, then send the batch again with a new idempotency key if nothing it did is still in effect"
-            ),
-            None if key_spent => format!(
-                "Resolve the failure in the result of {label}, then send the batch again with a new idempotency key"
-            ),
-            Some(steps) => format!("{steps} before retrying"),
-            None => trigger
-                .as_ref()
-                .and_then(|e| e.suggestion.clone())
-                .unwrap_or_else(|| "Fix the failing command and retry the atomic batch".to_owned()),
-        };
         let mut details = HashMap::new();
         details.insert(
             "failedCommandId".to_owned(),
@@ -682,6 +682,128 @@ impl CommandRegistry {
                 serde_json::to_value(rb_err).unwrap_or(serde_json::Value::Null),
             );
         }
+        let unrolled = not_rolled_back.join(", ");
+        if runs_elsewhere {
+            // The other call may still apply the later entries, and a `natural` entry that runs again
+            // could overwrite one that is only replayed. So every entry must be answered by its key
+            // or change nothing.
+            let may_repeat = |idx: usize| {
+                idempotency_of(idx) == Some(crate::IdempotencySupport::Keyed) || skip_read_only(idx)
+            };
+            let resumable = base_context
+                .atomic_guard
+                .as_ref()
+                .is_some_and(|guard| guard.held())
+                && trigger.as_ref().and_then(|e| e.retryable) == Some(true)
+                && (0..completed.len()).all(may_repeat);
+            let mut reasoning = format!(
+                "Atomic batch stopped at {label}, which is still running in another call: nothing was rolled back"
+            );
+            let (suggestion, recovery) = if resumable {
+                let mut suggestion =
+                    "Send the same batch again shortly with the same idempotency key".to_owned();
+                if !unrolled.is_empty() {
+                    suggestion.push_str(&format!(", and leave {unrolled} in place until then"));
+                }
+                let recovery = crate::errors::Recovery::Retry {
+                    after_ms: Some(1000),
+                };
+                (suggestion, recovery)
+            } else {
+                (
+                    missing_only(&format!("the call that is running {label}"), true),
+                    crate::errors::Recovery::external(),
+                )
+            };
+            if !unrolled.is_empty() {
+                reasoning.push_str(&format!(", still in effect: {unrolled}"));
+            }
+            details.insert(
+                "meta".to_owned(),
+                serde_json::json!(crate::idempotency::AFD_IDEMPOTENCY_KEY_META_KEY),
+            );
+            let mut batch = make_batch(completed, rolled_back, not_rolled_back);
+            batch.success = false;
+            batch.confidence = 0.0;
+            batch.reasoning = reasoning.clone();
+            batch.error = Some(
+                CommandError::new(error_codes::IDEMPOTENCY_IN_PROGRESS, reasoning)
+                    .with_suggestion(suggestion)
+                    .with_retryable(resumable)
+                    .with_recovery(recovery)
+                    .with_details(details),
+            );
+            return batch;
+        }
+        // A repeat under a key whose rollback began would replay results that were undone (A13).
+        let key_spent = undo_started && keyed;
+        // A rollback stops at the first one it reaches, so none of these was undone.
+        let replayed: Vec<&str> = (0..fail_idx)
+            .filter(|&idx| is_replay(&completed[idx]) && !skip_read_only(idx))
+            .map(|idx| completed[idx].id.as_str())
+            .collect();
+        // Undoing an entry left in place and repeating its key would replay it as a success (A13).
+        let left_in_place =
+            keyed && !not_rolled_back.is_empty() && (!undo_started || !replayed.is_empty());
+        let uncertain_entry = trigger.as_ref().is_some_and(|e| match e.code.as_str() {
+            error_codes::BATCH_TIMEOUT | error_codes::COMMAND_CANCELLED => true,
+            // Under a new key nothing stops the failed entry from being applied twice.
+            error_codes::TIMEOUT
+            | error_codes::COMMAND_EXECUTION_ERROR
+            | error_codes::OUTCOME_UNKNOWN
+            | error_codes::IDEMPOTENCY_IN_PROGRESS => key_spent || left_in_place,
+            _ => false,
+        });
+        let outcome_note = if uncertain_entry {
+            " (entry may still have taken effect)"
+        } else {
+            ""
+        };
+        let mut reasoning = if not_rolled_back.is_empty() {
+            format!(
+                "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior command{}",
+                if rolled_back == 1 { "" } else { "s" }
+            )
+        } else {
+            format!(
+                "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior, {} not rolled back ({unrolled})",
+                not_rolled_back.len()
+            )
+        };
+        if !replayed.is_empty() {
+            reasoning.push_str(&format!(
+                "; in effect from an earlier call: {}",
+                replayed.join(", ")
+            ));
+        } else if key_spent && !not_rolled_back.is_empty() {
+            reasoning.push_str(&format!("; reconcile {unrolled} first"));
+        }
+        let steps = match (uncertain_entry, not_rolled_back.is_empty()) {
+            (false, true) => None,
+            (true, true) => Some(format!("Check whether {label} took effect")),
+            (true, false) => Some(format!(
+                "Check whether {label} took effect and reconcile entries not rolled back ({unrolled})"
+            )),
+            (false, false) => Some(format!("Reconcile entries not rolled back ({unrolled})")),
+        };
+        // Only a failure that left nothing to check or reconcile can be sent again as it was.
+        let retryable = !key_spent
+            && steps.is_none()
+            && trigger.as_ref().and_then(|e| e.retryable).unwrap_or(false);
+        let suggestion = match steps {
+            _ if left_in_place => missing_only(&label, uncertain_entry),
+            Some(steps) if key_spent => format!(
+                "{steps}, then send the batch again with a new idempotency key if nothing it did is still in effect"
+            ),
+            None if key_spent => format!(
+                "Resolve the failure in the result of {label}, then send the batch again with a new idempotency key"
+            ),
+            Some(steps) => format!("{steps} before retrying"),
+            None => trigger
+                .as_ref()
+                .and_then(|e| e.suggestion.clone())
+                .unwrap_or_else(|| "Fix the failing command and retry the atomic batch".to_owned()),
+        };
         let err_code = trigger
             .as_ref()
             .map(|e| e.code.clone())

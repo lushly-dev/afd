@@ -1,6 +1,6 @@
 """The guard of an atomic batch's idempotency key (``spec/atomic-batch.md``, A13) beyond the shared
 vectors: running and crashed batches, a store that fails, the record's lifetime and which caller a
-refusal reaches (#5692). Mirrors ``packages/server/src/atomic-batch-guard.test.ts``."""
+refusal reaches (#5692). Also an entry that another call is still running (A14, #5938). Mirrors ``packages/server/src/atomic-batch-guard.test.ts``."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 
 from afd import CommandResult, error, success
 from afd.core.actor import Actor
-from afd.core.command_execution import clone_context_with
+from afd.core.command_execution import ExecutorOptions, clone_context_with, execute_batch
 from afd.core.commands import CommandContext, CommandDefinition
 from afd.server import IdempotencyOptions, InMemoryIdempotencyStore, create_server
 
@@ -62,6 +62,8 @@ class Host:
             "credit-remove": lambda: success({}),
             "note-write": lambda: success({}),
             "always-fail": lambda: error("CONFLICT", "No", suggestion="Fix it"),
+            "always-busy": lambda: error("BUSY", "Busy", suggestion="Wait", retryable=True),
+            "level-set": lambda: success({}),
         }
         for name, answer in answers.items():
             self.server.register(
@@ -70,7 +72,7 @@ class Host:
                     description=f"Runs {name}",
                     handler=self._handler(name, answer),
                     mutation=True,
-                    idempotency="keyed" if keyed else None,
+                    idempotency=("natural" if name == "level-set" else "keyed" if keyed else None),
                 )
             )
 
@@ -393,3 +395,112 @@ async def test_no_handler_starts_for_a_batch_cancelled_while_a_key_is_given_back
     result = await host.send(_batch("note-write"), extra={"user": "alice"}, cancel=cancelled)
     assert result.results[0].result.error.code == "COMMAND_CANCELLED"
     assert host.ran == []
+
+
+async def _while_last_runs(
+    *names: str, wait: int = 0, middleware: list[Any] | None = None
+) -> tuple[Host, Any]:
+    """Sends ``names`` as an ordinary batch and, while its last entry runs, an atomic batch of them.
+    Answers that batch's result, which the test checks: the engine would turn an assertion that
+    fails inside a handler into the entry's result."""
+    seen: list[Any] = []
+
+    async def enter(_context: Any) -> None:
+        if not seen:
+            seen.append(None)
+            host.now += wait
+            seen[0] = await host.send(_batch(*names))
+
+    host = Host(during={names[-1]: enter}, middleware=middleware)
+    await host.send({"commands": [{"command": name, "input": {}} for name in names]})
+    return host, seen[0]
+
+
+@pytest.mark.parametrize(
+    ("last", "code", "runs"),
+    [("note-write", None, 1), ("always-fail", "CONFLICT", 1), ("always-busy", "BUSY", 2)],
+)
+async def test_an_entry_running_elsewhere_is_resumed_by_a_repeat_once_it_ends(last, code, runs):
+    host, stopped = await _while_last_runs("credit-add", last)
+    assert stopped.error.code == "IDEMPOTENCY_IN_PROGRESS"
+    assert stopped.error.retryable is True
+    repeat = await host.send(_batch("credit-add", last))
+    assert (repeat.error.code if repeat.error else None) == code
+    # The other call's credit is never undone.
+    assert host.ran == ["credit-add", *[last] * runs]
+
+
+async def test_the_other_calls_entries_stay_in_place_once_its_lease_is_over():
+    host, late = await _while_last_runs("credit-add", "note-write", wait=LEASE_MS + 1)
+    assert late.error.code == "OUTCOME_UNKNOWN"
+    assert late.error.retryable is False
+    assert late.summary.rolled_back == 0
+    assert late.summary.not_rolled_back == ["cmd-0"]
+    assert host.ran == ["credit-add", "note-write"]
+
+
+@pytest.mark.parametrize(
+    ("first", "middleware", "ran"),
+    [
+        # The key is not held for a caller whom only middleware names.
+        ("credit-add", [_auth], ["credit-add", "note-write"]),
+        # A natural entry would run again.
+        ("level-set", [], ["level-set", "note-write", "level-set"]),
+    ],
+)
+async def test_an_entry_running_elsewhere_is_not_retryable(first, middleware, ran):
+    host, stopped = await _while_last_runs(first, "note-write", middleware=middleware)
+    assert stopped.error.code == "IDEMPOTENCY_IN_PROGRESS"
+    assert stopped.error.retryable is False
+    assert stopped.summary.not_rolled_back == ["cmd-0"]
+    assert host.ran == ran
+
+
+async def test_a_replayed_entry_stays_when_only_middleware_names_the_caller():
+    host = Host(middleware=[_auth])
+    await host.send({"commands": ROLLS_BACK["commands"]})
+    result = await host.send(ROLLS_BACK)
+    assert result.summary.rolled_back == 0
+    assert result.summary.not_rolled_back == ["cmd-0"]
+    assert host.ran == ["credit-add", "always-fail"]
+
+
+class _Hold:
+    """A reservation written before ``held`` existed."""
+
+    context = CommandContext(idempotency_key=KEY)
+
+    def refusal(self) -> None:
+        return None
+
+    async def settle(self, _spent: bool) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("key", "declared", "undone"),
+    [(KEY, "keyed", 0), (KEY, None, 1), (KEY, "unsaid", 1), (None, "keyed", 1)],
+)
+async def test_only_a_keyed_entry_of_a_keyed_batch_stops_without_a_rollback(key, declared, undone):
+    async def execute(name: str, _input: Any, _context: Any) -> CommandResult[Any]:
+        if name == "held":
+            return error("IDEMPOTENCY_IN_PROGRESS", "Running", suggestion="Wait", retryable=True)
+        return success({}, undo_command="debit", undo_args={}) if name == "credit" else success({})
+
+    async def reserve(*_args: Any) -> _Hold:
+        return _Hold()
+
+    result = await execute_batch(
+        _batch("credit", "held"),
+        execute,
+        CommandContext(idempotency_key=key),
+        ExecutorOptions(
+            validate_command=lambda *_args: None,
+            reserve_batch=reserve if key else None,
+            idempotency_of=None if declared == "unsaid" else lambda _name: declared,
+        ),
+    )
+    assert result.error.code == "IDEMPOTENCY_IN_PROGRESS"
+    # A request without a key is answered as before: nothing is left to reconcile.
+    assert result.error.retryable is (key is None)
+    assert result.summary.rolled_back == undone

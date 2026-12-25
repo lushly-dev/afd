@@ -29,6 +29,13 @@ CommandError invalid_batch_error() {
                         {.suggestion = invalid_batch_suggestion});
 }
 
+// What a caller does about a keyed atomic batch whose entries stay in place (A13, A14).
+std::string missing_only(const std::string& label, bool wait) {
+    return (wait ? "Wait for " + label + " to end, then check" : std::string("Check")) +
+           " which entries are in effect, and send only the missing ones with a new idempotency "
+           "key";
+}
+
 BatchResult rejected(const Clock& clock) {
     const std::string now = wire::iso8601_utc(clock.wall_ms());
     return create_failed_batch_result(
@@ -611,6 +618,16 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             return !undo_of(completed[idx]).has_value() && options.is_read_only &&
                    options.is_read_only(commands[idx].command);
         };
+        // Whether the idempotency step replayed the entry, so this batch did not apply it (A8).
+        const auto is_replay = [&](const BatchCommandResult& entry) -> bool {
+            return reservation && entry.result.metadata &&
+                   entry.result.metadata->extra.is_object() &&
+                   entry.result.metadata->extra.value("idempotentReplay", Json()) == Json(true);
+        };
+        const auto idempotency_of = [&](std::size_t idx) -> std::optional<IdempotencySupport> {
+            return options.idempotency_of ? options.idempotency_of(commands[idx].command)
+                                          : std::nullopt;
+        };
         const auto unrolled_from = [&](std::size_t from) -> std::vector<std::string> {
             std::vector<std::string> ids;
             for (std::size_t m = from + 1; m-- > 0;) {
@@ -625,13 +642,35 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         std::vector<std::string> not_rolled_back;
         std::optional<CommandError> rollback_error;
         bool undo_started = false;
-        for (std::size_t j = *failed_index; j-- > 0;) {
+        const bool keyed =
+            detail::resolve_idempotency_key(context).kind == detail::CallIdempotencyKey::Kind::key;
+        const std::optional<CommandError> trigger = completed[*failed_index].result.error;
+        // A14: another call is still running the entry, and may count on the earlier ones: undo
+        // nothing.
+        const bool runs_elsewhere = keyed && trigger &&
+                                    trigger->code == error_codes::IDEMPOTENCY_IN_PROGRESS &&
+                                    idempotency_of(*failed_index) == IdempotencySupport::keyed;
+        if (runs_elsewhere && *failed_index > 0) {
+            not_rolled_back = unrolled_from(*failed_index - 1);
+        }
+        for (std::size_t j = runs_elsewhere ? 0 : *failed_index; j-- > 0;) {
             const auto& entry = completed[j];
+            if (skip_read_only(j)) {
+                continue;
+            }
+            if (is_replay(entry)) {
+                rollback_error = create_error(
+                    error_codes::COMMAND_EXECUTION_ERROR,
+                    "Entry '" + entry.id + "' (" + entry.command +
+                        ") replayed an earlier call, so this batch did not apply it",
+                    {.suggestion =
+                         "Leave the entry in place: the earlier call reported it as applied",
+                     .retryable = false});
+                not_rolled_back = unrolled_from(j);
+                break;
+            }
             const auto undo_cmd = undo_of(entry);
             if (!undo_cmd) {
-                if (skip_read_only(j)) {
-                    continue;
-                }
                 rollback_error = create_error(
                     error_codes::COMMAND_EXECUTION_ERROR,
                     "Entry '" + entry.id + "' (" + entry.command +
@@ -708,30 +747,84 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             reservation->settle(undo_started);
         }
         const auto& failed_entry = completed[*failed_index];
-        const std::optional<CommandError> trigger = failed_entry.result.error;
         const std::string label = failed_entry.id + " (" + failed_entry.command + ")";
+        Json details = {
+            {"failedCommandId", failed_entry.id},    {"failedCommandIndex", failed_entry.index},
+            {"failedCommand", failed_entry.command}, {"rolledBack", rolled_back},
+            {"notRolledBack", not_rolled_back},
+        };
+        if (rollback_error) {
+            details["rollbackError"] = Json(*rollback_error);
+        }
+        const auto joined = [](const std::vector<std::string>& ids) {
+            std::string text;
+            for (const auto& id : ids) {
+                text += (text.empty() ? "" : ", ") + id;
+            }
+            return text;
+        };
+        const std::string joined_unrolled = joined(not_rolled_back);
+        if (runs_elsewhere) {
+            // The other call may still apply the later entries, and a `natural` entry that runs
+            // again could overwrite one that is only replayed. So every entry must be answered by
+            // its key or change nothing.
+            const auto may_repeat = [&](std::size_t idx) {
+                return idempotency_of(idx) == IdempotencySupport::keyed || skip_read_only(idx);
+            };
+            bool resumable = reservation && reservation->held && reservation->held() &&
+                             trigger->retryable == true;
+            for (std::size_t idx = 0; idx < completed.size(); ++idx) {
+                resumable = resumable && may_repeat(idx);
+            }
+            const std::string message =
+                "Atomic batch stopped at " + label +
+                ", which is still running in another call: nothing was rolled back" +
+                (joined_unrolled.empty() ? "" : ", still in effect: " + joined_unrolled);
+            const std::string advice =
+                resumable ? "Send the same batch again shortly with the same idempotency key" +
+                                (joined_unrolled.empty()
+                                     ? std::string()
+                                     : ", and leave " + joined_unrolled + " in place until then")
+                          : missing_only("the call that is running " + label, true);
+            details["meta"] = std::string(afd_idempotency_key_meta_key);
+            BatchResult batch =
+                make_atomic_batch(std::move(completed), rolled_back, std::move(not_rolled_back));
+            batch.success = false;
+            batch.confidence = 0;
+            batch.reasoning = message;
+            batch.error = create_error(
+                error_codes::IDEMPOTENCY_IN_PROGRESS, message,
+                {.suggestion = advice,
+                 .retryable = resumable,
+                 .recovery = resumable ? Recovery{.kind = RecoveryKind::retry, .after_ms = 1000}
+                                       : Recovery{.kind = RecoveryKind::external},
+                 .details = std::move(details)});
+            return batch;
+        }
         // A repeat under a key whose rollback began would replay results that were undone (A13).
-        const bool key_spent = undo_started && detail::resolve_idempotency_key(context).kind ==
-                                                   detail::CallIdempotencyKey::Kind::key;
+        const bool key_spent = undo_started && keyed;
+        // A rollback stops at the first one it reaches, so none of these was undone.
+        std::vector<std::string> replayed;
+        for (std::size_t idx = 0; idx < *failed_index; ++idx) {
+            if (is_replay(completed[idx]) && !skip_read_only(idx)) {
+                replayed.push_back(completed[idx].id);
+            }
+        }
+        // Undoing an entry left in place and repeating its key would replay it as a success (A13).
+        const bool left_in_place =
+            keyed && !not_rolled_back.empty() && (!undo_started || !replayed.empty());
         const auto trigger_is = [&trigger](std::string_view code) {
             return trigger && trigger->code == code;
         };
         // Under a new key nothing stops the failed entry from being applied twice.
         const bool uncertain_entry =
             trigger_is(error_codes::BATCH_TIMEOUT) || trigger_is(error_codes::COMMAND_CANCELLED) ||
-            (key_spent && (trigger_is(error_codes::TIMEOUT) ||
-                           trigger_is(error_codes::COMMAND_EXECUTION_ERROR) ||
-                           trigger_is(error_codes::OUTCOME_UNKNOWN) ||
-                           trigger_is(error_codes::IDEMPOTENCY_IN_PROGRESS)));
+            ((key_spent || left_in_place) && (trigger_is(error_codes::TIMEOUT) ||
+                                              trigger_is(error_codes::COMMAND_EXECUTION_ERROR) ||
+                                              trigger_is(error_codes::OUTCOME_UNKNOWN) ||
+                                              trigger_is(error_codes::IDEMPOTENCY_IN_PROGRESS)));
         const std::string outcome_note =
             uncertain_entry ? " (entry may still have taken effect)" : "";
-        std::string joined_unrolled;
-        for (std::size_t k = 0; k < not_rolled_back.size(); ++k) {
-            if (k > 0) {
-                joined_unrolled += ", ";
-            }
-            joined_unrolled += not_rolled_back[k];
-        }
         std::string reasoning = not_rolled_back.empty()
                                     ? "Atomic batch failed at " + label + outcome_note +
                                           ": rolled back " + std::to_string(rolled_back) +
@@ -740,7 +833,9 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
                                           ": rolled back " + std::to_string(rolled_back) +
                                           " prior, " + std::to_string(not_rolled_back.size()) +
                                           " not rolled back (" + joined_unrolled + ")";
-        if (key_spent && !not_rolled_back.empty()) {
+        if (!replayed.empty()) {
+            reasoning += "; in effect from an earlier call: " + joined(replayed);
+        } else if (key_spent && !not_rolled_back.empty()) {
             reasoning += "; reconcile " + joined_unrolled + " first";
         }
         std::string steps = uncertain_entry ? "Check whether " + label + " took effect" : "";
@@ -752,7 +847,9 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         const bool retryable =
             !key_spent && steps.empty() && trigger && trigger->retryable.value_or(false);
         std::string suggestion;
-        if (key_spent && !steps.empty()) {
+        if (left_in_place) {
+            suggestion = missing_only(label, uncertain_entry);
+        } else if (key_spent && !steps.empty()) {
             suggestion = steps +
                          ", then send the batch again with a new idempotency key if nothing "
                          "it did is still in effect";
@@ -765,14 +862,6 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             suggestion = trigger && trigger->suggestion
                              ? *trigger->suggestion
                              : "Fix the failing command and retry the atomic batch";
-        }
-        Json details = {
-            {"failedCommandId", failed_entry.id},    {"failedCommandIndex", failed_entry.index},
-            {"failedCommand", failed_entry.command}, {"rolledBack", rolled_back},
-            {"notRolledBack", not_rolled_back},
-        };
-        if (rollback_error) {
-            details["rollbackError"] = Json(*rollback_error);
         }
         const std::string err_code =
             trigger ? trigger->code : std::string(error_codes::COMMAND_EXECUTION_ERROR);
