@@ -20,6 +20,7 @@ import {
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
+	type DirectCommandRegistry,
 	type JournalReplayTarget,
 	type ReplayDifference,
 	type ReplayEntryReport,
@@ -50,6 +51,8 @@ import { REPLAY_RECORDED_QUERIES, recordedCommand } from './replay-recorded.js';
 import type { MembershipV1 } from './scope/access.js';
 import { CALL_MARK } from './scope/runtime.js';
 import { createFixedEnvironment } from './session.js';
+import { NOTIFICATION_TABLE } from './settings/notifications.js';
+import { createNestedAsks } from './testing-asks.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
 
 /** The link index, which A4 builds from the reference workspace's links (documents specification, 9.3). */
@@ -99,8 +102,6 @@ export {
 } from './session.js';
 /** The resolver's collision rule and the overrides' check, which the chrome's settings chunk repeats (step 7). */
 export { keysCollide } from './settings/keybinding-resolve.js';
-/** The notices' table, so a chrome test writes a row as a later step's confirmation would be (#2801). */
-export { NOTIFICATION_TABLE } from './settings/notifications.js';
 export { overridesProblem } from './settings/setting-sections.js';
 export {
 	documentsDeployment,
@@ -124,6 +125,8 @@ export {
 	probeDeployment,
 	probeViewManifest,
 } from './testing-probe.js';
+/** The notices' table, so a chrome test writes a row as a later step's confirmation would be (#2801). */
+export { NOTIFICATION_TABLE };
 
 // ─── Replay ─────────────────────────────────────────────────────────────────────
 
@@ -798,9 +801,10 @@ export async function replayKernel(
 		drive,
 		startPage: () => startPage(session),
 	};
+	const store = options.store ?? new MemoryAdapter();
 	const parts: KernelParts = await createKernelParts(
 		{
-			store: options.store ?? new MemoryAdapter(),
+			store,
 			storeKind: 'memory',
 			journal: new MemoryJournalSink(),
 			auth,
@@ -841,6 +845,106 @@ export async function replayKernel(
 				);
 			for (const child of childrenOf.get(entry.traceId) ?? []) await keepReceived(child);
 		};
+		/** Runs a call on the registry its entry was recorded on, as the person or agent it was recorded for. */
+		const runEntry = async (
+			name: string,
+			input: unknown,
+			context: CommandContext,
+			entry: JournalEntry | undefined,
+			admitted?: DirectCommandRegistry
+		): Promise<CommandResult> => {
+			// A call `run` made, as each entry was: the actor's changes replay as they ran (3.4).
+			(context as Record<symbol, unknown>)[CALL_MARK] = 'run';
+			const { registries } = parts;
+			// Boot's own work is in a registry of its own, which only boot and a replay reach (2.2). An app's call to
+			// another app's command replays on the `apps` registry with its recorded caller, re-checking the grant (9.1).
+			const registry = admitted
+				? admitted
+				: BOOT_ONLY.includes(name)
+					? registries.boot
+					: context.interface === 'agent'
+						? registries.agent
+						: context.interface === 'apps'
+							? (registries.apps ?? registries.palette)
+							: registries.palette;
+			let replayPrincipal: import('./scope/principal.js').KernelPrincipalV1 | undefined;
+			let restoreSession: { had: string | null } | undefined;
+			if (options.gate === 'principal') {
+				const ownContext = context as Record<symbol, unknown>;
+				if (BOOT_ONLY.includes(name)) ownContext[KERNEL_OWN] = 'boot';
+				else if (name === 'agent-member-settle') ownContext[KERNEL_OWN] = 'hook';
+				else if (name === 'app-instance-refresh' && entry?.actor === undefined)
+					ownContext[KERNEL_OWN] = 'instance';
+				else if (entry?.actor?.id && entry.actor.kind === 'human' && parts.admitPrincipal) {
+					const role = options.membership?.members.get(entry.actor.id) ?? null;
+					replayPrincipal = parts.admitPrincipal({
+						actor: { kind: 'human', id: entry.actor.id },
+						person: entry.actor.id,
+						role,
+						digest: options.membership?.digest ?? '',
+					});
+					(context as Record<string, unknown>).principal = replayPrincipal;
+				} else if (
+					entry?.actor?.kind === 'agent' &&
+					entry.actor.id === 'copilot' &&
+					typeof entry.actor.onBehalfOf === 'string' &&
+					parts.admitPrincipal
+				) {
+					// The hosted copilot's call (phase 5's 10.2.4): its reserved principal for the recorded person.
+					const person = entry.actor.onBehalfOf;
+					replayPrincipal = parts.admitPrincipal({
+						actor: { kind: 'agent', id: 'copilot', onBehalfOf: person },
+						person,
+						role: options.membership?.members.get(person) ?? null,
+						digest: options.membership?.digest ?? '',
+						copilot: true,
+					});
+					(context as Record<string, unknown>).principal = replayPrincipal;
+				}
+			} else if (
+				((entry?.command === 'notification-act' &&
+					(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined) ||
+					entry?.command === 'account-delete') &&
+				entry.actor?.kind === 'human' &&
+				typeof entry.actor.id === 'string'
+			) {
+				// A concurrent `session-settle` may have finished before `notification-act` (#2253) or
+				// `account-delete` (#2771, whose provider call signs out and triggers `session-settle` before the
+				// command returns), signing out the replay's `MockAuthAdapter` first. Restore `entry.actor.id`
+				// for this call so its handler replays its local effects cleanly.
+				const current = auth.getSession();
+				const currentId = current.status === 'authenticated' ? current.user.id : null;
+				if (currentId !== entry.actor.id) {
+					restoreSession = { had: currentId };
+					drive(entry.actor.id);
+				}
+			}
+			nextRedirect =
+				entry?.context?.parent === undefined ? recordedRedirectOutcome(entry) : undefined;
+			try {
+				return await registry.execute(name, input, context);
+			} finally {
+				nextRedirect = undefined;
+				if (replayPrincipal) parts.retirePrincipal?.(replayPrincipal);
+				if (restoreSession !== undefined) drive(restoreSession.had);
+			}
+		};
+		const asks = createNestedAsks({
+			parts,
+			entries: ordered,
+			byTrace,
+			deployment: options.deployment,
+			store,
+			table: NOTIFICATION_TABLE,
+			run: runEntry,
+			same: (result, entry) => {
+				const ignore = [...REPLAY_IGNORE, ...(options.ignore ?? [])];
+				return sameJson(stripPaths(result, ignore), stripPaths(entry.result, ignore));
+			},
+			equal: sameJson,
+			page: ({ traceId }) => traceBaseOf(traceId),
+			differs: (traceId, problem) => nested.problems.set(traceId, problem),
+		});
 		/** The entry `replayJournal` replays next, from its `context` option, which it reads first for each entry. */
 		let replaying: JournalEntry | undefined;
 		const target: JournalReplayTarget & { readonly interface?: string } = {
@@ -1016,80 +1120,7 @@ export async function replayKernel(
 					}
 					return entry.result;
 				}
-				// A call `run` made, as each entry was: the actor's changes replay as they ran (3.4).
-				(context as Record<symbol, unknown>)[CALL_MARK] = 'run';
-				const { registries } = parts;
-				// Boot's own work is in a registry of its own, which only boot and a replay reach (2.2). An app's call to
-				// another app's command replays on the `apps` registry with its recorded caller, re-checking the grant (9.1).
-				const registry = BOOT_ONLY.includes(name)
-					? registries.boot
-					: context.interface === 'agent'
-						? registries.agent
-						: context.interface === 'apps'
-							? (registries.apps ?? registries.palette)
-							: registries.palette;
-				let replayPrincipal: import('./scope/principal.js').KernelPrincipalV1 | undefined;
-				let restoreSession: { had: string | null } | undefined;
-				if (options.gate === 'principal') {
-					const ownContext = context as Record<symbol, unknown>;
-					if (BOOT_ONLY.includes(name)) ownContext[KERNEL_OWN] = 'boot';
-					else if (name === 'agent-member-settle') ownContext[KERNEL_OWN] = 'hook';
-					else if (name === 'app-instance-refresh' && entry?.actor === undefined)
-						ownContext[KERNEL_OWN] = 'instance';
-					else if (entry?.actor?.id && entry.actor.kind === 'human' && parts.admitPrincipal) {
-						const role = options.membership?.members.get(entry.actor.id) ?? null;
-						replayPrincipal = parts.admitPrincipal({
-							actor: { kind: 'human', id: entry.actor.id },
-							person: entry.actor.id,
-							role,
-							digest: options.membership?.digest ?? '',
-						});
-						(context as Record<string, unknown>).principal = replayPrincipal;
-					} else if (
-						entry?.actor?.kind === 'agent' &&
-						entry.actor.id === 'copilot' &&
-						typeof entry.actor.onBehalfOf === 'string' &&
-						parts.admitPrincipal
-					) {
-						// The hosted copilot's call (phase 5's 10.2.4): its reserved principal for the recorded person.
-						const person = entry.actor.onBehalfOf;
-						replayPrincipal = parts.admitPrincipal({
-							actor: { kind: 'agent', id: 'copilot', onBehalfOf: person },
-							person,
-							role: options.membership?.members.get(person) ?? null,
-							digest: options.membership?.digest ?? '',
-							copilot: true,
-						});
-						(context as Record<string, unknown>).principal = replayPrincipal;
-					}
-				} else if (
-					((entry?.command === 'notification-act' &&
-						(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined) ||
-						entry?.command === 'account-delete') &&
-					entry.actor?.kind === 'human' &&
-					typeof entry.actor.id === 'string'
-				) {
-					// A concurrent `session-settle` may have finished before `notification-act` (#2253) or
-					// `account-delete` (#2771, whose provider call signs out and triggers `session-settle` before the
-					// command returns), signing out the replay's `MockAuthAdapter` first. Restore `entry.actor.id`
-					// for this call so its handler replays its local effects cleanly.
-					const current = auth.getSession();
-					const currentId = current.status === 'authenticated' ? current.user.id : null;
-					if (currentId !== entry.actor.id) {
-						restoreSession = { had: currentId };
-						drive(entry.actor.id);
-					}
-				}
-				let result: CommandResult;
-				nextRedirect =
-					entry?.context?.parent === undefined ? recordedRedirectOutcome(entry) : undefined;
-				try {
-					result = await registry.execute(name, input, context);
-				} finally {
-					nextRedirect = undefined;
-					if (replayPrincipal) parts.retirePrincipal?.(replayPrincipal);
-					if (restoreSession !== undefined) drive(restoreSession.had);
-				}
+				let result = await runEntry(name, input, context, entry);
 				// Pre-Step-14 `limit-usage-get` journal entries omitted `data.runs` (phase 5 step 14, 9.8).
 				// Strip `runs` during comparison ONLY when the recorded entry lacked `runs`; compare strictly otherwise.
 				if (
@@ -1191,21 +1222,30 @@ export async function replayKernel(
 				return result;
 			},
 		};
-		const report = withNestedProblems(
-			await replayJournal(target, ordered, {
-				ignore: [...REPLAY_IGNORE, ...(options.ignore ?? [])],
-				context: (entry) => {
-					// Every entry before this one has run: the bus decides their readers now, with the state they left, as the
-					// live kernel decided each when it was appended (phase 5's 9.2).
-					internals.events?.replayed(ordered, entry.seq - 1);
-					replaying = entry;
-					return {};
-				},
-			}),
-			ordered,
-			nested.problems,
-			recorded
-		);
+		/** {@link target}, asking again what each nested entry asked the person (#5694). */
+		const asking: typeof target = {
+			get interface() {
+				return target.interface;
+			},
+			async execute(name: string, input: unknown, context: CommandContext = {}) {
+				const result = await target.execute(name, input, context);
+				const entry = byTrace.get(context.traceId);
+				if (entry) await asks.replayed(entry, context);
+				return result;
+			},
+		};
+		const replayed = await replayJournal(asking, ordered, {
+			ignore: [...REPLAY_IGNORE, ...(options.ignore ?? [])],
+			context: (entry) => {
+				// Every entry before this one has run: the bus decides their readers now, with the state they left, as the
+				// live kernel decided each when it was appended (phase 5's 9.2).
+				internals.events?.replayed(ordered, entry.seq - 1);
+				replaying = entry;
+				return {};
+			},
+		});
+		asks.end();
+		const report = withNestedProblems(replayed, ordered, nested.problems, recorded);
 		// Every original entry, re-executed or answered from its record, once, in journal order (phase 5's 9.2): AFD's
 		// replay never appends, so the bus projects the journal it replays, and its rows match the live kernel's.
 		internals.events?.replayed(ordered, Number.POSITIVE_INFINITY);

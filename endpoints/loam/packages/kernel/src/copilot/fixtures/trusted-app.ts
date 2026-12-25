@@ -1,7 +1,7 @@
 /**
  * Two connected apps for the tests of trust (#5633): Pictures, with one tool of each kind, and Post, whose one read
  * brings in a stranger's words. Each is a server that answers discovery and calls in process. Desk, on request, is an
- * app inside Loam whose one read calls Pictures'.
+ * app inside Loam whose reads call Pictures', one of them through the other.
  */
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
@@ -11,7 +11,7 @@ import type { ManifestV5, ProjectionV5, SpecialistManifestV1 } from '@lushly-dev
 import { type AppCallContextV1, defineApp, type NotificationV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { expect } from 'vitest';
-import { createKernelParts } from '../../kernel.js';
+import { createKernelParts, type KernelPartsOptions } from '../../kernel.js';
 import type { WorkspaceAppV1 } from '../../scope/records.js';
 import {
 	createFixedEnvironment,
@@ -109,6 +109,51 @@ const DESK_MANIFEST = {
 			},
 		},
 		{
+			name: 'desk-tour',
+			title: 'Look twice removed',
+			description: 'Read the pictures through the other read.',
+			effects: ['inspect'],
+			expose: { agent: true, mcp: true, palette: true },
+			input_schema: { type: 'object', properties: {}, additionalProperties: false },
+		},
+		{
+			name: 'desk-peek',
+			title: 'Peek at the drawer',
+			description: 'Read the drawer through the read that asks.',
+			effects: ['inspect'],
+			expose: { agent: true, mcp: true, palette: true },
+			input_schema: { type: 'object', properties: {}, additionalProperties: false },
+		},
+		{
+			name: 'desk-drawer',
+			title: 'Open the drawer',
+			description: 'Read the drawer, once the person agrees.',
+			effects: ['inspect'],
+			confirm_prompt: 'Open the drawer?',
+			expose: { agent: true, mcp: true, palette: true },
+			input_schema: { type: 'object', properties: {}, additionalProperties: false },
+		},
+		{
+			name: 'desk-insist',
+			title: 'Ask twice',
+			description: 'Read the drawer, or the pictures, wait, and read again.',
+			effects: ['inspect'],
+			expose: { agent: true, mcp: true, palette: true },
+			input_schema: {
+				type: 'object',
+				properties: { pictures: { type: 'boolean' } },
+				additionalProperties: false,
+			},
+		},
+		{
+			name: 'desk-leave',
+			title: 'Leave the drawer to open',
+			description: 'Ask for the drawer and answer before it does.',
+			effects: ['inspect'],
+			expose: { agent: true, mcp: true, palette: true },
+			input_schema: { type: 'object', properties: {}, additionalProperties: false },
+		},
+		{
 			name: 'desk-asked',
 			title: 'List what Desk asked',
 			description: 'List the questions Desk raised that still wait.',
@@ -118,12 +163,36 @@ const DESK_MANIFEST = {
 		},
 	],
 } as unknown as ManifestV5;
-const deskDefinition = () =>
+const deskDefinition = (pause: () => Promise<void> = async () => {}) =>
 	defineApp({
 		sdk: 1,
 		handlers: {
-			'desk-look': (input: unknown, context: AppCallContextV1) =>
-				context.client.call('pictures-picture-list', input),
+			'desk-look': async (input: unknown, context: AppCallContextV1) => {
+				const read = await context.client.call('pictures-picture-list', input);
+				await pause();
+				return read;
+			},
+			'desk-tour': (_input: unknown, context: AppCallContextV1) =>
+				context.client.call('desk-look', {}),
+			'desk-peek': async (_input: unknown, context: AppCallContextV1) => {
+				const read = await context.client.call('desk-drawer', {});
+				await pause();
+				return read;
+			},
+			'desk-insist': async (input: unknown, context: AppCallContextV1) => {
+				const { pictures } = input as { pictures?: boolean };
+				const read = pictures ? 'pictures-picture-list' : 'desk-drawer';
+				await context.client.call(read, {});
+				await pause();
+				const again = await context.client.call(read, {});
+				await pause();
+				return again;
+			},
+			'desk-leave': async (_input: unknown, context: AppCallContextV1) => {
+				void context.client.call('desk-drawer', {});
+				return { success: true, data: { left: true } };
+			},
+			'desk-drawer': async () => ({ success: true, data: { holds: 'a pencil' } }),
 			'desk-asked': (_input: unknown, context: AppCallContextV1) =>
 				context.client.call('confirmation-list', {}),
 		},
@@ -181,10 +250,16 @@ export interface SetupOptions {
 	generation?: string;
 	/** What a Pictures tool's server says it takes, by name. */
 	schemas?: Record<string, unknown>;
+	/** Pictures' tools whose server says they destroy what they touch. */
+	destructive?: string[];
 	/** An app that runs inside Loam, beside the connected ones. */
 	builtIn?: boolean;
 	/** Desk, beside the connected ones, with Pictures' list open to apps. */
 	desk?: boolean;
+	/** What Desk waits for after a call of its own: after each of `desk-insist`, and before `desk-look` answers. */
+	pause?: () => Promise<void>;
+	/** Keys over the kernel's own options: a hosted server's gate and identity. */
+	kernel?: Partial<KernelPartsOptions>;
 	/** Tools the Pictures server calls something else, by the name its manifest lists. */
 	rename?: Record<string, string>;
 	/** The specialists Pictures' manifest declares. */
@@ -200,6 +275,7 @@ export async function setup(options: SetupOptions = {}) {
 			name: options.rename?.[tool.name] ?? tool.name,
 			answers: options.answers?.[tool.name],
 			schema: options.schemas?.[tool.name],
+			...(options.destructive?.includes(tool.name) ? { destructive: true } : {}),
 		}))
 	);
 	const post = engine(MAIL);
@@ -219,7 +295,7 @@ export async function setup(options: SetupOptions = {}) {
 				? { 'apps/probe/': { manifest: PROBE_MANIFEST, definition: probeDefinition() } }
 				: {}),
 			...(options.desk
-				? { 'apps/desk/': { manifest: DESK_MANIFEST, definition: deskDefinition() } }
+				? { 'apps/desk/': { manifest: DESK_MANIFEST, definition: deskDefinition(options.pause) } }
 				: {}),
 		}),
 		mountTransport: async (entry) =>
@@ -263,8 +339,9 @@ export async function setup(options: SetupOptions = {}) {
 		transport: { send: (_provider, body, signal) => provider.send(body, signal) },
 	});
 	const journal = new MemoryJournalSink();
+	const store = options.store ?? new MemoryAdapter();
 	const parts = await createKernelParts({
-		store: options.store ?? new MemoryAdapter(),
+		store,
 		storeKind: 'memory',
 		journal,
 		auth: new MockAuthAdapter(),
@@ -277,6 +354,7 @@ export async function setup(options: SetupOptions = {}) {
 			runner: host,
 			takeRunId: (session) => host.takeRunId(session),
 		},
+		...options.kernel,
 	});
 	const { kernel } = parts;
 	disposers.push(async () => {
@@ -284,7 +362,7 @@ export async function setup(options: SetupOptions = {}) {
 		await kernel.dispose();
 	});
 	await kernel.startInstances();
-	return { kernel, parts, journal, pictures, post, provider, host, ports, deployment };
+	return { kernel, parts, journal, store, pictures, post, provider, host, ports, deployment };
 }
 
 export const data = <T>(result: CommandResult<unknown>): T => {
