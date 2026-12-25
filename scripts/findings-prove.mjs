@@ -39,6 +39,7 @@ import {
 import {
 	checkFor,
 	commandRunsIn,
+	driverProofStep,
 	narrowedVitest,
 	narrowJsSteps,
 	pytestProofStep,
@@ -64,11 +65,15 @@ import {
 	commandFolders,
 	commandPaths,
 	commandResult,
+	driverRefusal,
+	driverRuns,
 	ended,
 	gitPath,
 	jobOwns,
 	loadFailure,
 	namesFile,
+	notRun,
+	passed,
 	pytestErrors,
 	ranNoTest,
 	runnerNotStarted,
@@ -76,6 +81,7 @@ import {
 	runsPythonTool,
 	rustOwn,
 	slashed,
+	timedOutResult,
 	vitestPassedFile,
 	wasThere,
 } from './findings-prove-classify.mjs';
@@ -895,6 +901,7 @@ async function runGroup(
 					...step,
 					shell: `${step.shell}${/\s--(?:\s|$)/.test(step.shell) ? '' : ' --'} ${filters.join(' ')}`,
 				};
+			else if (step.driver) run = driverProofStep(step, jobs);
 			// pytest -q names only failures: -rA lists each case that passed as well.
 			else if (!group.command && step.kind === 'test' && /\bpytest\b/.test(step.shell ?? '')) {
 				run = pytestProofStep(step, jobs, worktree);
@@ -918,7 +925,15 @@ async function runGroup(
 			// Read once: decoded here for the proof's own checks, and given to Botcore's reader whole.
 			const bytes = readFileSync(file);
 			const text = bytes.toString('utf8');
-			if (step.kind === 'test') {
+			if (step.driver) {
+				const why = driverRefusal(ran, text);
+				if (why) {
+					for (const job of pending) settle(job, { result: 'could-not-replay', why });
+					pending.clear();
+					break;
+				}
+				for (const job of driverRuns(text, pending)) shown.add(job);
+			} else if (step.kind === 'test') {
 				const ranHere = cargoCasesRun(text);
 				for (const name of ranHere) seen.add(name);
 				for (const job of pending) {
@@ -1039,23 +1054,6 @@ async function runGroup(
 		}
 	}
 }
-
-/** A check stopped at the step time limit (lushly-dev/afd#3665). */
-export const timedOutResult = (step, ran) => ({
-	result: 'timed-out',
-	why: `the check did not finish on the reviewed state: ${step.label} ${ended(ran)}`,
-});
-
-const passed = (job) => ({
-	result: 'passed-without-the-change',
-	why: 'the check passed on the reviewed state',
-	cases: job.cases ? bounded(job.cases) : [],
-});
-
-const notRun = (job) => ({
-	result: 'failed-otherwise',
-	why: `nothing in the check's output shows that ${list(job.tests)} ran`,
-});
 
 /**
  * Botcore's failing-test reader on a step's log. The log goes on standard input: the reader's

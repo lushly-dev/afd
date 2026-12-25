@@ -21,16 +21,23 @@ The ``packages`` dependency group installs what the siblings need beyond Botcore
 
     uv sync --frozen --extra dev --extra mcp --extra cdp --group packages
     uv run --frozen python scripts/package_tests.py
+
+``--only <file>...`` runs test files of one package the way the whole run does (same process,
+folder, path and arguments), listing each case and leaving out the package's coverage floor. The
+repository's ``scripts/report-test-changes.mjs --prove-added`` replays added tests with it. A file
+no run here holds is refused by name, with exit code ``NOT_SUPPORTED``.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
 import tempfile
 import tomllib
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,6 +46,12 @@ PYTEST_ARGS = ("-q", "-p", "no:cacheprovider")
 OWN_GATE = frozenset({"botcore-factory"})
 #: The integration scenarios, without the tier that needs a signed-in Copilot CLI.
 INTEGRATION = ("tests/integration", "-m", "not live")
+#: The exit code of ``--only`` for files it cannot replay: outside pytest's own codes (0 to 5).
+NOT_SUPPORTED = 64
+
+
+class UnsupportedError(Exception):
+    """``--only`` was given files that no one run here holds."""
 
 
 @dataclass(frozen=True)
@@ -103,29 +116,69 @@ def runs(root: Path = ROOT) -> list[Run]:
     return [*found, Run("tests/integration (not live)", root, INTEGRATION)]
 
 
-def main(root: Path = ROOT) -> int:
+def replay_run(files: Sequence[str], root: Path = ROOT) -> Run:
+    """The one run of ``runs`` that holds ``files`` (relative to ``root``), limited to them."""
+    chosen: Run | None = None
+    names: list[str] = []
+    known = runs(root)
+    for file in files:
+        path = Path(os.path.normpath(root / file))
+        run = next((run for run in known if path.is_relative_to(run.cwd / run.args[0])), None)
+        if run is None:
+            raise UnsupportedError(f"{file} is in no package whose tests this script runs")
+        if chosen not in (None, run):
+            raise UnsupportedError(f"the files are in more than one package: {', '.join(files)}")
+        chosen = run
+        names.append(path.relative_to(run.cwd).as_posix())
+    if chosen is None:
+        raise UnsupportedError("no file was named")
+    # The floor is the whole package's, so a few of its files cannot be held to it.
+    rest = (arg for arg in chosen.args[1:] if arg != "--cov")
+    return replace(chosen, args=(*names, *rest, "-rA"))
+
+
+def execute(run: Run, coverage_file: Path, root: Path = ROOT) -> int:
+    """Runs one pytest process with every sibling's ``src`` on its path; its exit code."""
+    print(f"== {run.label}", flush=True)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(str(package / "src") for package in packages(root)),
+        "COVERAGE_FILE": str(coverage_file),
+    }
+    return subprocess.run(run.command(), cwd=run.cwd, env=env, check=False).returncode
+
+
+def main(root: Path = ROOT, only: Sequence[str] = ()) -> int:
     stale = missing_gates(root)
     if stale:
         print(f"OWN_GATE names plugins that do not exist: {', '.join(stale)}", file=sys.stderr)
         return 1
-    sources = [str(package / "src") for package in packages(root)]
-    failed = []
     # Coverage data goes to a scratch directory, never into the source tree.
     with tempfile.TemporaryDirectory(prefix="botcore-package-tests-") as scratch:
-        for index, run in enumerate(runs(root)):
-            print(f"== {run.label}", flush=True)
-            env = {
-                **os.environ,
-                "PYTHONPATH": os.pathsep.join(sources),
-                "COVERAGE_FILE": str(Path(scratch) / f".coverage.{index}"),
-            }
-            done = subprocess.run(run.command(), cwd=run.cwd, env=env, check=False)
-            if done.returncode != 0:
-                failed.append(run.label)
+        if only:
+            try:
+                run = replay_run(only, root)
+            except UnsupportedError as error:
+                print(f"package_tests: not supported: {error}", file=sys.stderr)
+                return NOT_SUPPORTED
+            return execute(run, Path(scratch) / ".coverage", root)
+        failed = [
+            run.label
+            for index, run in enumerate(runs(root))
+            if execute(run, Path(scratch) / f".coverage.{index}", root) != 0
+        ]
     if failed:
         print(f"Failed: {', '.join(failed)}", file=sys.stderr)
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description="Run the sibling packages' tests.")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        default=(),
+        metavar="FILE",
+        help="run only these test files, all of one package, relative to endpoints/botcore",
+    )
+    sys.exit(main(only=parser.parse_args().only))

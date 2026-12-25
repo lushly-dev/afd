@@ -131,3 +131,58 @@ def test_a_stale_own_gate_stops_the_run_before_any_test(runner, tmp_path, capsys
     captured = capsys.readouterr()
     assert "OWN_GATE names plugins that do not exist: botcore-factory" in captured.err
     assert "==" not in captured.out
+
+
+def _run_line(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("== ")]
+
+
+def test_only_runs_the_named_files_as_their_package_does(runner):
+    """Every sibling package, and the integration scenarios, replay from the one definition."""
+    root = SCRIPT.parents[1]
+    whole = runner.runs()
+    assert len(whole) == len(runner.packages()) + 1
+    for run in whole:
+        file = next((run.cwd / run.args[0]).rglob("test_*.py"))
+        replay = runner.replay_run([file.relative_to(root).as_posix()])
+        rest = tuple(arg for arg in run.args[1:] if arg != "--cov")
+        assert (replay.label, replay.cwd) == (run.label, run.cwd)
+        # The same arguments, with the files for the folder: a file cannot meet a package's floor.
+        assert replay.args == (file.relative_to(run.cwd).as_posix(), *rest, "-rA")
+
+
+@pytest.mark.parametrize("failing", [False, True])
+def test_only_reports_each_case_and_ignores_the_coverage_floor(runner, tmp_path, capfd, failing):
+    _tree(tmp_path, failing=failing)
+    one = tmp_path / "packages" / "botcore-one"
+    (one / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n[tool.coverage.report]\nfail_under = 100\n", encoding="utf-8"
+    )
+    (one / "tests" / "test_two.py").write_text("raise RuntimeError\n", encoding="utf-8")
+    assert runner.main(tmp_path, ["packages/botcore-one/tests/test_one.py"]) == int(failing)
+    out = capfd.readouterr().out
+    assert _run_line(out)[0] == "== packages/botcore-one"
+    assert f"{'FAILED' if failing else 'PASSED'} tests/test_one.py::test_one" in out
+    assert "test_two" not in out and "test_scenario" not in out
+
+
+@pytest.mark.parametrize(
+    ("files", "named"),
+    [
+        (["plugins/botcore-factory/tests/test_a.py"], "plugins/botcore-factory"),
+        (["packages/botcore-gone/tests/test_a.py"], "packages/botcore-gone"),
+        (["packages/botcore-one/tests/../../../x.py"], "x.py"),
+        (["packages/botcore-one/src/a.py"], "packages/botcore-one/src/a.py"),
+        (
+            ["packages/botcore-one/tests/test_one.py", "tests/integration/test_scenario.py"],
+            "more than one package",
+        ),
+    ],
+)
+def test_only_refuses_by_name_what_it_cannot_replay(runner, tmp_path, capfd, files, named):
+    _tree(tmp_path)
+    assert runner.main(tmp_path, files) == runner.NOT_SUPPORTED
+    captured = capfd.readouterr()
+    assert captured.err.startswith("package_tests: not supported: ")
+    assert named in captured.err
+    assert "==" not in captured.out
