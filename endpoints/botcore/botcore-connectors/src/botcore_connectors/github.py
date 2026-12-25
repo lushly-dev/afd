@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 
 GITHUB_API_BASE = "https://api.github.com"
 
+# How a 403 for a secondary limit begins (as `map_status_to_error` words it), and the wait
+# GitHub asks for when it gives no ``Retry-After``: at least one minute.
+_SECONDARY_LIMIT_MESSAGE = "HTTP 403: You have exceeded a secondary rate limit"
+_SECONDARY_LIMIT_WAIT_SECONDS = 60.0
+
 
 class GitHubConnector(ConnectorBase):
     """GitHub REST API connector with dual rate-limit tracking and error remapping."""
@@ -122,11 +127,13 @@ class GitHubConnector(ConnectorBase):
             self._api_rate_remaining = remaining
             self._api_rate_reset = reset
 
-    def _rate_limit_in_403(self, *, is_search: bool) -> CommandResult[dict[str, Any]] | None:
+    def _rate_limit_in_403(
+        self, message: str, *, is_search: bool
+    ) -> CommandResult[dict[str, Any]] | None:
         """The rate limit the last 403 reports, or None when it is a permission refusal.
 
         GitHub answers 403 for a used-up limit (no requests remain) and for a secondary
-        limit (``Retry-After``) as well as for a missing permission.
+        limit (``Retry-After``, or only its message) as well as for a missing permission.
         """
         remaining = self._search_rate_remaining if is_search else self._api_rate_remaining
         if remaining == 0:
@@ -135,6 +142,8 @@ class GitHubConnector(ConnectorBase):
             return github_rate_limited(self._api_rate_reset)
         if self._last_retry_after is not None:
             return github_rate_limited(retry_after_seconds=self._last_retry_after)
+        if message.startswith(_SECONDARY_LIMIT_MESSAGE):
+            return github_rate_limited(retry_after_seconds=_SECONDARY_LIMIT_WAIT_SECONDS)
         return None
 
     # -- _backoff override: wait for X-RateLimit-Reset when rate limited -------
@@ -198,7 +207,7 @@ class GitHubConnector(ConnectorBase):
 
         # A 403 can be a rate limit: report it as the pre-flight check would.
         if result.error is not None and result.error.code == "FORBIDDEN":
-            limited = self._rate_limit_in_403(is_search=is_search)
+            limited = self._rate_limit_in_403(result.error.message, is_search=is_search)
             if limited is not None and limited.error is not None:
                 limit_error = limited.error.model_copy(update={"message": result.error.message})
                 result = result.model_copy(update={"error": limit_error})

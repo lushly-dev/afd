@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f824b9b70868cff5e0b29d4ab2a1e9301d8b8407f22c2d5446026a6de5156d34",
+  "current_import_sha256": "f83b25ddbc9c636b77182d02bccaf9db588dfc39abb56de6be34770c207285f1",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750)"
+  "import_reason": "Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750); Report a GitHub secondary limit without Retry-After as a rate limit (lushly-dev/afd#5873)"
 }

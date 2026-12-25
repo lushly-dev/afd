@@ -2,9 +2,9 @@
   "path": "botcore-connectors/src/botcore_connectors/github.py",
   "upstream_sha256": "89a9ebe0ff72cfad0dc6e67d7cc7cf347581a6413762e1ec3fe39657d0ebcf35",
   "staged_sha256": "89a9ebe0ff72cfad0dc6e67d7cc7cf347581a6413762e1ec3fe39657d0ebcf35",
-  "current_import_sha256": "d85f8d1cb8b5d203e58595f6fc7e8b8837f32f034d107eadba9cd203b08201cd",
+  "current_import_sha256": "7b6a6afecedb90a7f73af02585662011d8bd5fdab62a5bef21011d47451ff63e",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Wait for GitHub's rate limit reset only when the limit was reached (lushly-dev/afd#5748); Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750); Give each GitHub call its own path and status when it waits to retry (lushly-dev/afd#5854)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Wait for GitHub's rate limit reset only when the limit was reached (lushly-dev/afd#5748); Report a GitHub 403 that is a rate limit as one (lushly-dev/afd#5750); Give each GitHub call its own path and status when it waits to retry (lushly-dev/afd#5854); Report a GitHub secondary limit without Retry-After as a rate limit (lushly-dev/afd#5873)"
 }
