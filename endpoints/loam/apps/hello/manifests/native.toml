@@ -57,7 +57,7 @@ input_schema = { type = "object", properties = {}, additionalProperties = false 
 [[commands]]
 name = "hello-forget"
 title = "Forget a name"
-description = "Remove a greeted name from the list; the undo of hello-greet."
+description = "Remove a greeted name from the list; the undo of a first hello-greet."
 category = "hello"
 effects = ["store-write"]
 input_schema = "schemas/hello-forget.input.json"

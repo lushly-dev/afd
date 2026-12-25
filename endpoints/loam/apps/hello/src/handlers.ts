@@ -42,16 +42,20 @@ export async function greetingOf(context: Pick<AppCallContextV1, 'settings'>): P
 }
 
 export const handlers = {
-	async 'hello-greet'(input: { name?: string }, context: AppCallContextV1) {
+	/** `at` is how a repeat greeting is undone: it puts back the earlier greeting's time, and the visitor stays. */
+	async 'hello-greet'(input: { name?: string; at?: number | null }, context: AppCallContextV1) {
 		if (!context.store) return failure(STORE_MISSING);
 		const name = nameOf(input, context);
 		const greeting = await greetingOf(context);
-		const at = context.now?.() ?? null;
+		const at = input.at === undefined ? (context.now?.() ?? null) : input.at;
+		const held = await context.store.get<{ at?: number | null }>(name);
 		await context.store.put(name, { at });
 		changed();
 		return success(
 			{ greeting: `${greeting}, ${name}!`, at },
-			{ undoCommand: 'hello-forget', undoArgs: { name } }
+			held === undefined
+				? { undoCommand: 'hello-forget', undoArgs: { name } }
+				: { undoCommand: 'hello-greet', undoArgs: { name, at: held.at ?? null } }
 		);
 	},
 	async 'hello-list'(_input: Record<string, never>, context: AppCallContextV1) {
