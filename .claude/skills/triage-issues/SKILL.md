@@ -45,7 +45,7 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
 **Route check before any write.** Check the session's gateway route (`FACTORY_GATEWAY_ROUTE` and a matching route token) before running any write step. Only a session holding a `/foreman` or `/owner` token may run a mutating pass. A session without a `/foreman` or `/owner` token:
 
 - runs the pass in `check` mode (proposals only, no writes, including label creation and gate-decision filing);
-- sends its label and parent proposals to the Trillium coordinator, which applies them from an owner route;
+- sends its label and parent proposals to the Factory Manager, who decides them and applies them from a `/foreman` or `/owner` route;
 - never calls the gateway's write routes (`issue-label`, `issue-set`, `issue-comment`, `issue-create`) and never falls back to `gh`.
 
 1. Run `labels` (`node scripts/issue-labels.mjs labels`). Keep label inventory
@@ -65,7 +65,7 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
    and attach any existing unparented match with `issue-set` (`parent: 1549`),
    so the next step classifies it in the same pass. Without a `/foreman` or
    `/owner` token, stay in `check` mode and include those proposals for the
-   Trillium coordinator instead of running `file` or falling back to `gh`.
+   Factory Manager instead of running `file` or falling back to `gh`.
 3. Run `check`. Untriaged means no status label or only `status:triage`; "accepted" lists
    deferred issues the owner has since given `intake:accepted`, which you classify too.
    `status:in-progress` is a claim (a cell's or a session's, through
@@ -89,8 +89,8 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
    `issue-set`, and deferral comments through `issue-comment` (passing a
    `dedupe_key` so retries never post twice) on the `/foreman` or `/owner`
    route. Without a `/foreman` or `/owner` token, stay in `check` mode: stop
-   after `check`, send your label and parent proposals to the Trillium
-   coordinator (which applies them from an owner route), and never call gateway
+   after `check`, send your label and parent proposals to the Factory
+   Manager (who applies them from a `/foreman` or `/owner` route), and never call gateway
    write routes or fall back to `gh`.
 5. Read back with `check <numbers>`, then `dispatch`, and report counts from the
    readback, never from the writes you issued.
