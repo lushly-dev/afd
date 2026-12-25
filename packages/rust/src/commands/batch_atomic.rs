@@ -451,6 +451,7 @@ impl CommandRegistry {
         let mut rolled_back = 0usize;
         let mut not_rolled_back: Vec<String> = Vec::new();
         let mut rollback_error: Option<CommandError> = None;
+        let mut undo_started = false;
 
         for j in (0..fail_idx).rev() {
             let entry = &completed[j];
@@ -486,6 +487,7 @@ impl CommandRegistry {
                 not_rolled_back = unrolled_from(j);
                 break;
             }
+            undo_started = true;
             let undo_args = entry
                 .result
                 .undo_args
@@ -531,47 +533,64 @@ impl CommandRegistry {
         let failed_entry = &completed[fail_idx];
         let trigger = failed_entry.result.error.clone();
         let label = format!("{} ({})", failed_entry.id, failed_entry.command);
-        let uncertain_entry = trigger.as_ref().is_some_and(|e| {
-            e.code == error_codes::BATCH_TIMEOUT || e.code == error_codes::COMMAND_CANCELLED
+        // A repeat under a key whose rollback began would replay results that were undone (A13).
+        let key_spent = undo_started
+            && crate::idempotency::key::resolve(&base_context)
+                .key()
+                .is_some();
+        let uncertain_entry = trigger.as_ref().is_some_and(|e| match e.code.as_str() {
+            error_codes::BATCH_TIMEOUT | error_codes::COMMAND_CANCELLED => true,
+            // Under a new key nothing stops the failed entry from being applied twice.
+            error_codes::TIMEOUT
+            | error_codes::COMMAND_EXECUTION_ERROR
+            | error_codes::OUTCOME_UNKNOWN
+            | error_codes::IDEMPOTENCY_IN_PROGRESS => key_spent,
+            _ => false,
         });
         let outcome_note = if uncertain_entry {
             " (entry may still have taken effect)"
         } else {
             ""
         };
-        let reasoning = if not_rolled_back.is_empty() {
+        let unrolled = not_rolled_back.join(", ");
+        let mut reasoning = if not_rolled_back.is_empty() {
             format!(
                 "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior command{}",
                 if rolled_back == 1 { "" } else { "s" }
             )
         } else {
             format!(
-                "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior, {} not rolled back ({})",
-                not_rolled_back.len(),
-                not_rolled_back.join(", ")
+                "Atomic batch failed at {label}{outcome_note}: rolled back {rolled_back} prior, {} not rolled back ({unrolled})",
+                not_rolled_back.len()
             )
         };
-        let suggestion = if not_rolled_back.is_empty() {
-            if uncertain_entry {
-                format!("Check whether {label} took effect before retrying")
-            } else {
-                trigger
-                    .as_ref()
-                    .and_then(|e| e.suggestion.clone())
-                    .unwrap_or_else(|| {
-                        "Fix the failing command and retry the atomic batch".to_owned()
-                    })
-            }
-        } else if uncertain_entry {
-            format!(
-                "Check whether {label} took effect and reconcile entries not rolled back ({}) before retrying",
-                not_rolled_back.join(", ")
-            )
-        } else {
-            format!(
-                "Reconcile entries not rolled back ({}) before retrying",
-                not_rolled_back.join(", ")
-            )
+        if key_spent && !not_rolled_back.is_empty() {
+            reasoning.push_str(&format!("; reconcile {unrolled} first"));
+        }
+        let steps = match (uncertain_entry, not_rolled_back.is_empty()) {
+            (false, true) => None,
+            (true, true) => Some(format!("Check whether {label} took effect")),
+            (true, false) => Some(format!(
+                "Check whether {label} took effect and reconcile entries not rolled back ({unrolled})"
+            )),
+            (false, false) => Some(format!("Reconcile entries not rolled back ({unrolled})")),
+        };
+        // Only a failure that left nothing to check or reconcile can be sent again as it was.
+        let retryable = !key_spent
+            && steps.is_none()
+            && trigger.as_ref().and_then(|e| e.retryable).unwrap_or(false);
+        let suggestion = match steps {
+            Some(steps) if key_spent => format!(
+                "{steps}, then send the batch again with a new idempotency key if nothing it did is still in effect"
+            ),
+            None if key_spent => format!(
+                "Resolve the failure in the result of {label}, then send the batch again with a new idempotency key"
+            ),
+            Some(steps) => format!("{steps} before retrying"),
+            None => trigger
+                .as_ref()
+                .and_then(|e| e.suggestion.clone())
+                .unwrap_or_else(|| "Fix the failing command and retry the atomic batch".to_owned()),
         };
         let mut details = HashMap::new();
         details.insert(
@@ -597,11 +616,6 @@ impl CommandRegistry {
                 serde_json::to_value(rb_err).unwrap_or(serde_json::Value::Null),
             );
         }
-        let retryable = if not_rolled_back.is_empty() && !uncertain_entry {
-            trigger.as_ref().and_then(|e| e.retryable).unwrap_or(false)
-        } else {
-            false
-        };
         let err_code = trigger
             .as_ref()
             .map(|e| e.code.clone())

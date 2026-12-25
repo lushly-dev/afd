@@ -7,6 +7,7 @@ import {
 	AFD_CONTRACT_META_KEY,
 	type BatchRequest,
 	type BatchResult,
+	type ExecutorOptions,
 	executeBatch,
 	failure,
 	MemoryJournalSink,
@@ -49,9 +50,27 @@ interface ExecutionCase {
 	};
 }
 
+interface SequenceCase {
+	id: string;
+	description: string;
+	calls: Array<{
+		idempotencyKey: string;
+		request: BatchRequest;
+		expect: {
+			success: boolean;
+			errorCode: string;
+			retryable: boolean;
+			suggestionContains: string;
+			summary: Record<string, unknown>;
+			executed: string[];
+		};
+	}>;
+}
+
 const VECTORS = loadVectors('atomic-batch') as {
 	envelopeRejections: EnvelopeRejectionCase[];
 	execution: ExecutionCase[];
+	sequences: SequenceCase[];
 };
 
 function createFixtureHarness() {
@@ -59,6 +78,7 @@ function createFixtureHarness() {
 	const idempotencyKeys: Array<{ call: string; key: string }> = [];
 	let currentConcurrency = 0;
 	let peakConcurrency = 0;
+	let failedOnce = false;
 
 	const track = (label: string, key?: string) => {
 		executed.push(label);
@@ -206,6 +226,26 @@ function createFixtureHarness() {
 					});
 				}),
 		}),
+		defineCommand({
+			name: 'item-fail-once',
+			description: 'Command whose first call fails with a retryable error',
+			mutation: true,
+			idempotency: 'keyed',
+			expose: { mcp: true, agent: true },
+			input: z.object({ name: z.string().min(1) }),
+			handler: async (input, ctx) =>
+				withConcurrency(async () => {
+					track(`item-fail-once:${input.name}`, ctx?.idempotencyKey);
+					if (failedOnce) return success({ name: input.name });
+					failedOnce = true;
+					return failure({
+						code: 'SERVICE_UNAVAILABLE',
+						message: `Unavailable for ${input.name}`,
+						suggestion: 'Try again',
+						retryable: true,
+					});
+				}),
+		}),
 	];
 
 	const journal = new MemoryJournalSink();
@@ -290,6 +330,165 @@ describe('atomic-batch execution vectors (#276)', () => {
 			}
 		});
 	}
+});
+
+describe('atomic-batch sequence vectors (#5692)', () => {
+	for (const tc of VECTORS.sequences) {
+		it(tc.id, async () => {
+			const harness = createFixtureHarness();
+			try {
+				for (const call of tc.calls) {
+					harness.executed.length = 0;
+					const result = await harness.executeBatch(call.request, {
+						idempotencyKey: call.idempotencyKey,
+					});
+					expect(result.success).toBe(call.expect.success);
+					expect(result.error?.code).toBe(call.expect.errorCode);
+					expect(result.error?.retryable).toBe(call.expect.retryable);
+					expect(result.error?.suggestion).toContain(call.expect.suggestionContains);
+					expect(result.summary).toEqual(call.expect.summary);
+					expect(harness.executed).toEqual(call.expect.executed);
+				}
+			} finally {
+				harness.dispose();
+			}
+		});
+	}
+});
+
+describe('retry advice after a keyed rollback (A13, #5692)', () => {
+	const entry = (id: string, command: string) => ({ id, command, input: { name: id } });
+	const atomic = (...commands: Array<ReturnType<typeof entry>>) => ({
+		commands,
+		options: { atomic: true },
+	});
+	const key = { idempotencyKey: 'req-advice' };
+	const run = async (request: unknown, context?: Record<string, unknown>) => {
+		const harness = createFixtureHarness();
+		try {
+			return await harness.executeBatch(request, context);
+		} finally {
+			harness.dispose();
+		}
+	};
+
+	it('leaves the same batch without a key as it was', async () => {
+		const result = await run(atomic(entry('c0', 'item-create'), entry('c1', 'item-fail-once')));
+		expect(result.summary).toMatchObject({ rolledBack: 1, notRolledBack: [] });
+		expect(result.error).toMatchObject({
+			message: 'Atomic batch failed at c1 (item-fail-once): rolled back 1 prior command',
+			suggestion: 'Try again',
+			retryable: true,
+		});
+	});
+
+	it('keeps a keyed batch retryable when no undo was started', async () => {
+		const result = await run(atomic(entry('c0', 'item-fail-once')), key);
+		expect(result.error).toMatchObject({ suggestion: 'Try again', retryable: true });
+	});
+
+	it.each([
+		['fails', 'item-create-bad-undo'],
+		['is refused', 'item-create-gated-undo'],
+	])('names the entries to reconcile first when an undo %s', async (_outcome, command) => {
+		const request = atomic(
+			entry('c0', 'item-create'),
+			entry('c1', command),
+			entry('c2', 'item-fail-once')
+		);
+		const keyed = await run(request, key);
+		expect(keyed.summary.notRolledBack).toEqual(['c1', 'c0']);
+		expect(keyed.error?.retryable).toBe(false);
+		expect(keyed.error?.message).toContain('reconcile c1, c0 first');
+		expect(keyed.error?.suggestion).toContain('new idempotency key');
+
+		const unkeyed = await run(request);
+		expect(unkeyed.error?.message).not.toContain('first');
+		expect(unkeyed.error?.suggestion).toBe(
+			'Reconcile entries not rolled back (c1, c0) before retrying'
+		);
+	});
+
+	it('does not call the key spent when the rollback stopped before any undo', async () => {
+		const result = await run(
+			atomic(entry('c0', 'item-unset-no-undo'), entry('c1', 'item-fail-once')),
+			key
+		);
+		expect(result.error?.suggestion).toBe('Reconcile entries not rolled back (c0) before retrying');
+	});
+
+	const attempt = (
+		trigger: string,
+		undoMs = 0,
+		options: ExecutorOptions = {},
+		context: Record<string, unknown> = key
+	) =>
+		executeBatch(
+			{
+				commands: [
+					{ id: 'c0', command: 'create', input: {} },
+					{ id: 'c1', command: 'fail', input: {} },
+				],
+				options: { atomic: true, ...(undoMs > 0 && { timeout: 200 }) },
+			},
+			async (name) => {
+				if (name === 'create') return success({}, { undoCommand: 'undo' });
+				if (name === 'undo') {
+					await new Promise((resolve) => setTimeout(resolve, undoMs));
+					return success({});
+				}
+				return failure({ code: trigger, message: 'Failed', retryable: true });
+			},
+			context,
+			{ validateCommand: async () => undefined, ...options }
+		);
+
+	it('asks for a new key when an undo times out or is refused', async () => {
+		const timedOut = await attempt('SERVICE_UNAVAILABLE', 1_000);
+		expect(timedOut.summary.notRolledBack).toEqual(['c0']);
+		expect(timedOut.error?.retryable).toBe(false);
+		expect(timedOut.error?.message).toContain('reconcile c0 first');
+		expect(timedOut.error?.suggestion).toContain('new idempotency key');
+
+		// Refused by the host's own check, before the undo command runs.
+		const refused = await attempt('SERVICE_UNAVAILABLE', 0, {
+			checkUndo: async () => ({ code: 'CONFIRMATION_REQUIRED', message: 'Confirm first' }),
+		});
+		expect(refused.summary.notRolledBack).toEqual(['c0']);
+		expect(refused.error?.suggestion).toContain('new idempotency key');
+	});
+
+	it.each([
+		'COMMAND_CANCELLED',
+		'TIMEOUT',
+		'COMMAND_EXECUTION_ERROR',
+		'OUTCOME_UNKNOWN',
+		'IDEMPOTENCY_IN_PROGRESS',
+	])('asks to check an entry that failed with %s before a new key', async (code) => {
+		const uncertain = await attempt(code);
+		expect(uncertain.summary).toMatchObject({ rolledBack: 1, notRolledBack: [] });
+		expect(uncertain.error?.retryable).toBe(false);
+		expect(uncertain.error?.suggestion).toBe(
+			'Check whether c1 (fail) took effect, then send the batch again with a new idempotency key if nothing it did is still in effect'
+		);
+	});
+
+	it('points at the failed entry when nothing is left to check', async () => {
+		const certain = await attempt('SERVICE_UNAVAILABLE');
+		expect(certain.error).toMatchObject({
+			suggestion:
+				'Resolve the failure in the result of c1 (fail), then send the batch again with a new idempotency key',
+			retryable: false,
+		});
+	});
+
+	it('keeps the unkeyed advice after an entry times out', async () => {
+		const unkeyed = await attempt('TIMEOUT', 0, {}, {});
+		expect(unkeyed.error).toMatchObject({
+			suggestion: 'Fix the failing command and retry the atomic batch',
+			retryable: true,
+		});
+	});
 });
 
 describe('atomic-batch deadlines, cancellation, bare executor & journal (#276)', () => {

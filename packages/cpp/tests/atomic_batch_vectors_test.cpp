@@ -6,7 +6,9 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "vector_harness.hpp"
@@ -215,7 +217,48 @@ Harness build_harness() {
                  })
                  .has_value());
 
+    REQUIRE(!h.registry
+                 ->register_command({
+                     .name = "item-fail-once",
+                     .description = "First call fails with a retryable error",
+                     .input_schema = name_schema,
+                     .handler =
+                         [track, failed = std::make_shared<std::atomic<bool>>(false)](
+                             const afd::Json& input, afd::CommandContext& ctx) {
+                             const std::string name = input.at("name").get<std::string>();
+                             track("item-fail-once:" + name, ctx);
+                             if (failed->exchange(true)) {
+                                 return afd::success(afd::Json{{"name", name}});
+                             }
+                             return afd::failure(afd::create_error(
+                                 afd::error_codes::SERVICE_UNAVAILABLE, "Unavailable for " + name,
+                                 {.suggestion = "Try again", .retryable = true}));
+                         },
+                     .mutation = true,
+                     .idempotency = afd::IdempotencySupport::keyed,
+                     .expose = expose_mcp,
+                 })
+                 .has_value());
+
     return h;
+}
+
+/// Runs `commands` as entries c0, c1, ... of one atomic batch on a fresh host.
+afd::BatchResult run_atomic(const std::vector<std::string>& commands,
+                            const std::optional<std::string>& key) {
+    afd::Json entries = afd::Json::array();
+    for (const auto& name : commands) {
+        const std::string id = "c" + std::to_string(entries.size());
+        entries.push_back(afd::Json{{"id", id}, {"command", name}, {"input", {{"name", id}}}});
+    }
+    afd::CommandContext ctx;
+    ctx.idempotency_key = key;
+    return build_harness().registry->execute_batch(
+        afd::Json{{"commands", entries}, {"options", {{"atomic", true}}}}, ctx);
+}
+
+bool contains(const std::string& text, std::string_view part) {
+    return text.find(part) != std::string::npos;
 }
 
 } // namespace atomic_batch_test
@@ -287,6 +330,155 @@ TEST_CASE("atomic-batch execution vectors (#276)") {
             }
             CHECK(*h.idempotency_keys == expected_keys);
         }
+    }
+}
+
+TEST_CASE("atomic-batch sequence vectors (#5692)") {
+    const auto vectors = afd_test::load_vectors("atomic-batch.json");
+    for (const auto& tc : vectors.at("sequences")) {
+        CAPTURE(tc.at("id").get<std::string>());
+        auto h = atomic_batch_test::build_harness();
+        for (const auto& call : tc.at("calls")) {
+            h.executed->clear();
+            afd::CommandContext ctx;
+            ctx.idempotency_key = call.at("idempotencyKey").get<std::string>();
+            const afd::BatchResult result = h.registry->execute_batch(call.at("request"), ctx);
+            const auto& exp = call.at("expect");
+            CHECK(result.success == exp.at("success").get<bool>());
+            REQUIRE(result.error.has_value());
+            CHECK(result.error->code == exp.at("errorCode").get<std::string>());
+            CHECK(result.error->retryable == exp.at("retryable").get<bool>());
+            CHECK(atomic_batch_test::contains(result.error->suggestion.value_or(""),
+                                              exp.at("suggestionContains").get<std::string>()));
+            CHECK(afd::Json(result).at("summary") == exp.at("summary"));
+            CHECK(afd::Json(*h.executed) == exp.at("executed"));
+        }
+    }
+}
+
+TEST_CASE("atomic-batch retry advice after a keyed rollback (A13, #5692)") {
+    using atomic_batch_test::contains;
+    using atomic_batch_test::run_atomic;
+    const std::string key = "req-advice";
+
+    SUBCASE("the same batch without a key is unchanged") {
+        const auto res = run_atomic({"item-create", "item-fail-once"}, std::nullopt);
+        REQUIRE(res.error.has_value());
+        CHECK(res.error->message ==
+              "Atomic batch failed at c1 (item-fail-once): rolled back 1 prior command");
+        CHECK(res.error->suggestion == "Try again");
+        CHECK(res.error->retryable == true);
+    }
+
+    SUBCASE("a keyed batch stays retryable when no undo was started") {
+        const auto first = run_atomic({"item-fail-once"}, key);
+        REQUIRE(first.error.has_value());
+        CHECK(first.error->suggestion == "Try again");
+        CHECK(first.error->retryable == true);
+
+        // The rollback stopped at an entry without an undo, before any undo call (A8).
+        const auto stopped = run_atomic({"item-unset-no-undo", "item-fail-once"}, key);
+        REQUIRE(stopped.error.has_value());
+        CHECK(stopped.error->suggestion ==
+              "Reconcile entries not rolled back (c0) before retrying");
+    }
+
+    SUBCASE("a partial rollback names the entries to reconcile first") {
+        // One undo fails, the other is refused for want of an approval.
+        for (const std::string command : {"item-create-bad-undo", "item-create-gated-undo"}) {
+            CAPTURE(command);
+            const auto keyed = run_atomic({"item-create", command, "item-fail-once"}, key);
+            REQUIRE(keyed.error.has_value());
+            CHECK(keyed.summary.not_rolled_back == std::vector<std::string>{"c1", "c0"});
+            CHECK(keyed.error->retryable == false);
+            CHECK(contains(keyed.error->message, "reconcile c1, c0 first"));
+            CHECK(contains(keyed.error->suggestion.value_or(""), "new idempotency key"));
+
+            const auto unkeyed =
+                run_atomic({"item-create", command, "item-fail-once"}, std::nullopt);
+            REQUIRE(unkeyed.error.has_value());
+            CHECK_FALSE(contains(unkeyed.error->message, "first"));
+            CHECK(unkeyed.error->suggestion ==
+                  "Reconcile entries not rolled back (c1, c0) before retrying");
+        }
+    }
+
+    SUBCASE("uncertain outcomes ask for a new key") {
+        const auto attempt = [&](double undo_ms, const std::string& trigger,
+                                 const std::optional<std::string>& batch_key) {
+            auto clock = std::make_shared<afd::ManualClock>(1000);
+            afd::CommandRegistryOptions opts;
+            opts.clock = clock;
+            auto reg = afd::CommandRegistry::create(std::move(opts));
+            REQUIRE(reg.has_value());
+            const auto add = [&](const std::string& name, const afd::CommandHandler& handler) {
+                REQUIRE(!(*reg)
+                             ->register_command({
+                                 .name = name,
+                                 .description = "Test command",
+                                 .handler = handler,
+                                 .mutation = true,
+                             })
+                             .has_value());
+            };
+            add("item-make", [](const afd::Json&, afd::CommandContext&) {
+                return afd::success(afd::Json::object(), {.undo_command = "item-undo",
+                                                          .undo_args = afd::Json::object()});
+            });
+            add("item-undo", [clock, undo_ms](const afd::Json&, afd::CommandContext&) {
+                clock->advance(undo_ms);
+                return afd::success(afd::Json::object());
+            });
+            add("item-break", [trigger](const afd::Json&, afd::CommandContext&) {
+                return afd::failure(afd::create_error(trigger, "Failed", {.retryable = true}));
+            });
+            afd::CommandContext ctx;
+            ctx.idempotency_key = batch_key;
+            return (*reg)->execute_batch(
+                afd::Json{
+                    {"commands",
+                     afd::Json::array(
+                         {{{"id", "c0"}, {"command", "item-make"}, {"input", afd::Json::object()}},
+                          {{"id", "c1"},
+                           {"command", "item-break"},
+                           {"input", afd::Json::object()}}})},
+                    {"options", {{"atomic", true}, {"timeout", 40}}},
+                },
+                ctx);
+        };
+
+        const auto timed_out = attempt(100, afd::error_codes::SERVICE_UNAVAILABLE, key);
+        REQUIRE(timed_out.error.has_value());
+        CHECK(timed_out.summary.not_rolled_back == std::vector<std::string>{"c0"});
+        CHECK(timed_out.error->retryable == false);
+        CHECK(contains(timed_out.error->message, "reconcile c0 first"));
+        CHECK(contains(timed_out.error->suggestion.value_or(""), "new idempotency key"));
+
+        for (const auto code :
+             {afd::error_codes::COMMAND_CANCELLED, afd::error_codes::TIMEOUT,
+              afd::error_codes::COMMAND_EXECUTION_ERROR, afd::error_codes::OUTCOME_UNKNOWN,
+              afd::error_codes::IDEMPOTENCY_IN_PROGRESS}) {
+            CAPTURE(code);
+            const auto uncertain = attempt(0, std::string(code), key);
+            REQUIRE(uncertain.error.has_value());
+            CHECK(uncertain.summary.rolled_back == 1);
+            CHECK(uncertain.error->retryable == false);
+            CHECK(uncertain.error->suggestion ==
+                  "Check whether c1 (item-break) took effect, then send the batch again with a new "
+                  "idempotency key if nothing it did is still in effect");
+        }
+
+        const auto certain = attempt(0, afd::error_codes::SERVICE_UNAVAILABLE, key);
+        REQUIRE(certain.error.has_value());
+        CHECK(certain.error->suggestion ==
+              "Resolve the failure in the result of c1 (item-break), then send the batch again "
+              "with a new idempotency key");
+        CHECK(certain.error->retryable == false);
+
+        const auto unkeyed = attempt(0, afd::error_codes::TIMEOUT, std::nullopt);
+        REQUIRE(unkeyed.error.has_value());
+        CHECK(unkeyed.error->suggestion == "Fix the failing command and retry the atomic batch");
+        CHECK(unkeyed.error->retryable == true);
     }
 }
 
@@ -543,7 +735,7 @@ TEST_CASE("atomic-batch MCP stdio advertisement and confirmation enforcement on 
     CHECK(found_atomic_prop);
 
     const auto call_res = server.handle_message(
-        R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"afd-batch","arguments":{"commands":[{"id":"c0","command":"item-create","input":{}},{"id":"c1","command":"item-fail","input":{}}],"options":{"atomic":true}}}})");
+        R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"afd-batch","arguments":{"commands":[{"id":"c0","command":"item-create","input":{}},{"id":"c1","command":"item-fail","input":{}}],"options":{"atomic":true},"meta":{"dev.afd/idempotencyKey":"req-refused"}}}})");
     REQUIRE(call_res.has_value());
     const auto call_json = afd::parse_bounded(*call_res);
     REQUIRE(call_json.has_value());
@@ -552,6 +744,9 @@ TEST_CASE("atomic-batch MCP stdio advertisement and confirmation enforcement on 
     CHECK(sc.at("summary").at("atomic") == true);
     CHECK(sc.at("summary").at("rolledBack") == 0);
     CHECK(sc.at("summary").at("notRolledBack") == afd::Json::array({"c0"}));
+    // An undo the confirmation check refused was started, so its key is spent (A7, A13).
+    CHECK(atomic_batch_test::contains(sc.at("error").at("suggestion").get<std::string>(),
+                                      "new idempotency key"));
     CHECK(calls == std::vector<std::string>{"create", "fail"});
 
     // Pre-execution limit refusal stamps A2 atomic summary fields.

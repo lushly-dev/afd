@@ -21,10 +21,17 @@ import {
 import type { CommandContext } from './commands.js';
 import { traceIdEntropyError, tryCreateTraceId } from './dispatch-id.js';
 import type { CommandError } from './errors.js';
-import { withDerivedIdempotencyKey, withUndoIdempotencyKey } from './idempotency-keys.js';
+import {
+	resolveIdempotencyKey,
+	withDerivedIdempotencyKey,
+	withUndoIdempotencyKey,
+} from './idempotency-keys.js';
 import type { CommandExecutor } from './pipeline-executor.js';
 import { isBatchRequest } from './request-validation.js';
 import type { CommandResult } from './result.js';
+
+/** Failures of a forward entry that may still have taken effect, whether or not a key was sent. */
+const UNCERTAIN_CODES = ['BATCH_TIMEOUT', 'COMMAND_CANCELLED'];
 
 function isAtomicBatchRequest(value: unknown): value is BatchRequest {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -360,6 +367,7 @@ export async function executeAtomicBatch(
 	let rolledBack = 0;
 	let notRolledBack: string[] = [];
 	let rollbackError: CommandError | undefined;
+	let undoStarted = false;
 	for (let j = failedIndex - 1; j >= 0; j--) {
 		const entry = completed[j] as BatchCommandResult;
 		const undoCmd = undoOf(entry);
@@ -380,6 +388,7 @@ export async function executeAtomicBatch(
 			notRolledBack = unrolledFrom(j);
 			break;
 		}
+		undoStarted = true;
 		const baseUndo = options.prepareUndoContext
 			? options.prepareUndoContext(context)
 			: (({ approval: _a, ...rest }) => rest)(context);
@@ -441,25 +450,41 @@ export async function executeAtomicBatch(
 	batch.success = false;
 	batch.confidence = 0;
 	const label = `${failedEntry.id} (${failedEntry.command})`;
-	const uncertainEntry = trigger?.code === 'BATCH_TIMEOUT' || trigger?.code === 'COMMAND_CANCELLED';
+	// A repeat under a key whose rollback began would replay results that were undone (A13).
+	const keySpent = undoStarted && resolveIdempotencyKey(context).kind === 'key';
+	// Under a new key nothing stops the failed entry from being applied twice.
+	const uncertainCodes = keySpent
+		? [
+				...UNCERTAIN_CODES,
+				'TIMEOUT',
+				'COMMAND_EXECUTION_ERROR',
+				'OUTCOME_UNKNOWN',
+				'IDEMPOTENCY_IN_PROGRESS',
+			]
+		: UNCERTAIN_CODES;
+	const uncertainEntry = trigger !== undefined && uncertainCodes.includes(trigger.code);
 	const outcomeNote = uncertainEntry ? ' (entry may still have taken effect)' : '';
+	const unrolled = notRolledBack.join(', ');
 	batch.reasoning =
 		notRolledBack.length === 0
 			? `Atomic batch failed at ${label}${outcomeNote}: rolled back ${rolledBack} prior command${rolledBack === 1 ? '' : 's'}`
-			: `Atomic batch failed at ${label}${outcomeNote}: rolled back ${rolledBack} prior, ${notRolledBack.length} not rolled back (${notRolledBack.join(', ')})`;
+			: `Atomic batch failed at ${label}${outcomeNote}: rolled back ${rolledBack} prior, ${notRolledBack.length} not rolled back (${unrolled})${keySpent ? `; reconcile ${unrolled} first` : ''}`;
+	const checks = [
+		...(uncertainEntry ? [`check whether ${label} took effect`] : []),
+		...(notRolledBack.length > 0 ? [`reconcile entries not rolled back (${unrolled})`] : []),
+	].join(' and ');
+	const steps = checks.charAt(0).toUpperCase() + checks.slice(1);
 	batch.error = {
 		code: trigger?.code ?? 'COMMAND_EXECUTION_ERROR',
 		message: batch.reasoning,
-		suggestion:
-			notRolledBack.length === 0
-				? uncertainEntry
-					? `Check whether ${label} took effect before retrying`
-					: (trigger?.suggestion ?? 'Fix the failing command and retry the atomic batch')
-				: uncertainEntry
-					? `Check whether ${label} took effect and reconcile entries not rolled back (${notRolledBack.join(', ')}) before retrying`
-					: `Reconcile entries not rolled back (${notRolledBack.join(', ')}) before retrying`,
-		retryable:
-			notRolledBack.length === 0 && !uncertainEntry ? (trigger?.retryable ?? false) : false,
+		suggestion: keySpent
+			? steps
+				? `${steps}, then send the batch again with a new idempotency key if nothing it did is still in effect`
+				: `Resolve the failure in the result of ${label}, then send the batch again with a new idempotency key`
+			: steps
+				? `${steps} before retrying`
+				: (trigger?.suggestion ?? 'Fix the failing command and retry the atomic batch'),
+		retryable: !keySpent && !steps && (trigger?.retryable ?? false),
 		details: {
 			failedCommandId: failedEntry.id,
 			failedCommandIndex: failedEntry.index,

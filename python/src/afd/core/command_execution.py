@@ -40,7 +40,11 @@ from afd.core.batch import (
 )
 from afd.core.builtin_names import AFD_META_TOOL_NAMES
 from afd.core.errors import CommandError
-from afd.core.idempotency_keys import with_derived_idempotency_key, with_undo_idempotency_key
+from afd.core.idempotency_keys import (
+    resolve_idempotency_key,
+    with_derived_idempotency_key,
+    with_undo_idempotency_key,
+)
 from afd.core.result import (
     CommandResult,
     ResultMetadata,
@@ -801,6 +805,7 @@ async def execute_batch(
             rolled_back = 0
             not_rolled_back: list[str] = []
             rollback_error: CommandError | None = None
+            undo_started = False
             for j in range(failed_index - 1, -1, -1):
                 entry = completed_entries[j]
                 undo_cmd = _undo_of(entry)
@@ -834,6 +839,7 @@ async def execute_batch(
                     not_rolled_back = _unrolled_from(j)
                     break
 
+                undo_started = True
                 if exec_opts.prepare_undo_context is not None:
                     base_undo = exec_opts.prepare_undo_context(base_context)
                 else:
@@ -893,12 +899,21 @@ async def execute_batch(
             batch_out.success = False
             batch_out.confidence = 0
             label = f"{failed_entry.id} ({failed_entry.command})"
-            uncertain_entry = trigger is not None and trigger.code in (
-                "BATCH_TIMEOUT",
-                "COMMAND_CANCELLED",
-            )
+            # A repeat under a key whose rollback began would replay results that were undone (A13).
+            key_spent = undo_started and resolve_idempotency_key(base_context).kind == "key"
+            uncertain_codes = {"BATCH_TIMEOUT", "COMMAND_CANCELLED"}
+            if key_spent:
+                # Under a new key nothing stops the failed entry from being applied twice.
+                uncertain_codes |= {
+                    "TIMEOUT",
+                    "COMMAND_EXECUTION_ERROR",
+                    "OUTCOME_UNKNOWN",
+                    "IDEMPOTENCY_IN_PROGRESS",
+                }
+            uncertain_entry = trigger is not None and trigger.code in uncertain_codes
             outcome_note = " (entry may still have taken effect)" if uncertain_entry else ""
             plural = "" if rolled_back == 1 else "s"
+            unrolled = ", ".join(not_rolled_back)
             if not not_rolled_back:
                 batch_out.reasoning = (
                     f"Atomic batch failed at {label}{outcome_note}: "
@@ -908,25 +923,34 @@ async def execute_batch(
                 batch_out.reasoning = (
                     f"Atomic batch failed at {label}{outcome_note}: "
                     f"rolled back {rolled_back} prior, {len(not_rolled_back)} not rolled back "
-                    f"({', '.join(not_rolled_back)})"
+                    f"({unrolled})"
                 )
-            if not not_rolled_back:
+                if key_spent:
+                    batch_out.reasoning += f"; reconcile {unrolled} first"
+            checks: list[str] = []
+            if uncertain_entry:
+                checks.append(f"check whether {label} took effect")
+            if not_rolled_back:
+                checks.append(f"reconcile entries not rolled back ({unrolled})")
+            steps = " and ".join(checks)
+            steps = steps[:1].upper() + steps[1:]
+            if key_spent and steps:
                 suggestion_text = (
-                    f"Check whether {label} took effect before retrying"
-                    if uncertain_entry
-                    else (
-                        trigger.suggestion
-                        if trigger is not None and trigger.suggestion
-                        else "Fix the failing command and retry the atomic batch"
-                    )
+                    f"{steps}, then send the batch again with a new idempotency key "
+                    "if nothing it did is still in effect"
                 )
+            elif key_spent:
+                suggestion_text = (
+                    f"Resolve the failure in the result of {label}, "
+                    "then send the batch again with a new idempotency key"
+                )
+            elif steps:
+                suggestion_text = f"{steps} before retrying"
             else:
-                joined = ", ".join(not_rolled_back)
                 suggestion_text = (
-                    f"Check whether {label} took effect and reconcile entries not rolled back "
-                    f"({joined}) before retrying"
-                    if uncertain_entry
-                    else f"Reconcile entries not rolled back ({joined}) before retrying"
+                    trigger.suggestion
+                    if trigger is not None and trigger.suggestion
+                    else "Fix the failing command and retry the atomic batch"
                 )
             err_details: dict[str, Any] = {
                 "failedCommandId": failed_entry.id,
@@ -945,7 +969,7 @@ async def execute_batch(
                 suggestion=suggestion_text,
                 retryable=(
                     bool(trigger.retryable)
-                    if trigger is not None and not not_rolled_back and not uncertain_entry
+                    if trigger is not None and not key_spent and not steps
                     else False
                 ),
                 details=err_details,

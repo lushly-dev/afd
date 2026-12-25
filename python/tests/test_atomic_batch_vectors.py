@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from afd.cli.batch_stream import batch_text
 from afd.client import McpClient, McpClientConfig
 from afd.core.batch import BatchResult
-from afd.core.command_execution import execute_batch
+from afd.core.command_execution import ExecutorOptions, execute_batch
 from afd.core.commands import CommandContext, ExposeOptions
 from afd.core.contract import parse_server_contract
 from afd.core.errors import CommandError
@@ -39,6 +39,7 @@ def _create_fixture_harness() -> dict[str, Any]:
     idempotency_keys: list[dict[str, str]] = []
     in_flight = 0
     peak_concurrency = 0
+    failed_once = False
 
     def track(call: str, key: str | None) -> None:
         executed.append(call)
@@ -207,6 +208,31 @@ def _create_fixture_harness() -> dict[str, Any]:
 
         return await with_concurrency(_run)
 
+    @server.command(
+        name="item-fail-once",
+        description="First call fails with a retryable error",
+        input_schema=_NameInput,
+        mutation=True,
+        idempotency="keyed",
+        expose=mcp_expose,
+    )
+    async def item_fail_once(
+        inp: _NameInput, context: CommandContext | None = None
+    ) -> CommandResult:
+        nonlocal failed_once
+        track(f"item-fail-once:{inp.name}", getattr(context, "idempotency_key", None))
+        if failed_once:
+            return success({"name": inp.name})
+        failed_once = True
+        return failure(
+            CommandError(
+                code="SERVICE_UNAVAILABLE",
+                message=f"Unavailable for {inp.name}",
+                suggestion="Try again",
+                retryable=True,
+            )
+        )
+
     return {
         "server": server,
         "executed": executed,
@@ -259,6 +285,153 @@ async def test_execution_vectors(tc: dict[str, Any]) -> None:
         assert harness["executed"] == exp["executed"]
     if "idempotencyKeys" in exp:
         assert harness["idempotency_keys"] == exp["idempotencyKeys"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tc", VECTORS["sequences"], ids=lambda tc: tc["id"])
+async def test_sequence_vectors(tc: dict[str, Any]) -> None:
+    harness = _create_fixture_harness()
+    for call in tc["calls"]:
+        harness["executed"].clear()
+        result: BatchResult = await harness["server"].execute(
+            "afd-batch",
+            call["request"],
+            CommandContext(idempotency_key=call["idempotencyKey"]),
+        )
+        exp = call["expect"]
+        assert result.success is exp["success"]
+        assert result.error is not None
+        assert result.error.code == exp["errorCode"]
+        assert result.error.retryable is exp["retryable"]
+        assert exp["suggestionContains"] in (result.error.suggestion or "")
+        assert result.model_dump(by_alias=True, exclude_none=True)["summary"] == exp["summary"]
+        assert harness["executed"] == exp["executed"]
+
+
+async def _run_atomic(*commands: str, key: str | None) -> BatchResult:
+    """Run ``commands`` as entries c0, c1, ... of one atomic batch on a fresh host."""
+    request = {
+        "commands": [
+            {"id": f"c{i}", "command": name, "input": {"name": f"c{i}"}}
+            for i, name in enumerate(commands)
+        ],
+        "options": {"atomic": True},
+    }
+    return await _create_fixture_harness()["server"].execute(
+        "afd-batch", request, CommandContext(idempotency_key=key)
+    )
+
+
+@pytest.mark.asyncio
+async def test_unkeyed_rollback_keeps_its_retry_advice() -> None:
+    result = await _run_atomic("item-create", "item-fail-once", key=None)
+    assert result.error is not None
+    assert result.summary.rolled_back == 1
+    assert (
+        result.error.message
+        == "Atomic batch failed at c1 (item-fail-once): rolled back 1 prior command"
+    )
+    assert result.error.suggestion == "Try again"
+    assert result.error.retryable is True
+
+
+@pytest.mark.asyncio
+async def test_keyed_batch_stays_retryable_when_no_undo_was_started() -> None:
+    result = await _run_atomic("item-fail-once", key="req-advice")
+    assert result.error is not None
+    assert result.error.suggestion == "Try again"
+    assert result.error.retryable is True
+
+    # The rollback stopped at an entry without an undo, before any undo call (A8).
+    result = await _run_atomic("item-unset-no-undo", "item-fail-once", key="req-advice")
+    assert result.error is not None
+    assert result.error.suggestion == "Reconcile entries not rolled back (c0) before retrying"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["item-create-bad-undo", "item-create-gated-undo"])
+async def test_keyed_partial_rollback_names_entries_to_reconcile_first(command: str) -> None:
+    keyed = await _run_atomic("item-create", command, "item-fail-once", key="req-advice")
+    assert keyed.error is not None
+    assert keyed.summary.not_rolled_back == ["c1", "c0"]
+    assert keyed.error.retryable is False
+    assert "reconcile c1, c0 first" in keyed.error.message
+    assert "new idempotency key" in (keyed.error.suggestion or "")
+
+    unkeyed = await _run_atomic("item-create", command, "item-fail-once", key=None)
+    assert unkeyed.error is not None
+    assert "first" not in unkeyed.error.message
+    assert unkeyed.error.suggestion == "Reconcile entries not rolled back (c1, c0) before retrying"
+
+
+@pytest.mark.asyncio
+async def test_keyed_uncertain_outcomes_ask_for_a_new_key() -> None:
+    async def attempt(
+        trigger: str,
+        undo_seconds: float = 0,
+        check_undo: Any = None,
+        key: str | None = "req-advice",
+    ) -> BatchResult:
+        async def runner(name: str, _input: Any, _ctx: Any) -> CommandResult:
+            if name == "create":
+                return success({}, undo_command="undo")
+            if name == "undo":
+                await asyncio.sleep(undo_seconds)
+                return success({})
+            return failure(CommandError(code=trigger, message="Failed", retryable=True))
+
+        return await execute_batch(
+            {
+                "commands": [{"id": "c0", "command": "create"}, {"id": "c1", "command": "fail"}],
+                "options": {"atomic": True, **({"timeout": 200} if undo_seconds else {})},
+            },
+            runner,
+            CommandContext(idempotency_key=key),
+            ExecutorOptions(validate_command=lambda *_args: None, check_undo=check_undo),
+        )
+
+    timed_out = await attempt("SERVICE_UNAVAILABLE", undo_seconds=1.0)
+    assert timed_out.error is not None
+    assert timed_out.summary.not_rolled_back == ["c0"]
+    assert timed_out.error.retryable is False
+    assert "reconcile c0 first" in timed_out.error.message
+    assert "new idempotency key" in (timed_out.error.suggestion or "")
+
+    # Refused by the host's own check, before the undo command runs.
+    refusal = CommandError(code="CONFIRMATION_REQUIRED", message="Confirm first")
+    refused = await attempt("SERVICE_UNAVAILABLE", check_undo=lambda *_args: refusal)
+    assert refused.error is not None
+    assert refused.summary.not_rolled_back == ["c0"]
+    assert "new idempotency key" in (refused.error.suggestion or "")
+
+    for code in (
+        "COMMAND_CANCELLED",
+        "TIMEOUT",
+        "COMMAND_EXECUTION_ERROR",
+        "OUTCOME_UNKNOWN",
+        "IDEMPOTENCY_IN_PROGRESS",
+    ):
+        uncertain = await attempt(code)
+        assert uncertain.error is not None
+        assert uncertain.summary.rolled_back == 1
+        assert uncertain.error.retryable is False
+        assert uncertain.error.suggestion == (
+            "Check whether c1 (fail) took effect, then send the batch again with a new "
+            "idempotency key if nothing it did is still in effect"
+        ), code
+
+    certain = await attempt("SERVICE_UNAVAILABLE")
+    assert certain.error is not None
+    assert certain.error.suggestion == (
+        "Resolve the failure in the result of c1 (fail), then send the batch again with a new "
+        "idempotency key"
+    )
+    assert certain.error.retryable is False
+
+    unkeyed = await attempt("TIMEOUT", key=None)
+    assert unkeyed.error is not None
+    assert unkeyed.error.suggestion == "Fix the failing command and retry the atomic batch"
+    assert unkeyed.error.retryable is True
 
 
 @pytest.mark.asyncio
