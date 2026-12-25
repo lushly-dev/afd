@@ -42,6 +42,13 @@ await agent_stop(name="researcher")
 await agent_delete(name="researcher")
 ```
 
+## When the LLM Runtime Stops Answering
+
+`agent_stop` still finishes: it carries the warning `DISCONNECT_UNCONFIRMED` or
+`TOOL_HOST_CLOSE_UNCONFIRMED` for what was not confirmed in time. A task that timed out says
+when its turn may still be running, and its error's `details` hold `turn_may_be_running`. Stop
+and start that agent before giving it more work, so that it gets a new session.
+
 ## Streaming Task Progress
 
 `task_assign_stream(description, agent="", role="", priority=5)` and

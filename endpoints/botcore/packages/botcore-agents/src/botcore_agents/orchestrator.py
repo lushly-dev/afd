@@ -267,8 +267,10 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         state.active_tasks.clear()
 
         # Destroy session
+        warnings = None
         if state.session_id:
-            await llm_session_destroy(state.session_id)
+            destroyed = await llm_session_destroy(state.session_id)
+            warnings = destroyed.warnings
             state.session_id = ""
 
         state.health.status = "stopped"
@@ -282,7 +284,13 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
                 "status": "stopped",
                 "cancelled_tasks": cancelled_tasks,
             },
-            reasoning=f"Agent {name!r} stopped, {len(cancelled_tasks)} task(s) cancelled",
+            reasoning=". ".join(
+                [
+                    f"Agent {name!r} stopped, {len(cancelled_tasks)} task(s) cancelled",
+                    *(warning.message for warning in warnings or []),
+                ]
+            ),
+            warnings=warnings,
         )
 
     async def assign_task(
@@ -403,9 +411,18 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         return state, progress
 
     async def _finish_task(
-        self, task: Task, state: AgentState, status: str, result: str
+        self,
+        task: Task,
+        state: AgentState,
+        status: str,
+        result: str,
+        suggestion: str = "",
+        details: dict[str, Any] | None = None,
     ) -> CommandResult[dict]:
-        """Record a task outcome and free the agent (*state* from ``_begin_task``)."""
+        """Record a task outcome and free the agent (*state* from ``_begin_task``).
+
+        When the task failed, *suggestion* replaces the usual advice and *details* go with it.
+        """
         agent = state.health.name
         # After a state restore the id may belong to a new run of the task; leave its progress.
         if self._tasks.get(task.id) is task:
@@ -427,7 +444,9 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             return error(
                 "TASK_EXECUTION_ERROR",
                 f"Task failed: {task.result}",
-                suggestion="Check the agent with agent_status, then assign the task again",
+                suggestion=suggestion
+                or "Check the agent with agent_status, then assign the task again",
+                details=details,
             )
         if task.status == "cancelled":
             return error(

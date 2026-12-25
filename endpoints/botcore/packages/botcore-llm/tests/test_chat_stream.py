@@ -316,6 +316,15 @@ async def test_a_stuck_abort_does_not_hold_back_the_timeout_error(register, monk
 
     assert_error(result, "CHAT_ERROR")
     assert "llm_session_create" in result.error.suggestion
+    assert result.error.details == {"turn_may_be_running": True}
+
+
+async def test_an_answered_abort_does_not_say_the_turn_may_be_running(register) -> None:
+    session = FakeSession(raises=TimeoutError("Timeout after 60s"))
+    result = await llm_chat(register(session), "hi")
+
+    assert_error(result, "CHAT_ERROR")
+    assert result.error.details is None
 
 
 async def test_llm_chat_unsubscribes_before_returning(register) -> None:

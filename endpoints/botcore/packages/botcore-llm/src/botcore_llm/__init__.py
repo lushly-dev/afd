@@ -17,7 +17,7 @@ LLM_DOCS = """\
 | Command | Description |
 |---------|-------------|
 | `llm_session_create` | Create a new LLM session with bridged botcore tools |
-| `llm_session_destroy` | Destroy an LLM session and release resources |
+| `llm_session_destroy` | Destroy an LLM session and release resources, confirmed or not |
 | `llm_session_list` | List active LLM sessions |
 | `llm_model_list` | List available models from Copilot CLI |
 | `llm_chat` | Send a message to an active LLM session |

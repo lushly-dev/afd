@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-llm/tests/test_destroy_stuck_runtime.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3c5c2392bc0e50197b4fa428985264134303bbdd3355e07a80b869a441916e84",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bound session destroy and carry the running-turn warning into the task (#5832)"
+}

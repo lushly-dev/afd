@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/tests/test_stuck_runtime.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2d3aa23039963e7b909861590ed341c15bc81af29ddef6b5c4ceecc1da225d65",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bound session destroy and carry the running-turn warning into the task (#5832)"
+}
