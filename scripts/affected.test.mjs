@@ -11,9 +11,9 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { changedImporters, parseLockfile } from './affected/lockfile.mjs';
 import { gitPath, OWN_TESTS, readLanes, resolveScope } from './affected/scope.mjs';
 import { matchesFilters, readSuiteTrigger, readTrigger, SUITES } from './affected/suites.mjs';
@@ -722,6 +722,60 @@ test('a pull request is compared with main as merged, not with the base it recor
 			base.trim(),
 			"AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}"
 		);
+});
+
+test('a shallow checkout selects what full history does, or everything', (t) => {
+	const { root, write } = fixture(t);
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
+	);
+	const gitIn = (cwd) => (args) =>
+		execFileSync('git', ['-c', 'user.name=F', '-c', 'user.email=f@example.invalid', ...args], {
+			cwd,
+			encoding: 'utf8',
+			env,
+			stdio: ['ignore', 'pipe', 'ignore'],
+		});
+	const git = gitIn(root);
+	const commit = (file) => {
+		write(file, file);
+		git(['add', '.']);
+		git(['commit', '-m', file]);
+		return git(['rev-parse', 'HEAD']).trim();
+	};
+	// A checkout as a scope job makes it, three commits deep.
+	const clone = (name) => {
+		const shallow = join(root, '..', `${basename(root)}-${name}`);
+		t.after(() => rmSync(shallow, { recursive: true, force: true }));
+		git(['clone', '-q', '--depth=3', '--no-tags', pathToFileURL(root).href, shallow]);
+		return (base) => resolveScope({ root: shallow, bases: [base], git: gitIn(shallow) });
+	};
+	const same = (shallow, base) => {
+		const full = resolveScope({ root, bases: [base], git });
+		assert.equal(full.mode, 'affected');
+		const { mode, files, affected } = shallow(base);
+		assert.deepEqual([mode, files, affected], [full.mode, full.files, full.affected]);
+	};
+
+	git(['init', '-b', 'main']);
+	const far = commit('packages/core/src/a.ts');
+	const boundary = commit('packages/server/src/b.ts');
+	commit('docs/c.md');
+	commit('packages/cli/src/d.ts');
+	const group = clone('group');
+	same(group, 'HEAD^');
+	same(group, boundary);
+	// Past the depth the base is missing, so nothing is left out.
+	const missing = group(far);
+	assert.equal(missing.mode, 'all');
+	assert.match(missing.reason, /no base/);
+
+	// GitHub's merge ref, for a pull request with more commits than the depth.
+	git(['switch', '-c', 'long', far]);
+	for (const name of ['e', 'f', 'g', 'h']) commit(`packages/server/src/${name}.ts`);
+	git(['switch', '--detach', 'main']);
+	git(['merge', '--no-ff', '-m', 'merge ref', 'long']);
+	same(clone('pull'), 'HEAD^1');
 });
 
 test('a merge group is compared with the commit the queue built it on', (t) => {

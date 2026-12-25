@@ -3,6 +3,7 @@
  *
  * actions/checkout retries its fetch and nothing else, so file contents must come with the fetch,
  * and the five-minute queue job repeats a checkout only when its first fetch went silent.
+ * The scope jobs, whose `affected.mjs gate` steps read the diff, fetch enough of it at once (#5398).
  * The queue step runs here as queue.yml holds it, against real Git processes.
  */
 import assert from 'node:assert/strict';
@@ -33,7 +34,31 @@ const job = (file, name) =>
 	validateWorkflowYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')).value.jobs[
 		name
 	];
-const checkouts = ({ steps }) => steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
+const checkouts = ({ steps }) =>
+	(steps ?? []).filter((step) => step.uses?.startsWith('actions/checkout@'));
+
+/** The checkout inputs of every job that asks `affected.mjs gate` what to run, by workflow and job. */
+const scopeCheckouts = Object.fromEntries(
+	readdirSync(join(root, '.github/workflows')).flatMap((file) => {
+		const { jobs } = validateWorkflowYaml(
+			readFileSync(join(root, '.github/workflows', file), 'utf8')
+		).value;
+		return Object.entries(jobs)
+			.filter(([, { steps }]) => steps?.some(({ run }) => run?.includes('affected.mjs gate')))
+			.map(([id, scope]) => [`${file} ${id}`, checkouts(scope).map((step) => step.with)]);
+	})
+);
+/** Still to move to the shape health-dashboard.yml has (#5398). */
+const LAZY_SCOPES = [
+	'conformance.yml scope',
+	'fast-af.yml scope',
+	'loam-desktop.yml scope',
+	'loam-plugins.yml scope',
+	'loam.yml scope',
+	'specimen.yml scope',
+	'umbel.yml scope',
+	'violet.yml scope',
+];
 
 const queue = job('queue.yml', 'queue');
 const first = queue.steps.find((step) => step.id === 'first');
@@ -72,6 +97,19 @@ function upstream(base) {
 	return { url: `file://${path}`, head: git(path, 'rev-parse', 'HEAD'), path };
 }
 
+/** Fetches `head` as the action does with these inputs, then checks it out with the remote cut off. */
+function offline(base, name, url, head, { 'fetch-depth': depth, filter }) {
+	const path = join(base, name);
+	mkdirSync(path);
+	git(path, 'init', '-q');
+	git(path, 'remote', 'add', 'origin', url);
+	const options = [depth && `--depth=${depth}`, filter && `--filter=${filter}`].filter(Boolean);
+	git(path, 'fetch', '-q', '--no-tags', ...options, 'origin', head);
+	const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' };
+	const run = (...args) => spawnSync('git', args, { cwd: path, env, encoding: 'utf8' });
+	return { checkout: run('checkout', '-q', head), run };
+}
+
 describe('file contents come with the fetch', () => {
 	it('fetches the TypeScript and queue history whole', () => {
 		const typescript = checkouts(job('ci.yml', 'lint-and-test'));
@@ -99,20 +137,39 @@ describe('file contents come with the fetch', () => {
 		const { base } = scratch(t);
 		const { url, head } = upstream(base);
 		const { filter } = checkouts(job('ci-ok.yml', 'ci-ok'))[1].with;
-		const offline = (name, filter) => {
-			const path = join(base, name);
-			mkdirSync(path);
-			git(path, 'init', '-q');
-			git(path, 'remote', 'add', 'origin', url);
-			git(path, 'fetch', '-q', '--no-tags', '--depth=1', `--filter=${filter}`, 'origin', head);
-			const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none' };
-			return spawnSync('git', ['checkout', '-q', head], { cwd: path, env, encoding: 'utf8' });
-		};
-		const lazy = offline('lazy', 'blob:none');
-		assert.notEqual(lazy.status, 0);
-		assert.match(lazy.stderr, /could not fetch \w+ from promisor remote/);
-		const whole = offline('whole', filter);
-		assert.equal(whole.status, 0, whole.stderr);
+		const lazy = offline(base, 'lazy', url, head, { 'fetch-depth': 1, filter: 'blob:none' });
+		assert.notEqual(lazy.checkout.status, 0);
+		assert.match(lazy.checkout.stderr, /could not fetch \w+ from promisor remote/);
+		const whole = offline(base, 'whole', url, head, { 'fetch-depth': 1, filter });
+		assert.equal(whole.checkout.status, 0, whole.checkout.stderr);
+	});
+
+	it('fetches the history and files a scope job reads at once', () => {
+		const lazy = Object.keys(scopeCheckouts).filter((name) =>
+			scopeCheckouts[name].some((step) => step.filter)
+		);
+		assert.deepEqual(lazy.sort(), LAZY_SCOPES);
+		const moved = Object.keys(scopeCheckouts).filter((name) => !LAZY_SCOPES.includes(name));
+		assert.ok(moved.includes('health-dashboard.yml scope'));
+		for (const name of moved)
+			assert.deepEqual(
+				scopeCheckouts[name],
+				[{ 'fetch-depth': 100, 'persist-credentials': false }],
+				name
+			);
+	});
+
+	it('leaves a scope job nothing to read from the remote after its checkout', (t) => {
+		const { base } = scratch(t);
+		const { url, head } = upstream(base);
+		const [inputs] = scopeCheckouts['health-dashboard.yml scope'];
+		const { checkout, run } = offline(base, 'scope', url, head, inputs);
+		assert.equal(checkout.status, 0, checkout.stderr);
+		// What the gate reads: the merge base, the changed files and, for a lockfile, its old text.
+		assert.equal(run('merge-base', 'HEAD^', 'HEAD').status, 0);
+		assert.equal(run('diff', '--name-only', '--no-renames', 'HEAD^').stdout, 'file.txt\n');
+		const old = run('show', 'HEAD^:file.txt');
+		assert.equal(old.stdout, 'old', old.stderr);
 	});
 });
 

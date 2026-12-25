@@ -67,8 +67,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
+          # The scope job needs no remote access after checkout: file contents come with the fetch,
+          # which the action retries, and no filter leaves any for `git checkout` to read (#5398).
+          # A base more than 99 commits back is missing, and then the gate runs everything.
+          fetch-depth: 100
+          persist-credentials: false
       - id: run
         run: node scripts/affected.mjs gate --package @lushly-dev/health-dashboard --path endpoints/health/ --path .github/workflows/health-dashboard.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
 
