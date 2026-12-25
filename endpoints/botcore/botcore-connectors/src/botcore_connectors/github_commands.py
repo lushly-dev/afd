@@ -107,7 +107,8 @@ def _map_pr(raw: dict[str, Any]) -> PRResult:
         head=(raw.get("head") or {}).get("ref", ""),
         base=(raw.get("base") or {}).get("ref", ""),
         draft=raw.get("draft", False),
-        merged=raw.get("merged", False),
+        # A list row has no `merged`, only `merged_at`.
+        merged=raw.get("merged", raw.get("merged_at") is not None),
     )
 
 

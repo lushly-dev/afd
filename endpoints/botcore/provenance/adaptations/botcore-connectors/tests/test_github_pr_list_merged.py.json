@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_pr_list_merged.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f1f9eb2a199b64af6d240b9e9b301078930fefb81add70d437a47759e56a55b6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Read merged from merged_at when GitHub lists pull requests (lushly-dev/afd#5749)"
+}
