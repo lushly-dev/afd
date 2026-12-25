@@ -747,8 +747,10 @@ test('a shallow checkout selects what full history does, or everything', (t) => 
 	const clone = (name) => {
 		const shallow = join(root, '..', `${basename(root)}-${name}`);
 		t.after(() => rmSync(shallow, { recursive: true, force: true }));
-		git(['clone', '-q', '--depth=3', '--no-tags', pathToFileURL(root).href, shallow]);
-		return (base) => resolveScope({ root: shallow, bases: [base], git: gitIn(shallow) });
+		git(['init', '-q', shallow]);
+		gitIn(shallow)(['fetch', '-q', '--depth=3', '--no-tags', pathToFileURL(root).href, 'HEAD']);
+		gitIn(shallow)(['checkout', '-q', 'FETCH_HEAD']);
+		return (...bases) => resolveScope({ root: shallow, bases, git: gitIn(shallow) });
 	};
 	const same = (shallow, base) => {
 		const full = resolveScope({ root, bases: [base], git });
@@ -769,6 +771,13 @@ test('a shallow checkout selects what full history does, or everything', (t) => 
 	const missing = group(far);
 	assert.equal(missing.mode, 'all');
 	assert.match(missing.reason, /no base/);
+	// So the merge queue job runs a workflow whose paths the change may or may not match. With no
+	// base named it looks for main, which its checkout never fetches.
+	const runs = (base) => {
+		const { bases } = parseArgs(['trigger', 'rust.yml'], { AFD_BASE: base });
+		return workflowTrigger(group(...bases), { paths: ['packages/rust/**'], gates: new Map() }).run;
+	};
+	assert.deepEqual([boundary, far, '0'.repeat(40), ''].map(runs), [false, true, true, true]);
 
 	// GitHub's merge ref, for a pull request with more commits than the depth.
 	git(['switch', '-c', 'long', far]);

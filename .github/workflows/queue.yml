@@ -35,22 +35,24 @@ jobs:
       run: ${{ steps.paths.outputs.run }}
     steps:
       # Git waits 300 seconds on a connection that stalls, which is this whole job (#5395). So the
-      # first checkout has a minute (it takes about 15 seconds), and one whose first fetch went
-      # silent is repeated once, from an empty workspace. No filter: file contents come with the
-      # fetch, so the action's checkout and the steps after it read nothing remote.
+      # first checkout has a minute, and one whose first fetch went silent is repeated once, from
+      # an empty workspace. No filter: file contents come with the fetch, so the action's checkout
+      # and the steps after it read nothing remote. A group's base is a few commits back; one more
+      # than 99 back is missing, and then the workflow runs (#5815).
       - id: first
         if: github.event_name == 'merge_group'
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 100
           persist-credentials: false
       # The cap ends the action but not the Git processes it started, so a stall is still there to
-      # see: the first fetch is running and its connection has received nothing for half a minute.
-      # Anything else fails here: a fetch that ended (a bad ref, a refusal, a wrong commit), one
-      # still receiving, or one the action itself retried, which it does after at least 10 seconds
-      # and so is too young. A cancelled job stops before this step.
+      # see: the first fetch is running, it has read all its connection received, and that received
+      # nothing for half a minute. Anything else fails here: a fetch that ended (a bad ref, a
+      # refusal, a wrong commit), one still receiving, one a slow runner is still unpacking (it has
+      # data left to read, or has closed its connection), or one the action itself retried, which it
+      # does after at least 10 seconds and so is too young. A cancelled job stops before this step.
       - name: Allow one repeat of a stalled checkout
         if: steps.first.outcome == 'failure'
         shell: bash
@@ -73,10 +75,12 @@ jobs:
             age=$(ps -o etimes= -p "$pid" || true)
             [ "${age:-0}" -ge "$STALL_SECONDS" ] || continue
             # Milliseconds since its connections last received anything: the least, and 0 when `ss`
-            # shows no time, as it does for one receiving now.
+            # shows no time, as it does for one receiving now, or shows data waiting to be read
+            # (its second column).
             silent=$(ss -Htnpi | grep -A1 "pid=$pid," | awk '
+              /^[^ \t]/ { unread = $2 + 0 }
               /^[ \t]/ {
-                ms = match($0, /lastrcv:[0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) + 0 : 0
+                ms = !unread && match($0, /lastrcv:[0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) + 0 : 0
                 if (!seen++ || ms < least) least = ms
               }
               END { print least + 0 }' || true)
@@ -105,7 +109,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 100
           persist-credentials: false
       - name: Confirm the commit under test
         if: github.event_name == 'merge_group'

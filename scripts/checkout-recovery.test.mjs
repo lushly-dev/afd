@@ -2,12 +2,14 @@
  * Checkouts that outlive a stalled GitHub connection (lushly-dev/afd#5395).
  *
  * actions/checkout retries its fetch and nothing else, so file contents must come with the fetch,
- * and the five-minute queue job repeats a checkout only when its first fetch went silent.
+ * and the five-minute queue job repeats a checkout only when its first fetch went silent, which a
+ * fetch with data still to read has not (#5815).
  * The scope jobs, whose `affected.mjs gate` steps read the diff, fetch enough of it at once (#5398).
  * The queue step runs here as queue.yml holds it, against real Git processes.
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
 	existsSync,
@@ -111,13 +113,13 @@ function offline(base, name, url, head, { 'fetch-depth': depth, filter }) {
 }
 
 describe('file contents come with the fetch', () => {
-	it('fetches the TypeScript and queue history whole', () => {
+	it('fetches the TypeScript history whole, and the 100 commits the queue job compares', () => {
 		const typescript = checkouts(job('ci.yml', 'lint-and-test'));
 		assert.equal(typescript.length, 1);
-		for (const step of [...typescript, first, repeat]) {
-			assert.equal(step.with['fetch-depth'], 0);
-			assert.equal(step.with.filter, undefined);
-		}
+		assert.equal(typescript[0].with['fetch-depth'], 0);
+		assert.equal(typescript[0].with.filter, undefined);
+		for (const step of [first, repeat])
+			assert.deepEqual(step.with, { 'fetch-depth': 100, 'persist-credentials': false });
 	});
 
 	it("keeps every file the verdict reads under its checkouts' size limit", () => {
@@ -159,17 +161,19 @@ describe('file contents come with the fetch', () => {
 			);
 	});
 
-	it('leaves a scope job nothing to read from the remote after its checkout', (t) => {
+	it('leaves a scope or queue job nothing to read from the remote after its checkout', (t) => {
 		const { base } = scratch(t);
 		const { url, head } = upstream(base);
-		const [inputs] = scopeCheckouts['health-dashboard.yml scope'];
-		const { checkout, run } = offline(base, 'scope', url, head, inputs);
-		assert.equal(checkout.status, 0, checkout.stderr);
-		// What the gate reads: the merge base, the changed files and, for a lockfile, its old text.
-		assert.equal(run('merge-base', 'HEAD^', 'HEAD').status, 0);
-		assert.equal(run('diff', '--name-only', '--no-renames', 'HEAD^').stdout, 'file.txt\n');
-		const old = run('show', 'HEAD^:file.txt');
-		assert.equal(old.stdout, 'old', old.stderr);
+		const [scope] = scopeCheckouts['health-dashboard.yml scope'];
+		for (const [name, inputs] of Object.entries({ scope, queue: first.with })) {
+			const { checkout, run } = offline(base, name, url, head, inputs);
+			assert.equal(checkout.status, 0, checkout.stderr);
+			// What the job reads: the merge base, the changed files and, for a lockfile, its old text.
+			assert.equal(run('merge-base', 'HEAD^', 'HEAD').status, 0);
+			assert.equal(run('diff', '--name-only', '--no-renames', 'HEAD^').stdout, 'file.txt\n');
+			const old = run('show', 'HEAD^:file.txt');
+			assert.equal(old.stdout, 'old', old.stderr);
+		}
 	});
 });
 
@@ -282,6 +286,46 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	/** Accepts a connection and never answers its handshake. */
 	const stall = (t, cwd) => orphan(t, cwd, createServer(), 'https');
 
+	/** Serves a repository whose pack stops after its first 100 KB until `release` is called. */
+	function halting({ base }) {
+		const { path } = upstream(base);
+		writeFileSync(join(path, 'large.bin'), randomBytes(2 ** 22));
+		git(path, 'add', '.');
+		git(path, 'commit', '-q', '-m', 'large');
+		let release;
+		const released = new Promise((resolve) => {
+			release = resolve;
+		});
+		const server = createHttpServer(async (request, response) => {
+			const fetching = request.method === 'POST';
+			const type = `application/x-git-upload-pack-${fetching ? 'result' : 'advertisement'}`;
+			response.writeHead(200, { 'content-type': type });
+			if (!fetching) response.write('001e# service=git-upload-pack\n0000');
+			const args = ['upload-pack', '--stateless-rpc', ...(fetching ? [] : ['--advertise-refs'])];
+			const input = Buffer.concat(await Array.fromAsync(request));
+			// The protocol Git asks for, as GitHub answers it.
+			const env = { ...process.env, GIT_PROTOCOL: request.headers['git-protocol'] ?? '' };
+			const { stdout } = spawnSync('git', [...args, path], { env, input, maxBuffer: 2 ** 24 });
+			response.write(stdout.subarray(0, 100_000));
+			if (stdout.length > 100_000) await released;
+			response.end(stdout.subarray(100_000));
+		});
+		return { server, release };
+	}
+
+	/** The `git index-pack` of the fetch in `cwd`, once it has started. */
+	async function unpacking(cwd) {
+		for (let tries = 0; tries < 1000; tries++) {
+			const { stdout } = spawnSync('pgrep', ['-f', 'index-pack'], { encoding: 'utf8' });
+			for (const pid of stdout.split('\n').filter(Boolean))
+				try {
+					if (readlinkSync(`/proc/${pid}/cwd`) === cwd) return Number(pid);
+				} catch {}
+			await sleep(10);
+		}
+		return assert.fail('the fetch never started to unpack');
+	}
+
 	it('stops a stalled first fetch and leaves nothing of it for the repeat', async (t) => {
 		const folders = scratch(t);
 		const { workspace, temp, base } = folders;
@@ -346,6 +390,39 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		const running = await orphan(t, folders.workspace, slow, 'http');
 		await refuses(folders);
 		assert.ok(running());
+	});
+
+	it('refuses, and leaves alone, a fetch whose unpacking is behind its connection', async (t) => {
+		const folders = scratch(t);
+		const { server, release } = halting(folders);
+		git(folders.workspace, 'init', '-q');
+		git(folders.workspace, 'config', 'fetch.unpackLimit', '1');
+		const fetching = orphan(t, folders.workspace, server, 'http');
+		const unpacker = await unpacking(folders.workspace);
+		process.kill(unpacker, 'SIGSTOP');
+		t.after(() => {
+			try {
+				if (readlinkSync(`/proc/${unpacker}/cwd`) === folders.workspace)
+					process.kill(unpacker, 'SIGKILL');
+			} catch {}
+		});
+		release();
+		const running = await fetching;
+		// The rest of the pack filled the connection long ago, and nothing has arrived since.
+		await sleep(1100);
+		await refuses(folders);
+		assert.ok(running());
+	});
+
+	it('stops a fetch that went silent part way through its pack', async (t) => {
+		const folders = scratch(t);
+		const { server } = halting(folders);
+		const running = await orphan(t, folders.workspace, server, 'http');
+		await sleep(1100);
+		const allowed = await run(allow, folders);
+		assert.equal(allowed.status, 0, allowed.output);
+		assert.ok(!running());
+		assert.deepEqual(readdirSync(folders.workspace), []);
 	});
 
 	it("refuses a fetch too young to be the action's first", async (t) => {
