@@ -8,21 +8,17 @@
 
 import type { JournalRecord } from '@lushly-dev/afd-core';
 
-/** The five keys of `loam.limits`, in section 11's order. */
-export const LIMIT_KEYS = Object.freeze([
-	'messageBytes',
-	'inputBytes',
-	'callsPerSecond',
-	'storeBytes',
-	'journalEntryBytes',
-] as const);
-
-export type LimitKeyV1 = (typeof LIMIT_KEYS)[number];
+export type LimitKeyV1 =
+	| 'messageBytes'
+	| 'inputBytes'
+	| 'callsPerSecond'
+	| 'storeBytes'
+	| 'journalEntryBytes';
 export type LimitValuesV1 = Record<LimitKeyV1, number>;
 
 /**
- * Section 11's defaults: what the kernel enforces from boot. `late/setting-sections.ts` repeats them; a unit holds them
- * equal.
+ * Section 11's defaults, in its order: what the kernel enforces from boot. `late/setting-sections.ts` repeats them; a
+ * unit holds them equal.
  */
 export const LIMIT_DEFAULTS: Readonly<LimitValuesV1> = Object.freeze({
 	messageBytes: 1_048_576,
@@ -31,6 +27,9 @@ export const LIMIT_DEFAULTS: Readonly<LimitValuesV1> = Object.freeze({
 	storeBytes: 26_214_400,
 	journalEntryBytes: 1_048_576,
 });
+
+/** The five keys of `loam.limits`, in section 11's order. */
+export const LIMIT_KEYS = Object.freeze(Object.keys(LIMIT_DEFAULTS) as LimitKeyV1[]);
 
 /** The window `limit-usage-get` counts refusals over, and the owner notice's: an hour. */
 export const REFUSAL_WINDOW_MS = 3_600_000;
@@ -63,24 +62,20 @@ export function measureJson(value: unknown, max: number): MeasuredV1 {
 	try {
 		json = JSON.stringify(value);
 	} catch {
-		return { json: undefined, over: true, unserializable: true };
+		// It has no JSON form, as below.
 	}
-	if (json === undefined) {
-		const none = value === undefined;
-		return { json: undefined, over: !none, unserializable: !none };
-	}
-	const over = json.length > max ? true : json.length * 3 <= max ? false : utf8Bytes(json) > max;
-	return { json, over, unserializable: false };
+	const unserializable = json === undefined && value !== undefined;
+	const over =
+		json === undefined
+			? unserializable
+			: json.length > max || (json.length * 3 > max && utf8Bytes(json) > max);
+	return { json, over, unserializable };
 }
 
 /** The UTF-8 bytes of a value's JSON, or `Infinity` for a value with none (R2). */
 export function jsonBytes(value: unknown): number {
-	try {
-		const json = JSON.stringify(value);
-		return json === undefined ? (value === undefined ? 0 : Infinity) : utf8Bytes(json);
-	} catch {
-		return Infinity;
-	}
+	const { json, unserializable } = measureJson(value, 0);
+	return unserializable ? Infinity : utf8Bytes(json ?? '');
 }
 
 /** A refusal of an instance by one limit, at a time on the call's clock (section 11). */

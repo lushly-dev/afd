@@ -187,7 +187,7 @@ const isContentPart = (value: unknown): value is Record<string, unknown> =>
 	(value as { trust?: unknown }).trust === 'content';
 
 /** The kernel's labels on a result (5.1), which only the kernel's half sets: how the result is blocked. */
-function labelsOf(result: CommandResultLike): {
+export function labelsOf(result: CommandResultLike): {
 	mode: 'trusted' | 'per-part' | 'whole';
 	source: string;
 } {

@@ -135,7 +135,9 @@ describe("measuring JSON (section 11; R2, the trust review's 16)", () => {
 			over: false,
 			unserializable: false,
 		});
-		expect(jsonBytes(1n)).toBe(Infinity);
+		for (const value of [cycle, 1n, () => 1, Symbol('s')]) expect(jsonBytes(value)).toBe(Infinity);
+		expect(jsonBytes(undefined)).toBe(0);
+		expect(jsonBytes({ a: 'é' })).toBe(10);
 	});
 });
 

@@ -32,6 +32,7 @@ import type { LoamTitlebar } from '../elements/titlebar.js';
 import type { AppListV2 } from '../rail/rail-bands.js';
 import type { MainStateV1 } from '../url-sync.js';
 import type { LoamViewFrame } from '../view/view-frame.js';
+import { followActivity } from './activity-hints.js';
 import { type AnchorOwner, findAnchor, nestedSurface } from './anchors.js';
 import { crumbsOf } from './crumbs.js';
 import { defineAppElements } from './define-elements.js';
@@ -219,6 +220,8 @@ export class AppSurfaces implements ShellApps {
 	#mainElements: HTMLElement[] = [];
 	/** The showing app's push (phase 5 specification, 9.2), ended when it leaves. */
 	#bus: (() => void) | undefined;
+	/** What agents do in the mounted-ui slot's app, told to its view (#5635). */
+	#slotActivity: (() => void) | undefined;
 	#inspectorElements: HTMLElement[] = [];
 	readonly #status = new StatusItems();
 	readonly #overlays: OverlaySurfaces;
@@ -240,11 +243,23 @@ export class AppSurfaces implements ShellApps {
 			kernel.subscribe((event) => this.#onEvent(event)),
 			// `shell-open`'s mounted-ui slot, in the view chunk (phase 5 specification, 9.3).
 			kernel.subscribe(({ mountedUi }) => {
-				if (mountedUi !== undefined)
-					void import('../view/view.js')
-						.then((view) => view.showMountedView(shell, mountedUi, kernel.version))
-						.catch(reportError);
-			})
+				if (mountedUi === undefined) return;
+				// This view's own frame, never the one it replaces, which stays until this one is made.
+				let frame: Element | undefined;
+				void import('../view/view.js')
+					.then((view) => view.showMountedView(shell, mountedUi, kernel.version))
+					.then((made) => {
+						frame = made;
+					})
+					.catch(reportError);
+				// Its app's agents too (#5635), until another view or none takes the slot.
+				this.#slotActivity?.();
+				this.#slotActivity =
+					mountedUi === null
+						? undefined
+						: followActivity(kernel, mountedUi, () => (frame ? [frame] : []));
+			}),
+			() => this.#slotActivity?.()
 		);
 		this.#listen(APP_OPEN_EVENT, ({ instance }) => {
 			void kernel.call('app-open', { instance });
@@ -531,10 +546,7 @@ export class AppSurfaces implements ShellApps {
 		if (changed?.length) {
 			const heard = settingsHeard(this.#held.get(showing)?.port.manifest, changed);
 			if (heard.length > 0) {
-				const parts = ['sidebar', 'panel'].flatMap((name) => [
-					...this.#part<HTMLElement>(name).children,
-				]);
-				deliverSettings([...this.#mainElements, ...this.#inspectorElements, ...parts], heard);
+				deliverSettings(this.#pages(), heard);
 			}
 		} else if (command === 'status-item-set' && event.caller === showing) {
 			this.#enqueue(() => this.#readStatus(showing));
@@ -626,14 +638,25 @@ export class AppSurfaces implements ShellApps {
 		this.#bus?.();
 		const { instance } = port;
 		const bound = bindSurfaces(port, scope, (hint) => {
-			if (this.#showing !== instance) return;
-			const parts = ['sidebar', 'panel'].flatMap((name) => [
-				...this.#part<HTMLElement>(name).children,
-			]);
-			deliverEvents([...this.#mainElements, ...this.#inspectorElements, ...parts], hint);
+			if (this.#showing === instance) deliverEvents(this.#pages(), hint);
 		});
+		// What agents do in the app, told to the same surfaces (#5635).
+		const unfollow = followActivity(this.#kernel, { instance, scope: bound.scope }, () =>
+			this.#showing === instance ? this.#pages() : []
+		);
 		this.#surfaceScope = bound.scope;
-		this.#bus = bound.stop;
+		this.#bus = () => {
+			bound.stop();
+			unfollow();
+		};
+	}
+
+	/** The showing app's surfaces, in every part. */
+	#pages(): HTMLElement[] {
+		const parts = ['sidebar', 'panel'].flatMap((name) => [
+			...this.#part<HTMLElement>(name).children,
+		]) as HTMLElement[];
+		return [...this.#mainElements, ...this.#inspectorElements, ...parts];
 	}
 
 	/**

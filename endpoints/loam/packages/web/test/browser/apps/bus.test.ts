@@ -15,6 +15,7 @@ import { type Browser, chromium, type Frame, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bundlePage } from '../bundle';
 import {
+	agentCall,
 	type DeploymentSite,
 	deploymentEntry,
 	deploymentFile,
@@ -56,6 +57,7 @@ entry = "dist/native.js"
 
 [app]
 scope_levels = ["workspace"]
+resource_keys = { "busfix-bump" = "item" }
 
 [[grants]]
 name = "events"
@@ -70,7 +72,7 @@ name = "busfix-bump"
 title = "Bump"
 description = "A mutation that writes nothing, so the bus projects one event for it."
 effects = ["store-write"]
-input_schema = { type = "object", properties = {}, additionalProperties = false }
+input_schema = { type = "object", properties = { item = { type = "string" } }, additionalProperties = false }
 
 [ui]
 compositions = ["console"]
@@ -94,6 +96,7 @@ const NATIVE_MODULE = `export default {
 		if (context.registry.get('busfix-main')) return;
 		context.registry.define('busfix-main', class extends HTMLElement {
 			heard = [];
+			worked = [];
 			caught = [];
 			cursor = undefined;
 			ready = false;
@@ -104,6 +107,9 @@ const NATIVE_MODULE = `export default {
 				const head = await this.context.events.list();
 				this.cursor = head.cursor;
 				this.ready = true;
+			}
+			activityChanged(activity) {
+				this.worked.push(activity);
 			}
 			eventsChanged(hint) {
 				this.heard.push(hint);
@@ -301,6 +307,21 @@ const viewHints = (inner: Frame) =>
 			.map(({ params }) => params?.['dev.loam/eventsChanged'] as Hint)
 	);
 
+/** What a page has heard of agents at work in its app (#5635), in order. */
+type Worked = Array<{ call: string; state: string; command: string; agent: string; item?: string }>;
+const nativeWorked = (page: Page) =>
+	page
+		.locator('loam-main busfix-main')
+		.evaluate((element) => (element as unknown as { worked: Worked }).worked);
+const viewWorked = (inner: Frame) =>
+	inner.evaluate(() =>
+		(
+			window as unknown as { notifications: Array<{ params?: Record<string, unknown> }> }
+		).notifications.flatMap(({ params }) =>
+			params?.['dev.loam/activity'] ? [params['dev.loam/activity']] : []
+		)
+	) as Promise<Worked>;
+
 /** `event-list` from inside the view, as its own `tools/call`. */
 const viewList = (inner: Frame, since?: string) =>
 	inner.evaluate(
@@ -432,6 +453,51 @@ describe('P5-B2: the bus wakes an app’s surfaces in Chromium (9.2)', () => {
 
 		expect(opened.errors).toEqual([]);
 		expect(opened.violations).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#5635: an app’s page hears where an agent works in it, native or a view, and nothing of a person’s call', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		const work = async (command: string, input: object, worked: () => Promise<Worked>) => {
+			// The page listens once it shows, so the first call an agent makes may come too soon.
+			await expect
+				.poll(async () => {
+					await agentCall(page, command, {});
+					return (await worked()).length;
+				}, POLL)
+				.toBeGreaterThan(0);
+			await surfacesIdle(page);
+			const before = (await worked()).length;
+			await kernelCall(page, command, input);
+			const done = (await agentCall(page, command, input)) as { success: boolean };
+			expect(done.success, JSON.stringify(done)).toBe(true);
+			await expect.poll(async () => (await worked()).length, POLL).toBe(before + 2);
+			return (await worked()).slice(before);
+		};
+		await openApp(page, 'busfix');
+		const native = await work('busfix-bump', { item: 'row-7' }, () => nativeWorked(page));
+		const hint = {
+			call: expect.any(String),
+			command: 'busfix-bump',
+			agent: 'outside',
+			client: 'shell-agent',
+			item: 'row-7',
+		};
+		expect(native).toEqual([
+			{ ...hint, state: 'started' },
+			{ ...hint, state: 'done' },
+		]);
+		expect(native[1]?.call).toBe(native[0]?.call);
+
+		await openApp(page, 'busview');
+		const inner = await viewFrame(page);
+		const view = await work('busview-touch', {}, () => viewWorked(inner));
+		expect(view.map(({ command, state }) => [command, state])).toEqual([
+			['busview-touch', 'started'],
+			['busview-touch', 'done'],
+		]);
+		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
 });

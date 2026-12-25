@@ -194,7 +194,10 @@ export interface LateParts {
 	 * The copilot's gate, last in the kernel's chain; its context fields, declared on both registries from stage B; and
 	 * its stop of every running turn (phase 5 specification, 3.2, 6.1).
 	 */
-	copilot: Pick<CopilotParts, 'gate' | 'contextFields' | 'stopAll' | 'onCommitted' | 'recordTaint'>;
+	copilot: Pick<
+		CopilotParts,
+		'gate' | 'contextFields' | 'stopAll' | 'onCommitted' | 'recordTaint' | 'observe' | 'recheck'
+	>;
 	/** Phase 4's confirmations (its 7.2): the chain's last gate, after the copilot's, and their context fields. */
 	confirmations: Pick<Confirmations, 'gate' | 'contextFields' | 'recorded' | 'recordedReshow'>;
 	bus: Bus;
@@ -243,4 +246,6 @@ export interface LateParts {
 	migrate(run: (name: string, input: unknown) => Promise<CommandResult>): Promise<void>;
 	/** Blind-write staging store for dirty editors on `pagehide`, drained on boot (#3399). */
 	pagehideSaves: import('../types.js').PagehideSaveStoreV1;
+	/** How each agent's calls go, as they go (#5635). */
+	activity: import('../types.js').ActivityFeedV1;
 }

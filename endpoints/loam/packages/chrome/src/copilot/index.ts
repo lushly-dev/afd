@@ -22,6 +22,7 @@ export {
 	DESKTOP_NO_MODEL_NOTICE,
 	LoamCopilotPanel,
 	NO_MODEL_NOTICE,
+	specialistWords,
 	toolState,
 } from './panel.js';
 

@@ -284,8 +284,9 @@ async function measurePage() {
 	const account = closure(/^assets\/account-(?!menu-)/, afterAuth);
 	if (account.size === 0) throw new Error('budget: the build has no `account` chunk to measure');
 	// The bundler parts the kernel's `src/apps/` from the validators, because the host reads with them too.
-	const apps = closure(/^assets\/(apps|validate\.generated|deployment)-/, afterLate);
-	if (apps.size < 3) throw new Error('budget: the build has no `apps` chunks to measure');
+	// With `activity`, how each agent's calls go (#5635), which the first app's page to open loads.
+	const apps = closure(/^assets\/(apps|validate\.generated|deployment|activity)-/, afterLate);
+	if (apps.size < 4) throw new Error('budget: the build has no `apps` chunks to measure');
 	const afterApps = new Set([...afterLate, ...apps]);
 	// The refusal mapping (#3143): imported by `apps` or `deployment` only when a manifest or projection is refused,
 	// so a healthy deployment never loads it. Charged after `apps`, which is loaded by then, and left out of `afterApps`.

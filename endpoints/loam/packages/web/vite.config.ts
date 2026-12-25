@@ -77,6 +77,7 @@ const STAGED_DOMAIN_CHUNKS: ReadonlyArray<readonly [suffix: string, chunkName: s
 	['kernel/dist/copilot/builder.js', 'assets/copilot-builder-[hash].js'],
 	['kernel/dist/copilot/builder-preamble.js', 'assets/copilot-builder-preamble-[hash].js'],
 	['kernel/dist/inbound/skills.js', 'assets/inbound-skills-[hash].js'],
+	['kernel/dist/activity/feed.js', 'assets/activity-[hash].js'],
 	['chrome/dist/copilot/index.js', 'assets/copilot-panel-[hash].js'],
 ];
 

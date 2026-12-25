@@ -504,6 +504,85 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		await opened.context.close();
 	});
 
+	it('#5635: the open view hears an agent at work in its app, until its slot closes', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const { inner } = await slotFrames(page);
+		await inner.evaluate(() => {
+			const view = window as unknown as { worked: unknown[] };
+			view.worked = [];
+			addEventListener('message', ({ data, source }) => {
+				const activity = data?.params?.['dev.loam/activity'];
+				if (source === parent && activity) view.worked.push(activity);
+			});
+		});
+		const worked = () =>
+			inner.evaluate(() => (window as unknown as { worked: unknown[] }).worked) as Promise<
+				Array<{ state: string }>
+			>;
+		const command = 'probe-probe-picture-list';
+		// The slot listens once it shows, so an agent's first call may come too soon.
+		await expect
+			.poll(async () => {
+				await agentCall(page, command, {});
+				return (await worked()).length;
+			})
+			.toBeGreaterThan(1);
+		expect((await worked()).slice(-2)).toEqual([
+			{
+				call: expect.any(String),
+				state: 'started',
+				command,
+				agent: 'outside',
+				client: 'shell-agent',
+			},
+			expect.objectContaining({ state: 'done', command }),
+		]);
+		// Another instance's work is not its app's.
+		const before = (await worked()).length;
+		await agentCall(page, 'other-other-picture-list', {});
+		await agentCall(page, command, {});
+		await expect.poll(async () => (await worked()).length).toBe(before + 2);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#5635: a view hears no more of an agent once another view has its slot', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const command = 'probe-probe-picture-list';
+		// The view that goes: what its frame is told, and it never says it has finished, so it stays in the page.
+		await page.evaluate(() => {
+			const main = document.querySelector('loam-shell')?.shadowRoot?.querySelector('loam-main');
+			const old = main?.querySelector('loam-view-frame[data-mounted-ui]') as unknown as {
+				activityChanged(hint: unknown): void;
+				leave(): void;
+			};
+			const seen = window as unknown as { told: unknown[] };
+			seen.told = [];
+			old.activityChanged = (hint) => seen.told.push(hint);
+			old.leave = () => {};
+		});
+		const told = () =>
+			page.evaluate(() => (window as unknown as { told: unknown[] }).told.splice(0).length);
+		await expect
+			.poll(async () => {
+				await agentCall(page, command, {});
+				return told();
+			})
+			.toBeGreaterThan(0);
+		expect(
+			((await kernelCall(page, 'shell-open', target('ui://probe/other'))) as Answer).success
+		).toBe(true);
+		await expect.poll(() => page.locator('loam-view-frame[data-mounted-ui]').count()).toBe(2);
+		await told();
+		await agentCall(page, command, {});
+		await page.waitForTimeout(200);
+		expect(await told()).toBe(0);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
 	it('#5639: refuses a subscription that says who is calling, and opens nothing', async () => {
 		const opened = await openView();
 		const { inner } = await slotFrames(opened.page);

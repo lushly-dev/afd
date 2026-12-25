@@ -205,6 +205,56 @@ mod v5 {
     }
 
     #[test]
+    fn a_mounted_tool_says_what_it_sends_and_acts_on_from_version_5() {
+        fn parse(version: i64, said: &str) -> Result<String, &'static str> {
+            let mount = format!(r#", "tools": [{{ "tool": "picture-crop"{said} }}]"#);
+            let json = packed_mounted(version, &mount, r#""picture-crop""#, "");
+            // A specialist needs version 5 as well, so an earlier manifest here has none.
+            let json = if version < 5 {
+                format!(
+                    "{}}}",
+                    json[..json.find(r#""agents""#).unwrap()]
+                        .trim_end()
+                        .trim_end_matches(',')
+                )
+            } else {
+                json
+            };
+            parse_packed_app_manifest(json.as_bytes()).map(|summary| summary.kind)
+        }
+        let valid = Ok("mounted".to_owned());
+        let longest = format!(r#", "acts_on": "{}""#, "p".repeat(128));
+        for said in [
+            "",
+            r#", "sends": false"#,
+            r#", "acts_on": "picture""#,
+            &longest,
+        ] {
+            assert_eq!(parse(5, said), valid, "{said}");
+        }
+        assert_eq!(parse(4, ""), valid);
+        for said in [r#", "sends": true"#, r#", "acts_on": "picture""#] {
+            assert_eq!(
+                parse(4, said),
+                Err("mount.tools[].sends and acts_on require manifest_version = 5"),
+                "{said}"
+            );
+        }
+        let too_long = format!(r#", "acts_on": "{}""#, "p".repeat(129));
+        for said in [r#", "acts_on": """#, r#", "acts_on": 7"#, &too_long] {
+            assert_eq!(
+                parse(5, said),
+                Err("invalid mount.tools[].acts_on"),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            parse(5, r#", "sends": "no""#),
+            Err("invalid mount.tools[].sends")
+        );
+    }
+
+    #[test]
     fn a_mounted_app_declares_specialists_from_version_5_with_the_tools_it_lists() {
         const LISTED: &str =
             r#", "tools": [{ "tool": "picture-crop" }, { "tool": "picture-list" }]"#;

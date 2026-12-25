@@ -702,6 +702,25 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
             if !domains.iter().any(|d| d == &prefix) {
                 return Err("mount.prefix not listed in plugin.domains");
             }
+            // What a tool says of itself since version 5 (`loam-rules.ts`' `manifest-version-keys`, #5633, #5635).
+            if let Some(Json::Arr(tools)) = mount.get("tools") {
+                for tool in tools {
+                    let (sends, acts_on) = (tool.get("sends"), tool.get("acts_on"));
+                    if manifest_version < 5 && (sends.is_some() || acts_on.is_some()) {
+                        return Err("mount.tools[].sends and acts_on require manifest_version = 5");
+                    }
+                    if !matches!(sends, None | Some(Json::Bool(_))) {
+                        return Err("invalid mount.tools[].sends");
+                    }
+                    if let Some(input) = acts_on
+                        && !input
+                            .as_str()
+                            .is_some_and(|s| (1..=128).contains(&s.chars().count()))
+                    {
+                        return Err("invalid mount.tools[].acts_on");
+                    }
+                }
+            }
             (Some(prefix), Some(transport))
         }
     };

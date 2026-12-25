@@ -223,10 +223,10 @@ describe('a trusted app in the shell (#5633)', () => {
 		await expect
 			.poll(() => panel.locator('p.tool').allTextContents(), POLL)
 			.toEqual([
-				'Command delegate__pictures__specialist: Done',
+				'Handed to Pictures specialist: Done',
 				'Command pictures-picture-list: Done',
 				'Command pictures-picture-make: Done',
-				'Command pictures-picture-delete: Done',
+				'Command pictures-picture-delete: Asked you',
 			]);
 		expect(ran).toEqual(['picture-list', 'picture-make']);
 		await expect.poll(() => panel.locator('.cards violet-approval-card').count(), POLL).toBe(1);

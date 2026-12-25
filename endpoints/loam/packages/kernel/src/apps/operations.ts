@@ -308,6 +308,14 @@ export function createOperations(
 			const property = keys?.[name];
 			return instance !== undefined && property !== undefined ? { instance, property } : undefined;
 		},
+		actsOn(name) {
+			const owner = host.owners().get(name);
+			const manifest = owner && records.get(owner.instance)?.manifest;
+			return (
+				manifest?.app?.resource_keys?.[name] ??
+				manifest?.mount?.tools?.find(({ tool }) => tool === owner?.tool)?.acts_on
+			);
+		},
 		clearSelections() {
 			for (const record of records.values()) unselect(record);
 		},

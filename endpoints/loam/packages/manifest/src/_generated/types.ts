@@ -1831,6 +1831,7 @@ export interface ManifestV5 {
 				...('inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write')[]
 			];
 			sends?: boolean;
+			acts_on?: string;
 		}[];
 	};
 	grants?: {

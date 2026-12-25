@@ -579,6 +579,30 @@ export interface EventHintV1 {
 	cursor: string;
 }
 
+/**
+ * How an agent's call of one of this app's commands goes, while it goes (#5635): enough to show where the agent works,
+ * and nothing of what the call was given or answered. A page hears of a call once it reached the app, so never of one a
+ * person was asked about or a rule stopped.
+ */
+export interface ActivityHintV1 {
+	/** The call, the same in each word of it. */
+	call: string;
+	/**
+	 * `working` goes on as a task. `stopped` is a task somebody ended, or a call that turned out to need the person first:
+	 * when they agree, the same `call` starts again.
+	 */
+	state: 'started' | 'working' | 'done' | 'failed' | 'stopped';
+	command: string;
+	/** Loam's own agent, a specialist it gave the task to, an agent member of the workspace, or an agent outside Loam. */
+	agent: 'copilot' | 'specialist' | 'member' | 'outside';
+	/** The name an agent outside Loam gives itself. */
+	client?: string;
+	/** The Loam document it acts on. */
+	document?: string;
+	/** The app's own id of what it acts on: the input the manifest names for the command. */
+	item?: string;
+}
+
 /** `event-list`'s input. */
 export interface EventsListOptionsV1 {
 	/**
@@ -1002,6 +1026,11 @@ export interface LoamSurfaceElementV1 extends HTMLElement {
 	 * coalesced, never a delivery. Catch up with `context.events.list({ since })`.
 	 */
 	eventsChanged?(hint: EventHintV1): void;
+	/**
+	 * Called as an agent works in this app, in this surface's scope (#5635). Show its place on the page, by `item` or
+	 * `document`, until the call ends. A page that opens in the middle of a call may hear its end alone.
+	 */
+	activityChanged?(activity: ActivityHintV1): void;
 }
 
 /**

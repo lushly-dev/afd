@@ -6,7 +6,7 @@
  * `DOMAIN_RULES`. `late/` is the stage-B composition root: it may import any domain, and no domain
  * may import `late/`. Stage-A core files (root `*.ts`, excluding `/testing` and `/mounted` entries)
  * may not statically import lazy/stage-B domains (`apps`, `documents`, `identity`, `settings`,
- * `copilot`, `inbound`, `server`, `builder`, `automations`, `late`) at runtime.
+ * `copilot`, `inbound`, `server`, `builder`, `automations`, `activity`, `late`) at runtime.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
@@ -34,6 +34,8 @@ export const DOMAIN_RULES = Object.freeze({
 	builder: { runtime: ['core', 'scope', 'apps', 'builder'], typeOnly: [] },
 	// Automations run apps' events through the kernel's own dispatch, and append them by `apps`' store (phase 7, 13.2).
 	automations: { runtime: ['core', 'scope', 'apps', 'automations'], typeOnly: [] },
+	// What agents' calls are told as: it names the apps they run on, and reads the copilot's own log (phase 5, 4.10).
+	activity: { runtime: ['core', 'scope', 'activity'], typeOnly: ['apps', 'copilot'] },
 	late: {
 		runtime: [
 			'core',
@@ -47,6 +49,7 @@ export const DOMAIN_RULES = Object.freeze({
 			'server',
 			'builder',
 			'automations',
+			'activity',
 			'late',
 		],
 		typeOnly: [],
@@ -64,6 +67,7 @@ const STAGE_B_DOMAINS = new Set([
 	'server',
 	'builder',
 	'automations',
+	'activity',
 ]);
 
 /** Root files that are test-kit entries (`@lushly-dev/loam-kernel/testing`), outside the browser bundle. */

@@ -62,18 +62,13 @@ function packVisibleInScope(
 	scope: ScopeV1,
 	projectSlugOf: (projectId: string) => string | undefined
 ): boolean {
-	if (scope.project !== undefined) {
-		if (!entry.scopeLevels.includes('project')) return false;
-		if (entry.projects !== undefined) {
-			const slug = projectSlugOf(scope.project);
-			return (
-				entry.projects.includes(scope.project) ||
-				(slug !== undefined && entry.projects.includes(slug))
-			);
-		}
-		return true;
-	}
-	return entry.scopeLevels.includes('workspace');
+	const { project } = scope;
+	const { scopeLevels, projects } = entry;
+	if (project === undefined) return scopeLevels.includes('workspace');
+	return (
+		scopeLevels.includes('project') &&
+		(projects?.some((ref) => ref === project || ref === projectSlugOf(project)) ?? true)
+	);
 }
 
 /** Validate parameters and render `{{param}}` placeholders for a pack palette command (9.6). */
@@ -286,71 +281,67 @@ export function createPacksRuntime(deps: PacksDeps): PacksRuntime {
 		for (const item of items) loaded.set(item.manifest.id, item);
 	}
 
-	const packListInput = z.strictObject({
-		project: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
-	});
+	/** What each command says of a pack first. */
+	const summaryOf = ({ entry, manifest }: LoadedPack, context: CommandContext) => {
+		const projects = visibleProjects(entry.projects, context.actor as AccessActorV1);
+		return {
+			id: entry.id,
+			title: entry.title,
+			version: entry.version,
+			description: manifest.description,
+			bundleSha256: entry.bundleSha256,
+			enabled: entry.enabled,
+			scopeLevels: [...entry.scopeLevels],
+			...(projects !== undefined ? { projects } : {}),
+		};
+	};
+	const query = { category: 'pack', mutation: false, executionTime: 'instant' } as const;
+	const name = z.string().check(z.minLength(1), z.maxLength(64));
+	const nameJson = { type: 'string', minLength: 1, maxLength: 64 } as const;
+
+	const packListInput = z.strictObject({ project: z.optional(name) });
 	const packList = defineCommandWithSchema<typeof packListInput, { packs: unknown[] }>({
 		name: 'pack-list',
 		title: 'List agent packs',
 		description: 'List deployer-installed agent packs visible in the current scope',
-		category: 'pack',
-		mutation: false,
-		executionTime: 'instant',
+		...query,
 		input: packListInput,
 		jsonSchema: {
 			type: 'object',
-			properties: {
-				project: { type: 'string', minLength: 1, maxLength: 64 },
-			},
+			properties: { project: nameJson },
 			additionalProperties: false,
 		},
 		async handler(input, context) {
 			const effective = resolveQueryScope(input.project, context);
 			if (!effective) return projectNotFound();
-			const actor = context.actor as AccessActorV1;
 			const rows = [...loaded.values()]
 				.filter((item) => packVisibleInScope(item.entry, effective, projectSlugOf))
 				.sort((a, b) => (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0))
-				.map(({ entry, manifest }) => {
-					const scopedProjects = visibleProjects(entry.projects, actor);
+				.map((item) => {
+					const { skills, commands, specialists, candidateConnectors } = item.manifest;
 					return {
-						id: entry.id,
-						title: entry.title,
-						version: entry.version,
-						description: manifest.description,
-						bundleSha256: entry.bundleSha256,
-						enabled: entry.enabled,
-						scopeLevels: [...entry.scopeLevels],
-						...(scopedProjects !== undefined ? { projects: scopedProjects } : {}),
-						skills: manifest.skills.length,
-						commands: manifest.commands.length,
-						specialists: manifest.specialists.length,
-						candidateConnectors: manifest.candidateConnectors.length,
+						...summaryOf(item, context),
+						skills: skills.length,
+						commands: commands.length,
+						specialists: specialists.length,
+						candidateConnectors: candidateConnectors.length,
 					};
 				});
 			return success({ packs: rows });
 		},
 	});
 
-	const packGetInput = z.strictObject({
-		pack: z.string().check(z.minLength(1), z.maxLength(64)),
-		project: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
-	});
+	const packGetInput = z.strictObject({ pack: name, project: z.optional(name) });
 	const packGet = defineCommandWithSchema<typeof packGetInput, { pack: PackDetailV1 }>({
 		name: 'pack-get',
 		title: 'Get an agent pack',
 		description:
 			'Inspect one deployer-installed agent pack: its skills, palette commands, specialists, and candidate .mcp.json connectors',
-		category: 'pack',
-		mutation: false,
-		executionTime: 'instant',
+		...query,
 		input: packGetInput,
 		jsonSchema: {
 			type: 'object',
-			properties: {
-				pack: { type: 'string', minLength: 1, maxLength: 64 },
-				project: { type: 'string', minLength: 1, maxLength: 64 },
-			},
+			properties: { pack: nameJson, project: nameJson },
 			required: ['pack'],
 			additionalProperties: false,
 		},
@@ -362,19 +353,10 @@ export function createPacksRuntime(deps: PacksDeps): PacksRuntime {
 				return packNotFound(input.pack);
 			}
 			const { entry, manifest } = found;
-			const actor = context.actor as AccessActorV1;
-			const scopedProjects = visibleProjects(entry.projects, actor);
 			// Explicit typed PackDetailV1 construction: NEVER spread raw manifest entries (no raw skill body,
 			// prompt template, specialist instructions, raw input_schema, or raw pin objects; spec 9.6).
 			const detail: PackDetailV1 = {
-				id: entry.id,
-				title: entry.title,
-				version: entry.version,
-				description: manifest.description,
-				bundleSha256: entry.bundleSha256,
-				enabled: entry.enabled,
-				scopeLevels: [...entry.scopeLevels],
-				...(scopedProjects !== undefined ? { projects: scopedProjects } : {}),
+				...summaryOf(found, context),
 				skills: manifest.skills.map((s) => ({
 					id: s.id,
 					title: s.title,

@@ -156,6 +156,11 @@ export type {
 } from './trust-records.js';
 // `APP_CALLABLE_SHELL_COMMANDS*` are no longer re-exported from the root; used inside the kernel only.
 export {
+	type ActivityAgentV1,
+	type ActivityFeedV1,
+	type ActivityHintV1,
+	type ActivityStateV1,
+	type ActivityV1,
 	type AgentMemberV1,
 	type AppBaseState,
 	type AppDetail,
