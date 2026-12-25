@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from afd.testing import assert_success
 
 from botcore_llm import commands
-from botcore_llm.commands import llm_session_destroy, llm_session_list
+from botcore_llm.commands import llm_session_create, llm_session_destroy, llm_session_list
 from botcore_llm.session import get_session_registry
 
 SESSION_ID = "stuck"
@@ -85,3 +86,30 @@ async def test_a_confirmed_destroy_has_no_warning(register) -> None:
 
     assert not result.warnings
     assert result.reasoning == f"Session {SESSION_ID} destroyed"
+
+
+async def test_a_cancelled_create_closes_the_tool_host_it_built(monkeypatch) -> None:
+    opening, closed = asyncio.Event(), asyncio.Event()
+
+    async def close() -> None:
+        await asyncio.sleep(0)  # Where a cancel that repeats would end the close.
+        closed.set()
+
+    host = ToolHost(close=close)
+
+    async def create_session(**_config):
+        opening.set()
+        await _never()
+
+    async def get_client(_config):
+        return SimpleNamespace(create_session=create_session)
+
+    monkeypatch.setattr(commands.CopilotClientManager, "get_client", get_client)
+    monkeypatch.setattr(commands, "_get_tool_host", lambda _config: (host, True))
+    monkeypatch.setattr(commands, "bridge_commands", lambda *_args, **_kwargs: [])
+    async with anyio.create_task_group() as calls:  # Cancels as an MCP server does.
+        calls.start_soon(lambda: llm_session_create(model="test-model", tools=["dev_lint"]))
+        await opening.wait()
+        calls.cancel_scope.cancel()
+
+    await asyncio.wait_for(closed.wait(), 2)
