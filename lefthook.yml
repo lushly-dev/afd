@@ -42,6 +42,10 @@ pre-commit:
     clone-spread:
       run: node scripts/check-clone-spread.mjs --staged
 
+    # No new source file of 800 lines or more (owner decision on #1098, 2026-12-24).
+    new-file-size:
+      run: node scripts/check-new-file-size.mjs --staged
+
     # No tailnet address in a tracked file: the repository is public (#2472).
     tailnet-literals:
       run: node scripts/check-tailnet-literals.mjs {staged_files}
@@ -94,6 +98,9 @@ pre-push-checks:
     # --no-verify is caught here.
     clone-spread:
       run: node scripts/check-clone-spread.mjs --head HEAD
+
+    new-file-size:
+      run: node scripts/check-new-file-size.mjs --head HEAD
 
     orphan-files:
       run: node scripts/check-orphan-files.mjs
@@ -222,6 +229,9 @@ check:
     # under test): a commit made with --no-verify is caught here.
     clone-spread:
       run: node scripts/check-clone-spread.mjs
+
+    new-file-size:
+      run: node scripts/check-new-file-size.mjs
 
     orphan-files:
       run: node scripts/check-orphan-files.mjs

@@ -219,7 +219,7 @@ so each repository states its own contract:
 | `coverage` | `pnpm check:all` | `pnpm validate:coverage` |
 | `install` | `pnpm install --frozen-lockfile` | Same |
 | `required_check` | A new aggregate check (see [AFD prerequisites](#afd-prerequisites)) | `ci-ok` |
-| `gate_paths` | `lefthook.yml`, `.github/workflows/**`, `.github/labels.json`, `scripts/check-*.mjs`, `scripts/policy/**`, the `maintain-gates` skill's scripts (its AFD projection and Botcore's canonical copy) and their test, `scripts/issue-labels.mjs`, `scripts/affected*`, the pre-push, verify-record and review-record scripts, `biome.json`, root `package.json`, and the adapter configuration itself | Lushly's list, plus the adapter configuration |
+| `gate_paths` | `lefthook.yml`, `.github/workflows/**`, `.github/labels.json`, `scripts/check-*.mjs`, `scripts/policy/**`, `sweep-cohesive.json`, the `maintain-gates` skill's scripts (its AFD projection and Botcore's canonical copy) and their test, `scripts/issue-labels.mjs`, `scripts/affected*`, the pre-push, verify-record and review-record scripts, `biome.json`, root `package.json`, and the adapter configuration itself | Lushly's list, plus the adapter configuration |
 | `review_evidence` | The record `prepare-pr` wrote for the reviewed head, until 2026-12-05; since then `review_source = "gateway"`: the factory gateway's `review-get` of the head (factory gateway G2) | `pnpm review:lanes --verify-handoff` |
 | `test_changes` | `node .claude/skills/maintain-gates/scripts/report-test-changes.mjs --root {worktree} --base {base} --head {head} --json` | Seeded `gate-discipline` skill's `report-test-changes.mjs --json` |
 | `receipt` | Optional. Confirms an existing validation of this head, so it is reused | `validate:final --verify` |
