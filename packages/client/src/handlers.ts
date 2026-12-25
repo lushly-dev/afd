@@ -112,13 +112,15 @@ export const websocketHandler: ProtocolHandler = async (
 		};
 
 		ws.onmessage = (event) => {
+			let message: unknown;
 			try {
-				const data = JSON.parse(String(event.data));
-				options.onMessage?.(data);
+				message = JSON.parse(String(event.data));
 			} catch {
 				// Forward raw string if not valid JSON
-				options.onMessage?.(event.data);
+				message = event.data;
 			}
+			// Outside the `try`: a listener's error is not a parse failure
+			options.onMessage?.(message);
 		};
 
 		ws.onerror = () => {
@@ -357,11 +359,13 @@ function createEventSourceSse(
 
 		eventSource.onmessage = (event) => {
 			if (state !== 'connected') return;
+			let message: unknown;
 			try {
-				options.onMessage?.(JSON.parse(event.data));
+				message = JSON.parse(event.data);
 			} catch {
-				options.onMessage?.(event.data);
+				message = event.data;
 			}
+			options.onMessage?.(message);
 		};
 
 		eventSource.onerror = () => {

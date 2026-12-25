@@ -107,7 +107,11 @@ export interface HandoffConnectionOptions {
 
 	/**
 	 * Called when a message is received.
-	 * @param message - Parsed message data
+	 *
+	 * Catch errors in this callback. With the built-in WebSocket and `EventSource` handlers an error
+	 * it throws is uncaught, which ends a Node.js process by default. With the fetch-based SSE
+	 * handler, used when the handoff has credentials, it goes to `onError` and the stream ends.
+	 * @param message - Parsed message data, or the raw text when it is not JSON
 	 */
 	onMessage?: (message: unknown) => void;
 
