@@ -10,6 +10,7 @@ import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it } from 'vitest';
 import { appendAppEvents } from '../apps/app-events.js';
 import {
+	AUTOMATION_DELETED_TABLE,
 	AUTOMATION_LIMITS,
 	AUTOMATION_RUN_TABLE,
 	AUTOMATION_STATE_TABLE,
@@ -316,6 +317,80 @@ describe('P7-C2: automations claim, settle and runs (13.2)', () => {
 		expect((await automations.list(ADA)).some((each) => each.id === id)).toBe(false);
 		expect((await automations.runs(ADA)).map((run) => run.id)).toEqual([claim?.run]);
 		expect(await automations.runs('bea')).toEqual([]);
+	});
+
+	/** An automation with `events` due, whose next `times` deletes each meet `move` between their read and their write. */
+	async function overtaken(
+		events: number,
+		times: number,
+		move: (automations: ReturnType<typeof createAutomationStore>, id: string) => Promise<unknown>
+	) {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(14));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, events);
+		const list = store.list.bind(store);
+		const met = { count: 0 };
+		store.list = (async (...args: Parameters<typeof list>) => {
+			if (args[0] === AUTOMATION_DELETED_TABLE && met.count < times) {
+				met.count++;
+				await move(automations, id);
+			}
+			return list(...args);
+		}) as typeof store.list;
+		return { automations, id, met };
+	}
+	const claimOne = async (automations: ReturnType<typeof createAutomationStore>, id: string) => {
+		const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		expect(claim).toBeDefined();
+		return claim?.run as string;
+	};
+
+	it.each([false, true])(
+		'P7-C2: a delete removes the automation, a run settling at once: %s',
+		async (atOnce) => {
+			const store = new MemoryAdapter();
+			const automations = createAutomationStore(store, 'personal', seeded(15));
+			const { id } = await automations.create(ADA, WRITE, 0);
+			await publish(store);
+			const run = await claimOne(automations, id);
+			const settling = automations.settle(
+				ADA,
+				{ executor: 'exe_a', run, state: 'done', call: null },
+				2
+			);
+			if (!atOnce) await settling;
+			expect((await automations.remove(ADA, id, undefined, 3)).id).toBe(id);
+			await settling;
+			expect(await automations.list(ADA)).toEqual([]);
+		}
+	);
+
+	it('P7-C2: a delete a claim overtakes still removes the automation, unless it is a create’s undo', async () => {
+		const plain = await overtaken(1, 1, claimOne);
+		expect((await plain.automations.remove(ADA, plain.id)).id).toBe(plain.id);
+		expect(plain.met.count).toBe(1);
+		expect(await plain.automations.list(ADA)).toEqual([]);
+
+		const undo = await overtaken(1, 1, claimOne);
+		await expect(undo.automations.remove(ADA, undo.id, true)).rejects.toMatchObject({
+			code: 'VALIDATION_ERROR',
+			message: 'This automation has run, so creating it is not undone',
+		});
+		expect(await undo.automations.list(ADA)).toHaveLength(1);
+	});
+
+	it('P7-C2: a delete overtaken on every try is refused, never answered as done', async () => {
+		const { automations, id, met } = await overtaken(20, 20, async (store, automation) => {
+			const run = await claimOne(store, automation);
+			await store.settle(ADA, { executor: 'exe_a', run, state: 'done', call: null }, 2);
+		});
+		await expect(automations.remove(ADA, id)).rejects.toMatchObject({
+			message: 'This automation’s runs kept changing it, so it was not deleted',
+			suggestion: 'Delete it again with automation-delete',
+		});
+		expect(met.count).toBe(8);
+		expect(await automations.list(ADA)).toHaveLength(1);
 	});
 
 	it('P7-C2: refuses a settle whose call is not the command its claim named', async () => {

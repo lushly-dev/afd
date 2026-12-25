@@ -337,72 +337,79 @@ export function createAutomationStore(
 	}
 
 	async function remove(person: string, automation: string, ifNoRun?: boolean, now = Date.now()) {
-		const row = await store.get<StoredAutomationV1>(AUTOMATION_TABLE, automation);
-		if (!own(row, person))
-			throw new AutomationRefusal('AUTOMATION_NOT_FOUND', 'You have no automation with that id');
-		const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, automation);
-		if (ifNoRun && (state?.open || state?.ran))
-			throw new AutomationRefusal(
-				'VALIDATION_ERROR',
-				'This automation has run, so creating it is not undone'
-			);
-		// Its runs stay, as history (13.4), and its taint, for its undo: the owner's newest 50 deleted.
-		const record = row as StoredAutomationV1;
-		const deleted = (
-			await store.list<{ id: string; workspace?: string; owner?: string; deletedAt?: number }>(
-				AUTOMATION_DELETED_TABLE,
-				{ owner: person }
-			)
-		).data
-			.filter((each) => own(each, person))
-			.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
-		const stateVer = state?.version ?? 0;
-		const deleteOps: TypedBatchOperation[] = [
-			{ op: 'remove', table: AUTOMATION_TABLE, id: automation },
-			{ op: 'remove', table: AUTOMATION_STATE_TABLE, id: automation },
-			...(state
-				? [
-						{
-							op: 'create' as const,
-							table: AUTOMATION_STATE_VER_TABLE,
-							data: { id: stateVerId(automation, stateVer + 1), workspace, owner: person },
-							createOnly: true,
-						},
-					]
-				: []),
-			...(record.slot !== undefined
-				? [
-						{
-							op: 'remove' as const,
-							table: AUTOMATION_SLOT_TABLE,
-							id: slotId(workspace, person, record.slot),
-						},
-					]
-				: []),
-			...(record.taintSources.length > 0
-				? [
-						{
-							op: 'put' as const,
-							table: AUTOMATION_DELETED_TABLE,
-							id: automation,
-							data: {
-								id: automation,
-								workspace,
-								owner: person,
-								taintSources: [...record.taintSources],
-								deletedAt: now,
+		// A claim or settle that moves the state first conflicts, and nothing is deleted: read it all again (#5771).
+		for (let attempt = 0; attempt < 8; attempt++) {
+			const row = await store.get<StoredAutomationV1>(AUTOMATION_TABLE, automation);
+			if (!own(row, person))
+				throw new AutomationRefusal('AUTOMATION_NOT_FOUND', 'You have no automation with that id');
+			const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, automation);
+			if (ifNoRun && (state?.open || state?.ran))
+				throw new AutomationRefusal(
+					'VALIDATION_ERROR',
+					'This automation has run, so creating it is not undone'
+				);
+			// Its runs stay, as history (13.4), and its taint, for its undo: the owner's newest 50 deleted.
+			const record = row as StoredAutomationV1;
+			const deleted = (
+				await store.list<{ id: string; workspace?: string; owner?: string; deletedAt?: number }>(
+					AUTOMATION_DELETED_TABLE,
+					{ owner: person }
+				)
+			).data
+				.filter((each) => own(each, person))
+				.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
+			const stateVer = state?.version ?? 0;
+			const deleteOps: TypedBatchOperation[] = [
+				{ op: 'remove', table: AUTOMATION_TABLE, id: automation },
+				{ op: 'remove', table: AUTOMATION_STATE_TABLE, id: automation },
+				...(state
+					? [
+							{
+								op: 'create' as const,
+								table: AUTOMATION_STATE_VER_TABLE,
+								data: { id: stateVerId(automation, stateVer + 1), workspace, owner: person },
+								createOnly: true,
 							},
-						},
-						...deleted.slice(AUTOMATION_LIMITS.perPerson - 1).map((each) => ({
-							op: 'remove' as const,
-							table: AUTOMATION_DELETED_TABLE,
-							id: each.id,
-						})),
-					]
-				: []),
-		];
-		await written(store, deleteOps);
-		return shownAutomation(row as StoredAutomationV1, state);
+						]
+					: []),
+				...(record.slot !== undefined
+					? [
+							{
+								op: 'remove' as const,
+								table: AUTOMATION_SLOT_TABLE,
+								id: slotId(workspace, person, record.slot),
+							},
+						]
+					: []),
+				...(record.taintSources.length > 0
+					? [
+							{
+								op: 'put' as const,
+								table: AUTOMATION_DELETED_TABLE,
+								id: automation,
+								data: {
+									id: automation,
+									workspace,
+									owner: person,
+									taintSources: [...record.taintSources],
+									deletedAt: now,
+								},
+							},
+							...deleted.slice(AUTOMATION_LIMITS.perPerson - 1).map((each) => ({
+								op: 'remove' as const,
+								table: AUTOMATION_DELETED_TABLE,
+								id: each.id,
+							})),
+						]
+					: []),
+			];
+			if (await written(store, deleteOps)) return shownAutomation(record, state);
+		}
+		throw new AutomationRefusal(
+			'VALIDATION_ERROR',
+			'This automation’s runs kept changing it, so it was not deleted',
+			'Delete it again with automation-delete'
+		);
 	}
 
 	async function runsHead(person: string): Promise<RunsHeadV1> {
