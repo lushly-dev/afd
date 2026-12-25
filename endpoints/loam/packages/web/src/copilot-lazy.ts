@@ -28,14 +28,26 @@ export interface LazyCopilot {
 	panel: CopilotPanelHost;
 }
 
-/** `load` makes the real host, once, when it is first needed. */
+/** `load` makes the real host, once, when it is first needed; a load that failed is tried again by the next need (#5706). */
 export function lazyCopilot(
 	projection: CopilotProjectionV1,
 	load: () => Promise<CopilotHostV1>
 ): LazyCopilot {
 	let loading: Promise<CopilotHostV1> | undefined;
+	/** The panel's subscriptions whose load failed: the load that succeeds makes them, before any turn starts on it. */
+	const missed = new Set<(loaded: CopilotHostV1) => void>();
 	const host = () => {
-		loading ??= load();
+		loading ??= load().then(
+			(loaded) => {
+				for (const attach of missed) attach(loaded);
+				missed.clear();
+				return loaded;
+			},
+			(error: unknown) => {
+				loading = undefined;
+				throw error;
+			}
+		);
 		return loading;
 	};
 	const expected = new Map<string, string>();
@@ -61,8 +73,11 @@ export function lazyCopilot(
 		pick: (request) => host().then((loaded) => loaded.pick(request)),
 		reset() {
 			expected.clear();
+			// The subscriptions so far were the previous person's, those of a load still to fail among them.
+			const forget = () => missed.clear();
+			forget();
 			// Nothing has run if nothing loaded: there is no frame to remove.
-			void loading?.then((loaded) => loaded.reset());
+			void loading?.then((loaded) => loaded.reset(), forget);
 		},
 	};
 	return {
@@ -80,9 +95,13 @@ export function lazyCopilot(
 			subscribe(session, listener) {
 				let off: (() => void) | undefined;
 				let cancelled = false;
-				void host().then((loaded) => {
+				const attach = (loaded: CopilotHostV1) => {
 					if (!cancelled) off = loaded.subscribe(session, listener);
-				}, reportError);
+				};
+				void host().then(attach, (error: unknown) => {
+					missed.add(attach);
+					reportError(error);
+				});
 				return () => {
 					cancelled = true;
 					off?.();
