@@ -64,7 +64,7 @@ harness has its own base-sync tool, merge with that instead.
   merged already (the queue lands new commits), another task's unlanded work, or real WIP. Report which;
   new work usually gets a fresh branch off `origin/main`.
 - **Branch carries task work:** `pnpm base:sync` at natural checkpoints instead
-  (`prepare-pr` step 1 says what it reports). After its final `pnpm verify` passed,
+  (`prepare-pr` step 1 says what it reports). After its final local gates passed,
   sync only when `prepare-pr` step 5 asks for it.
 
 Then run `pnpm install --frozen-lockfile`, and in a fresh worktree even if nothing
