@@ -10,7 +10,9 @@ through one cross-language JSON state file guarded by a short-lived exclusive mu
   ``LUSHLY_FACTORY_HOST_LOCK_DIR``).
 - State file: ``validation-lock.json`` (schema ``version: 1``).
 - Mutex file: ``validation-lock.mutex`` (``O_CREAT | O_EXCL``, held only for read-modify-write +
-  atomic rename, released only on matching ``nonce``, broken by renaming aside before unlink).
+  atomic rename, released only on matching ``nonce``). One left by a dead process is rewritten in
+  place (``lock.claim_in_place``), never moved or deleted: by name, that could hit the live mutex
+  another process had just put there. Lushly's script breaks one by renaming it aside instead.
 
 Liveness uses integer UTC Unix epoch seconds (``startedAtEpoch``) through the world's
 ``Processes``. A hold is live while either the owner lane process or the hold's validation child
@@ -34,6 +36,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from botcore_factory.claims import format_time, parse_time
+from botcore_factory.lock import LockSnapshot, claim_in_place, take_over_stale
 from botcore_factory.state import _replace
 from botcore_factory.world import Clock, Processes, WorldError
 
@@ -602,10 +605,9 @@ class ValidationLock:
                 temporary.unlink()
             raise WorldError(f"Cannot write host validation lock {self.lock_path}: {exc}") from exc
 
-    def _read_mutex(self, path: Path | None = None) -> dict[str, Any] | None:
-        target = self.mutex_path if path is None else path
+    def _read_mutex(self) -> dict[str, Any] | None:
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
+            data = json.loads(self.mutex_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None
@@ -616,44 +618,12 @@ class ValidationLock:
             started = holder.get("startedAt")
         return _is_alive(self.processes, holder.get("pid"), started)
 
-    def _break_stale_mutex(self) -> bool:
-        holder = self._read_mutex()
+    def _mutex_stale(self, mutex: LockSnapshot) -> bool:
+        """Whether its holder died; one naming no holder counts as live while just created."""
+        holder = mutex.holder()
         if holder is None:
-            try:
-                age = time.time() - self.mutex_path.stat().st_mtime
-            except FileNotFoundError:
-                return True
-            except OSError:
-                return False
-            if age < self.writing_grace:
-                return False
-        elif self._holder_alive(holder):
-            return False
-        aside = self.mutex_path.with_name(
-            f"{MUTEX_FILENAME}.stale.{os.getpid()}.{uuid.uuid4().hex}"
-        )
-        try:
-            os.rename(self.mutex_path, aside)
-        except FileNotFoundError:
-            return True
-        except PermissionError:
-            return False  # Windows: another process currently holds the handle open.
-        except OSError:
-            return False
-        moved = self._read_mutex(aside)
-        # Re-verify after rename: if another contender broke the stale mutex and created a fresh
-        # live one before our rename, restore it rather than unlinking a live mutex.
-        if isinstance(moved, dict) and (
-            self._holder_alive(moved)
-            or (holder is not None and moved.get("nonce") != holder.get("nonce"))
-        ):
-            if not self.mutex_path.exists():
-                with contextlib.suppress(OSError):
-                    os.rename(aside, self.mutex_path)
-            return False
-        with contextlib.suppress(OSError):
-            aside.unlink()
-        return True
+            return time.time() - mutex.mtime >= self.writing_grace
+        return not self._holder_alive(holder)
 
     def _unlink_mutex_if_owned(self, nonce: str) -> None:
         """Unlink the mutex only if its nonce still matches, retrying Windows PermissionError."""
@@ -675,6 +645,9 @@ class ValidationLock:
                 return
             except PermissionError:
                 if attempt == 19:
+                    # Windows, held open elsewhere: blank, it goes stale; named, it would not.
+                    with contextlib.suppress(OSError):
+                        os.truncate(self.mutex_path, 0)
                     return
                 time.sleep(0.05)
             except OSError:
@@ -692,43 +665,40 @@ class ValidationLock:
             "nonce": nonce,
             "acquiredAt": format_time(self.clock.now()),
         }
+        raw = json.dumps(payload).encode("utf-8")
+        flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0)
         while True:
+            refused: OSError | None = None
             try:
-                descriptor = os.open(self.mutex_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                if self._break_stale_mutex():
-                    continue
-                if time.monotonic() >= deadline:
-                    holder = self._read_mutex()
-                    raise WorldError(
-                        f"Host validation lock mutex {self.mutex_path} timed out after "
-                        f"{self.mutex_timeout:g}s (held by {holder})"
-                    ) from None
-                time.sleep(0.05)
-                continue
+                try:
+                    descriptor = os.open(self.mutex_path, flags, 0o600)
+                except FileExistsError:
+                    mine = take_over_stale(self.mutex_path, raw, self._mutex_stale)
+                else:
+                    # A file someone claimed before we wrote to it is no longer empty.
+                    mine = claim_in_place(
+                        self.mutex_path,
+                        descriptor,
+                        raw,
+                        lambda mutex: not mutex.raw,
+                        wait=deadline - time.monotonic(),
+                    )
             except PermissionError as exc:
                 # Windows: delete-pending mutex held open by another reader (e.g. Node/libuv).
-                if time.monotonic() >= deadline:
-                    raise WorldError(
-                        f"Host validation lock mutex {self.mutex_path} timed out after "
-                        f"{self.mutex_timeout:g}s: {exc}"
-                    ) from exc
-                time.sleep(0.05)
-                continue
+                mine, refused = None, exc
             except OSError as exc:
                 raise WorldError(
                     f"Cannot acquire host validation lock mutex {self.mutex_path}: {exc}"
                 ) from exc
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    json.dump(payload, handle)
-            except OSError as exc:
-                with contextlib.suppress(OSError):
-                    self.mutex_path.unlink()
+            if mine is not None:
+                break
+            if time.monotonic() >= deadline:
+                detail = f": {refused}" if refused else f" (held by {self._read_mutex()})"
                 raise WorldError(
-                    f"Cannot write host validation lock mutex {self.mutex_path}: {exc}"
-                ) from exc
-            break
+                    f"Host validation lock mutex {self.mutex_path} timed out after "
+                    f"{self.mutex_timeout:g}s{detail}"
+                ) from refused
+            time.sleep(0.05)
         try:
             yield
         finally:

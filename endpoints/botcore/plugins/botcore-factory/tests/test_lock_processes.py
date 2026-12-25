@@ -1,4 +1,4 @@
-"""Several real processes contend for the lane's locks: ``state.lock`` and ``lane.lock``.
+"""Several real processes contend for ``state.lock``, ``lane.lock`` and the validation mutex.
 
 The other lock tests run in one process and fake its neighbours. These start processes with
 ``spawn`` (the only start method Windows has, so every platform runs the same way), release
@@ -14,6 +14,8 @@ import json
 import multiprocessing
 import os
 import queue
+import random
+import signal
 import threading
 import time
 from collections import Counter
@@ -24,12 +26,17 @@ import pytest
 from botcore_factory.lock import HostLock, LaneLocked
 from botcore_factory.real_system import OsProcesses, SystemClock
 from botcore_factory.state import StateStore
+from botcore_factory.validation_lock import ValidationLock
 
 SPAWN = multiprocessing.get_context("spawn")
 WORKERS = 6
 ROUNDS = 15
 LANE_HOLDS = 3
 STALE_ROUNDS = 25
+MUTEX_WORKERS = 8
+MUTEX_ROUNDS = 20
+#: Workers killed while they hold the mutex, one in each of the first rounds.
+MUTEX_DEATHS = 4
 REPOSITORY = "lushly-dev/afd"
 #: Generous: spawned interpreters start slowly on a loaded Windows runner.
 JOIN_SECONDS = 180
@@ -126,6 +133,47 @@ def stale_lane_worker(path: str, rounds: int, start, attempted, released, result
         if won:
             lock.release(os.getpid())
         released.wait(BARRIER_SECONDS)
+
+
+class SlowProcesses(OsProcesses):
+    """Answers a few milliseconds late, as macOS's ``ps`` does: a contender acts on its answer
+    after another has already cleared the dead holder's mutex and taken it."""
+
+    def alive(self, pid: int, started_at: float | None = None) -> bool:
+        answer = super().alive(pid, started_at)
+        time.sleep(random.uniform(0, 0.01))
+        return answer
+
+
+def _kill_self() -> None:
+    """Die as a killed process does: no ``finally`` runs, and the mutex stays behind."""
+    os.kill(os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM))
+    time.sleep(JOIN_SECONDS)
+
+
+def mutex_worker(root: str, marker: str, dies_in: int | None, starts, results) -> None:
+    """Each round, enter the validation mutex once; die inside it in round ``dies_in``."""
+    lock = ValidationLock(SlowProcesses(), SystemClock(), Path(root))
+    for round_, start in enumerate(starts):
+        start.wait(BARRIER_SECONDS)
+        with lock._mutex():
+            inside = _enter(Path(marker))
+            time.sleep(0.002)
+            result = {"round": round_, "pid": os.getpid(), "overlap": not inside}
+            if round_ == dies_in:
+                results.put(result)
+                results.close()
+                results.join_thread()
+            if inside:
+                _leave(Path(marker))
+            if round_ == dies_in:
+                _kill_self()
+        results.put(result)
+
+
+def die_holding_mutex(root: str) -> None:
+    with ValidationLock(OsProcesses(), SystemClock(), Path(root))._mutex():
+        os._exit(0)
 
 
 def die_holding_lane_lock(path: str) -> None:
@@ -340,3 +388,53 @@ def test_a_dead_lane_s_lock_is_taken_by_exactly_one_contender(tmp_path, dead_hol
                 # A loser saw the winner, a lock mid-write, or the dead record before the swap.
                 assert result["holder"] in {winner, dead, None}
     assert left_behind == [[]] * STALE_ROUNDS
+
+
+def test_the_validation_mutex_admits_one_process_at_a_time_while_holders_are_killed(
+    tmp_path, dead_holder
+):
+    # Every round starts with a dead process's mutex in place and all workers racing to clear
+    # it; in the first rounds one of them is then killed inside (#5857).
+    marker = tmp_path / "inside.marker"
+    root = tmp_path / "host-lock"
+    mutex = ValidationLock(OsProcesses(), SystemClock(), root).mutex_path
+    dead_holder(die_holding_mutex, str(root))
+    stale = mutex.read_bytes()
+
+    results = SPAWN.Queue()
+    alive_in = [MUTEX_WORKERS - min(round_, MUTEX_DEATHS) for round_ in range(MUTEX_ROUNDS)]
+    starts = [SPAWN.Barrier(count + 1) for count in alive_in]
+    workers = [
+        SPAWN.Process(
+            target=mutex_worker,
+            args=(
+                str(root),
+                str(marker),
+                index if index < MUTEX_DEATHS else None,
+                starts[: index + 1] if index < MUTEX_DEATHS else starts,
+                results,
+            ),
+        )
+        for index in range(MUTEX_WORKERS)
+    ]
+    try:
+        for worker in workers:
+            worker.start()
+        for round_, count in enumerate(alive_in):
+            living = workers[min(round_, MUTEX_DEATHS) :]
+            mutex.write_bytes(stale)
+            _wait(starts[round_], living)
+            survivors = [w for w in living if round_ >= MUTEX_DEATHS or w is not workers[round_]]
+            entered = _collect(results, survivors, count, time.monotonic() + BARRIER_SECONDS)
+            assert {result["pid"] for result in entered} == {worker.pid for worker in living}
+            assert [result["round"] for result in entered] == [round_] * count
+            assert not any(result["overlap"] for result in entered), f"round {round_}: {entered}"
+            if round_ < MUTEX_DEATHS:
+                workers[round_].join(JOIN_SECONDS)
+                assert workers[round_].exitcode, "the victim was not killed"
+        for worker in workers[MUTEX_DEATHS:]:
+            worker.join(JOIN_SECONDS)
+            assert worker.exitcode == 0, f"worker {worker.pid} exited with {worker.exitcode}"
+    finally:
+        _stop(workers)
+    assert list(root.iterdir()) == []

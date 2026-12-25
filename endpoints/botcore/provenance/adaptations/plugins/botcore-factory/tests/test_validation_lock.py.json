@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "7018a1f6e6c64c4e89d5be52b5f3653112156c5e41473e33272f0afb419e9b04",
+  "current_import_sha256": "ad1a39b173d2c8cfdad5076fb84a3ed07f16ef96013c5325794883a75a749e83",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD)"
+  "import_reason": "Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD); Rewrite a stale validation mutex or break guard in place so a live one is never moved (lushly-dev/afd#5857)"
 }
