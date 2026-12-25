@@ -415,7 +415,7 @@ input_schema = { type = "object", properties = {}, additionalProperties = false 
 [[commands]]
 name = "hello-forget"
 title = "Forget a name"
-description = "Remove a greeted name; the undo of hello-greet."
+description = "Remove a greeted name; the undo of a first hello-greet."
 effects = ["store-write"]
 input_schema = "schemas/hello-forget.input.json"
 
@@ -2627,8 +2627,9 @@ schemas/, skills/hello-guide/
 test/app.test.ts
 ```
 
-- **`hello-greet { name? }`** returns `{ greeting: 'Hello, <name>!', at }`, stores the name under
-  `store`, and returns `undoCommand: 'hello-forget'` with `undoArgs`. `hello-list` returns `{ items }`.
+- **`hello-greet { name?, at? }`** returns `{ greeting: 'Hello, <name>!', at }`, stores the name under
+  `store`, and returns `undoCommand: 'hello-forget'` with `undoArgs`. For a name already stored, the undo is
+  `hello-greet` with the earlier `at`, so the name stays (#5736). `hello-list` returns `{ items }`.
   With no name it uses `config.default_name`.
 - **Native surfaces:** rail, a `list` sidebar, main, an inspector following the selection, a header
   action, a status item (the count) and a keybinding, under `list-detail`. Main has a form using
