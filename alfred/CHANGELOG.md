@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `alfred_lint` checks a folder that itself sits below a skipped name, such as a checkout in `.claude/worktrees/`. It read no files there and passed (#5727).
 - The multi-language linter (`AFDLinter`, `ambient`, `ts_scan`) moved from `afd.lushx_ext` into `alfred.linter`; Alfred no longer depends on `afd` for linting (#1759).
 
 - `alfred_parity`'s vector coverage counts a TypeScript suite that loads a vector file through the shared loader (`loadVectors`, imported from `packages/core/test-support/vectors.ts` under any name, called with the file's name, `.json` optional) as loading it (#3156).
