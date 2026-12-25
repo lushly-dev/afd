@@ -78,6 +78,7 @@ beforeAll(async () => {
 			{ email: 'olu@example.com', name: 'Olu', role: 'owner', password: PASSWORD },
 			{ email: 'bea@example.com', name: 'Bea', role: 'member', password: PASSWORD },
 			{ email: 'cy@example.com', name: 'Cy', role: 'member', password: PASSWORD },
+			{ email: 'dot@example.com', name: 'Dot', role: 'member', password: PASSWORD },
 		],
 		methods: ['passkey', 'password'],
 		send: async () => {},
@@ -330,6 +331,8 @@ describe("Step 4's follow-up: a person's connections end with `revoke-person all
 });
 
 describe("The reviews' fixes: what ends a connection, and what never makes one (4.3, 7.5, 9.2)", () => {
+	/** The refresh token the last `connect` was granted. */
+	let refreshToken = '';
 	/** Connect `email`'s agent with a refresh token, through the consent page's approval. */
 	async function connect(
 		email: string,
@@ -350,22 +353,24 @@ describe("The reviews' fixes: what ends a connection, and what never makes one (
 						})
 					).body as { url: string }
 				).url;
-		await provider.auth.handler(
+		const granted = await grant({
+			grant_type: 'authorization_code',
+			code: new URL(url).searchParams.get('code') as string,
+			redirect_uri: REDIRECT,
+			code_verifier: verifier,
+		});
+		refreshToken = ((await granted.json()) as { refresh_token: string }).refresh_token;
+		return page;
+	}
+	/** The client's request at the token endpoint. */
+	const grant = (fields: Record<string, string>) =>
+		provider.auth.handler(
 			new Request(`${ISSUER}/oauth2/token`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/x-www-form-urlencoded' },
-				body: new URLSearchParams({
-					grant_type: 'authorization_code',
-					code: new URL(url).searchParams.get('code') as string,
-					redirect_uri: REDIRECT,
-					client_id: clientId,
-					code_verifier: verifier,
-					resource: RESOURCE,
-				}),
+				body: new URLSearchParams({ client_id: clientId, resource: RESOURCE, ...fields }),
 			})
 		);
-		return page;
-	}
 	const of = (email: string) => provider.people[email] as string;
 	const live = (email: string) =>
 		database
@@ -402,6 +407,32 @@ describe("The reviews' fixes: what ends a connection, and what never makes one (
 		expect(removed.status).toBe(200);
 		expect(live('cy@example.com')).toEqual([]);
 		expect(status('cy@example.com')).toEqual({ status: 'suspended', suspended: 'disconnected' });
+	});
+
+	it('#5783: a refresh token of a person whose id is over 256 characters ends as an invalid grant, and is not rotated', async () => {
+		await connect('dot@example.com');
+		const refresh = () => grant({ grant_type: 'refresh_token', refresh_token: refreshToken });
+		const renewed = await refresh();
+		expect(renewed.status).toBe(200);
+		refreshToken = ((await renewed.json()) as { refresh_token: string }).refresh_token;
+		const long = 'q'.repeat(257);
+		database.exec('PRAGMA foreign_keys = OFF');
+		database.prepare('UPDATE user SET id = ? WHERE id = ?').run(long, of('dot@example.com'));
+		for (const table of ['session', 'member', 'oauthRefreshToken'])
+			database
+				.prepare(`UPDATE ${table} SET userId = ? WHERE userId = ?`)
+				.run(long, of('dot@example.com'));
+		database.exec('PRAGMA foreign_keys = ON');
+		const tokens = () =>
+			database.prepare('SELECT id, revoked FROM oauthRefreshToken WHERE userId = ?').all(long);
+		const before = tokens();
+		const refused = await refresh();
+		expect(refused.status).toBe(400);
+		expect(await refused.json()).toMatchObject({
+			error: 'invalid_grant',
+			error_description: expect.stringMatching(/256 characters/),
+		});
+		expect(tokens()).toEqual(before);
 	});
 
 	it('a consent the provider refuses (a scope the client never asked for) connects nothing', async () => {

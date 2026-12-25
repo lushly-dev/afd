@@ -18,9 +18,13 @@ import {
 	type SessionRow,
 	SessionSync,
 } from '@lushly-dev/afd-auth';
+import type { LoamShell } from '@lushly-dev/loam-chrome';
 import type { LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
+import { returnedError } from '@lushly-dev/loam-kernel/person-refusal';
 import { createAuthClient } from 'better-auth/client';
 import type { ProviderIdentity } from './identity.js';
+import { holdAccount, holdClient } from './person-read.js';
 
 // Standalone account pages apply the saved appearance before mounting, after loading auth.
 export { applyPageAppearance } from './page-appearance.js';
@@ -252,15 +256,17 @@ export function createProviderAdapter(
 	view: Window = window
 ): AuthAdapter {
 	const client = makeClient(authBase);
-	const adapter = new BetterAuthSessionAdapter({ client, initial });
+	const adapter = new BetterAuthSessionAdapter({ client: holdClient(client), initial });
 	const real = Object.assign(adapter, {
 		sessions: loamSessions(authBase),
 		passkeys: loamPasskeys(client),
 		organization: loamOrganization(authBase),
-		account: loamAccount(authBase, () =>
-			adapter.refresh().then(
-				() => undefined,
-				() => undefined
+		account: holdAccount(
+			loamAccount(authBase, () =>
+				adapter.refresh().then(
+					() => undefined,
+					() => undefined
+				)
 			)
 		),
 	});
@@ -295,7 +301,7 @@ export function createProviderAdapter(
 interface LinkAnswer {
 	success: boolean;
 	data?: never;
-	error?: { code?: string; message?: string };
+	error?: { code?: string; message?: string; suggestion?: string };
 }
 
 /** A provider request as a link page's answer: its data, or its code and message (15). */
@@ -303,10 +309,14 @@ async function answer(run: () => Promise<Record<string, unknown>>): Promise<Link
 	try {
 		return { success: true, data: (await run()) as never };
 	} catch (cause) {
-		const { code, message } = (cause ?? {}) as { code?: string; message?: string };
+		const { code, message, suggestion } = (cause ?? {}) as LinkAnswer['error'] & object;
 		return {
 			success: false,
-			error: { ...(code ? { code } : {}), ...(message ? { message } : {}) },
+			error: {
+				...(code ? { code } : {}),
+				...(message ? { message } : {}),
+				...(suggestion ? { suggestion } : {}),
+			},
 		};
 	}
 }
@@ -362,7 +372,7 @@ export function createLinkProvider(authBase: string) {
  */
 export function createOAuthProvider(authBase: string) {
 	const request = requester(authBase);
-	const client = makeClient(authBase);
+	const client = holdClient(makeClient(authBase));
 	return {
 		authorizeUrl: `${authBase}/oauth2/authorize`,
 		client: (clientId: string) =>
@@ -371,10 +381,12 @@ export function createOAuthProvider(authBase: string) {
 			),
 		async whoami() {
 			const read = (await request('/loam/whoami').catch(() => null)) as {
+				user?: { id?: string };
 				membership?: { organization?: { name?: string } } | null;
 			} | null;
 			return {
-				signedIn: read !== null && Object.keys(read).length > 0,
+				signedIn:
+					read !== null && Object.keys(read).length > 0 && personIdFits(read.user?.id ?? ''),
 				organization: read?.membership?.organization?.name ?? null,
 			};
 		},
@@ -389,7 +401,10 @@ export function createOAuthProvider(authBase: string) {
 				return {};
 			}),
 		signInWithPassword: (email: string, password: string) =>
-			answer(() => request('/sign-in/email', { email, password })),
+			answer(async () => {
+				await answered(() => client.signIn.email({ email, password }) as Answer<unknown>);
+				return {};
+			}),
 		signInWithProvider: (provider: string, returnTo: string) =>
 			answer(async () => {
 				const social = (await request('/sign-in/social', {
@@ -406,6 +421,30 @@ export function createOAuthProvider(authBase: string) {
 		consent: (accept: boolean, oauthQuery: string) =>
 			answer(() => request('/oauth2/consent', { accept, oauth_query: oauthQuery })),
 	};
+}
+
+/**
+ * Say why single sign-on sent the person back signed out (#5783), in the sign-in dialog they left from. `search` is of
+ * the address the page was opened at, which the shell may have moved since. The error leaves the address first, so no
+ * reload or later sign-in says it again: as the shell's own write (`url-sync.ts`), which its router passes over.
+ */
+export async function sayReturned(
+	shell: LoamShell,
+	auth: AuthAdapter,
+	search: string
+): Promise<void> {
+	const why = returnedError(new URLSearchParams(search));
+	if (!why) return;
+	const url = new URL(location.href);
+	for (const said of ['error', 'error_description']) url.searchParams.delete(said);
+	const { navigation } = window as unknown as {
+		navigation?: { navigate(url: string, options: { history: 'replace'; info: string }): unknown };
+	};
+	if (navigation) navigation.navigate(url.href, { history: 'replace', info: 'loam-state' });
+	else history.replaceState(null, '', url);
+	if (auth.getSession().status === 'authenticated') return;
+	const { openSignIn } = await import('@lushly-dev/loam-chrome/sign-in');
+	(await openSignIn(shell)).message = why;
 }
 
 /** Recovery's request (5.7): the answer is the same whatever the provider found. */

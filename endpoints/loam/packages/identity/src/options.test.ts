@@ -325,7 +325,7 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 
 	it('refuses removing or demoting the last owner: MEMBER_LAST_OWNER, whoever asks', async () => {
 		const hooks = hooksOver(owners(['owner', 'admin']));
-		const member = { organizationId: 'org_1', role: 'owner' };
+		const member = { organizationId: 'org_1', userId: 'u0', role: 'owner' };
 		expect(await codeOf(hooks.beforeRemoveMember({ member }))).toBe('MEMBER_LAST_OWNER');
 		expect(await codeOf(hooks.beforeUpdateMemberRole({ member, newRole: 'admin' }))).toBe(
 			'MEMBER_LAST_OWNER'
@@ -336,7 +336,11 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 		const two = hooksOver(owners(['owner', 'owner']));
 		expect(await codeOf(two.beforeRemoveMember({ member }))).toBeUndefined();
 		expect(
-			await codeOf(hooks.beforeRemoveMember({ member: { organizationId: 'org_1', role: 'admin' } }))
+			await codeOf(
+				hooks.beforeRemoveMember({
+					member: { organizationId: 'org_1', userId: 'u0', role: 'admin' },
+				})
+			)
 		).toBeUndefined();
 	});
 
@@ -365,7 +369,9 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 		const fixed = 'YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_ORGANIZATION';
 		expect(
 			await codeOf(
-				hooks.beforeUpdateOrganization({ member: { organizationId: 'org_1', role: 'owner' } })
+				hooks.beforeUpdateOrganization({
+					member: { organizationId: 'org_1', userId: 'u0', role: 'owner' },
+				})
 			)
 		).toBe(fixed);
 		expect(
@@ -375,7 +381,9 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 		).toBe(fixed);
 		expect(
 			await codeOf(
-				hooks.beforeUpdateOrganization({ member: { organizationId: 'org_2', role: 'owner' } })
+				hooks.beforeUpdateOrganization({
+					member: { organizationId: 'org_2', userId: 'u0', role: 'owner' },
+				})
 			)
 		).toBeUndefined();
 		// Before a binding, the organization the deployment's slug names is the fixed one.
@@ -384,7 +392,9 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 		);
 		expect(
 			await codeOf(
-				before.beforeUpdateOrganization({ member: { organizationId: 'org_9', role: 'owner' } })
+				before.beforeUpdateOrganization({
+					member: { organizationId: 'org_9', userId: 'u0', role: 'owner' },
+				})
 			)
 		).toBe(fixed);
 		const unbound = hooksOver(memoryAdapter());

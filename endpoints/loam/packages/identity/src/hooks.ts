@@ -3,6 +3,7 @@
  * about the organization, written into the provider, since a person can call its endpoints directly.
  */
 
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
 import { type AvatarAdapter, deleteStoredAvatar } from './avatar-import.js';
 import { readBinding } from './binding.js';
 import { type ConnectionAdapter, suspendConnections } from './connected-agents.js';
@@ -13,6 +14,7 @@ import { endSessions } from './sessions.js';
 
 export interface MemberLike {
 	organizationId: string;
+	userId: string;
 	role: string;
 }
 
@@ -83,8 +85,10 @@ export function createOrganizationHooks(state: LoamProviderState) {
 			'YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_ORGANIZATION',
 			"The workspace's organization is fixed: a deployer rebinds it on the server, never a person"
 		);
+	// An owner who cannot sign in, their id too long (#5783), is not counted, so this rule never keeps them.
 	const isLastOwner = async (member: MemberLike) =>
 		rolesOf(member.role).includes('owner') &&
+		personIdFits(member.userId) &&
 		(await ownerCount(adapterOf(state), member.organizationId)) <= 1;
 	state.lastOwner = async (member) => ((await isLastOwner(member)) ? lastOwner() : undefined);
 

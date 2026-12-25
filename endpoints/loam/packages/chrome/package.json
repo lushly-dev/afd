@@ -21,6 +21,10 @@
 			"types": "./dist/identity/account.d.ts",
 			"import": "./dist/identity/account.js"
 		},
+		"./sign-in": {
+			"types": "./dist/identity/sign-in.d.ts",
+			"import": "./dist/identity/sign-in.js"
+		},
 		"./view": {
 			"types": "./dist/view/view.d.ts",
 			"import": "./dist/view/view.js"

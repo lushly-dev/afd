@@ -12,6 +12,7 @@
  *   `loam:write` the autonomy sentence. Approve and Deny post `/oauth2/consent` and go to the provider's answer.
  */
 
+import { returnedError } from '@lushly-dev/loam-kernel/person-refusal';
 import { AccountElement, type Answer, button, defineOnce, el } from './account-parts.js';
 
 /** What the OAuth pages ask of the provider: given by the host, which holds its client. */
@@ -55,10 +56,11 @@ const OAUTH_PAGE = 'loam-oauth-page';
 
 /**
  * What the login page leaves out when it goes back to `/oauth2/authorize`: the signature (`sig`, `exp`, `ba_*`), which
- * the provider makes again, `max_age`, which the sign-in just satisfied, and the page's own `loam_resume` mark; of
- * `prompt`, only `login` (below). Kept, they would send the person back to sign in again.
+ * the provider makes again, `max_age`, which the sign-in just satisfied, the page's own `loam_resume` mark, and what a
+ * refused single sign-on returned with; of `prompt`, only `login` (below). Kept, they would send the person back to sign
+ * in again.
  */
-const RESUME_DROPS = /^(sig|exp|ba_.*|max_age|loam_resume)$/;
+const RESUME_DROPS = /^(sig|exp|ba_.*|max_age|loam_resume|error|error_description)$/;
 
 /** Only a web address the provider answered: never a script, data or other scheme a page could be sent to. */
 const webAddress = (url: string): boolean => {
@@ -149,7 +151,12 @@ export async function mountOAuthPage(
 		// at once. A client's `prompt=login` with a session already here asks for a sign-in now, which the page offers.
 		// `max_age` asks for a sign-in as recent as it says, which a session already here may not be.
 		const fresh = (query.get('prompt') ?? '').split(' ').includes('login') || query.has('max_age');
-		if ((await provider.whoami()).signedIn && (!fresh || query.get('loam_resume') === '1'))
+		// A single sign-on that came back refused made no session: one already here is of whoever signed in before it.
+		if (
+			!query.has('error') &&
+			(await provider.whoami()).signedIn &&
+			(!fresh || query.get('loam_resume') === '1')
+		)
 			return resume();
 		const after = async (answer: Answer) => {
 			if (answer.success) return resume();
@@ -180,6 +187,7 @@ export async function mountOAuthPage(
 					button(`Sign in with ${id}`, async () => {
 						const back = new URL(location.href);
 						back.searchParams.set('loam_resume', '1');
+						for (const said of ['error', 'error_description']) back.searchParams.delete(said);
 						const started = await provider.signInWithProvider(id, back.href);
 						if (!started.success) status.textContent = words(started);
 					})
@@ -213,6 +221,7 @@ export async function mountOAuthPage(
 			children.push(form);
 		}
 		body.replaceChildren(...children);
+		status.textContent = returnedError(query) ?? '';
 		heading.focus();
 		return;
 	}

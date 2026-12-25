@@ -22,6 +22,8 @@ export { SoftAuthenticator, type SoftCredentialV1 } from './webauthn.js';
 
 /** A person the host seeds: an account, and a member row when `role` is set. */
 export interface TestPersonV1 {
+	/** The id the provider gives them. Default one it makes. */
+	id?: string;
 	email: string;
 	name?: string;
 	/** Their role in the organization; `null` seeds an account that is no member. */

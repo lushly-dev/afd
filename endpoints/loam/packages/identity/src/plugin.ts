@@ -68,6 +68,7 @@ interface LeaveAdapter {
 }
 
 import { memberEndpoints } from './members.js';
+import { holdPeople } from './person-read.js';
 import {
 	createRecoveryAnnouncer,
 	MARK_FIELDS,
@@ -120,7 +121,11 @@ export interface LoamProviderState {
 	 */
 	removers?: Map<string, string>;
 	/** The organization hooks' last-owner rule (7.1), which `leave` applies as removal does: its refusal, or none. */
-	lastOwner?: (member: { organizationId: string; role: string }) => Promise<APIError | undefined>;
+	lastOwner?: (member: {
+		organizationId: string;
+		userId: string;
+		role: string;
+	}) => Promise<APIError | undefined>;
 	/** Server-side remote avatar import runtime (#2774): importer, rate limiter, per-person locks and pending OIDC pictures. */
 	avatar?: AvatarRuntimeState;
 }
@@ -379,6 +384,8 @@ export function loamServerPlugin(state: LoamProviderState) {
 					"Loam's provider needs a database adapter with transactions: the join and recovery commit whole"
 				);
 			}
+			// Every read of a person from here on, Better Auth's and Loam's, has their id and name held (#5783).
+			holdPeople(context.adapter);
 			state.context = context;
 		},
 		/** A disabled path's every value, not only its template (NEW-4): answered as Better Auth answers one, 404. */

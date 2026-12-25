@@ -54,6 +54,14 @@
 			"types": "./dist/owner-title.d.ts",
 			"import": "./dist/owner-title.js"
 		},
+		"./person": {
+			"types": "./dist/person.d.ts",
+			"import": "./dist/person.js"
+		},
+		"./person-refusal": {
+			"types": "./dist/person-refusal.d.ts",
+			"import": "./dist/person-refusal.js"
+		},
 		"./account-data": {
 			"types": "./dist/identity/person-lifecycle.d.ts",
 			"import": "./dist/identity/person-lifecycle.js"

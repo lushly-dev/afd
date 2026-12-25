@@ -20,6 +20,8 @@
 import { cimd } from '@better-auth/cimd';
 import { fetchClientMetadataResource as nodeMetadataFetch } from '@better-auth/cimd/node';
 import { type ClientMetadataResourceFetch, oauthProvider } from '@better-auth/oauth-provider';
+import { personIdFits } from '@lushly-dev/loam-kernel/person';
+import { PERSON_ID_TOO_LONG_MESSAGE } from '@lushly-dev/loam-kernel/person-refusal';
 import { APIError } from 'better-auth/api';
 import { jwt } from 'better-auth/plugins/jwt';
 
@@ -184,6 +186,16 @@ export function oauthPlugins(options: {
 			grantTypes: ['authorization_code', 'refresh_token'],
 			// The deployer's pre-registration, through the server API, is an owner's; no one else manages a client.
 			clientPrivileges: async ({ user }) => (user ? options.isOwner(user.id) : false),
+			// Adds nothing: it runs on every grant before a refresh token is stored or rotated, so an app connected by a person
+			// whose id is too long (#5783) is told its grant is over, rather than renewing tokens the MCP server refuses.
+			customTokenResponseFields({ user }) {
+				if (user && !personIdFits(user.id))
+					throw new APIError('BAD_REQUEST', {
+						error: 'invalid_grant',
+						error_description: PERSON_ID_TOO_LONG_MESSAGE,
+					});
+				return {};
+			},
 			loginPage: `${shell}${OAUTH_LOGIN_PATH}`,
 			consentPage: `${shell}${OAUTH_CONSENT_PATH}`,
 		}),

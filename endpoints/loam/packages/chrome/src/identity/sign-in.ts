@@ -20,6 +20,12 @@ interface Answer {
 	error?: { code?: string; message?: string; suggestion?: string };
 }
 
+/** Why a sign-in did not finish, and what to do. */
+const said = (answer?: Answer): string =>
+	[answer?.error?.message ?? 'Signing in did not finish.', answer?.error?.suggestion]
+		.filter(Boolean)
+		.join('. ');
+
 const template = html<LoamSignInDialog>`
 	<dialog
 		aria-labelledby="sign-in-title"
@@ -311,8 +317,10 @@ export class LoamSignInDialog extends FASTElement {
 			method: 'passkey',
 			autoFill: true,
 		})) as Answer | undefined;
-		// A cancelled or superseded autofill says nothing: the person may still choose another way.
+		// A cancelled or superseded autofill says nothing: the person may still choose another way. An id too long is said,
+		// since every way in refuses it (#5783).
 		if (answer?.success && this.dialog.open) this.dialog.close();
+		else if (answer?.error?.code === 'PERSON_ID_TOO_LONG') this.message = said(answer);
 	}
 
 	/** Run one way in; on success close, otherwise say why, keeping focus where it is. */
@@ -327,13 +335,10 @@ export class LoamSignInDialog extends FASTElement {
 				this.dialog.close();
 				return;
 			}
-			const error = answer?.error;
 			this.message =
-				error?.code === 'PASSKEY_CANCELLED'
+				answer?.error?.code === 'PASSKEY_CANCELLED'
 					? 'The passkey prompt was closed. Try again, or choose another way to sign in.'
-					: [error?.message ?? 'Signing in did not finish.', error?.suggestion]
-							.filter(Boolean)
-							.join('. ');
+					: said(answer);
 		} finally {
 			// `aria-disabled`, never `disabled`: a disabled button drops focus, which must stay (14); `busy` refuses a
 			// second press while the first runs.

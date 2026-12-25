@@ -4,6 +4,7 @@
  * session present the page stops and says "Sign out first".
  */
 
+import { returnedRefusal } from '@lushly-dev/loam-kernel/person-refusal';
 import {
 	AccountElement,
 	type Answer,
@@ -117,7 +118,11 @@ export async function mountLinkPage(target: HTMLElement, options: LinkPageOption
 		// The single sign-on ceremony's return (5.7): complete it, then register a passkey with that session.
 		const completed = await provider.completeOidc();
 		if (!completed.success)
-			return stop('Your access could not be restored', words(completed), home());
+			return stop(
+				'Your access could not be restored',
+				returnedRefusal(query) ?? words(completed),
+				home()
+			);
 		heading.textContent = 'Create a new passkey';
 		body.replaceChildren(
 			el(

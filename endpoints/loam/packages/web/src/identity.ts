@@ -7,6 +7,7 @@
 
 import { type AuthAdapter, type AuthSessionState, UNAUTHENTICATED } from '@lushly-dev/afd-auth';
 import type { KernelOptions, LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
+import { personIdFits, personName } from '@lushly-dev/loam-kernel/person';
 
 /** Stage A waits at most this long for the probe, then paints signed out (4.2). */
 export const PROBE_WAIT_MS = 1_500;
@@ -28,14 +29,20 @@ const same = (a: AuthSessionState, b: AuthSessionState): boolean =>
 	JSON.stringify([a.status, a.user, a.session]) === JSON.stringify([b.status, b.user, b.session]);
 const text = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
-/** `whoami`'s answer read strictly: anything malformed is signed out (4.2). */
+/** `whoami`'s answer read strictly: anything malformed is signed out (4.2), an id too long included (#5783). */
 export function readWhoami(raw: unknown): WhoamiV1 {
 	const { session, user, membership, warning } = (raw ?? {}) as Record<
 		string,
 		Record<string, unknown> | undefined
 	>;
 	const expires = new Date(session?.expiresAt as string);
-	if (!text(session?.id) || !text(user?.id) || !text(user?.email) || Number.isNaN(+expires))
+	if (
+		!text(session?.id) ||
+		!text(user?.id) ||
+		!personIdFits(user.id) ||
+		!text(user?.email) ||
+		Number.isNaN(+expires)
+	)
 		return SIGNED_OUT;
 	const role = membership?.role as Role;
 	return {
@@ -45,7 +52,7 @@ export function readWhoami(raw: unknown): WhoamiV1 {
 			user: {
 				id: user.id,
 				email: user.email,
-				...(text(user.name) ? { name: user.name } : {}),
+				...(text(user.name) ? { name: personName(user.name) } : {}),
 				...(text(user.image) ? { image: user.image } : {}),
 			},
 		},
