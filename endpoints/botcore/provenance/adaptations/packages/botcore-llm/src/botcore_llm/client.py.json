@@ -2,9 +2,9 @@
   "path": "packages/botcore-llm/src/botcore_llm/client.py",
   "upstream_sha256": "32a60efdf1d2be426183e82a5e48458af8b03142e0187da98334df83cab767b1",
   "staged_sha256": "32a60efdf1d2be426183e82a5e48458af8b03142e0187da98334df83cab767b1",
-  "current_import_sha256": "32a60efdf1d2be426183e82a5e48458af8b03142e0187da98334df83cab767b1",
+  "current_import_sha256": "60e0b0d980728f07c54574edf21290b54cf638576245a3ddbd1040902f6853f7",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
-  "import_classification": "unchanged-staged",
-  "import_reason": "Imported exact frozen staged-input bytes"
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Start one Copilot client when several first calls arrive at once (lushly-dev/afd#5737)"
 }
