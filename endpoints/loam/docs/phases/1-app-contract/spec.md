@@ -1620,6 +1620,13 @@ Recorded, not replayable (architecture section 8).
     state holds. A local failure such as `MOUNT_UNREACHABLE` is replayed the same way.
   - An entry with `parent` is not replayed on its own. The outer handler runs, its nested query goes through
     the port, and the replay's port answers from the entries with that `parent`, in order.
+    One that asked the person (its `bus` names what it raised), or was refused for a decline, also asks again at
+    its own place in the journal: its gates run on its own context and tape with its handler answered from the
+    record, and what they write shows once its top-level call has replayed. One that came after an earlier
+    question's decline or withdrawal waits for that entry when it is journaled later. For a call to a mounted
+    instance the replay checks the `calls` grant and `expose.apps` against the recorded catalog, not the
+    connection. A question the replay asks otherwise is `REPLAY_DIVERGED`
+    ([#5694](https://github.com/lushly-dev/afd/issues/5694)).
   - Everything else re-executes and is compared.
 
   So a journal with mounted calls replays with Umbel stopped. Each such entry's status is `same`, and the kernel's
