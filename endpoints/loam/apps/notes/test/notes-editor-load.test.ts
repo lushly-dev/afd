@@ -94,6 +94,9 @@ describe('NotesEditor initial load (#3399)', () => {
 		expect(area.value).toBe('Typed before load');
 		expect(editor.conflict).toBe(true);
 		expect(editor.dirty).toBe(true);
+		// A staged draft is written on the next boot without asking, so none is staged before the person chooses.
+		expect(editor.pendingSave()).toBeNull();
+		editor.keepMine();
 		expect(editor.pendingSave()).toEqual({
 			command: 'notes-content-set',
 			input: { document: 'doc-1', text: 'Typed before load', embeds: [] },

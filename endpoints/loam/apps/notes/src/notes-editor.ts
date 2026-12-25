@@ -45,6 +45,9 @@ function refusal(
 	});
 }
 
+/** The most embeds a note holds, as `notes-content-set` takes them. */
+const MAX_EMBEDS = 20;
+
 const template = html<NotesEditor>`
 	<div class="conflict" role="alert" ?hidden="${(x) => !x.conflict}">
 		<p>This note changed elsewhere</p>
@@ -272,7 +275,12 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	/** The save in flight: one at a time, so two never overlap and a re-read never meets a half-written draft. */
 	#writing: Promise<void> = Promise.resolve();
 	#reading: Promise<void> | null = null;
+	/** Whether the note has been read: until then a save would write over text the person never saw. */
 	#loaded = false;
+	/** The first read found text under what was already typed: a save waits for the person to choose. */
+	#unseen = false;
+	/** Why the last read failed, for a save that needed it. */
+	#failure: { code?: string; message?: string } | undefined;
 
 	constructor() {
 		super();
@@ -287,7 +295,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 
 	override connectedCallback(): void {
 		super.connectedCallback();
-		this.#reading ??= this.#read(true);
+		this.#reading ??= this.#read();
 	}
 
 	/** The text area takes focus, as Enter on the tab asks (5.8). */
@@ -316,21 +324,26 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		);
 		if (!result.success || typeof result.data?.text !== 'string') {
 			this.status = `This note could not be read: ${result.error?.message ?? 'no answer'}`;
+			this.#failure = { code: result.error?.code, message: this.status };
 			return undefined;
 		}
 		this.status = '';
 		return { text: result.data.text, embeds: result.data.embeds ?? [] };
 	}
 
-	async #read(first: boolean): Promise<void> {
+	async #read(): Promise<void> {
 		const content = await this.#content();
 		if (content === undefined) return;
 		const { text } = content;
+		const first = !this.#loaded;
+		const edited = this.dirty;
 		// Embeds follow the store while this draft has not changed them.
 		const embeds = content.embeds.join(' ');
 		if (first || this.embeds.join(' ') === this.#savedEmbeds) {
 			this.#savedEmbeds = embeds;
-			this.embeds = [...content.embeds];
+			// Before the first read this holds only what the person added, which is kept.
+			const added = first ? this.embeds.filter((id) => !content.embeds.includes(id)) : [];
+			this.embeds = [...content.embeds, ...added].slice(0, MAX_EMBEDS);
 		}
 		if (first) {
 			const typed = this.draft !== '';
@@ -341,13 +354,17 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 				this.#replace(text);
 			} else if (text !== '' && text !== this.draft) {
 				this.#theirs = text;
+				this.#unseen = true;
 				this.conflict = true;
 			}
+			// The note may hold just what was typed or added.
+			if (edited && !this.dirty) this.#report();
 			return;
 		}
 		// The store holds the draft itself, as after this editor's own save: clean, with no conflict.
 		if (text === this.draft) {
 			this.#saved = text;
+			this.#unseen = false;
 			this.conflict = false;
 			this.#report();
 			return;
@@ -355,6 +372,8 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		if (text === this.#saved || text === this.#saving) return;
 		if (!this.dirty) {
 			this.#saved = text;
+			this.#unseen = false;
+			this.conflict = false;
 			this.#replace(text);
 			return;
 		}
@@ -408,10 +427,18 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		return true;
 	}
 
-	/** Synchronous snapshot of the unsaved draft for `pagehide` staging (#3399). */
+	/** A save would write over text the person has not seen, and they have not chosen yet. */
+	get #undecided(): boolean {
+		return this.#unseen && this.conflict;
+	}
+
+	/**
+	 * Synchronous snapshot of the unsaved draft for `pagehide` staging (#3399). None while `save()` would refuse
+	 * it, as a staged draft is written on the next boot without asking.
+	 */
 	pendingSave(): EditorPendingSaveV1 | null {
 		const id = this.document?.id;
-		if (!id || !this.#loaded || !this.dirty) return null;
+		if (!id || !this.#loaded || !this.dirty || this.#undecided) return null;
 		return {
 			command: 'notes-content-set',
 			input: { document: id, text: this.draft, embeds: [...this.embeds] },
@@ -430,6 +457,20 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		await this.#reading;
 		const id = this.document?.id;
 		if (!id || !this.context || !this.dirty) return;
+		if (!this.#loaded) {
+			await this.#read();
+			if (!this.#loaded) {
+				throw refusal({ ...this.#failure, suggestion: 'Save again once the note can be read.' });
+			}
+			if (!this.dirty) return;
+		}
+		if (this.#undecided) {
+			throw refusal({
+				code: 'CONFLICT',
+				message: 'This note has text you have not seen, so it was not saved',
+				suggestion: 'Choose Keep mine or Use theirs, then save again.',
+			});
+		}
 		const text = this.draft;
 		const embeds = [...this.embeds];
 		this.#saving = text;
@@ -491,7 +532,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			const token = linkToken(found.id, found.title);
 			this.#replace(`${this.draft.slice(0, start)}${token}${this.draft.slice(end)}`);
 			this.#caret = [start + token.length, start + token.length];
-		} else if (!this.embeds.includes(found.id) && this.embeds.length < 20) {
+		} else if (!this.embeds.includes(found.id) && this.embeds.length < MAX_EMBEDS) {
 			this.embeds = [...this.embeds, found.id];
 		}
 		this.closePicker();
@@ -544,11 +585,12 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 
 	/** Another call changed the note: an agent's, another editor's save, an undo, or this one's (5.7). */
 	documentChanged(_change: DocumentChangeV1): void {
-		void this.#read(false);
+		void this.#read();
 	}
 
 	/** Keep the draft: the stored text is what it now differs from, and the next save writes it over. */
 	keepMine(): void {
+		this.#unseen = false;
 		this.#saved = this.#theirs;
 		this.conflict = false;
 		this.#report();
@@ -556,6 +598,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 
 	/** Take the stored text, and the draft is clean. */
 	useTheirs(): void {
+		this.#unseen = false;
 		this.#saved = this.#theirs;
 		this.#replace(this.#theirs);
 		this.conflict = false;
