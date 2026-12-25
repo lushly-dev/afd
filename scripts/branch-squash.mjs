@@ -13,7 +13,7 @@
  * branch's merge base with `origin/main` as its one parent: the newest main the branch holds. Main
  * may have moved past it (#5546). The fold then holds none of main's newer changes and undoes none,
  * since the queue rebases it onto them; the report says how many there are, and prepare-pr's step 5
- * says which of them ask for a sync and a new `pnpm verify`. Its author, and the author date, are
+ * says which of them ask for a sync and what to run after one. Its author, and the author date, are
  * those of the branch's own commits (its merges are not its own); its committer is the current git identity. Its message is
  * the file `--message` names, or the one commit's own, or the oldest commit's message with each
  * later commit's subject listed below it and each distinct trailer once at the end, cleaned as
@@ -264,9 +264,10 @@ export function branchSquash({ root, git, lint, messageFile }) {
 	if (newer > 0)
 		notes.push(
 			`origin/main has ${newer} newer commit(s), which this leaves alone: the queue rebases onto them.`,
-			'Run pnpm base:sync and pnpm verify again only if they conflict with the branch',
+			'Run pnpm base:sync only if they conflict with the branch',
 			'(git merge-tree --write-tree origin/main HEAD) or change what it touches or depends on',
-			'(git diff --name-only --no-renames HEAD...origin/main).'
+			'(git diff --name-only --no-renames HEAD...origin/main).',
+			'After a sync, step 5 of the prepare-pr skill says what to run.'
 		);
 	const single = range.length === 1 && parents.length === 1 && parents[0] === base;
 	// A branch that is already one commit is left as it is, whether or not a pull request is open.
