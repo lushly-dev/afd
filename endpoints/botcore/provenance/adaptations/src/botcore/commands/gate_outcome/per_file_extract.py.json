@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/per_file_extract.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "0826f934b95f9d56235c454a3be3d3ce7b617b124aebbd7efcda5d70f51fcd59",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add per-test-file cost and catch reporting (#5971)"
+}

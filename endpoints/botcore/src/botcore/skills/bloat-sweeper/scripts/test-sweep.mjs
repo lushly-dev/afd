@@ -25,6 +25,12 @@ import {
 	openPullRequestsByPath,
 } from './sweep.mjs';
 import {
+	DEFAULT_COSTLY_MINUTES_PER_WEEK,
+	DEFAULT_QUIET_MIN_RUNS,
+	loadTestFileOutcomes,
+	unknownFileOutcome,
+} from './test-sweep-outcomes.mjs';
+import {
 	countAssertions,
 	countMockDeclarations,
 	extractTestCases,
@@ -283,7 +289,14 @@ export function measureTests(
 	settings,
 	area,
 	paths,
-	{ head = 'HEAD', date = new Date().toISOString().slice(0, 10) } = {}
+	{
+		head = 'HEAD',
+		date = new Date().toISOString().slice(0, 10),
+		outcomePath,
+		days = 7,
+		costlyMinutesPerWeek,
+		quietMinRuns,
+	} = {}
 ) {
 	const areaOf = areaResolver(paths);
 	const testPaths = paths.filter(
@@ -318,7 +331,24 @@ export function measureTests(
 
 	const allRanked = rankTestFiles(analyzed, settings.threshold);
 	const inArea = (path) => !area || areaOf(path) === area;
-	const ranked = allRanked.filter((file) => inArea(file.path));
+	const areaRanked = allRanked.filter((file) => inArea(file.path));
+	const outcomeSummary = loadTestFileOutcomes(
+		root,
+		areaRanked.map((file) => file.path),
+		{
+			knownPaths: allRanked.map((file) => file.path),
+			outcomePath,
+			days,
+			costlyMinutesPerWeek:
+				costlyMinutesPerWeek ?? settings.costlyMinutesPerWeek ?? DEFAULT_COSTLY_MINUTES_PER_WEEK,
+			quietMinRuns: quietMinRuns ?? settings.quietMinRuns ?? DEFAULT_QUIET_MIN_RUNS,
+			areaOf,
+		}
+	);
+	const ranked = areaRanked.map((file) => ({
+		...file,
+		outcome: outcomeSummary.byPath.get(file.path) ?? unknownFileOutcome(),
+	}));
 	const free = pulls.known ? ranked.find((file) => file.openPullRequests.length === 0) : undefined;
 	const duplicatedGroups = duplicates.groups
 		.filter((group) => group.files.some(inArea))
@@ -349,12 +379,15 @@ export function measureTests(
 			.length,
 	};
 
+	const { byPath: _byPath, costlyAndQuiet, ...outcomes } = outcomeSummary;
 	return {
 		metrics,
 		area: area ?? free?.area ?? null,
 		pullRequestsKnown: pulls.known,
 		files: ranked,
 		duplicatedCaseGroups: duplicatedGroups,
+		outcomes,
+		costlyAndQuiet,
 	};
 }
 
@@ -485,5 +518,76 @@ export function formatTestSweep(report, _settings, top) {
 			'Open pull requests were not completely read (`gh` failed or results were truncated): decline automatic claims and check candidates by hand.'
 		);
 	}
+	lines.push(...formatTestOutcomeSections(report, top));
 	return lines.join('\n');
+}
+
+function formatTestOutcomeSections(report, top) {
+	const { outcomes, costlyAndQuiet = [] } = report;
+	if (!outcomes) return [];
+	const { costlyMinutesPerWeek, quietMinRuns } = outcomes.settings;
+	const lines = [
+		'',
+		`Cost and catches per test file (${outcomes.days}d window, observed ${outcomes.observedFiles}, unknown ${outcomes.unknownFiles}):`,
+	];
+	if (outcomes.status === 'unknown') {
+		lines.push(`  unknown: ${outcomes.why}`);
+	} else {
+		lines.push(
+			`  never failed: ${outcomes.neverFailedFiles}; had failures, no catch on record: ${outcomes.noCatchWithFailuresFiles}; real catches: ${outcomes.filesWithRealCatch}`,
+			'  min/wk   runs  catches  last-catch  status              path'
+		);
+		const byCost = [...report.files].sort(
+			(a, b) =>
+				Number(b.outcome?.status === 'observed') - Number(a.outcome?.status === 'observed') ||
+				(b.outcome?.minutesPerWeek ?? -1) - (a.outcome?.minutesPerWeek ?? -1) ||
+				(b.outcome?.failures ?? -1) - (a.outcome?.failures ?? -1) ||
+				(b.outcome?.runs ?? -1) - (a.outcome?.runs ?? -1) ||
+				a.path.localeCompare(b.path)
+		);
+		for (const file of byCost.slice(0, top)) {
+			const out = file.outcome ?? unknownFileOutcome();
+			const minWk = out.minutesPerWeek === null ? 'unknown' : out.minutesPerWeek.toFixed(2);
+			const runs = out.runs === null ? 'unknown' : String(out.runs);
+			const catches = out.realCatches === null ? 'unknown' : String(out.realCatches);
+			const last = out.lastRealCatch ? out.lastRealCatch.slice(0, 10) : '-';
+			lines.push(
+				`  ${minWk.padStart(7)}  ${runs.padStart(5)}  ${catches.padStart(7)}  ${last.padEnd(10)}  ${out.catchStatus.padEnd(18)}  ${file.path}`
+			);
+		}
+	}
+	if (outcomes.reportTruncated) {
+		const omittedParts = [];
+		if (outcomes.reportOmittedRows > 0) {
+			omittedParts.push(`${outcomes.reportOmittedRows} row(s)`);
+		}
+		if (outcomes.reportOmittedCostlyAndQuiet > 0) {
+			omittedParts.push(`${outcomes.reportOmittedCostlyAndQuiet} costly-and-quiet entry(s)`);
+		}
+		lines.push(
+			`  note: saved report omitted ${omittedParts.join(' and ')}; files absent from it are marked omitted-from-report`
+		);
+	}
+	if (outcomes.sourceNote) {
+		lines.push(`  note: ${outcomes.sourceNote}`);
+	}
+	lines.push(
+		'',
+		`Costly and quiet test files (>=${costlyMinutesPerWeek} min/wk, >=${quietMinRuns} runs, 0 real catches; suggests a later run, never deletion):`
+	);
+	if (outcomes.costlyAndQuietStatus !== 'evaluated') {
+		lines.push('  unknown: no per-test-file run records available');
+	} else if (costlyAndQuiet.length === 0) {
+		lines.push('  none');
+	} else {
+		for (const item of costlyAndQuiet.slice(0, top)) {
+			const tag = item.catchStatus ?? 'unknown';
+			lines.push(
+				`  ${`${item.minutesPerWeek.toFixed(2)} min/wk`.padStart(14)}  ${String(item.runs).padStart(4)} runs  ${tag.padEnd(18)}  ${item.path}`,
+				`      suggestion: ${item.suggestion}`
+			);
+		}
+	}
+	lines.push(`  note: ${outcomes.mergeQueueNote}`);
+	return lines;
 }

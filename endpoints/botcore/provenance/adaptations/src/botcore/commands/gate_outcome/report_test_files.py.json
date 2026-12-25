@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/report_test_files.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b308484fc0477a04da1973f37f8ddd11b3cfeccd7bc03da8ba5a52adfb3a7ebf",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971)"
+}

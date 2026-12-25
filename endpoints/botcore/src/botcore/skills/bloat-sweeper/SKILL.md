@@ -7,7 +7,7 @@ description: >
 argument-hint: "[check] [defects | tests] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.4.3
+  version: 1.5.0
   portable: true
 ---
 
@@ -222,7 +222,7 @@ tracked test files it skips.
 1. **Rank test files:**
 
    ```bash
-   node <this skill>/scripts/sweep.mjs tests [--area <a>] [--top <n>]
+   node <this skill>/scripts/sweep.mjs tests [--area <a>] [--top <n>] [--outcome <file>] [--days <n>]
    node <this skill>/scripts/sweep.mjs tests --json
    node <this skill>/scripts/sweep.mjs tests --measures-out <file>
    ```
@@ -231,7 +231,16 @@ tracked test files it skips.
    assertions on mock calls, mock declarations per file, test cases duplicated across
    files, and file names or test titles that cite coverage (leaving out tests of a
    source module whose own name contains `coverage`). Open pull requests are marked so
-   candidates under active review are skipped.
+   candidates under active review are skipped. When a Botcore gate-outcome record is
+   available (auto-discovered from this machine's Botcore state folder, or passed via
+   `--outcome` from `botcore gate-outcome-report --by test-file --json` for the shared-folder
+   merged view), it also reports per-file time per week, runs, real catches, last real catch,
+   and the costly-and-quiet list (files at or above `[gate_outcome] costly_minutes_per_week`,
+   default `5.0`, with at least `quiet_min_runs`, default `20`, runs and zero real
+   catches). It suggests moving costly-and-quiet files to a later run (daily or before a
+   release), never deletion, distinguishes never-having-failed from no-catch-on-record
+   (noting that the merge queue undercounts catches), and reports missing records as
+   `unknown`.
 
 2. **`check` only reports:** when run with `check` (`tests check`), print the ranked
    candidates and duplicated-case groups and stop. Edit, fold, delete, and record

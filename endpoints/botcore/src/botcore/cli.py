@@ -554,7 +554,7 @@ SHAPES: dict[str, CliShape] = {
             "days": click.IntRange(1, 365),
             "ending_days_ago": click.IntRange(0, 365),
             "compare_ending_days_ago": click.IntRange(0, 365),
-            "by": click.Choice(["workflow", "check", "area", "class", "decision"]),
+            "by": click.Choice(["workflow", "check", "area", "class", "decision", "test-file"]),
             "where": click.Choice(
                 ["pull_request", "merge_group", "schedule", "push", "workflow_dispatch", "local"]
             ),
@@ -568,14 +568,20 @@ SHAPES: dict[str, CliShape] = {
             "day is this many days before today: 0 to 365",
             "by": "Rows by workflow, by check (a step of a job, a command of a hook group "
             "step, or a local verify step), by area (fix commits on the default branch by unit), "
-            "by class (review findings and escapes), or by decision (decision files at the tip)",
-            "where": "Only runs of this event (local goes with --by check, from the runs "
-            "source); default: every CI event (and local with --by check when runs is collected)",
+            "by class (review findings and escapes), by decision (decision files at the tip), or "
+            "by test-file (per-file cost per week, runs, real catches and costly-and-quiet list)",
+            "where": "Only runs of this event (local goes with --by check or --by test-file); "
+            "default: every CI event (and local with --by check or --by test-file)",
             "workflow": "Only this workflow, by its name or its file",
             "check": "Only this check, by its id as written: '<workflow file> / <job> / <step>' "
-            "with ' / <command>' inside a hook group step (with --by check)",
-            "area": "Only this area, with --by area: a unit's folder (packages/core), "
-            "repository or several; its commits are listed with the issues each closes",
+            "with ' / <command>' inside a hook group step (with --by check or --by test-file)",
+            "area": "Only this area: a unit's folder (packages/core) or repository "
+            "(and 'several' with --by area)",
+            "test_file": "Only this test file path (with --by test-file)",
+            "costly_minutes_per_week": "Override [gate_outcome] costly_minutes_per_week "
+            "(default 5.0 min/week, with --by test-file)",
+            "quiet_min_runs": "Override [gate_outcome] quiet_min_runs "
+            "(default 20 runs, with --by test-file)",
             "finding_class": "The plan's filter for --by class",
             "decision": "The plan's filter for --by class and decision",
             "pull_request": "The plan's filter for --by class",

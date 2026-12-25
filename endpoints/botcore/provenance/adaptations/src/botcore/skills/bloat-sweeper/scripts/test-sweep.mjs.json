@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "e3d8dc28d0bec11cf1023e7f81ba12f6179ad53cae9b08e7d7c1d7e352e3676d",
+  "current_import_sha256": "f94357e1eedd8857a00d164402a1dd140c057ac9ba1421798b4e6358f5d78da3",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "bloat-sweeper: add tests mode that ranks test files (#4803); Split test-sweep.mjs's lexical masking, per-language case extraction and assertion, mock and coverage counting into test-sweep-parsers.mjs, pinned by a corpus output fixture, with no change in what it reports (lushly-dev/afd#4911); Paginate open pull requests past the 200-PR CLI limit and decline automatic sweep claims on incomplete PR visibility (lushly-dev/afd#5536)"
+  "import_reason": "bloat-sweeper: add tests mode that ranks test files (#4803); Split test-sweep.mjs's lexical masking, per-language case extraction and assertion, mock and coverage counting into test-sweep-parsers.mjs, pinned by a corpus output fixture, with no change in what it reports (lushly-dev/afd#4911); Paginate open pull requests past the 200-PR CLI limit and decline automatic sweep claims on incomplete PR visibility (lushly-dev/afd#5536); Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971)"
 }
