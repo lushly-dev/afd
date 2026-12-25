@@ -29,6 +29,7 @@ class ChatService {
 	private sessions = new Map<string, Session>();
 	private messages: Message[] = [];
 	private sessionEndListeners = new Set<(sessionId: string) => void>();
+	private messageListeners = new Set<(message: Message) => void>();
 
 	constructor() {
 		// Initialize with default rooms
@@ -248,8 +249,17 @@ class ChatService {
 
 		this.messages.push(message);
 		this.incrementMessagesSent(options.sessionId);
+		for (const listener of this.messageListeners) listener(message);
 
 		return message;
+	}
+
+	/**
+	 * Call `listener` with every message saved, in any room. Returns a function that stops it.
+	 */
+	onMessage(listener: (message: Message) => void): () => void {
+		this.messageListeners.add(listener);
+		return () => this.messageListeners.delete(listener);
 	}
 
 	/**
