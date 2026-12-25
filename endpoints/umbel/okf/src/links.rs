@@ -93,20 +93,27 @@ fn is_external(target: &str) -> bool {
 ///     successor("handbook/deploy/v2", "handbook/deploy/v1", &collections).as_deref(),
 ///     Some("handbook/deploy/v2")
 /// );
+/// assert_eq!(
+///     successor("handbook/release-1.2", "handbook/old", &collections).as_deref(),
+///     Some("handbook/release-1.2")
+/// );
 /// assert_eq!(successor("v1", "handbook/deploy/v1", &collections), None);
 /// ```
 #[must_use]
 pub fn successor(value: &str, from: &str, collections: &[String]) -> Option<String> {
     let value = value.trim();
     let first = value.split('/').next().unwrap_or_default();
-    let rooted = value.starts_with('/') || collections.iter().any(|known| known == first);
-    let target = if rooted {
+    let an_id = !value.starts_with('/') && collections.iter().any(|known| known == first);
+    let target = if an_id || value.starts_with('/') {
         format!("/{}", value.trim_start_matches('/'))
     } else {
         value.to_owned()
     };
     match resolve(&target, from, collections) {
         Target::Document { id, .. } if id != from => Some(id),
+        // A document id is its path without `.md` (`ingest::document_id`), so a name that holds
+        // a dot, such as `handbook/release-1.2`, is still a document's id and not another file.
+        Target::File(id) if an_id && id != from => Some(id),
         _ => None,
     }
 }

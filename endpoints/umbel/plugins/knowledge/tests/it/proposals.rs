@@ -789,3 +789,40 @@ async fn every_state_change_is_journaled_and_evented_with_the_targets_access() {
             .starts_with("sha256:")
     );
 }
+
+/// `knowledge-proposal-list` under a budget with room for no proposal: a later page keeps its
+/// cursor, and a first page is refused, since a null cursor would end the list (#5717).
+#[tokio::test]
+async fn a_proposal_page_with_room_for_none_keeps_its_cursor() {
+    let fx = fixture("local", AREA).await;
+    for n in 0..2 {
+        let doc = format!("handbook/{}{n}", "long-".repeat(60));
+        let created = propose(
+            &fx,
+            agent_of("ana"),
+            &format!("long-{n}"),
+            json!({ "op": "create", "doc": doc, "content": NEW_DOC }),
+        )
+        .await;
+        assert_eq!(data(&created)["created"], true, "{created}");
+    }
+    let all = fx
+        .as_actor(member(), "knowledge-proposal-list", json!({}))
+        .await;
+    let first = data(&all)["proposals"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let later = fx
+        .with_budget(
+            member(),
+            "knowledge-proposal-list",
+            json!({ "after": first }),
+            500,
+        )
+        .await;
+    assert_eq!(data(&later)["count"], 0, "{later}");
+    assert!(warning(&later, "RESULTS_LIMITED").is_some(), "{later}");
+    assert_eq!(data(&later)["nextAfter"], first, "{later}");
+    refused_for_size(&fx, member(), "knowledge-proposal-list", json!({}), 500).await;
+}

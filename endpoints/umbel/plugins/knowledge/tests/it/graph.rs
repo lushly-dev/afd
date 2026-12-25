@@ -878,3 +878,24 @@ async fn stale_lists_past_due_deprecated_without_successor_and_never_verified_do
         .await;
     assert_eq!(code(&bad), "QUERY_INVALID");
 }
+
+#[tokio::test]
+async fn a_successor_no_edge_can_hold_does_not_stop_the_index() {
+    let fx = Fx::new();
+    fx.handbook("a.md", "# A\n\nSee [b](b.md).\n");
+    fx.handbook("b.md", "# B\n\nBack to [a](a.md).\n");
+    // An escaped newline decodes to an id no edge end may hold, dotted or not.
+    fx.handbook(
+        "old.md",
+        "---\ntitle: Old\nstatus: deprecated\nsuperseded_by: handbook/a%0Ab.c\n---\n# Old\n",
+    );
+    fx.handbook(
+        "older.md",
+        "---\ntitle: Older\nstatus: deprecated\nsuperseded_by: handbook/a%0Ab\n---\n# Older\n",
+    );
+    assert_eq!(fx.cli("sources-sync", json!({})).await["success"], true);
+    let run = fx.cli("knowledge-index", json!({})).await;
+    assert_eq!(run["success"], true, "{run}");
+    assert_eq!(data(&run)["graph"]["documents"], 4, "{run}");
+    assert_eq!(data(&run)["graphApplied"], data(&run)["head"], "{run}");
+}

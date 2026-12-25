@@ -11,7 +11,7 @@ use umbel_okf::is_stale;
 use umbel_sdk::{Cx, HostError, Outcome, success};
 use umbel_store::{Document, ListQuery, Status, Tier};
 
-use crate::budget::fit_count;
+use crate::budget::fit_page;
 use crate::doc::{label, meta};
 use crate::fail;
 
@@ -70,7 +70,8 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .unwrap_or_default();
     let run = || -> Result<Outcome, HostError> {
         let mut found: Vec<Value> = Vec::new();
-        let mut cursor = text("after");
+        let after = text("after");
+        let mut cursor = after.clone();
         let mut scanned = 0usize;
         let mut finished = false;
         'scan: loop {
@@ -135,11 +136,14 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
             .iter()
             .filter_map(|entry| entry["doc"].as_str().map(str::to_owned))
             .collect();
-        let (_, outcome) = fit_count(total, cx.call().output_budget, |kept| {
+        let first = after.is_none();
+        let (_, outcome) = fit_page(total, cx.call().output_budget, first, |kept| {
             // Resume after the last entry shown when the budget cut the list, else after the last
-            // document scanned.
+            // document scanned. A page cut to none resumes where it began: a null cursor ends it.
             let next = if kept < total {
-                kept.checked_sub(1).and_then(|at| ids.get(at).cloned())
+                kept.checked_sub(1)
+                    .and_then(|at| ids.get(at).cloned())
+                    .or_else(|| after.clone())
             } else if finished {
                 None
             } else {
@@ -156,7 +160,11 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
             if kept < total {
                 outcome = outcome.with_warning_details(
                     "RESULTS_LIMITED",
-                    "fewer documents are shown than were found, to fit the output budget; continue from nextAfter",
+                    if kept == 0 {
+                        "no document fits the output budget; ask for a larger budget, then continue from nextAfter"
+                    } else {
+                        "fewer documents are shown than were found, to fit the output budget; continue from nextAfter"
+                    },
                     json!({ "found": total, "shown": kept }),
                 );
             }

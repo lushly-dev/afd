@@ -80,15 +80,41 @@ pub fn scan_description(text: &str) -> Vec<InjectionHit> {
 /// Returns `(json pointer of the description, hit)`.
 pub fn scan_schema_descriptions(schema: &Value) -> Vec<(String, InjectionHit)> {
     let mut found = Vec::new();
-    walk(schema, "", &mut found);
+    walk(schema, "", Holds::Schema, &mut found);
     found
 }
 
-fn walk(value: &Value, pointer: &str, found: &mut Vec<(String, InjectionHit)>) {
+/// What a JSON object in a schema holds, so the walk knows what its keys are.
+#[derive(Clone, Copy)]
+enum Holds {
+    /// A schema (or a value inside one): its keys are keywords.
+    Schema,
+    /// A map of named schemas, such as `properties`: its keys are names the author chose, so a
+    /// property called `default` is a schema like any other.
+    Names,
+}
+
+/// The keywords whose value maps names to schemas.
+const NAMED_SCHEMAS: [&str; 6] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependencies",
+];
+
+fn walk(value: &Value, pointer: &str, holds: Holds, found: &mut Vec<(String, InjectionHit)>) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
                 let here = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
+                // A named schema is walked as a schema whatever its name; anything else in the map
+                // (not a schema) is read as before.
+                if let (Holds::Names, Value::Object(_)) = (holds, child) {
+                    walk(child, &here, Holds::Schema, found);
+                    continue;
+                }
                 match (key.as_str(), child) {
                     ("description", Value::String(text)) => {
                         for hit in scan_description(text) {
@@ -97,13 +123,16 @@ fn walk(value: &Value, pointer: &str, found: &mut Vec<(String, InjectionHit)>) {
                     }
                     // Values, not schema: a default or an example may say anything.
                     ("default" | "examples" | "enum" | "const", _) => {}
-                    _ => walk(child, &here, found),
+                    (name, Value::Object(_)) if NAMED_SCHEMAS.contains(&name) => {
+                        walk(child, &here, Holds::Names, found);
+                    }
+                    _ => walk(child, &here, Holds::Schema, found),
                 }
             }
         }
         Value::Array(items) => {
             for (index, child) in items.iter().enumerate() {
-                walk(child, &format!("{pointer}/{index}"), found);
+                walk(child, &format!("{pointer}/{index}"), holds, found);
             }
         }
         _ => {}
