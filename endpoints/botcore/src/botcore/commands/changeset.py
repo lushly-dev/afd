@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 
 import yaml
@@ -95,6 +96,37 @@ def _release_guard(ws: Path) -> CommandResult | None:
                 suggestion="Resolve fragment ownership and protocol before retrying",
             )
     return None
+
+
+def _merge_entries(body: str, grouped: dict[str, list[str]]) -> str:
+    """Add entries to a changelog section's body, keeping the text already there."""
+    # Split at each category heading, but not at one inside an HTML comment
+    marks = re.finditer(r"<!--.*?-->|^### ", body, re.MULTILINE | re.DOTALL)
+    cuts = [0, *(m.start() for m in marks if m.group() == "### "), len(body)]
+    blocks = [body[a:b].strip("\n").rstrip() for a, b in pairwise(cuts)]
+    blocks = [b for b in blocks if b]
+    for rank, category in enumerate(_CATEGORY_ORDER):
+        entries = grouped[category.lower()]
+        if not entries:
+            continue
+        # Ensure each entry starts with "- " for list formatting
+        text = "\n".join(e if e.startswith("- ") else f"- {e}" for e in entries)
+        ranks = [_category_rank(b) for b in blocks]
+        if rank in ranks:
+            at = ranks.index(rank)
+            blocks[at] += ("\n" if "\n" in blocks[at] else "\n\n") + text
+        else:
+            at = next((i for i, r in enumerate(ranks) if r > rank), len(blocks))
+            blocks.insert(at, f"### {category}\n\n{text}")
+    return "\n\n".join(blocks) + "\n"
+
+
+def _category_rank(block: str) -> int:
+    """Position of a block's category in _CATEGORY_ORDER, or -1 for any other text."""
+    heading = block.partition("\n")[0].removeprefix("### ").strip().title()
+    if not block.startswith("### ") or heading not in _CATEGORY_ORDER:
+        return -1
+    return _CATEGORY_ORDER.index(heading)
 
 
 async def changeset_create(
@@ -265,7 +297,8 @@ async def changeset_consume(
     """Consume changeset files and update CHANGELOG.md.
 
     Reads all pending changesets, groups by type, generates a changelog
-    section, inserts it into CHANGELOG.md, and deletes consumed files.
+    section, inserts it into CHANGELOG.md, and deletes consumed files. Entries
+    already under [Unreleased] stay there, or move to the version's section.
 
     Args:
         version: Version string (e.g. "1.2.0"). If None, uses [Unreleased].
@@ -309,56 +342,32 @@ async def changeset_consume(
         elif description:
             grouped["added"].append(description)
 
-    # Build the new section
+    categories_used = [cat for cat in _CATEGORY_ORDER if grouped[cat.lower()]]
+
+    # Build the new section, keeping entries already under [Unreleased]
+    content = changelog.read_text(encoding="utf-8")
+    unreleased_match = re.search(
+        r"^## \[Unreleased\]\s*\n(.*?)(?=^## |\Z)",
+        content,
+        re.MULTILINE | re.DOTALL,
+    )
+    body = _merge_entries(unreleased_match.group(1) if unreleased_match else "", grouped)
     if version:
-        heading = f"## [{version}] - {date.today().isoformat()}"
+        new_section = f"## [{version}] - {date.today().isoformat()}\n\n{body}"
     else:
-        heading = "## [Unreleased]"
-
-    section_lines = [heading, ""]
-    categories_used = []
-    for category in _CATEGORY_ORDER:
-        entries = grouped[category.lower()]
-        if entries:
-            categories_used.append(category)
-            section_lines.append(f"### {category}")
-            section_lines.append("")
-            for entry in entries:
-                # Ensure entry starts with "- " for list formatting
-                if not entry.startswith("- "):
-                    entry = f"- {entry}"
-                section_lines.append(entry)
-            section_lines.append("")
-
-    new_section = "\n".join(section_lines)
+        new_section = f"## [Unreleased]\n\n{body}"
 
     # Insert into CHANGELOG.md
-    content = changelog.read_text(encoding="utf-8")
-    # Find the first ## [ heading to insert before
-    pattern = re.compile(r"^## \[", re.MULTILINE)
-    match = pattern.search(content)
-    if match:
-        # Replace existing [Unreleased] or insert before first version heading
-        unreleased_pattern = re.compile(
-            r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)",
-            re.MULTILINE | re.DOTALL,
+    if unreleased_match:
+        if version:
+            # The entries move to the versioned section, under a fresh [Unreleased]
+            new_section = "## [Unreleased]\n\n" + new_section
+        content = (
+            content[: unreleased_match.start()] + new_section + content[unreleased_match.end() :]
         )
-        unreleased_match = unreleased_pattern.search(content)
-        if unreleased_match:
-            # Replace the [Unreleased] section
-            if version:
-                # Replace [Unreleased] with versioned section, add fresh [Unreleased]
-                replacement = "## [Unreleased]\n\n" + new_section
-            else:
-                replacement = new_section
-            content = (
-                content[: unreleased_match.start()]
-                + replacement
-                + content[unreleased_match.end() :]
-            )
-        else:
-            # No [Unreleased] section, insert before first version
-            content = content[: match.start()] + new_section + "\n" + content[match.start() :]
+    elif match := re.search(r"^## \[", content, re.MULTILINE):
+        # No [Unreleased] section, insert before first version
+        content = content[: match.start()] + new_section + "\n" + content[match.start() :]
     else:
         # No version headings at all, append after header
         content = content.rstrip() + "\n\n" + new_section
