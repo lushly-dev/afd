@@ -1740,11 +1740,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "92f740983da73dd7914dca0d8c3b4b7b7282c3b698d8d0992e44b37c20d035d3",
+      "current_import_sha256": "489fe327a5a938531693e5785cb9d92b767af3eb6217db39abb07df8f7e16b49",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T04 optimization rounds under the unchanged policy: bench tracing and cold-sample attribution; the native host (Rolldown bundling, in-memory serving, Chromium over CDP); page-side normalization and Zod-free bench validation; publication authority unchanged; Settle waits on each element's own registry (#707); the ARIA snapshot behind a modal dialog is the dialog's (#662); status reconciled after the preview and AFD 2.3.0 published; Component Briefs step B2a: capture 0.9, each accessible element's computed role and name; Implement Patterns Phase B Step B2 (#2145): press action, capture 0.10 ARIA states, role sets/name matchers, and portable expectations with host-climb; Vite and the test helpers become optional peers with OPTIONAL_PEER_MISSING errors, Playwright-copy files name the pinned release with a test, and G13 records it (#1787); Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state, follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly and YAML quoting of ~, .inf and .nan"
+      "import_reason": "T04 optimization rounds under the unchanged policy: bench tracing and cold-sample attribution; the native host (Rolldown bundling, in-memory serving, Chromium over CDP); page-side normalization and Zod-free bench validation; publication authority unchanged; Settle waits on each element's own registry (#707); the ARIA snapshot behind a modal dialog is the dialog's (#662); status reconciled after the preview and AFD 2.3.0 published; Component Briefs step B2a: capture 0.9, each accessible element's computed role and name; Implement Patterns Phase B Step B2 (#2145): press action, capture 0.10 ARIA states, role sets/name matchers, and portable expectations with host-climb; Vite and the test helpers become optional peers with OPTIONAL_PEER_MISSING errors, Playwright-copy files name the pinned release with a test, and G13 records it (#1787); Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state, follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly and YAML quoting of ~, .inf and .nan; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705)"
     },
     {
       "path": "foundations/specimen/host/src/browser.rs",
@@ -8950,11 +8950,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "69084f69ba189da2966f670de424bba447748cf20f978520c8afbd15c22fb165",
+      "current_import_sha256": "dfd5051abee3ffebb636699c2e82f63dfbd7ac759d8d43dc9ddf0aac3518c2e8",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658)."
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705)"
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",
@@ -9243,6 +9243,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "describe every request field and answer --help in the CLI (#5779)"
+    },
+    {
+      "path": "foundations/specimen/host/tests/aria_childless_key.rs",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "61e4ea63860e53353bf887f677c181584f92beea29c68e63459c767c112d7161",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705)"
     },
     {
       "path": "foundations/specimen/src/coverage-evidence-count.test.ts",
