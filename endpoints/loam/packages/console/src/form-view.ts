@@ -27,7 +27,7 @@ import {
 	type FormUnionValue,
 	type FormValue,
 } from './form.js';
-import { defaultValueFor } from './form-rich.js';
+import { defaultValueFor, keepLoaded } from './form-rich.js';
 
 export interface FieldView {
 	readonly field: FormField;
@@ -225,12 +225,19 @@ function objectView(field: FormField): FieldView {
 		errorEl.textContent = message === null ? '' : `Error: ${message}`;
 		errorEl.hidden = message === null;
 	};
+	let written: FormValue;
 
 	return {
 		field,
 		element: fieldset,
-		read: () => Object.fromEntries(children.map((child) => [child.field.name, child.read()])),
+		read: () =>
+			keepLoaded(
+				field,
+				written,
+				Object.fromEntries(children.map((child) => [child.field.name, child.read()]))
+			),
 		write(value) {
+			written = value;
 			const record =
 				typeof value === 'object' && value !== null && !Array.isArray(value)
 					? (value as FormObjectValue)
