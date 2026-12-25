@@ -805,7 +805,6 @@ function summaryRules(manifest: ManifestV5, found: Findings): void {
 	const command = manifest.ui?.project_summary?.command;
 	if (command === undefined) return;
 	const declared = manifest.commands?.find((candidate) => candidate.name === command);
-	const required = (declared?.input_schema as { required?: unknown[] } | undefined)?.required;
 	const why =
 		manifest.plugin.kind === 'mounted'
 			? 'A mounted app has no project summary'
@@ -815,7 +814,7 @@ function summaryRules(manifest: ManifestV5, found: Findings): void {
 					? `\`${command}\` is not a command this manifest declares`
 					: (declared.effects as readonly string[]).join() !== 'inspect'
 						? `\`${command}\` must have \`effects = ["inspect"]\``
-						: required?.length
+						: needsInput(declared.input_schema)
 							? `\`${command}\` needs input, and a summary is called with \`{}\``
 							: (declared.tool_meta?.ui as { resourceUri?: unknown } | undefined)?.resourceUri !==
 									undefined
